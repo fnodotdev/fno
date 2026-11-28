@@ -319,7 +319,11 @@ fn run_timeout_kills_group_journals_timeout() {
     run_run_mode(&o);
 
     let row = wait_for_row(&events, "evals_stale", Duration::from_secs(10)).unwrap();
-    assert_eq!(row["data"]["reason"], "progress_stale");
+    let reason = row
+        .get("data")
+        .and_then(|d| d.get("reason"))
+        .and_then(Value::as_str);
+    assert_eq!(reason, Some("progress_stale"));
     assert_eq!(
         claim_state(&tmp.path().join("claims-root")),
         claims::ClaimState::Free
@@ -353,9 +357,9 @@ fn run_timeout_kills_group_journals_timeout() {
         "a moving run must not journal stale: {stale:?}"
     );
     let ok = wait_for_row(&events, "evals_scheduled_run", Duration::from_secs(20)).unwrap();
-    assert!(
-        ok["data"]["task_count"].as_u64().unwrap_or(0) >= 1,
-        "{}",
-        ok
-    );
+    let count = ok
+        .get("data")
+        .and_then(|d| d.get("task_count"))
+        .and_then(Value::as_u64);
+    assert!(count.unwrap_or(0) >= 1, "{}", ok);
 }
