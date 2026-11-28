@@ -36,7 +36,7 @@
 //! 2cf4d6297^:cli/src/fno/pr_watch/_evals_phase.py`): graded fails are data,
 //! plumbing failures are `evals_stale`, the journal is the notice dedup, and
 //! the operator notice fires at most once per schedule window.
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -989,12 +989,22 @@ fn drain_to<R: std::io::Read>(mut pipe: R, sink: Option<std::fs::File>) -> Vec<u
     match sink {
         Some(mut sink) => {
             let mut chunk = [0u8; 8192];
+            let mut teeing = true;
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let _ = sink.write_all(&chunk[..n]);
-                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(bytes) = chunk.get(..n) else {
+                            break;
+                        };
+                        buf.extend_from_slice(bytes);
+                        if teeing && sink.write_all(bytes).is_err() {
+                            // The tee is best-effort: a failed write retires
+                            // it and the drain keeps running, so the pipe
+                            // never fills and the in-memory copy stays the
+                            // error-detail source.
+                            teeing = false;
+                        }
                     }
                 }
             }
