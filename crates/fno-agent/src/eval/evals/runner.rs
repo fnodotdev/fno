@@ -1128,12 +1128,24 @@ fn seat_harness<'a>(
         .or(worker_provider)
 }
 
+/// Whether the task's grade runs cargo: an `exit` command naming cargo, or
+/// the `tests` kind. Only cargo parks at the fleet tests-hold, so only
+/// these grades gate on it; a grep or file-exists grade stays honest
+/// during a stop.
+fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
+    task.grade.iter().any(|c| {
+        c.kind == "tests"
+            || (c.kind == "exit" && c.command.as_deref().is_some_and(|s| s.contains("cargo")))
+    })
+}
+
 /// The run loop: per (repeat, attempt): fresh disposable worktree ->
 /// optional worker -> mechanical grade -> history row -> worktree removed.
 /// Every attempt persists with a unique identity and structured
 /// observations; the native verdict labels it graded/infrastructure/
 /// unavailable/ungraded. A repeat whose attempt 0 is not graded gets one
-/// attempt 1; a config refusal (`gate_blocked`) is not retried.
+/// attempt 1; a gate refusal (`gate_blocked`: config off, or the fleet
+/// tests-stop holding a cargo grade) is not retried.
 pub fn run_task(
     task: &super::bank::TaskSpec,
     repo_root: &std::path::Path,
@@ -1265,6 +1277,15 @@ pub fn run_task(
             }
             if !gate_blocked && (spawned || task.prompt.is_none()) {
                 tree = tree_hash(dir);
+            }
+            if reason.is_empty() && grades_through_cargo(task) {
+                // A fleet tests-stop parks cargo at the door fail-closed; a
+                // parked grade burns its timeout and reads as a failed grade
+                // for a suite that never ran. Record no grade instead.
+                if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
+                    reason = line;
+                    gate_blocked = true;
+                }
             }
             if reason.is_empty() {
                 let o = super::grading::grade(task, dir, Some(&grade_base));
