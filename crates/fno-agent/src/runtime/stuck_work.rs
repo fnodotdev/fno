@@ -92,18 +92,40 @@ fn is_evals_run(args: &str) -> bool {
         && subcommand.contains(&"run")
 }
 
-/// The gate redirects a run's output to `<history>/evals-gate/main.log`, so
-/// that file's mtime is the run's progress signal. `None` says the file gave
-/// no signal (absent or unreadable): the caller falls back to the age rule.
+/// An evals run's progress signal is its log's mtime: the gate's run writes
+/// `<history>/evals-gate/main.log`, the arm's scheduled run tees
+/// `<history>/evals-run/main.log`. `None` says neither gave a signal
+/// (absent or unreadable): the caller falls back to the age rule.
 fn evals_run_log_fresh(now_unix: u64) -> Option<bool> {
     let history = crate::evals::history_path();
-    let log = history.parent()?.join("evals-gate").join("main.log");
-    let modified = std::fs::metadata(&log).ok()?.modified().ok()?;
-    let mtime = modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some(now_unix.saturating_sub(mtime) <= EVALS_PROGRESS_WINDOW_S)
+    let parent = history.parent()?;
+    run_logs_fresh(now_unix, parent)
+}
+
+/// Fresh = either log moved inside the window. The gate's main.log is the
+/// gate run's own output; the scheduled run tees its stderr beside it in
+/// evals-run/main.log. Neither readable is no signal (None): the caller
+/// falls back to the age rule.
+fn run_logs_fresh(now_unix: u64, hist_parent: &Path) -> Option<bool> {
+    let mut any_readable = false;
+    for log in [
+        hist_parent.join("evals-gate").join("main.log"),
+        hist_parent.join("evals-run").join("main.log"),
+    ] {
+        let modified = match std::fs::metadata(&log).ok().map(|m| m.modified()) {
+            Some(Ok(m)) => m,
+            _ => continue,
+        };
+        any_readable = true;
+        let Ok(aged) = modified.duration_since(std::time::UNIX_EPOCH) else {
+            continue;
+        };
+        if now_unix.saturating_sub(aged.as_secs()) <= EVALS_PROGRESS_WINDOW_S {
+            return Some(true);
+        }
+    }
+    any_readable.then(())?;
+    Some(false)
 }
 
 fn hung_command_core(
@@ -594,6 +616,38 @@ mod tests {
         assert!(silent.line.contains("(over 1800s)"), "{}", silent.line);
         // Under the floor there is no reading at all, whatever the log says.
         assert!(hung_command_core(49755, 600, args, 1_800_000_000, Some(false)).is_none());
+    }
+
+    // The scheduled run tees its own log beside the gate's: fresh either
+    // clears the stall; both stale is the finding; neither readable is no
+    // signal at all.
+    #[test]
+    fn run_logs_fresh_reads_the_gate_and_run_logs() {
+        let td = TempDir::new().unwrap();
+        let parent = td.path();
+        let far_now = 1_800_000_000u64;
+        assert_eq!(run_logs_fresh(far_now, parent), None, "no log is no signal");
+        std::fs::create_dir_all(parent.join("evals-gate")).unwrap();
+        std::fs::write(parent.join("evals-gate").join("main.log"), "x").unwrap();
+        assert_eq!(
+            run_logs_fresh(far_now, parent),
+            Some(false),
+            "a stale gate log alone is stale"
+        );
+        std::fs::create_dir_all(parent.join("evals-run")).unwrap();
+        std::fs::write(parent.join("evals-run").join("main.log"), "x").unwrap();
+        let fresh = std::fs::metadata(parent.join("evals-run").join("main.log"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(
+            run_logs_fresh(fresh, parent),
+            Some(true),
+            "a fresh run log is progress even with a stale gate log"
+        );
     }
 
     #[test]

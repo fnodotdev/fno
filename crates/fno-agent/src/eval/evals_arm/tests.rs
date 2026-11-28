@@ -48,19 +48,25 @@ fn reg_row(task_id: &str, ts_rfc3339: &str) -> String {
     .to_string()
 }
 
+/// A row JSON stamped at echo time (second granularity), shell-quoted for a
+/// fixture script's double-quoted `echo`, so `$(date)` substitutes and the
+/// row lands strictly after `--started`.
+fn stamped_row(task_id: &str) -> String {
+    reg_row(task_id, "")
+        .replace("\"ts\":\"\"", "\"ts\":\"__TS__\"")
+        .replace('"', "\\\"")
+        .replace("__TS__", "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+}
+
 /// Fixture `fno-bin`: `doctor evals run` appends ROWS (stamped one second
 /// after the run window opens, so `ts >= started` holds at second
-/// granularity) and records its cwd in `cwd.log`; `inbox notify` records
-/// the call.
+/// granularity), echoes a stderr marker (the run tee's payload) and records
+/// its cwd in `cwd.log`; `inbox notify` records the call.
 fn write_fixture(tmp: &TempDir, rows: &[String], history: &Path, notify_log: &Path) {
     let mut script = format!(
-        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    pwd -P > '{}'\n    sleep 1\n",
+        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    pwd -P > '{}'\n    echo run-stderr-progress-marker >&2\n    sleep 1\n",
         tmp.path().join("cwd.log").to_string_lossy()
     );
-    // Rows baked as literal JSON; the ts is stamped at run time (second
-    // granularity), which `sleep 1` places strictly after `--started`. The
-    // JSON rides a double-quoted echo so `$(date)` substitutes; its own
-    // double quotes are escaped for the shell.
     for row in rows {
         let stamped = row
             .replace("\"ts\":\"\"", "\"ts\":\"__TS__\"")
@@ -133,6 +139,9 @@ fn clear() -> crate::loops_pause::DispatchPause {
 
 // AC2-HP: summary 9 days old, schedule 7, gate headroom, fixture appends 3
 // rows -> one evals_scheduled_run with task_count 3, claim free at the end.
+// A completing run also proves the admit arms: the run tee lands its stderr
+// in evals-run/main.log, and rows landing inside the probe's cadence never
+// trip the progress bound.
 #[test]
 fn fires_past_window_journals_run_and_frees_claim() {
     let tmp = TempDir::new().unwrap();
@@ -164,6 +173,11 @@ fn fires_past_window_journals_run_and_frees_claim() {
         Path::new(ran_in.trim()),
         bank_repo_dir(&tmp).canonicalize().unwrap()
     );
+    // The run tee: the child's stderr reaches the log the hung-command
+    // checkin stats.
+    let log = std::fs::read_to_string(tmp.path().join("evals-run").join("main.log"))
+        .expect("the run tee must exist");
+    assert!(log.contains("run-stderr-progress-marker"), "{log}");
 }
 
 // A graded failure files one node; plumbing files none; an open node holds
@@ -216,14 +230,45 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
     assert!(filed.is_empty(), "an open node holds the filing");
 }
 
-// The process-group kill: a fixture that outlives the run budget is killed
-// and journaled as a timeout, and the claim is released.
+/// A fixture whose `doctor evals run` appends one row after a second, then
+/// sleeps far past every bound: the flatline shape.
+fn flatline_fixture(tmp: &TempDir, history: &Path, notify_log: &Path, tail: &str) {
+    let stamped = stamped_row("flatline-task");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 1\n    echo \"{}\" >> '{}'\n    sleep {}\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '{}'\n    ;;\nesac\n",
+        stamped,
+        history.to_string_lossy(),
+        tail,
+        notify_log.to_string_lossy(),
+    );
+    crate::write_exec_stub(tmp.path(), "fno-bin.sh", &script);
+}
+
+/// A fixture whose `doctor evals run` appends a row every second for six
+/// seconds, then exits: the slow-but-moving shape.
+fn moving_fixture(tmp: &TempDir, history: &Path, notify_log: &Path) {
+    let stamped = stamped_row("moving-task");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 1\n    i=0\n    while [ $i -lt 6 ]; do\n      echo \"{}\" >> '{}'\n      sleep 1\n      i=$((i+1))\n    done\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '{}'\n    ;;\nesac\n",
+        stamped,
+        history.to_string_lossy(),
+        notify_log.to_string_lossy(),
+    );
+    crate::write_exec_stub(tmp.path(), "fno-bin.sh", &script);
+}
+
+/// One bound-contract table (three rows, D2147 rule 2): each bound kills its
+/// flatlined child, journals its own reason, and releases the claim; a
+/// moving run survives its bound and finishes. Extends the campaign ledger's
+/// `run_timeout_kills_group_journals_timeout` keep with the progress bound
+/// and the admit arm instead of near-duplicate declarations.
 #[test]
 fn run_timeout_kills_group_journals_timeout() {
+    // Row 1: the wall budget. A fixture sleeping far past the budget dies at
+    // `--run-timeout-s` and journals "timeout".
     let tmp = TempDir::new().unwrap();
     let events = tmp.path().join("events.jsonl");
     let notify_log = tmp.path().join("notify.log");
-    // A fixture whose evals run sleeps far past the budget.
     let mut script = String::from("#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 30\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '");
     script += &notify_log.to_string_lossy();
     script += "'\n    ;;\nesac\n";
@@ -247,5 +292,69 @@ fn run_timeout_kills_group_journals_timeout() {
     assert_eq!(
         claim_state(&tmp.path().join("claims-root")),
         claims::ClaimState::Free
+    );
+
+    // Row 2: the progress bound. A run that appends one row and then
+    // flatlines dies at `--run-progress-stale-s`, well before the wall
+    // budget, and journals "progress_stale".
+    let tmp = TempDir::new().unwrap();
+    let events = tmp.path().join("events.jsonl");
+    let history = tmp.path().join("history.jsonl");
+    flatline_fixture(&tmp, &history, &tmp.path().join("notify.log"), "60");
+    let args = base_args(
+        &tmp,
+        &[
+            "--run",
+            "--started",
+            &Utc::now().to_rfc3339(),
+            "--run-timeout-s",
+            "60",
+            "--run-progress-stale-s",
+            "3",
+        ],
+    );
+    let o = parse_args(&args).unwrap();
+
+    run_run_mode(&o);
+
+    let row = wait_for_row(&events, "evals_stale", Duration::from_secs(10)).unwrap();
+    assert_eq!(row["data"]["reason"], "progress_stale");
+    assert_eq!(
+        claim_state(&tmp.path().join("claims-root")),
+        claims::ClaimState::Free
+    );
+
+    // Row 3, the admit arm: rows landing every second keep a run alive past
+    // a five-second bound, and it finishes into the success path.
+    let tmp = TempDir::new().unwrap();
+    let events = tmp.path().join("events.jsonl");
+    let history = tmp.path().join("history.jsonl");
+    moving_fixture(&tmp, &history, &tmp.path().join("notify.log"));
+    let args = base_args(
+        &tmp,
+        &[
+            "--run",
+            "--started",
+            &Utc::now().to_rfc3339(),
+            "--run-timeout-s",
+            "30",
+            "--run-progress-stale-s",
+            "5",
+        ],
+    );
+    let o = parse_args(&args).unwrap();
+
+    run_run_mode(&o);
+
+    let stale = wait_for_row(&events, "evals_stale", Duration::from_secs(2));
+    assert!(
+        stale.is_none(),
+        "a moving run must not journal stale: {stale:?}"
+    );
+    let ok = wait_for_row(&events, "evals_scheduled_run", Duration::from_secs(20)).unwrap();
+    assert!(
+        ok["data"]["task_count"].as_u64().unwrap_or(0) >= 1,
+        "{}",
+        ok
     );
 }
