@@ -67,7 +67,7 @@ pub(crate) fn hung_commands(rows: &[(u32, u64, String)], now_unix: u64) -> Vec<F
 
 fn hung_command(pid: u32, age_s: u64, args: &str, now_unix: u64) -> Option<Finding> {
     let progress = is_evals_run(args)
-        .then(|| evals_run_log_fresh(now_unix))
+        .then(|| evals_run_log_fresh(now_unix, args))
         .flatten();
     hung_command_core(pid, age_s, args, now_unix, progress)
 }
@@ -96,36 +96,39 @@ fn is_evals_run(args: &str) -> bool {
 /// `<history>/evals-gate/main.log`, the arm's scheduled run tees
 /// `<history>/evals-run/main.log`. `None` says neither gave a signal
 /// (absent or unreadable): the caller falls back to the age rule.
-fn evals_run_log_fresh(now_unix: u64) -> Option<bool> {
+fn evals_run_log_fresh(now_unix: u64, args: &str) -> Option<bool> {
     let history = crate::evals::history_path();
     let parent = history.parent()?;
-    run_logs_fresh(now_unix, parent)
+    // The gate's run shapes carry --cohort gate-* and write the gate log;
+    // the arm's scheduled run tees its own beside it. A shape matching
+    // neither reads the run log, so an unknown shape still errs toward
+    // flagging, never toward silence.
+    let dir = if is_gate_shape(args) {
+        "evals-gate"
+    } else {
+        "evals-run"
+    };
+    log_fresh(now_unix, &parent.join(dir).join("main.log"))
 }
 
-/// Fresh = either log moved inside the window. The gate's main.log is the
-/// gate run's own output; the scheduled run tees its stderr beside it in
-/// evals-run/main.log. Neither readable is no signal (None): the caller
-/// falls back to the age rule.
-fn run_logs_fresh(now_unix: u64, hist_parent: &Path) -> Option<bool> {
-    let mut any_readable = false;
-    for log in [
-        hist_parent.join("evals-gate").join("main.log"),
-        hist_parent.join("evals-run").join("main.log"),
-    ] {
-        let modified = match std::fs::metadata(&log).ok().map(|m| m.modified()) {
-            Some(Ok(m)) => m,
-            _ => continue,
-        };
-        any_readable = true;
-        let Ok(aged) = modified.duration_since(std::time::UNIX_EPOCH) else {
-            continue;
-        };
-        if now_unix.saturating_sub(aged.as_secs()) <= EVALS_PROGRESS_WINDOW_S {
-            return Some(true);
-        }
-    }
-    any_readable.then(())?;
-    Some(false)
+/// A gate run's shape: the gate passes --cohort gate-<date>-<hash> on every
+/// launch, and exec carries the flag through the fno-agent rewrite.
+fn is_gate_shape(args: &str) -> bool {
+    args.split_whitespace().any(|t| t.starts_with("--cohort"))
+}
+
+/// Fresh = the log moved inside the window. Unreadable is no signal (None):
+/// the caller falls back to the age rule.
+fn log_fresh(now_unix: u64, log: &Path) -> Option<bool> {
+    let modified = match std::fs::metadata(log).ok().map(|m| m.modified()) {
+        Some(Ok(m)) => m,
+        _ => return None,
+    };
+    let aged = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(now_unix.saturating_sub(aged) <= EVALS_PROGRESS_WINDOW_S)
 }
 
 fn hung_command_core(
@@ -618,22 +621,37 @@ mod tests {
         assert!(hung_command_core(49755, 600, args, 1_800_000_000, Some(false)).is_none());
     }
 
-    // The scheduled run tees its own log beside the gate's: fresh either
-    // clears the stall; both stale is the finding; neither readable is no
-    // signal at all.
+    // Each shape reads its own log: a gate-shaped argv stats the gate log,
+    // anything else stats the run log, so a fresh scheduled run can never
+    // mask a hung gate run. Unreadable is no signal either way.
     #[test]
-    fn run_logs_fresh_reads_the_gate_and_run_logs() {
+    fn the_shape_picks_the_log_and_freshness_reads_mtime() {
         let td = TempDir::new().unwrap();
         let parent = td.path();
         let far_now = 1_800_000_000u64;
-        assert_eq!(run_logs_fresh(far_now, parent), None, "no log is no signal");
+        // The shape split is pure: a gate argv carries --cohort, the
+        // scheduled run does not.
+        assert!(is_gate_shape(
+            "fno-agent evals run --tier compare --cohort gate-main-x"
+        ));
+        assert!(!is_gate_shape(
+            "fno-agent evals run --tier regression --repeat 3 -y"
+        ));
+        // No log at all is no signal, for either shape.
+        assert_eq!(
+            evals_run_log_fresh(far_now, "fno-agent evals run --tier regression -y"),
+            None
+        );
+        // A stale gate log alone reads stale for a gate shape...
         std::fs::create_dir_all(parent.join("evals-gate")).unwrap();
         std::fs::write(parent.join("evals-gate").join("main.log"), "x").unwrap();
         assert_eq!(
-            run_logs_fresh(far_now, parent),
+            evals_run_log_fresh(far_now, "fno-agent evals run --cohort gate-main-x"),
             Some(false),
             "a stale gate log alone is stale"
         );
+        // ...and a fresh run log clears exactly the run shape, while the
+        // gate shape over the same files stays stale.
         std::fs::create_dir_all(parent.join("evals-run")).unwrap();
         std::fs::write(parent.join("evals-run").join("main.log"), "x").unwrap();
         let fresh = std::fs::metadata(parent.join("evals-run").join("main.log"))
@@ -644,9 +662,14 @@ mod tests {
             .unwrap()
             .as_secs();
         assert_eq!(
-            run_logs_fresh(fresh, parent),
+            evals_run_log_fresh(fresh, "fno-agent evals run --tier regression --repeat 3 -y"),
             Some(true),
-            "a fresh run log is progress even with a stale gate log"
+            "a fresh run log is progress for the run shape"
+        );
+        assert_eq!(
+            evals_run_log_fresh(far_now, "fno-agent evals run --cohort gate-main-x"),
+            Some(false),
+            "a fresh run log never clears a gate shape"
         );
     }
 
