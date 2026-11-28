@@ -624,12 +624,15 @@ fn run_tick_mode(
     // 3. The gate, read-only: a durable stop outranks everything, and low
     // ram still gates. The slot counters do not - the bank's reserved slot
     // launches at a full fleet, and the cross-tick claim keeps it to one
-    // run, so `fleet_full` can never starve the bank again.
+    // run, so `fleet_full` can never starve the bank again. The fleet
+    // tests-stop gates too: a bank launched into it grades parked cargos.
     let g = gate();
     let hold = pause();
     let at_capacity = g.slots >= g.max_live as usize;
     let gate_refusal = if hold.is_paused() {
         Some((hold.skip_reason(), hold.detail()))
+    } else if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
+        Some(("fleet_stop", line))
     } else {
         g.ram_gb.and_then(|ram| {
             (ram < g.min_free_gb).then(|| {

@@ -217,6 +217,29 @@ fn scope_verdict(verdict: Verdict, scope: &str) -> Verdict {
     }
 }
 
+/// The line a grade-side gate records when the breaker holds `tests`, or
+/// None when clear. The eval bank reads this before it spawns a cargo
+/// grade: a parked grade burns its timeout and would record a gate failure
+/// as a grade for a suite that never ran. Mirrors the cargo door's own
+/// predicate ([`Verdict::holds`]) so the two never disagree.
+pub fn tests_hold_line_for(verdict: &Verdict) -> Option<String> {
+    match verdict {
+        Verdict::Stopped(r) if r.holds_scope("tests") => Some(format!(
+            "fleet stop holds tests (generation {}, reason: {}): the grade would park at the cargo door, so the bank records no grade",
+            r.generation, r.reason
+        )),
+        Verdict::Unavailable(detail) => Some(format!(
+            "fleet incident state unreadable ({detail}): the grade would park fail-closed, so the bank records no grade"
+        )),
+        _ => None,
+    }
+}
+
+/// This machine's breaker read, as a grade-side hold line.
+pub fn tests_hold_line() -> Option<String> {
+    tests_hold_line_for(&verdict_for("tests"))
+}
+
 pub(crate) fn target_from_path(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
     let (kind, value) = if let Some(value) = name.strip_prefix("session-") {
@@ -1834,6 +1857,36 @@ mod tests {
             other => panic!("expected stopped after fresh read, got {other:?}"),
         }
         cleanup(&path);
+    }
+
+    #[test]
+    fn the_grade_side_hold_line_mirrors_the_cargo_door_predicate() {
+        let mut held = default_clear();
+        held.state = "stopped".into();
+        held.holds = vec!["tests".into()];
+        held.generation = 7;
+        held.reason = "Machine overloaded".into();
+        let line = tests_hold_line_for(&scope_verdict(Verdict::Stopped(held), "tests"))
+            .expect("a held tests stop names a line");
+        assert!(line.contains("generation 7"), "{line}");
+        assert!(line.contains("no grade"), "{line}");
+
+        // A stop that holds another scope never blocks a grade.
+        let mut loops_only = default_clear();
+        loops_only.state = "stopped".into();
+        loops_only.holds = vec!["loops".into()];
+        assert!(
+            tests_hold_line_for(&scope_verdict(Verdict::Stopped(loops_only), "tests")).is_none()
+        );
+
+        assert!(tests_hold_line_for(&Verdict::Clear(default_clear())).is_none());
+
+        // Unreadable state parks the cargo door fail-closed, so the grade
+        // gate holds too.
+        let line = tests_hold_line_for(&Verdict::Unavailable("disk full".into()))
+            .expect("unreadable state holds the grade gate");
+        assert!(line.contains("disk full"), "{line}");
+        assert!(line.contains("fail-closed"), "{line}");
     }
 
     #[test]
