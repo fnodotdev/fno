@@ -92,10 +92,10 @@ fn is_evals_run(args: &str) -> bool {
         && subcommand.contains(&"run")
 }
 
-/// An evals run's progress signal is its log's mtime: the gate's run writes
-/// `<history>/evals-gate/main.log`, the arm's scheduled run tees
-/// `<history>/evals-run/main.log`. `None` says neither gave a signal
-/// (absent or unreadable): the caller falls back to the age rule.
+/// An evals run's progress signal is its own log's mtime: the gate's run
+/// writes `<history>/evals-gate/main.log`, the arm's scheduled run tees
+/// `<history>/evals-run/main.log`. `None` says the shape's log gave no
+/// signal (absent or unreadable): the caller falls back to the age rule.
 fn evals_run_log_fresh(now_unix: u64, args: &str) -> Option<bool> {
     let history = crate::evals::history_path();
     let parent = history.parent()?;
