@@ -127,6 +127,9 @@ fn grade_exit(
         .arg(&command)
         .current_dir(workdir)
         .env("FNO_EVALS_GRADER", "1")
+        // A disposable worktree has no target/ of its own, so an unset cache
+        // cold-builds on every tick; graders share the tests grade's target.
+        .env("CARGO_TARGET_DIR", super::tests_grade::target_dir())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     if let Some(r) = base_ref {
@@ -463,6 +466,38 @@ mod tests {
         let r = grade_tool_budget(&budget(40), dir_with(&lines).path());
         assert!(!r.passed);
         assert_eq!(r.detail, "tool-budget: 91 tool calls (max 40)");
+    }
+
+    fn exit_check(command: &str, expect: i64) -> super::super::bank::GradeCheck {
+        super::super::bank::GradeCheck {
+            kind: "exit".into(),
+            command: Some(command.into()),
+            expect,
+            path: None,
+            pattern: None,
+            max_tool_calls: None,
+            tests: None,
+            rubric: None,
+        }
+    }
+
+    #[test]
+    fn exit_grader_sees_the_shared_cargo_target_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("target-env");
+        let cmd = format!(r#"printf %s "$CARGO_TARGET_DIR" > '{}'"#, out.display());
+        let r = grade_exit(&exit_check(&cmd, 0), dir.path(), 30, None, None);
+        assert!(r.passed, "{}", r.detail);
+        let seen = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(seen, super::tests_grade::target_dir().to_string_lossy());
+    }
+
+    #[test]
+    fn a_failing_exit_still_grades_failed_with_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = grade_exit(&exit_check("false", 0), dir.path(), 30, None, None);
+        assert!(!r.passed);
+        assert!(r.detail.contains("-> 1 (want 0)"), "{}", r.detail);
     }
 
     fn rubric_check(hurdle_first: bool) -> super::super::bank::GradeCheck {
