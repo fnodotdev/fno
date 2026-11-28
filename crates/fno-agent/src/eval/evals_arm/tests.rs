@@ -99,7 +99,7 @@ fn thread_spawner() -> impl Fn(&[String]) -> Result<u32, String> {
 }
 
 /// The journal rows the bounds table asserts on, typed per R1: parse once,
-/// read fields, never `.get("field")` chains.
+/// read fields; no string-key chains.
 #[derive(serde::Deserialize)]
 struct StaleRow {
     data: StaleRowData,
