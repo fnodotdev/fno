@@ -98,6 +98,28 @@ fn thread_spawner() -> impl Fn(&[String]) -> Result<u32, String> {
     }
 }
 
+/// The journal rows the bounds table asserts on, typed per R1: parse once,
+/// read fields, never `.get("field")` chains.
+#[derive(serde::Deserialize)]
+struct StaleRow {
+    data: StaleRowData,
+}
+
+#[derive(serde::Deserialize)]
+struct StaleRowData {
+    reason: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ScheduledRunRow {
+    data: ScheduledRunData,
+}
+
+#[derive(serde::Deserialize)]
+struct ScheduledRunData {
+    task_count: u64,
+}
+
 fn wait_for_row(events: &Path, kind: &str, timeout: Duration) -> Option<Value> {
     // Committed rows, not journal bytes: the store cutover commits ticks in
     // the store beside the journal.
@@ -319,11 +341,8 @@ fn run_timeout_kills_group_journals_timeout() {
     run_run_mode(&o);
 
     let row = wait_for_row(&events, "evals_stale", Duration::from_secs(10)).unwrap();
-    let reason = row
-        .get("data")
-        .and_then(|d| d.get("reason"))
-        .and_then(Value::as_str);
-    assert_eq!(reason, Some("progress_stale"));
+    let parsed: StaleRow = serde_json::from_value(row).unwrap();
+    assert_eq!(parsed.data.reason, "progress_stale");
     assert_eq!(
         claim_state(&tmp.path().join("claims-root")),
         claims::ClaimState::Free
@@ -357,9 +376,6 @@ fn run_timeout_kills_group_journals_timeout() {
         "a moving run must not journal stale: {stale:?}"
     );
     let ok = wait_for_row(&events, "evals_scheduled_run", Duration::from_secs(20)).unwrap();
-    let count = ok
-        .get("data")
-        .and_then(|d| d.get("task_count"))
-        .and_then(Value::as_u64);
-    assert!(count.unwrap_or(0) >= 1, "{}", ok);
+    let parsed: ScheduledRunRow = serde_json::from_value(ok.clone()).unwrap();
+    assert!(parsed.data.task_count >= 1, "{}", ok);
 }
