@@ -64,7 +64,7 @@ fn stamped_row(task_id: &str) -> String {
 /// its cwd in `cwd.log`; `inbox notify` records the call.
 fn write_fixture(tmp: &TempDir, rows: &[String], history: &Path, notify_log: &Path) {
     let mut script = format!(
-        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    pwd -P > '{}'\n    echo run-stderr-progress-marker >&2\n    sleep 1\n",
+        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    pwd -P > '{}'\n    echo run-stdout-progress-line\n    echo run-stderr-progress-marker >&2\n    sleep 1\n",
         tmp.path().join("cwd.log").to_string_lossy()
     );
     for row in rows {
@@ -173,10 +173,11 @@ fn fires_past_window_journals_run_and_frees_claim() {
         Path::new(ran_in.trim()),
         bank_repo_dir(&tmp).canonicalize().unwrap()
     );
-    // The run tee: the child's stderr reaches the log the hung-command
-    // checkin stats.
+    // The run tee: the child's stdout (the per-task progress stream) and
+    // stderr both reach the log the hung-command checkin stats.
     let log = std::fs::read_to_string(tmp.path().join("evals-run").join("main.log"))
         .expect("the run tee must exist");
+    assert!(log.contains("run-stdout-progress-line"), "{log}");
     assert!(log.contains("run-stderr-progress-marker"), "{log}");
 }
 
@@ -257,9 +258,9 @@ fn moving_fixture(tmp: &TempDir, history: &Path, notify_log: &Path) {
     crate::write_exec_stub(tmp.path(), "fno-bin.sh", &script);
 }
 
-/// One bound-contract table (three rows, D2147 rule 2): each bound kills its
-/// flatlined child, journals its own reason, and releases the claim; a
-/// moving run survives its bound and finishes. Extends the campaign ledger's
+/// One bound-contract table: each bound kills its flatlined child, journals
+/// its own reason, and releases the claim; a moving run survives its bound
+/// and finishes. Extends the campaign ledger's
 /// `run_timeout_kills_group_journals_timeout` keep with the progress bound
 /// and the admit arm instead of near-duplicate declarations.
 #[test]

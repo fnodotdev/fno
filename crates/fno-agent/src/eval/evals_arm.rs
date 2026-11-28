@@ -13,9 +13,9 @@
 //! `--run-progress-stale-s` progress bound (no this-run history row for that
 //! long reaps the child), attributes the appended history rows by timestamp,
 //! journals `evals_scheduled_run` (or `evals_stale` for plumbing failures
-//! and both kills), and always releases the claim. Its stderr tees to
-//! `<history>/evals-run/main.log`, the progress signal the hung-command
-//! checkin reads.
+//! and both kills), and always releases the claim. Its stdout (the per-task
+//! progress lines) and stderr tee to `<history>/evals-run/main.log`, the
+//! progress signal the hung-command checkin reads.
 //!
 //! An escalation-grade bank (never ran, or older than twice the stale
 //! window) that a tick still cannot run is never a silent ok: the tick
@@ -980,37 +980,49 @@ pub(crate) fn file_failure_nodes(
     (filed, refused)
 }
 
-/// Drain a piped stderr on a reader thread so a chatty child can never fill
+/// Drain a piped stream on a reader thread so a chatty child can never fill
 /// the pipe and deadlock the bounded wait. The optional sink tees every
 /// chunk to a file as it arrives; the returned buffer stays the in-memory
 /// copy stderr_tail reads.
+fn drain_to<R: std::io::Read>(mut pipe: R, sink: Option<std::fs::File>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    match sink {
+        Some(mut sink) => {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = sink.write_all(&chunk[..n]);
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+        None => {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+    }
+    buf
+}
+
+/// The run's stdout carries the per-task progress lines, its stderr the
+/// warnings and refusals; both tee into the one run log.
+pub(crate) fn spawn_stdout_drain_to(
+    pipe: std::process::ChildStdout,
+    sink: Option<std::fs::File>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || drain_to(pipe, sink))
+}
+
 pub(crate) fn spawn_stderr_drain_to(
     child: &mut std::process::Child,
     sink: Option<std::fs::File>,
 ) -> Option<std::thread::JoinHandle<Vec<u8>>> {
-    child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            match sink {
-                Some(mut sink) => {
-                    let mut chunk = [0u8; 8192];
-                    loop {
-                        match pipe.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                let _ = sink.write_all(&chunk[..n]);
-                                buf.extend_from_slice(&chunk[..n]);
-                            }
-                        }
-                    }
-                }
-                None => {
-                    let _ = pipe.read_to_end(&mut buf);
-                }
-            }
-            buf
-        })
-    })
+    child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || drain_to(pipe, sink)))
 }
 
 /// Drain without a tee; the capability leg keeps its old shape.
@@ -1099,7 +1111,7 @@ fn run_run_mode(o: &Opts) -> i32 {
         "-y",
     ])
     .stdin(Stdio::null())
-    .stdout(Stdio::null())
+    .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     setsid_hook(&mut cmd);
     let mut run = match cmd.spawn() {
@@ -1121,7 +1133,14 @@ fn run_run_mode(o: &Opts) -> i32 {
             return receipt(0, Some("run_failed"), &format!("could not spawn: {e}"));
         }
     };
-    let stderr_handle = spawn_stderr_drain_to(&mut run, run_log_file(o));
+    let run_log = run_log_file(o);
+    let stdout_log = run_log.as_ref().and_then(|f| f.try_clone().ok());
+    let stderr_log = run_log.as_ref().and_then(|f| f.try_clone().ok());
+    let stdout_handle = run
+        .stdout
+        .take()
+        .map(|pipe| spawn_stdout_drain_to(pipe, stdout_log));
+    let stderr_handle = spawn_stderr_drain_to(&mut run, stderr_log);
     let progress_bound = Duration::from_secs(o.run_progress_stale_s);
     let mut probe = TailProgress::new(&o.history);
     let mut progress_at = t0;
@@ -1146,6 +1165,7 @@ fn run_run_mode(o: &Opts) -> i32 {
         }
     };
     let duration_s = t0.elapsed().as_secs_f64();
+    let _ = stdout_handle.map(std::thread::JoinHandle::join);
     let stderr_buf = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
