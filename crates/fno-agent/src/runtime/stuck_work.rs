@@ -99,16 +99,20 @@ fn is_evals_run(args: &str) -> bool {
 fn evals_run_log_fresh(now_unix: u64, args: &str) -> Option<bool> {
     let history = crate::evals::history_path();
     let parent = history.parent()?;
-    // The gate's run shapes carry --cohort gate-* and write the gate log;
-    // the arm's scheduled run tees its own beside it. A shape matching
-    // neither reads the run log, so an unknown shape still errs toward
-    // flagging, never toward silence.
+    evals_run_log_fresh_at(now_unix, parent, args)
+}
+
+/// The parameterized seam `evals_run_log_fresh` resolves: the gate's run
+/// shapes carry --cohort gate-* and write the gate log; the arm's scheduled
+/// run tees its own beside it. A shape matching neither reads the run log,
+/// so an unknown shape still errs toward flagging, never toward silence.
+fn evals_run_log_fresh_at(now_unix: u64, hist_parent: &Path, args: &str) -> Option<bool> {
     let dir = if is_gate_shape(args) {
         "evals-gate"
     } else {
         "evals-run"
     };
-    log_fresh(now_unix, &parent.join(dir).join("main.log"))
+    log_fresh(now_unix, &hist_parent.join(dir).join("main.log"))
 }
 
 /// A gate run's shape: the gate passes --cohort gate-<date>-<hash> on every
@@ -639,14 +643,14 @@ mod tests {
         ));
         // No log at all is no signal, for either shape.
         assert_eq!(
-            evals_run_log_fresh(far_now, "fno-agent evals run --tier regression -y"),
+            evals_run_log_fresh_at(far_now, parent, "fno-agent evals run --tier regression -y"),
             None
         );
         // A stale gate log alone reads stale for a gate shape...
         std::fs::create_dir_all(parent.join("evals-gate")).unwrap();
         std::fs::write(parent.join("evals-gate").join("main.log"), "x").unwrap();
         assert_eq!(
-            evals_run_log_fresh(far_now, "fno-agent evals run --cohort gate-main-x"),
+            evals_run_log_fresh_at(far_now, parent, "fno-agent evals run --cohort gate-main-x"),
             Some(false),
             "a stale gate log alone is stale"
         );
@@ -662,12 +666,16 @@ mod tests {
             .unwrap()
             .as_secs();
         assert_eq!(
-            evals_run_log_fresh(fresh, "fno-agent evals run --tier regression --repeat 3 -y"),
+            evals_run_log_fresh_at(
+                fresh,
+                parent,
+                "fno-agent evals run --tier regression --repeat 3 -y"
+            ),
             Some(true),
             "a fresh run log is progress for the run shape"
         );
         assert_eq!(
-            evals_run_log_fresh(far_now, "fno-agent evals run --cohort gate-main-x"),
+            evals_run_log_fresh_at(far_now, parent, "fno-agent evals run --cohort gate-main-x"),
             Some(false),
             "a fresh run log never clears a gate shape"
         );
