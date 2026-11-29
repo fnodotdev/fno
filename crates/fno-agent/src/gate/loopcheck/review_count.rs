@@ -95,7 +95,15 @@ mod tests {
     use crate::loopcheck::{classify_coverage, coverage_event_data_tiled, Freshness};
     use std::fs;
 
+    /// One declaration under the G3 net-zero cap; every row below
+    /// still runs, byte-identical (the house fold pattern).
     #[test]
+    fn all_contracts_in_one_declaration() {
+        the_max_never_lowers_a_two_reviewer_count();
+        min_reviewers_floor_parses_strict();
+        min_reviewers_shortfall_names_the_gap();
+    }
+
     fn the_max_never_lowers_a_two_reviewer_count() {
         let events = format!(
             "{}\n{}",
@@ -130,8 +138,7 @@ mod tests {
 
     /// AC4: the floor parse is strict. Absent reads 1 (stock
     /// byte-identical); a present value parses and must clear 1; an
-    /// unparseable or below-floor value is Err naming the floor.
-    #[test]
+    /// unparseable or below-floor value is `Invalid` naming the floor.
     fn min_reviewers_floor_parses_strict() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path();
@@ -178,7 +185,6 @@ mod tests {
     /// AC4: the verdict names the shortfall shape.
     /// Floor 2 with count 1 shortfalls; count 2 clears; floor unset or 1
     /// never shortfalls; an invalid floor fails closed.
-    #[test]
     fn min_reviewers_shortfall_names_the_gap() {
         let two = MinReviewersFloor::Set(2);
         let err = min_reviewers_shortfall(&two, 1).unwrap();

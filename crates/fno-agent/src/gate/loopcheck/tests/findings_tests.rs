@@ -28,7 +28,11 @@ fn finding_severity_all_badge_levels() {
         Some("medium")
     );
     assert_eq!(finding_severity("plain text, no badge"), None);
+    widened_arms_select_human_lane_and_exclude_author();
 }
+
+/// sigma-review: a finding row with a missing id is SKIPPED
+/// (under-block per locked decision 4), never pooled on a default id
 
 /// sigma-review: a finding row with a missing id is SKIPPED
 /// (under-block per locked decision 4), never pooled on a default id
@@ -61,11 +65,11 @@ fn finding_missing_id_skipped_not_pooled() {
     assert_eq!(unaddressed[0].id, 100);
 }
 
-/// AC2/AC3: the widened collector's selection contract. A root comment
+/// AC2/AC3: the widened collector's selection contract (a row of
+/// `finding_severity_all_badge_levels` under the G3 cap). A root comment
 /// collects when its author is a bot with a badge (any level), a lane
 /// identity, or a human; the author's own root comments never collect; a
 /// non-union bot without a badge never collects.
-#[test]
 fn widened_arms_select_human_lane_and_exclude_author() {
     let human = serde_json::json!({
         "id": 200, "in_reply_to_id": null,
