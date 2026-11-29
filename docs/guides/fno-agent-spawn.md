@@ -75,7 +75,7 @@ fno agent spawn --name helper \
   -H codex --workspace helpers --split right "fix the failing test"
 ```
 
-`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`; omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd, and the options are rejected for `bg` and `headless`, which have no mux geometry.
+`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`; omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd, and the options are rejected for `thread` and `headless`, which have no mux geometry.
 
 The workspace does not have to exist first: the first placement into a name creates it, so there is no separate create step. A blank name is an error rather than a silent fall back to the default.
 
