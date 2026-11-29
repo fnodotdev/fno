@@ -236,11 +236,18 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
     // A lead-mail row names its team scope up front (the anycast target);
     // the kind never needs a url. A blank or whitespace scope cannot address
     // a team, so it refuses at load beside the other semantic errors.
+    let events: Vec<String> = obj
+        .get("events")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     let scope = if kind == "lead-mail" {
-        let s = str_of("scope");
-        if s.as_deref()
-            .is_none_or(|v| v.is_empty() || v.split_whitespace().count() != 1)
-        {
+        let s = row["scope"].as_str().unwrap_or_default().to_string();
+        if s.is_empty() || s.split_whitespace().count() != 1 {
             return Err(format!(
                 "status sink {name:?} (lead-mail) requires a non-blank scope \
                  (the team scope the mail anycasts over, e.g. \"fnh,fno\")"
@@ -249,17 +256,13 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
         // An empty events list reads as "every event" for the other kinds,
         // a firehose; for lead-mail the firehose lands in the lead's wake
         // trigger, so the kind requires an explicit events list.
-        let empty = obj
-            .get("events")
-            .and_then(|v| v.as_array())
-            .is_none_or(|a| a.is_empty());
-        if empty {
+        if events.is_empty() {
             return Err(format!(
                 "status sink {name:?} (lead-mail) requires a non-empty \
                  events list (unread status mail is a lead-wake trigger)"
             ));
         }
-        Some(s.unwrap())
+        Some(s)
     } else {
         None
     };
@@ -274,15 +277,7 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
     Ok(SinkConfig {
         name,
         kind,
-        events: obj
-            .get("events")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| e.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        events,
         match_keys,
         url,
         url_env,
@@ -738,23 +733,30 @@ pub fn run_tick(
             stream.unwrap_or(&mut |active, since, after| stream_since(active, since, after)),
         ),
         None => {
-            let mut production_lead = |scope: &str, text: &str| -> Result<Vec<String>, String> {
-                let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
-                    return Err("lead mail: no agents home; nothing is addressable".to_string());
+            let mut production_lead = |scope: &str, text: &str| -> LeadSendOutcome {
+                let answer = || {
+                    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+                        return Err("lead mail: no agents home; nothing is addressable".to_string());
+                    };
+                    let dot_fno = home
+                        .root()
+                        .parent()
+                        .unwrap_or_else(|| home.root())
+                        .to_path_buf();
+                    crate::lead_mail::send_at(
+                        &home.registry_json(),
+                        &crate::mail_paths::bus_log_path(&dot_fno),
+                        &crate::chats::chats_dir(),
+                        LEAD_MAIL_SENDER,
+                        scope,
+                        text,
+                    )
                 };
-                let dot_fno = home
-                    .root()
-                    .parent()
-                    .unwrap_or_else(|| home.root())
-                    .to_path_buf();
-                crate::lead_mail::send_at(
-                    &home.registry_json(),
-                    &crate::mail_paths::bus_log_path(&dot_fno),
-                    &crate::chats::chats_dir(),
-                    LEAD_MAIL_SENDER,
-                    scope,
-                    text,
-                )
+                match answer() {
+                    Ok(holders) => LeadSendOutcome::Mailed(holders),
+                    Err(e) if lead_mail_absent(&e) => LeadSendOutcome::Absent(e),
+                    Err(e) => LeadSendOutcome::Failed(e),
+                }
             };
             let lead: &mut LeadSendFn = match lead_send {
                 Some(l) => l,
@@ -1301,11 +1303,24 @@ fn deliver(
 // Adapter router + adapters
 // ---------------------------------------------------------------------------
 
+/// One lead-mail send's outcome: the holder names mailed, the named
+/// no-recipient reason, or the append-failure detail. Typed so the seam
+/// carries no `Result<_, String>` (R6): the production closure classifies
+/// `send_at`'s answer at the boundary, the adapter reads the variant.
+pub enum LeadSendOutcome {
+    Mailed(Vec<String>),
+    /// Nobody to address: vacant scope, split team, or no agents home. The
+    /// tick reads it as a DELIVERED no-op advance.
+    Absent(String),
+    /// The bus append itself failed. The tick drops with an errors row.
+    Failed(String),
+}
+
 /// The lead-mail send seam: one call, one scope, one rendered line, answering
-/// the holder names mailed. The production closure resolves
+/// the send's outcome. The production closure resolves
 /// [`crate::lead_mail::send_at`] paths from the ambient agents home; tests
 /// inject a recording fake - the same shape as the [`HttpPost`] seam.
-pub type LeadSendFn<'a> = dyn FnMut(&str, &str) -> Result<Vec<String>, String> + 'a;
+pub type LeadSendFn<'a> = dyn FnMut(&str, &str) -> LeadSendOutcome + 'a;
 
 /// The sender stamp lead-mail rows carry, beside `fno/lead-settle`'s, so the
 /// settle arm's rows stay attributable after the shell-out goes.
@@ -1356,29 +1371,17 @@ fn dispatch_lead_mail(
         // reads for a hand-built SinkConfig and never wedges the cursor.
         return (DELIVERED.to_string(), String::new());
     };
-    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-    let run = event
-        .get("run")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty());
-    let node = event
-        .get("node")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty());
-    let data = event.get("data").filter(|d| d.is_object());
-    let detail = data
-        .and_then(|d| d.get("reason"))
-        .and_then(Value::as_str)
+    let kind = event["type"].as_str().unwrap_or("");
+    let run = event["run"].as_str().filter(|v| !v.is_empty());
+    let node = event["node"].as_str().filter(|v| !v.is_empty());
+    let data = &event["data"];
+    let detail = data["reason"]
+        .as_str()
         .filter(|v| !v.is_empty())
+        .or_else(|| event["outcome"].as_str().filter(|v| !v.is_empty()))
         .or_else(|| {
-            event
-                .get("outcome")
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-        })
-        .or_else(|| {
-            data.and_then(|d| d.get("termination_reason"))
-                .and_then(Value::as_str)
+            data["termination_reason"]
+                .as_str()
                 .filter(|v| !v.is_empty())
         });
     let mut body = format!("[fno:{kind}] run={}", run.unwrap_or("?"));
@@ -1389,9 +1392,10 @@ fn dispatch_lead_mail(
         body.push_str(&format!(": {detail}"));
     }
     match lead_send(scope, &body) {
-        Ok(_) => (DELIVERED.to_string(), String::new()),
-        Err(e) if lead_mail_absent(&e) => (DELIVERED.to_string(), String::new()),
-        Err(e) => (DROPPED.to_string(), e),
+        LeadSendOutcome::Mailed(_) | LeadSendOutcome::Absent(_) => {
+            (DELIVERED.to_string(), String::new())
+        }
+        LeadSendOutcome::Failed(e) => (DROPPED.to_string(), e),
     }
 }
 
@@ -2030,37 +2034,46 @@ mod tests {
     /// Recording fake for the lead-mail seam, the `HttpPost` shape: the
     /// closure handed to dispatch_event only forwards into it.
     struct LeadFake {
-        answer: Result<Vec<String>, String>,
+        answer: LeadSendOutcome,
         calls: std::cell::RefCell<Vec<(String, String)>>,
     }
 
     impl LeadFake {
         fn ok(holder: &str) -> Self {
             LeadFake {
-                answer: Ok(vec![holder.to_string()]),
+                answer: LeadSendOutcome::Mailed(vec![holder.to_string()]),
                 calls: std::cell::RefCell::new(Vec::new()),
             }
         }
 
         fn absent() -> Self {
             LeadFake {
-                answer: Err(format!("lead mail: no live team answers {:?}", "fno")),
+                answer: LeadSendOutcome::Absent(format!(
+                    "lead mail: no live team answers {:?}",
+                    "fno"
+                )),
                 calls: std::cell::RefCell::new(Vec::new()),
             }
         }
 
         fn append_failed() -> Self {
             LeadFake {
-                answer: Err("lead mail: bus append failed: disk full".to_string()),
+                answer: LeadSendOutcome::Failed(
+                    "lead mail: bus append failed: disk full".to_string(),
+                ),
                 calls: std::cell::RefCell::new(Vec::new()),
             }
         }
 
-        fn send(&self, scope: &str, text: &str) -> Result<Vec<String>, String> {
+        fn send(&self, scope: &str, text: &str) -> LeadSendOutcome {
             self.calls
                 .borrow_mut()
                 .push((scope.to_string(), text.to_string()));
-            self.answer.clone()
+            match &self.answer {
+                LeadSendOutcome::Mailed(h) => LeadSendOutcome::Mailed(h.clone()),
+                LeadSendOutcome::Absent(e) => LeadSendOutcome::Absent(e.clone()),
+                LeadSendOutcome::Failed(e) => LeadSendOutcome::Failed(e.clone()),
+            }
         }
     }
 
@@ -2104,7 +2117,7 @@ mod tests {
             status2, DROPPED,
             "an append failure drops with an errors row"
         );
-        assert!(!lead_mail_absent(f2.answer.as_ref().unwrap_err()));
+        assert!(matches!(f2.answer, LeadSendOutcome::Failed(_)));
     }
 
     #[test]
