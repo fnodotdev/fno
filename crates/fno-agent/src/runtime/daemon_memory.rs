@@ -252,10 +252,7 @@ mod tests {
 
         let startup = rows[0].as_ref().expect("startup steps from zero");
         assert!(startup["first_fired"].is_null(), "no arm ran before tick 0");
-        assert!(
-            startup.get("over").is_none(),
-            "within the bound: no over field"
-        );
+        assert!(startup["over"].is_null(), "within the bound: no over field");
         assert_eq!(rows[1], None, "63 MiB is no step");
         let burst = rows[2].as_ref().expect("the burst steps");
         assert_eq!(burst["first_fired"], "gc");
