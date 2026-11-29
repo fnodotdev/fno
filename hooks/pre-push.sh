@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fno hook: pre-push - pre push
-# pre-push protected-branch gate, destination-only.
+# pre-push gate: protected-branch refusal (destination-only) and the
+# generated-copy drift check (see the drift gate below).
 #
 # Git feeds this hook one stdin line per ref being written:
 #   <local_ref> <local_sha> <remote_ref> <remote_sha>
@@ -37,5 +38,31 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         [ "$dest" = "$b" ] && { refuse "$remote_ref" "$dest"; exit 1; }
     done
 done
+
+# Generated-copy drift gate: a generated copy that lags its source panics
+# build.rs in CI, one full red run per miss, and a script's own file writes
+# are invisible to the PreToolUse gate that guards edits. This check rebuilds
+# every tractable copy in memory: it never compiles, so it stays inside the
+# no-compile pre-push rule beside cargo fmt --check and
+# scripts/ci/check-file-budget.sh. Skipped loudly, never failed, when the
+# manifest, the script or a YAML-capable interpreter is missing; CI's
+# build.rs panic remains the backstop.
+if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; then
+    pyrun=""
+    if python3 -c 'import yaml' >/dev/null 2>&1; then
+        pyrun="python3"
+    elif command -v uv >/dev/null 2>&1; then
+        pyrun="uv run --no-project --with pyyaml python3"
+    fi
+    if [ -z "$pyrun" ]; then
+        echo "pre-push: regen drift check skipped (no PyYAML and no uv)" >&2
+    elif ! $pyrun scripts/regen-generated-copies.py --check; then
+        echo "PUSH BLOCKED: a generated copy is out of step with its source." >&2
+        echo "Regenerate with the printed command, commit, and push again." >&2
+        exit 1
+    fi
+else
+    echo "pre-push: regen drift check skipped (generated-artifacts.tsv or the regen script is absent)" >&2
+fi
 
 exit 0
