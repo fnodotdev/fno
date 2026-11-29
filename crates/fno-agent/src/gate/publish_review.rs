@@ -137,6 +137,9 @@ pub struct Answer {
     pub review_decision: Option<String>,
     pub stderr: Option<String>,
     pub receipt: String,
+    /// The posted review's `html_url`, parsed from the bot POST response.
+    /// None on every skip and failure.
+    pub review_url: Option<String>,
 }
 
 fn receipt(status: &str, reason: &str) -> String {
@@ -163,6 +166,7 @@ impl Answer {
             event: None,
             review_decision: None,
             stderr: None,
+            review_url: None,
         }
     }
 
@@ -183,6 +187,7 @@ impl Answer {
             "reason": self.reason,
             "event": self.event,
             "review_decision": self.review_decision,
+            "review_url": self.review_url,
             "stderr": self.stderr,
             "receipt": self.receipt,
             "exit": self.exit(),
@@ -502,6 +507,10 @@ pub struct RoundAnswer {
     /// never blocking the review post above. None when there was nothing to
     /// anchor (zero findings, or the review post itself never landed).
     pub inline_posted: Option<usize>,
+    /// The posted review's `html_url`, parsed from the POST response. The
+    /// link the reviewed-at surface reads from the journal row this gate
+    /// appends on a landed round; None on every skip and failure.
+    pub review_url: Option<String>,
 }
 
 impl RoundAnswer {
@@ -518,6 +527,7 @@ impl RoundAnswer {
             reason: reason.into(),
             findings: Vec::new(),
             inline_posted: None,
+            review_url: None,
         }
     }
 
@@ -529,6 +539,7 @@ impl RoundAnswer {
             "reason": self.reason,
             "findings": self.findings,
             "inline_posted": self.inline_posted,
+            "review_url": self.review_url,
             "receipt": round_receipt(self.status, &self.reason),
         })
     }
@@ -771,6 +782,17 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     if !out.ok {
         return failed_round_answer(&out, "POST review", &reviewed_head, &pr_head, findings);
     }
+    // The response JSON carries the new review's `html_url`. The link is the
+    // deliverable (the reviewed-at line reads it from the journal row this
+    // gate appends below), so a body without it is a lost link, not a lost
+    // review - the POST already landed.
+    let review_url: Option<String> = serde_json::from_str::<Value>(out.stdout.trim())
+        .ok()
+        .and_then(|v| {
+            v.get("html_url")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
     let status = if reviewed_head == pr_head {
         "posted"
     } else {
@@ -798,7 +820,46 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     )
     .with_findings(findings);
     answer.inline_posted = inline_posted;
+    answer.review_url = review_url;
+    journal_round_review(
+        journals,
+        branch,
+        &reviewed_head,
+        &pr_head,
+        number,
+        answer.review_url.as_deref(),
+    );
     answer
+}
+
+/// The posted round's link row, appended to the same events journal the
+/// attestation rows live in. `review_summary` reads it back to link the
+/// reviewed-at line; a lost row costs the link, never the review.
+fn journal_round_review(
+    journals: &[PathBuf],
+    branch: &str,
+    reviewed_head: &str,
+    pr_head: &str,
+    number: u64,
+    review_url: Option<&str>,
+) {
+    let Some(url) = review_url else {
+        return;
+    };
+    let row = json!({
+        "branch": branch,
+        "head_sha": reviewed_head,
+        "pr_head": pr_head,
+        "pr_number": number,
+        "review_url": url,
+        "source": "publish_round",
+    });
+    for path in journals {
+        let journal = crate::loop_runtime::Journal::new_raw(path.clone(), path);
+        if let Err(error) = journal.append("review_posted", row.clone()) {
+            eprintln!("publish-review: review_posted row lost: {error}");
+        }
+    }
 }
 
 impl RoundAnswer {
@@ -1037,6 +1098,13 @@ pub fn publish(payload: &Value, gh: &dyn Gh, env: &dyn Fn(&str) -> Option<String
         a.stderr = Some(out.stderr.trim().to_string());
         return answer_with_event(a, event);
     }
+    let bot_review_url: Option<String> = serde_json::from_str::<Value>(out.stdout.trim())
+        .ok()
+        .and_then(|v| {
+            v.get("html_url")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
 
     // 7. Read back what GitHub actually recorded. Load-bearing, not
     //    decoration: the readback is the only honest answer to "did it land
@@ -1079,6 +1147,7 @@ pub fn publish(payload: &Value, gh: &dyn Gh, env: &dyn Fn(&str) -> Option<String
         event: Some(event),
         stderr: None,
         receipt: String::new(),
+        review_url: bot_review_url,
         reason: format!("posted {event} as {identity} on #{number} (reviewDecision={decision})"),
     };
     a.receipt = receipt("posted", &a.reason);
@@ -1621,5 +1690,82 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(calls.len(), 2);
         assert!(calls.iter().all(|c| !c.contains(&"-X".to_string())));
+    }
+
+    /// The posted round carries its own link: the POST response's html_url
+    /// lands on the answer and one review_posted row lands in the journal,
+    /// so the reviewed-at surface can link the review it just posted.
+    #[test]
+    fn a_posted_round_journals_the_review_url() {
+        let dir = temp_repo("round-url");
+        let journal = dir.join("events.jsonl");
+        std::fs::write(
+            &journal,
+            "{\"type\":\"review_attestation\",\"ts\":\"2026-11-07T10:00:00Z\",\"data\":{\"reviewer\":\"code-review\",\"head_sha\":\"head1\",\"verdict\":\"pass\",\"branch\":\"feat/x\",\"findings\":[]}}\n",
+        )
+        .unwrap();
+        let view = GhOut {
+            ok: true,
+            code: 0,
+            stdout: r#"{"number": 931, "headRefOid": "head1", "headRefName": "feat/x", "url": "https://github.com/o/r/pull/931"}"#.to_string(),
+            stderr: String::new(),
+        };
+        let list = GhOut {
+            ok: true,
+            code: 0,
+            stdout: "[]".to_string(),
+            stderr: String::new(),
+        };
+        let post = GhOut {
+            ok: true,
+            code: 0,
+            stdout:
+                r#"{"id": 1, "html_url": "https://github.com/o/r/pull/931#pullrequestreview-1"}"#
+                    .to_string(),
+            stderr: String::new(),
+        };
+        let fake = GhFake::new(vec![view, list, post]);
+        let answer = publish_round(
+            &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
+            &fake,
+            &[journal.clone()],
+        );
+        assert_eq!(answer.status, "posted");
+        assert_eq!(
+            answer.review_url.as_deref(),
+            Some("https://github.com/o/r/pull/931#pullrequestreview-1")
+        );
+        let rows: Vec<Value> = std::fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .filter(|v| v.get("type").and_then(Value::as_str) == Some("review_posted"))
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let data = &rows[0]["data"];
+        assert_eq!(
+            data.get("review_url").and_then(Value::as_str),
+            Some("https://github.com/o/r/pull/931#pullrequestreview-1")
+        );
+        assert_eq!(data.get("branch").and_then(Value::as_str), Some("feat/x"));
+        assert_eq!(data.get("head_sha").and_then(Value::as_str), Some("head1"));
+    }
+
+    /// The withhold arm: a skip never invents a link and never appends a row.
+    #[test]
+    fn a_round_skip_journals_nothing() {
+        let dir = temp_repo("round-url-skip");
+        let journal = dir.join("events.jsonl");
+        std::fs::write(&journal, "not json\n").unwrap();
+        let fake = GhFake::new(vec![]);
+        let answer = publish_round(
+            &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
+            &fake,
+            &[journal.clone()],
+        );
+        assert_eq!(answer.status, "skipped");
+        assert!(answer.review_url.is_none());
+        let text = std::fs::read_to_string(&journal).unwrap();
+        assert!(!text.contains("review_posted"));
     }
 }
