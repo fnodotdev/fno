@@ -107,3 +107,39 @@ def test_ac3_err_unknown_stage_exits_1():
         )
         combined = result.stdout + result.stderr
         assert "foo" in combined.lower(), f"Expected 'foo' in output. Got:\n{combined}"
+
+
+def test_column_zero_block_pin_validates():
+    """AC-column-zero: a block pin with items AT the key's indent (column-zero, the
+    shape the frontmatter codec reads) validates, its sibling `surface:` list
+    is never read as stages, and a following `word:`-content item (the parent
+    list's next mapping entry) ends the block instead of being named."""
+    with tempfile.TemporaryDirectory() as tmp:
+        plan_path = Path(tmp) / "col0-plan.md"
+        _make_plan(plan_path, "")
+        with plan_path.open("a") as f:
+            f.write(
+                "\n    impeccable_stages:\n    - clarify\n    - harden\n"
+                "    surface:\n    - src/a.rs\n"
+            )
+        result = _run_validator(plan_path)
+
+        assert result.returncode == 0, (
+            f"Expected exit 0 for a column-zero block pin.\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+        assert "unknown stage" not in result.stdout, result.stdout
+        assert "is empty" not in result.stdout, result.stdout
+
+        marker_path = Path(tmp) / "marker-plan.md"
+        _make_plan(marker_path, "")
+        with marker_path.open("a") as f:
+            f.write(
+                "\n  impeccable_stages:\n  - clarify\n  - id: '2.2'\n"
+                "    title: next task\n"
+            )
+        result = _run_validator(marker_path)
+
+        assert "unknown stage 'id:2.2'" not in (result.stdout + result.stderr), (
+            result.stdout + result.stderr
+        )

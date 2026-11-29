@@ -2048,21 +2048,35 @@ _check_impeccable_stages_in_file() {
         # Collect continuation lines that start with optional whitespace + "- "
         local block_entries=()
         while IFS= read -r cont_line; do
-            # A new top-level key or blank line without leading spaces ends the block
-            if [[ "$cont_line" =~ ^[^[:space:]] || -z "$cont_line" ]]; then
+            # A blank line without leading spaces ends the block
+            if [[ -z "$cont_line" ]]; then
                 break
             fi
-            # A line indented no deeper than the key belongs to the key's
-            # parent (a task's own `surface:` list, the next task's `- id:`).
             local cont_trim="${cont_line#"${cont_line%%[![:space:]]*}"}"
-            if (( ${#cont_line} - ${#cont_trim} <= key_indent )); then
-                break
-            fi
-            # Only accept lines that are a list item under this key
-            if [[ "$cont_line" =~ ^[[:space:]]+-[[:space:]] ]]; then
+            local cont_indent=$(( ${#cont_line} - ${#cont_trim} ))
+            # Only lines that are a list item under this key collect. A
+            # column-zero item sits AT the key's indent (the shape the
+            # frontmatter codec reads: `key:` then `- item`, kill_criteria),
+            # so the bound is `<` not `<=`.
+            if [[ "$cont_line" =~ ^[[:space:]]*-[[:space:]] ]]; then
                 local entry
-                entry=$(echo "$cont_line" | sed 's/^[[:space:]]*-[[:space:]]*//' | tr -d ' ')
-                block_entries+=("$entry")
+                entry=$(echo "$cont_line" | sed 's/^[[:space:]]*-[[:space:]]*//')
+                # `word:` content is the parent list's next mapping entry
+                # (`- id: '1.2'`), never a stage; it ends the block the way
+                # the pre-bound parser's flood did.
+                if [[ "$entry" =~ ^[A-Za-z_][A-Za-z0-9_-]*: ]]; then
+                    break
+                fi
+                if (( cont_indent < key_indent )); then
+                    break
+                fi
+                block_entries+=("$(echo "$entry" | tr -d ' ')")
+                continue
+            fi
+            # Any other line indented no deeper than the key is a sibling key
+            # (a task's own `surface:`) - the block ends there.
+            if (( cont_indent <= key_indent )); then
+                break
             fi
         done < <(tail -n +"$((key_lineno + 1))" "$phase_file")
 
