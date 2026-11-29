@@ -116,6 +116,11 @@ fn a_round_skip_journals_nothing() {
         stderr: "gh-fake: the view refuses".to_string(),
     };
     let fake = GhFake::new(vec![fail]);
+    // The store family is shared, so emptiness is not the observable: the
+    // skip appends nothing, and the row count must not move.
+    let before = fno_agent::runtime::event_store::journal_text(&journal, &["review_posted"])
+        .lines()
+        .count();
     let answer = publish_round(
         &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
         &fake,
@@ -123,8 +128,10 @@ fn a_round_skip_journals_nothing() {
     );
     assert_eq!(answer.status, "skipped");
     assert!(answer.review_url.is_none());
-    let text = fno_agent::runtime::event_store::journal_text(&journal, &["review_posted"]);
-    assert!(text.trim().is_empty());
+    let after = fno_agent::runtime::event_store::journal_text(&journal, &["review_posted"])
+        .lines()
+        .count();
+    assert_eq!(after, before);
 }
 
 fn posted_row(branch: &str, head: &str, url: &str) -> String {
