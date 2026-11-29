@@ -232,6 +232,10 @@ fn main() {
     }
 }
 
+/// Set on the re-exec'd image so it drops both variables and never re-execs.
+#[cfg(target_os = "macos")]
+const REEXEC: &str = "FNO_DAEMON_NANO_REEXEC";
+
 /// libmalloc's nano zone serves blocks of 256 bytes and less, and keeps every
 /// page it freed resident until the kernel needs it. Bursts of small JSON
 /// nodes held `ps` rss at 3 to 11 GB while phys_footprint read 0.2 to 1.8 GB,
@@ -243,15 +247,13 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn nano_zone_off() {
     use std::os::unix::process::CommandExt;
-    const ZONE: &str = "MallocNanoZone";
-    const REEXEC: &str = "FNO_DAEMON_NANO_REEXEC";
     // Runs first in main, before any thread exists, so env writes are sound.
     if std::env::var_os(REEXEC).is_some() {
         std::env::remove_var(REEXEC);
-        std::env::remove_var(ZONE);
+        std::env::remove_var("MallocNanoZone");
         return;
     }
-    if std::env::var_os(ZONE).is_some() {
+    if std::env::var_os("MallocNanoZone").is_some() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -262,7 +264,11 @@ fn nano_zone_off() {
     if let Some(arg0) = argv.next() {
         cmd.arg0(arg0);
     }
-    let error = cmd.args(argv).env(ZONE, "0").env(REEXEC, "1").exec();
+    let error = cmd
+        .args(argv)
+        .env("MallocNanoZone", "0")
+        .env(REEXEC, "1")
+        .exec();
     eprintln!(
         "fno-agent-daemon: re-exec with the nano zone off failed ({error}); running with it on"
     );
