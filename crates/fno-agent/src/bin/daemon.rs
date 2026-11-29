@@ -19,6 +19,7 @@ use fno_agent::pid::Pid;
 use std::time::Duration;
 
 fn main() {
+    nano_zone_off();
     fno_agent::legacy_env::adopt();
     fno_agent::chokepoint_events::install();
     // `version [--json]`: report the baked-in build rev so `fno doctor update` can
@@ -236,6 +237,45 @@ fn main() {
 /// matched earlier and never reach here. A dangling `--home` stays legal
 /// (env-only start, as before). The flag and its value travel through the
 /// same walk, so the gate's accept set and the home extract cannot drift.
+/// libmalloc's nano zone serves blocks of 256 bytes and less, and keeps every
+/// page it freed resident until the kernel needs it. Bursts of small JSON
+/// nodes held `ps` rss at 3 to 11 GB while phys_footprint read 0.2 to 1.8 GB,
+/// and `malloc_zone_pressure_relief` returns none of those pages. libmalloc
+/// reads `MallocNanoZone` once, at process start, so the daemon re-execs
+/// itself once with the zone off. The second image drops the variable again,
+/// so the workers and tools it spawns start with the default. A value the
+/// operator set is left alone.
+#[cfg(target_os = "macos")]
+fn nano_zone_off() {
+    use std::os::unix::process::CommandExt;
+    const ZONE: &str = "MallocNanoZone";
+    const REEXEC: &str = "FNO_DAEMON_NANO_REEXEC";
+    // Runs first in main, before any thread exists, so env writes are sound.
+    if std::env::var_os(REEXEC).is_some() {
+        std::env::remove_var(REEXEC);
+        std::env::remove_var(ZONE);
+        return;
+    }
+    if std::env::var_os(ZONE).is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut argv = std::env::args_os();
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(arg0) = argv.next() {
+        cmd.arg0(arg0);
+    }
+    let error = cmd.args(argv).env(ZONE, "0").env(REEXEC, "1").exec();
+    eprintln!(
+        "fno-agent-daemon: re-exec with the nano zone off failed ({error}); running with it on"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+fn nano_zone_off() {}
+
 fn parse_daemon_args(args: &[String]) -> (Option<String>, Option<&str>) {
     let mut home = None;
     let mut it = args.iter();
