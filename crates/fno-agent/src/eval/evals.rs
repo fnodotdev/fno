@@ -29,6 +29,7 @@ pub fn run(args: &[String]) -> i32 {
     let rest = &args[1..];
     match sub.as_str() {
         "trend" => crate::evals_trend::run_evals_trend(&trend_argv(rest, "trend")),
+        "report" if rest.iter().any(|a| a == "--dashboard") => crate::evals_dashboard::run(rest),
         "report" if rest.iter().any(|a| a == "--decay" || a == "--weekly") => {
             crate::evals_weekly::command(rest)
         }
