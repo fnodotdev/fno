@@ -239,13 +239,14 @@ impl ProbeCapture {
             return String::new();
         }
         const TAIL_BYTES: usize = 2000;
-        let mut start = buf.len().saturating_sub(TAIL_BYTES);
-        if start > 0 {
-            if let Some(pos) = buf[start..].iter().position(|&b| b == b'\n') {
-                start += pos + 1;
+        let skip = buf.len().saturating_sub(TAIL_BYTES);
+        let mut window: &[u8] = buf.get(skip..).unwrap_or(&[]);
+        if skip > 0 {
+            if let Some(pos) = window.iter().position(|&b| b == b'\n') {
+                window = buf.get(skip + pos + 1..).unwrap_or(&[]);
             }
         }
-        let text = String::from_utf8_lossy(&buf[start..]).replace('\r', "");
+        let text = String::from_utf8_lossy(window).replace('\r', "");
         let joined = text.lines().collect::<Vec<_>>().join(" | ");
         if joined.is_empty() {
             String::new()
