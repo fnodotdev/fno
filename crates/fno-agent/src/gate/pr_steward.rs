@@ -1194,6 +1194,13 @@ mod tests {
         })
     }
 
+    // Body override without the panicking Value index: the clippy ratchet
+    // refuses new indexing_slicing keys, and a non-object row must fail loud.
+    fn set_body(row: &mut Value, body: &str) {
+        let obj = row.as_object_mut().expect("pull_row builds an object");
+        obj.insert("body".to_string(), serde_json::json!(body));
+    }
+
     fn verdict_json(verdict: &str, question: &str) -> String {
         serde_json::json!({
             "verdict": verdict,
@@ -1570,7 +1577,7 @@ mod tests {
             "outside-intake (x-zzzz)\tOutside issue o/r#7 (PR #7 by someone)\tin_progress"
                 .to_string();
         let mut pr117 = pull_row(117, true);
-        pr117["body"] = serde_json::json!("Fixes the crash. Closes #7");
+        set_body(&mut pr117, "Fixes the crash. Closes #7");
         write_stage(&dir, SLUG, 117, r#"{"stage":"asked_issue"}"#);
         assert_eq!(run_pass(&io, &cwd, &[pr117], false), "steward_intaken");
         let st = read_stage(&dir, SLUG, 117);
@@ -1602,7 +1609,7 @@ mod tests {
         // Second PR: intake lands; the token must still name the failure.
         io.gh.borrow_mut().push_back(Ok(issue_row(7).to_string()));
         let mut pr118 = pull_row(118, true);
-        pr118["body"] = serde_json::json!("Closes #7");
+        set_body(&mut pr118, "Closes #7");
         write_stage(&dir, SLUG, 118, r#"{"stage":"asked_issue"}"#);
         let pages = vec![pull_row(119, true), pr118];
         assert_eq!(
