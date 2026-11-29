@@ -556,12 +556,14 @@ dual_owner_kinds = {
     "lead_spawned_successor",
     "lead_wake_refused",
     "lead_woken",
-    # backlog_refused_trimmed + page_relief_done: the daemon's share-repair
-    # and freed-page arms are the one writers; schema.yaml carries them for
-    # the validator and `doctor event find`, the way session_registered
+    # backlog_refused_trimmed + daemon_memory_step: the daemon's share-repair
+    # and memory-step arms are the one writers; page_relief_done has no
+    # writer left and stays so stored rows parse. schema.yaml carries them
+    # for the validator and `doctor event find`, the way session_registered
     # above does.
     "backlog_refused_trimmed",
     "page_relief_done",
+    "daemon_memory_step",
     # consult_call + first_check_notice: the worker consult command and the
     # first-check sweep are the one emitters; schema.yaml carries them for
     # the validator and `doctor event find`, the way session_registered

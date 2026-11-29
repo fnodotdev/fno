@@ -1443,7 +1443,7 @@ event_types:
     consumers: [operator]
 
   - name: page_relief_done
-    description: "The daemon's freed-page return arm ran malloc_zone_pressure_relief: resident size the kernel reported before and after, and how many malloc zones the pass relieved. Fires at most once a minute and only above the 160 MB resident threshold, so a quiet daemon never emits it."
+    description: "Retired: the daemon's freed-page return arm ran malloc_zone_pressure_relief and recorded resident size before and after. No writer remains; 35,029 passes never cut resident size, because the nano zone's freed pages are not free ranges. The type stays so stored rows still parse until they expire."
     sources: [daemon]
     data:
       required: [rss_kb_before, rss_kb_after, zones]
@@ -1457,6 +1457,36 @@ event_types:
         zones:
           type: integer
           description: "Malloc zones the pass relieved."
+    consumers: [operator]
+
+  - name: daemon_memory_step
+    retention: telemetry
+    description: "The daemon's own phys_footprint or lifetime peak rose by 64 MiB or more between two 5 s fleet ticks. first_fired names the arm whose first fire landed in the tick before, during the one-arm-per-tick warm-up; null on the first reading means startup work before any arm. over names the first field past the daemon memory bound (footprint 512 MiB, peak 1 GiB, rss 1.5 GiB) and is absent while all are within it."
+    sources: [daemon]
+    data:
+      required: [footprint_mb_before, footprint_mb, peak_mb_before, peak_mb, rss_mb, first_fired]
+      properties:
+        footprint_mb_before:
+          type: integer
+          description: "phys_footprint at the previous tick, in MiB."
+        footprint_mb:
+          type: integer
+          description: "phys_footprint now, in MiB."
+        peak_mb_before:
+          type: integer
+          description: "Lifetime peak phys_footprint at the previous tick, in MiB."
+        peak_mb:
+          type: integer
+          description: "Lifetime peak phys_footprint now, in MiB."
+        rss_mb:
+          type: integer
+          description: "Resident size now, in MiB (what ps -o rss reads)."
+        first_fired:
+          type: [string, "null"]
+          description: "The fleet arm whose first fire landed in the previous tick, or null."
+        over:
+          type: object
+          description: "The first field past the bound: field, value_mb, limit_mb."
     consumers: [operator]
 
   - name: backlog_done_forced
