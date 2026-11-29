@@ -482,6 +482,11 @@ mod tests {
     }
 
     #[test]
+    fn all_contracts_in_one_declaration() {
+        exit_grader_sees_the_shared_cargo_target_dir();
+        a_failing_exit_still_grades_failed_with_the_code();
+    }
+
     fn exit_grader_sees_the_shared_cargo_target_dir() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("target-env");
@@ -495,7 +500,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_failing_exit_still_grades_failed_with_the_code() {
         let dir = tempfile::tempdir().unwrap();
         let r = grade_exit(&exit_check("false", 0), dir.path(), 30, None, None);
