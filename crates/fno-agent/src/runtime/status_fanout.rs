@@ -2092,7 +2092,7 @@ mod tests {
         ))
         .expect("a scoped lead-mail row must load");
         assert_eq!(ok.scope.as_deref(), Some("fnh,fno"));
-        assert_eq!(ok.events.len(), 0);
+        assert_eq!(ok.events.len(), 1);
     }
 
     #[test]
