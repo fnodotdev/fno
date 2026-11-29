@@ -15,6 +15,9 @@
 set -u
 
 PROTECTED=("main" "master" "develop" "dev")
+ZEROS="0000000000000000000000000000000000000000"
+drift_base=""
+drift_head=""
 
 refuse() {
     # $1 = destination ref as git named it, $2 = protected branch it writes
@@ -37,29 +40,59 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     for b in "${PROTECTED[@]}"; do
         [ "$dest" = "$b" ] && { refuse "$remote_ref" "$dest"; exit 1; }
     done
+    # The first branch-write line carries the commit range this push
+    # introduces. A deletion (all-zero local sha) introduces nothing; a new
+    # branch (all-zero remote sha) introduces the whole tree, so its base is
+    # the empty tree. Multi-ref pushes judge the first range only.
+    if [ -z "$drift_base" ] && [ "$local_sha" != "$ZEROS" ]; then
+        if [ "$remote_sha" = "$ZEROS" ]; then
+            drift_base="$(git hash-object -t tree /dev/null)"
+        else
+            drift_base="$remote_sha"
+        fi
+        drift_head="$local_sha"
+    fi
 done
 
 # Generated-copy drift gate: a generated copy that lags its source panics
 # build.rs in CI, one full red run per miss, and a script's own file writes
-# are invisible to the PreToolUse gate that guards edits. This check rebuilds
-# every tractable copy in memory: it never compiles, so it stays inside the
-# no-compile pre-push rule beside cargo fmt --check and
-# scripts/ci/check-file-budget.sh. Skipped loudly, never failed, when the
-# manifest, the script or a YAML-capable interpreter is missing; CI's
-# build.rs panic remains the backstop.
+# are invisible to the PreToolUse gate that guards edits. The check rebuilds
+# every tractable copy in memory and runs only when the pushed range touches
+# a path the manifest tracks, copy or source side: the commit that edits a
+# source is the one that must carry its regenerated twin, and an unrelated
+# push stays unblocked even when the tree holds unrelated work-in-progress
+# drift. It never compiles, so it stays inside the no-compile pre-push rule
+# beside cargo fmt --check and scripts/ci/check-file-budget.sh. Skipped
+# loudly, never failed, when the manifest, the script or a YAML-capable
+# interpreter is missing; CI's build.rs panic remains the backstop.
 if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; then
-    pyrun=""
-    if python3 -c 'import yaml' >/dev/null 2>&1; then
-        pyrun="python3"
-    elif command -v uv >/dev/null 2>&1; then
-        pyrun="uv run --no-project --with pyyaml python3"
+    needs_check=""
+    if [ -n "$drift_base" ]; then
+        changed="$(git diff --name-only "$drift_base" "$drift_head" 2>/dev/null)" || changed=""
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            while IFS=$'\t' read -r glob source _regen; do
+                case "$f" in
+                    $glob|$source) needs_check="1"; break ;;
+                esac
+            done < generated-artifacts.tsv
+            if [ -n "$needs_check" ]; then break; fi
+        done <<< "$changed"
     fi
-    if [ -z "$pyrun" ]; then
-        echo "pre-push: regen drift check skipped (no PyYAML and no uv)" >&2
-    elif ! $pyrun scripts/regen-generated-copies.py --check; then
-        echo "PUSH BLOCKED: a generated copy is out of step with its source." >&2
-        echo "Regenerate with the printed command, commit, and push again." >&2
-        exit 1
+    if [ -n "$needs_check" ]; then
+        pyrun=""
+        if python3 -c 'import yaml' >/dev/null 2>&1; then
+            pyrun="python3"
+        elif command -v uv >/dev/null 2>&1; then
+            pyrun="uv run --no-project --with pyyaml python3"
+        fi
+        if [ -z "$pyrun" ]; then
+            echo "pre-push: regen drift check skipped (no PyYAML and no uv)" >&2
+        elif ! $pyrun scripts/regen-generated-copies.py --check; then
+            echo "PUSH BLOCKED: a generated copy is out of step with its source." >&2
+            echo "Regenerate with the printed command, commit, and push again." >&2
+            exit 1
+        fi
     fi
 else
     echo "pre-push: regen drift check skipped (generated-artifacts.tsv or the regen script is absent)" >&2

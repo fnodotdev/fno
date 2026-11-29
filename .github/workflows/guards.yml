@@ -256,6 +256,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/test_regen_generated_copies.sh
 
+      # The pre-push gate selftest: the destination refusals and the
+      # generated-copy drift leg the gate runs beside them.
+      - name: Pre-push gate tests (destination + drift leg)
+        if: ${{ !cancelled() }}
+        run: bash tests/hooks/test_pre_push_destination_gate.sh
+
       # x-3d21 R4/R5: a state path built by hand consults nothing, so no env
       # pin, guard or refusal can reach it. The ratchet fails in BOTH
       # directions - a new hand-built path, and a baselined line whose site was
