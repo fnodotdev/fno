@@ -84,7 +84,10 @@ fn a_posted_round_journals_the_review_url() {
         .filter(|v| v.pointer("/type").and_then(Value::as_str) == Some("review_posted"))
         .collect();
     assert_eq!(rows.len(), 1);
-    let data = &rows[0]["data"];
+    let data = rows
+        .first()
+        .and_then(|v| v.get("data"))
+        .expect("the posted row carries data");
     assert_eq!(
         data.pointer("/review_url").and_then(Value::as_str),
         Some("https://github.com/o/r/pull/931#pullrequestreview-1")
