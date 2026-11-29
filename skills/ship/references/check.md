@@ -379,9 +379,7 @@ gh api "repos/$OWNER/$REPO/pulls/$PR_NUMBER/comments" \
 - **Failure surfaced, never swallowed:** if a reply POST fails, report it and
   do NOT count the finding as addressed - the loop will keep blocking on it,
   and silently claiming success would strand the session.
-- **Scope:** findings of any severity gate the loop: a P2/medium
-  reply is owed like a P1's, and so is an answer to a human reviewer's or a
-  configured lane identity's inline comment.
+- **Scope:** findings of any severity gate the loop: a P2/medium reply is owed like a P1's, and so is an answer to a human reviewer's or a configured lane identity's inline comment.
 - **Local findings:** the review lane's findings live on real PR comment threads, so they use the same in-thread reply path as any reviewer; never invent a thread for one.
 - **Historical marker idempotency:** for every fixed or declined finding carrying a legacy `<!-- fno-sigma-disposition id=$STABLE_ID head=$PR_HEAD -->` marker, include that marker beside its disposition in the consolidated response; later checks consume the durable marker and exclude that stable id instead of implementing it again.
 - The reply must be in-thread (`in_reply_to`), not a new top-level comment:
