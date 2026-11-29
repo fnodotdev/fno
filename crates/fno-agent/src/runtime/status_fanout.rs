@@ -2012,7 +2012,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ── lead-mail sink (x-0f12) ────────────────────────────────
+    // ── lead-mail sink tests ───────────────────────────────────
 
     /// Recording fake for the lead-mail seam, the `HttpPost` shape: the
     /// closure handed to dispatch_event only forwards into it.
