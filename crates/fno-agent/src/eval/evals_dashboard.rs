@@ -128,11 +128,8 @@ fn render(
 
     let mut out = String::new();
     out.push_str("evals dashboard\n");
-    let today = day(now);
     match days {
-        Some(d) => out.push_str(&format!(
-            "window: last {d} days from {today} ({dropped} rows outside the window dropped)\n"
-        )),
+        Some(d) => out.push_str(&format!("window: last {d} days from {} ({dropped} rows outside the window dropped)\n", day(now)));
         None => out.push_str("window: all rows\n"),
     }
     out.push_str(&format!(
