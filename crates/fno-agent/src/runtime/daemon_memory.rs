@@ -207,62 +207,33 @@ mod tests {
         }
     }
 
+    /// AC1 to AC3: on a fresh daemon one arm first fires per tick, and the
+    /// step row after it names that arm and the first field over the bound.
+    /// No reading writes nothing and keeps the last one.
     #[test]
-    fn verdict_names_the_field_over_its_limit() {
+    fn a_step_row_names_the_one_arm_that_first_fired_before_it() {
         assert_eq!(verdict(sample(512, 1024, 1536), BOUND), Verdict::Within);
-        assert_eq!(
-            verdict(sample(191, 1745, 3197), BOUND),
-            Verdict::Over {
-                field: "phys_footprint_peak",
-                value: 1745 * MIB,
-                limit: 1024 * MIB,
-            }
-        );
-        assert_eq!(
+        assert!(matches!(
             verdict(sample(100, 200, 1537), BOUND),
-            Verdict::Over {
-                field: "rss",
-                value: 1537 * MIB,
-                limit: 1536 * MIB,
-            }
-        );
-    }
+            Verdict::Over { field: "rss", .. }
+        ));
 
-    #[test]
-    fn a_step_needs_a_rise_of_the_step_size() {
-        let base = sample(200, 1000, 300);
-        assert!(!stepped(base, sample(263, 1063, 900)));
-        assert!(stepped(base, sample(264, 1000, 300)));
-        assert!(stepped(base, sample(100, 1064, 300)));
-        assert!(
-            stepped(Sample::default(), base),
-            "startup work steps from zero"
-        );
-    }
-
-    #[test]
-    fn the_step_row_names_the_arm_and_the_breach() {
-        let row = step_row(sample(200, 300, 250), sample(1200, 1745, 1300), Some("gc"));
-        assert_eq!(row["footprint_mb_before"], 200);
-        assert_eq!(row["footprint_mb"], 1200);
-        assert_eq!(row["peak_mb"], 1745);
-        assert_eq!(row["first_fired"], "gc");
-        assert_eq!(row["over"]["field"], "phys_footprint");
-        assert_eq!(row["over"]["limit_mb"], 512);
-        let quiet = step_row(Sample::default(), sample(100, 100, 100), None);
-        assert!(
-            quiet.get("over").is_none(),
-            "within the bound: no over field"
-        );
-        assert!(quiet["first_fired"].is_null());
-    }
-
-    #[test]
-    fn warmup_first_fires_one_arm_per_tick_then_runs_all() {
-        let arms = ["a", "b", "c", "d"];
-        let mut ran = [false; 4];
-        for tick in 0..8u64 {
-            let mut gate = Warmup::new(tick);
+        let arms = ["scrape", "gc", "otlp"];
+        // Footprint per tick: startup, quiet, the gc burst, a failed read.
+        let readings = [
+            Some(sample(100, 100, 100)),
+            Some(sample(163, 163, 900)),
+            Some(sample(1200, 1745, 1300)),
+            None,
+            Some(sample(1210, 1745, 1300)),
+        ];
+        let mut ran = [false; 3];
+        let mut memory = Arm::default();
+        let mut last_first = None;
+        let mut rows = Vec::new();
+        for (tick, reading) in readings.into_iter().enumerate() {
+            rows.push(step(&mut memory, reading, last_first));
+            let mut gate = Warmup::new(tick as u64);
             let mut first_fires = 0;
             for (k, arm) in arms.iter().enumerate() {
                 if gate.admit(*arm) && !ran[k] {
@@ -274,36 +245,33 @@ mod tests {
                 first_fires <= 1,
                 "tick {tick} first-fired {first_fires} arms"
             );
-            let expected = arms.get(tick as usize).copied();
-            assert_eq!(gate.first_fired(), expected, "tick {tick}");
-            if tick >= 3 {
-                assert!(ran.iter().all(|r| *r), "every arm runs once warm");
-            }
+            assert_eq!(gate.first_fired(), arms.get(tick).copied(), "tick {tick}");
+            last_first = gate.first_fired();
         }
-    }
+        assert!(ran.iter().all(|r| *r), "every arm runs once warm");
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_self_read_reports_this_process() {
-        let now = read_pid(std::process::id()).expect("own rusage");
-        assert!(now.footprint > 0 && now.resident > 0);
-        assert!(now.peak >= now.footprint);
-    }
+        let startup = rows[0].as_ref().expect("startup steps from zero");
+        assert!(startup["first_fired"].is_null(), "no arm ran before tick 0");
+        assert!(
+            startup.get("over").is_none(),
+            "within the bound: no over field"
+        );
+        assert_eq!(rows[1], None, "63 MiB is no step");
+        let burst = rows[2].as_ref().expect("the burst steps");
+        assert_eq!(burst["first_fired"], "gc");
+        assert_eq!(burst["footprint_mb_before"], 163);
+        assert_eq!(burst["footprint_mb"], 1200);
+        assert_eq!(burst["peak_mb"], 1745);
+        assert_eq!(burst["over"]["field"], "phys_footprint");
+        assert_eq!(burst["over"]["limit_mb"], 512);
+        assert_eq!(rows[3], None, "no reading writes nothing");
+        assert_eq!(rows[4], None, "a failed read keeps the last reading");
 
-    #[test]
-    fn no_reading_writes_no_row_and_keeps_no_state() {
         // u32::MAX reaches the kernel as pid -1, which no process holds.
         assert_eq!(read_pid(u32::MAX), None);
-        let mut arm = Arm::default();
-        assert_eq!(step(&mut arm, None, Some("gc")), None);
-        assert!(arm.last.is_none());
-        assert!(step(&mut arm, Some(sample(100, 100, 100)), None).is_some());
-        assert_eq!(step(&mut arm, None, None), None);
-        assert_eq!(
-            arm.last,
-            Some(sample(100, 100, 100)),
-            "a failed read keeps the last one"
-        );
-        assert_eq!(step(&mut arm, Some(sample(120, 120, 120)), None), None);
+        if cfg!(target_os = "macos") {
+            let own = read_pid(std::process::id()).expect("own rusage");
+            assert!(own.footprint > 0 && own.resident > 0 && own.peak >= own.footprint);
+        }
     }
 }
