@@ -62,9 +62,9 @@ done
 # source is the one that must carry its regenerated twin, and an unrelated
 # push stays unblocked even when the tree holds unrelated work-in-progress
 # drift. It never compiles, so it stays inside the no-compile pre-push rule
-# beside cargo fmt --check and scripts/ci/check-file-budget.sh. Skipped
-# loudly, never failed, when the manifest, the script or a YAML-capable
-# interpreter is missing; CI's build.rs panic remains the backstop.
+# beside cargo fmt --check and scripts/ci/check-file-budget.sh. A repo
+# without the manifest is not this gate's repo and stays silent; the loud
+# skips live in the relay, and CI's build.rs panic remains the backstop.
 if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; then
     needs_check=""
     if [ -n "$drift_base" ]; then
@@ -88,8 +88,6 @@ if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; t
             exit 1
         fi
     fi
-else
-    echo "pre-push: regen drift check skipped (generated-artifacts.tsv or the regen script is absent)" >&2
 fi
 
 exit 0
