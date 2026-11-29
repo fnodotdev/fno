@@ -162,7 +162,9 @@ fn grade_exit(
             cmd.env("PATH", joined);
         }
     }
-    let tail = capture.as_ref().map(ProbeCapture::tail).unwrap_or_default();
+    // The tail is lazy: a green grade, the common case, reads no capture
+    // bytes at all.
+    let tail = || capture.as_ref().map(ProbeCapture::tail).unwrap_or_default();
     match spawn_wait_timeout(&mut cmd, timeout_s) {
         WaitOutcome::Done(code) => {
             let ok = i64::from(code) == check.expect;
@@ -170,7 +172,7 @@ fn grade_exit(
             let detail = if ok {
                 format!("exit: `{command}` -> {code} (want {want})")
             } else {
-                format!("exit: `{command}` -> {code} (want {want}){tail}")
+                format!("exit: `{command}` -> {code} (want {want}){}", tail())
             };
             CheckResult {
                 kind: "exit".into(),
@@ -181,12 +183,12 @@ fn grade_exit(
         WaitOutcome::TimedOut => CheckResult {
             kind: "exit".into(),
             passed: false,
-            detail: format!("exit: `{command}` timed out after {timeout_s}s{tail}"),
+            detail: format!("exit: `{command}` timed out after {timeout_s}s{}", tail()),
         },
         WaitOutcome::Failed(e) => CheckResult {
             kind: "exit".into(),
             passed: false,
-            detail: format!("exit: `{command}` failed to run: {e}{tail}"),
+            detail: format!("exit: `{command}` failed to run: {e}{}", tail()),
         },
     }
 }
@@ -601,6 +603,7 @@ mod tests {
         assert!(!r.passed);
         assert!(r.detail.contains("-> 1 (want 0)"), "{}", r.detail);
         assert!(r.detail.contains("tail:"), "{}", r.detail);
+        assert!(r.detail.contains("out-line"), "{}", r.detail);
         assert!(r.detail.contains("err-line"), "{}", r.detail);
         assert!(!r.detail.contains('\n'), "{}", r.detail);
     }
