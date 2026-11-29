@@ -80,7 +80,7 @@ fn a_posted_round_journals_the_review_url() {
     let rows: Vec<Value> = std::fs::read_to_string(&journal)
         .expect("the journal reads")
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|v| v.pointer("/type").and_then(Value::as_str) == Some("review_posted"))
         .collect();
     assert_eq!(rows.len(), 1);
