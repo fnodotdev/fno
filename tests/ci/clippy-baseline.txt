@@ -3290,8 +3290,6 @@ crates/fno-agent/src/eval/memory_groups.rs	clippy::indexing_slicing	assert_eq!(o
 crates/fno-agent/src/eval/memory_groups.rs	clippy::indexing_slicing	assert_eq!(out["spare_pool"]["mb"], 300.0);
 crates/fno-agent/src/eval/memory_groups.rs	clippy::indexing_slicing	assert_eq!(out["unread"], 1);
 crates/fno-agent/src/eval/memory_groups.rs	clippy::indexing_slicing	let line = out["line"].as_str().unwrap();
-crates/fno-agent/src/eval/memory_groups.rs	clippy::undocumented_unsafe_blocks	let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-crates/fno-agent/src/eval/memory_groups.rs	clippy::undocumented_unsafe_blocks	let result = unsafe {
 crates/fno-agent/src/eval/muse/host.rs	clippy::indexing_slicing	"approvalId": approval["approvalId"],
 crates/fno-agent/src/eval/muse/host.rs	clippy::indexing_slicing	"requirementId": approval["currentRequirementId"],
 crates/fno-agent/src/eval/muse/host.rs	clippy::indexing_slicing	if self.tracker.subs[&cid].envelope.is_some() {
@@ -8528,14 +8526,6 @@ crates/fno-agent/src/runtime/orphans.rs	clippy::undocumented_unsafe_blocks	let m
 crates/fno-agent/src/runtime/orphans.rs	clippy::undocumented_unsafe_blocks	let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
 crates/fno-agent/src/runtime/orphans.rs	clippy::undocumented_unsafe_blocks	let written = unsafe {
 crates/fno-agent/src/runtime/orphans.rs	clippy::undocumented_unsafe_blocks	unsafe { libc::getuid() }
-crates/fno-agent/src/runtime/page_relief.rs	clippy::let_underscore_must_use	let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon").emit(
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	let default = unsafe { malloc_default_zone() };
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	let mut task: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	let probe = unsafe { std::alloc::alloc(layout) };
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	let written = unsafe {
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	let zone = unsafe { malloc_zone_from_ptr(probe.cast()) };
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	unsafe { malloc_zone_pressure_relief(zone, 0) };
-crates/fno-agent/src/runtime/page_relief.rs	clippy::undocumented_unsafe_blocks	unsafe { std::alloc::dealloc(probe, layout) };
 crates/fno-agent/src/runtime/pane_claim.rs	clippy::indexing_slicing	entries[idx].mux = Some(new_mux.clone());
 crates/fno-agent/src/runtime/pane_claim.rs	clippy::indexing_slicing	entries[idx].short_id.clear();
 crates/fno-agent/src/runtime/pane_claim.rs	clippy::indexing_slicing	if entries[idx].mux.as_ref() == Some(&new_mux) {
@@ -11953,7 +11943,6 @@ crates/fno-app/src/chat/mod.rs	clippy::let_underscore_must_use	let _ = socket.se
 crates/fno-app/src/chat/mod.rs	clippy::let_underscore_must_use	let _ = tx.send(Msg::Ended);
 crates/fno-app/src/chat/view.rs	clippy::indexing_slicing	let (a, b) = (w[0], w[1]);
 crates/fno-app/src/chat/view.rs	clippy::too_many_lines	fn markdown(ix: usize, blocks: &[Block], color: u32, root: &Root) -> Div {
-crates/fno-app/src/grid.rs	clippy::let_underscore_must_use	let _ = line.paint(at, m.cell.height, window, cx);
 crates/fno-app/src/hq.rs	clippy::let_underscore_must_use	let _ = self.asks.send(Ask::Refresh);
 crates/fno-app/src/keys.rs	clippy::indexing_slicing	if &bytes[i..i + 3] != b"\\x1b[?" {
 crates/fno-app/src/keys.rs	clippy::indexing_slicing	match &bytes[start..end] {

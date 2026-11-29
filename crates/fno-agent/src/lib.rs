@@ -160,13 +160,13 @@ pub use runtime::{
     claude_roster, claude_sessions, claude_stream_entry, claude_supervisor,
     claude_transcript_paths, claude_vault, codex_converge, codex_fake_daemon, codex_inject,
     codex_store, codex_thread, codex_watch, compaction, consult, context_run, context_window,
-    convert, cutover, daemon, daemon_predecessor, discovered_sessions, disk_floor, disk_report,
-    drift, event_rules, event_store, events, events_limits, first_check, fleet_beacon, fleet_load,
-    fleet_state, fleet_task, fleet_workspace, footnote_harness, footnote_transcript,
+    convert, cutover, daemon, daemon_memory, daemon_predecessor, discovered_sessions, disk_floor,
+    disk_report, drift, event_rules, event_store, events, events_limits, first_check, fleet_beacon,
+    fleet_load, fleet_state, fleet_task, fleet_workspace, footnote_harness, footnote_transcript,
     footprint_cause, frames, gc, gc_claude_stop, gc_inventory, gc_native, gc_open_pr_guard,
     gc_sweep, gc_verify, grok_store, harness_beat, harness_daemon, harness_reader, heal, heal_pid,
-    heal_sweep, hook, identity, inbox_peers, install_drift, interrupt_classify, keep_mark,
-    lead_checkin, lead_checkin_blueprint, lead_checkin_lineup, lead_checkin_machine,
+    heal_sweep, hold_marker, hook, identity, inbox_peers, install_drift, interrupt_classify,
+    keep_mark, lead_checkin, lead_checkin_blueprint, lead_checkin_lineup, lead_checkin_machine,
     lead_checkin_orders, lead_escalation, lead_goal, lead_history, lead_hygiene, lead_lifecycle,
     lead_mail, lead_ops, lead_pushback, lead_reads, lead_rebind, lead_settle, lead_soul,
     lead_state, lead_term, lead_termination, lead_verdict_inputs, lead_wake, lead_wake_triggers,
@@ -178,8 +178,8 @@ pub use runtime::{
     mail_teach, mail_threads, manifest, manifest_lookup, mcp, native_adopt, notice_route,
     notify_dispatch, nudge, observer, opencode_serve, opencode_transcript, opencode_turn,
     operator_notice, operator_turns, operator_witness, org_board, org_fold, org_remote, org_rivals,
-    orphan_reap, orphans, osc, page_relief, pane_claim, pane_identity, pane_keeper, pane_loop,
-    pane_rebind, pane_relaunch, pane_stop, peek, pending_session_row, pi_transcript, process_owner,
+    orphan_reap, orphans, osc, pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind,
+    pane_relaunch, pane_stop, peek, pending_session_row, pi_transcript, process_owner,
     process_probe, project, provenance, question_stamp, quiet_retire, readiness, reap_release,
     reap_render, receipt, reclaim, recovery_sweep, reentry, register, registry_commands,
     registry_commit, registry_guard, registry_json, registry_read, registry_store, removals,
@@ -1155,6 +1155,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // The daemon trust-answer sweep: one row per attempt to answer a parked
     // codex folder-trust modal itself (daemon/sweeps.rs).
     "trust_prompt_answered",
+    // The in-process mux pane client met an unset FNO_MUX_DIR (mux_client.rs).
+    "mux_dir_unset",
     // The legacy shell-writer rendezvous sweep (daemon/shell_writers_sweep.rs):
     // the per-pass summary row and its pause-skip row.
     "shell_writers_sweep",
@@ -1182,9 +1184,11 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // dropped (backlog_share::announce_refused_trim). No reader replays a
     // refused batch, so the drop is forensic history only.
     "backlog_refused_trimmed",
-    // The freed-page return arm (page_relief.rs): resident size before and
-    // after malloc_zone_pressure_relief, and the zone count it covered.
+    // Retired with the freed-page arm; kept so stored rows still parse.
     "page_relief_done",
+    // The daemon's own memory rose by a step between two fleet ticks
+    // (daemon_memory.rs), naming the arm that first fired before it.
+    "daemon_memory_step",
     // Triage apply telemetry (the native triage engine): one row per
     // committed apply, carrying the applied counts, the priority moves and
     // the dropped-entry count.

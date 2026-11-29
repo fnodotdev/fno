@@ -1,7 +1,8 @@
 # The train/held-out split over the capability bank tasks (the first
-# hillclimb slice). bank_rev pins the bank: the pin diff excludes this file,
-# so a commit that only redeclares the split never voids its own pin (the
-# pin exists to catch task changes).
+# hillclimb slice). bank_rev pins the bank: the pin diff excludes this file
+# and failure-types.yaml, and reaches skills/*/evals/*.yaml beyond this
+# directory, so a commit that only redeclares the split never voids its own
+# pin (the pin exists to catch task changes).
 #
 # Roles: held-out (qualification) tasks never enter a tuning view; a climb
 # verdict claims held-out quality only from these three tasks. validation
@@ -49,7 +50,12 @@
 # Re-pinned after a stale pin refused every scheduled regression run for
 # 11 days. A void split now warns tier runs instead of refusing them, and
 # the daemon files the redeclaration ask the day the bank moves.
-bank_rev: eefaf9c6438e583f4c8bd0acdcc61a70fac56627
+#
+# Re-pinned at origin/main 43645e80d745: six commits moved the bank since
+# eefaf9c6438e, the last one re-pointing the poll-stall probe at the test
+# module that replaced a deleted suite. The pin names a main commit so it
+# stays reachable after any merge shape, including a squash.
+bank_rev: 43645e80d745fc88b80599e4bbd3297009221d6e
 
 train:
   - capability-lane-blueprint

@@ -9,9 +9,13 @@
 //! machine cannot starve the bank the way a `fleet_full` skip every tick
 //! did. **Run mode** (`--run`) is the child:
 //! it runs `fno doctor evals run --tier regression --repeat 3 -y` as its own
-//! process group, attributes the appended history rows by timestamp, journals
-//! `evals_scheduled_run` (or `evals_stale` for plumbing failures), and always
-//! releases the claim.
+//! process group, bounded by the `--run-timeout-s` wall budget and by the
+//! `--run-progress-stale-s` progress bound (no this-run history row for that
+//! long reaps the child), attributes the appended history rows by timestamp,
+//! journals `evals_scheduled_run` (or `evals_stale` for plumbing failures
+//! and both kills), and always releases the claim. Its stdout (the per-task
+//! progress lines) and stderr tee to `<history>/evals-run/main.log`, the
+//! progress signal the hung-command checkin reads.
 //!
 //! An escalation-grade bank (never ran, or older than twice the stale
 //! window) that a tick still cannot run is never a silent ok: the tick
@@ -32,7 +36,7 @@
 //! 2cf4d6297^:cli/src/fno/pr_watch/_evals_phase.py`): graded fails are data,
 //! plumbing failures are `evals_stale`, the journal is the notice dedup, and
 //! the operator notice fires at most once per schedule window.
-use std::io::Read;
+use std::io::{Read, Seek, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -54,8 +58,11 @@ use crate::paths::AgentsHome;
 use crate::spawn_gate;
 
 const CLAIM_KEY: &str = "evals:scheduled-run";
+/// The history tail the progress probe reads per growth event: several
+/// minutes of rows at worst, never the whole 34 MB journal.
+const TAIL_BYTES: u64 = 1_048_576;
 const EXIT_USAGE: i32 = 2;
-const USAGE: &str = "usage: fno-agent evals-arm --history <jsonl> --events <jsonl> --fno-bin <path> --schedule-days N --stale-days N [--summary-json <json|null>] [--questions-store <jsonl>] [--repo DIR] [--graph <path>] [--run --started <rfc3339> [--propose]] [--run-timeout-s S] [--claims-root DIR]";
+const USAGE: &str = "usage: fno-agent evals-arm --history <jsonl> --events <jsonl> --fno-bin <path> --schedule-days N --stale-days N [--summary-json <json|null>] [--questions-store <jsonl>] [--repo DIR] [--graph <path>] [--run --started <rfc3339> [--propose]] [--run-timeout-s S] [--run-progress-stale-s S] [--claims-root DIR]";
 
 /// One JSON receipt line on stdout; the tick phase parses acted/skip_reason/detail.
 fn receipt(acted: u8, skip_reason: Option<&str>, detail: &str) -> i32 {
@@ -79,6 +86,9 @@ struct Opts {
     run: bool,
     started: Option<String>,
     run_timeout_s: u64,
+    /// The run-mode hang bound: reap the child when no this-run regression
+    /// row lands for this long. The wall budget stays the backstop.
+    run_progress_stale_s: u64,
     claims_root: Option<PathBuf>,
     repo: Option<PathBuf>,
     graph: Option<PathBuf>,
@@ -100,6 +110,7 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
         run: false,
         started: None,
         run_timeout_s: 20_000,
+        run_progress_stale_s: 2_700,
         claims_root: None,
         repo: None,
         graph: None,
@@ -151,6 +162,12 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
                 o.run_timeout_s = value("--run-timeout-s")?
                     .parse()
                     .map_err(|_| "evals-arm: --run-timeout-s needs an integer".to_string())?;
+            }
+            "--run-progress-stale-s" => {
+                o.run_progress_stale_s =
+                    value("--run-progress-stale-s")?.parse().map_err(|_| {
+                        "evals-arm: --run-progress-stale-s needs an integer".to_string()
+                    })?;
             }
             "--claims-root" => o.claims_root = Some(PathBuf::from(value("--claims-root")?)),
             "--repo" => o.repo = Some(PathBuf::from(value("--repo")?)),
@@ -514,6 +531,8 @@ fn run_argv_for(o: &Opts, repo: &Path, started_rfc3339: &str, capability: bool) 
         o.stale_days.to_string(),
         "--run-timeout-s".into(),
         o.run_timeout_s.to_string(),
+        "--run-progress-stale-s".into(),
+        o.run_progress_stale_s.to_string(),
         "--started".into(),
         started_rfc3339.to_string(),
         "--repo".into(),
@@ -624,12 +643,15 @@ fn run_tick_mode(
     // 3. The gate, read-only: a durable stop outranks everything, and low
     // ram still gates. The slot counters do not - the bank's reserved slot
     // launches at a full fleet, and the cross-tick claim keeps it to one
-    // run, so `fleet_full` can never starve the bank again.
+    // run, so `fleet_full` can never starve the bank again. The fleet
+    // tests-stop gates too: a bank launched into it grades parked cargos.
     let g = gate();
     let hold = pause();
     let at_capacity = g.slots >= g.max_live as usize;
     let gate_refusal = if hold.is_paused() {
         Some((hold.skip_reason(), hold.detail()))
+    } else if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
+        Some(("fleet_stop", line))
     } else {
         g.ram_gb.and_then(|ram| {
             (ram < g.min_free_gb).then(|| {
@@ -719,6 +741,92 @@ fn run_tick_mode(
 
 // -- Run mode -----------------------------------------------------------------
 
+/// The ts of a this-run row: regression tier, baseline variant, appended at
+/// or after `started`. One predicate for rows_since and the probe.
+fn run_row_ts(r: &Value, started: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if r.get("tier").and_then(Value::as_str) != Some("regression") {
+        return None;
+    }
+    let baseline = match r.get("variant") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(v)) => v == "baseline",
+        _ => false,
+    };
+    if !baseline {
+        return None;
+    }
+    let ts = r.get("ts").and_then(Value::as_str)?;
+    let dt = DateTime::parse_from_rfc3339(ts).ok()?;
+    (dt.with_timezone(&Utc) >= started).then_some(dt.with_timezone(&Utc))
+}
+
+/// The newest ts among this run's regression rows (tier regression, baseline
+/// variant, appended at or after `started`) in the file's last `tail` bytes,
+/// complete lines only. The predicate is `rows_since`'s, read from a tail
+/// window so a 34 MB journal is never reparsed whole on the 200 ms poll.
+fn newest_run_row_ts(history: &Path, started: DateTime<Utc>, tail: u64) -> Option<DateTime<Utc>> {
+    let mut file = std::fs::File::open(history).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    let from = len.saturating_sub(tail);
+    let mut buf = Vec::new();
+    file.seek(std::io::SeekFrom::Start(from)).ok()?;
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let skip = if from > 0 {
+        text.find('\n').map(|i| i + 1).unwrap_or(text.len())
+    } else {
+        0
+    };
+    text[skip..]
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|r| run_row_ts(&r, started))
+        .max()
+}
+
+/// The run's progress probe: newest this-run row ts from the history tail,
+/// refreshed only when the file grows, so a quiet 34 MB journal is never
+/// reparsed whole on the 200 ms poll.
+struct TailProgress {
+    history: PathBuf,
+    last_len: u64,
+    newest: Option<DateTime<Utc>>,
+}
+
+impl TailProgress {
+    fn new(history: &Path) -> Self {
+        Self {
+            history: history.to_path_buf(),
+            last_len: 0,
+            newest: None,
+        }
+    }
+
+    /// True when a this-run row newer than any seen before landed. The file
+    /// size gates the tail parse: a quiet file is never reparsed, and a
+    /// foreign append parses to no this-run row, so neither moves the
+    /// progress clock.
+    fn saw_new_row(&mut self, started: DateTime<Utc>) -> bool {
+        let Ok(meta) = std::fs::metadata(&self.history) else {
+            return false;
+        };
+        let len = meta.len();
+        if len == self.last_len {
+            return false;
+        }
+        self.last_len = len;
+        match newest_run_row_ts(&self.history, started, TAIL_BYTES) {
+            Some(t) if self.newest.map_or(true, |p| t > p) => {
+                self.newest = Some(t);
+                true
+            }
+            _ => false,
+        }
+    }
+}
 /// Regression rows appended at or after `started`, attributed by each row's
 /// own ts (a concurrent writer's rows carry their own ts and stay out of this
 /// run's receipt). Variant: absent reads as baseline.
@@ -729,18 +837,7 @@ fn rows_since(history: &Path, started: DateTime<Utc>) -> Vec<Value> {
     };
     text.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|r| r.get("tier").and_then(Value::as_str) == Some("regression"))
-        .filter(|r| match r.get("variant") {
-            None | Some(Value::Null) => true,
-            Some(Value::String(v)) => v == "baseline",
-            Some(_) => false,
-        })
-        .filter(|r| {
-            r.get("ts")
-                .and_then(Value::as_str)
-                .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
-                .map_or(false, |dt| dt.with_timezone(&Utc) >= started)
-        })
+        .filter(|r| run_row_ts(r, started).is_some())
         .collect()
 }
 
@@ -886,18 +983,80 @@ pub(crate) fn file_failure_nodes(
     (filed, refused)
 }
 
-/// Drain a piped stderr on a reader thread so a chatty child can never fill
-/// the pipe and deadlock the bounded wait.
+/// Drain a piped stream on a reader thread so a chatty child can never fill
+/// the pipe and deadlock the bounded wait. The optional sink tees every
+/// chunk to a file as it arrives; the returned buffer stays the in-memory
+/// copy stderr_tail reads.
+fn drain_to<R: std::io::Read>(mut pipe: R, sink: Option<std::fs::File>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    match sink {
+        Some(mut sink) => {
+            let mut chunk = [0u8; 8192];
+            let mut teeing = true;
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let Some(bytes) = chunk.get(..n) else {
+                            break;
+                        };
+                        buf.extend_from_slice(bytes);
+                        if teeing && sink.write_all(bytes).is_err() {
+                            // The tee is best-effort: a failed write retires
+                            // it and the drain keeps running, so the pipe
+                            // never fills and the in-memory copy stays the
+                            // error-detail source.
+                            teeing = false;
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+    }
+    buf
+}
+
+/// The run's stdout carries the per-task progress lines, its stderr the
+/// warnings and refusals; both tee into the one run log.
+pub(crate) fn spawn_stdout_drain_to(
+    pipe: std::process::ChildStdout,
+    sink: Option<std::fs::File>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || drain_to(pipe, sink))
+}
+
+pub(crate) fn spawn_stderr_drain_to(
+    child: &mut std::process::Child,
+    sink: Option<std::fs::File>,
+) -> Option<std::thread::JoinHandle<Vec<u8>>> {
+    child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || drain_to(pipe, sink)))
+}
+
+/// Drain without a tee; the capability leg keeps its old shape.
 pub(crate) fn spawn_stderr_drain(
     child: &mut std::process::Child,
 ) -> Option<std::thread::JoinHandle<Vec<u8>>> {
-    child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    })
+    spawn_stderr_drain_to(child, None)
+}
+
+/// The run-mode log file: `<history parent>/evals-run/main.log`, the file
+/// the hung-command checkin stats for progress, appended so a second run
+/// continues it. None when the history path has no parent or the open fails:
+/// the drain then buffers without the tee.
+fn run_log_file(o: &Opts) -> Option<std::fs::File> {
+    let dir = o.history.parent()?.join("evals-run");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("main.log"))
+        .ok()
 }
 
 pub(crate) fn stderr_tail(buf: &[u8]) -> String {
@@ -965,7 +1124,7 @@ fn run_run_mode(o: &Opts) -> i32 {
         "-y",
     ])
     .stdin(Stdio::null())
-    .stdout(Stdio::null())
+    .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     setsid_hook(&mut cmd);
     let mut run = match cmd.spawn() {
@@ -987,12 +1146,30 @@ fn run_run_mode(o: &Opts) -> i32 {
             return receipt(0, Some("run_failed"), &format!("could not spawn: {e}"));
         }
     };
-    let stderr_handle = spawn_stderr_drain(&mut run);
+    let run_log = run_log_file(o);
+    let stdout_log = run_log.as_ref().and_then(|f| f.try_clone().ok());
+    let stderr_log = run_log.as_ref().and_then(|f| f.try_clone().ok());
+    let stdout_handle = run
+        .stdout
+        .take()
+        .map(|pipe| spawn_stdout_drain_to(pipe, stdout_log));
+    let stderr_handle = spawn_stderr_drain_to(&mut run, stderr_log);
+    let progress_bound = Duration::from_secs(o.run_progress_stale_s);
+    let mut probe = TailProgress::new(&o.history);
+    let mut progress_at = t0;
+    let mut progress_stale = false;
     let exit_code = loop {
         match run.try_wait() {
             Ok(Some(status)) => break Some(status.code().unwrap_or(-1)),
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    break None;
+                }
+                if probe.saw_new_row(started) {
+                    progress_at = Instant::now();
+                }
+                if progress_at.elapsed() >= progress_bound {
+                    progress_stale = true;
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(200));
@@ -1001,6 +1178,7 @@ fn run_run_mode(o: &Opts) -> i32 {
         }
     };
     let duration_s = t0.elapsed().as_secs_f64();
+    let _ = stdout_handle.map(std::thread::JoinHandle::join);
     let stderr_buf = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
@@ -1010,10 +1188,20 @@ fn run_run_mode(o: &Opts) -> i32 {
             // The child is its own group leader (setsid), so its pid is the group.
             Pid::kill_child_group(&run);
             let _ = run.wait();
-            Err((
-                "timeout",
-                format!("killed at the {}s run budget", o.run_timeout_s),
-            ))
+            if progress_stale {
+                Err((
+                    "progress_stale",
+                    format!(
+                        "no regression row for {}s; killed at the progress bound",
+                        o.run_progress_stale_s
+                    ),
+                ))
+            } else {
+                Err((
+                    "timeout",
+                    format!("killed at the {}s run budget", o.run_timeout_s),
+                ))
+            }
         }
         Some(code) if code != 0 => Err((
             "error",

@@ -524,6 +524,10 @@ event_types:
           type: string
           enum: [fresh, shared, unknown]
           description: "Positive evidence about the reviewer's execution context: fresh means a harness-recorded forked review context, shared means a same-context review tool result, and unknown means no positive context marker. Measures context independence, never who invoked the verb, and is not gating."
+        stamp_provenance:
+          type: string
+          enum: [typed, derived]
+          description: "How the reviewer_context stamp was made (D2344 ruling 3). typed: the calling lane passed the positional - a claim by the dispatching session, never producer evidence. The emitter defaults to it, so every run without --stamp-provenance derived is typed. derived: the producer read harness records itself (the native code-review hook's fork/in-session derivation) and stamped from them, the stronger evidence. OPTIONAL: rows before this field predate it."
         execution_context:
           type: string
           enum: [inline, fork]
@@ -1439,7 +1443,7 @@ event_types:
     consumers: [operator]
 
   - name: page_relief_done
-    description: "The daemon's freed-page return arm ran malloc_zone_pressure_relief: resident size the kernel reported before and after, and how many malloc zones the pass relieved. Fires at most once a minute and only above the 160 MB resident threshold, so a quiet daemon never emits it."
+    description: "Retired: the daemon's freed-page return arm ran malloc_zone_pressure_relief and recorded resident size before and after. No writer remains; 35,029 passes never cut resident size, because the nano zone's freed pages are not free ranges. The type stays so stored rows still parse until they expire."
     sources: [daemon]
     data:
       required: [rss_kb_before, rss_kb_after, zones]
@@ -1453,6 +1457,36 @@ event_types:
         zones:
           type: integer
           description: "Malloc zones the pass relieved."
+    consumers: [operator]
+
+  - name: daemon_memory_step
+    retention: telemetry
+    description: "The daemon's own phys_footprint or lifetime peak rose by 64 MiB or more between two 5 s fleet ticks. first_fired names the arm whose first fire landed in the tick before, during the one-arm-per-tick warm-up; null on the first reading means startup work before any arm. over names the first field past the daemon memory bound (footprint 512 MiB, peak 1 GiB, rss 1.5 GiB) and is absent while all are within it."
+    sources: [daemon]
+    data:
+      required: [footprint_mb_before, footprint_mb, peak_mb_before, peak_mb, rss_mb, first_fired]
+      properties:
+        footprint_mb_before:
+          type: integer
+          description: "phys_footprint at the previous tick, in MiB."
+        footprint_mb:
+          type: integer
+          description: "phys_footprint now, in MiB."
+        peak_mb_before:
+          type: integer
+          description: "Lifetime peak phys_footprint at the previous tick, in MiB."
+        peak_mb:
+          type: integer
+          description: "Lifetime peak phys_footprint now, in MiB."
+        rss_mb:
+          type: integer
+          description: "Resident size now, in MiB (what ps -o rss reads)."
+        first_fired:
+          type: [string, "null"]
+          description: "The fleet arm whose first fire landed in the previous tick, or null."
+        over:
+          type: object
+          description: "The first field past the bound: field, value_mb, limit_mb."
     consumers: [operator]
 
   - name: backlog_done_forced
@@ -6856,6 +6890,19 @@ event_types:
           description: "True when the pane write landed; a false value retries after the interval floor."
         reason:
           type: string
+
+  - name: mux_dir_unset
+    description: "The in-process mux pane client found FNO_MUX_DIR unset, so a pane send or read answered nothing. The fno front door exports the variable where it launches the daemon; this row marks a daemon started some other way. Emitted once per process."
+    sources: [daemon]
+    data:
+      required: [env]
+      properties:
+        env:
+          type: string
+          description: "The variable the client needed."
+        effect:
+          type: string
+          description: "What stays dark until the launcher exports it."
 
   - name: shell_writers_sweep
     description: "The daemon's hourly legacy shell-writer rendezvous sweep: entries older than a day under any events.jsonl.shell-writers.d are unlinked and an emptied directory is dropped. The rendezvous is residue of the retired shell append path; no current writer creates entries. Emitted for every run including a zero-count one, so a quiet run is never mistaken for a sweep that did not run."
