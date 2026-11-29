@@ -1278,16 +1278,22 @@ pub fn run_task(
             if !gate_blocked && (spawned || task.prompt.is_none()) {
                 tree = tree_hash(dir);
             }
-            if reason.is_empty() && grades_through_cargo(task) {
+            if (reason.is_empty() || worker_timed_out) && grades_through_cargo(task) {
                 // A fleet tests-stop parks cargo at the door fail-closed; a
                 // parked grade burns its timeout and reads as a failed grade
-                // for a suite that never ran. Record no grade instead.
+                // for a suite that never ran. Record no grade instead. The
+                // timeout arm takes the same door: grading a timed-out
+                // worker must not run a parked suite either.
                 if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
                     reason = line;
                     gate_blocked = true;
                 }
             }
-            if reason.is_empty() {
+            // A timed-out worker still grades: the sanctioned answer itself
+            // arms a background watcher that holds the run to its wall, and
+            // the artifact it sealed is what the grader reads. A stall with
+            // no grader verdict stays a failed grade (classify).
+            if reason.is_empty() || (worker_timed_out && !gate_blocked) {
                 let o = super::grading::grade(task, dir, Some(&grade_base));
                 if !o.passed {
                     reason = o.reason();
@@ -1507,6 +1513,26 @@ mod tests {
         let verdict = crate::eval_attempt::classify(&stall, None);
         assert_eq!((verdict.status, verdict.graded), ("graded", Some(false)));
         assert!(!verdict.retryable);
+
+        // A grader verdict outranks a stall: the sanctioned answer itself
+        // arms a background watcher that holds the run to its wall, and the
+        // artifact it sealed is what the eval grades.
+        let sealed_pass = json!({"obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "grader_ran": true, "grader_passed": true,
+        }});
+        let verdict = crate::eval_attempt::classify(&sealed_pass, None);
+        assert_eq!((verdict.status, verdict.graded), ("graded", Some(true)));
+        assert!(!verdict.retryable);
+        let sealed_fail = json!({"obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "grader_ran": true, "grader_passed": false,
+        }});
+        assert_eq!(
+            crate::eval_attempt::classify(&sealed_fail, None).graded,
+            Some(false),
+            "a sealed wrong answer still reads as a failed grade"
+        );
 
         let refused = json!({"obs": {
             "fixture_prepared": true, "worker_required": true, "worker_started": false,
