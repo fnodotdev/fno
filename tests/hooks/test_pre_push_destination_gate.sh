@@ -143,8 +143,9 @@ fi
 # base commit holds a correct twin; branches build on it. The sandbox repo
 # is not write-gated, so the fixture edits the twin directly.
 DRIFT_REPO="$(new_repo h-drift)"
-mkdir -p "$DRIFT_REPO/scripts" "$DRIFT_REPO/crates/fno/src" "$DRIFT_REPO/crates/fno-agent/src"
+mkdir -p "$DRIFT_REPO/scripts/ci" "$DRIFT_REPO/crates/fno/src" "$DRIFT_REPO/crates/fno-agent/src"
 cp "$REPO_ROOT/scripts/regen-generated-copies.py" "$DRIFT_REPO/scripts/"
+cp "$REPO_ROOT/scripts/ci/check-generated-drift.sh" "$DRIFT_REPO/scripts/ci/"
 printf 'crates/fno/src/generic.rs\tcrates/fno-agent/src/generic.rs\tcargo build --manifest-path crates/fno-agent/Cargo.toml\n' \
     > "$DRIFT_REPO/generated-artifacts.tsv"
 printf 'fn a() {}\n' > "$DRIFT_REPO/crates/fno-agent/src/generic.rs"

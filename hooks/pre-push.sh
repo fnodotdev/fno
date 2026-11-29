@@ -80,15 +80,9 @@ if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; t
         done <<< "$changed"
     fi
     if [ -n "$needs_check" ]; then
-        pyrun=""
-        if python3 -c 'import yaml' >/dev/null 2>&1; then
-            pyrun="python3"
-        elif command -v uv >/dev/null 2>&1; then
-            pyrun="uv run --no-project --with pyyaml python3"
-        fi
-        if [ -z "$pyrun" ]; then
-            echo "pre-push: regen drift check skipped (no PyYAML and no uv)" >&2
-        elif ! $pyrun scripts/regen-generated-copies.py --check; then
+        # hooks/ starts no Python (the no-user-python guard): the
+        # interpreter probe and the invocation relay to scripts/ci/.
+        if ! bash scripts/ci/check-generated-drift.sh; then
             echo "PUSH BLOCKED: a generated copy is out of step with its source." >&2
             echo "Regenerate with the printed command, commit, and push again." >&2
             exit 1
