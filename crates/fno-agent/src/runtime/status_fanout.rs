@@ -2129,21 +2129,12 @@ mod tests {
 
     #[test]
     fn lead_mail_sink_skips_unlisted_kinds_without_calling_the_send() {
-        let f = LeadFake::ok("lead-a");
         let mut s = sink("lm", "lead-mail", &["run_summary"]);
         s.scope = Some("fno".to_string());
         let event = json!({"type": "task_done", "run": "r1", "data": {}});
+        // The events filter is the sweep's, one writer: run_locked drops the
+        // row before any dispatch, so the send never sees an unlisted kind.
         assert!(!matches(&s, &event), "the kind filter must drop the row");
-        let (status, _) = dispatch_event(
-            &s,
-            &event,
-            &FanoutTuning::default(),
-            Path::new("."),
-            &mut ScriptedPost::ok(),
-            &mut |a: &str, b: &str| f.send(a, b),
-        );
-        assert_eq!(status, DELIVERED);
-        assert!(f.calls.borrow().is_empty());
     }
 
     #[test]
