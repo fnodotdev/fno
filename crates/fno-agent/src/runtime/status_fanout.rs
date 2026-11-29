@@ -246,6 +246,19 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
                  (the team scope the mail anycasts over, e.g. \"fnh,fno\")"
             ));
         }
+        // An empty events list reads as "every event" for the other kinds,
+        // a firehose; for lead-mail the firehose lands in the lead's wake
+        // trigger, so the kind requires an explicit events list.
+        let empty = obj
+            .get("events")
+            .and_then(|v| v.as_array())
+            .is_none_or(|a| a.is_empty());
+        if empty {
+            return Err(format!(
+                "status sink {name:?} (lead-mail) requires a non-empty \
+                 events list (unread status mail is a lead-wake trigger)"
+            ));
+        }
         Some(s.unwrap())
     } else {
         None
