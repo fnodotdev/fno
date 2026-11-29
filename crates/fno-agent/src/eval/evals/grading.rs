@@ -489,7 +489,10 @@ mod tests {
         let r = grade_exit(&exit_check(&cmd, 0), dir.path(), 30, None, None);
         assert!(r.passed, "{}", r.detail);
         let seen = std::fs::read_to_string(&out).unwrap();
-        assert_eq!(seen, super::tests_grade::target_dir().to_string_lossy());
+        assert_eq!(
+            seen,
+            super::super::tests_grade::target_dir().to_string_lossy()
+        );
     }
 
     #[test]
