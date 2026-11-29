@@ -24,7 +24,7 @@ pub(super) fn reviewed_count(rep: &CoverageReport, tiling: Option<&RangeTiling>)
 /// The parsed reviewer-count floor. `Stock` is the absent key (floor 1),
 /// `Set` a parsed integer at or above 1, `Invalid` the reason a value is
 /// refused; the refusal fails closed. Typed on purpose: the value-reads
-/// ratchet holds `Result<_, String>` shrink-only on this crate (R6).
+/// ratchet holds string-typed errors shrink-only on this crate (R6).
 #[derive(Debug)]
 pub(super) enum MinReviewersFloor {
     Stock,
