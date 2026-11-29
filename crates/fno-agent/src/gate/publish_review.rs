@@ -823,7 +823,7 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     answer.review_url = review_url;
     journal_round_review(
         journals,
-        branch,
+        &branch,
         &reviewed_head,
         &pr_head,
         number,
@@ -855,7 +855,7 @@ fn journal_round_review(
         "source": "publish_round",
     });
     for path in journals {
-        let journal = crate::loop_runtime::Journal::new_raw(path.clone(), path);
+        let journal = crate::loop_runtime::Journal::new_raw(path.clone(), path.clone());
         if let Err(error) = journal.append("review_posted", row.clone()) {
             eprintln!("publish-review: review_posted row lost: {error}");
         }
