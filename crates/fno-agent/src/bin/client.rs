@@ -3327,6 +3327,8 @@ mod spawn_parse_tests {
     }
 }
 
+/// `fno-agent roster-reap`: the roster-side sweep (gap one). Dry-run
+/// by default; `--apply` executes. Takes only --json/--apply.
 fn run_roster_reap(rest: &[String]) -> i32 {
     let json_out = rest.iter().any(|a| a == "--json" || a == "-J");
     let dry_run = !rest.iter().any(|a| a == "--apply");

@@ -172,7 +172,7 @@ fn newest_review_url(events_text: &str, branch: &str, head: &str) -> Option<Stri
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|v| {
-            v.get("type").and_then(|v| v.as_str()) == Some("review_posted")
+            v.pointer("/type").and_then(|v| v.as_str()) == Some("review_posted")
                 && v.pointer("/data/branch").and_then(|v| v.as_str()) == Some(branch)
                 && sha_matches(
                     v.pointer("/data/head_sha")

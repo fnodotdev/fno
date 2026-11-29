@@ -82,7 +82,7 @@ mod pane_origin_default_tests {
         params.insert("substrate".into(), Value::String("thread".into()));
         apply_pane_origin_default(&mut params, true, true, None);
         assert_eq!(params["substrate"], serde_json::json!("thread"));
-        assert!(params.get("at").is_none() && params.get("split").is_none());
+        assert!(!params.contains_key("at") && !params.contains_key("split"));
     }
 
     /// An explicit lane or any geometry flag overrides the default; the
@@ -94,13 +94,13 @@ mod pane_origin_default_tests {
         params.insert("substrate".into(), Value::String("thread".into()));
         apply_pane_origin_default(&mut params, false, true, Some(7));
         assert_eq!(params["substrate"], serde_json::json!("thread"));
-        assert!(params.get("at").is_none());
+        assert!(!params.contains_key("at"));
 
         let mut params = Map::new();
         params.insert("split".into(), Value::String("left".into()));
         apply_pane_origin_default(&mut params, true, true, Some(7));
         assert_eq!(params["split"], serde_json::json!("left"));
-        assert!(params.get("at").is_none());
+        assert!(!params.contains_key("at"));
     }
 
     /// An unseatable provider keeps today's refusal shape: no flip.
@@ -108,6 +108,6 @@ mod pane_origin_default_tests {
     fn an_unseatable_provider_never_flips() {
         let mut params = Map::new();
         apply_pane_origin_default(&mut params, true, false, Some(7));
-        assert!(params.get("substrate").is_none());
+        assert!(!params.contains_key("substrate"));
     }
 }

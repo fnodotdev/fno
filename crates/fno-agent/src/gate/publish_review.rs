@@ -789,7 +789,7 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     let review_url: Option<String> = serde_json::from_str::<Value>(out.stdout.trim())
         .ok()
         .and_then(|v| {
-            v.get("html_url")
+            v.pointer("/html_url")
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
@@ -1101,7 +1101,7 @@ pub fn publish(payload: &Value, gh: &dyn Gh, env: &dyn Fn(&str) -> Option<String
     let bot_review_url: Option<String> = serde_json::from_str::<Value>(out.stdout.trim())
         .ok()
         .and_then(|v| {
-            v.get("html_url")
+            v.pointer("/html_url")
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
@@ -1739,16 +1739,22 @@ mod tests {
             .unwrap()
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
-            .filter(|v| v.get("type").and_then(Value::as_str) == Some("review_posted"))
+            .filter(|v| v.pointer("/type").and_then(Value::as_str) == Some("review_posted"))
             .collect();
         assert_eq!(rows.len(), 1);
         let data = &rows[0]["data"];
         assert_eq!(
-            data.get("review_url").and_then(Value::as_str),
+            data.pointer("/review_url").and_then(Value::as_str),
             Some("https://github.com/o/r/pull/931#pullrequestreview-1")
         );
-        assert_eq!(data.get("branch").and_then(Value::as_str), Some("feat/x"));
-        assert_eq!(data.get("head_sha").and_then(Value::as_str), Some("head1"));
+        assert_eq!(
+            data.pointer("/branch").and_then(Value::as_str),
+            Some("feat/x")
+        );
+        assert_eq!(
+            data.pointer("/head_sha").and_then(Value::as_str),
+            Some("head1")
+        );
     }
 
     /// The withhold arm: a skip never invents a link and never appends a row.

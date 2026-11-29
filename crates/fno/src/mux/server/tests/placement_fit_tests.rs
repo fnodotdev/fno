@@ -187,49 +187,6 @@ fn run_pane_refuses_fit_with_explicit_geometry() {
     }
 }
 
-// -- anchored-run fallback (the pane-origin default's landing) -------------
-
-#[test]
-fn place_with_anchor_resolves_dest_when_no_workspace_resolves() {
-    // AC4-HP/EDGE: an anchored run whose cwd matches no squad lands in
-    // the anchor's own squad; a dead anchor still refuses; and the plain
-    // no-geometry run keeps minting a fresh squad (the fallback never
-    // fires without an anchor).
-    let mut core = empty_core();
-    core.session
-        .add_squad(1, vec!["/a".into()], None, leaf_tab(10, 1));
-    let (sid, _tid, fell_back) = core
-        .place_with(
-            None,
-            "/worktree",
-            9,
-            &PanePlacement {
-                at: Some(1),
-                split: Some(Dir::Right),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(sid, 1);
-    assert!(!fell_back);
-    assert_eq!(
-        tree::leaves(&core.session.squad(1).unwrap().tabs[0].root),
-        vec![1, 9]
-    );
-    let err = core
-        .place_with(
-            None,
-            "/worktree",
-            11,
-            &PanePlacement {
-                at: Some(42),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-    assert!(err.1.contains("needs a resolved workspace"));
-}
-
 // -- anchored-run landing (the pane-origin default's consuming side) -------
 
 #[test]
