@@ -141,9 +141,14 @@ fn resolve_node_id(
 
 /// The grid row Python's `_grid_node` read: the node's entry in the graph
 /// store, advisory only.
+///
+/// The store resolves through the config chain (`graph_path_for`), the same
+/// channel every write door uses, NOT the env-and-HOME default: a spawn run
+/// under the documented state_dir sandbox (docs/path-config.md) read the
+/// caller's real graph here and refused a node the sandbox store held.
 pub(crate) fn graph_row_for(node_id: &str) -> Option<Value> {
     let rows = crate::graph_store::read_rows_where(
-        &crate::graph_get::default_graph_path(),
+        &crate::graph_get::graph_path_for(&std::env::current_dir().unwrap_or_default()),
         &crate::backlog::RowQuery {
             filter: crate::backlog::api::NodeFilter {
                 id_in: Some(vec![node_id.to_string()]),
@@ -1715,6 +1720,45 @@ pub fn fill_values(payload: &Value) -> std::collections::BTreeMap<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The node read follows the config chain's state_dir, not the
+    /// env-and-HOME default: a spawn under the documented FNO_CONFIG
+    /// sandbox (docs/path-config.md) must see the rows that sandbox's
+    /// write doors created, and must NOT fall through to the caller's
+    /// real graph.
+    #[test]
+    fn graph_row_for_reads_the_configured_store() {
+        let _lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(
+            &config,
+            format!("schema_version = 1\nstate_dir = \"{}\"\n", state.display()),
+        )
+        .unwrap();
+        let entries = vec![serde_json::json!({
+            "id": "x-cccc", "slug": "x-cccc", "title": "the loop node",
+            "type": "feature", "status": "ready", "priority": "p2",
+            "project": "proj", "domain": "code",
+            "created_at": "2026-11-29T00:00:00Z",
+        })];
+        crate::graph_store::seed_rows(&state.join("graph.json"), &entries).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".fno")).unwrap();
+        let _config_pin = crate::claims::EnvVarGuard::set("FNO_CONFIG", &config.to_string_lossy());
+        let _state_clear = crate::claims::EnvVarGuard::unset("FNO_STATE_DIR");
+        let _home_pin = crate::claims::EnvVarGuard::set("HOME", &home.to_string_lossy());
+        let row = graph_row_for("x-cccc");
+        assert!(row.is_some(), "the configured store's row must read");
+        // The withhold arm: with no config pin the read leaves the sandbox
+        // for the (empty) pinned home, never the caller's real graph.
+        drop(_config_pin);
+        assert!(graph_row_for("x-cccc").is_none());
+    }
 
     /// A pick's model rides behind the fence: it opens a fence when none
     /// exists, joins a lane bundle, yields to a typed `--model`, and refuses
