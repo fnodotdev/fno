@@ -2087,8 +2087,10 @@ mod tests {
         let err = parse_sink(&json!({"name": "lm", "type": "lead-mail"}))
             .expect_err("a lead-mail row without a scope must refuse");
         assert!(err.contains("requires a non-blank scope"), "{err}");
-        let ok = parse_sink(&json!({"name": "lm", "type": "lead-mail", "scope": "fnh,fno"}))
-            .expect("a scoped lead-mail row must load");
+        let ok = parse_sink(&json!(
+            {"name": "lm", "type": "lead-mail", "scope": "fnh,fno", "events": ["task_done"]}
+        ))
+        .expect("a scoped lead-mail row must load");
         assert_eq!(ok.scope.as_deref(), Some("fnh,fno"));
         assert_eq!(ok.events.len(), 0);
     }
