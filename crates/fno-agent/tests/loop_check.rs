@@ -1451,7 +1451,7 @@ fn findings_mock(comments_json: &str, commits_json: &str) -> MockBins {
             r#"
 if echo "$*" | grep -q -- "--version"; then echo 'gh version 2.x'; exit 0; fi
 if echo "$*" | grep -q "headRefName"; then
-  echo '{{"state":"OPEN","number":4,"headRefName":"feat","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeef00000004","author":{"login":"pr-author"}}}'
+  echo '{{"state":"OPEN","number":4,"headRefName":"feat","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeef00000004","author":{{"login":"pr-author"}}}}'
   exit 0
 fi
 if echo "$*" | grep -q "checks"; then

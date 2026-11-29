@@ -21,20 +21,31 @@ pub(super) fn reviewed_count(rep: &CoverageReport, tiling: Option<&RangeTiling>)
     verdicts.max(rounds)
 }
 
-/// The configured reviewer-count floor, `config.review.min_reviewers`
-///. Absent -> 1: today's covered read already implies at least one
-/// reviewer (`Coverage::Covered(n > 0)`), so a stock install is
-/// byte-identical. A value below 1, or one that does not parse, is Err
-/// naming the floor: fail closed rather than silently running at the
-/// default, because a floor that quietly does nothing is a gate the
+/// The parsed reviewer-count floor. `Stock` is the absent key (floor 1),
+/// `Set` a parsed integer at or above 1, `Invalid` the reason a value is
+/// refused; the refusal fails closed. Typed on purpose: the value-reads
+/// ratchet holds `Result<_, String>` shrink-only on this crate (R6).
+#[derive(Debug)]
+pub(super) enum MinReviewersFloor {
+    Stock,
+    Set(i64),
+    Invalid(String),
+}
+
+/// The configured reviewer-count floor, `config.review.min_reviewers`.
+/// Absent reads `Stock` (floor 1): today's covered read already implies at
+/// least one reviewer (`Coverage::Covered(n > 0)`), so a stock install is
+/// byte-identical. A value below 1, or one that does not parse, is
+/// `Invalid` naming the floor: fail closed rather than silently running
+/// at the default, because a floor that quietly does nothing is a gate the
 /// operator believes is raised while it is not.
-pub(super) fn min_reviewers_floor(cwd: &Path) -> Result<i64, String> {
+pub(super) fn min_reviewers_floor(cwd: &Path) -> MinReviewersFloor {
     match crate::agents_config::config_value_deep(cwd, &["review", "min_reviewers"]) {
-        None => Ok(1),
+        None => MinReviewersFloor::Stock,
         Some(v) => match v.as_integer() {
-            Some(n) if n >= 1 => Ok(n),
-            Some(n) => Err(format!("{n} is below the floor of 1")),
-            None => Err(format!("not an integer: {v}")),
+            Some(n) if n >= 1 => MinReviewersFloor::Set(n),
+            Some(n) => MinReviewersFloor::Invalid(format!("{n} is below the floor of 1")),
+            None => MinReviewersFloor::Invalid(format!("not an integer: {v}")),
         },
     }
 }
@@ -43,16 +54,13 @@ pub(super) fn min_reviewers_floor(cwd: &Path) -> Result<i64, String> {
 /// report and event; None clears. The parse verdict folds in, so an
 /// invalid floor fails closed even when the count would pass. Floor 1 is
 /// the stock read and never shortfalls.
-pub(super) fn min_reviewers_shortfall(
-    floor: &Result<i64, String>,
-    counted: usize,
-) -> Option<String> {
+pub(super) fn min_reviewers_shortfall(floor: &MinReviewersFloor, counted: usize) -> Option<String> {
     match floor {
-        Err(e) => Some(format!(
+        MinReviewersFloor::Invalid(e) => Some(format!(
             "review.min_reviewers invalid ({e}) - failing closed"
         )),
-        Ok(floor) if floor > &1 && counted < *floor as usize => Some(format!(
-            "review.min_reviewers: {floor} required, {counted} found"
+        MinReviewersFloor::Set(n) if *n > 1 && counted < *n as usize => Some(format!(
+            "review.min_reviewers: {n} required, {counted} found"
         )),
         _ => None,
     }
@@ -85,6 +93,7 @@ pub(super) fn apply_min_reviewers_floor(
 mod tests {
     use super::*;
     use crate::loopcheck::{classify_coverage, coverage_event_data_tiled, Freshness};
+    use std::fs;
 
     #[test]
     fn the_max_never_lowers_a_two_reviewer_count() {
@@ -126,9 +135,8 @@ mod tests {
     fn min_reviewers_floor_parses_strict() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path();
-        assert_eq!(
-            min_reviewers_floor(cwd),
-            Ok(1),
+        assert!(
+            matches!(min_reviewers_floor(cwd), MinReviewersFloor::Stock),
             "absent reads the stock floor"
         );
         fs::create_dir_all(cwd.join(".fno")).unwrap();
@@ -137,35 +145,42 @@ mod tests {
             "[review]\nmin_reviewers = 2\n",
         )
         .unwrap();
-        assert_eq!(min_reviewers_floor(cwd), Ok(2));
+        assert!(
+            matches!(min_reviewers_floor(cwd), MinReviewersFloor::Set(2)),
+            "a parsed integer reads Set"
+        );
         fs::write(
             cwd.join(".fno/config.toml"),
             "[review]\nmin_reviewers = 0\n",
         )
         .unwrap();
-        let err = min_reviewers_floor(cwd).unwrap_err();
-        assert!(
-            err.contains("below the floor of 1"),
-            "below-floor must name the floor; got: {err}"
-        );
+        match min_reviewers_floor(cwd) {
+            MinReviewersFloor::Invalid(e) => assert!(
+                e.contains("below the floor of 1"),
+                "below-floor must name the floor; got: {e}"
+            ),
+            other => panic!("below-floor must refuse; got: {other:?}"),
+        }
         fs::write(
             cwd.join(".fno/config.toml"),
             "[review]\nmin_reviewers = \"many\"\n",
         )
         .unwrap();
-        let err = min_reviewers_floor(cwd).unwrap_err();
-        assert!(
-            err.contains("not an integer"),
-            "unparseable must refuse; got: {err}"
-        );
+        match min_reviewers_floor(cwd) {
+            MinReviewersFloor::Invalid(e) => assert!(
+                e.contains("not an integer"),
+                "unparseable must refuse; got: {e}"
+            ),
+            other => panic!("unparseable must refuse; got: {other:?}"),
+        }
     }
 
-    /// AC4: the verdict names the shortfall in the x-2881 shape.
+    /// AC4: the verdict names the shortfall shape.
     /// Floor 2 with count 1 shortfalls; count 2 clears; floor unset or 1
     /// never shortfalls; an invalid floor fails closed.
     #[test]
     fn min_reviewers_shortfall_names_the_gap() {
-        let two = Ok(2);
+        let two = MinReviewersFloor::Set(2);
         let err = min_reviewers_shortfall(&two, 1).unwrap();
         assert!(
             err.contains("2 required, 1 found"),
@@ -175,12 +190,12 @@ mod tests {
             min_reviewers_shortfall(&two, 2).is_none(),
             "clears at the floor"
         );
-        let one = Ok(1);
+        let one = MinReviewersFloor::Stock;
         assert!(
             min_reviewers_shortfall(&one, 1).is_none(),
             "floor 1 is the stock read and never shortfalls"
         );
-        let bad = Err("0 is below the floor of 1".to_string());
+        let bad = MinReviewersFloor::Invalid("0 is below the floor of 1".to_string());
         let err = min_reviewers_shortfall(&bad, 3).unwrap();
         assert!(
             err.contains("failing closed"),
