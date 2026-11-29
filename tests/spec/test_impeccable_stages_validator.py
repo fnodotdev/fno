@@ -143,3 +143,17 @@ def test_column_zero_block_pin_validates():
         assert "unknown stage 'id:2.2'" not in (result.stdout + result.stderr), (
             result.stdout + result.stderr
         )
+
+        nested_path = Path(tmp) / "nested-plan.md"
+        _make_plan(nested_path, "")
+        with nested_path.open("a") as f:
+            f.write(
+                "\n    impeccable_stages:\n      - clarify\n"
+                "      - id: '2.2'\n        title: malformed nested item\n"
+            )
+        result = _run_validator(nested_path)
+
+        combined = result.stdout + result.stderr
+        assert "unknown stage 'id:" in combined, (
+            f"Expected the malformed nested mapping item to be named.\n{combined}"
+        )

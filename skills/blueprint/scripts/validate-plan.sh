@@ -2061,10 +2061,13 @@ _check_impeccable_stages_in_file() {
             if [[ "$cont_line" =~ ^[[:space:]]*-[[:space:]] ]]; then
                 local entry
                 entry=$(echo "$cont_line" | sed 's/^[[:space:]]*-[[:space:]]*//')
-                # `word:` content is the parent list's next mapping entry
-                # (`- id: '1.2'`), never a stage; it ends the block the way
-                # the pre-bound parser's flood did.
-                if [[ "$entry" =~ ^[A-Za-z_][A-Za-z0-9_-]*: ]]; then
+                # `word:` content AT the key's indent or shallower is the
+                # parent list's next mapping entry (`- id: '1.2'`), never a
+                # stage; it ends the block the way the pre-bound parser's
+                # flood did. Deeper it is a malformed nested item, so it
+                # still collects and names the unknown stage.
+                if [[ "$entry" =~ ^[A-Za-z_][A-Za-z0-9_-]*: ]] \
+                    && (( cont_indent <= key_indent )); then
                     break
                 fi
                 if (( cont_indent < key_indent )); then
