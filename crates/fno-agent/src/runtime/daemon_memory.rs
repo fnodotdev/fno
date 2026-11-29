@@ -79,10 +79,14 @@ pub fn verdict(sample: Sample, bound: Bound) -> Verdict {
 pub fn read_pid(pid: u32) -> Option<Sample> {
     #[cfg(target_os = "macos")]
     {
+        // SAFETY: rusage_info_v4 is a plain C struct of integers, so the
+        // all-zero bit pattern is a valid value.
         let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
         // The prototype says `rusage_info_t *`, but the kernel copies the
         // whole struct to that address. Pass the struct itself: the address
         // of a pointer local lets 296 bytes overwrite the saved registers.
+        // SAFETY: `info` is a live, writable RUSAGE_INFO_V4 struct, the size
+        // the flavor tells the kernel to copy.
         let result = unsafe {
             libc::proc_pid_rusage(
                 pid as libc::c_int,
@@ -118,7 +122,7 @@ fn mb(bytes: u64) -> u64 {
 /// came from startup work before any arm ran. `over` names the first field
 /// past [`BOUND`] and is absent while every field is within it.
 fn step_row(before: Sample, now: Sample, first_fired: Option<&str>) -> Value {
-    let mut row = json!({
+    let row = json!({
         "footprint_mb_before": mb(before.footprint),
         "footprint_mb": mb(now.footprint),
         "peak_mb_before": mb(before.peak),
@@ -126,15 +130,23 @@ fn step_row(before: Sample, now: Sample, first_fired: Option<&str>) -> Value {
         "rss_mb": mb(now.resident),
         "first_fired": first_fired,
     });
-    if let Verdict::Over {
+    let Verdict::Over {
         field,
         value,
         limit,
     } = verdict(now, BOUND)
-    {
-        row["over"] = json!({"field": field, "value_mb": mb(value), "limit_mb": mb(limit)});
-    }
-    row
+    else {
+        return row;
+    };
+    let mut fields = match row {
+        Value::Object(fields) => fields,
+        other => return other,
+    };
+    fields.insert(
+        "over".to_string(),
+        json!({"field": field, "value_mb": mb(value), "limit_mb": mb(limit)}),
+    );
+    Value::Object(fields)
 }
 
 /// The previous tick's reading. The first reading compares against zero, so
@@ -145,12 +157,21 @@ pub struct Arm {
 }
 
 /// Read this process and write a step row when the reading rose. A platform
-/// with no reading writes nothing and keeps no state.
+/// with no reading writes nothing and keeps no state. The read is one
+/// syscall; the append goes off the select loop, because a step lands in a
+/// burst, when other arms hold the events store.
 pub fn maybe_tick(arm: &mut Arm, home: &AgentsHome, first_fired: Option<&str>) {
-    if let Some(row) = step(arm, read_pid(std::process::id()), first_fired) {
-        let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon")
-            .emit("daemon_memory_step", &row);
-    }
+    let Some(row) = step(arm, read_pid(std::process::id()), first_fired) else {
+        return;
+    };
+    let events = home.events_jsonl();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) =
+            crate::events::EventEmitter::new(events, "daemon").emit("daemon_memory_step", &row)
+        {
+            eprintln!("fno-agent-daemon: daemon_memory_step not recorded: {error}");
+        }
+    });
 }
 
 /// The step row owed for `reading`, if any, with the reading kept for the
@@ -196,6 +217,7 @@ impl Warmup {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

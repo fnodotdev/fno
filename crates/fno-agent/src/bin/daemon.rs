@@ -232,11 +232,6 @@ fn main() {
     }
 }
 
-/// One walk over the daemon's argv: the `--home` value when present, and the
-/// first argument the daemon does not own. `version` and its spellings are
-/// matched earlier and never reach here. A dangling `--home` stays legal
-/// (env-only start, as before). The flag and its value travel through the
-/// same walk, so the gate's accept set and the home extract cannot drift.
 /// libmalloc's nano zone serves blocks of 256 bytes and less, and keeps every
 /// page it freed resident until the kernel needs it. Bursts of small JSON
 /// nodes held `ps` rss at 3 to 11 GB while phys_footprint read 0.2 to 1.8 GB,
@@ -276,6 +271,11 @@ fn nano_zone_off() {
 #[cfg(not(target_os = "macos"))]
 fn nano_zone_off() {}
 
+/// One walk over the daemon's argv: the `--home` value when present, and the
+/// first argument the daemon does not own. `version` and its spellings are
+/// matched earlier and never reach here. A dangling `--home` stays legal
+/// (env-only start, as before). The flag and its value travel through the
+/// same walk, so the gate's accept set and the home extract cannot drift.
 fn parse_daemon_args(args: &[String]) -> (Option<String>, Option<&str>) {
     let mut home = None;
     let mut it = args.iter();

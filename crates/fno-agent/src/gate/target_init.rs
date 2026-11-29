@@ -555,8 +555,6 @@ fn node_str(node: Option<&serde_json::Value>, key: &str) -> String {
         .to_string()
 }
 
-/// The flag is the sole deliverables authority: `None` scrubs the variable to
-/// empty rather than letting an inherited value reach the helper.
 fn run_helper(
     args: &Args,
     size: Option<&str>,
@@ -613,7 +611,8 @@ fn run_helper(
         args.harness.as_deref().unwrap_or_default(),
     );
     // Sole authority: an inherited TARGET_DELIVERABLES must never stamp a
-    // false denominator or smuggle a manifest line through the heredoc.
+    // false denominator or smuggle a manifest line through the heredoc, so
+    // a run with no count sets it empty rather than leaving it unset.
     cmd.env(
         "TARGET_DELIVERABLES",
         deliverables.map(|n| n.to_string()).unwrap_or_default(),
