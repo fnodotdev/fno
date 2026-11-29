@@ -63,6 +63,21 @@ out="$("$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" "$
 printf '%s\n' "$out" | grep -F "FAILED" >/dev/null || fail "refusal does not say FAILED"
 printf '%s\n' "$out" | grep -Fx "  $key_slice_edited" >/dev/null || fail "refusal does not name the edited key"
 
+# 3b. The failing arm names its verdict shape where triage reads it: the
+# verdict line in the log and a row in GITHUB_STEP_SUMMARY when set. The
+# passing arm writes no summary row: a green gate adds no summary noise.
+summary="$TMP/summary.md"
+export GITHUB_STEP_SUMMARY="$summary"
+out="$("$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" "$CRATE" 2>&1)" \
+    && fail "edited hit should fail (summary arm)"
+printf '%s\n' "$out" | grep -F "verdict: new ratcheted hits" >/dev/null || fail "verdict line missing on the new-hits arm"
+grep -F "clippy gate (" "$summary" >/dev/null || fail "step summary row missing on the new-hits arm"
+summary_ok="$TMP/summary_ok.md"
+export GITHUB_STEP_SUMMARY="$summary_ok"
+"$GATE" --hits-file "$TMP/hits.tsv" --baseline "$TMP/baseline.tsv" "$CRATE" >/dev/null 2>&1 \
+    || fail "baselined hit should pass (summary arm)"
+[[ ! -s "$summary_ok" ]] || fail "passing arm wrote a summary row"
+
 # 4. --write-baseline round-trips through a re-check.
 "$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" --write-baseline "$CRATE" >/dev/null
 "$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" "$CRATE" >/dev/null \
