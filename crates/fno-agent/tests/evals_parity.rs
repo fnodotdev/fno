@@ -212,15 +212,13 @@ fn brake_refusal_roundtrip() {
         "task_id": "golden-stall", "tier": "capability", "pass": false,
         "status": "graded", "failure_type": "gate-bypass",
         "obs": {"worker_started": true, "worker_timed_out": true, "grader_ran": false},
-        "requested_lane": "test-lane",
-        "ts": "2026-01-01T00:00:00Z"
+        "requested_lane": "test-lane", "ts": "2026-01-01T00:00:00Z"
     });
     let wrong_answer = serde_json::json!({
         "task_id": "golden-stall", "tier": "capability", "pass": false,
         "status": "graded", "failure_type": "wrong-answer",
         "obs": {"worker_started": true, "worker_timed_out": false, "grader_ran": true},
-        "requested_lane": "test-lane",
-        "ts": "2026-01-01T00:00:01Z"
+        "requested_lane": "test-lane", "ts": "2026-01-01T00:00:01Z"
     });
     std::fs::write(
         &history,
