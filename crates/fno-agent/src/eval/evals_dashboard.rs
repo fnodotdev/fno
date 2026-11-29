@@ -240,13 +240,12 @@ fn render(
         } else {
             0.0
         };
-        let tokens = &score["tokens"];
         out.push_str(&format!(
             "${:.4} per scored run, ${:.2} total (tokens in={} out={}; usage on {usage_rows}/{graded} graded rows)\n",
             per,
             total,
-            tokens["input"].as_u64().unwrap_or(0),
-            tokens["output"].as_u64().unwrap_or(0),
+            score["tokens"]["input"].as_u64().unwrap_or(0),
+            score["tokens"]["output"].as_u64().unwrap_or(0),
         ));
     } else {
         out.push_str(&format!(
