@@ -74,6 +74,11 @@ fn entry(
             Some("fno backlog reconcile --json"),
             Some(OPERATOR),
         ),
+        "evidence_files_cap" => (
+            "the files-evidence read hit GitHub's 3,000-file cap and the merge-commit git-diff substitution failed too; the detail names the first failing row, and one full `--json` run prints every row with its remedy",
+            Some("fno backlog reconcile --json"),
+            Some(OPERATOR),
+        ),
         "budget_spent" => (
             "the pass ran out of its slice before it covered every unit it enumerated; the detail names how many of N it reached",
             Some(WATCH_STATUS),
@@ -391,6 +396,11 @@ fn classify(row: &mut ArmStatus, facts: &RepairFacts) {
         ("grant_queue_timeout".to_string(), None)
     } else if skip == "overloaded" {
         ("overloaded".to_string(), None)
+    } else if detail.contains("3,000-file cap") {
+        // The files-evidence read hit GitHub's cap and the git-diff
+        // substitution failed too; the row names the cap, not the generic
+        // sweep token.
+        ("evidence_files_cap".to_string(), None)
     } else if skip == "failures" {
         // merge_close's only failure token: the sweep ran and its own reads
         // failed. The detail names the first row; the command reads all of them.
@@ -752,6 +762,24 @@ mod tests {
         );
         classify(&mut r, &facts(false));
         assert_eq!(r.cause.as_deref(), Some("sweep_failures"));
+        assert!(
+            r.line.contains("repair: fno backlog reconcile --json"),
+            "{}",
+            r.line
+        );
+        assert_eq!(r.heal.as_deref(), Some(OPERATOR));
+    }
+
+    #[test]
+    fn merge_close_cap_rows_classify_as_evidence_files_cap() {
+        let mut r = row("merge_close", SCHED_LAUNCHD);
+        r.failing = true;
+        r.skip_reason = Some("failures".to_string());
+        r.detail = Some(
+            "closed=0 promise_unmet=0 failures=1; first: x-25c1 PR #281: gh api pull files reached GitHub's 3,000-file cap without a short page".to_string(),
+        );
+        classify(&mut r, &facts(false));
+        assert_eq!(r.cause.as_deref(), Some("evidence_files_cap"));
         assert!(
             r.line.contains("repair: fno backlog reconcile --json"),
             "{}",
