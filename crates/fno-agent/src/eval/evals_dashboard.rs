@@ -56,7 +56,7 @@ pub fn run(args: &[String]) -> i32 {
     let (in_scope, dropped) = match days {
         Some(d) => {
             let cutoff = now - chrono::Duration::days(d);
-            let (kept, rest) = rows
+            let (kept, rest): (Vec<Row>, Vec<Row>) = rows
                 .into_iter()
                 .partition(|r| r.ts().is_some_and(|t| t >= cutoff));
             (kept, rest.len())
@@ -76,8 +76,8 @@ fn pct(rate: f64) -> String {
     format!("{:.1}%", rate * 100.0)
 }
 
-fn rate_table(
-    rows: impl Iterator<Item = &Row>,
+fn rate_table<'a>(
+    rows: impl Iterator<Item = &'a Row> + 'a,
     key: impl Fn(&Row) -> String,
 ) -> Vec<(String, usize, usize)> {
     let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
