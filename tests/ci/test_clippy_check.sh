@@ -78,6 +78,13 @@ export GITHUB_STEP_SUMMARY="$summary_ok"
     || fail "baselined hit should pass (summary arm)"
 [[ ! -s "$summary_ok" ]] || fail "passing arm wrote a summary row"
 
+# The unset case is the local run: the verdict line still lands and the
+# unset path stays silent (no write, no error).
+unset GITHUB_STEP_SUMMARY
+out="$("$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" "$CRATE" 2>&1)" \
+    && fail "edited hit should fail (unset arm)"
+printf '%s\n' "$out" | grep -F "verdict: new ratcheted hits" >/dev/null || fail "verdict line missing with GITHUB_STEP_SUMMARY unset"
+
 # 4. --write-baseline round-trips through a re-check.
 "$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" --write-baseline "$CRATE" >/dev/null
 "$GATE" --hits-file "$TMP/hits_new.tsv" --baseline "$TMP/baseline.tsv" "$CRATE" >/dev/null \
