@@ -720,8 +720,8 @@ jobs:
     # green. Known expected warning: `serial` 0.4.0 (RUSTSEC-2017-0008) via
     # portable-pty 0.8 -- clears when the dep-refresh node ab-e784d8ff bumps
     # portable-pty to 0.9 (which swaps serial for the maintained serial2).
-    # The fno-agent leg carries one --ignore, named beside its invocation
-    # below. The nightly schedule added above runs audit too, so advisories
+    # Each --ignore on either leg is named with its reason beside the
+    # invocation below. The nightly schedule added above runs audit too, so advisories
     # on untouched deps surface daily instead of waiting for the next
     # crates/** push. Runs locally as `cargo audit` from crates/fno-agent
     # (cargo install cargo-audit).
