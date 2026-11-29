@@ -1287,7 +1287,11 @@ pub fn run_task(
                     gate_blocked = true;
                 }
             }
-            if reason.is_empty() {
+            // A timed-out worker still grades: the sanctioned answer itself
+            // arms a background watcher that holds the run to its wall, and
+            // the artifact it sealed is what the grader reads. A stall with
+            // no grader verdict stays a failed grade (classify).
+            if reason.is_empty() || worker_timed_out {
                 let o = super::grading::grade(task, dir, Some(&grade_base));
                 if !o.passed {
                     reason = o.reason();
@@ -1507,6 +1511,26 @@ mod tests {
         let verdict = crate::eval_attempt::classify(&stall, None);
         assert_eq!((verdict.status, verdict.graded), ("graded", Some(false)));
         assert!(!verdict.retryable);
+
+        // A grader verdict outranks a stall: the sanctioned answer itself
+        // arms a background watcher that holds the run to its wall, and the
+        // artifact it sealed is what the eval grades.
+        let sealed_pass = json!({"obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "grader_ran": true, "grader_passed": true,
+        }});
+        let verdict = crate::eval_attempt::classify(&sealed_pass, None);
+        assert_eq!((verdict.status, verdict.graded), ("graded", Some(true)));
+        assert!(!verdict.retryable);
+        let sealed_fail = json!({"obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "grader_ran": true, "grader_passed": false,
+        }});
+        assert_eq!(
+            crate::eval_attempt::classify(&sealed_fail, None).graded,
+            Some(false),
+            "a sealed wrong answer still reads as a failed grade"
+        );
 
         let refused = json!({"obs": {
             "fixture_prepared": true, "worker_required": true, "worker_started": false,
