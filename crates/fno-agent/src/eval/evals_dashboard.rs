@@ -129,10 +129,10 @@ fn render(
 
     let mut out = String::new();
     out.push_str("evals dashboard\n");
+    let today = day(now);
     match days {
         Some(d) => out.push_str(&format!(
-            "window: last {d} days from {} ({dropped} rows outside the window dropped)\n",
-            day(now)
+            "window: last {d} days from {today} ({dropped} rows outside the window dropped)\n"
         )),
         None => out.push_str("window: all rows\n"),
     }
@@ -153,11 +153,6 @@ fn render(
             pct(hi),
         ));
     }
-    out.push_str(&format!(
-        "graded rows: {graded}; unavailable or unscored: {}\n",
-        rows.len() - graded
-    ));
-
     let trees = rate_table(scored.iter().copied(), |r| r.task_id.clone());
     print_rate_table(&mut out, "pass by tree (graded rows)", &trees);
 
@@ -190,9 +185,9 @@ fn render(
             }
         }
     }
-    let failed = graded - passes;
     out.push_str(&format!(
-        "failures among graded non-pass ({failed} rows):\n"
+        "failures among graded non-pass ({} rows):\n",
+        graded - passes
     ));
     out.push_str(&format!("  timeout stalls: {stalls}\n"));
     let grader_total: usize = grader.values().sum();
@@ -226,10 +221,10 @@ fn render(
         .iter()
         .map(|(why, n)| format!("{why}: {n}"))
         .collect();
+    let unscored = rows.len() - graded;
+    let why_line = why_list.join(", ");
     out.push_str(&format!(
-        "unavailable or unscored: {} rows ({})\n",
-        rows.len() - graded,
-        why_list.join(", ")
+        "unavailable or unscored: {unscored} rows ({why_line})\n"
     ));
 
     let score = cohort_score(&scored, prices);
