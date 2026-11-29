@@ -158,6 +158,16 @@ fn bounded_fno(
     }
 }
 
+/// A success that lands after a per-PR failure returns the `_error` variant,
+/// so the heal tick row reports both facts instead of masking the failure.
+fn success_token(had_error: bool, clean: &'static str, errored: &'static str) -> &'static str {
+    if had_error {
+        errored
+    } else {
+        clean
+    }
+}
+
 /// Walk every outside PR at most one action deep and return what happened.
 pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) -> &'static str {
     if dry_run {
@@ -205,7 +215,8 @@ pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) 
     };
 
     // A per-PR failure is remembered, not fatal: the pass walks on so one bad
-    // PR cannot starve the rest, and the error token still surfaces at the end.
+    // PR cannot starve the rest, the error token still surfaces at the end,
+    // and every success token carries its `_error` variant when one happened.
     let mut had_error = false;
 
     for pull in pages {
@@ -244,7 +255,7 @@ pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) 
                     Ok(true) => {
                         st.stage = Some("closed".to_string());
                         write_stage_state(&dir, &file, &st);
-                        return "steward_closed";
+                        return success_token(had_error, "steward_closed", "steward_closed_error");
                     }
                     Ok(false) => {}
                     Err(_) => {
@@ -272,7 +283,11 @@ pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) 
                             st.issue = Some(issue);
                             st.node = Some(node);
                             write_stage_state(&dir, &file, &st);
-                            return "steward_intaken";
+                            return success_token(
+                                had_error,
+                                "steward_intaken",
+                                "steward_intaken_error",
+                            );
                         }
                         Ok(None) => {}
                         Err(_) => {
@@ -291,7 +306,11 @@ pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) 
                 }
                 st.stage = Some("asked_issue".to_string());
                 write_stage_state(&dir, &file, &st);
-                return "steward_asked_issue";
+                return success_token(
+                    had_error,
+                    "steward_asked_issue",
+                    "steward_asked_issue_error",
+                );
             }
             Some("intaken") => match analyse(io, &slug, pr, &st, pull) {
                 Ok((question, note)) => {
@@ -305,7 +324,7 @@ pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) 
                     st.stage = Some("analysed".to_string());
                     st.question = question;
                     write_stage_state(&dir, &file, &st);
-                    return "steward_analysed";
+                    return success_token(had_error, "steward_analysed", "steward_analysed_error");
                 }
                 Err(err) => {
                     st.attempts += 1;
@@ -332,7 +351,11 @@ pub(crate) fn run_pass(io: &dyn Io, cwd: &Path, pages: &[Value], dry_run: bool) 
                     }
                     st.stage = Some("done".to_string());
                     write_stage_state(&dir, &file, &st);
-                    return "steward_asked_clarity";
+                    return success_token(
+                        had_error,
+                        "steward_asked_clarity",
+                        "steward_asked_clarity_error",
+                    );
                 }
                 None => {
                     st.stage = Some("done".to_string());
@@ -1425,6 +1448,11 @@ mod tests {
         // new test declarations stay at the cap.
         pass_fails_closed(&dir);
 
+        // k. Same cap reason: the find-hit dedup and the co-occurring-error
+        // success token run as helpers under this one shared test.
+        intake_dedups_before_mint(&dir);
+        success_reports_cooccurring_errors(&dir);
+
         drop(lock);
         restore_env(old_cache, old_global);
     }
@@ -1530,5 +1558,58 @@ mod tests {
             read_stage(&dir, SLUG, 112).stage.as_deref(),
             Some("asked_issue")
         );
+    }
+
+    // Called by pass_walks_every_stage_once: a `backlog find` hit returns the
+    // minted node, so a rename between passes cannot mint a duplicate.
+    fn intake_dedups_before_mint(dir: &Path) {
+        let cwd = dir.to_path_buf();
+        let mut io = FakeIo::new();
+        io.gh.borrow_mut().push_back(Ok(issue_row(7).to_string()));
+        io.fno_find =
+            "outside-intake (x-aaaa)\tOutside issue o/r#7 (PR #7 by someone)\tin_progress"
+                .to_string();
+        let mut pr117 = pull_row(117, true);
+        pr117["body"] = serde_json::json!("Fixes the crash. Closes #7");
+        write_stage(&dir, SLUG, 117, r#"{"stage":"asked_issue"}"#);
+        assert_eq!(run_pass(&io, &cwd, &[pr117], false), "steward_intaken");
+        let st = read_stage(&dir, SLUG, 117);
+        assert_eq!(st.issue, Some(7));
+        assert_eq!(
+            st.node.as_deref(),
+            Some("x-aaaa"),
+            "the found node, not a fresh mint"
+        );
+        let calls = io.calls.borrow();
+        assert!(
+            calls.iter().any(|c| c.starts_with("fno backlog find")),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("fno backlog idea")),
+            "dedup mints nothing: {calls:?}"
+        );
+    }
+
+    // Called by pass_walks_every_stage_once: a success that lands after a
+    // per-PR failure carries the `_error` suffix, so the tick row reports
+    // both facts.
+    fn success_reports_cooccurring_errors(dir: &Path) {
+        let cwd = dir.to_path_buf();
+        let mut io = FakeIo::new();
+        // First PR: the comments read fails; the pass walks on.
+        io.gh.borrow_mut().push_back(Err("gh down".to_string()));
+        // Second PR: intake lands; the token must still name the failure.
+        io.gh.borrow_mut().push_back(Ok(issue_row(7).to_string()));
+        let mut pr118 = pull_row(118, true);
+        pr118["body"] = serde_json::json!("Closes #7");
+        write_stage(&dir, SLUG, 118, r#"{"stage":"asked_issue"}"#);
+        let pages = vec![pull_row(119, true), pr118];
+        assert_eq!(
+            run_pass(&io, &cwd, &pages, false),
+            "steward_intaken_error",
+            "the success must not mask the earlier failure"
+        );
+        assert_eq!(read_stage(&dir, SLUG, 118).node.as_deref(), Some("x-aaaa"));
     }
 }
