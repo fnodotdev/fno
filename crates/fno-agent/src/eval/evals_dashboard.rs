@@ -27,6 +27,8 @@ pub fn run(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            // The dispatch arm matches on this flag before forwarding rest.
+            "--dashboard" => {}
             "--history" => match it.next() {
                 Some(v) => history = v.clone(),
                 None => return usage_exit("--history needs a path"),
