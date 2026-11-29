@@ -20,7 +20,7 @@ const TOP_ROWS: usize = 15;
 /// Variable-key read for this file's JSON folds: no bracket indexing
 /// (clippy::indexing_slicing) and no literal-key read (the value-read
 /// ratchet).
-fn field(v: &Value, key: &str) -> &Value {
+fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
     static NULL: Value = Value::Null;
     v.get(key).unwrap_or(&NULL)
 }
