@@ -69,9 +69,16 @@ mod pane_origin_default_tests {
     fn a_pane_origin_unflagged_spawn_flips_to_split_beside_caller() {
         let mut params = Map::new();
         apply_pane_origin_default(&mut params, true, true, Some(7));
-        assert_eq!(params.get("substrate"), Some(&serde_json::json!("pane")));
-        assert_eq!(params.get("split"), Some(&serde_json::json!("right")));
-        assert_eq!(params.get("at"), Some(&serde_json::json!("7")));
+        let view = Value::Object(params.clone());
+        assert_eq!(
+            view.pointer("/substrate").and_then(Value::as_str),
+            Some("pane")
+        );
+        assert_eq!(
+            view.pointer("/split").and_then(Value::as_str),
+            Some("right")
+        );
+        assert_eq!(view.pointer("/at").and_then(Value::as_str), Some("7"));
     }
 
     /// The withhold arm: a paneless caller keeps the settled thread lane;
@@ -81,7 +88,11 @@ mod pane_origin_default_tests {
         let mut params = Map::new();
         params.insert("substrate".into(), Value::String("thread".into()));
         apply_pane_origin_default(&mut params, true, true, None);
-        assert_eq!(params.get("substrate"), Some(&serde_json::json!("thread")));
+        let view = Value::Object(params.clone());
+        assert_eq!(
+            view.pointer("/substrate").and_then(Value::as_str),
+            Some("thread")
+        );
         assert!(!params.contains_key("at") && !params.contains_key("split"));
     }
 
@@ -93,13 +104,18 @@ mod pane_origin_default_tests {
         let mut params = Map::new();
         params.insert("substrate".into(), Value::String("thread".into()));
         apply_pane_origin_default(&mut params, false, true, Some(7));
-        assert_eq!(params.get("substrate"), Some(&serde_json::json!("thread")));
+        let view = Value::Object(params.clone());
+        assert_eq!(
+            view.pointer("/substrate").and_then(Value::as_str),
+            Some("thread")
+        );
         assert!(!params.contains_key("at"));
 
         let mut params = Map::new();
         params.insert("split".into(), Value::String("left".into()));
         apply_pane_origin_default(&mut params, true, true, Some(7));
-        assert_eq!(params.get("split"), Some(&serde_json::json!("left")));
+        let view = Value::Object(params.clone());
+        assert_eq!(view.pointer("/split").and_then(Value::as_str), Some("left"));
         assert!(!params.contains_key("at"));
     }
 
