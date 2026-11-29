@@ -1567,7 +1567,7 @@ mod tests {
         let mut io = FakeIo::new();
         io.gh.borrow_mut().push_back(Ok(issue_row(7).to_string()));
         io.fno_find =
-            "outside-intake (x-aaaa)\tOutside issue o/r#7 (PR #7 by someone)\tin_progress"
+            "outside-intake (x-zzzz)\tOutside issue o/r#7 (PR #7 by someone)\tin_progress"
                 .to_string();
         let mut pr117 = pull_row(117, true);
         pr117["body"] = serde_json::json!("Fixes the crash. Closes #7");
@@ -1577,8 +1577,8 @@ mod tests {
         assert_eq!(st.issue, Some(7));
         assert_eq!(
             st.node.as_deref(),
-            Some("x-aaaa"),
-            "the found node, not a fresh mint"
+            Some("x-zzzz"),
+            "the found node, not a fresh mint (the mint reply stays x-aaaa)"
         );
         let calls = io.calls.borrow();
         assert!(
