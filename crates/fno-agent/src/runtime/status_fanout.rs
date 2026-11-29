@@ -1305,7 +1305,7 @@ fn deliver(
 
 /// One lead-mail send's outcome: the holder names mailed, the named
 /// no-recipient reason, or the append-failure detail. Typed so the seam
-/// carries no `Result<_, String>` (R6): the production closure classifies
+/// carries no string-error Result (R6): the production closure classifies
 /// `send_at`'s answer at the boundary, the adapter reads the variant.
 pub enum LeadSendOutcome {
     Mailed(Vec<String>),
