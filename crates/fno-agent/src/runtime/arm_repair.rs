@@ -776,7 +776,7 @@ mod tests {
         r.failing = true;
         r.skip_reason = Some("failures".to_string());
         r.detail = Some(
-            "closed=0 promise_unmet=0 failures=1; first: x-25c1 PR #281: gh api pull files reached GitHub's 3,000-file cap without a short page".to_string(),
+            "closed=0 promise_unmet=0 failures=1; first: succ-1 PR #281: gh api pull files reached GitHub's 3,000-file cap without a short page".to_string(),
         );
         classify(&mut r, &facts(false));
         assert_eq!(r.cause.as_deref(), Some("evidence_files_cap"));

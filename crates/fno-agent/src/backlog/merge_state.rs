@@ -17,6 +17,12 @@ use crate::pr_push::run_labeled;
 /// and stuck auth prompts.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const FILES_PAGE_SIZE: usize = 100;
+/// The cap error's exact text. [`fresh_read`]'s substitution guard
+/// contains-matches this constant, so a reword here moves the guard with
+/// it; the arm cause matcher in `arm_repair.rs` matches the shorter
+/// "3,000-file cap" substring and needs the token kept.
+const FILES_CAP_ERROR: &str =
+    "gh api pull files reached GitHub's 3,000-file cap without a short page";
 /// GitHub exposes at most 3,000 files on this endpoint and a full final
 /// page has no positive tail marker, so fail closed rather than call an
 /// incomplete list complete. [`fresh_read`] catches that failure and
@@ -190,7 +196,7 @@ pub(crate) fn fresh_read(
             // the merge, so the two-tree diff is exactly what the PR
             // landed. A fallback failure names both, so the cause matcher
             // still sees the cap.
-            Err(e) if e.message.contains("3,000-file cap") => match merge_sha.as_deref() {
+            Err(e) if e.message.contains(FILES_CAP_ERROR) => match merge_sha.as_deref() {
                 Some(sha) => git_files(sha, cwd).map_err(|g| {
                     PrReadError::new(
                         format!(
@@ -445,10 +451,7 @@ fn paginate_files(
             return Ok(paths);
         }
     }
-    Err(PrReadError::new(
-        "gh api pull files reached GitHub's 3,000-file cap without a short page",
-        "",
-    ))
+    Err(PrReadError::new(FILES_CAP_ERROR, ""))
 }
 
 /// The pagination loop over the commits endpoint, the files loop's twin:
