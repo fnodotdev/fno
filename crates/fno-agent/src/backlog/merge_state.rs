@@ -730,8 +730,9 @@ mod tests {
     }
 
     fn cap_without_a_merge_sha_and_non_cap_errors_propagate() {
-        let mut git_calls = 0usize;
         // No merge sha on the info: the cap error propagates fail-closed.
+        // The git seam is Fn, so the uncalled proof is the guard: a call
+        // would panic the test through its own name.
         let err = fresh_read(
             9,
             Some("o/r"),
@@ -744,16 +745,13 @@ mod tests {
                     "evidence_incomplete",
                 ))
             },
-            |_, _| {
-                git_calls += 1;
-                Ok(Vec::new())
-            },
+            |_, _| unreachable!("git seam ran without a merge sha"),
         )
         .expect_err("cap without a sha fails closed");
         let msg = err.message.clone();
         assert!(msg.contains("3,000-file cap"), "{msg}");
-        // A non-cap files error propagates unchanged. Neither error path
-        // may touch the git seam.
+        // A non-cap files error propagates unchanged; the git seam may not
+        // touch it either.
         let err = fresh_read(
             9,
             Some("o/r"),
@@ -761,13 +759,9 @@ mod tests {
             true,
             |_, _, _| Ok(json!({"pr": 9, "state": "MERGED", "merge_sha": "abc123"})),
             |_, _, _| Err(PrReadError::new("gh: rate limit", "availability")),
-            |_, _| {
-                git_calls += 1;
-                Ok(Vec::new())
-            },
+            |_, _| unreachable!("git seam ran on a non-cap error"),
         )
         .expect_err("non-cap error propagates");
         assert_eq!(err.message, "gh: rate limit");
-        assert_eq!(git_calls, 0, "git seam ran on a propagate path");
     }
 }
