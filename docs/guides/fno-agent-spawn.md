@@ -20,7 +20,7 @@ A spawn picks two fno-owned axes. Confusing them is the mistake this surface exi
 
 `--harness` defaults to the invoking harness, then `claude`. `--route` names the vendor and model in one string. `--provider`/`-P` is a tombstone: it exits 2 with "was split at the axis rename: the CLI binary is `--harness/-H`; a model vendor is only routable at spawn via the lane template." The harness-native flags (`--model`, `--effort`, `--permission-mode`) pass through to the harness (D2276): they are shorthand for the same flag behind it, not fno axes.
 
-Two shorts moved. `-H` takes a harness value; it used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
+Two shorts moved. `-H` takes a harness value. It used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
 
 ```bash
 fno agent spawn --name worker --harness codex "fix the failing test"         # binary only
@@ -34,13 +34,13 @@ A spawn with no `--as` seats a **thread**. Thread is the persistent lane: closin
 
 ## Routing a worker to another vendor
 
-`--route <vendor>/<model>` (or `vendor,model`, or a declared lane name) points a claude worker at a different model endpoint. The vendor must be a known `model_routing.providers` record with a resolvable key; an unknown, non-anthropic-compatible, or keyless vendor is refused before anything spawns, so the node stays dispatchable.
+`--route <vendor>/<model>` (or `vendor,model`, or a declared lane name) points a claude worker at a different model endpoint. The vendor must be a known `model_routing.providers` record with a resolvable key. An unknown, non-anthropic-compatible, or keyless vendor is refused before anything spawns, so the node stays dispatchable.
 
 ```bash
 fno agent spawn --name glm-worker --as thread --route zai/glm-5.2 "fix the failing test"
 ```
 
-Routing is claude-only and reaches the `thread` and `headless` substrates only. The route is applied by writing a `0600` claude `--settings` file and passing `--settings <path>`: a `claude --bg` session's serving process is forked by the claude daemon, which drops per-spawn `ANTHROPIC_*` env before the first model request, and a settings file is read by the session process itself so it survives that fork. `pane` is not a routed lane and is refused rather than silently running the primary model.
+Routing is claude-only and reaches the `thread` and `headless` substrates only. The route is applied by writing a `0600` claude `--settings` file and passing `--settings <path>`. The claude daemon forks the session's serving process and drops per-spawn `ANTHROPIC_*` env before the first model request. A settings file is read by the session process itself, so it survives that fork. `pane` is not a routed lane and is refused rather than silently running the primary model.
 
 ## Persistent claude peer (plain spawn)
 
@@ -75,7 +75,7 @@ fno agent spawn --name helper \
   -H codex --workspace helpers --split right "fix the failing test"
 ```
 
-`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`; omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd, and the options are rejected for `thread` and `headless`, which have no mux geometry.
+`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`; omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd. The options are rejected for `thread` and `headless`, which have no mux geometry.
 
 The workspace does not have to exist first: the first placement into a name creates it, so there is no separate create step. A blank name is an error rather than a silent fall back to the default.
 
