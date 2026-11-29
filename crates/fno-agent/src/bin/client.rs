@@ -3328,6 +3328,58 @@ mod spawn_parse_tests {
     }
 }
 
+#[cfg(test)]
+mod pane_origin_default_tests {
+    use super::*;
+
+    /// The admit arm: an unflagged spawn from a pane flips to the pane lane
+    /// with an explicit right split anchored on the caller's own pane.
+    #[test]
+    fn a_pane_origin_unflagged_spawn_flips_to_split_beside_caller() {
+        let mut params = Map::new();
+        apply_pane_origin_default(&mut params, true, true, Some(7));
+        assert_eq!(params["substrate"], serde_json::json!("pane"));
+        assert_eq!(params["split"], serde_json::json!("right"));
+        assert_eq!(params["at"], serde_json::json!("7"));
+    }
+
+    /// The withhold arm: a paneless caller (thread, script, CI) keeps the
+    /// settled thread lane; no geometry is injected.
+    #[test]
+    fn a_paneless_caller_keeps_the_settled_lane() {
+        let mut params = Map::new();
+        params.insert("substrate".into(), Value::String("thread".into()));
+        apply_pane_origin_default(&mut params, true, true, None);
+        assert_eq!(params["substrate"], serde_json::json!("thread"));
+        assert!(params.get("at").is_none() && params.get("split").is_none());
+    }
+
+    /// An explicit lane or any geometry flag overrides the default; the
+    /// guard never edits a caller's choice.
+    #[test]
+    fn an_explicit_lane_or_geometry_beats_the_default() {
+        let mut params = Map::new();
+        params.insert("substrate".into(), Value::String("thread".into()));
+        apply_pane_origin_default(&mut params, false, true, Some(7));
+        assert_eq!(params["substrate"], serde_json::json!("thread"));
+        assert!(params.get("at").is_none());
+
+        let mut params = Map::new();
+        params.insert("split".into(), Value::String("left".into()));
+        apply_pane_origin_default(&mut params, true, true, Some(7));
+        assert_eq!(params["split"], serde_json::json!("left"));
+        assert!(params.get("at").is_none());
+    }
+
+    /// An unseatable provider keeps today's refusal shape: no flip.
+    #[test]
+    fn an_unseatable_provider_never_flips() {
+        let mut params = Map::new();
+        apply_pane_origin_default(&mut params, true, false, Some(7));
+        assert!(params.get("substrate").is_none());
+    }
+}
+
 /// `fno-agent roster-reap`: the roster-side sweep (gap one). Dry-run
 /// by default; `--apply` executes. Takes only --json/--apply.
 fn run_roster_reap(rest: &[String]) -> i32 {
@@ -3533,6 +3585,63 @@ fn pair_route_answers(pairs: &[String], answers: &mut serde_json::Map<String, Va
 /// explicit `--mode` wins, so `--mode stream_json` opts a claude spawn back out
 /// of the PTY lane. Non-claude providers get only `host_mode`; their create argv
 /// stays byte-unchanged (the mint is claude-only, mirroring the host contract).
+/// Lane and geometry keys whose presence means the caller already chose a
+/// seat; the pane-origin default never overrides an explicit choice.
+const PANE_ORIGIN_GUARD_KEYS: [&str; 10] = [
+    "split",
+    "at",
+    "tab",
+    "tab_id",
+    "from",
+    "pane",
+    "portal",
+    "portal_new",
+    "squad",
+    "bounded_placement",
+];
+
+/// The caller's own pane id from FNO_PANE (trimmed, `%N` stripped), or None
+/// when the caller has no pane. The client is the only process in the spawn
+/// chain that still holds the spawning session's env: the daemon's mux child
+/// reads ambient env (`pane_run_env`), so `current` is unresolvable there.
+fn caller_pane_id() -> Option<u64> {
+    std::env::var("FNO_PANE")
+        .ok()
+        .and_then(|s| s.trim().trim_start_matches('%').parse::<u64>().ok())
+}
+
+/// A spawn typed inside a mux pane with no lane and no geometry seats the
+/// worker as a split beside the caller: substrate `pane`, `--split right`,
+/// and a numeric `--at` anchor on the caller's pane. The anchor rides as a
+/// string the mux parser turns back into a pane id, so the daemon's mux
+/// child never needs FNO_PANE. The server splits beside the anchor and
+/// falls back to a new tab at min size, never a dead end. Paneless callers
+/// (threads, scripts, CI) and every explicit lane or geometry flag keep
+/// today's behavior; dispatch composes explicit substrate daemon-side and
+/// never reaches this arm.
+fn apply_pane_origin_default(
+    params: &mut Map<String, Value>,
+    lane_unflagged: bool,
+    pty_capable: bool,
+    caller_pane: Option<u64>,
+) {
+    if !lane_unflagged
+        || !pty_capable
+        || params.contains_key("once")
+        || PANE_ORIGIN_GUARD_KEYS
+            .iter()
+            .any(|k| params.contains_key(*k))
+    {
+        return;
+    }
+    let Some(pane) = caller_pane else {
+        return;
+    };
+    params.insert("substrate".into(), Value::String("pane".into()));
+    params.insert("split".into(), Value::String("right".into()));
+    params.insert("at".into(), Value::String(pane.to_string()));
+}
+
 fn apply_interactive_defaults(params: &mut Map<String, Value>) -> Result<(), String> {
     params.insert(
         "host_mode".into(),
@@ -4467,15 +4576,17 @@ fn finish_spawn_request(
     // `thread` and `headless` never touch the daemon's PTY host. An
     // unknown provider keeps today's behavior (the daemon's
     // provider_for_pty errors as before).
-    fno_agent::spawn_bare::settle_substrate(params);
-    let substrate = params
-        .get("substrate")
-        .and_then(Value::as_str)
-        .unwrap_or("pane");
+    let lane_unflagged = !params.contains_key("substrate");
     let pty_capable = params
         .get("provider")
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
+    fno_agent::spawn_bare::settle_substrate(params);
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, caller_pane_id());
+    let substrate = params
+        .get("substrate")
+        .and_then(Value::as_str)
+        .unwrap_or("pane");
     if substrate == "pane" && pty_capable {
         apply_interactive_defaults(params)?;
     }
