@@ -5,7 +5,7 @@ use super::*;
 /// An inline finding owed an author answer: a root review comment
 /// (in_reply_to_id == null) from a reviewer the gate collects - an app bot
 /// whose body carries a recognized severity badge, a non-author human, or a
-/// configured lane identity (x-236d).
+/// configured lane identity.
 #[derive(Debug, Clone)]
 pub(super) struct Finding {
     pub(super) id: i64,
@@ -32,7 +32,7 @@ pub(super) struct Finding {
 ///           `![P2 Badge]` / `badge/P2-` / `![P3 Badge]` / `badge/P3-`
 ///   gemini: `![high](https://www.gstatic.com/codereviewagent/high-priority.svg)`
 ///           and the `critical` / `medium` / `low` twins
-/// x-236d: every recognized severity collects, not only the blocking ones -
+/// every recognized severity collects, not only the blocking ones -
 /// a P2 or medium finding carries the same author-answer duty. A body with
 /// NO recognized badge parses to None: bot chatter and bot summaries never
 /// become findings just because a bot posted them.
@@ -61,7 +61,7 @@ pub(super) fn finding_severity(body: &str) -> Option<&'static str> {
     None
 }
 
-/// The x-236d human arm: a reviewer login that is not the PR author, not a
+/// The human arm: a reviewer login that is not the PR author, not a
 /// `[bot]`-suffix login, not in the bot union, and not a lane identity.
 /// A login that matches no arm is bot chatter or the author's own note,
 /// and neither gates.
@@ -76,8 +76,18 @@ pub(super) fn is_human_reviewer(
         && !findings_bots
             .iter()
             .any(|bot| login_matches_bot(login, bot))
-        && !lane_identities.iter().any(|id| id == login)
+        && !is_lane_identity(login, lane_identities)
         && author_login.map(|a| a != login).unwrap_or(true)
+}
+
+/// The lane arm: a configured `review.peer_identity` / `review.bot_identity`
+/// login, compared case-insensitively - GitHub logins are case-insensitive
+/// and the posting login may differ in case from the configured identity.
+pub(super) fn is_lane_identity(login: &str, lane_identities: &[String]) -> bool {
+    !login.is_empty()
+        && lane_identities
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(login))
 }
 
 /// Max of two timestamp strings, treating "none"/"" as the lowest value.
@@ -136,7 +146,7 @@ pub(super) fn ts_after(a: &str, b: &str) -> bool {
 /// recognized severity badge, (b) a human - a login that is not the PR
 /// author, not a `[bot]` suffix login, and not a lane identity - or (c) a
 /// configured lane identity (`review.peer_identity` / `review.bot_identity`),
-/// whose review output always gates. Arms (b) and (c) are the x-236d
+/// whose review output always gates. Arms (b) and (c) are the
 /// widening: every reviewer kind is owed an answer, not only bots.
 ///
 /// A finding is addressed iff its thread has a non-bot reply AND (a commit
@@ -184,7 +194,7 @@ pub(super) fn compute_unaddressed_findings(
                 let by_bot = findings_bots
                     .iter()
                     .any(|bot| login_matches_bot(login, bot));
-                let by_lane = !login.is_empty() && lane_identities.iter().any(|id| id == login);
+                let by_lane = is_lane_identity(login, lane_identities);
                 let is_human =
                     is_human_reviewer(login, findings_bots, author_login, lane_identities);
                 let severity = finding_severity(body).or(if by_lane || is_human {

@@ -256,7 +256,8 @@ use coverage_status::{
     COVERAGE_UNAVAILABLE_STATUS_CONTEXT,
 };
 use findings::{
-    compute_unaddressed_findings, finding_severity, is_human_reviewer, max_ts, ts_after, Finding,
+    compute_unaddressed_findings, finding_severity, is_human_reviewer, is_lane_identity, max_ts,
+    ts_after, Finding,
 };
 #[cfg(test)]
 pub(crate) use fire_history::emit_to_both_checked;
@@ -2049,7 +2050,7 @@ pub(crate) fn decide_with_payload(
                                     "{cov_line}; operator waiver authority unknown (decision probe)"
                                 );
                             }
-                            // x-236d: a covered-but-under-floor PR still holds,
+                            // a covered-but-under-floor PR still holds,
                             // and the receipt names the count gap, not just the state.
                             if let Some(shortfall) = &floor_shortfall {
                                 cov_line = format!("{cov_line}; {shortfall}");

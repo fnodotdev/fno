@@ -3722,7 +3722,7 @@ fn covered_head_from_text(content: &str, pr: u64, pr_head: &str) -> Option<Strin
         if val.pointer("/data/coverage").and_then(Value::as_str) != Some("covered") {
             continue;
         }
-        // x-236d: a row stamped with a min_reviewers shortfall never clears
+        // a row stamped with a min_reviewers shortfall never clears
         // the merge gate even though its verdict reads covered - the floor
         // tightened the gate, not the count.
         if val.pointer("/data/min_reviewers_shortfall").is_some() {

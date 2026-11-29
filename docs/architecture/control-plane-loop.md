@@ -188,7 +188,7 @@ config:
 
 Codex's P1s land on the `GET /pulls/{N}/comments` review-comments endpoint, which `gh pr view --json comments` does NOT return (verified in practice: inline comments are invisible to the GraphQL read). Read 4 fetches that endpoint (`--paginate`, concatenated pages parsed as a JSON stream) on the promise/backstop path only - quiet fires do not pay the extra API call.
 
-- **A finding** is a root comment (`in_reply_to_id == null`) from a reviewer the gate collects (x-236d):
+- **A finding** is a root comment (`in_reply_to_id == null`) from a reviewer the gate collects:
   - an app bot in the required+optional union whose body carries a recognized severity badge - any level now, not only blocking:
   - codex: `![P1 Badge]` / `badge/P1-` -> P1; `![P2 Badge]` / `badge/P2-` -> P2; `![P3 Badge]` / `badge/P3-` -> P3
   - gemini: `![critical]` / `![high]` / `![medium]` / `![low]` and the `*-priority.svg` forms -> critical|high|medium|low

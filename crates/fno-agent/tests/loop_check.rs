@@ -1658,7 +1658,7 @@ fn ac2_hp_addressed_via_commit_terminates() {
     assert_eq!(d.termination_reason.as_deref(), Some("DonePRGreen"));
 }
 
-/// x-236d AC1-HP + AC1-DIS + AC5: a P2 badge finding holds the gate like a
+/// AC1-HP + AC1-DIS + AC5: a P2 badge finding holds the gate like a
 /// P1 does, and the commit-after arm discharges it - which only works if
 /// the widened pre-scan fetched commits for a P2-only PR at all.
 #[test]
@@ -1700,7 +1700,7 @@ fn p2_badge_finding_blocks_until_answered() {
     assert_eq!(d2.termination_reason.as_deref(), Some("DonePRGreen"));
 }
 
-/// x-236d AC2-HP + AC3-HP + AC2-EDGE: a human reviewer's root comment and a
+/// AC2-HP + AC3-HP + AC2-EDGE: a human reviewer's root comment and a
 /// lane identity's root comment each hold the gate; the author's own root
 /// comment never does; the author's in-thread wontfix replies discharge
 /// the collected findings.
@@ -1773,7 +1773,7 @@ fn human_lane_finding_blocks_until_answered() {
     assert_eq!(d2.termination_reason.as_deref(), Some("DonePRGreen"));
 }
 
-/// x-236d AC4-HP: a configured floor holds a green PR whose count is below
+/// AC4-HP: a configured floor holds a green PR whose count is below
 /// it, and the receipt names the shortfall, not just the state.
 #[test]
 fn min_reviewers_floor_holds_green_pr_below_the_count() {

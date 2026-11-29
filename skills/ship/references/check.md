@@ -379,7 +379,7 @@ gh api "repos/$OWNER/$REPO/pulls/$PR_NUMBER/comments" \
 - **Failure surfaced, never swallowed:** if a reply POST fails, report it and
   do NOT count the finding as addressed - the loop will keep blocking on it,
   and silently claiming success would strand the session.
-- **Scope:** findings of any severity gate the loop (x-236d): a P2/medium
+- **Scope:** findings of any severity gate the loop: a P2/medium
   reply is owed like a P1's, and so is an answer to a human reviewer's or a
   configured lane identity's inline comment.
 - **Local findings:** the review lane's findings live on real PR comment threads, so they use the same in-thread reply path as any reviewer; never invent a thread for one.

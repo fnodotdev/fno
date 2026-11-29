@@ -22,7 +22,7 @@ pub(super) fn reviewed_count(rep: &CoverageReport, tiling: Option<&RangeTiling>)
 }
 
 /// The configured reviewer-count floor, `config.review.min_reviewers`
-/// (x-236d). Absent -> 1: today's covered read already implies at least one
+///. Absent -> 1: today's covered read already implies at least one
 /// reviewer (`Coverage::Covered(n > 0)`), so a stock install is
 /// byte-identical. A value below 1, or one that does not parse, is Err
 /// naming the floor: fail closed rather than silently running at the
@@ -62,12 +62,20 @@ pub(super) fn min_reviewers_shortfall(
 /// every downstream reader - the loop gate's terminal, the coverage event,
 /// and the merge gate's event read - sees one verdict instead of
 /// re-deriving it. The count is `reviewed_count` (verdicts max rounds), the
-/// same number the event already publishes.
+/// same number the event already publishes. A spent round budget discharges
+/// the review obligation before any evidence arm (the classify-time rule),
+/// so an exhausted tiling never shortfalls: a floor the round cap could
+/// never satisfy is a gate nobody can clear, the defect the revived count
+/// gate was written to avoid.
 pub(super) fn apply_min_reviewers_floor(
     rep: &mut CoverageReport,
     cwd: &Path,
     tiling: Option<&RangeTiling>,
 ) {
+    if tiling.is_some_and(|t| t.rounds_exhausted) {
+        rep.min_reviewers_shortfall = None;
+        return;
+    }
     let counted = reviewed_count(rep, tiling);
     let floor = min_reviewers_floor(cwd);
     rep.min_reviewers_shortfall = min_reviewers_shortfall(&floor, counted);
@@ -111,7 +119,7 @@ mod tests {
         assert_eq!(data["reviewed_count"], serde_json::json!(2));
     }
 
-    /// x-236d AC4: the floor parse is strict. Absent reads 1 (stock
+    /// AC4: the floor parse is strict. Absent reads 1 (stock
     /// byte-identical); a present value parses and must clear 1; an
     /// unparseable or below-floor value is Err naming the floor.
     #[test]
@@ -152,7 +160,7 @@ mod tests {
         );
     }
 
-    /// x-236d AC4: the verdict names the shortfall in the x-2881 shape.
+    /// AC4: the verdict names the shortfall in the x-2881 shape.
     /// Floor 2 with count 1 shortfalls; count 2 clears; floor unset or 1
     /// never shortfalls; an invalid floor fails closed.
     #[test]

@@ -1,6 +1,6 @@
 use super::*;
 
-/// x-236d AC1: the parse table covers every recognized badge level, blocking
+/// AC1: the parse table covers every recognized badge level, blocking
 /// and advisory. Both the alt-text and badge-URL forms match; a body with no
 /// recognized badge parses to None so bot chatter never gates.
 #[test]
@@ -16,7 +16,7 @@ fn finding_severity_all_badge_levels() {
         finding_severity("see https://img.shields.io/badge/P1-orange"),
         Some("P1")
     );
-    // x-236d: advisory levels carry the same answer duty.
+    // advisory levels carry the same answer duty.
     assert_eq!(
         finding_severity("![P2 Badge](https://img.shields.io/badge/P2-yellow) nit"),
         Some("P2")
@@ -61,7 +61,7 @@ fn finding_missing_id_skipped_not_pooled() {
     assert_eq!(unaddressed[0].id, 100);
 }
 
-/// x-236d AC2/AC3: the widened collector's selection contract. A root comment
+/// AC2/AC3: the widened collector's selection contract. A root comment
 /// collects when its author is a bot with a badge (any level), a lane
 /// identity, or a human; the author's own root comments never collect; a
 /// non-union bot without a badge never collects.

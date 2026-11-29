@@ -965,7 +965,7 @@ pub(super) fn read_pr_info(
                 github_approval_satisfies,
             );
             demote_unmeasured_coverage(&mut coverage.coverage, &resolver);
-            // x-236d: stamp the reviewer-count floor right after
+            // stamp the reviewer-count floor right after
             // classification so the report, its event, and the merge gate
             // read one verdict - on the initial classify AND the
             // budget-refresh re-classify below.
@@ -1155,7 +1155,7 @@ pub(super) fn read_pr_info(
                 findings_bots.push(b.clone());
             }
         }
-        // The lane identities whose review output always gates (x-236d):
+        // The lane identities whose review output always gates:
         // a peer or bot-mirror login configured under review.* posts its
         // findings on real PR threads, so its root comments collect with a
         // `comment` severity when no badge parses.
@@ -1207,7 +1207,7 @@ pub(super) fn read_pr_info(
         // Commit timestamps feed the commit-after arm of "addressed". Only
         // fetched when a finding candidate could exist (cheap pre-scan) -
         // a badge finding from the bot union, a lane identity, or a human
-        // reviewer (x-236d widening; the bots-only blocking scan could miss
+        // reviewer (widening; the bots-only blocking scan could miss
         // a human finding's commit arm entirely).
         let has_finding_candidate = inline_comments.iter().any(|c| {
             if c.get("in_reply_to_id").and_then(|v| v.as_i64()).is_some() {
@@ -1219,7 +1219,7 @@ pub(super) fn read_pr_info(
                 .unwrap_or("");
             let body = c.get("body").and_then(|v| v.as_str()).unwrap_or("");
             finding_severity(body).is_some()
-                || (!login.is_empty() && lane_identities.iter().any(|id| id == login))
+                || is_lane_identity(login, &lane_identities)
                 || is_human_reviewer(
                     login,
                     &findings_bots,

@@ -618,7 +618,7 @@ pub(super) fn coverage_event_data_full(
     // spent (review_count). The coverage word and the count answer different
     // questions; a fail round moves the count while the word stays red.
     data["reviewed_count"] = serde_json::json!(review_count::reviewed_count(rep, tiling));
-    // x-236d: the reviewer-count floor verdict rides every row it fails, so
+    // the reviewer-count floor verdict rides every row it fails, so
     // the loop gate's terminal, the published status, and the merge gate's
     // event read all see one stamp instead of re-deriving the floor.
     if let Some(shortfall) = &rep.min_reviewers_shortfall {
