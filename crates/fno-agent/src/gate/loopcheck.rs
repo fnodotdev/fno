@@ -255,7 +255,9 @@ use coverage_status::{
     coverage_unavailable_description, publish_coverage_status, COVERAGE_STATUS_CONTEXT,
     COVERAGE_UNAVAILABLE_STATUS_CONTEXT,
 };
-use findings::{blocking_severity, compute_unaddressed_findings, max_ts, ts_after, Finding};
+use findings::{
+    compute_unaddressed_findings, finding_severity, is_human_reviewer, max_ts, ts_after, Finding,
+};
 #[cfg(test)]
 pub(crate) use fire_history::emit_to_both_checked;
 use fire_history::{
@@ -2003,9 +2005,10 @@ pub(crate) fn decide_with_payload(
                     // PR - the coverage fix prevents the autonomous MERGE (arming),
                     // not the post-merge terminal.
                     let mut waived_green_description: Option<String> = None;
+                    let floor_shortfall = pr_info.coverage.min_reviewers_shortfall.clone();
                     if review_required
                         && pr_info.state != PrState::Merged
-                        && !pr_info.coverage.coverage.is_covered()
+                        && (!pr_info.coverage.coverage.is_covered() || floor_shortfall.is_some())
                     {
                         // The operator-law overlay, the same resolver the merge
                         // gate and the publisher apply: a waiver turns this
@@ -2045,6 +2048,11 @@ pub(crate) fn decide_with_payload(
                                 cov_line = format!(
                                     "{cov_line}; operator waiver authority unknown (decision probe)"
                                 );
+                            }
+                            // x-236d: a covered-but-under-floor PR still holds,
+                            // and the receipt names the count gap, not just the state.
+                            if let Some(shortfall) = &floor_shortfall {
+                                cov_line = format!("{cov_line}; {shortfall}");
                             }
                             let done_msg = with_half_fails(footnotes.on_reason(format!(
                                 "PR #{} is green but UNREVIEWED - {}. Not mergeable by the autonomous path (DoneUnreviewed); merge by hand or after a review.",

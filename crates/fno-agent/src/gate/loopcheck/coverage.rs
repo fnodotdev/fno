@@ -349,10 +349,14 @@ pub struct CoverageReport {
     /// the bare `classify_coverage` spelling (today's semantics, for the
     /// unit-test corpus); the production call sites pass the resolved flag.
     pub github_approval_satisfies: bool,
-    /// A reviewer's latest attestation concluded fail, and it still describes
-    /// this head: fresh, carried, or a link of a tiled chain. A fail with open
-    /// findings pushes no verdict, so `verdicts` alone cannot show the round.
+    /// A reviewer's latest attestation when it still describes this head: fresh, carried, or a link of a tiled chain. A fail with open findings pushes no verdict, so `verdicts` alone cannot show the round.
     pub fail_at_head: bool,
+    /// x-236d: the reviewer-count floor verdict stamped after classification
+    /// (`review_count::apply_min_reviewers_floor`). Some(text) names the
+    /// shortfall and rides the report, the coverage event, and the merge
+    /// gate's event read, so all three readers see one verdict instead of
+    /// re-deriving it. None = the floor clears (the stock read).
+    pub min_reviewers_shortfall: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

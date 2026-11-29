@@ -284,6 +284,7 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
                             github_approval_satisfies: false,
                             coverage: Coverage::Unknown,
                             verdicts: Vec::new(),
+                            min_reviewers_shortfall: None,
                         },
                         "",
                         &inputs.repo_slug,

@@ -965,6 +965,11 @@ pub(super) fn read_pr_info(
                 github_approval_satisfies,
             );
             demote_unmeasured_coverage(&mut coverage.coverage, &resolver);
+            // x-236d: stamp the reviewer-count floor right after
+            // classification so the report, its event, and the merge gate
+            // read one verdict - on the initial classify AND the
+            // budget-refresh re-classify below.
+            super::review_count::apply_min_reviewers_floor(&mut coverage, cwd, Some(tiling));
             // Locked Decision 1: the pass condition is disposition-complete.
             // Non-terminal blocking findings withhold `reviewed` here exactly as
             // the Python merge gate refuses on them - below the cap only.
@@ -1150,6 +1155,18 @@ pub(super) fn read_pr_info(
                 findings_bots.push(b.clone());
             }
         }
+        // The lane identities whose review output always gates (x-236d):
+        // a peer or bot-mirror login configured under review.* posts its
+        // findings on real PR threads, so its root comments collect with a
+        // `comment` severity when no badge parses.
+        let lane_identities: Vec<String> = ["peer_identity", "bot_identity"]
+            .iter()
+            .filter_map(|key| {
+                crate::agents_config::config_value_deep(cwd, &["review", key])
+                    .and_then(|v| v.as_str().map(str::to_string))
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
 
         // Read 4: inline review comments (NEW in step 2). Codex's P1s land on
         // the /pulls/N/comments REST endpoint, which `gh pr view --json
@@ -1188,12 +1205,29 @@ pub(super) fn read_pr_info(
         }
 
         // Commit timestamps feed the commit-after arm of "addressed". Only
-        // fetched when a blocking candidate could exist (cheap pre-scan).
-        let has_blocking_candidate = inline_comments.iter().any(|c| {
-            c.get("in_reply_to_id").and_then(|v| v.as_i64()).is_none()
-                && blocking_severity(c.get("body").and_then(|v| v.as_str()).unwrap_or("")).is_some()
+        // fetched when a finding candidate could exist (cheap pre-scan) -
+        // a badge finding from the bot union, a lane identity, or a human
+        // reviewer (x-236d widening; the bots-only blocking scan could miss
+        // a human finding's commit arm entirely).
+        let has_finding_candidate = inline_comments.iter().any(|c| {
+            if c.get("in_reply_to_id").and_then(|v| v.as_i64()).is_some() {
+                return false;
+            }
+            let login = c
+                .pointer("/user/login")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let body = c.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            finding_severity(body).is_some()
+                || (!login.is_empty() && lane_identities.iter().any(|id| id == login))
+                || is_human_reviewer(
+                    login,
+                    &findings_bots,
+                    pr_author.as_deref(),
+                    &lane_identities,
+                )
         });
-        let commit_dates: Vec<String> = if has_blocking_candidate {
+        let commit_dates: Vec<String> = if has_finding_candidate {
             // Commit timestamps ride the REST commits endpoint, Read 4's
             // shape, not `pr view --json commits`: the gh shape is a
             // GraphQL read, and a drained GraphQL bucket must not park a
@@ -1245,6 +1279,8 @@ pub(super) fn read_pr_info(
             &commit_dates,
             &findings_bots,
             external_reviewers,
+            pr_author.as_deref(),
+            &lane_identities,
         );
 
         // Read 4's newest comment timestamp joins the activity timestamp so
@@ -1325,6 +1361,7 @@ pub(super) fn read_pr_info(
         );
         demote_unmeasured_coverage(&mut coverage.coverage, &resolver);
         mark_owed_verdicts(&mut coverage, required_bots);
+        super::review_count::apply_min_reviewers_floor(&mut coverage, cwd, Some(&tiling));
         let local_recovery = local_recovery_from_refusal(
             &info.reviewer_refused,
             &info.missing_bots,
