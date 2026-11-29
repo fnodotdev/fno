@@ -2962,6 +2962,12 @@
       "title": "Max Rounds",
       "type": "integer"
      },
+     "min_reviewers": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Min Reviewers",
+      "type": "integer"
+     },
      "carry_interdiff_lines": {
       "default": 100,
       "minimum": 0,
@@ -5682,6 +5688,17 @@
    "question": "",
    "default_source": "",
    "doc": "The maximum number of review rounds (default 2): a PR gets AT MOST this many reviews and never waits for a round to come back clean. Two means two, counted across the whole life of the PR. A round is one reviewed HEAD. Two verdicts at one unchanged head are one round. A cap whose size depends on how a reviewer batches its output is not a cap. A pass is a round like any verdict: it still satisfies coverage, but it refunds nothing. At this many rounds the review phase is complete: the PR merges on green CI and open findings stay in the PR conversation - nothing is filed to the backlog and no finding class holds the PR past its own budget. CI failures, lint failures and rebases are not rounds. One review stays the floor, so an unreviewed PR is still uncovered. Validated at parse: at least 1.",
+   "edit": "editor"
+  },
+  {
+   "path": "review.min_reviewers",
+   "label": "Minimum reviewers",
+   "type": "int",
+   "default": 1,
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "",
+   "doc": "The reviewer-count floor (default 1 = today's read): the gate holds a green PR whose review evidence counts fewer reviewers or rounds than this, and the receipt names the shortfall (review.min_reviewers: 2 required, 1 found). The count is the coverage row's reviewed_count (reviewer verdicts max spent rounds); a stamped row never clears the merge gate either. Absent reads 1, so a stock install is byte-identical. A value below 1, or one that does not parse, fails the gate closed and names the floor - a floor that silently does nothing is a gate the operator believes is raised while it is not.",
    "edit": "editor"
   },
   {
