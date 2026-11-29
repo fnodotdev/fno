@@ -9,27 +9,24 @@ Use this guide when an orchestrator (script, LLM session, CI job) needs to launc
 - `fno` CLI installed, with the compiled `fno-agent` binary.
 - The provider CLI (`claude` / `codex` / `gemini`) on `$PATH`, signed in.
 
-## The three axes: harness, provider, model
+## The axes: harness and route
 
-A spawn picks three independent things. Confusing them is the mistake this surface exists to prevent.
+A spawn picks two fno-owned axes. Confusing them is the mistake this surface exists to prevent.
 
 | Axis | Flag | Short | Values | Means |
 |---|---|---|---|---|
 | **harness** | `--harness` | `-H` | `claude` \| `codex` \| `gemini` \| `opencode` \| `agy` | The CLI **binary** to launch. |
-| **provider** | `--provider` | `-P` | `zai`, or any `model_routing.providers` name | The model **vendor/endpoint** that binary talks to. |
-| **model** | `--model` | `-m` | `opus`, `glm-5.2[1m]`, ... | The **model**, at whichever vendor is in play. |
+| **route** | `--route` | - | `vendor/model` (`zai/glm-5.3-flash[1m]`), `vendor,model`, or a declared lane name | The model **vendor and model**, one string. |
+
+`--harness` defaults to the invoking harness, then `claude`. `--route` names the vendor and model in one string. `--provider`/`-P` is a tombstone: it exits 2 with "was split at the axis rename: the CLI binary is `--harness/-H`; a model vendor is only routable at spawn via the lane template." The harness-native flags (`--model`, `--effort`, `--permission-mode`) pass through to the harness (D2276): they are shorthand for the same flag behind it, not fno axes.
+
+Two shorts moved. `-H` takes a harness value; it used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
 
 ```bash
 fno agent spawn --name worker --harness codex "fix the failing test"         # binary only
-fno agent spawn --name worker --model opus "fix the failing test"            # harness-native model
-fno agent spawn --provider zai --model glm-5.2 "fix the failing test" bg    # routed
+fno agent spawn --name worker --model opus "fix the failing test"            # harness-native model (shorthand passthrough)
+fno agent spawn --name worker --route zai/glm-5.2 "fix the failing test"     # routed
 ```
-
-`--harness` defaults to the invoking harness, then `claude`. `--provider` + `--model` together name a **route** and are the decomposed spelling of `--route <vendor>,<model>`; passing both spellings exits 2, and `--provider` without `--model` exits 2 (a vendor is not a model).
-
-A **harness name on the provider axis is refused by name**: `--provider claude` exits 2 with `claude is a harness, not a provider; use --harness claude`. This used to be how the harness was selected, so the refusal names the fix rather than launching the wrong thing.
-
-Two shorts moved to make room. `-H` takes a harness value; it used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`), which is why the provider axis takes the capital `-P`. A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
 
 ## The default substrate
 
@@ -37,13 +34,13 @@ A spawn with no `--as` seats a **thread**. Thread is the persistent lane: closin
 
 ## Routing a worker to another vendor
 
-`--provider <vendor> --model <m>` (or the single-string `--route <vendor>,<m>`) points a claude worker at a different model endpoint. The vendor must be a known `model_routing.providers` record with a resolvable key; an unknown, non-anthropic-compatible, or keyless vendor is refused before anything spawns, so the node stays dispatchable.
+`--route <vendor>/<model>` (or `vendor,model`, or a declared lane name) points a claude worker at a different model endpoint. The vendor must be a known `model_routing.providers` record with a resolvable key; an unknown, non-anthropic-compatible, or keyless vendor is refused before anything spawns, so the node stays dispatchable.
 
 ```bash
-fno agent spawn --name glm-worker --as thread --provider zai --model glm-5.2 "fix the failing test"
+fno agent spawn --name glm-worker --as thread --route zai/glm-5.2 "fix the failing test"
 ```
 
-Routing is claude-only and reaches the `bg` and `headless` substrates only. The route is applied by writing a `0600` claude `--settings` file and passing `--settings <path>`: a `claude --bg` session's serving process is forked by the claude daemon, which drops per-spawn `ANTHROPIC_*` env before the first model request, and a settings file is read by the session process itself so it survives that fork. `pane` is not a routed lane and is refused rather than silently running the primary model.
+Routing is claude-only and reaches the `thread` and `headless` substrates only. The route is applied by writing a `0600` claude `--settings` file and passing `--settings <path>`: a `claude --bg` session's serving process is forked by the claude daemon, which drops per-spawn `ANTHROPIC_*` env before the first model request, and a settings file is read by the session process itself so it survives that fork. `pane` is not a routed lane and is refused rather than silently running the primary model.
 
 ## Persistent claude peer (plain spawn)
 
@@ -61,7 +58,7 @@ stdout is exactly one compact JSON receipt line:
 
 A claude thread reads `live` only after claude records the prompt as `intent` in its job state (`~/.claude/jobs/<short_id>/state.json`). If that record does not appear, the receipt reads `"status": "spawning"`, adds `"seed": "unverified"`, and adds a `seed_unverified` reason that names the file it read. The spawn still exits 0.
 
-A claude thread spawn with no message is refused before launch. Claude starts that session with no prompt, and it waits for one forever. A `--resume` needs no message.
+A claude thread spawn with no message is refused before launch. Claude starts that session with no prompt, and it waits for one forever. Reviving an existing row is `fno agent session resume <name>`: the spawn `--resume` fork door is retired.
 
 Pipe it: `fno agent spawn --name w1 -H claude "task" | jq -r .short_id`.
 
