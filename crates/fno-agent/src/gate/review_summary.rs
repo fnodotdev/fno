@@ -160,9 +160,33 @@ pub fn summary_line(events_text: &str, branch: &str, head: &str) -> Option<Strin
         }
     };
     let findings: u64 = rows.iter().map(|r| r.findings).sum();
-    Some(format!(
-        "Reviewed at {head}: {rounds} rounds, {findings} findings disposed."
-    ))
+    let mut line = format!("Reviewed at {head}: {rounds} rounds, {findings} findings disposed.");
+    if let Some(url) = newest_review_url(events_text, branch, head) {
+        line.push_str(&format!(" (review {url})"));
+    }
+    Some(line)
+}
+
+fn newest_review_url(events_text: &str, branch: &str, head: &str) -> Option<String> {
+    events_text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| {
+            v.get("type").and_then(|v| v.as_str()) == Some("review_posted")
+                && v.pointer("/data/branch").and_then(|v| v.as_str()) == Some(branch)
+                && sha_matches(
+                    v.pointer("/data/head_sha")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    head,
+                )
+        })
+        .filter_map(|v| {
+            v.pointer("/data/review_url")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .last()
 }
 
 /// The evidence read: classify each observer item by what the journal proves
@@ -346,6 +370,12 @@ pub fn run_review_summary(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    fn posted_row(branch: &str, head: &str, url: &str) -> String {
+        format!(
+            r#"{{"type":"review_posted","ts":"2026-11-07T10:00:00Z","data":{{"branch":"{branch}","head_sha":"{head}","pr_head":"{head}","pr_number":9,"review_url":"{url}","source":"publish_round"}}}}"#
+        )
+    }
+
     fn attestation(
         branch: &str,
         head: &str,
@@ -387,6 +417,39 @@ mod tests {
         assert_eq!(
             summary_line(&other_branch, "feature/x", "bbb2222"),
             Some("Reviewed at bbb2222: 1 rounds, 0 findings disposed.".to_string())
+        );
+    }
+
+    /// The link suffix: a review_posted row at this branch and head appends
+    /// ` (review <url>)` to the line; a row at another head appends nothing,
+    /// and the line keeps today's shape with no posted row at all.
+    #[test]
+    fn summary_line_links_the_posted_review() {
+        let events = format!(
+            "{}\n{}\n",
+            attestation("feature/x", "bbb2222", "pass", Some(1), 0),
+            posted_row(
+                "feature/x",
+                "bbb2209",
+                "https://github.com/o/r/pull/9#pullrequestreview-1",
+            ),
+        );
+        assert_eq!(
+            summary_line(&events, "feature/x", "bbb2222"),
+            Some("Reviewed at bbb2222: 1 rounds, 0 findings disposed.".to_string())
+        );
+        let posted = format!(
+            "{}\n{}\n",
+            attestation("feature/x", "bbb2222", "pass", Some(1), 0),
+            posted_row(
+                "feature/x",
+                "bbb2222",
+                "https://github.com/o/r/pull/9#pullrequestreview-1",
+            ),
+        );
+        assert_eq!(
+            summary_line(&posted, "feature/x", "bbb2222"),
+            Some("Reviewed at bbb2222: 1 rounds, 0 findings disposed. (review https://github.com/o/r/pull/9#pullrequestreview-1)".to_string())
         );
     }
 
