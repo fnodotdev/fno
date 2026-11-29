@@ -650,6 +650,36 @@ fn matches(sink: &SinkConfig, event: &Value) -> bool {
         .all(|(k, v)| event.get(k).is_some_and(|got| got == v))
 }
 
+/// The production lead-mail seam over the ambient agents home. It classifies
+/// [`crate::lead_mail::send_at`]'s pre-existing answer into the typed outcome
+/// at this one boundary, so the seam type stays free of a string-error
+/// Result and the tick never writes the send paths itself.
+fn production_lead_send(scope: &str, text: &str) -> LeadSendOutcome {
+    let answer = || {
+        let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+            return Err("lead mail: no agents home; nothing is addressable".to_string());
+        };
+        let dot_fno = home
+            .root()
+            .parent()
+            .unwrap_or_else(|| home.root())
+            .to_path_buf();
+        crate::lead_mail::send_at(
+            &home.registry_json(),
+            &crate::mail_paths::bus_log_path(&dot_fno),
+            &crate::chats::chats_dir(),
+            LEAD_MAIL_SENDER,
+            scope,
+            text,
+        )
+    };
+    match answer() {
+        Ok(holders) => LeadSendOutcome::Mailed(holders),
+        Err(e) if lead_mail_absent(&e) => LeadSendOutcome::Absent(e),
+        Err(e) => LeadSendOutcome::Failed(e),
+    }
+}
+
 /// One fanout pass. `post` is the HTTP seam; the production caller hands
 /// [`CurlPost`], tests inject a recording fake. `lead_send` is the lead-mail
 /// seam; `None` builds the production closure over the ambient agents home
@@ -733,34 +763,9 @@ pub fn run_tick(
             stream.unwrap_or(&mut |active, since, after| stream_since(active, since, after)),
         ),
         None => {
-            let mut production_lead = |scope: &str, text: &str| -> LeadSendOutcome {
-                let answer = || {
-                    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
-                        return Err("lead mail: no agents home; nothing is addressable".to_string());
-                    };
-                    let dot_fno = home
-                        .root()
-                        .parent()
-                        .unwrap_or_else(|| home.root())
-                        .to_path_buf();
-                    crate::lead_mail::send_at(
-                        &home.registry_json(),
-                        &crate::mail_paths::bus_log_path(&dot_fno),
-                        &crate::chats::chats_dir(),
-                        LEAD_MAIL_SENDER,
-                        scope,
-                        text,
-                    )
-                };
-                match answer() {
-                    Ok(holders) => LeadSendOutcome::Mailed(holders),
-                    Err(e) if lead_mail_absent(&e) => LeadSendOutcome::Absent(e),
-                    Err(e) => LeadSendOutcome::Failed(e),
-                }
-            };
             let lead: &mut LeadSendFn = match lead_send {
                 Some(l) => l,
-                None => &mut production_lead,
+                None => &mut production_lead_send,
             };
             run_locked(
                 project_root,
