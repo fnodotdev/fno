@@ -234,7 +234,11 @@ fn brake_refusal_roundtrip() {
         .args(["evals", "report", "--dashboard", "--history"])
         .arg(&history)
         .envs(fno_agent::test_run::self_owner_env())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
         .unwrap();
     let dash_out = String::from_utf8_lossy(&dash.stdout).into_owned();
     assert_eq!(dash.status.code(), Some(0), "{dash_out}");

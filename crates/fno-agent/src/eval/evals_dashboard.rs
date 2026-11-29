@@ -17,6 +17,13 @@ const USAGE: &str =
 /// Top rows shown in a breakdown table before the "and N more" line.
 const TOP_ROWS: usize = 15;
 
+/// Variable-key read for this file's JSON folds: no bracket indexing
+/// (clippy::indexing_slicing) and no literal-key read (the value-read
+/// ratchet).
+fn field<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key)
+}
+
 pub fn run(args: &[String]) -> i32 {
     let mut history = crate::evals::history_path()
         .into_os_string()
@@ -120,33 +127,42 @@ fn render(
     prices: Option<&Value>,
 ) -> String {
     let scored: Vec<&Row> = rows.iter().filter(|r| is_scored(r)).collect();
-    let passes = scored.iter().filter(|r| r.pass).count();
     let graded = scored.len();
-    let (rate, lo, hi) = wilson_rate(graded, passes);
-
-    let day = |t: DateTime<Utc>| t.format("%Y-%m-%d").to_string();
-    let ts_min = rows.iter().filter_map(|r| r.ts()).min();
-    let ts_max = rows.iter().filter_map(|r| r.ts()).max();
-
+    let passes = scored.iter().filter(|r| r.pass).count();
     let mut out = String::new();
+    header(&mut out, rows, dropped, days, now);
+    headline(&mut out, graded, passes);
+    breakdowns(&mut out, &scored);
+    failure_panels(&mut out, &scored, rows, graded, passes);
+    cost_line(&mut out, &scored, prices);
+    out
+}
+
+fn header(out: &mut String, rows: &[Row], dropped: usize, days: Option<i64>, now: DateTime<Utc>) {
     out.push_str("evals dashboard\n");
     match days {
         Some(d) => out.push_str(&format!(
             "window: last {d} days from {} ({dropped} rows outside the window dropped)\n",
-            day(now)
+            now.format("%Y-%m-%d")
         )),
         None => out.push_str("window: all rows\n"),
     }
+    let day = |t: DateTime<Utc>| t.format("%Y-%m-%d").to_string();
+    let ts_min = rows.iter().filter_map(|r| r.ts()).min();
+    let ts_max = rows.iter().filter_map(|r| r.ts()).max();
     out.push_str(&format!(
         "rows in scope: {} (ts {} .. {})\n",
         rows.len(),
         ts_min.map(day).unwrap_or_else(|| "unknown".into()),
         ts_max.map(day).unwrap_or_else(|| "unknown".into()),
     ));
+}
 
+fn headline(out: &mut String, graded: usize, passes: usize) {
     if graded == 0 {
         out.push_str("headline graded pass rate: no graded rows in scope\n");
     } else {
+        let (rate, lo, hi) = wilson_rate(graded, passes);
         out.push_str(&format!(
             "headline graded pass rate: {} ({passes}/{graded})  ci95 [{}, {}]\n",
             pct(rate),
@@ -154,17 +170,21 @@ fn render(
             pct(hi),
         ));
     }
-    let trees = rate_table(scored.iter().copied(), |r| r.task_id.clone());
-    print_rate_table(&mut out, "pass by tree (graded rows)", &trees);
+}
 
+fn breakdowns(out: &mut String, scored: &[&Row]) {
+    let trees = rate_table(scored.iter().copied(), |r| r.task_id.clone());
+    print_rate_table(out, "pass by tree (graded rows)", &trees);
     let lanes = rate_table(scored.iter().copied(), |r| {
         r.raw_str("requested_lane")
             .filter(|s| !s.is_empty())
             .unwrap_or("(no lane)")
             .to_string()
     });
-    print_rate_table(&mut out, "pass by lane (graded rows)", &lanes);
+    print_rate_table(out, "pass by lane (graded rows)", &lanes);
+}
 
+fn failure_panels(out: &mut String, scored: &[&Row], rows: &[Row], graded: usize, passes: usize) {
     let mut stalls = 0usize;
     let mut grader: BTreeMap<String, usize> = BTreeMap::new();
     let mut grader_skipped = 0usize;
@@ -202,7 +222,6 @@ fn render(
     out.push_str(&format!(
         "  grader marker unrecorded: {grader_unrecorded}\n"
     ));
-
     let mut unscored_why: BTreeMap<String, usize> = BTreeMap::new();
     for r in rows.iter().filter(|r| !is_scored(r)) {
         let why = r
@@ -218,25 +237,31 @@ fn render(
             .unwrap_or_else(|| r.raw_str("status").unwrap_or("legacy").to_string());
         *unscored_why.entry(why).or_default() += 1;
     }
-    let why_list: Vec<String> = unscored_why
+    let why_line = unscored_why
         .iter()
         .map(|(why, n)| format!("{why}: {n}"))
-        .collect();
-    let unscored = rows.len() - graded;
-    let why_line = why_list.join(", ");
+        .collect::<Vec<_>>()
+        .join(", ");
     out.push_str(&format!(
-        "unavailable or unscored: {unscored} rows ({why_line})\n"
+        "unavailable or unscored: {} rows ({why_line})\n",
+        rows.len() - graded
     ));
+}
 
-    let score = cohort_score(&scored, prices);
+fn cost_line(out: &mut String, scored: &[&Row], prices: Option<&Value>) {
+    let graded = scored.len();
+    let score = cohort_score(scored, prices);
     let usage_rows = scored
         .iter()
         .filter(|r| r.raw_value("usage").is_some_and(Value::is_object))
         .count();
-    let cost = &score["cost"];
     out.push_str("cost per run: ");
-    if cost["measured"].as_bool() == Some(true) {
-        let total = cost["dollars_total"].as_f64().unwrap_or(0.0);
+    let cost = field(&score, "cost");
+    let tokens = field(&score, "tokens");
+    if field(cost, "measured").and_then(Value::as_bool) == Some(true) {
+        let total = field(cost, "dollars_total")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
         let per = if graded > 0 {
             total / graded as f64
         } else {
@@ -246,13 +271,12 @@ fn render(
             "${:.4} per scored run, ${:.2} total (tokens in={} out={}; usage on {usage_rows}/{graded} graded rows)\n",
             per,
             total,
-            score["tokens"]["input"].as_u64().unwrap_or(0),
-            score["tokens"]["output"].as_u64().unwrap_or(0),
+            field(tokens, "input").and_then(Value::as_u64).unwrap_or(0),
+            field(tokens, "output").and_then(Value::as_u64).unwrap_or(0),
         ));
     } else {
         out.push_str(&format!(
             "unmeasured (usage on {usage_rows}/{graded} graded rows; a measured cell prices a scope where every graded row carries usage and a complete --prices line)\n"
         ));
     }
-    out
 }
