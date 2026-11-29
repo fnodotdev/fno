@@ -213,7 +213,7 @@ fn an_anchored_run_splits_beside_the_anchor_in_the_anchors_squad() {
     assert_eq!(sid, 1);
     assert!(!fell_back);
     assert_eq!(
-        tree::leaves(&core.session.squad(1).unwrap().tabs[0].root),
+        tree::leaves(&core.session.squad(1).unwrap().tabs.first().unwrap().root),
         vec![1, 9]
     );
     let err = core
