@@ -1648,6 +1648,18 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
             )
         })
         .collect();
+    let failures: BTreeMap<String, crate::evals_arm::GradedFailure> = failures
+        .into_iter()
+        .map(|(task, reason)| {
+            (
+                task,
+                crate::evals_arm::GradedFailure {
+                    reason,
+                    anchor: String::new(),
+                },
+            )
+        })
+        .collect();
     let count = failures.len();
     crate::evals_arm::file_failure_nodes(
         p.fno_bin,

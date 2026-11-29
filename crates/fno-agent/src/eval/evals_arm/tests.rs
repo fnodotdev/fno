@@ -230,6 +230,7 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
     let grade = |task: &str, ran: bool| {
         serde_json::json!({
             "task_id": task, "pass": false, "reason": "exit 1",
+            "attempt_id": "att-1234", "run_id": "run-5678", "ts": "2026-11-14T10:48:27Z",
             "obs": {
                 "fixture_prepared": ran, "worker_required": ran, "worker_started": ran,
                 "grader_ran": ran, "grader_passed": false,
@@ -243,6 +244,21 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
     let logged = std::fs::read_to_string(&log).unwrap();
     assert_eq!(logged.lines().count(), 1);
     assert!(logged.contains("--origin-evidence evals-regression:real-fail"));
+    assert!(
+        logged.contains("Evidence: attempt att-1234, run run-5678, ts 2026-11-14T10:48:27Z."),
+        "details carry the journal anchor: {logged}"
+    );
+
+    // An id-less graded row still classifies graded, and files with no
+    // Evidence sentence rather than a stub anchor.
+    let bare = graded_failures(&[serde_json::json!({
+        "task_id": "bare-fail", "pass": false, "reason": "exit 1",
+        "obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "grader_ran": true, "grader_passed": false,
+        },
+    })]);
+    assert_eq!(bare.values().next().map(|f| f.anchor.as_str()), Some(""));
 
     let open = serde_json::json!({
         "id": "x-open", "title": "t", "type": "bug", "status": "idea", "priority": "p2",
