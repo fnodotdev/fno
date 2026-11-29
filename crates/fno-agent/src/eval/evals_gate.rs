@@ -1636,7 +1636,7 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         p.state_dir.join(format!("compare-{cohort}.json")),
         serde_json::to_string_pretty(&view).unwrap_or_default(),
     );
-    let failures: BTreeMap<String, String> = view["regressions"]
+    let failures: BTreeMap<String, crate::evals_arm::GradedFailure> = view["regressions"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1644,7 +1644,10 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         .map(|t| {
             (
                 t.to_string(),
-                format!("always pass to always fail, {cohort}"),
+                crate::evals_arm::GradedFailure {
+                    reason: format!("always pass to always fail, {cohort}"),
+                    anchor: String::new(),
+                },
             )
         })
         .collect();

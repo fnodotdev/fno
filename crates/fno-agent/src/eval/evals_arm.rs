@@ -843,19 +843,46 @@ fn rows_since(history: &Path, started: DateTime<Utc>) -> Vec<Value> {
 
 const NODE_KEY_PREFIX: &str = "evals-regression:";
 
-/// task_id -> reason of its first graded failure in these rows.
-fn graded_failures(rows: &[Value]) -> std::collections::BTreeMap<String, String> {
+/// One graded failure, with the journal anchor a later auditor greps for.
+/// `anchor` is empty when the evidence is synthesized (the gate's compare
+/// verdict), not one graded history row.
+#[derive(Clone, Debug)]
+pub(crate) struct GradedFailure {
+    pub reason: String,
+    pub anchor: String,
+}
+
+/// task_id -> its first graded failure in these rows.
+fn graded_failures(rows: &[Value]) -> std::collections::BTreeMap<String, GradedFailure> {
     let mut out = std::collections::BTreeMap::new();
     for r in rows {
         let failed = r.get("pass") == Some(&Value::Bool(false))
             && crate::eval_attempt::classify(r, None).status == "graded";
         if let (true, Some(task)) = (failed, r.get("task_id").and_then(Value::as_str)) {
-            let reason = r.get("reason").and_then(Value::as_str).unwrap_or_default();
             out.entry(task.to_string())
-                .or_insert_with(|| reason.to_string());
+                .or_insert_with(|| GradedFailure {
+                    reason: r
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    anchor: row_anchor(r),
+                });
         }
     }
     out
+}
+
+/// The audit anchor for one graded row: attempt id, run id and ts, present
+/// parts only. A filed node without it costs a nine-source audit to verify.
+fn row_anchor(r: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (key, label) in [("attempt_id", "attempt"), ("run_id", "run"), ("ts", "ts")] {
+        if let Some(v) = r.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+            parts.push(format!("{label} {v}"));
+        }
+    }
+    parts.join(", ")
 }
 
 /// Origin keys of the open nodes under one origin-key prefix. None on an
@@ -928,7 +955,7 @@ pub(crate) fn file_failure_nodes(
     fno_bin: &str,
     repo: Option<&Path>,
     graph: Option<&Path>,
-    failures: std::collections::BTreeMap<String, String>,
+    failures: std::collections::BTreeMap<String, GradedFailure>,
     source: &str,
 ) -> (Vec<String>, Vec<String>) {
     if failures.is_empty() {
@@ -941,15 +968,20 @@ pub(crate) fn file_failure_nodes(
         return (Vec::new(), failures.into_keys().collect());
     };
     let (mut filed, mut refused) = (Vec::new(), Vec::new());
-    for (task, reason) in failures {
+    for (task, failure) in failures {
         let key = format!("{NODE_KEY_PREFIX}{task}");
         if open.contains(&key) {
             continue;
         }
         let title = format!("Eval regression: {task} failed its grade");
+        let evidence = if failure.anchor.is_empty() {
+            String::new()
+        } else {
+            format!(" Evidence: {}.", failure.anchor)
+        };
         let details = format!(
-            "{source} graded {task} as failed: {}. Read history with: fno doctor evals report.",
-            truncate(&reason, 300)
+            "{source} graded {task} as failed: {}.{evidence} Read history with: fno doctor evals report.",
+            truncate(&failure.reason, 300)
         );
         let mut cmd = Command::new(fno_bin);
         if let Some(repo) = repo {
