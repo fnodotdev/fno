@@ -1596,7 +1596,7 @@ mod tests {
     // both facts.
     fn success_reports_cooccurring_errors(dir: &Path) {
         let cwd = dir.to_path_buf();
-        let mut io = FakeIo::new();
+        let io = FakeIo::new();
         // First PR: the comments read fails; the pass walks on.
         io.gh.borrow_mut().push_back(Err("gh down".to_string()));
         // Second PR: intake lands; the token must still name the failure.
