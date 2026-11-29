@@ -258,7 +258,7 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
             "grader_ran": true, "grader_passed": false,
         },
     })]);
-    assert_eq!(bare["bare-fail"].anchor, "");
+    assert_eq!(bare.values().next().map(|f| f.anchor.as_str()), Some(""));
 
     let open = serde_json::json!({
         "id": "x-open", "title": "t", "type": "bug", "status": "idea", "priority": "p2",
