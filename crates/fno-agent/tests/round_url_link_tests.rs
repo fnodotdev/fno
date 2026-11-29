@@ -77,11 +77,10 @@ fn a_posted_round_journals_the_review_url() {
         answer.review_url.as_deref(),
         Some("https://github.com/o/r/pull/931#pullrequestreview-1")
     );
-    let rows: Vec<Value> = std::fs::read_to_string(&journal)
-        .expect("the journal reads")
+    let text = fno_agent::runtime::event_store::journal_text(&journal, &["review_posted"]);
+    let rows: Vec<Value> = text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v.pointer("/type").and_then(Value::as_str) == Some("review_posted"))
         .collect();
     assert_eq!(rows.len(), 1);
     let data = rows
@@ -108,7 +107,15 @@ fn a_round_skip_journals_nothing() {
     let dir = temp_dir("skip");
     let journal = dir.join("events.jsonl");
     std::fs::write(&journal, "not json\n").expect("the fixture writes");
-    let fake = GhFake::new(vec![]);
+    // The gate reads the PR before the journal: a failing view answers the
+    // skip, the way a real gh outage would.
+    let fail = GhOut {
+        ok: false,
+        code: 1,
+        stdout: String::new(),
+        stderr: "gh-fake: the view refuses".to_string(),
+    };
+    let fake = GhFake::new(vec![fail]);
     let answer = publish_round(
         &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
         &fake,
@@ -116,8 +123,8 @@ fn a_round_skip_journals_nothing() {
     );
     assert_eq!(answer.status, "skipped");
     assert!(answer.review_url.is_none());
-    let text = std::fs::read_to_string(&journal).expect("the journal reads");
-    assert!(!text.contains("review_posted"));
+    let text = fno_agent::runtime::event_store::journal_text(&journal, &["review_posted"]);
+    assert!(text.trim().is_empty());
 }
 
 fn posted_row(branch: &str, head: &str, url: &str) -> String {
