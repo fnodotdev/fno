@@ -20,8 +20,9 @@ const TOP_ROWS: usize = 15;
 /// Variable-key read for this file's JSON folds: no bracket indexing
 /// (clippy::indexing_slicing) and no literal-key read (the value-read
 /// ratchet).
-fn field<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
-    v.get(key)
+fn field(v: &Value, key: &str) -> &Value {
+    static NULL: Value = Value::Null;
+    v.get(key).unwrap_or(&NULL)
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -258,10 +259,8 @@ fn cost_line(out: &mut String, scored: &[&Row], prices: Option<&Value>) {
     out.push_str("cost per run: ");
     let cost = field(&score, "cost");
     let tokens = field(&score, "tokens");
-    if field(cost, "measured").and_then(Value::as_bool) == Some(true) {
-        let total = field(cost, "dollars_total")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+    if field(cost, "measured").as_bool() == Some(true) {
+        let total = field(cost, "dollars_total").as_f64().unwrap_or(0.0);
         let per = if graded > 0 {
             total / graded as f64
         } else {
@@ -271,8 +270,8 @@ fn cost_line(out: &mut String, scored: &[&Row], prices: Option<&Value>) {
             "${:.4} per scored run, ${:.2} total (tokens in={} out={}; usage on {usage_rows}/{graded} graded rows)\n",
             per,
             total,
-            field(tokens, "input").and_then(Value::as_u64).unwrap_or(0),
-            field(tokens, "output").and_then(Value::as_u64).unwrap_or(0),
+            field(tokens, "input").as_u64().unwrap_or(0),
+            field(tokens, "output").as_u64().unwrap_or(0),
         ));
     } else {
         out.push_str(&format!(
