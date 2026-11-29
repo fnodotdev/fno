@@ -238,8 +238,7 @@ fn brake_refusal_roundtrip() {
         .unwrap();
     let dash_out = String::from_utf8_lossy(&dash.stdout).into_owned();
     assert_eq!(dash.status.code(), Some(0), "{dash_out}");
-    let u = refused.len();
-    let expect = format!("unavailable or unscored: {u} rows");
+    let expect = format!("unavailable or unscored: {} rows", refused.len());
     assert!(dash_out.contains("60.0% (3/5)"), "{dash_out}");
     assert!(dash_out.contains("timeout stalls: 1"), "{dash_out}");
     assert!(dash_out.contains("wrong-answer: 1"), "{dash_out}");

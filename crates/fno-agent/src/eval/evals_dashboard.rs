@@ -1,8 +1,7 @@
 //! `fno-agent evals report --dashboard`: the one-read operator fold over the
-//! evals history journal. Read-side only: the gate's scoring rule (a started
-//! worker that runs out its budget is a failed grade) is pinned in
-//! `eval_attempt`, so the timeout split reclassifies for presentation from
-//! the structured `obs` markers and moves no verdict.
+//! history journal. Read-side only: the gate's scoring rule is pinned in
+//! `eval_attempt`, so the timeout split reads the structured `obs` markers
+//! and moves no verdict.
 
 use std::collections::BTreeMap;
 
@@ -55,7 +54,7 @@ pub fn run(args: &[String]) -> i32 {
     let (in_scope, dropped) = match days {
         Some(d) => {
             let cutoff = now - chrono::Duration::days(d);
-            let (kept, rest): (Vec<Row>, Vec<Row>) = rows
+            let (kept, rest) = rows
                 .into_iter()
                 .partition(|r| r.ts().is_some_and(|t| t >= cutoff));
             (kept, rest.len())
