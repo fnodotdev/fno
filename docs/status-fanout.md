@@ -47,7 +47,7 @@ enabled = true
 
 Status mail is addressed mail. Unread rows count toward the lead's wake trigger. The wake arm's debounce (900s) and ceiling bound it. The lead's check-in drains mail each beat. A parked lead is woken at most once per debounce window by a status stream, never once per event.
 
-One duplication to know: the finalize gate already pushes `run_summary` down the spawn lineage to the parent handle. A spawned run whose parent is also the scope lead can deliver its terminal summary twice when the sink lists `run_summary`. When every run on the project is spawned, leave `run_summary` out of `events`. If runs also start outside a spawn lineage, keep `run_summary` in the list.
+One duplication to know: the finalize gate already pushes `run_summary` down the spawn lineage to the parent handle. When the parent is also the scope lead and the sink lists `run_summary`, a spawned run's terminal summary delivers twice. When every run on the project is spawned, leave `run_summary` out of `events`. If runs also start outside a spawn lineage, keep `run_summary` in the list.
 
 ### The secret: `url_env` vs `url`
 
