@@ -102,6 +102,7 @@ pub mod sandbox_launch;
 pub mod sandbox_probe;
 pub mod self_identity;
 pub(crate) mod session_origin;
+pub mod pane_origin;
 pub mod session_role;
 pub mod spawn_admission;
 pub mod spawn_axes;

@@ -2780,17 +2780,7 @@ impl Core {
                 .place_spawned_pane(dest, squad_key, pid, placement.split)
                 .map_err(|e| (err_code::SPAWN_FAILED, e));
         }
-        // An anchored run names its place by the anchor itself when no
-        // workspace resolves from the cwd (a worktree --cwd matches no
-        // squad): the anchor's own squad is the landing, the same
-        // anchor-owns-dest rule the attach gesture applies. An explicit
-        // --workspace still wins, and a dead anchor still refuses below.
-        let sid = dest.or_else(|| {
-            placement
-                .at
-                .and_then(|a| self.session.find_pane(a).map(|(s, _)| s))
-        });
-        let Some(sid) = sid else {
+        let Some(sid) = dest else {
             self.reap_pane(pid);
             return Err((
                 err_code::BAD_REQUEST,
