@@ -9,26 +9,7 @@ use std::collections::HashSet;
 /// The physical footprint of `pid` now and the kernel's lifetime peak, in
 /// bytes. `None` for a pid that exited or that this user cannot read.
 pub fn phys_footprint(pid: u32) -> Option<(u64, u64)> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-        // The prototype says `rusage_info_t *`, but the kernel copies the
-        // whole struct to that address. Pass the struct itself: the address
-        // of a pointer local lets 296 bytes overwrite the saved registers.
-        let result = unsafe {
-            libc::proc_pid_rusage(
-                pid as libc::c_int,
-                libc::RUSAGE_INFO_V4,
-                (&mut info as *mut libc::rusage_info_v4).cast(),
-            )
-        };
-        (result == 0).then_some((info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = pid;
-        None
-    }
+    crate::daemon_memory::read_pid(pid).map(|sample| (sample.footprint, sample.peak))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
