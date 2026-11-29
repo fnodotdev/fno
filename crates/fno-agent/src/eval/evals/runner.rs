@@ -1278,10 +1278,12 @@ pub fn run_task(
             if !gate_blocked && (spawned || task.prompt.is_none()) {
                 tree = tree_hash(dir);
             }
-            if reason.is_empty() && grades_through_cargo(task) {
+            if (reason.is_empty() || worker_timed_out) && grades_through_cargo(task) {
                 // A fleet tests-stop parks cargo at the door fail-closed; a
                 // parked grade burns its timeout and reads as a failed grade
-                // for a suite that never ran. Record no grade instead.
+                // for a suite that never ran. Record no grade instead. The
+                // timeout arm takes the same door: grading a timed-out
+                // worker must not run a parked suite either.
                 if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
                     reason = line;
                     gate_blocked = true;
@@ -1291,7 +1293,7 @@ pub fn run_task(
             // arms a background watcher that holds the run to its wall, and
             // the artifact it sealed is what the grader reads. A stall with
             // no grader verdict stays a failed grade (classify).
-            if reason.is_empty() || worker_timed_out {
+            if reason.is_empty() || (worker_timed_out && !gate_blocked) {
                 let o = super::grading::grade(task, dir, Some(&grade_base));
                 if !o.passed {
                     reason = o.reason();
