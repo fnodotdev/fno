@@ -45,7 +45,7 @@ events = ["task_done", "run_summary"]  # task_started is deliberately chatty; le
 enabled = true
 ```
 
-Status mail is addressed mail: unread rows count toward the lead's wake trigger, bounded by the wake arm's debounce (900s) and ceiling, and the lead's check-in drains mail each beat. A parked lead is woken at most once per debounce window by a status stream, never once per event.
+Status mail is addressed mail. Unread rows count toward the lead's wake trigger. The wake arm's debounce (900s) and ceiling bound it. The lead's check-in drains mail each beat. A parked lead is woken at most once per debounce window by a status stream, never once per event.
 
 ### The secret: `url_env` vs `url`
 
