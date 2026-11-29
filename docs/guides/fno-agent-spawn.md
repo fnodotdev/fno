@@ -18,7 +18,9 @@ A spawn picks two fno-owned axes. Confusing them is the mistake this surface exi
 | **harness** | `--harness` | `-H` | `claude` \| `codex` \| `gemini` \| `opencode` \| `agy` | The CLI **binary** to launch. |
 | **route** | `--route` | - | `vendor/model` (`zai/glm-5.3-flash[1m]`), `vendor,model`, or a declared lane name | The model **vendor and model**, one string. |
 
-`--harness` defaults to the invoking harness, then `claude`. `--route` names the vendor and model in one string. `--provider`/`-P` is a tombstone: it exits 2 with "was split at the axis rename: the CLI binary is `--harness/-H`; a model vendor is only routable at spawn via the lane template." The harness-native flags (`--model`, `--effort`, `--permission-mode`) pass through to the harness (D2276): they are shorthand for the same flag behind it, not fno axes.
+`--harness` defaults to the invoking harness, then `claude`. `--route` names the vendor and model in one string. `--provider`/`-P` is a tombstone and exits 2. The message: "was split at the axis rename: the CLI binary is `--harness/-H`; a model vendor is only routable at spawn via the lane template."
+
+The harness-native flags (`--model`, `--effort`, `--permission-mode`) pass through to the harness (D2276). They are shorthand for the same flag behind it, not fno axes.
 
 Two shorts moved. `-H` takes a harness value. It used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
 
@@ -75,7 +77,7 @@ fno agent spawn --name helper \
   -H codex --workspace helpers --split right "fix the failing test"
 ```
 
-`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`; omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd. The options are rejected for `thread` and `headless`, which have no mux geometry.
+`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`. Omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd. The options are rejected for `thread` and `headless`, which have no mux geometry.
 
 The workspace does not have to exist first: the first placement into a name creates it, so there is no separate create step. A blank name is an error rather than a silent fall back to the default.
 
