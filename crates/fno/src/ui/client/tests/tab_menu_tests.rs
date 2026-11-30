@@ -102,7 +102,7 @@ async fn x_click_arms_the_pane_count_confirm() {
     assert!(buf.is_empty());
     assert!(v.confirm.is_none(), "a too-short terminal armed the prompt");
     assert_eq!(
-        v.notice.as_deref(),
+        v.notice.as_ref().map(|(t, _)| t.as_str()),
         Some("terminal too short for the confirm prompt")
     );
 }
