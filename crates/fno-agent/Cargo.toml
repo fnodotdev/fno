@@ -1,8 +1,10 @@
 [package]
 name = "fno-agent"
-# Versions on its own line: bump by hand when this crate changes. A release of
-# crates/fno that leaves this crate alone ships it at the same number.
-# sync-version.sh never stamps it.
+# Rides the release stamp: scripts/release/sync-version.sh moves this crate
+# to the release number alongside crates/fno, and the release publish loop
+# uploads the stamped version instead of skipping this crate as already
+# published. Library crates (fno-mail, fno-proto, fno-homes) version on
+# their own and stay unstamped.
 version = "0.0.17"
 edition = "2021"
 # MSRV: std's File::lock/lock_shared/try_lock/unlock stabilized in Rust 1.89
