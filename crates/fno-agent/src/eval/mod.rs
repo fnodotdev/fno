@@ -22,6 +22,7 @@ pub mod evals_candidates;
 pub mod evals_capability;
 pub mod evals_climb;
 pub mod evals_compare;
+pub mod evals_dashboard;
 pub mod evals_drafts;
 pub mod evals_gate;
 pub mod evals_labels;

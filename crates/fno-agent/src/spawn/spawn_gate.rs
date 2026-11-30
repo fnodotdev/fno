@@ -3932,12 +3932,12 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&["FNO_CLAIMS_ROOT", "FNO_SPAWN_GATE"]);
         let dir = std::env::temp_dir().join(format!("fno-gate-nowait-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
         // A high cap so the ONLY thing that can refuse here is the mutex.
         let fnodir = dir.join(".fno");
@@ -3997,11 +3997,6 @@ Swapouts: 3444531.\n";
         );
         let elapsed = started.elapsed();
         let _ = claims::release("gate:spawn", "spawn-gate:999999:ghost", Some(&root), None);
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
 
         assert_eq!(
             got.err().map(|r| r.exit_code),
@@ -4024,14 +4019,17 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&[
+            "FNO_CLAIMS_ROOT",
+            "FNO_SPAWN_GATE",
+            "FNO_TEST_FOOTPRINT_PAYLOAD",
+        ]);
         let dir = std::env::temp_dir().join(format!("fno-gate-seat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
-        let prior_payload = std::env::var_os("FNO_TEST_FOOTPRINT_PAYLOAD");
         std::env::set_var(
             "FNO_TEST_FOOTPRINT_PAYLOAD",
             r#"{"admission":{"verdict":"admit","axis":"fleet_cpu_share","reason":"fixture","bound":"exact","ceiling":0.5}}"#,
@@ -4158,15 +4156,6 @@ Swapouts: 3444531.\n";
         )
         .expect("the freed lane admits again");
         guard_c.release();
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_payload {
-            Some(value) => std::env::set_var("FNO_TEST_FOOTPRINT_PAYLOAD", value),
-            None => std::env::remove_var("FNO_TEST_FOOTPRINT_PAYLOAD"),
-        }
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4178,14 +4167,17 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&[
+            "FNO_CLAIMS_ROOT",
+            "FNO_SPAWN_GATE",
+            "FNO_TEST_FOOTPRINT_PAYLOAD",
+        ]);
         let dir = std::env::temp_dir().join(format!("fno-gate-seatf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
-        let prior_payload = std::env::var_os("FNO_TEST_FOOTPRINT_PAYLOAD");
         std::env::set_var(
             "FNO_TEST_FOOTPRINT_PAYLOAD",
             r#"{"admission":{"verdict":"admit","axis":"fleet_cpu_share","reason":"fixture","bound":"exact","ceiling":0.5}}"#,
@@ -4246,15 +4238,6 @@ Swapouts: 3444531.\n";
             "the forced seat claim names the provider lane"
         );
         guard.release();
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_payload {
-            Some(value) => std::env::set_var("FNO_TEST_FOOTPRINT_PAYLOAD", value),
-            None => std::env::remove_var("FNO_TEST_FOOTPRINT_PAYLOAD"),
-        }
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4266,22 +4249,25 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&[
+            "FNO_CLAIMS_ROOT",
+            "FNO_SPAWN_GATE",
+            "FNO_CONFIG",
+            "FNO_TEST_FOOTPRINT_PAYLOAD",
+        ]);
         let dir = std::env::temp_dir().join(format!("fno-gate-share-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
         // A prior test's FNO_CONFIG can name a deleted TempDir; config
         // candidates then resolve to that dead path alone and max_live
         // defaults, so this test's own config.toml never gets read.
-        let prior_config = std::env::var_os("FNO_CONFIG");
         std::env::remove_var("FNO_CONFIG");
         // Pin the CPU axis to an admit: the lead share under test sits AFTER
         // the CPU axis in gate order, so a busy machine (or a CI runner with
         // no probe installed) would refuse with 79 before reaching it.
-        let prior_payload = std::env::var_os("FNO_TEST_FOOTPRINT_PAYLOAD");
         std::env::set_var(
             "FNO_TEST_FOOTPRINT_PAYLOAD",
             r#"{"admission":{"verdict":"admit","axis":"fleet_cpu_share","reason":"fixture","bound":"exact","ceiling":0.5}}"#,
@@ -4339,19 +4325,6 @@ Swapouts: 3444531.\n";
                 ..Default::default()
             },
         );
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
-        match prior_config {
-            Some(value) => std::env::set_var("FNO_CONFIG", value),
-            None => std::env::remove_var("FNO_CONFIG"),
-        }
-        match prior_payload {
-            Some(value) => std::env::set_var("FNO_TEST_FOOTPRINT_PAYLOAD", value),
-            None => std::env::remove_var("FNO_TEST_FOOTPRINT_PAYLOAD"),
-        }
         let refusal = got.err().expect("the full share must refuse");
         assert_eq!(refusal.exit_code, EXIT_LEAD_SHARE, "{refusal:?}");
         assert_eq!(
@@ -4375,6 +4348,7 @@ Swapouts: 3444531.\n";
         let _g = claims::test_env_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _env = EnvPin::take(&["FNO_CLAIMS_ROOT", "FNO_CLAUDE_DAEMON_DIR"]);
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/spawn_gate/spawn_gate_slot_agreement.json");
         let raw = std::fs::read_to_string(&fixture_path)
@@ -4457,8 +4431,6 @@ Swapouts: 3444531.\n";
                 sc["name"].as_str().unwrap_or("?")
             );
         }
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
     }
     /// Snapshot-and-restore scope for the env vars a fixture pins: the
     /// original value (or its absence) is put back on drop, panic included,
@@ -4494,6 +4466,7 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&["FNO_HOME", "FNO_NODE", "FNO_CLAIMS_ROOT", "FNO_SPAWN_GATE"]);
         let dir = tempfile::tempdir().unwrap();
         let fnodir = dir.path().join(".fno");
         std::fs::create_dir_all(&fnodir).unwrap();
@@ -4505,9 +4478,7 @@ Swapouts: 3444531.\n";
         .unwrap();
         std::env::set_var("FNO_HOME", dir.path());
         std::env::set_var("FNO_NODE", "x-1");
-        let prior_claims = std::env::var_os("FNO_CLAIMS_ROOT");
         std::env::set_var("FNO_CLAIMS_ROOT", dir.path().join("claims-root"));
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
         let reg = dir.path().join("registry.json");
         let mut e = RegistryEntry::default();
@@ -4531,15 +4502,6 @@ Swapouts: 3444531.\n";
                 ..Default::default()
             },
         );
-        std::env::remove_var("FNO_HOME");
-        std::env::remove_var("FNO_NODE");
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        if let Some(v) = prior_claims {
-            std::env::set_var("FNO_CLAIMS_ROOT", v);
-        }
-        if let Some(v) = prior_spawn_gate {
-            std::env::set_var("FNO_SPAWN_GATE", v);
-        }
         let refusal = got.err().expect("the spawn must refuse");
         assert_eq!(
             refusal.exit_code, EXIT_BLUEPRINT_CAP,

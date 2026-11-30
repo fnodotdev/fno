@@ -154,8 +154,11 @@ pub struct SpawnAxes {
     #[arg(short = 'H', long)]
     pub harness: Option<String>,
     /// The retired axis fields stay declared because the spawn-overlay command's
-    /// inspection shape names them; `scan` refuses the spellings and never
-    /// fills them, so every live read answers None.
+    /// inspection shape names them; `scan` skips their spellings as non-axis
+    /// tokens, so they stay unfilled and every live read answers None. The
+    /// client-side grammar is the real gate: it refuses `--provider`
+    /// (`--harness` owns the binary axis) and passes `--model`/`--effort`
+    /// through per D2276.
     #[arg(short = 'P', long)]
     pub provider: Option<String>,
     #[arg(short = 'm', long)]

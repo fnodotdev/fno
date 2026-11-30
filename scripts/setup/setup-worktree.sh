@@ -372,6 +372,17 @@ else
   echo "setup-worktree: could not resolve git-common-dir; salvage-ref hook not installed" >&2
 fi
 
+# Pre-push hook: the destination gate plus the generated-copy drift check
+# that lives beside it in hooks/pre-push.sh. The installer is idempotent,
+# targets the same shared common hooks dir, and names the bypass itself
+# when core.hooksPath points elsewhere (the global dispatcher
+# re-dispatches to repo-local hooks, so the gate still runs).
+if [ -f "$CANONICAL/scripts/install-pre-push-hook.sh" ]; then
+  bash "$CANONICAL/scripts/install-pre-push-hook.sh" || true
+else
+  echo "setup-worktree: install-pre-push-hook.sh not found; pre-push gate not installed" >&2
+fi
+
 # Salvage remote mirror: stays OFF. The local salvage ref above already
 # makes a commit gc-proof offline, while the mirror publishes worktree
 # commits to origin, so it is opt-in only and setup never sets the key.

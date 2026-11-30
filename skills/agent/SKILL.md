@@ -28,7 +28,7 @@ The first whitespace token of the argument is the **command**. An unrecognized l
 
 | Command | Envelope | Routes to | Body |
 |------|----------|-----------|------|
-| `spawn` (default) | normalize + honest receipt (free lane, no confirm) | `fno agent spawn` - default `thread` where the harness seats one; `substrate pane` -> owned-PTY drivable; `substrate headless` -> one-shot | [spawn-flow.md](references/spawn-flow.md) |
+| `spawn` (default) | normalize + honest receipt (free lane, no confirm) | `fno agent spawn` - default `thread`; an in-pane caller seats a right split beside itself; `substrate pane` -> owned-PTY drivable; `substrate headless` -> one-shot | [spawn-flow.md](references/spawn-flow.md) |
 | `handoff <doc>` | normalize `--handoff` + honest receipt (free lane) | `fno agent spawn` (continuation seed, NO `/target`; gemini is deprecated, see [workflow-routes.md](references/workflow-routes.md)) | [message-lanes.md](references/message-lanes.md) |
 | `send <name> "..."` | addressed write | `fno agent mail send` | [message-lanes.md](references/message-lanes.md) |
 | `ask <name> "..."` | refuse-empty + honest reply relay | `fno agent mail ask` - sync reply on stdout | [message-lanes.md](references/message-lanes.md) |

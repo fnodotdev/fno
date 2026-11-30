@@ -182,6 +182,14 @@ fn classify_obs(obs: &Map<String, Value>) -> Verdict {
     if bool_field(obs, "gate_blocked") == Some(true) {
         return retry("unavailable");
     }
+    // A grader verdict outranks a stall: the sealed artifact is what the
+    // eval grades, and the sanctioned answer itself arms a background
+    // watcher that holds the run to its wall.
+    if bool_field(obs, "grader_ran") == Some(true) {
+        if let Some(passed) = bool_field(obs, "grader_passed") {
+            return graded(passed);
+        }
+    }
     // A worker that started and ran out its budget is a stall, scored as a
     // failed grade. Rows from before this rule carry worker_started=false.
     if bool_field(obs, "worker_timed_out") == Some(true)

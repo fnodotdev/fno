@@ -17,9 +17,17 @@ use crate::pr_push::run_labeled;
 /// and stuck auth prompts.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const FILES_PAGE_SIZE: usize = 100;
+/// The cap error's exact text. [`fresh_read`]'s substitution guard
+/// contains-matches this constant, so a reword here moves the guard with
+/// it; the arm cause matcher in `arm_repair.rs` matches the shorter
+/// "3,000-file cap" substring and needs the token kept.
+const FILES_CAP_ERROR: &str =
+    "gh api pull files reached GitHub's 3,000-file cap without a short page";
 /// GitHub exposes at most 3,000 files on this endpoint and a full final
 /// page has no positive tail marker, so fail closed rather than call an
-/// incomplete list complete.
+/// incomplete list complete. [`fresh_read`] catches that failure and
+/// substitutes the merge-commit git diff, so this error surfaces only
+/// when the local objects are missing too.
 const FILES_MAX_PAGES: usize = 30;
 
 /// One PR's GitHub-confirmed state (the PrMergeState twin).
@@ -63,6 +71,7 @@ pub(crate) fn query_pr_merge_state(
         include_files,
         read_info,
         read_files,
+        files_via_git_diff,
     )?;
     if fresh.state == "MERGED" {
         write_cache_row(pr, repo.as_deref(), cwd_path, &fresh, include_files);
@@ -135,9 +144,10 @@ fn write_cache_row(
     gh_cache::write_row(&root, "merged", slug, Some(pr as u64), &row);
 }
 
-/// The REST read with no cache leg. The two reader seams keep tests
-/// hermetic (the Python `info_reader`/`files_reader` contract); the
-/// production seams are [`read_info`] and [`read_files`].
+/// The REST read with no cache leg. The reader seams keep tests hermetic
+/// (the Python `info_reader`/`files_reader` contract); the production
+/// seams are [`read_info`], [`read_files`] and [`files_via_git_diff`],
+/// the last one the merge-commit fallback a cap failure substitutes.
 pub(crate) fn fresh_read(
     pr: i64,
     repo: Option<&str>,
@@ -145,6 +155,7 @@ pub(crate) fn fresh_read(
     include_files: bool,
     info_reader: impl Fn(i64, Option<&str>, &Path) -> Result<Value, PrReadError>,
     files_reader: impl Fn(i64, Option<&str>, &Path) -> Result<Vec<String>, PrReadError>,
+    git_files: impl Fn(&str, &Path) -> Result<Vec<String>, PrReadError>,
 ) -> Result<PrMergeState, PrReadError> {
     let info = info_reader(pr, repo, cwd)?;
     let map = info.as_object().ok_or_else(|| {
@@ -175,8 +186,30 @@ pub(crate) fn fresh_read(
             "malformed",
         ));
     }
+    let merge_sha = str_field(map.get("merge_sha"));
     let changed_files = if state == "MERGED" && include_files {
-        files_reader(pr, repo, cwd)?
+        match files_reader(pr, repo, cwd) {
+            Ok(files) => files,
+            // The pagination failed closed at GitHub's cap. `sha^1` is the
+            // base without a captured ref: a squash parent is the
+            // pre-squash main, a true merge's first parent is main before
+            // the merge, so the two-tree diff is exactly what the PR
+            // landed. A fallback failure names both, so the cause matcher
+            // still sees the cap.
+            Err(e) if e.message.contains(FILES_CAP_ERROR) => match merge_sha.as_deref() {
+                Some(sha) => git_files(sha, cwd).map_err(|g| {
+                    PrReadError::new(
+                        format!(
+                            "pull files hit the 3,000-file cap and the merge-commit git-diff fallback failed: {}",
+                            g.message
+                        ),
+                        &e.kind,
+                    )
+                })?,
+                None => return Err(e),
+            },
+            Err(e) => return Err(e),
+        }
     } else {
         Vec::new()
     };
@@ -194,7 +227,7 @@ pub(crate) fn fresh_read(
         state,
         url: str_field(map.get("url")),
         merged_at: str_field(map.get("merged_at")),
-        merge_sha: str_field(map.get("merge_sha")),
+        merge_sha,
         changed_files,
         files_truncated: false,
         body: Some(
@@ -277,6 +310,31 @@ fn read_files(pr: i64, repo: Option<&str>, cwd: &Path) -> Result<Vec<String>, Pr
         let path = format!("repos/{slug}/pulls/{pr}/files?per_page={FILES_PAGE_SIZE}&page={page}");
         gh_api_json(&path, cwd)
     })
+}
+
+/// The production git seam: the merge commit's changed-file paths from the
+/// local object database, the fallback [`fresh_read`] substitutes when the
+/// REST files endpoint fails at its 3,000-file cap. `-z` keeps one record
+/// per path, so a path with odd bytes never splits.
+fn files_via_git_diff(merge_sha: &str, cwd: &Path) -> Result<Vec<String>, PrReadError> {
+    let parent = format!("{merge_sha}^1");
+    let (ok, out, err) = run_labeled(
+        "backlog-evidence",
+        "git",
+        &["diff", "--name-only", "-z", &parent, merge_sha],
+        cwd,
+        QUERY_TIMEOUT,
+    )
+    .map_err(|e| PrReadError::new(e, "availability"))?;
+    if !ok {
+        let message = if err.trim().is_empty() { out } else { err };
+        return Err(PrReadError::new(message, ""));
+    }
+    Ok(out
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// One PR commit as the commits endpoint serves it: the message is the
@@ -393,10 +451,7 @@ fn paginate_files(
             return Ok(paths);
         }
     }
-    Err(PrReadError::new(
-        "gh api pull files reached GitHub's 3,000-file cap without a short page",
-        "",
-    ))
+    Err(PrReadError::new(FILES_CAP_ERROR, ""))
 }
 
 /// The pagination loop over the commits endpoint, the files loop's twin:
@@ -538,6 +593,9 @@ mod tests {
         an_aliased_recorded_repo_reads_the_new_location();
         fresh_read_refuses_a_state_outside_the_three_values();
         files_pagination_stops_on_the_short_page_and_fails_the_cap();
+        cap_with_merge_sha_falls_back_to_the_git_diff();
+        cap_with_a_failing_git_fallback_names_both();
+        cap_without_a_merge_sha_and_non_cap_errors_propagate();
     }
 
     fn an_aliased_recorded_repo_reads_the_new_location() {
@@ -567,6 +625,7 @@ mod tests {
             false,
             |_, _, _| Ok(json!({"pr": 7, "state": "WIP"})),
             |_, _, _| unreachable!("files never read for a refused state"),
+            |_, _| unreachable!("git never read for a refused state"),
         )
         .expect_err("malformed state");
         assert_eq!(err.kind, "malformed");
@@ -620,5 +679,89 @@ mod tests {
         })
         .expect("paginated");
         assert_eq!(messages, vec!["kept".to_string()], "blank message skipped");
+    }
+
+    fn cap_with_merge_sha_falls_back_to_the_git_diff() {
+        let state = fresh_read(
+            9,
+            Some("o/r"),
+            Path::new("."),
+            true,
+            |_, _, _| Ok(json!({"pr": 9, "state": "MERGED", "merge_sha": "abc123"})),
+            |_, _, _| {
+                Err(PrReadError::new(
+                    "gh api pull files reached GitHub's 3,000-file cap without a short page",
+                    "evidence_incomplete",
+                ))
+            },
+            |sha, _| {
+                assert_eq!(sha, "abc123");
+                Ok(vec!["a.rs".to_string(), "b.rs".to_string()])
+            },
+        )
+        .expect("cap substitutes the git diff");
+        assert_eq!(
+            state.changed_files,
+            vec!["a.rs".to_string(), "b.rs".to_string()]
+        );
+        assert_eq!(state.merge_sha.as_deref(), Some("abc123"));
+    }
+
+    fn cap_with_a_failing_git_fallback_names_both() {
+        let err = fresh_read(
+            9,
+            Some("o/r"),
+            Path::new("."),
+            true,
+            |_, _, _| Ok(json!({"pr": 9, "state": "MERGED", "merge_sha": "abc123"})),
+            |_, _, _| {
+                Err(PrReadError::new(
+                    "gh api pull files reached GitHub's 3,000-file cap without a short page",
+                    "evidence_incomplete",
+                ))
+            },
+            |_, _| Err(PrReadError::new("fatal: bad object abc123^1", "")),
+        )
+        .expect_err("fallback failure surfaces");
+        assert_eq!(err.kind, "evidence_incomplete", "{}", err.kind);
+        let msg = err.message.clone();
+        assert!(msg.contains("3,000-file cap"), "{msg}");
+        assert!(msg.contains("bad object"), "{msg}");
+    }
+
+    fn cap_without_a_merge_sha_and_non_cap_errors_propagate() {
+        // No merge sha on the info: the cap error propagates fail-closed.
+        // The git seam is Fn, so the uncalled proof is the guard: a call
+        // would panic the test through its own name.
+        let err = fresh_read(
+            9,
+            Some("o/r"),
+            Path::new("."),
+            true,
+            |_, _, _| Ok(json!({"pr": 9, "state": "MERGED"})),
+            |_, _, _| {
+                Err(PrReadError::new(
+                    "gh api pull files reached GitHub's 3,000-file cap without a short page",
+                    "evidence_incomplete",
+                ))
+            },
+            |_, _| unreachable!("git seam ran without a merge sha"),
+        )
+        .expect_err("cap without a sha fails closed");
+        let msg = err.message.clone();
+        assert!(msg.contains("3,000-file cap"), "{msg}");
+        // A non-cap files error propagates unchanged; the git seam may not
+        // touch it either.
+        let err = fresh_read(
+            9,
+            Some("o/r"),
+            Path::new("."),
+            true,
+            |_, _, _| Ok(json!({"pr": 9, "state": "MERGED", "merge_sha": "abc123"})),
+            |_, _, _| Err(PrReadError::new("gh: rate limit", "availability")),
+            |_, _| unreachable!("git seam ran on a non-cap error"),
+        )
+        .expect_err("non-cap error propagates");
+        assert_eq!(err.message, "gh: rate limit");
     }
 }

@@ -11,7 +11,7 @@ use super::bank::{GradeCheck, TestsSpec};
 use super::grading::{spawn_wait_timeout, CheckResult, WaitOutcome};
 
 /// One shared target dir, so a cold sealed tree reuses compiled dependencies.
-fn target_dir() -> PathBuf {
+pub(super) fn target_dir() -> PathBuf {
     std::env::temp_dir().join("fno-evals-cargo-target")
 }
 

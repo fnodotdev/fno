@@ -160,9 +160,33 @@ pub fn summary_line(events_text: &str, branch: &str, head: &str) -> Option<Strin
         }
     };
     let findings: u64 = rows.iter().map(|r| r.findings).sum();
-    Some(format!(
-        "Reviewed at {head}: {rounds} rounds, {findings} findings disposed."
-    ))
+    let mut line = format!("Reviewed at {head}: {rounds} rounds, {findings} findings disposed.");
+    if let Some(url) = newest_review_url(events_text, branch, head) {
+        line.push_str(&format!(" (review {url})"));
+    }
+    Some(line)
+}
+
+fn newest_review_url(events_text: &str, branch: &str, head: &str) -> Option<String> {
+    events_text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| {
+            v.pointer("/type").and_then(|v| v.as_str()) == Some("review_posted")
+                && v.pointer("/data/branch").and_then(|v| v.as_str()) == Some(branch)
+                && sha_matches(
+                    v.pointer("/data/head_sha")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    head,
+                )
+        })
+        .filter_map(|v| {
+            v.pointer("/data/review_url")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .last()
 }
 
 /// The evidence read: classify each observer item by what the journal proves

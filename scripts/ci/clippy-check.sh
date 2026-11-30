@@ -99,6 +99,18 @@ render_errors() {
         "$jsonl" 2>/dev/null | sort -u | head -20
 }
 
+# The job's red must be readable at the run-summary level, not only in the
+# log: "new ratcheted hits" and "compile failed" are different verdicts, and
+# a red whose meaning needs a log download is the one triage reruns on a
+# guess. GITHUB_STEP_SUMMARY is CI-only; locally the verdict line suffices.
+verdict_summary() {
+    local verdict="$1" detail="$2"
+    echo "clippy-check: verdict: $verdict ($detail)" >&2
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        printf 'clippy gate (%s): %s - %s\n' "${CRATES[*]}" "$verdict" "$detail" >>"$GITHUB_STEP_SUMMARY"
+    fi
+}
+
 extract_keys() {
     local jsonl="$1" crate="$2"
     jq -r --arg crate "$crate" --argjson lints "$RATCHET_LINTS" '
@@ -145,6 +157,7 @@ else
         if ! ( cd "$REPO_ROOT/$crate" && cargo clippy --all-targets --locked ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --message-format=json -- "${LINT_FLAGS[@]}" ) >"$local_tmp" 2>"$err_tmp"; then
             # A compile error is not a lint verdict: fail loudly with the
             # readable stderr, never a silent pass.
+            verdict_summary "compile failed" "$crate (not a lint verdict)"
             echo "clippy-check: cargo clippy failed in $crate; stderr tail:" >&2
             tail -30 "$err_tmp" >&2
             echo "clippy-check: error diagnostics from the JSON stream:" >&2
@@ -159,6 +172,7 @@ else
         if ( cd "$REPO_ROOT/$crate" && cargo clippy --lib --bins --locked ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --message-format=json -- "${PRODUCT_LINT_FLAGS[@]}" ) >"$local_tmp" 2>"$err_tmp"; then
             extract_keys "$local_tmp" "$crate" >>"$CURRENT"
         elif ! grep -q "no library targets found" "$err_tmp"; then
+            verdict_summary "compile failed" "$crate product pass (not a lint verdict)"
             echo "clippy-check: cargo clippy (product pass) failed in $crate; stderr tail:" >&2
             tail -30 "$err_tmp" >&2
             echo "clippy-check: error diagnostics from the JSON stream:" >&2
@@ -206,6 +220,7 @@ new="$(comm -13 "$baseline" "$CURRENT" || true)"
 stale="$(comm -23 "$baseline" "$CURRENT" || true)"
 
 if [[ -n "$new" ]]; then
+    verdict_summary "new ratcheted hits" "$(printf '%s\n' "$new" | grep -c .) new hits in ${CRATES[*]}"
     echo "clippy-check: FAILED - new clippy hits (not in $BASELINE):" >&2
     while IFS= read -r key; do
         echo "  $key" >&2
