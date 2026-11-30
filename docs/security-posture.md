@@ -85,7 +85,7 @@ The assets here are node data, pane frames, transcripts, answer authority, board
 - **A revoke is live.** The next request refuses. An answer or a look reads again before it writes.
 - **An open feed follows a revoke.** It closes in about a second.
 - **A click needs your consent.** Only your own direct local request writes a row.
-- **A board act is owner-local.** Rank, upvote and launch need a loopback bind and a loopback Host. A forwarding header or a tailnet login refuses the act, and so does an Origin that is not the page itself. An invite of any role cannot act.
+- **A board act is owner-local.** Rank, upvote and launch need a loopback bind and a loopback Host. A forwarding header refuses the act. So do a tailnet login and an Origin that is not the page itself. An invite of any role cannot act.
 - **A launch needs a confirm.** The confirm shows what runs and on which machine. A framed page cannot hide the confirm, because every served page refuses framing.
 
 These limits remain:
