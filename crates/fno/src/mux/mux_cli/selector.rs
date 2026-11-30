@@ -162,11 +162,11 @@ fn collapse(tier: Vec<&RegistryAgent>, now: u64) -> Resolution {
         .iter()
         .find(|a| !a.exited && a.mux.is_some())
         .or_else(|| tier.iter().find(|a| a.mux.is_some()))
-        .or_else(|| tier.first().copied());
+        .or_else(|| tier.first());
     let Some(row) = row else {
         return Resolution::NotFound;
     };
-    Resolution::Found(Box::new(row.clone()))
+    Resolution::Found(Box::new((*row).clone()))
 }
 
 /// The refusal listing: one line per candidate.
