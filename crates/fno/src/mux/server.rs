@@ -1634,26 +1634,19 @@ pub(crate) struct Core {
     /// cold-scrape non-goal, Locked Decision 7). Orphan ids from reaped
     /// panes are inert (never re-matched); no GC.
     seen: HashSet<u64>,
-    /// Live attach panes: `attach_id -> pane`. Lifetime = pane
-    /// lifetime, never persisted (server death kills panes; the bg agent
-    /// re-surfaces watch-only next session). Lets `AttachAgent` reconcile
-    /// row-to-tab identity: a second attach for a mapped id focuses the
-    /// existing pane instead of minting a duplicate tab, and `agent_rows()`
-    /// presents the mapped watch-only row pane-hosted. Swept eagerly on pane
-    /// teardown; `agent_rows()` also checks `panes` liveness lazily so a stale
-    /// entry can never present a dead pane.
+    /// Live attach panes: `attach_id -> pane`. Never persisted; lets
+    /// `AttachAgent` focus an existing pane instead of minting a duplicate,
+    /// and `agent_rows()` present the mapped watch-only row pane-hosted.
+    /// Swept on pane teardown; `agent_rows()` re-checks pane liveness lazily.
     attached: HashMap<String, u64>,
     /// (v135, x-e942) Guest display refs: reach_key -> squads showing the row
     /// as a guest. Persisted via StoredSquad.guests; never a reap key.
     guests: HashMap<String, Vec<u64>>,
-    /// Live resumed worker panes: `registry name -> pane`. The
-    /// worker twin of [`Self::attached`]: a resume spawn cannot go through
-    /// the porcelain (`fno agent spawn --resume` is claude-bg-only), so the
-    /// server binds the row to its new pane HERE - a second Resume for a
-    /// mapped name focuses the existing pane instead of minting a second
-    /// session on the same rollout, and `agent_rows()` presents the row
-    /// pane-hosted while it lives. Lifetime = pane lifetime, swept on reap,
-    /// never persisted.
+    /// Live resumed worker panes: `registry name -> pane`, the worker twin
+    /// of [`Self::attached`]: a second Resume for a mapped name focuses the
+    /// existing pane instead of minting a second session, and `agent_rows()`
+    /// presents the row pane-hosted while it lives. Swept on reap, never
+    /// persisted.
     worker_pane: HashMap<String, Vec<u64>>,
     /// Full `(harness, harness session id)` -> resumed pane. This is the durable
     /// join when registry cleanup rewrites the display name after process death.
@@ -5286,8 +5279,8 @@ impl Core {
                 s.key = key.clone();
             }
         }
-        // A pre-restore bootstrap shell must not overwrite an existing
-        // same-origin squad that contains keeper-backed members.
+        // A pre-restore bootstrap shell must not overwrite a keeper-backed
+        // same-origin squad.
         if self.shared_identity_write_skipped(sid, &name, &key)
             || !self.restored
                 && self.pre_restore_squads.contains(&sid)
@@ -5298,12 +5291,9 @@ impl Core {
         {
             return None;
         }
-        // (US4) Re-derive each member's hosting tab name and write it back
-        // into the AUTHORITATIVE in-memory list, not just the store copy. Other
-        // write paths (RenameSquad, a churned member's `persist_stored`) persist
-        // `squad_members` verbatim; refreshing here keeps them from erasing a
-        // freshly-renamed tab name on the next write (codex review). A tombstone
-        // (no live pane) resolves to None.
+        // (US4) Re-derive each member's hosting tab name into the
+        // AUTHORITATIVE list: verbatim persisters elsewhere must not erase a
+        // fresh rename; a tombstone resolves to None (codex review).
         let member_panes: Vec<Option<u64>> = self
             .squad_members
             .get(&sid)
@@ -9775,9 +9765,8 @@ impl Core {
                 Flow::Continue
             }
             Command::MoveSquad { squad, delta } => {
-                // Reorder the sideline. Pure presentation move: clamp
-                // to the list bounds; an already-at-edge move is a silent no-op
-                // (holding a reorder key at the top must not bell).
+                // Sideline reorder: clamp to bounds; an at-edge move is a
+                // silent no-op (holding the key at the top must not bell).
                 let Some(idx) = self.session.squads.iter().position(|s| s.id == squad) else {
                     self.notice(client_id, "no such workspace");
                     return Flow::Continue;
@@ -9792,7 +9781,9 @@ impl Core {
                 Flow::Continue
             }
             Command::GuestAgent { key, squad } => row_set::guest_agent(self, client_id, key, squad),
-            Command::UnguestAgent { key, squad } => row_set::unguest_agent(self, client_id, key, squad),
+            Command::UnguestAgent { key, squad } => {
+                row_set::unguest_agent(self, client_id, key, squad)
+            }
             Command::MoveTab { tab, squad } => {
                 // Re-home a whole tab into another squad. move_tab does
                 // the pure data surgery; the view fixup lives here.
