@@ -3573,8 +3573,7 @@ mod agent_launcher_tests;
 fn idle_shell_takeover_verdicts() {
     // Take-over: the tab's only pane is a plain, pristine idle shell (the reported bug).
     assert!(idle_shell_takeover(1, None, true));
-    // Refuse: the shell has run or started something (foreground program, exec, or a
-    // background/stopped job) - not pristine, so `.` must not reap it.
+    // Refuse: the shell has run or started something - not pristine.
     assert!(!idle_shell_takeover(1, None, false));
     // Refuse: more than one leaf - `.` is scoped to the "only pane" case; splits use h/j/k/l.
     assert!(!idle_shell_takeover(2, None, true));
