@@ -272,8 +272,8 @@ mod seatable_caller_pane_tests {
         assert_eq!(gate, Some(7));
         let mut params = Map::new();
         apply_pane_origin_default(&mut params, true, true, || gate);
-        assert_eq!(view_ptr(&params, "/substrate"), Some("pane"));
-        assert_eq!(view_ptr(&params, "/at"), Some("7"));
+        assert_eq!(view_ptr(&params, "/substrate").as_deref(), Some("pane"));
+        assert_eq!(view_ptr(&params, "/at").as_deref(), Some("7"));
     }
 
     /// An unanswerable mux is not evidence: the bare pane survives and
@@ -304,9 +304,10 @@ mod seatable_caller_pane_tests {
         assert_eq!(mux.calls.get(), 0);
     }
 
-    fn view_ptr<'a>(params: &'a Map<String, Value>, pointer: &str) -> Option<&'a str> {
+    fn view_ptr(params: &Map<String, Value>, pointer: &str) -> Option<String> {
         Value::Object(params.clone())
             .pointer(pointer)
             .and_then(Value::as_str)
+            .map(str::to_string)
     }
 }
