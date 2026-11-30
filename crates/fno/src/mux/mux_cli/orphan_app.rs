@@ -69,7 +69,8 @@ pub(crate) fn collect(dir: &std::path::Path) -> Vec<OrphanApp> {
     };
     let now = crate::squad_store::now_epoch_secs().unwrap_or_default() as f64;
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str() else {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
             continue;
         };
         let Some(session) = name
