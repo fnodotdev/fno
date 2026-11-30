@@ -3364,36 +3364,23 @@ pub fn where_(args: &[OsString], env_session: Option<&str>) -> i32 {
         return EXIT_USAGE;
     };
 
-    // Read the registry to locate the hosting mux session. A read failure is
+    // Shared selector resolution, then the node tier on a miss. `where`
+    // keeps its own exit codes for not-found and not-pane-hosted; an
+    // ambiguous family is its own code, so a script can tell a typo from a
+    // family (Locked Decision 3). The registry read failure stays
     // REGISTRY_UNAVAILABLE, never a silent "not found" (Locked Decision 4).
-    let (rows, now) = match registry_rows_or("fno mux where") {
-        Ok(r) => r,
+    let row = match resolve_row_or_location(
+        "fno mux where",
+        &fno_id,
+        workspace.as_deref(),
+        session_flag.as_deref(),
+        env_session,
+        json,
+        false,
+        false,
+    ) {
+        Ok(row) => row,
         Err(code) => return code,
-    };
-    // Shared selector resolution. `where` keeps its own exit codes for not-found
-    // and not-pane-hosted; an ambiguous family is its own code, so a script can
-    // tell a typo from a family (Locked Decision 3).
-    let row = match resolve_selector(&rows, &fno_id, now) {
-        Resolution::Found(row) => *row,
-        Resolution::Ambiguous(candidates) => {
-            print_candidates("fno mux where", &fno_id, &candidates);
-            return EXIT_AMBIGUOUS;
-        }
-        // No agent matches: the selector may be a tab LOCATION - an
-        // ordinal, id, or name the operator read off the screen. `where`
-        // reports the occupants without moving any client.
-        Resolution::NotFound => {
-            return location_lookup(
-                "fno mux where",
-                &fno_id,
-                workspace.as_deref(),
-                session_flag.as_deref(),
-                env_session,
-                json,
-                false,
-                false,
-            );
-        }
     };
     // The probe the server matches on. The server's matcher knows session-id
     // spellings only, never names (identity_exact/identity_prefix, server.rs),
@@ -4948,6 +4935,14 @@ mod tests {
         ];
         for (tokens, expected) in rows {
             assert_eq!(&pane_args(tokens).unwrap_err(), expected, "{tokens:?}");
+        }
+    }
+    fn pane_row(name: &str, session: &str, pane: u64) -> PaneRow {
+        PaneRow {
+            name: name.to_string(),
+            session: session.to_string(),
+            pane,
+            age_s: None,
         }
     }
     #[test]
