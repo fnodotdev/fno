@@ -596,7 +596,12 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
         let node = node_owned.clone();
         tokio::task::spawn_blocking(move || {
             if !crate::canonical_check::is_canonical_checkout(&requested) {
-                return Ok(requested);
+                // A non-canonical requested cwd passes through untouched; this
+                // call minted nothing, so the stamp reads false.
+                return Ok(crate::launch_workdir::NodeWorkdir {
+                    path: requested,
+                    created: false,
+                });
             }
             crate::launch_workdir::ensure_node_workdir(&requested, &node, "codex")
         })
