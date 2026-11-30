@@ -514,7 +514,7 @@ Do not point a row at the state root, for example `~/.fno/graph.html`. The daemo
 
 ### Served on the web
 
-`fno mux serve --web` starts the web bridge on `127.0.0.1:8722`. It prints the URL with a token once. The page's backlog link opens `/backlog` through the same token. The board reads the store live, needs no render step, and never caches. Its graph button draws the selected node's family from the same model answer. Clicking a graph node opens its existing detail panel. On a loopback bind the page can also write. It runs the same backlog commands an agent runs. [guides/web-view.md](guides/web-view.md) covers the token, remote access, and the JSON routes.
+`fno mux serve --web` starts the web bridge on `127.0.0.1:8722`. It prints the URL with a token once. The page's backlog link opens `/backlog` through the same token. The board reads the store live, needs no render step, and never caches. Its graph button draws the selected node's family from the same model answer. Clicking a graph node opens its existing detail panel. On a loopback bind the page can also write. It runs the same backlog commands an agent runs. Writes run only from a browser on the machine that serves the board. A launch shows a confirm first and starts the node through `fno agent spawn --node`. A node with no stored `dispatch_command` runs the command its lifecycle derives, and `launch target` always runs target. [guides/web-view.md](guides/web-view.md) covers the token, remote access, and the JSON routes.
 
 For a board anyone can open, use `fno backlog publish` (also `fno backlog board publish`). It renders the public projection: open, public rows only, with titles gated for leaks. [Publish a public board](#publish-a-public-board) covers the targets and the schedule.
 

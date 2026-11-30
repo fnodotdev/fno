@@ -612,7 +612,7 @@ pub(crate) enum CoreMsg {
     },
     /// The off-loop dispatch task's outcome, routed back so the notice is sent
     /// from the core loop (which owns `clients`). `notice` phrases carry over
-    /// from the retired porcelain (see `dispatch_launch::dispatch_notice`).
+    /// from the retired porcelain (see `dispatch_launch::dispatch_report`).
     DispatchResult {
         id: u64,
         notice: String,

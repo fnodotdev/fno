@@ -93,11 +93,14 @@ The assets here are node data, pane frames, transcripts, answer authority, board
 - **A revoke is live.** The next request refuses. An answer or a look reads again before it writes.
 - **An open feed follows a revoke.** It closes in about a second.
 - **A click needs your consent.** Only your own direct local request writes a row.
+- **A board act is owner-local.** Rank, upvote and launch need a loopback bind and a loopback Host. A forwarding header refuses the act. So do a tailnet login and an Origin that is not the page itself. An invite of any role cannot act.
+- **A launch needs a confirm.** The confirm shows what runs and on which machine. A framed page cannot hide the confirm, because every served page refuses framing.
 
 These limits remain:
 
 - A tool such as direnv can set `FNO_CONFIG` for a folder. Read an `.envrc` before you allow it.
-- A raw TCP or SSH forward looks like this machine. Whoever holds it and the token counts as you.
+- A raw TCP or SSH forward looks like this machine. Whoever holds it and the token counts as you, and can launch after the confirm.
+- The board token rides in the fragment of the printed URL. The page moves it into tab storage and out of the address bar, so a copied address bar or link carries no token. The first URL that a browser opens can stay in its history.
 - A read that is already in flight can finish after a revoke.
 - An open chat socket outlives the removal of its sink.
 - A cloned folder can hold invite rows that force the bridge closed at start. It cannot open it.

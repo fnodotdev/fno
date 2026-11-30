@@ -255,7 +255,7 @@ pub(super) async fn mouse_pre_pass(
             click_press(&rep, "file_viewer");
             continue;
         }
-        if view.bell.open {
+        if view.bell.open && !bell::revealed(view) {
             if bell::drag_mouse(view, rep.col, rep.kind) {
                 continue;
             }
@@ -278,6 +278,31 @@ pub(super) async fn mouse_pre_pass(
             }
             if !matches!(rep.kind, MouseKind::Move) {
                 bell::close(view);
+            }
+        }
+        if view.bell.open && bell::revealed(view) {
+            // The revealed panel answers its own clicks only: a direct
+            // touch adopts it (a real open), and everything else falls
+            // through to the panes beneath - no outside-close.
+            if bell::button_at(view, rep.row, rep.col) {
+                if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
+                    bell::adopt(view);
+                    apply_hit(view, ChromeHit::Bell(bell::Hit::Toggle), sock_w).await?;
+                }
+                continue;
+            }
+            if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
+                if bell::begin_drag(view, rep.col) {
+                    bell::adopt(view);
+                    continue;
+                }
+            }
+            if let Some(hit) = bell::hit(view, rep.row, rep.col) {
+                if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
+                    bell::adopt(view);
+                    apply_hit(view, hit, sock_w).await?;
+                }
+                continue;
             }
         }
         // US3: while the which-key modal is open, the mouse drives it
