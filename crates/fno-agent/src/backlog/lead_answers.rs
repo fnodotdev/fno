@@ -177,10 +177,8 @@ fn quiet_scope_workers<'a>(
         }
         // A worker mid-task goes quiet for a few minutes between tool calls.
         // An unknown age stays listed: absence of a reading is not activity.
-        if w.get("status_age_s")
-            .and_then(Value::as_f64)
-            .is_some_and(|age| age < floor_secs)
-        {
+        let row: QuietRow = serde::Deserialize::deserialize(w).unwrap_or_default();
+        if row.status_age_s.is_some_and(|age| age < floor_secs) {
             continue;
         }
         let Some(name) = crate::lead_checkin::s_str(w, "name") else {
