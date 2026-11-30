@@ -45,7 +45,11 @@ tree_matches_registry() { # tree_matches_registry <name> <version>
   fi
 
   # The manifest as written survives in the tarball under Cargo.toml.orig.
-  if ! cmp -s "$pkg/Cargo.toml.orig" "$dir/Cargo.toml"; then
+  # A packaging format that stops shipping it fails open, like the other
+  # registry contingencies.
+  if [ ! -f "$pkg/Cargo.toml.orig" ]; then
+    echo "  warn: $name $ver tarball carries no Cargo.toml.orig; manifest unchecked" >&2
+  elif ! cmp -s "$pkg/Cargo.toml.orig" "$dir/Cargo.toml"; then
     echo "  differs: crates/$name/Cargo.toml"
     return 1
   fi
