@@ -1,33 +1,24 @@
 //! The GET item routes' sink-token gate: a request without a valid
 //! bearer is refused, and the documented ntfy tap fallback still opens the
 //! one-item route through the `t=` query form. Each test sends bytes over
-//! TCP to [`super::router_with_io`] with an in-memory IO and starts no
-//! process.
+//! TCP to [`super::router_with_io`] with an in-memory IO factory and starts
+//! no process.
 
 use super::tests::{item_json, MemIo};
-use super::{router_with_io, SharedIo};
+use super::{router_with_io, ApiIo, IoFactory};
 use crate::trusted_config::TrustedFile;
-use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The suite's handler IO: `MemIo` behind a mutex, so the shared router
-/// extension can take it mutably per request.
-struct SharedMem(Mutex<MemIo>);
-
-impl super::ApiIo for SharedMem {
-    fn items(&mut self) -> Result<(String, Vec<Value>), String> {
-        self.0.lock().unwrap().items()
-    }
-    fn journal_text(&mut self) -> Result<String, String> {
-        self.0.lock().unwrap().journal_text()
-    }
-    fn append_row(&mut self, row: &Value) -> Result<(), String> {
-        self.0.lock().unwrap().append_row(row)
-    }
-    fn clear(&mut self, id: &str, answer_text: &str) -> Result<(), String> {
-        self.0.lock().unwrap().clear(id, answer_text)
-    }
+/// A factory handing each request a fresh `MemIo` that carries one open
+/// question; the GET routes only read, so per-request state is enough.
+fn served_io() -> IoFactory {
+    Arc::new(|| -> Box<dyn ApiIo> {
+        Box::new(MemIo {
+            items: vec![item_json("q-1", "question", 2)],
+            ..MemIo::default()
+        })
+    })
 }
 
 async fn get(addr: std::net::SocketAddr, target: &str, token: Option<&str>) -> String {
@@ -53,18 +44,17 @@ async fn served() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         "[[attention.sinks]]\nname = \"phone\"\ntype = \"webhook\"\nurl = \"https://phone.example\"\ntoken_env = \"HOME\"\n",
     )
     .unwrap();
-    let io: SharedIo = Arc::new(SharedMem(Mutex::new(MemIo {
-        items: vec![item_json("q-1", "question", 2)],
-        ..MemIo::default()
-    })));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     // The tempdir must outlive the requests: move it into the server task.
     let server = tokio::spawn(async move {
         let _dir = dir;
-        axum::serve(listener, router_with_io(TrustedFile::Global(global), io))
-            .await
-            .unwrap();
+        axum::serve(
+            listener,
+            router_with_io(TrustedFile::Global(global), served_io()),
+        )
+        .await
+        .unwrap();
     });
     (addr, server)
 }

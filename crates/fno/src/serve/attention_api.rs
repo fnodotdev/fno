@@ -65,9 +65,11 @@ pub trait ApiIo {
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<(), String>;
 }
 
-/// The handler IO behind a router extension: `router` installs `RealIo`, a
-/// request test installs its own, and every handler reads the extension.
-pub type SharedIo = std::sync::Arc<dyn ApiIo + Send + Sync>;
+/// The handler IO factory behind a router extension: `router` installs a
+/// RealIo factory, a request test installs its own, and every handler
+/// builds a fresh IO per request. An `Arc` alone cannot lend `&mut` on a
+/// trait object, so the factory hands each request its own boxed IO.
+pub type IoFactory = std::sync::Arc<dyn Fn() -> Box<dyn ApiIo> + Send + Sync>;
 
 fn problem(status: u16, title: &str, detail: String) -> (u16, Value) {
     (
@@ -602,12 +604,12 @@ impl ApiIo for RealIo {
 // ---------------------------------------------------------------------------
 
 pub fn router(file: TrustedFile) -> axum::Router {
-    router_with_io(file, Arc::new(RealIo))
+    router_with_io(file, Arc::new(|| -> Box<dyn ApiIo> { Box::new(RealIo) }))
 }
 
-/// The same routes over a caller-supplied IO, so a request test drives the
-/// router without a subprocess.
-pub(crate) fn router_with_io(file: TrustedFile, io: SharedIo) -> axum::Router {
+/// The same routes over a caller-supplied IO factory, so a request test
+/// drives the router without a subprocess.
+pub(crate) fn router_with_io(file: TrustedFile, io: IoFactory) -> axum::Router {
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/v1/attention/items", get(list))
@@ -627,7 +629,7 @@ pub(crate) fn to_response(r: (u16, Value)) -> axum::response::Response {
 
 async fn list(
     axum::Extension(file): axum::Extension<TrustedFile>,
-    axum::Extension(io): axum::Extension<SharedIo>,
+    axum::Extension(io): axum::Extension<IoFactory>,
     axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
@@ -636,7 +638,7 @@ async fn list(
     if let Err(refusal) = authorize(&load_sink_auth(&file), bearer(&headers).as_deref()) {
         return to_response(refusal);
     }
-    let (status, body) = tokio::task::spawn_blocking(move || handle_list(&mut *io, &query))
+    let (status, body) = tokio::task::spawn_blocking(move || handle_list(&mut *io(), &query))
         .await
         .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
     to_response((status, body))
@@ -644,7 +646,7 @@ async fn list(
 
 async fn get_one(
     axum::Extension(file): axum::Extension<TrustedFile>,
-    axum::Extension(io): axum::Extension<SharedIo>,
+    axum::Extension(io): axum::Extension<IoFactory>,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(query): axum::extract::Query<TapQuery>,
     headers: axum::http::HeaderMap,
@@ -655,7 +657,7 @@ async fn get_one(
     if let Err(refusal) = authorize(&load_sink_auth(&file), token.as_deref()) {
         return to_response(refusal);
     }
-    let (status, body) = tokio::task::spawn_blocking(move || handle_get(&mut *io, &id))
+    let (status, body) = tokio::task::spawn_blocking(move || handle_get(&mut *io(), &id))
         .await
         .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
     to_response((status, body))
@@ -664,7 +666,7 @@ async fn get_one(
 async fn answer(
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::Extension(file): axum::Extension<TrustedFile>,
-    axum::Extension(io): axum::Extension<SharedIo>,
+    axum::Extension(io): axum::Extension<IoFactory>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
@@ -676,7 +678,7 @@ async fn answer(
     let sinks = load_sink_auth(&file);
     let (status, resp) = tokio::task::spawn_blocking(move || {
         handle_answer(
-            &mut *io,
+            &mut *io(),
             &sinks,
             &id,
             token.as_deref(),
@@ -1116,5 +1118,6 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 #[path = "attention_api_tests.rs"]
 mod api_tests;
