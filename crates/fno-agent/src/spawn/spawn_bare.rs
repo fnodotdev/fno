@@ -764,7 +764,10 @@ fn render_node_seed(
             .unwrap_or_default();
         let checked = crate::claude_workspace_trust::checks_workspace(harness, substrate);
         let launch_dir = node_launch_dir(workdir.created, checked, &workdir.path, &recorded);
-        if workdir.created && checked {
+        // The receipt derives from the helper's answer, so the message and
+        // the launched dir cannot drift apart: it prints exactly when the
+        // helper rerouted a fresh tree to the checkout.
+        if launch_dir != workdir.path {
             eprintln!(
                 "fno agent spawn: worktree {} is fresh; launching {id} from the project checkout {}",
                 workdir.path.display(),
