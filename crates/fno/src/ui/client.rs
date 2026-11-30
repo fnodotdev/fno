@@ -1142,7 +1142,9 @@ use meter::spawn_meter_sampler;
 
 mod confirm;
 
-pub(crate) use confirm::{remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX};
+pub(crate) use confirm::{
+    arm_tab_close_confirm, remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX,
+};
 
 // The needs overlay's projection + render, moved out of this file (file
 // budget); the feed overlay answers its own question from its own module and

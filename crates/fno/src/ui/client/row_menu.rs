@@ -1078,20 +1078,9 @@ pub(super) async fn execute_row_menu_action(
             return Ok(());
         }
         (MenuTarget::Tab(tid), MenuAction::TabClose) => {
-            let Some((_, _, tab)) = view.find_tab(tid) else {
-                view.set_notice("tab is no longer here".into());
-                return Ok(());
-            };
-            // A confirm owns the bottom row; a too-short terminal refuses
-            // rather than arm an invisible prompt (same gate as stop/remove).
-            if view.term.0 < MIN_ROWS_FOR_STATUS {
-                view.set_notice("terminal too short for the confirm prompt".into());
-                return Ok(());
-            }
-            view.open_confirm(ConfirmAction {
-                action: ConfirmKind::CloseTab { tab: tid },
-                label: tab.name.clone(),
-            });
+            // The strip's two faces arm the SAME confirm through the same
+            // helper in confirm.rs: resolve, gate, arm.
+            arm_tab_close_confirm(view, tid);
             return Ok(());
         }
         // A menu is built for exactly one target kind, so a crossed pair can only
