@@ -488,7 +488,7 @@ fn inv_row(v: &Value) -> InvRow {
     }
 }
 
-fn routed_last(r: &InvRow) -> i32 {
+fn unrouted_last(r: &InvRow) -> i32 {
     i32::from(row_value(&r.raw, "route").is_empty())
 }
 
@@ -546,7 +546,7 @@ fn order_candidates(mut rows: Vec<InvRow>, objective: &str, prefer_harness: &str
                 // Same band, no declared cost: a routed row is a vendor
                 // subscription lane (zai), so it beats a bare native row
                 // before the name tiebreak lets "claude-..." win by spelling.
-                .then(routed_last(a).cmp(&routed_last(b)))
+                .then(unrouted_last(a).cmp(&unrouted_last(b)))
                 .then(a.name.cmp(&b.name))
         }),
     }
