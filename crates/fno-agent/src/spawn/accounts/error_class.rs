@@ -408,7 +408,7 @@ pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>
         .captures_iter(body)
         .find(|c| clock_parts(c).is_some())
     {
-        let (h, m, s) = clock_parts(c).expect("validated by find");
+        let (h, m, s) = clock_parts(&c).expect("validated by find");
         let resolved = match c.get(4) {
             Some(off) => offset_seconds(off.as_str())
                 .and_then(|off_s| fixed_offset_reset_epoch(now, off_s, h, m, s)),
