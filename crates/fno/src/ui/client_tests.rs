@@ -12184,12 +12184,12 @@ fn tab_strip_condenses_instead_of_overflowing_a_narrow_terminal() {
             window.iter().any(|s| matches!(s.hit, Some(TabHit::NewTab))),
             "the + must survive condensation at {cols} cols"
         );
-        // Every painted span still hit-tests, so condensing never leaves a
-        // decorative stub the operator cannot click.
+        // Every painted span still hit-tests; condensing never leaves an
+        // unclickable stub. The pinned Squad spans are inert by design.
         for span in &window {
             if span.text.chars().count() > 0 {
                 assert!(
-                    span.hit.is_some() || std::ptr::eq(span, &window[0]),
+                    span.hit.is_some() || span.role == SpanRole::Squad,
                     "a painted span lost its click target at {cols} cols"
                 );
             }

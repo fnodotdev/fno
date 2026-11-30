@@ -18,8 +18,8 @@ fn tab_bar_spans_label_named_tabs_and_collapse_bare_digits() {
     );
     // The close glyph rides between the two labels, then the active tab,
     // which keeps one cell of padding inside each bracket.
-    assert_eq!(spans[3].text, " ✕");
-    assert_eq!(spans[4].text, "[ 2 ]");
+    assert_eq!(spans.get(3).map(|s| s.text.as_str()), Some(" ✕"));
+    assert_eq!(spans.get(4).map(|s| s.text.as_str()), Some("[ 2 ]"));
     view.layout.squads[0].tabs[0].name = "x-abcd".into();
     view.layout.squads[0].tabs[0].named = true;
     view.layout.squads[0].tabs[1].name = "a-very-long-worktree-name".into();
@@ -27,7 +27,8 @@ fn tab_bar_spans_label_named_tabs_and_collapse_bare_digits() {
     let spans = view.tab_bar_spans();
     assert_eq!(spans[2].text, " x-abcd ", "chosen name renders alone");
     assert_eq!(
-        spans[4].text, "[ a-very-long-wo ]",
+        spans.get(4).map(|s| s.text.as_str()),
+        Some("[ a-very-long-wo ]"),
         "name alone truncates to 14, padded inside the brackets"
     );
 }
@@ -94,8 +95,8 @@ fn tab_strip_rollup_surfaces_hidden_attention_with_accent() {
     );
     // AC2-EDGE: a tab with no live panes shows no rollup glyph and no accent -
     // byte-identical to a pre-feature stateless tab.
-    assert_eq!(spans[4].text, "[ 2 ]");
-    assert_eq!(spans[4].fg, Color::Default);
+    assert_eq!(spans.get(4).map(|s| s.text.as_str()), Some("[ 2 ]"));
+    assert_eq!(spans.get(4).map(|s| s.fg), Some(Color::Default));
 }
 
 #[test]
