@@ -77,8 +77,13 @@ fn guest_overflow_folds_into_the_section_idle_fold() {
     let mut agents: Vec<AgentRow> = (0..8)
         .map(|i| sv_agent(1, &format!("own{i}"), None, false))
         .collect();
+    // The guests live in workspace 2 and guest into 1, so they compete with
+    // 1's own rows for one budget (a row guested into its own squad never
+    // renders as a guest).
     for i in 0..3 {
-        agents.push(guest_row(&format!("g{i}"), None));
+        let mut g = sv_agent(2, &format!("g{i}"), None, false);
+        g.guest_of = vec![1];
+        agents.push(g);
     }
     v.layout.agents = agents;
     let rows = v.display_rows();
