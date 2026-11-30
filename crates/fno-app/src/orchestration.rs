@@ -615,6 +615,7 @@ mod tests {
         b.record(
             Ok(json!({ "machines": [] })),
             Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
             &Inputs::default(),
             1,
             &[],
@@ -637,6 +638,7 @@ mod tests {
         b.record(
             Ok(json!({ "machines": [] })),
             Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
             &inputs,
             1,
             &[],
