@@ -729,10 +729,10 @@ mod tests {
     fn no_rev_detail_names_path_exit_and_human_line() {
         let (_guard, root, _rev) = source_repo("revless-detail-repo");
         let bin_dir = tempfile::tempdir().unwrap();
-        // Answer version --json with a rev-less object; --version with the
-        // human line a real build prints. Both answers carry a second line,
-        // so the detail must collapse them: the beat line is one line.
-        let body = "#!/bin/bash\nif [ \"$1\" = \"version\" ]; then echo '{}'; echo 'banner line'; else echo 'fno-agent 0.0.17 (deadbeef1234, release)'; echo 'second line'; fi\n";
+        // Answer version --json with a parsed, rev-less object; --version with
+        // the human line a real build prints, plus a second line. The second
+        // line must collapse into the detail: the beat line is one line.
+        let body = "#!/bin/bash\nif [ \"$1\" = \"version\" ]; then echo '{}'; else echo 'fno-agent 0.0.17 (deadbeef1234, release)'; echo 'second line'; fi\n";
         let binary = crate::write_exec_stub(bin_dir.path(), "fake-fno-agent", body)
             .to_string_lossy()
             .into_owned();
@@ -754,7 +754,7 @@ mod tests {
             "{detail}"
         );
         assert!(
-            detail.contains("banner line") && !detail.contains('\n'),
+            detail.contains("second line") && !detail.contains('\n'),
             "the detail stays one line: {detail}"
         );
     }
