@@ -89,8 +89,8 @@ fn parse_public(tail: &[String]) -> Result<PublicArgs, String> {
             other => {
                 let node = out.node.as_deref().unwrap_or_default();
                 return Err(format!(
-                    "unexpected argument {other}: `{node}` was read as the node id, and note has no verbs. \
-                     The form is: fno backlog note <id> TEXT (quote the text)"
+                    "unexpected argument {other}: the first word `{node}` is read as the node id and note has no verbs, \
+                     and the text is one quoted argument. The form is: fno backlog note <id> TEXT"
                 ));
             }
         }
@@ -695,7 +695,10 @@ mod tests {
     fn a_verb_word_before_the_id_is_refused_with_the_right_form() {
         let tail: Vec<String> = ["notify", "x-1", "text"].map(String::from).to_vec();
         let err = parse_public(&tail).err().expect("refused");
-        assert!(err.contains("`notify` was read as the node id"), "{err}");
+        assert!(
+            err.contains("first word `notify` is read as the node id"),
+            "{err}"
+        );
         assert!(err.contains("fno backlog note <id> TEXT"), "{err}");
     }
 
