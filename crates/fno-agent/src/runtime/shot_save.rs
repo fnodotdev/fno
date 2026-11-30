@@ -11,6 +11,14 @@
 //! a PR-head after shot and the after shot whose head matches the critique
 //! wins. Same key and same bytes is idempotent; same key and different bytes
 //! refuses, because a shot is the evidence of one head.
+//!
+//! Each saved shot also lands a staging copy at `<cwd>/.fno/visual-log/` under
+//! the same name. The Visual Log artifact client refuses a source path under
+//! job tmp or the vault root, so the staging copy is what a worker hands to
+//! `publish_files`: inside its own checkout, no extra grant, no lead step. The
+//! staging copy overwrites silently (a disposable publish input); only the
+//! vault copy is the evidence of record. A contested save (same key,
+//! different bytes) stages nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -111,36 +119,23 @@ fn parse_shot_name<'a>(stem: &'a str, node_tokens: &[&str]) -> Result<ParsedShot
     })
 }
 
-/// `fno-agent visual shot-save <node> <png...> [--head=<sha>]`: save each png
-/// into the vault mux dir under the head it shows.
-pub(crate) fn run_shot_save(args: &[String]) -> i32 {
-    if args.first().map(String::as_str) != Some("shot-save") || args.len() < 3 {
-        eprintln!("usage: fno-agent visual shot-save <node> <png...> [--head=<sha>]");
-        return 2;
-    }
-    let Some(node) = args.get(1) else {
-        return 2;
-    };
-    let rest = args.get(2..).unwrap_or(&[]);
-    let head = match resolve_head(rest) {
-        Ok(h) => h,
-        Err(code) => {
-            if code == 2 {
-                eprintln!("shot-save: pass the head as --head=<sha>, not a bare --head");
-            } else {
-                eprintln!("shot-save: cannot read HEAD; pass --head=<sha>");
-            }
-            return code;
-        }
-    };
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let root = crate::paths::canonical_repo_root(&cwd).unwrap_or(cwd);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let dir = crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux");
+/// The checkout-relative staging dir `publish_files` can read: inside the
+/// session's own checkout, so the artifact client needs no extra grant.
+/// One constant feeds both the on-disk path and the printed relative path,
+/// so the two cannot drift apart.
+const STAGING_REL: &str = ".fno/visual-log";
+
+fn staging_dir(cwd: &Path) -> PathBuf {
+    cwd.join(STAGING_REL)
+}
+
+/// Save each png into the vault mux dir under the head it shows, and copy the
+/// saved shot into `staging` when it names one. `staging` is `None` when the
+/// checkout staging dir could not be created; the vault saves still run.
+fn save_shots(node: &str, head12: &str, pngs: &[&str], dir: &Path, staging: Option<&Path>) -> i32 {
     let node_tokens: Vec<&str> = node.split('-').collect();
-    let head12 = crate::visual_screen::head12(&head);
     let mut exit = 0;
-    for png in rest.iter().filter(|a| !a.starts_with("--")) {
+    for png in pngs {
         let src = Path::new(png);
         let bytes = match std::fs::read(src) {
             Ok(b) => b,
@@ -166,36 +161,99 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
                 continue;
             }
         };
-        let dest = dir.join(format!(
+        let name = format!(
             "{node}-{head12}-{view}-{role}-{theme}.png",
             view = parsed.view,
             role = parsed.role,
             theme = parsed.theme,
-        ));
+        );
+        let dest = dir.join(&name);
         if dest.exists() {
             let same = std::fs::read(&dest).is_ok_and(|old| old == bytes);
             if same {
                 println!("already saved: {}", dest.display());
+            } else {
+                eprintln!(
+                    "shot-save: refusing to overwrite {png} onto {}: bytes differ; a shot is \
+                     the evidence of one head, so the same key with different bytes needs a \
+                     human decision",
+                    dest.display()
+                );
+                exit = 1;
                 continue;
             }
-            eprintln!(
-                "shot-save: refusing to overwrite {png} onto {}: bytes differ; a shot is \
-                 the evidence of one head, so the same key with different bytes needs a \
-                 human decision",
-                dest.display()
-            );
-            exit = 1;
-            continue;
+        } else {
+            match std::fs::copy(src, &dest) {
+                Ok(_) => println!("saved: {}", dest.display()),
+                Err(e) => {
+                    eprintln!("shot-save: cannot write {}: {e}", dest.display());
+                    exit = 1;
+                    continue;
+                }
+            }
         }
-        match std::fs::copy(src, &dest) {
-            Ok(_) => println!("saved: {}", dest.display()),
-            Err(e) => {
-                eprintln!("shot-save: cannot write {}: {e}", dest.display());
-                exit = 1;
+        if let Some(staging) = staging {
+            let staged = staging.join(&name);
+            match std::fs::copy(src, &staged) {
+                Ok(_) => {
+                    println!("staged: {STAGING_REL}/{name}");
+                }
+                Err(e) => {
+                    eprintln!("shot-save: cannot stage {}: {e}", staged.display());
+                    exit = 1;
+                }
             }
         }
     }
     exit
+}
+
+/// `fno-agent visual shot-save <node> <png...> [--head=<sha>]`: save each png
+/// into the vault mux dir under the head it shows, and stage a publishable
+/// copy at `<cwd>/.fno/visual-log/`.
+pub(crate) fn run_shot_save(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) != Some("shot-save") || args.len() < 3 {
+        eprintln!("usage: fno-agent visual shot-save <node> <png...> [--head=<sha>]");
+        return 2;
+    }
+    let Some(node) = args.get(1) else {
+        return 2;
+    };
+    let rest = args.get(2..).unwrap_or(&[]);
+    let head = match resolve_head(rest) {
+        Ok(h) => h,
+        Err(code) => {
+            if code == 2 {
+                eprintln!("shot-save: pass the head as --head=<sha>, not a bare --head");
+            } else {
+                eprintln!("shot-save: cannot read HEAD; pass --head=<sha>");
+            }
+            return code;
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let root = crate::paths::canonical_repo_root(&cwd).unwrap_or(cwd.clone());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux");
+    let staging = match std::fs::create_dir_all(staging_dir(&cwd)) {
+        Ok(()) => Some(staging_dir(&cwd)),
+        Err(e) => {
+            eprintln!("shot-save: no staging copy this run: {e}");
+            None
+        }
+    };
+    let pngs: Vec<&str> = rest
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .collect();
+    save_shots(
+        node,
+        &crate::visual_screen::head12(&head),
+        &pngs,
+        &dir,
+        staging.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -227,5 +285,69 @@ mod tests {
         assert!(parse_shot_name("chat-dark", &[]).is_err());
         // No theme token at the end.
         assert!(parse_shot_name("chat-after", &[]).is_err());
+    }
+
+    #[test]
+    fn a_save_stages_a_publishable_copy_under_the_checkout() {
+        let t = std::env::temp_dir().join(format!("shot-save-stage-{}", std::process::id()));
+        let vault = t.join("vault");
+        let checkout = t.join("checkout");
+        for d in [&vault, &checkout] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let src = checkout.join("chat-after-dark.png");
+        std::fs::write(&src, b"png-bytes").unwrap();
+        let png = src.to_string_lossy().into_owned();
+        let staging = staging_dir(&checkout);
+        let code = save_shots(
+            "x-9",
+            "abc123def456",
+            &[png.as_str()],
+            &vault,
+            Some(&staging),
+        );
+        assert_eq!(code, 0);
+        assert!(
+            vault.join("x-9-abc123def456-chat-after-dark.png").is_file(),
+            "the vault evidence copy is written beside the staging copy"
+        );
+        let staged = checkout.join(".fno/visual-log/x-9-abc123def456-chat-after-dark.png");
+        assert_eq!(
+            std::fs::read(&staged).unwrap(),
+            b"png-bytes",
+            "the staging copy carries the shot bytes under the head-keyed name"
+        );
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_contested_save_stages_nothing() {
+        let t = std::env::temp_dir().join(format!("shot-save-contested-{}", std::process::id()));
+        let vault = t.join("vault");
+        let checkout = t.join("checkout");
+        for d in [&vault, &checkout] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let src = checkout.join("chat-after-dark.png");
+        std::fs::write(&src, b"different-bytes").unwrap();
+        let png = src.to_string_lossy().into_owned();
+        let existing = vault.join("x-9-abc123def456-chat-after-dark.png");
+        std::fs::write(&existing, b"earlier-bytes").unwrap();
+        let staging = staging_dir(&checkout);
+        let code = save_shots(
+            "x-9",
+            "abc123def456",
+            &[png.as_str()],
+            &vault,
+            Some(&staging),
+        );
+        assert_eq!(code, 1);
+        assert!(
+            !staging_dir(&checkout)
+                .join("x-9-abc123def456-chat-after-dark.png")
+                .exists(),
+            "contested bytes publish nothing"
+        );
+        let _ = std::fs::remove_dir_all(&t);
     }
 }
