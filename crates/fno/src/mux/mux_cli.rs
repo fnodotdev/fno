@@ -1159,6 +1159,7 @@ fn gather_checks() -> Vec<Check> {
     checks.push(clipboard_check(crate::clipboard::available_tool()));
     checks.push(doctor::squad_store_check());
     checks.push(doctor::shot_pin_check());
+    checks.push(orphan_app::doctor_check());
     checks.push(doctor::board_scope_check());
     checks.extend(doctor::store_checks());
     checks
@@ -1406,31 +1407,29 @@ fn unreachable_notice(unreachable: &[tab_prune::UnreachableSession]) -> String {
 /// [--dead-only] [--include-used-shells] [--shot-pins] [--json]`: remove squads
 /// whose every recorded origin is gone and which host no live member or pane.
 /// `--shot-pins` limits the removal to the `fno-shot-pin-*` workspaces
-/// screenshot runs leave behind, and skips the tab fold.
-/// Named squads require `--include-named`. The predicate is
-/// re-evaluated under the store lock against fresh fs state, and the receipt is
-/// built from the locked closure's actual removals - never the pre-lock
-/// candidate list (AC1-UI). `--dry-run` writes nothing. `--tabs-only` runs the
-/// tab fold alone and leaves every squad row and member record untouched;
-/// `--dead-only` reaps dead members alone and removes no squad row; together
-/// (with `--include-used-shells`) they run every half EXCEPT the
-/// squad-row pass, so the sweep modal's "both" can never remove a squad row
-/// the modal never offered to remove.
+/// screenshot runs leave behind, skips the tab fold, and stops orphaned
+/// fno-app attaches (ppid 1, `--session` argv) via Quit/SIGTERM/SIGKILL.
+/// Named squads require `--include-named`. The predicate is re-evaluated under
+/// the store lock against fresh fs state, and the receipt is built from the
+/// locked closure's actual removals - never the pre-lock candidate list
+/// (AC1-UI). `--dry-run` writes nothing. `--tabs-only` runs the tab fold alone
+/// and leaves every squad row and member record untouched; `--dead-only` reaps
+/// dead members alone and removes no squad row; together (with
+/// `--include-used-shells`) they run every half EXCEPT the squad-row pass, so
+/// the sweep modal's "both" can never remove a squad row the modal never offered.
 ///
-/// `--include-used-shells` is the one OPT-IN tab-fold widening: a tab of
-/// spent bare shells (every pane `cmd: None`, no `fno_id`, idle now) closes
-/// only under it. Without it the receipt still counts them
-/// (`tabs_used_shells`) and splits every kept tab by reason. `tabs_close_named`
-/// names each tab closed (or, on dry-run, to close).
+/// `--include-used-shells` is the one OPT-IN tab-fold widening: a tab of spent
+/// bare shells (every pane `cmd: None`, no `fno_id`, idle now) closes only
+/// under it; without it the receipt still counts them (`tabs_used_shells`),
+/// splits every kept tab by reason, and `tabs_close_named` names each tab, dry run included.
 ///
-/// An orphaned worker tab (its stored member judged Dead) closes under the
-/// DEFAULT flags, ahead of the pristine test. So does a spawned-name pane
-/// (`unresolved:spawned-name`) once the evidence fold judges that name dead.
-///
-/// The tab arm folds surplus pristine tabs; the squad arm decides store rows,
-/// and a live pane protects a squad's row inside the grace window. The server
-/// de-persists a squad whose last tab closes, so the tab arm never touches a
-/// workspace's only tab: it would delete the row the squad arm just kept.
+/// An orphaned worker tab (its stored member judged Dead) or a spawned-name
+/// pane (`unresolved:spawned-name`, once the evidence fold judges it dead)
+/// closes under the DEFAULT flags, ahead of the pristine test. The tab arm
+/// folds surplus pristine tabs; the squad arm decides store rows; a live pane
+/// protects a squad's row inside the grace window; the server de-persists a
+/// squad whose last tab closes, so the tab arm never touches a workspace's
+/// only tab: it would delete the row the squad arm just kept.
 fn squad_prune(args: &[OsString]) -> i32 {
     let mut dry_run = false;
     let mut include_named = false;
@@ -1492,9 +1491,8 @@ fn squad_prune(args: &[OsString]) -> i32 {
     // and reaps their dead members like any survivor's: one wrapped verdict,
     // so the locked pass needs no second shape.
     let decide = |sq: &crate::squad_store::StoredSquad| {
-        // `--shot-pins` removes only what a screenshot run left behind. Every
-        // other workspace stays, though a prune still reaps its members whose
-        // own identity the evidence proves dead.
+        // `--shot-pins` removes only what a screenshot run left behind; other
+        // workspaces stay, though a prune still reaps members it proves dead.
         if shot_pins && !crate::squad_store::is_shot_pin_squad(sq) {
             return crate::squad_store::PruneDecision::Keep;
         }
@@ -1508,9 +1506,8 @@ fn squad_prune(args: &[OsString]) -> i32 {
         }
     };
 
-    // Both paths produce the same receipt type. Dry-run builds it from a
-    // read-only load (no lock, no write); the real run builds it from the
-    // locked closure's actual removals (AC1-UI).
+    // Both paths produce the same receipt type: dry-run builds it from a
+    // read-only load; the real run, from the locked closure's removals (AC1-UI).
     let (
         removed,
         kept_unknown,
@@ -1529,9 +1526,8 @@ fn squad_prune(args: &[OsString]) -> i32 {
         };
         // `applied` tracks an APPLY run, not the store pass alone: the tab arm
         // above may have really closed tabs while the store pass was refused,
-        // and reporting that run as a dry run would un-close them in prose.
-        // The refusal still rides `notice`, so no reader mistakes "pruned 0"
-        // for an evaluated zero.
+        // and calling that run a dry run would un-close them in prose. The
+        // refusal still rides `notice`, so "pruned 0" never reads as evaluated.
         (
             Vec::new(),
             loaded.squads.len(),
@@ -1593,10 +1589,9 @@ fn squad_prune(args: &[OsString]) -> i32 {
 
     // `load()` can quarantine a corrupt store, drop malformed members, or fail
     // to read it at all before we see any of it. Reporting "no changes written"
-    // while staying silent about that is a lie in the one direction a dry run
-    // must never lie: the read itself already touched the filesystem. It rides
-    // the receipt as well as stderr, because a scripted caller captures stdout
-    // and would otherwise get the silent version.
+    // while silent about that is a lie in the one direction a dry run must
+    // never lie: the read itself already touched the filesystem. It rides the
+    // receipt as well as stderr: a scripted caller captures stdout only.
     if let Some(notice) = &notice {
         eprintln!("fno mux workspace prune: {notice}");
     }
@@ -1605,6 +1600,7 @@ fn squad_prune(args: &[OsString]) -> i32 {
     // file just written, so the next persist cannot undo the pass.
     let reload = prune_sync::reload_live_sessions(scope.sweep_store && !dry_run, &answered_names);
     let probed = answered_names.len() + unreachable.len();
+    let stops = orphan_app::stop_pass(shot_pins, dry_run);
     if json {
         prune_sync::render_prune_json(
             &removed,
@@ -1620,9 +1616,11 @@ fn squad_prune(args: &[OsString]) -> i32 {
             &unreachable,
             notice.as_deref(),
             &reload,
+            &stops,
         );
     } else {
         let command = if applied { "pruned" } else { "would prune" };
+        orphan_app::print_receipt(&stops, dry_run);
         for sq in &removed {
             println!(
                 "{command} {} origins={} members={} - {}",
@@ -1650,6 +1648,7 @@ fn squad_prune(args: &[OsString]) -> i32 {
             && removed.is_empty()
             && tab_outcome.closed == 0
             && members_reaped == 0
+            && orphan_app::none_stopped(&stops)
         {
             println!("nothing to prune");
         } else if !applied {
@@ -3179,6 +3178,7 @@ mod doctor;
 mod doctor_boundary;
 #[cfg(not(test))]
 mod doctor_squads;
+mod orphan_app;
 /// `fno mux where <fno_id>`: resolve an fno session id to its live
 /// location. Reads the registry to find the hosting mux session, connects to
 /// THAT session's socket, and rounds-trips one `PaneWhere`. The three failure
