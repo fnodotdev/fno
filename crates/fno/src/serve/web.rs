@@ -2920,7 +2920,7 @@ mod tests {
     /// inside a string or comment in the lifted functions) and is the ceiling:
     /// a future `"{"` inside one of them would cut the slice short, and the
     /// node run then fails loudly on a syntax error rather than passing.
-    pub(super) fn lift_js_fn(src: &str, name: &str) -> String {
+    fn lift_js_fn(src: &str, name: &str) -> String {
         let head = format!("function {name}(");
         let start = src
             .find(&head)
@@ -3379,10 +3379,21 @@ eq(snap.hidden.total, 3, "snapshot cards compute the total");
 eq(snap.hidden.deferred, 1, "snapshot deferred bucket");
 eq(snap.hidden.roadmap, 1, "the roadmap kind buckets first");
 eq(snap.cards.length, 3, "the snapshot reveal lists the off-board cards");
-console.log("backlog page helpers: 18 cases ok");
+// The nav's token handoff: #t= beats ?t= beats the stored token, and the
+// clean URL drops only t.
+const tk = (href, stored) => JSON.stringify(fnoTakeToken(href, stored));
+eq(tk("http://h/backlog?project=p#t=abc&k=z", ""), JSON.stringify({token: "abc", clean: "http://h/backlog?project=p#k=z"}), "fragment token, other keys kept");
+eq(tk("http://h/backlog?t=abc&project=p&node=x-1", ""), JSON.stringify({token: "abc", clean: "http://h/backlog?project=p&node=x-1"}), "old bookmark query token");
+eq(tk("http://h/?pane=3#t=tok", ""), JSON.stringify({token: "tok", clean: "http://h/?pane=3"}), "empty fragment dropped");
+eq(tk("http://h/hq#t=new", "old"), JSON.stringify({token: "new", clean: "http://h/hq"}), "a new printed URL replaces a stale stored token");
+eq(tk("http://h/hq?t=q#t=f", ""), JSON.stringify({token: "f", clean: "http://h/hq"}), "fragment beats query");
+eq(tk("http://h/backlog?project=p", "old"), JSON.stringify({token: "old", clean: "http://h/backlog?project=p"}), "reload reads the stored token");
+eq(tk("http://h/hq", ""), JSON.stringify({token: "", clean: "http://h/hq"}), "no token anywhere");
+console.log("backlog page helpers: 25 cases ok");
 "#;
         let src = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            lift_js_fn(NAV_JS, "fnoTakeToken"),
             lift_js_fn(BACKLOG_PAGE, "cellHead"),
             lift_js_fn(BACKLOG_PAGE, "laneTotal"),
             lift_js_fn(BACKLOG_PAGE, "mergeBoard"),
@@ -3412,7 +3423,7 @@ console.log("backlog page helpers: 18 cases ok");
                 // The end-of-harness marker is the whole verdict.
                 let stdout = String::from_utf8_lossy(&o.stdout);
                 assert!(
-                    stdout.contains("backlog page helpers: 18 cases ok"),
+                    stdout.contains("backlog page helpers: 25 cases ok"),
                     "the shipped backlog helpers did not clear every case:\n{}{}",
                     stdout,
                     String::from_utf8_lossy(&o.stderr)

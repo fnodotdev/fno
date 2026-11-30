@@ -2,52 +2,8 @@
 //! The page shells serve with no token and hold no data; the nav script
 //! moves the token into tab storage.
 
-use super::tests::{answer_state, lift_js_fn, raw_request, seed_model, serve_state};
+use super::tests::{answer_state, raw_request, seed_model, serve_state};
 use super::*;
-
-/// The shipped `fnoTakeToken`, run under node: `#t=` beats `?t=` beats the
-/// stored token, and the clean URL drops only `t`.
-#[test]
-fn nav_token_handoff_strips_and_keeps_keys() {
-    let asserts = r#"
-const eq = (got, want, what) => {
-  const g = JSON.stringify(got), w = JSON.stringify(want);
-  if (g !== w) { console.error("FAIL " + what + ": got " + g + " want " + w); process.exit(1); }
-};
-eq(fnoTakeToken("http://h/backlog?project=p#t=abc&k=z", ""), {token: "abc", clean: "http://h/backlog?project=p#k=z"}, "fragment token, other keys kept");
-eq(fnoTakeToken("http://h/backlog?t=abc&project=p&node=x-1", ""), {token: "abc", clean: "http://h/backlog?project=p&node=x-1"}, "old bookmark query token");
-eq(fnoTakeToken("http://h/?pane=3#t=tok", ""), {token: "tok", clean: "http://h/?pane=3"}, "empty fragment dropped");
-eq(fnoTakeToken("http://h/hq#t=new", "old"), {token: "new", clean: "http://h/hq"}, "a new printed URL replaces a stale stored token");
-eq(fnoTakeToken("http://h/hq?t=q#t=f", ""), {token: "f", clean: "http://h/hq"}, "fragment beats query");
-eq(fnoTakeToken("http://h/backlog?project=p", "old"), {token: "old", clean: "http://h/backlog?project=p"}, "reload reads the stored token");
-eq(fnoTakeToken("http://h/hq", ""), {token: "", clean: "http://h/hq"}, "no token anywhere");
-console.log("fnoTakeToken: 7 cases ok");
-"#;
-    let src = format!("{}\n{asserts}", lift_js_fn(NAV_JS, "fnoTakeToken"));
-    let path = std::env::temp_dir().join(format!("fno-nav-token-{}.mjs", std::process::id()));
-    std::fs::write(&path, src).expect("temp dir writable");
-    let out = std::process::Command::new("node").arg(&path).output();
-    let _ = std::fs::remove_file(&path);
-    match out {
-        Err(e) => {
-            // A skip that reads as a pass on CI is the failure this guards.
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "node is required on CI to exercise the shipped fnoTakeToken: {e}"
-            );
-            println!("SKIPPED nav_token_handoff_strips_and_keeps_keys: node not runnable ({e})");
-        }
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            assert!(
-                stdout.contains("fnoTakeToken: 7 cases ok"),
-                "the shipped fnoTakeToken did not clear every case:\n{}{}",
-                stdout,
-                String::from_utf8_lossy(&o.stderr)
-            );
-        }
-    }
-}
 
 /// A page request with no token gets a shell with no data, a wrong token
 /// still fails loudly, and the data routes keep the token wall.
