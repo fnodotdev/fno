@@ -203,6 +203,61 @@ fn holder_joins() -> Vec<(String, u64, String)> {
         .collect()
 }
 
+/// Keeper rows for the sessions the servers could not answer: walk the
+/// pane-lane keeper sockets whose stem names an unanswered session, probe
+/// each keeper, and classify the child's liveness with the same probe the
+/// keeper listing prints. A keeper holding no child is a fact about the
+/// keeper; it is never a liveness verdict.
+fn keeper_rows_for(unreachable: &[(String, &'static str, String)]) -> Vec<KeeperPaneRow> {
+    let unanswered_sessions: Vec<String> = unreachable.iter().map(|(s, _, _)| s.clone()).collect();
+    let mut keeper: Vec<KeeperPaneRow> = Vec::new();
+    for path in keeper_socket_files() {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let Some((session, key)) = stem.rsplit_once('-') else {
+            continue;
+        };
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if !unanswered_sessions.iter().any(|s| *s == session) {
+            continue;
+        }
+        let pane = key.parse::<u64>().ok();
+        let reply = std::os::unix::net::UnixStream::connect(&path)
+            .ok()
+            .and_then(keeper_identify_over)
+            .and_then(|v| serde_json::from_value::<KeeperReply>(v).ok());
+        let (child_pid, cwd, stale_reason) = match reply {
+            None => (
+                None,
+                None,
+                Some("no identify answer inside the timeout".to_string()),
+            ),
+            Some(r) => {
+                let stale_reason = match r.child_pid {
+                    // Signal 0 is the existence probe, the same one the
+                    // keeper listing prints.
+                    Some(pid) if Pid::try_from(pid).is_ok_and(|p| !p.probe()) => {
+                        Some(format!("child pid {pid} is gone"))
+                    }
+                    None => Some("keeper reported no child pid".to_string()),
+                    _ => None,
+                };
+                (r.child_pid, r.cwd, stale_reason)
+            }
+        };
+        keeper.push(KeeperPaneRow {
+            lane: "pane",
+            session: session.to_string(),
+            pane,
+            child_pid,
+            cwd,
+            stale_reason,
+        });
+    }
+    keeper
+}
+
 /// `fno mux pane ls --all`: one row per pane across every session on this
 /// host. Read-only. Exits 0 even when rows are stale or unqueryable, like
 /// `mux ls`; only an unreadable session dir exits nonzero.
@@ -246,54 +301,7 @@ pub(crate) fn pane_host_list(
         }
     }
     // Keeper fallback only for sessions the servers could not answer.
-    let unanswered_sessions: Vec<String> = unreachable.iter().map(|(s, _, _)| s.clone()).collect();
-    let mut keeper: Vec<KeeperPaneRow> = Vec::new();
-    for path in keeper_socket_files() {
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let Some((session, key)) = stem.rsplit_once('-') else {
-            continue;
-        };
-        if key.is_empty() || !key.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        if !unanswered_sessions.iter().any(|s| *s == session) {
-            continue;
-        }
-        let pane = key.parse::<u64>().ok();
-        let reply = std::os::unix::net::UnixStream::connect(&path)
-            .ok()
-            .and_then(keeper_identify_over)
-            .and_then(|v| serde_json::from_value::<KeeperReply>(v).ok());
-        let (child_pid, cwd, stale_reason) = match reply {
-            None => (
-                None,
-                None,
-                Some("no identify answer inside the timeout".to_string()),
-            ),
-            Some(r) => {
-                let stale_reason = match r.child_pid {
-                    // Signal 0 is the existence probe, the same one the
-                    // keeper listing prints.
-                    Some(pid) if Pid::try_from(pid).is_ok_and(|p| !p.probe()) => {
-                        Some(format!("child pid {pid} is gone"))
-                    }
-                    // A keeper holding no child is a fact about the
-                    // keeper; it is never a liveness verdict.
-                    None => Some("keeper reported no child pid".to_string()),
-                    _ => None,
-                };
-                (r.child_pid, r.cwd, stale_reason)
-            }
-        };
-        keeper.push(KeeperPaneRow {
-            lane: "pane",
-            session: session.to_string(),
-            pane,
-            child_pid,
-            cwd,
-            stale_reason,
-        });
-    }
+    let keeper = keeper_rows_for(&unreachable);
     let holders = holder_joins();
     let mut rows = union_rows(answered, keeper, unreachable, &holders);
     if let Some(want) = fno_id {
@@ -406,7 +414,10 @@ mod tests {
         let live: Vec<_> = rows.iter().filter(|r| r.state == "live").collect();
         assert_eq!(live.len(), 2);
         assert!(live.iter().all(|r| r.session == "main"));
-        assert_eq!(live[0].holder.as_deref(), Some("t-abc"));
+        assert_eq!(
+            live.first().and_then(|r| r.holder.as_deref()),
+            Some("t-abc")
+        );
         let held = rows.iter().find(|r| r.pane == Some(55)).unwrap();
         assert_eq!(held.state, "keeper");
         assert_eq!(

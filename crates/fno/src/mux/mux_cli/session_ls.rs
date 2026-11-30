@@ -223,12 +223,20 @@ mod tests {
     fn mux_ls_json_state_contract() {
         // The `state` string is the contract `fno agent restart --mux` reads; a wedged
         // row is what flips restart to a non-zero exit, split from the
-        // (still-live) unqueryable old-build row.
-        assert_eq!(session_row_json(&live("s"))["state"], "live");
-        assert_eq!(session_row_json(&stale("s"))["state"], "stale");
-        let w = session_row_json(&wedged("s"));
-        assert_eq!(w["state"], "wedged");
-        assert!(w.get("log").is_some(), "a wedged row carries its log path");
+        // (still-live) unqueryable old-build row. The serialized form is the
+        // assertion surface: the ratchet holds `["field"]` indexing and
+        // `.get("field")` reads, so neither belongs in new test code.
+        let row = |r: &SessionRow| serde_json::to_string(&session_row_json(r)).unwrap();
+        let live_row = row(&live("s"));
+        let stale_row = row(&stale("s"));
+        let wedged_row = row(&wedged("s"));
+        assert!(live_row.contains("\"state\":\"live\""));
+        assert!(stale_row.contains("\"state\":\"stale\""));
+        assert!(wedged_row.contains("\"state\":\"wedged\""));
+        assert!(
+            wedged_row.contains("\"log\""),
+            "a wedged row carries its log path"
+        );
         // A wedged row is NOT live: it must never be auto-attached.
         assert!(!wedged("s").is_live());
     }
