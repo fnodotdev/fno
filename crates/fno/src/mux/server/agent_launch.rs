@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use crate::dispatch_launch::{
     decode_launch_outcome, launch_spawn_argv, run_fno_captured, run_fno_captured_with_stdin_full,
-    LaunchOutcome,
+    DispatchKind, DispatchReport, LaunchOutcome,
 };
 use crate::proto::agent_launch::{AgentLaunchRequest, AgentLaunchUpdate, LaunchState};
 use crate::proto::ServerMsg;
@@ -25,8 +25,12 @@ use crate::proto::ServerMsg;
 pub(crate) async fn run_dispatch_one(
     node: Option<&str>,
     account: Option<&str>,
-    plan: bool,
-) -> String {
+    kind: DispatchKind,
+) -> DispatchReport {
+    let refused = |notice: String| DispatchReport {
+        outcome: LaunchOutcome::Refused(notice.clone()),
+        notice,
+    };
     let dispatch_timeout = crate::dispatch_launch::dispatch_timeout();
     let deadline = tokio::time::Instant::now() + dispatch_timeout;
     let fno = super::fno_bin().display().to_string();
@@ -53,27 +57,43 @@ pub(crate) async fn run_dispatch_one(
     };
     let (node_id, slug, parent) = match picked {
         Ok(identity) => identity,
-        Err(notice) => return notice,
+        Err(notice) => return refused(notice),
     };
 
     // Step 3: the door launches. The argv builder is pure and unit-pinned; no
     // --harness/--model/--route and no message ride, so the grid picks the
     // lane and the door renders the seed. A plan spawn pins the architect
-    // sub-agent and the blueprint message on the SAME door flags.
-    let argv = if plan {
-        crate::dispatch_launch::plan_spawn_argv(&fno, &node_id, account, parent.as_deref())
-    } else {
-        crate::dispatch_launch::dispatch_spawn_argv(&fno, &node_id, account, parent.as_deref())
+    // sub-agent and the blueprint message on the SAME door flags. A target
+    // press names its command; the door still renders the node seed.
+    let argv = match kind {
+        DispatchKind::Plan => {
+            crate::dispatch_launch::plan_spawn_argv(&fno, &node_id, account, parent.as_deref())
+        }
+        DispatchKind::Lifecycle | DispatchKind::Target => {
+            let mut argv = crate::dispatch_launch::dispatch_spawn_argv(
+                &fno,
+                &node_id,
+                account,
+                parent.as_deref(),
+            );
+            if kind == DispatchKind::Target {
+                argv.extend(["--message".into(), format!("/fno:target {node_id}")]);
+            }
+            argv
+        }
     };
     let borrowed: Vec<&str> = argv.iter().map(String::as_str).collect();
     // Step 4: the outcome maps to the operator's one-liner. Both streams are
     // captured - the door's refusal receipt lives on stderr.
     match crate::dispatch_launch::run_fno_captured_full(&borrowed, dispatch_timeout, deadline).await
     {
-        None => "grab work: timed out".to_string(),
+        None => DispatchReport {
+            outcome: LaunchOutcome::Unknown("the spawn timed out".into()),
+            notice: "grab work: timed out; check sessions before retrying".into(),
+        },
         Some((exit_ok, out, err, code)) => {
             crate::dispatch_launch::note_spawn_refused(&borrowed, code, &out, &err);
-            crate::dispatch_launch::dispatch_notice(
+            crate::dispatch_launch::dispatch_report(
                 exit_ok,
                 &out,
                 &err,
@@ -446,7 +466,14 @@ impl super::Core {
     ) {
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
-            let notice = run_dispatch_one(node.as_deref(), account.as_deref(), plan).await;
+            let kind = if plan {
+                DispatchKind::Plan
+            } else {
+                DispatchKind::Lifecycle
+            };
+            let notice = run_dispatch_one(node.as_deref(), account.as_deref(), kind)
+                .await
+                .notice;
             let _ = core_tx
                 .send(super::CoreMsg::DispatchResult { id, notice })
                 .await;
