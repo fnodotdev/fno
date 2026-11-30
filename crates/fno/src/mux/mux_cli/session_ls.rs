@@ -46,7 +46,7 @@ impl SessionRow {
 /// the caller must distinguish from "no sessions" (a permissions/IO error must
 /// never read as empty); `NotFound` returns an empty list (no session ever
 /// started here, AC6-FR). A graph keeper's `<graph>.store.sock` sibling is never a session: probing it with a mux frame reads as unreachable and poisons the fold (the e2e sandboxes put the graph inside the mux dir). Shared by `ls`/picker, `doctor` and the sweep so all see the same session set, and each heals a dead server's leftover files ([`dead_session::heal_if_dead`]).
-fn session_names() -> Result<Vec<String>, String> {
+pub(crate) fn session_names() -> Result<Vec<String>, String> {
     let dir = proto::mux_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
@@ -69,7 +69,7 @@ fn session_names() -> Result<Vec<String>, String> {
 
 /// Enumerate sessions and probe each (`Query`/`Info`) for the live/stale verdict
 /// `ls` and the picker render.
-fn session_rows() -> Result<Vec<SessionRow>, String> {
+pub(crate) fn session_rows() -> Result<Vec<SessionRow>, String> {
     let dir = proto::mux_dir();
     Ok(session_names()?
         .into_iter()
@@ -90,7 +90,7 @@ fn session_rows() -> Result<Vec<SessionRow>, String> {
 /// `fno agent restart --mux` reads (a `wedged` row is what makes restart report a
 /// non-zero exit); a wedged row also carries its `log` path so the operator can
 /// find the stuck server. Pure, so the state contract is unit-testable.
-fn session_row_json(row: &SessionRow) -> serde_json::Value {
+pub(crate) fn session_row_json(row: &SessionRow) -> serde_json::Value {
     let stale = row.wire_stale();
     let SessionRow {
         name,

@@ -59,7 +59,7 @@ pub(crate) fn pane_keeper_list(json: bool, stale_after: Option<std::time::Durati
             Err(e) => {
                 row["stale"] = serde_json::json!(format!("no listener: {e}"));
             }
-            Ok(mut stream) => {
+            Ok(stream) => {
                 let identified = keeper_identify_over(stream);
                 match identified {
                     None => {
