@@ -1145,25 +1145,20 @@ mod tests {
         );
         let failed = quiet_line(&worker, || Tail::Unreadable("transcript unreadable".into()));
         assert_eq!(failed, "READER FAILED transcript unreadable");
-    }
-
-    /// A worker mid-task is quiet for minutes between tool calls; only one
-    /// whose last entry is past the floor reads as quiet. An unknown age
-    /// stays listed.
-    #[test]
-    fn the_quiet_reading_skips_a_worker_younger_than_the_floor() {
-        let worker = |name: &str, age: Value| json!({"name": name, "node": "x-9", "status": "quiet", "status_age_s": age});
+        // A worker mid-task is quiet for minutes between tool calls: only
+        // one past the floor lists. An unknown age stays listed.
+        let aged = |name: &str, age: Value| json!({"name": name, "node": "x-9", "status": "quiet", "status_age_s": age});
         let rows = vec![
-            worker("t-fresh", json!(120.0)),
-            worker("t-stale", json!(2900.0)),
-            worker("t-unknown", Value::Null),
+            aged("t-fresh", json!(120.0)),
+            aged("t-stale", json!(2900.0)),
+            aged("t-unknown", Value::Null),
         ];
         let scope: BTreeSet<String> = ["x-9".to_string()].into();
-        let names: Vec<String> = quiet_scope_workers(&rows, &scope, 1800.0)
+        let listed: Vec<String> = quiet_scope_workers(&rows, &scope, 1800.0)
             .into_iter()
             .map(|(name, _, _)| name)
             .collect();
-        assert_eq!(names, ["t-stale", "t-unknown"]);
+        assert_eq!(listed, ["t-stale", "t-unknown"]);
     }
 
     fn open_page(question_id: &str, team: &str) -> (String, String) {
