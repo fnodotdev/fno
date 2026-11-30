@@ -4474,15 +4474,9 @@ fn finish_spawn_request(
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
     fno_agent::spawn_bare::settle_substrate(params);
-    apply_pane_origin_default(
-        params,
-        lane_unflagged,
-        pty_capable,
-        seatable_caller_pane(
-            params.get("session").and_then(Value::as_str),
-            &fno_agent::pane_spawn::FsMux,
-        ),
-    );
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, || {
+        seatable_caller_pane(&fno_agent::pane_spawn::FsMux)
+    });
     let substrate = params
         .get("substrate")
         .and_then(Value::as_str)
