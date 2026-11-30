@@ -194,25 +194,29 @@ pub fn opencode_model_vendor(model: &str) -> Option<String> {
 /// after `--model` / `-m` in `harness_args`, else opencode's default model.
 /// `None` for any other harness.
 pub fn opencode_params_model(params: &serde_json::Value) -> Option<String> {
-    if params.get("provider").and_then(|v| v.as_str()) != Some("opencode") {
+    /// The three request fields this read needs, parsed once.
+    #[derive(serde::Deserialize, Default)]
+    struct Request {
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        harness_args: Vec<String>,
+    }
+    let request: Request = serde_json::from_value(params.clone()).unwrap_or_default();
+    if request.provider.as_deref() != Some("opencode") {
         return None;
     }
-    if let Some(model) = params
-        .get("model")
-        .and_then(|v| v.as_str())
-        .filter(|m| !m.is_empty())
-    {
-        return Some(model.to_string());
+    if let Some(model) = request.model.filter(|m| !m.is_empty()) {
+        return Some(model);
     }
-    let args: Vec<&str> = params
-        .get("harness_args")
-        .and_then(|v| v.as_array())
-        .map(|items| items.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
     Some(
-        args.windows(2)
+        request
+            .harness_args
+            .windows(2)
             .find(|w| w[0] == "--model" || w[0] == "-m")
-            .map(|w| w[1].to_string())
+            .map(|w| w[1].clone())
             .unwrap_or_else(|| crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string()),
     )
 }
