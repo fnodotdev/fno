@@ -704,6 +704,12 @@ fn run_pass_denying(
     let registry = (hooks.registry)(home)?;
     let mut first_error = denial.err().map(|e| e.0);
     for w in waiting.iter_mut().filter(|w| owes_notice(w)) {
+        // The listing can lag the screen: a worker back at an idle prompt
+        // answered already, and a notice now would send its lead to a
+        // prompt that is gone. The next listing drops the row.
+        if (hooks.at_idle)(&w.short_id) {
+            continue;
+        }
         let text = notice(w, now);
         let to = w
             .session_id
@@ -973,6 +979,27 @@ mod tests {
         night.asleep.set(true);
         night.pass(t0).unwrap();
         assert_eq!(night.typed.borrow().len(), 1, "away holds nothing");
+    }
+
+    #[test]
+    fn a_prompt_that_cleared_since_the_listing_sends_no_notice() {
+        let rig = Rig::new();
+        let t0 = 1_000_000;
+        rig.pass(t0).unwrap();
+        rig.pass(t0 + PARK_AFTER_MS).unwrap();
+        // No spawner on this row, so the notice is one fleet task.
+        let tasks = || {
+            let store = crate::provider_cap::questions_path(&rig.home);
+            crate::fleet_task::open_tasks(&store)
+                .unwrap()
+                .iter()
+                .filter(|t| t.key == "prompt wait 30d6ff6a")
+                .count()
+        };
+        assert_eq!(tasks(), 0, "an idle screen is no news");
+        rig.idle.set(false);
+        rig.pass(t0 + PARK_AFTER_MS + 60_000).unwrap();
+        assert_eq!(tasks(), 1, "a screen still parked is news");
     }
 
     #[test]
