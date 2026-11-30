@@ -195,7 +195,9 @@ pub fn scan_bus_rows(
             let is_blank = line.trim().is_empty();
             let parsed: Option<BusRowLite> = serde_json::from_str(line).ok();
             match parsed {
-                Some(lite) if lite_version(&lite) > u64::from(ENVELOPE_VERSION) => {
+                Some(lite)
+                    if lite_version(&lite) > u64::from(super::envelope::ENVELOPE_VERSION) =>
+                {
                     warnings.push(format!(
                         "bus log: skipping row {}:{} (v={} is newer than supported v={})",
                         p.file_name()
