@@ -136,11 +136,6 @@ bundles:
       - source: scripts/lib/workflow-ready.sh
         dest: scripts/lib/workflow-ready.sh
 
-  - skill: think
-    files:
-      - source: scripts/lib/workflow-ready.sh
-        dest: scripts/lib/workflow-ready.sh
-
   - skill: setup
     files:
       - source: scripts/lib/code-index-detect.sh
