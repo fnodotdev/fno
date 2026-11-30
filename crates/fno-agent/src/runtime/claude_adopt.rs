@@ -148,6 +148,12 @@ pub fn transcript_title_in(base: &Path, session_id: &str) -> Option<String> {
 /// axis-skipped semantics for an unrouted spawn, the same posture the Python
 /// lane's gate takes when it resolved no route.
 pub fn gate_route_provider(params: &serde_json::Value) -> Option<String> {
+    // An opencode spawn takes no `--route`, so no seam binds the stamp for it:
+    // an ambient `FNO_ROUTE_PROVIDER` is the spawning session's own route, and
+    // the model it names decides the lane instead.
+    if let Some(vendor) = opencode_params_vendor(params) {
+        return Some(vendor);
+    }
     if let Some(stamp) = std::env::var_os("FNO_ROUTE_PROVIDER")
         .map(|v| v.to_string_lossy().trim().to_string())
         .filter(|v| !v.is_empty())
@@ -161,9 +167,6 @@ pub fn gate_route_provider(params: &serde_json::Value) -> Option<String> {
         if let Some(provider) = crate::spawn_route::route_vendor(route, &cwd) {
             return Some(provider);
         }
-    }
-    if let Some(vendor) = opencode_params_vendor(params) {
-        return Some(vendor);
     }
     let model = params.get("model").and_then(|v| v.as_str());
     provider_from_route_settings(model)
