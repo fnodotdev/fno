@@ -485,6 +485,7 @@ scripts/diagnostics/guard-corpus-sweep.py
 scripts/release/hookagg.py
 scripts/ensure-global-dir.sh
 scripts/lib/config.sh
+scripts/lib/workflow-ready.sh
 scripts/lib/worktree-lifecycle.sh
 scripts/lib/worktree-manager.sh
 scripts/lint/no-invalid-events.sh

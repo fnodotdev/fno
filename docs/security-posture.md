@@ -41,6 +41,14 @@ What remains:
 - With `sandbox.host`, the VM's owner is trusted. The VM holds no GitHub token and no route back to the fno host.
 - Engine and kernel escapes, multi-tenant isolation and resource quotas are out of scope.
 
+## Agent messages are not consent
+
+Claude Code treats a message from another agent as data. A script prompt in a workflow is not a user request for the auto-mode classifier. A teammate's message is never consent. Only the person answers a permission prompt.
+
+footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno agent mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
+
+The review lane's workflow path adds no new consent door. If the settings already grant `Workflow(fno:panel)`, it launches `/fno:panel`. Otherwise it runs inline. It never writes a settings file.
+
 ## What the loop WILL do, given a plan
 
 - Read and write files in the worktree.
