@@ -144,17 +144,17 @@ fn guest_row_menu_carries_the_guest_verbs() {
     let actions = &v.row_menu.as_ref().unwrap().actions;
     assert!(
         actions.contains(&MenuAction::ShowInWorkspace),
-        "the show verb is offered"
+        "the show entry is offered"
     );
     assert!(
         actions.contains(&MenuAction::UnguestHere),
-        "the stop verb is offered"
+        "the stop entry is offered"
     );
 }
 
 #[test]
 fn unguested_row_menu_omits_the_stop_verb() {
-    // The stop verb exists to undo a guest ref; a row holding none must
+    // The stop entry exists to undo a guest ref; a row holding none must
     // never offer it (a menu that lies about its own state).
     let mut v = two_pane_view();
     v.layout.agents = vec![sv_agent(1, "plain", None, false)];
@@ -163,6 +163,6 @@ fn unguested_row_menu_omits_the_stop_verb() {
     let actions = &v.row_menu.as_ref().unwrap().actions;
     assert!(
         !actions.contains(&MenuAction::UnguestHere),
-        "no stop verb on a row with no guest ref"
+        "no stop entry on a row with no guest ref"
     );
 }
