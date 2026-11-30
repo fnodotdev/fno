@@ -745,7 +745,7 @@ mod tests {
         assert_eq!(bands.len(), 2);
         let one = filtered_bands(&bands, Some("u"));
         assert_eq!(one.len(), 1);
-        assert_eq!(one[0].host, "u");
+        assert_eq!(one.first().map(|b| b.host.as_str()), Some("u"));
         let all = filtered_bands(&bands, Some("gone"));
         assert_eq!(all.len(), 2, "a filter naming no band paints all");
         assert_eq!(filtered_bands(&bands, None).len(), 2);

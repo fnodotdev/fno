@@ -68,6 +68,7 @@ Each row is one action id. Put the id in `~/.fno/keybindings.json` with a key st
 | `cycle-density` | `=` | `=` | `=` | cycle sideline density |
 | `sort-agents` | `o` | `Q` | `o` | sort table columns |
 | `cycle-agent-group` | `W` | `W` | `W` | group agents by workspace, lead, cwd, status, harness, or none |
+| `cycle-machine-filter` | `@` | `@` | `@` | filter the machine bands: all machines, then each host |
 | `toggle-card-head` | `Y` | `Y` | `Y` | show or hide the card header row |
 | `toggle-group-by-lead` | `t` | `t` | `t` | nest workers under their lead in cards |
 | `toggle-status` | `s` | `s` | `s` | toggle status |
