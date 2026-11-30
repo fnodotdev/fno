@@ -56,7 +56,7 @@ fn probe_pid(pid: u32) -> Probe {
     Probe {
         alive: parsed.is_some_and(|p| p.probe()),
         ppid: parsed.and_then(|p| p.parent_pid()),
-        argv: crate::proc_table::argv_of(pid),
+        argv: crate::pane_argv::process_argv(pid),
     }
 }
 
@@ -91,7 +91,7 @@ pub(crate) fn collect(dir: &std::path::Path) -> Vec<OrphanApp> {
         }
         let age_secs = crate::pid::Pid::new(pid)
             .and_then(|p| p.started_epoch())
-            .map(|start| now.saturating_sub(start) as u64);
+            .map(|start| (now - start).max(0.0) as u64);
         out.push(OrphanApp {
             session: session.to_string(),
             pid,
@@ -165,7 +165,7 @@ fn wait_gone(pid: crate::pid::Pid, budget_ms: u64) -> bool {
 /// Does this pid still name an fno-app attach? The identity re-check each
 /// escalation rung runs, so a pid reused inside the wait never takes a signal.
 fn still_the_app(pid: u32) -> bool {
-    crate::proc_table::argv_of(pid)
+    crate::pane_argv::process_argv(pid)
         .as_deref()
         .is_some_and(argv_names_attach)
 }

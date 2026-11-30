@@ -89,6 +89,7 @@ pub(super) fn shot_pin_check() -> Check {
 
 pub(super) fn shot_pin_verdict(squads: &[crate::squad_store::StoredSquad]) -> Check {
     let origins: Vec<&str> = squads
+        .iter()
         .filter(|sq| crate::squad_store::is_shot_pin_squad(sq))
         .flat_map(|sq| sq.origins.iter().map(String::as_str))
         .collect();
