@@ -2,9 +2,9 @@
 //! registry row, shared by `pane focus`, `view`, `where`, the harness
 //! command door and deep links (Locked Decision 2: a resolver wired into one
 //! door is the decorative-guard pitfall). The node tier in this module is
-//! what makes a backlog node id, bare hex or slug fragment resolve (node
-//! x-df9e): the registry row name is the only node carrier the row tiers
-//! have, so the tier joins the graph and the claim sweep instead.
+//! what makes a backlog node id, bare hex or slug fragment resolve: the
+//! registry row name is the only node carrier the row tiers have, so the
+//! tier joins the graph and the claim sweep instead.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -274,12 +274,13 @@ fn resolve_row_or_location(
     }
 }
 
-// -- the node tier (node x-df9e) ----------------------------------------------
+// -- the node tier -------------------------------------------------------------
 //
 // The operator remembers backlog nodes, not worker names: "i can kind of
-// remember nodes, maybe i can fuzzy match on a slug" (x-35da sweep, 2026-08-18).
-// The row tiers above match the registry row name only, so `fno mux pane focus
-// df9e` refused while the x-df9e worker pane lived. This tier matches the
+// remember nodes, maybe i can fuzzy match on a slug" (missed-ask sweep
+// finding, 2026-08-18). The row tiers above match the registry row name only,
+// so `fno mux pane focus df9e` refused while the node's worker pane lived.
+// This tier matches the
 // token against the backlog graph (exact id, exact slug, bare-hex prefix, slug
 // substring), joins the node's session identities to registry rows, and feeds
 // the result through the same collapse tail. Any read failure degrades to
@@ -389,11 +390,11 @@ fn match_nodes(selector: &str, nodes: &[NodeRef]) -> NodeMatch {
     }
 }
 
-/// The node id's hex suffix (`x-df9e` -> `df9e`), lowercase. A malformed id
+/// The node id's hex suffix (the part after the id prefix's dash), lowercase.
+/// The id prefix is config-driven, so any prefix counts; a malformed id
 /// names no hex.
 fn node_hex(id: &str) -> Option<&str> {
     id.split_once('-')
-        .filter(|(prefix, _)| *prefix == "x")
         .map(|(_, hex)| hex)
         .filter(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -698,7 +699,7 @@ mod tests {
         }
     }
 
-    // -- the node tier (x-df9e) ------------------------------------
+    // -- the node tier tests ---------------------------------------
 
     fn node_ref(id: &str, slug: &str, status: &str, sessions: &[&str]) -> NodeRef {
         NodeRef {
@@ -723,12 +724,12 @@ mod tests {
         let mut worker = reg_row("t-focus-worker", Some("u1"));
         worker.mux = Some(("work".into(), 7));
         let nodes = vec![node_ref(
-            "x-df9e",
+            "x-df9e1",
             "focus-mux-pane-by-fuzzy-node",
             "in_progress",
             &[],
         )];
-        match node_tier_resolve("df9e", &[worker], &nodes, &claims(&[("x-df9e", "u1")]), 0) {
+        match node_tier_resolve("df9e1", &[worker], &nodes, &claims(&[("x-df9e1", "u1")]), 0) {
             Some(NodeTier::Found(row)) => {
                 assert_eq!(row.name, "t-focus-worker");
                 assert_eq!(row.mux, Some(("work".to_string(), 7)));
@@ -742,9 +743,9 @@ mod tests {
         // AC2-ERR: several node matches refuse with one line per node,
         // carrying the id, the slug and the status.
         let nodes = vec![
-            node_ref("x-a001", "pane-verb-one", "in_progress", &[]),
-            node_ref("x-a002", "pane-verb-two", "done", &[]),
-            node_ref("x-a003", "pane-verb-three", "deferred", &[]),
+            node_ref("x-a0011", "pane-verb-one", "in_progress", &[]),
+            node_ref("x-a0022", "pane-verb-two", "done", &[]),
+            node_ref("x-a0033", "pane-verb-three", "deferred", &[]),
         ];
         match node_tier_resolve("pane-verb", &[], &nodes, &claims(&[]), 0) {
             Some(NodeTier::NodeAmbiguous(lines)) => {
@@ -763,7 +764,7 @@ mod tests {
         // AC3-HP: with the tier ARMED (nodes and claims present), a token
         // that names neither a node nor a row still returns None, so the
         // caller's refusal stays byte-identical.
-        let nodes = vec![node_ref("x-b001", "mail-thread", "done", &[])];
+        let nodes = vec![node_ref("x-b0011", "mail-thread", "done", &[])];
         let rows = vec![reg_row("mail", Some("u2"))];
         assert!(node_tier_resolve("zzz-nothing", &rows, &nodes, &claims(&[]), 0).is_none());
     }
@@ -777,8 +778,8 @@ mod tests {
         let mut dead = reg_row("t-old-worker", Some("u9"));
         dead.exited = true;
         dead.mux = Some(("work".into(), 3));
-        let nodes = vec![node_ref("x-c001", "old-node", "done", &["u9"])];
-        match node_tier_resolve("x-c001", &[dead], &nodes, &claims(&[]), 0) {
+        let nodes = vec![node_ref("x-c0011", "old-node", "done", &["u9"])];
+        match node_tier_resolve("x-c0011", &[dead], &nodes, &claims(&[]), 0) {
             Some(NodeTier::Found(row)) => {
                 assert!(row.exited);
                 assert_eq!(row.mux, Some(("work".to_string(), 3)));
@@ -791,10 +792,10 @@ mod tests {
     fn node_tier_reports_a_rowless_node() {
         // A matched node whose join finds no row gets its own honest refusal
         // instead of a generic no-agent-matches.
-        let nodes = vec![node_ref("x-d001", "lonely-node", "ready", &[])];
+        let nodes = vec![node_ref("x-d0011", "lonely-node", "ready", &[])];
         match node_tier_resolve("lonely", &[], &nodes, &claims(&[]), 0) {
             Some(NodeTier::Rowless { id, slug }) => {
-                assert_eq!(id, "x-d001");
+                assert_eq!(id, "x-d0011");
                 assert_eq!(slug, "lonely-node");
             }
             other => panic!("expected Rowless, got {other:?}"),
@@ -806,15 +807,15 @@ mod tests {
         // The join key is the sweep row's plain session_id field. Live
         // node: claims only; non-live, non-node and session-less rows drop.
         let stdout = r#"{"claims":[
-            {"key":"node:x-00fa","state":"live","session_id":"3809a1"},
-            {"key":"node:x-00fb","state":"stale","session_id":"dead-beef"},
-            {"key":"dispatch:x-00fc","state":"live","session_id":"d1"},
-            {"key":"node:x-00fd","state":"live"}
+            {"key":"node:x-00faa","state":"live","session_id":"3809a1"},
+            {"key":"node:x-00fbb","state":"stale","session_id":"dead-beef"},
+            {"key":"dispatch:x-00fcc","state":"live","session_id":"d1"},
+            {"key":"node:x-00fdd","state":"live"}
         ]}"#;
         let map = node_claim_sessions(stdout).expect("sweep json parses");
-        assert_eq!(map.get("x-00fa").map(String::as_str), Some("3809a1"));
-        assert!(!map.contains_key("x-00fb"));
-        assert!(!map.contains_key("x-00fc"));
-        assert!(!map.contains_key("x-00fd"));
+        assert_eq!(map.get("x-00faa").map(String::as_str), Some("3809a1"));
+        assert!(!map.contains_key("x-00fbb"));
+        assert!(!map.contains_key("x-00fcc"));
+        assert!(!map.contains_key("x-00fdd"));
     }
 }

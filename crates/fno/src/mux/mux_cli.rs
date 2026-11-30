@@ -38,7 +38,7 @@ mod harness_command;
 mod selector;
 
 use selector::{print_candidates, resolve_row_or_location, resolve_row_or_print};
-pub(crate) use selector::{registry_rows_or, resolve_selector, Resolution};
+pub(crate) use selector::{registry_rows_or, resolve_node_tier, resolve_selector, Resolution};
 
 mod pane_prepare;
 mod pane_shot;

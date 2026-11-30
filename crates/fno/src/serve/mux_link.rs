@@ -119,10 +119,15 @@ pub fn serve(args: &LinkArgs) -> Door {
             );
             return Door::Exit(EXIT_GONE);
         }
-        Resolution::NotFound => {
-            eprintln!("{COMMAND}: no row answers {:?} on this machine", args.key);
-            return Door::Exit(EXIT_GONE);
-        }
+        Resolution::NotFound => match mux_cli::resolve_node_tier(COMMAND, &args.key, now, &rows) {
+            // The tier prints its own refusal; the door keeps its exit class.
+            Some(Ok(row)) => *row,
+            Some(Err(_)) => return Door::Exit(EXIT_GONE),
+            None => {
+                eprintln!("{COMMAND}: no row answers {:?} on this machine", args.key);
+                return Door::Exit(EXIT_GONE);
+            }
+        },
     };
     let pane = row
         .mux
