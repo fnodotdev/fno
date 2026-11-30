@@ -61,6 +61,7 @@ pub(crate) fn dispatch_spawn_argv(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DispatchKind {
     Lifecycle,
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
     Target,
     Plan,
 }
@@ -500,6 +501,8 @@ pub(crate) fn decode_launch_outcome(exit_ok: bool, stdout: &str, stderr: &str) -
 /// with and the one-line notice the mux shows.
 #[derive(Debug)]
 pub(crate) struct DispatchReport {
+    /// Read by the web board; an app-only build reads the notice alone.
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub(crate) outcome: LaunchOutcome,
     pub(crate) notice: String,
 }
