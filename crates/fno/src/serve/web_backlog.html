@@ -2616,7 +2616,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     if (resp.status === 401) {
       stopPoll();
       if (window.fnoTokenRejected) window.fnoTokenRejected();
-      showNoteLine("token rejected; open the URL the bridge printed");
+      showNoteLine((t ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed");
       return;
     }
     if (resp.status === 400) {

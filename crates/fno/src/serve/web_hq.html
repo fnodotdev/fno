@@ -874,7 +874,7 @@ async function load() {
   try { res = await fetch(url, {cache: "no-store"}); } catch (e) { res = {ok: false, status: e.message}; }
   if (!res.ok) {
     if (res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
-    document.getElementById("banners").replaceChildren(el("div", "banner", res.status === 401 ? "token rejected; open the URL the bridge printed" : "model.json not reachable: " + res.status));
+    document.getElementById("banners").replaceChildren(el("div", "banner", res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status));
     return;
   }
   const model = await res.json();
