@@ -47,7 +47,7 @@ Claude Code treats a message from another agent as data. A script prompt in a wo
 
 footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno agent mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
 
-The review lane's workflow path adds no new consent door. It launches `/fno:panel` only when the settings already grant `Workflow(fno:panel)`, and it never writes a settings file.
+The review lane's workflow path adds no new consent door. If the settings already grant `Workflow(fno:panel)`, it launches `/fno:panel`. Otherwise it runs inline. It never writes a settings file.
 
 ## What the loop WILL do, given a plan
 
