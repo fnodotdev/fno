@@ -1479,12 +1479,14 @@ fn list_row_dnd_follows_the_hold_store() {
         let req = Request::new(1, "agent.list", json!({}));
         let response =
             list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));
-        let row = response.result().unwrap()["agents"][0].clone();
-        (
-            row["dnd"].clone(),
-            row["held_conversation"].clone(),
-            row["dnd_until"].clone(),
-        )
+        let result = response.result().unwrap();
+        let key = |k: &str| {
+            result
+                .pointer(&format!("/agents/0/{k}"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        (key("dnd"), key("held_conversation"), key("dnd_until"))
     };
     let put = |set_by: SetBy| {
         let hold = Hold::new(
@@ -1502,8 +1504,10 @@ fn list_row_dnd_follows_the_hold_store() {
         let home = short_home("dndrow");
         seed_stream_row(&home, "worker-dnd", "abc12345");
         state::update_registry(&home.registry_json(), |r| {
-            r.entries[0].harness_session_id = Some(SID.into());
-            r.entries[0].mail_held = Some(2);
+            for e in r.entries.iter_mut() {
+                e.harness_session_id = Some(SID.into());
+                e.mail_held = Some(2);
+            }
         })
         .unwrap();
         assert_eq!(
@@ -1526,7 +1530,9 @@ fn list_row_dnd_follows_the_hold_store() {
             .clear(&fno_mail::session::SessionId::parse(SID).unwrap())
             .unwrap();
         state::update_registry(&home.registry_json(), |r| {
-            r.entries[0].delivery_policy = Some("bus-only".into());
+            for e in r.entries.iter_mut() {
+                e.delivery_policy = Some("bus-only".into());
+            }
         })
         .unwrap();
         assert_eq!(
