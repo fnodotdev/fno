@@ -8,6 +8,14 @@ use super::*;
 pub(super) enum DisplayRow<'a> {
     Sel(SelRow),
     Agent(&'a AgentRow),
+    /// (v135) A row guested into this workspace: a display reference
+    /// rendered in this section while `AgentRow.squad` stays the one
+    /// canonical home. The borrow is the same row that renders in its own
+    /// squad (one wire row, never a copy), so a guest can never diverge from
+    /// its canonical row's state. Actionable like [`DisplayRow::Agent`]: the
+    /// click dispatches to the canonical pane, so it is NOT in
+    /// `row_is_inert`.
+    Guest(&'a AgentRow),
     /// (US1+US2) A section header: a full-width INVERSE band with a
     /// right-aligned per-state rollup strip. `rollup` is folded at
     /// `display_rows` time from the section's own rows (orphans / cards), so the
@@ -280,7 +288,8 @@ impl View {
                 for (r, d) in rows.into_iter().zip(depths) {
                     let keep = matches!(r, DisplayRow::Sel(s) if s.tab.is_none())
                         || matches!(r, DisplayRow::Header { .. })
-                        || matches!(r, DisplayRow::Agent(a) if !a.exited);
+                        || matches!(r, DisplayRow::Agent(a) if !a.exited)
+                        || matches!(r, DisplayRow::Guest(a) if !a.exited);
                     if keep {
                         kept_rows.push(r);
                         kept_depths.push(d);
@@ -368,11 +377,28 @@ impl View {
                 // idle overflow folds into one `+N more` row. Dead rows (present
                 // only in Expanded) sit OUTSIDE the budget under the view's
                 // control, so `+N more` and the header's `✗N` never double-count.
+                // (v135) Guest rows share that budget: display refs
+                // into this section, after the own rows, never their own squad.
+                let guest_rows: Vec<&AgentRow> = self
+                    .layout
+                    .agents
+                    .iter()
+                    .filter(|a| {
+                        a.guest_of.contains(&s.id)
+                            && a.squad != Some(s.id)
+                            && (view == SectionView::Expanded || !a.exited)
+                    })
+                    .collect();
                 let attention = squad_agents
                     .iter()
+                    .chain(guest_rows.iter())
                     .filter(|&a| !a.exited && !is_idle_row(a))
                     .count();
-                let idle_total = squad_agents.iter().filter(|&a| is_idle_row(a)).count();
+                let idle_total = squad_agents
+                    .iter()
+                    .chain(guest_rows.iter())
+                    .filter(|&a| is_idle_row(a))
+                    .count();
                 let idle_budget = SQUAD_ROW_CAP.saturating_sub(attention);
                 let hidden = idle_total.saturating_sub(idle_budget);
                 // A squad shows all its idle rows only when the operator toggled
@@ -400,6 +426,24 @@ impl View {
                 for (a, depth) in emitted.iter().zip(emitted_depths) {
                     agent_depth_at.insert(out.len(), depth);
                     out.push(DisplayRow::Agent(a));
+                }
+                // (v135) Guest rows render after the own rows, drawing
+                // from the same idle budget the own fill just consumed, so the
+                // overflow of both folds into the section's one `+N more` row.
+                // Depth 0: a guest is not part of this section's lineage tree.
+                let mut guest_emitted: Vec<&AgentRow> = Vec::with_capacity(guest_rows.len());
+                for &a in &guest_rows {
+                    if is_idle_row(a) && !show_all_idle {
+                        if idle_shown >= idle_budget {
+                            continue; // folded into the `+N more` row below
+                        }
+                        idle_shown += 1;
+                    }
+                    guest_emitted.push(a);
+                }
+                for &a in &guest_emitted {
+                    agent_depth_at.insert(out.len(), 0);
+                    out.push(DisplayRow::Guest(a));
                 }
                 // Emit the fold row whenever there is idle overflow: `+N more`
                 // when folded, `- fewer` when shown (so the expansion reverses

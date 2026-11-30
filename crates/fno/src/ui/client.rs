@@ -1306,6 +1306,11 @@ enum MoveSrc {
         squad: u64,
         folders: Vec<String>,
     },
+    /// (v135) The guest picker's payload: the row's `reach_key()`.
+    /// The picked squad rides the commit; nothing moves.
+    Guest {
+        key: String,
+    },
 }
 
 mod aux_action;
@@ -2361,6 +2366,11 @@ impl View {
             // shared with the navigator's goto so a click and a keyboard jump
             // never diverge on what an agent's action is.
             DisplayRow::Agent(a) => Some(agent_hit(a, self.layout.active_squad)),
+            // (v135) A guest row maps to the SAME canonical pane the
+            // Agent arm reaches: focus for a pane-hosted row, attach for a
+            // paneless one, revival for an exited resumable one. The display
+            // ref adds a second door to the one pane, never a second pane.
+            DisplayRow::Guest(a) => Some(agent_hit(a, self.layout.active_squad)),
             // A `~` header cycles its own view state, exactly like a squad
             // name row: inert to the selector, clickable.
             // The pinned Needs input header has no fold state: a click closes it.
