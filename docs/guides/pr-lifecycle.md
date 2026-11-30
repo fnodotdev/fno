@@ -11,7 +11,7 @@ Run the internal review on your working diff before anything leaves your machine
 /fno:review peer       # a cross-model second opinion (e.g. Codex reviews Claude's code)
 ```
 
-The default lane works every finding angle in this session, verifies what it finds, and emits the same attestation a native review produces; it dispatches zero subagents. `peer` routes the review to a different model than wrote the code, so you catch the things one model is systematically blind to. Fix what either surfaces, then move on.
+The default lane works every finding angle in this session, verifies what it finds, and emits the same attestation a native review produces; on Claude it runs the finder angles as one workflow when the session allows it, and inline everywhere else. `peer` routes the review to a different model than wrote the code, so you catch the things one model is systematically blind to. Fix what either surfaces, then move on.
 
 ## 2. Open the PR: `/fno:ship pr create`
 
