@@ -691,7 +691,7 @@ mod tests {
         cache
             .board()
             .await
-            .record(fail("x"), Err("x".into()), &locked, 300, &[]);
+            .record(fail("x"), Err("x".into()), None, &locked, 300, &[]);
         let m = cache.model().await;
         assert_eq!(m["waiting"]["prs"].as_array().map(Vec::len), Some(2));
         assert_eq!(m["waiting"]["prs_error"], "graph locked");
@@ -715,10 +715,14 @@ mod tests {
                 .collect(),
             ..Inputs::default()
         };
-        cache
-            .board()
-            .await
-            .record(Ok(two_machines()), Ok(questions(&[None])), &backlog, 1, &[]);
+        cache.board().await.record(
+            Ok(two_machines()),
+            Ok(questions(&[None])),
+            None,
+            &backlog,
+            1,
+            &[],
+        );
         let m = cache.model().await;
         assert_eq!(
             m.pointer("/waiting/next"),
@@ -741,7 +745,7 @@ mod tests {
         cache
             .board()
             .await
-            .record(Ok(two_machines()), Ok(questions(&[])), &good, 1, &[]);
+            .record(Ok(two_machines()), Ok(questions(&[])), None, &good, 1, &[]);
         let locked = Inputs {
             rows_error: Some("graph locked".into()),
             ..Inputs::default()
@@ -749,7 +753,7 @@ mod tests {
         cache
             .board()
             .await
-            .record(Err("x".into()), Err("x".into()), &locked, 2, &[]);
+            .record(Err("x".into()), Err("x".into()), None, &locked, 2, &[]);
         let board = cache.board().await;
         assert_eq!(board.next_error(), Some("graph locked"));
         let ids: Vec<&str> = board
@@ -780,6 +784,7 @@ mod tests {
                 item("q-old", "2026-11-17T09:00:00Z"),
                 item("q-new", "2026-11-19T09:00:00Z"),
             ])),
+            None,
             &Inputs::default(),
             1,
             &[],
@@ -791,6 +796,7 @@ mod tests {
         board.record(
             Err("no fleet".into()),
             Err("needs timed out".into()),
+            None,
             &Inputs::default(),
             2,
             &[],

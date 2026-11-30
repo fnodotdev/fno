@@ -104,6 +104,7 @@ impl Bridge {
         st.hq.board().await.record(
             Err("the test seeds no fleet".into()),
             Ok(fold),
+            None,
             &inputs,
             1,
             &[],
