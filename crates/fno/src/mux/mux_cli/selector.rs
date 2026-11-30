@@ -522,28 +522,38 @@ fn claim_sessions_bounded() -> Option<HashMap<String, String>> {
     node_claim_sessions(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// One row of `fno-agent claim sweep --json`, typed for the one join the
+/// node tier needs. Rows that fail to parse as this shape drop, the same
+/// skip semantics the Value-based reader had.
+#[derive(serde::Deserialize)]
+struct ClaimRow {
+    key: String,
+    state: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
 /// Parse the sweep JSON into node id -> holder session id. Only live `node:`
 /// claims with a session_id count; every other row drops. Exported for the
 /// tests only through the test mod's `use super::*`.
 fn node_claim_sessions(stdout: &str) -> Option<HashMap<String, String>> {
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
-    let arr = v.get("claims")?.as_array()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_value(v["claims"].clone()).ok()?;
     let mut map = HashMap::new();
-    for c in arr {
-        let state = c.get("state").and_then(|s| s.as_str());
-        let Some(key) = c.get("key").and_then(|k| k.as_str()) else {
+    for row in &rows {
+        let Ok(c) = serde_json::from_value::<ClaimRow>(row.clone()) else {
             continue;
         };
-        let Some(id) = key.strip_prefix("node:") else {
+        let Some(id) = c.key.strip_prefix("node:") else {
             continue;
         };
-        let Some(session) = c.get("session_id").and_then(|s| s.as_str()) else {
-            continue;
-        };
-        if state != Some("live") {
+        if c.state != "live" {
             continue;
         }
-        map.insert(id.to_string(), session.to_string());
+        let Some(session) = c.session_id else {
+            continue;
+        };
+        map.insert(id.to_string(), session);
     }
     Some(map)
 }
@@ -813,7 +823,7 @@ mod tests {
             {"key":"node:x-00fdd","state":"live"}
         ]}"#;
         let map = node_claim_sessions(stdout).expect("sweep json parses");
-        assert_eq!(map.get("x-00faa").map(String::as_str), Some("3809a1"));
+        assert_eq!(map["x-00faa"], "3809a1");
         assert!(!map.contains_key("x-00fbb"));
         assert!(!map.contains_key("x-00fcc"));
         assert!(!map.contains_key("x-00fdd"));
