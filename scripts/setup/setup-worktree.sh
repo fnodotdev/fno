@@ -383,12 +383,10 @@ else
   echo "setup-worktree: install-pre-push-hook.sh not found; pre-push gate not installed" >&2
 fi
 
-# Salvage remote mirror: stays OFF. The local salvage ref above already
-# makes a commit gc-proof offline, while the mirror publishes worktree
-# commits to origin, so it is opt-in only and setup never sets the key.
-# To turn the mirror on for one worktree by hand, run
-# `git config --local fno.salvageRemoteMirror true` in it (with
-# extensions.worktreeConfig on, that lands in this worktree's own config).
-echo "setup-worktree: salvage mirror not enabled by setup (stays off unless you opt in by hand)"
+# Salvage remote mirror: removed. The local salvage ref above already
+# makes a commit gc-proof offline, and the old mirror key published
+# worktree commits to origin with no explicit push, so the hook no longer
+# reads any mirror key and setup never sets one.
+echo "setup-worktree: salvage remote mirror is removed; commits stay local until an explicit push"
 
 echo "setup-worktree: linked shared state from $CANONICAL into $WORKTREE"
