@@ -58,7 +58,9 @@ session id never resolved. Whether a pane is idle or reusable is `fno mux pane w
 (or the `pristine_idle_shell` field in --json), never this column. `--all` \
 lists every session on this host, falling back to the keeper sockets for a \
 session whose server did not answer; each row's `state` reads `live`, \
-`keeper`, `stale` or `unqueryable`.";
+`keeper`, `stale` or `unqueryable`. The `--all` rows carry the union shape \
+(session, pane, state, holder, ...), not the single-session PaneInfo shape, \
+so a `--json` consumer keys on the union fields alone.";
 
 /// The pane loops' token strings: a non-UTF-8 token is the old refusal,
 /// never a silent drop.

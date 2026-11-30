@@ -10,17 +10,17 @@ use super::*;
 /// One enumerated session: its name and what a probe learned. Shared by
 /// `ls` and the pre-attach picker (Locked 8) so both see the same live/stale
 /// verdict from the same code.
-struct SessionRow {
-    name: String,
-    probe: Probe,
+pub(crate) struct SessionRow {
+    pub(crate) name: String,
+    pub(crate) probe: Probe,
     /// The wire version the server stamped in its `.ver` sidecar, or
     /// `None` when absent (a pre-sidecar server, i.e. an older build). Only
     /// meaningful for a `Live` row.
-    wire_version: Option<u32>,
+    pub(crate) wire_version: Option<u32>,
 }
 
 impl SessionRow {
-    fn is_live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         matches!(self.probe, Probe::Live { .. })
     }
 
@@ -33,7 +33,7 @@ impl SessionRow {
     /// they hold panes, auto-healed when pane-less). A missing sidecar
     /// (`None`) also predates the floor. Non-live rows are never "wire
     /// stale" (they are dead/wedged).
-    fn wire_stale(&self) -> bool {
+    pub(crate) fn wire_stale(&self) -> bool {
         self.is_live()
             && self
                 .wire_version
