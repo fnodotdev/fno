@@ -5,7 +5,7 @@ The full `spawn` body, one hop from [SKILL.md](../SKILL.md#spawn-default-command
 
 ## Providers (all three are first-class)
 
-Default is claude on the `thread` substrate. When the user names a non-default provider, a `thread`/`headless` substrate, or a one-shot Q&A, load [workflow-routes.md](workflow-routes.md) for the provider/substrate matrix and per-provider receipt shapes; the default-path invariants hold everywhere: every spawn captures the worker's full resume UUID (best-effort) into the registry, and a codex/agy exec worker is a single autonomous pass, never loop-grade.
+Default is claude on the `thread` substrate; a caller inside a mux pane seats a right split beside itself instead. When the user names a non-default provider, a `thread`/`headless` substrate, or a one-shot Q&A, load [workflow-routes.md](workflow-routes.md) for the provider/substrate matrix and per-provider receipt shapes; the default-path invariants hold everywhere: every spawn captures the worker's full resume UUID (best-effort) into the registry, and a codex/agy exec worker is a single autonomous pass, never loop-grade.
 
 ## Inputs (dashless grammar - phone-first)
 

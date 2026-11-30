@@ -13,6 +13,7 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
+use fno_agent::spawn::pane_origin::{apply_pane_origin_default, caller_pane_id};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -1500,9 +1501,7 @@ fn place_thread_portal_after_spawn(params: &Value, name: &str) -> Result<(), Str
         }
     }
     if from_current {
-        let fno_pane = std::env::var("FNO_PANE")
-            .ok()
-            .and_then(|s| s.trim().trim_start_matches('%').parse::<u64>().ok());
+        let fno_pane = caller_pane_id();
         match fno_pane {
             Some(pane) => {
                 args.push("--at".to_string());
@@ -4467,15 +4466,17 @@ fn finish_spawn_request(
     // `thread` and `headless` never touch the daemon's PTY host. An
     // unknown provider keeps today's behavior (the daemon's
     // provider_for_pty errors as before).
-    fno_agent::spawn_bare::settle_substrate(params);
-    let substrate = params
-        .get("substrate")
-        .and_then(Value::as_str)
-        .unwrap_or("pane");
+    let lane_unflagged = !params.contains_key("substrate");
     let pty_capable = params
         .get("provider")
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
+    fno_agent::spawn_bare::settle_substrate(params);
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, caller_pane_id());
+    let substrate = params
+        .get("substrate")
+        .and_then(Value::as_str)
+        .unwrap_or("pane");
     if substrate == "pane" && pty_capable {
         apply_interactive_defaults(params)?;
     }

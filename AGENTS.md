@@ -35,10 +35,10 @@ AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test)
 
 ### Run the scoped test-delta before a push that adds a test
 
-The guards workflow runs test-delta with `--scopes docs/test-audit/scopes.tsv`. Without it a test passes that scope G3 refuses: cap 0, and a `path_regex` that matches `plan`, `lead`, `review` and `pr_` anywhere.
+The guards workflow runs test-delta with `--scopes docs/test-audit/scopes.tsv`. Without it a test passes that G3 refuses: cap 0, `path_regex` matches `plan`, `lead`, `review`, `pr_` anywhere.
 
 specimens: `docs/test-audit/scopes.tsv:8`, `crates/fno-agent/src/gate/pr_push.rs:1624`
-graduates-to: The push and create doors run no scoped test-delta, so a G3 over-cap fails only in CI
+graduates-to: push and create doors run no scoped test-delta (an over-cap G3 fails only in CI)
 added: 2026-11-24
 
 ## Repository
@@ -164,7 +164,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 - **`fno agent fleet feed`** - one ordered projection of questions.jsonl + the graph store. Rows carry the node id + session id the mux `prefix+e` overlay deep-links through. [activity-feed](docs/architecture/activity-feed.md).
 - **`fno whoami` / `fno whoami status`** - read-only self-introspection; run when confused after compaction.
 - **`fno do target start <node>`** - one-command worktree cold-start (ensure off `origin/main` -> `target init`), idempotent. [target-start-command](docs/architecture/target-start-command.md).
-- **Spawn lane** - `fno agent spawn --as thread|pane|headless|cloud`, default `thread`. A pane needs `--as pane`: placement flags, an uncarried `--` fence and a thread-less harness refuse without it. A thread is persistent and shows through a **portal** ([portals](docs/architecture/portals.md)). `cloud` is the remote lane ([cloud-substrate](docs/architecture/cloud-substrate.md)).
+- **Spawn lane** - `fno agent spawn --as thread|pane|headless|cloud`, default `thread`. In-pane callers seat a right split. A pane needs `--as pane`: placement flags, an uncarried `--` fence and a thread-less harness refuse without it. A thread is persistent and shows through a **portal** ([portals](docs/architecture/portals.md)). `cloud` is the remote lane ([cloud-substrate](docs/architecture/cloud-substrate.md)).
 - **`fno mux workspace restore`** - one command resumes a session's workers through their harness's resume form after reboot or server kill. Every member it cannot bring back is named with the reason. [workspace-restore](docs/architecture/workspace-restore.md).
 - **Pane keeper** - every pane's pty master lives in a keeper, not the server. A fresh server re-adopts the same pid; kill-server refuses an unkept pane. `fno mux pane keeper list` reads survivors. The page answers why, not the daemon. [pane-keeper](docs/architecture/pane-keeper.md).
 - **watchdog** - transcript-truth wake/reroute/reap; dry run, `--apply`/`--apply-all`. [fleet-watchdog](docs/architecture/fleet-watchdog.md)

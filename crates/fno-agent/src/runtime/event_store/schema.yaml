@@ -599,6 +599,33 @@ event_types:
                 type: string
     consumers: [fno-agent loop-check]
 
+  - name: review_posted
+    retention: gate
+    description: "A posted review round landed on GitHub and its `html_url` was parsed from the POST response. publish_review appends one row per landed round beside the review_attestation rows, and review_summary::newest_review_url reads it back so the ship body's reviewed-at line links the review it just posted. A lost row costs the link, never the review: the append is best-effort by design."
+    sources: [loop]
+    data:
+      required: [branch, head_sha, review_url]
+      properties:
+        branch:
+          type: string
+          description: "The PR's headRefName at post time; newest_review_url joins on it."
+        head_sha:
+          type: string
+          description: "The reviewed head the round covered; the join requires an exact match so a moved head never inherits a stale link."
+        pr_head:
+          type: string
+          description: "The PR head the round posted against (differs from head_sha on a stale-posted round)."
+        pr_number:
+          type: integer
+          description: "The PR the round posted to."
+        review_url:
+          type: string
+          description: "The GitHub `html_url` of the posted review, verbatim from the POST response."
+        source:
+          type: string
+          description: "The producing leg: publish_round or the bot identity POST."
+    consumers: [fno-agent review-summary]
+
   - name: review_invocation
     retention: durable
     description: >
