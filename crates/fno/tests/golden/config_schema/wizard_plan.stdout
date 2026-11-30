@@ -2316,6 +2316,15 @@
       "question": "",
       "default_source": "",
       "doc": "Legacy look workflow setting. Missing looks no longer cancel CI."
+    },
+    {
+      "path": "debug",
+      "type": "bool",
+      "default": false,
+      "tier": "advanced",
+      "question": "",
+      "default_source": "default",
+      "doc": "While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup."
     }
   ]
 }

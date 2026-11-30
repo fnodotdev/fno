@@ -27,6 +27,8 @@ done_probes = []
 loops = {}
 # Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}.
 status_sinks = []
+# While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup.
+debug = false
 # Settings schema version; managed by fno, not hand-set.
 schema_version = 1
 

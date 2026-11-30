@@ -146,6 +146,15 @@ fn main() {
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno_agent::debug_log::enabled() {
+        let joined = args.join(" ");
+        let path = fno_agent::state_layout::home_of(AgentsHome::from_env().root(), "logs")
+            .join("debug.log");
+        fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
+    }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
     let rt = tokio::runtime::Builder::new_current_thread()

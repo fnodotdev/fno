@@ -15,6 +15,7 @@ pub mod bus_read;
 pub mod chokepoint;
 #[cfg(feature = "app")]
 pub mod cli_args;
+pub mod debug_log;
 pub mod effect_map;
 #[cfg(feature = "app")]
 pub mod event_store;

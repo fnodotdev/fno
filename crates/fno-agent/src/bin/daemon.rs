@@ -55,6 +55,9 @@ fn main() {
         return;
     }
 
+    // Debug breadcrumbs: with `debug = true` the start names the log.
+    fno_agent::runtime::daemon_debug::startup(&fno_agent::paths::AgentsHome::from_env());
+
     // Test harnesses may launch children with SIGTERM blocked. The daemon owns
     // its SIGTERM listener below, so do not inherit a mask that makes graceful
     // shutdown permanently pending.

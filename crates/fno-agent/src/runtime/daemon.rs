@@ -1190,7 +1190,6 @@ fn flock_self_test(home: &AgentsHome) -> Result<(), DaemonError> {
 /// lazy-forked it simply connects to the winner.
 pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonError> {
     let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
-
     // Startup row-count assertion (AC5), BEFORE the socket is bound: a
     // registry with rows on disk that the typed reader cannot fully decode must
     // refuse startup here -- exit nonzero, stderr naming the path and both
@@ -1790,18 +1789,13 @@ where
 }
 
 async fn dispatch(ctx: &Arc<Ctx>, req: &Request) -> Response {
-    match Namespace::of(&req.method) {
-        Namespace::Agent => dispatch_agent(ctx, req).await,
-        Namespace::Channel => dispatch_channel(ctx, req).await,
-        Namespace::Unknown => Response::err(
-            req.id,
-            ErrorCode::UnknownMethod,
-            format!("unknown namespace for method `{}`", req.method),
-        ),
-    }
+    let started = std::time::Instant::now();
+    let response = super::daemon_debug::serve(ctx, req).await;
+    crate::runtime::daemon_debug::request_note(ctx.home.root(), req, started, &response);
+    response
 }
 
-async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
+pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
     // Async handlers (spawn/ask/stop) interleave worker-socket I/O and stay on
     // the async runtime; pure-sync handlers go to the blocking pool.
     match Namespace::command(&req.method) {
@@ -5485,7 +5479,7 @@ fn handle_reconcile(ctx: &Ctx, req: &Request) -> Response {
 // channel.* (Phase 5 integration point; minimal Wave 3 surface).
 // ---------------------------------------------------------------------------
 
-async fn dispatch_channel(ctx: &Arc<Ctx>, req: &Request) -> Response {
+pub(super) async fn dispatch_channel(ctx: &Arc<Ctx>, req: &Request) -> Response {
     // All channel handlers are pure flock + CPU; run on the blocking pool.
     match Namespace::command(&req.method) {
         Some("register_channel") => run_blocking(ctx, req, handle_register_channel).await,
