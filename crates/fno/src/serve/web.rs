@@ -890,8 +890,10 @@ fn scope_hq_model(
     // The MINE lane is the operator's own list, never node-scoped content,
     // so a scoped viewer sees none of it - the same arm that refuses their
     // board acts on the write doors.
-    waiting.remove("mine");
-    waiting.remove("mine_error");
+    if let Some(map) = waiting.as_object_mut() {
+        map.remove("mine");
+        map.remove("mine_error");
+    }
     for key in ["questions", "prs", "next"] {
         let Some(items) = waiting
             .get_mut(key)
@@ -2020,15 +2022,17 @@ async fn hq_mine_do(
     let chain = crate::web_answer::chain_of(&inputs.rows, node.as_deref());
     // Read again after the last wait: the gate's read predates the body.
     let grants = st.invites.read();
-    let person = match crate::web_invites::decide(
+    // mine_mutate names no person (the CLI stamps its own), so the decision
+    // here only gates: an Editor on the row's chain passes, anyone else
+    // reads the refusal.
+    if let Err(r) = crate::web_invites::decide(
         &caller_of(&headers, st.writable),
         grants.list(),
         Some(&chain),
         crate::web_invites::Role::Editor,
     ) {
-        Ok(person) => person,
-        Err(r) => return refused(&r),
-    };
+        return refused(&r);
+    }
     match crate::needs_overlay::mine_mutate(mutation).await {
         Ok(()) => {
             tokio::spawn(refresh_hq(st.clone()));
