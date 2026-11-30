@@ -55,7 +55,10 @@ scripts/ops/mux-demo-snapshot.sh shoots demo frames that pass.";
 pub const PANE_LS_IDENTITY_HELP: &str = "pane ls fno_id answers identity, not idleness: `-` means \
 no fno evidence at all; `unresolved:spawned-name` / `unresolved:name-as-id` mean an fno pane whose \
 session id never resolved. Whether a pane is idle or reusable is `fno mux pane wait --quiet-ms <n>` \
-(or the `pristine_idle_shell` field in --json), never this column.";
+(or the `pristine_idle_shell` field in --json), never this column. `--all` \
+lists every session on this host, falling back to the keeper sockets for a \
+session whose server did not answer; each row's `state` reads `live`, \
+`keeper`, `stale` or `unqueryable`.";
 
 /// The pane loops' token strings: a non-UTF-8 token is the old refusal,
 /// never a silent drop.
@@ -443,6 +446,7 @@ pub fn parse_pane_args(
     // --json/--server/--session instead of reading it.
     let mut session = None;
     let mut json = false;
+    let mut all = false;
     let sargs = sargs_of(args)?;
     let mut lines = None;
     let mut text = None;
@@ -487,6 +491,8 @@ pub fn parse_pane_args(
         }
         match tok {
             "--json" | "-J" => json = true,
+            // ls-only; the guard below refuses it on every other command.
+            "--all" => all = true,
             "--server" | "--session" => {
                 note_server_flag(tok);
                 let Some(v) = sargs.get(i + 1) else {
@@ -589,11 +595,14 @@ pub fn parse_pane_args(
     if style_exception.is_some() && !matches!(op, crate::cli_args::PaneOp::Send(_)) {
         return Err("--style-exception pairs only with pane send".into());
     }
+    if all && !matches!(op, crate::cli_args::PaneOp::Ls(_)) {
+        return Err("--all pairs only with pane ls".into());
+    }
     if provenance.is_some() && !matches!(op, crate::cli_args::PaneOp::Send(_)) {
         return Err("--source pairs only with pane send".into());
     }
     let cmd = match op {
-        crate::cli_args::PaneOp::Ls(_) => PaneCmd::Ls { fno_id },
+        crate::cli_args::PaneOp::Ls(_) => PaneCmd::Ls { fno_id, all },
         crate::cli_args::PaneOp::Read(_) => PaneCmd::Read {
             pane: pane_arg("read")?,
             lines,

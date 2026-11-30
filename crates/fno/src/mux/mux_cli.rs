@@ -76,6 +76,7 @@ pub use crate::cli_args::{BlockAnnotateArgs, BlockPipeArgs, MuxCommon};
 mod block_args;
 pub mod kill_policy;
 mod pane_args;
+mod pane_host_list;
 mod pane_keeper_list;
 use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
@@ -2024,6 +2025,11 @@ pub enum PaneCmd {
         /// `--fno-id <id>`: filter the listing to panes hosting this
         /// fno session id (client-side over `PaneInfo.fno_id`).
         fno_id: Option<String>,
+        /// `--all`: the host-wide list. Every session's server is asked
+        /// for its pane table, and a session whose server did not answer
+        /// falls back to its keeper sockets. No session resolves, because
+        /// the answer must cover panes whose server is dead.
+        all: bool,
     },
     Read {
         pane: u64,
@@ -2187,6 +2193,16 @@ pub fn pane(op: crate::cli_args::PaneOp, env_session: Option<&str>) -> i32 {
     // survived the server's death - so it never touches session resolution.
     if let PaneCmd::KeeperList { json, stale_after } = parsed.cmd {
         return pane_keeper_list(json, stale_after);
+    }
+    // The host-wide list answers for panes whose server is DEAD, so it
+    // fans out itself and never resolves a host session - the same
+    // no-server early return the keeper read above uses.
+    if let PaneCmd::Ls { all: true, fno_id } = parsed.cmd {
+        return pane_host_list::pane_host_list(
+            parsed.json,
+            fno_id.as_deref(),
+            parsed.session.as_deref(),
+        );
     }
     // focus by selector or picker resolves the HOST session from the
     // registry row: FNO_SESSION names the session you sit in, not the one the
@@ -3701,7 +3717,7 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
     // `pane ls --fno-id` filters the listing client-side over the
     // reply's PaneInfo.fno_id, so capture the filter before `cmd` is consumed.
     let ls_fno_id = match &cmd {
-        PaneCmd::Ls { fno_id } => fno_id.clone(),
+        PaneCmd::Ls { fno_id, .. } => fno_id.clone(),
         _ => None,
     };
     // `pane run` self-spawns a server for a script-only session (AC1-EDGE);
@@ -5628,7 +5644,10 @@ mod tests {
             ParsedPane {
                 session: None,
                 json: false,
-                cmd: PaneCmd::Ls { fno_id: None }
+                cmd: PaneCmd::Ls {
+                    fno_id: None,
+                    all: false
+                }
             }
         );
         assert_eq!(
@@ -5727,8 +5746,19 @@ mod tests {
                 .cmd,
             PaneCmd::Ls {
                 fno_id: Some("abc123".into()),
+                all: false,
             }
         );
+        // AC: `--all` parses on ls; on any other pane command it is a
+        // usage error, so a typo cannot widen the listing silently.
+        assert_eq!(
+            parse_pane_args(&op_of("ls"), &os(&["--all"])).unwrap().cmd,
+            PaneCmd::Ls {
+                fno_id: None,
+                all: true,
+            }
+        );
+        assert!(parse_pane_args(&op_of("send"), &os(&["5", "--text", "x", "--all"])).is_err());
 
         // AC2-HP: `run --tab id:10 --at 2 --split down -- <argv>`.
         let p = parse_pane_args(
