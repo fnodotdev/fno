@@ -79,7 +79,7 @@ pub fn run(opts: ShotOptions) -> i32 {
         // SAFETY: plain setter on this process's own NSApplication; the
         // value 1 is NSApplicationActivationPolicyAccessory, so the
         // process never activates and no Dock icon appears.
-        let _: () = unsafe { msg_send![app, setActivationPolicy: 1isize] };
+        let _: bool = unsafe { msg_send![app, setActivationPolicy: 1isize] };
         let out = out.clone();
         let family = family.clone();
         let open = cx.open_window(shot_window_options(), move |window, cx| {
