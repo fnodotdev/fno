@@ -230,10 +230,13 @@ fn version_rev(binary: &str) -> Result<String, VersionProbeError> {
             binary: binary.to_string(),
         });
     };
-    let code = out
-        .status
-        .code()
-        .map_or_else(|| "?".to_string(), |c| c.to_string());
+    // A probe the time budget killed leaves no exit code: it never answered.
+    let Some(code) = out.status.code() else {
+        return Err(VersionProbeError::NoAnswer {
+            binary: binary.to_string(),
+        });
+    };
+    let code = code.to_string();
     if !out.status.success() {
         return Err(VersionProbeError::ExitStatus {
             binary: binary.to_string(),
