@@ -921,7 +921,9 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   const nav = document.querySelector("nav.fno-nav");
   const base = nav && nav.dataset.base ? nav.dataset.base : "/";
   const initial = new URLSearchParams(location.search);
-  const t = initial.get("t") || "";
+  // The nav script took the token into this tab's storage. A board-render
+  // snapshot has no nav script and reads "".
+  const t = window.fnoToken ? window.fnoToken() : "";
   // The snapshot payload, when the page was written by `fno board-render`:
   // the page then runs entirely from the embedded data, no fetch, no poll,
   // no write controls. A malformed payload says so instead of a blank page.
@@ -1175,7 +1177,6 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   function syncUrl() {
     if (SNAPSHOT) return;
     const p = filterParams(new URLSearchParams());
-    if (t) p.set("t", t);
     if (openId) p.set("node", openId);
     history.replaceState(null, "", location.pathname + "?" + p.toString());
     savePrefs();
@@ -2303,9 +2304,10 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       sline.appendChild(sid);
       if (os.pane != null && !SNAPSHOT) {
         const live = document.createElement("a");
-        live.href = base + "?t=" + encodeURIComponent(t) + "&pane=" + encodeURIComponent(os.pane);
+        live.href = base + "?pane=" + encodeURIComponent(os.pane);
         live.target = "_blank";
         live.rel = "noopener";
+        if (window.fnoOpen) window.fnoOpen(live);
         live.textContent = "Open live";
         sline.appendChild(live);
       } else if (os.command) {
@@ -2613,6 +2615,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     }
     if (resp.status === 401) {
       stopPoll();
+      if (window.fnoTokenRejected) window.fnoTokenRejected();
       showNoteLine("token rejected; open the URL the bridge printed");
       return;
     }

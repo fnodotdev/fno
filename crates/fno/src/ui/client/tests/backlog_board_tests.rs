@@ -1238,7 +1238,10 @@ fn w_opens_the_hq_page_only_where_the_browser_can_reach_it() {
         })
     };
     let local = hq_url(bridge("http://127.0.0.1:7681", true), false, "u");
-    assert_eq!(local.unwrap(), "http://127.0.0.1:7681/hq?t=tok");
+    assert_eq!(local.unwrap(), "http://127.0.0.1:7681/hq#t=tok");
+    // The token rides the fragment, which no request line, log or Referer carries.
+    let pane = crate::web_core::bridge_url("http://127.0.0.1:7681", "/", "pane=3", "tok");
+    assert_eq!(pane, "http://127.0.0.1:7681/?pane=3#t=tok");
     let none = hq_url(Err("no web bridge for session s".into()), false, "u");
     assert_eq!(none.unwrap_err(), "no web bridge for session s");
     let ssh = hq_url(bridge("http://127.0.0.1:7681", true), true, "mac2");
@@ -1246,7 +1249,7 @@ fn w_opens_the_hq_page_only_where_the_browser_can_reach_it() {
         .unwrap_err()
         .contains("loopback of mac2; restart it with --bind 0.0.0.0"));
     let wide = hq_url(bridge("http://127.0.0.1:7681", false), true, "mac2");
-    assert_eq!(wide.unwrap(), "http://mac2:7681/hq?t=tok");
+    assert_eq!(wide.unwrap(), "http://mac2:7681/hq#t=tok");
 }
 
 /// AC1-HP/AC2-EDGE/AC3-EDGE: the focused kanban column header paints the
