@@ -1087,7 +1087,6 @@ impl Core {
         if added {
             fresh.push(squad);
         }
-        drop(fresh);
         if added {
             self.persist_squad(squad);
             self.push_layout(true);
