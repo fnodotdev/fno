@@ -11,8 +11,7 @@ use crate::server::pane_scroll::{wheel_gate, WHEEL_GATE_BUDGET, WHEEL_GATE_WINDO
 #[path = "server_tests/pane_scroll_tests.rs"]
 mod pane_scroll_tests;
 
-// (v135, x-e942) The guest display-ref family: ambiguity refuse, restart
-// roundtrip, and the canonical pane surviving a guest-workspace removal.
+// (v135, x-e942) The guest display-ref family.
 #[path = "server_tests/guest_tests.rs"]
 mod guest_tests;
 
@@ -361,10 +360,9 @@ fn pane_label_rows() {
         "proj"
     );
 
-    // x-ed59: an attached/driven pane reads its registered name from the live
-    // catalog (the sidepane's source) so its tab/pane title matches the row,
-    // not the `claude` command basename. Falls through unchanged for an ad-hoc
-    // attach with no matching worker.
+    // x-ed59: an attached/driven pane reads its registered name from the
+    // live catalog, so its tab title matches the row; an ad-hoc attach with
+    // no matching worker falls through unchanged.
     let (mut core, _client, p1, _p2, _rx) = seen_test_core();
     assert_eq!(
         core.panes.get(&p1).unwrap().name,
