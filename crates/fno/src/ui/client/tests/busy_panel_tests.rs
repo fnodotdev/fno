@@ -133,7 +133,9 @@ fn busy_decisions_panel_no_open_questions_keeps_the_operator_tab() {
     let mut view = busy_view(11);
     seed_questions(&mut view, &["q-done"]);
     if let Some(fold) = view.questions_fold.as_mut() {
-        fold.items[0].settled = true;
+        for item in fold.items.iter_mut() {
+            item.settled = true;
+        }
     }
     view.bell.tab = Tab::System;
     bell::apply_busy_gate(&mut view);
