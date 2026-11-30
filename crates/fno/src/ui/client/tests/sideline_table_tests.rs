@@ -7,6 +7,11 @@ use super::*;
 #[path = "sideline_name_fit_tests.rs"]
 mod sideline_name_fit_tests;
 
+// The guest display-ref family (x-e942, v135): the sideline's second
+// rendering of one row.
+#[path = "sideline_guest_tests.rs"]
+mod sideline_guest_tests;
+
 #[path = "sideline_card_tests.rs"]
 pub(super) mod sideline_card_tests;
 
@@ -430,7 +435,6 @@ fn sticky_footer_and_the_in_list_new_squad_row_never_paint_twice() {
     let panes = view.layout.panes.clone();
     let agents: Vec<AgentRow> = (0..12)
         .map(|i| AgentRow {
-            guest_of: Vec::new(),
             harness: None,
             model: None,
             route: None,
