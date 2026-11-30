@@ -1768,22 +1768,35 @@ fn plan_act(inputs: &backlog_model::Inputs, act: &Act) -> Result<Planned, (Statu
 }
 
 /// The effect half of `POST /backlog/act`: a planned command argv runs through
-/// the shared shell-out; a launch runs the mux's own dispatch door and
-/// carries its notice back. The launch arm's ok fact is `true`: the door
-/// reports refusals through its notice text.
-async fn run_planned(_st: &AppState, id: &str, planned: Planned) -> (bool, String) {
-    match planned {
-        Planned::Command(argv) => crate::backlog_write::run_command(&argv, None).await,
-        Planned::Dispatch { plan } => {
-            let notice = crate::server::agent_launch::run_dispatch_one(Some(id), None, plan).await;
-            (true, notice)
+/// the shared shell-out; a launch runs the mux's own dispatch door. The 200
+/// body is `ok` and the notice, plus `state` and `name` for a launch: `ok` is
+/// true only when a worker was born, and an unknown outcome never retries.
+async fn run_planned(_st: &AppState, id: &str, planned: Planned) -> serde_json::Value {
+    use crate::dispatch_launch::{DispatchKind, LaunchOutcome};
+    let plan = match planned {
+        Planned::Command(argv) => {
+            let (ok, notice) = crate::backlog_write::run_command(&argv, None).await;
+            return serde_json::json!({ "ok": ok, "notice": notice });
         }
-    }
-}
-
-/// The 200 body: the command's exit fact and its own last line.
-fn act_response(ok: bool, notice: &str) -> Response {
-    json_response(&serde_json::json!({ "ok": ok, "notice": notice }))
+        Planned::Dispatch { plan } => plan,
+    };
+    let kind = if plan {
+        DispatchKind::Plan
+    } else {
+        DispatchKind::Target
+    };
+    let report = crate::server::agent_launch::run_dispatch_one(Some(id), None, kind).await;
+    let (state, name) = match &report.outcome {
+        LaunchOutcome::Launched { name, .. } => ("launched", Some(name.as_str())),
+        LaunchOutcome::Refused(_) => ("refused", None),
+        LaunchOutcome::Unknown(_) => ("unknown", None),
+    };
+    serde_json::json!({
+        "ok": state == "launched",
+        "state": state,
+        "name": name.filter(|n| !n.is_empty()),
+        "notice": report.notice,
+    })
 }
 
 /// `POST /backlog/act?t=<token>`: guards, then the pure plan, then the
@@ -1818,8 +1831,7 @@ async fn backlog_act(
         Ok(p) => p,
         Err((code, msg)) => return plain_status(code, &msg),
     };
-    let (ok, notice) = run_planned(&st, &id, planned).await;
-    act_response(ok, &notice)
+    json_response(&run_planned(&st, &id, planned).await)
 }
 
 /// `POST /ui/click`: one click or tap a served page reports, as the control's
