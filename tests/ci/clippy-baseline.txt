@@ -14215,8 +14215,6 @@ crates/fno/src/mux/mux_cli/pane_prepare.rs	clippy::let_underscore_must_use	let _
 crates/fno/src/mux/mux_cli/pane_submit.rs	clippy::let_underscore_must_use	let _ = pane_text(sock, session, pane);
 crates/fno/src/mux/mux_cli/pane_submit.rs	clippy::let_underscore_must_use	let _ = send_pane_bytes(
 crates/fno/src/mux/mux_cli/pane_submit.rs	clippy::let_underscore_must_use	let _ = send_pane_bytes(sock, session, pane, key, false, expected_identity, false);
-crates/fno/src/mux/mux_cli/prune_sync.rs	clippy::indexing_slicing	payload["refreshed"] = serde_json::json!(reload
-crates/fno/src/mux/mux_cli/prune_sync.rs	clippy::indexing_slicing	payload["reload_failed"] = serde_json::json!(reload.failed);
 crates/fno/src/mux/mux_cli/reseat_command.rs	clippy::indexing_slicing	let mut doc = read["document"].clone();
 crates/fno/src/mux/mux_cli/reseat_command.rs	clippy::indexing_slicing	let revision = read["revision"]
 crates/fno/src/mux/mux_cli/reseat_command.rs	clippy::indexing_slicing	let schema_version = doc["schema_version"].clone();
