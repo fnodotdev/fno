@@ -2266,7 +2266,7 @@ else{base=p.slice(0,p.lastIndexOf("/")+1);}
 nav.dataset.base=base;
 function fnoTakeToken(href, stored) {
   var u = new URL(href), h = new URLSearchParams(u.hash.slice(1));
-  var token = h.get("t") || u.searchParams.get("t") || stored || "";
+  var token = h.get('t') || u.searchParams.get('t') || stored || "";
   if (u.searchParams.has("t")) u.searchParams.delete("t");
   if (h.has("t")) { h.delete("t"); u.hash = h.toString(); }
   var clean = u.href;
@@ -2289,7 +2289,7 @@ if(e.type==="click"&&a.target!=="_blank"&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey)re
 e.preventDefault();
 var w=window.open(u.href,"_blank");if(w)w.opener=null;};
 a.addEventListener("click",go);a.addEventListener("auxclick",go);};
-var pj=new URLSearchParams(location.search).get("project");
+var pj=new URLSearchParams(location.search).get('project');
 nav.querySelectorAll("a").forEach(function(a){var page=a.dataset.page;
 a.href=base+(page==="live"?"":page)+(pj?"?project="+encodeURIComponent(pj):"");
 window.fnoOpen(a);});})();"##;
