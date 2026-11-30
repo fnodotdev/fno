@@ -91,7 +91,7 @@ pub use server_axis::{
 };
 
 /// What one socket probe learned.
-enum Probe {
+pub(crate) enum Probe {
     /// The server answered `Query`.
     Live {
         clients: u32,
