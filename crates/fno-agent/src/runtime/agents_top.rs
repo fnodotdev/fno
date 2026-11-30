@@ -619,8 +619,8 @@ fn denied_cell(d: &Value) -> String {
 /// stale reading shows its age instead of reading as current.
 fn progress_cell(r: &Value) -> String {
     let word = cell(&r["progress"]);
-    match r["progress_age_s"].as_i64() {
-        Some(age) => format!("{word} {}", crate::claims::fmt_age_s(age)),
+    match r["progress_age_s"].as_f64() {
+        Some(age) => format!("{word} {}", crate::claims::fmt_age_s(age as i64)),
         None => word,
     }
 }
