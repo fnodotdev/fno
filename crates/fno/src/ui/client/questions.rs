@@ -1408,6 +1408,24 @@ impl View {
         }
     }
 
+    /// Open the full questions view with the answer field already up: the
+    /// queue's Enter and digit arms call this, so an option-less question
+    /// lands its words in two Enters (open, submit). The guard mirrors
+    /// `submit`'s own answerable test, and deep links keep
+    /// [`Self::open_detail_on`], where the keys read instead of compose.
+    pub(super) fn open_detail_to_answer(&mut self, id: &str) {
+        self.open_detail_on(id);
+        let free = self.question_detail.as_ref().is_some_and(|d| {
+            let q = d.item();
+            q.state == "open" && !q.settled && q.options.is_empty() && q.kind != "pin"
+        });
+        if free {
+            if let Some(d) = self.question_detail.as_mut() {
+                d.free = Some(String::new());
+            }
+        }
+    }
+
     /// Re-read the open page's question from the merged fold, so a page that
     /// opened on an index stub fills in when the projection lands. The
     /// reader's own state (pick, notes, scroll) stays; a changed shot list
@@ -2024,8 +2042,8 @@ mod tests {
         q.options = vec![];
         let mut v = view_with_agents(vec![]);
         v.questions_fold = Some(fold_with(vec![q]));
-        v.open_detail_on("q-p");
-        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        // The queue's answer open pre-arms the field: two Enters total.
+        v.open_detail_to_answer("q-p");
         assert!(v.question_detail.as_ref().unwrap().free.is_some());
         detail_keys(&mut v, b"do it yourself", &mut Vec::new())
             .await
@@ -2038,6 +2056,33 @@ mod tests {
                 crate::needs_overlay::AnswerPick::Words("do it yourself".into())
             ))
         );
+
+        // The guard's withhold arms: an options row keeps the field closed
+        // for j/k selection, a pin keeps Enter as Done, and a row that is
+        // no longer open never pre-arms.
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![item("q-1", true)]));
+        v.open_detail_to_answer("q-1");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        let mut q = item("q-pin", true);
+        q.kind = "pin".into();
+        q.options = vec![];
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![q]));
+        v.open_detail_to_answer("q-pin");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert_eq!(
+            v.question_action,
+            Some(("q-pin".into(), crate::needs_overlay::AnswerPick::Done))
+        );
+        let mut done = item("q-done", true);
+        done.options = vec![];
+        done.state = "answered".into();
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![done]));
+        v.open_detail_to_answer("q-done");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
 
         let mut q = item("q-pin", true);
         q.kind = "pin".into();
