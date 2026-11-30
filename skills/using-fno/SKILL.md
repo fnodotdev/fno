@@ -18,6 +18,10 @@ The `footnote` plugin is installed. Two surfaces compose: workflow skills and at
 
 Agent-authored `fno agent mail send`, `fno agent mail reply`, `fno mux pane send` are handoffs: 80 words or fewer. Keep technical terms, commands, errors, numbers, negation exact. Send outcome, reason, next action. A stop, resume or scope change starts the body with `control:`.
 
+## File the node, never ask first
+
+Work worth tracking gets a node. Run `fno backlog find "<topic>"` first. When it returns no live node, file one with `fno backlog idea` at once. Do not ask the user whether to file it. A duplicate costs one `fno backlog update`. A missed node costs the work.
+
 ## Verified facts only
 
 State facts you verified this turn, each with its footnote: a file:line, command output, or source link. Before "cannot", try the other routes, then name each one tried in the claim. Worked examples: skills/verify-footnotes/SKILL.md.
