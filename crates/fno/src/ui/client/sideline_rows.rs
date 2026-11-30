@@ -391,12 +391,12 @@ impl View {
                     .collect();
                 let attention = squad_agents
                     .iter()
-                    .chain(guest_rows.iter().copied())
+                    .chain(guest_rows.iter())
                     .filter(|&a| !a.exited && !is_idle_row(a))
                     .count();
                 let idle_total = squad_agents
                     .iter()
-                    .chain(guest_rows.iter().copied())
+                    .chain(guest_rows.iter())
                     .filter(|&a| is_idle_row(a))
                     .count();
                 let idle_budget = SQUAD_ROW_CAP.saturating_sub(attention);

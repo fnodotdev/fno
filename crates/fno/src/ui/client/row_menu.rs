@@ -1323,23 +1323,23 @@ pub(super) async fn execute_row_menu_action(
             // the row keeps its canonical squad. The picker carries the row's
             // reach_key; the commit sends GuestAgent. The picker re-reads the
             // destination list at open (recomputed at execute, like the move).
-            if !server_has_guests(view.server_proto) {
-                offer_server_restart(view, "show a row in another workspace");
+            if !wire_version::server_has_guests(view.server_proto) {
+                server_skew::offer_server_restart(view, "show a row in another workspace");
                 return Ok(());
             }
             let dsts = view.move_dst_squads(a.squad);
             if dsts.is_empty() {
                 view.set_notice("no other workspace to show it in".into());
             } else {
-                view.open_move_pick(super::client::MoveSrc::Guest { key: a.reach_key() }, dsts);
+                view.open_move_pick(MoveSrc::Guest { key: a.reach_key() }, dsts);
             }
         }
         MenuAction::UnguestHere => {
             // (v135) Drop the guest ref from the section the menu
             // was opened on: the viewed workspace when it holds the guest,
             // else the row's first. The canonical row is untouched.
-            if !server_has_guests(view.server_proto) {
-                offer_server_restart(view, "stop showing a row here");
+            if !wire_version::server_has_guests(view.server_proto) {
+                server_skew::offer_server_restart(view, "stop showing a row here");
                 return Ok(());
             }
             let squad = if a.guest_of.contains(&view.layout.active_squad) {

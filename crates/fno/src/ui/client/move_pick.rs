@@ -3,7 +3,7 @@
 //! budget) when a session pin and a folder add joined the tab and pane moves.
 
 use super::server_skew::offer_server_restart;
-use super::wire_version::server_has_workspace_pins;
+use super::wire_version::{server_has_guests, server_has_workspace_pins};
 use super::*;
 
 /// Send the command that destination `idx` of `squads` names. A destination

@@ -1098,7 +1098,7 @@ impl Core {
     /// (v135) Remove a guest display ref. Converges the store
     /// snapshot even when the map entry was absent, so a stale client's
     /// unguest still lands.
-    pub(crate) fn unguest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
+    pub(crate) fn unguest_agent(&mut self, _client_id: u64, key: String, squad: u64) -> Flow {
         if let Some(list) = self.guests.get_mut(&key) {
             list.retain(|s| *s != squad);
             if list.is_empty() {

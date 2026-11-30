@@ -5382,7 +5382,7 @@ impl Core {
         }
         let members = self.squad_members.get(&sid).cloned().unwrap_or_default();
         let (tab_trees, active_tab) = self.stored_tab_trees(sid)?;
-        let guests = row_set::squad_guest_keys(&self.guests, sid);
+        let guests = Self::squad_guest_keys(&self.guests, sid);
         Some(SquadSnapshot {
             name,
             key,
@@ -6933,7 +6933,7 @@ impl Core {
                 self.squad_members.insert(sid, members);
                 sid
             };
-            row_set::restore_guest_keys(&mut self.guests, &ps.guests, sid);
+            Self::restore_guest_keys(&mut self.guests, &ps.guests, sid);
             for (pane, member) in detached_adoptions {
                 if let Some(detached) = DetachedPane::from_member(
                     &member,
@@ -9780,10 +9780,8 @@ impl Core {
                 }
                 Flow::Continue
             }
-            Command::GuestAgent { key, squad } => row_set::guest_agent(self, client_id, key, squad),
-            Command::UnguestAgent { key, squad } => {
-                row_set::unguest_agent(self, client_id, key, squad)
-            }
+            Command::GuestAgent { key, squad } => self.guest_agent(client_id, key, squad),
+            Command::UnguestAgent { key, squad } => self.unguest_agent(client_id, key, squad),
             Command::MoveTab { tab, squad } => {
                 // Re-home a whole tab into another squad. move_tab does
                 // the pure data surgery; the view fixup lives here.
