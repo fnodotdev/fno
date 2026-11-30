@@ -512,14 +512,20 @@ jobs:
           # Main's manifests can lag a shipped stable, so publish the version
           # the resolve job printed: a workspace-only stamp, never committed.
           bash scripts/release/sync-version.sh "$VERSION"
+          # The decoupled-version preflight: a crate whose tree changed while
+          # its manifest still reads a version crates.io has would be skipped
+          # by the probe below and strand that change off the registry. It
+          # runs after the stamp, so fno reads its release number here.
+          bash scripts/release/check-publish-freshness.sh --include-fno
           # crates.io uploads are permanent: a version already there is an
           # idempotent skip, so a re-run after a partial publish never retries.
-          # Each crate publishes at its own manifest version: fno-mail,
-          # fno-proto and fno-homes version on their own API, so most releases
-          # skip them as already published. They go first: fno-agent and fno
-          # depend on them, and fno-agent publishes at the stamped release
-          # number rather than skipping.
-          for pair in "fno-mail:crates/fno-mail" "fno-proto:crates/fno-proto" "fno-homes:crates/fno-homes" "fno-agent:crates/fno-agent" "fno:crates/fno"; do
+          # Each crate publishes at its own manifest version: fno-mail and
+          # fno-proto version on their own API, so most releases skip them as
+          # already published. They go first: fno-agent and fno depend on them.
+          # fno-homes stays out of the loop while the question whether it
+          # ships to crates.io at all is open; the freshness preflight probes
+          # it and skips it as unpublished.
+          for pair in "fno-mail:crates/fno-mail" "fno-proto:crates/fno-proto" "fno-agent:crates/fno-agent" "fno:crates/fno"; do
             name="${pair%%:*}"
             dir="${pair#*:}"
             ver="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "${dir}/Cargo.toml")"
@@ -532,12 +538,12 @@ jobs:
             [ "$code" = "404" ] || echo "::warning::crates.io probe for ${name} ${ver} answered ${code}; publishing anyway"
             if [ "$DRY_RUN" = "true" ]; then
               extra=()
-              # A new fno-mail, fno-proto or fno-homes version is not on
-              # crates.io until the upload above lands, so the dry runs of the
-              # crates that depend on them resolve them through the tree. A dry
-              # run uploads nothing; the real publish needs no patch, because
-              # cargo waits for the index after that upload.
-              for sib in fno-mail fno-proto fno-homes; do
+              # A new fno-mail or fno-proto version is not on crates.io until
+              # the upload above lands, so the dry runs of the crates that
+              # depend on them resolve them through the tree. A dry run uploads
+              # nothing; the real publish needs no patch, because cargo waits
+              # for the index after that upload.
+              for sib in fno-mail fno-proto; do
                 # Only what this crate depends on: an unused patch rewrites
                 # the lockfile and the dry run refuses a dirty tree.
                 grep -qE "^${sib} *=" "${dir}/Cargo.toml" || continue
