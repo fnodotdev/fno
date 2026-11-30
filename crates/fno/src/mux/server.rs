@@ -1643,11 +1643,8 @@ pub(crate) struct Core {
     /// teardown; `agent_rows()` also checks `panes` liveness lazily so a stale
     /// entry can never present a dead pane.
     attached: HashMap<String, u64>,
-    /// (v135, x-e942) Guest display refs: `reach_key -> squads` showing the
-    /// row as a guest. The row keeps its canonical squad; this map only says
-    /// where else it renders. Persisted per squad through the snapshot
-    /// (`StoredSquad.guests`), and NEVER a reap key: reaping is structural,
-    /// from tab trees, so a squad holding only guest keys reaps nothing.
+    /// (v135, x-e942) Guest display refs: reach_key -> squads showing the row
+    /// as a guest. Persisted via StoredSquad.guests; never a reap key.
     guests: HashMap<String, Vec<u64>>,
     /// Live resumed worker panes: `registry name -> pane`. The
     /// worker twin of [`Self::attached`]: a resume spawn cannot go through
@@ -9795,9 +9792,7 @@ impl Core {
                 Flow::Continue
             }
             Command::GuestAgent { key, squad } => row_set::guest_agent(self, client_id, key, squad),
-            Command::UnguestAgent { key, squad } => {
-                row_set::unguest_agent(self, client_id, key, squad)
-            }
+            Command::UnguestAgent { key, squad } => row_set::unguest_agent(self, client_id, key, squad),
             Command::MoveTab { tab, squad } => {
                 // Re-home a whole tab into another squad. move_tab does
                 // the pure data surgery; the view fixup lives here.
