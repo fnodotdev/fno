@@ -132,18 +132,21 @@ impl View {
         // A tab packs as ONE group: its label plus its trailing close glyph. A
         // label whose close did not fit would read as a tab you cannot close,
         // and every count, anchor and counter hit below speaks in tabs, not
-        // spans - the group index IS the tab index.
-        let mut groups: Vec<(TabSpan, Option<TabSpan>)> = Vec::new();
-        let mut spans = full
+        // spans - the group index IS the tab index. The middle run opens with
+        // the squad label, which the scroll region pins beside the wordmark:
+        // it never packs, never counts, and still paints.
+        let mut middle = full
             .iter()
             .skip(1)
             .take(full.len().saturating_sub(2))
             .cloned();
-        while let Some(s) = spans.next() {
-            if s.role == SpanRole::TabClose {
+        let squad_span = middle.next().filter(|s| s.role == SpanRole::Squad);
+        let mut groups: Vec<(TabSpan, Option<TabSpan>)> = Vec::new();
+        while let Some(s) = middle.next() {
+            if s.role != SpanRole::Tab {
                 continue;
             }
-            let close = spans.next().filter(|c| c.role == SpanRole::TabClose);
+            let close = middle.next().filter(|c| c.role == SpanRole::TabClose);
             groups.push((s, close));
         }
         let group_w = |g: &(TabSpan, Option<TabSpan>)| {
@@ -151,7 +154,8 @@ impl View {
         };
         let avail = width
             .saturating_sub(span_w(&label))
-            .saturating_sub(span_w(&plus));
+            .saturating_sub(span_w(&plus))
+            .saturating_sub(squad_span.as_ref().map(|s| span_w(s)).unwrap_or(0));
         // `‹12 ` / ` 12›`: two glyph columns plus the count's digits.
         let marker_w = |n: usize| n.to_string().chars().count() + 2;
         // Pack forward from `start`, always reserving room for the counter that
@@ -196,6 +200,7 @@ impl View {
         }
         let end = fit_end(start).max(start + 1).min(groups.len());
         let mut out = vec![label];
+        out.extend(squad_span);
         if start > 0 {
             out.push(TabSpan {
                 text: format!("\u{2039}{start} "),
