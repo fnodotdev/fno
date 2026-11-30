@@ -181,18 +181,18 @@ impl View {
                 (&pad_to(name, W - 5), TextStyle::Item),
             ]));
         }
-        let (verb, verb9) = if matches!(picker.src, MoveSrc::Guest { .. }) {
+        let (word, word9) = if matches!(picker.src, MoveSrc::Guest { .. }) {
             ("show", "show to")
         } else {
             ("move", "move to")
         };
         lines.push(TLine::line(
             TextStyle::Hint,
-            pad_to(&format!(" hjkl/arrows {verb} · enter {verb} here"), W),
+            pad_to(&format!(" hjkl/arrows {word} · enter {word} here"), W),
         ));
         lines.push(TLine::line(
             TextStyle::Hint,
-            pad_to(&format!(" 1-9 {verb9} first nine · esc/q cancel"), W),
+            pad_to(&format!(" 1-9 {word9} first nine · esc/q cancel"), W),
         ));
         lines
     }

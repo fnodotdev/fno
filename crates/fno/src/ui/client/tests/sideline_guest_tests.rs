@@ -134,7 +134,7 @@ fn guest_click_attaches_a_paneless_row() {
 }
 
 #[test]
-fn guest_row_menu_carries_the_guest_verbs() {
+fn guest_row_menu_carries_the_guest_commands() {
     // (AC9/AC10) A guested row's menu offers Show in workspace (another
     // workspace exists) and Stop showing here (the row holds a guest ref).
     let mut v = two_pane_view();
@@ -153,7 +153,7 @@ fn guest_row_menu_carries_the_guest_verbs() {
 }
 
 #[test]
-fn unguested_row_menu_omits_the_stop_verb() {
+fn unguested_row_menu_omits_the_stop_entry() {
     // The stop entry exists to undo a guest ref; a row holding none must
     // never offer it (a menu that lies about its own state).
     let mut v = two_pane_view();

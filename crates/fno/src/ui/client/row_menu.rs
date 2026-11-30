@@ -1909,7 +1909,7 @@ impl View {
             });
             menu.actions.push(MenuAction::MoveToWorkspace);
         }
-        // (v135) The guest verbs. Show in workspace opens the same
+        // (v135) The guest commands. Show in workspace opens the same
         // workspace picker the move entry uses, but nothing moves: the picked
         // workspace gains a display reference and the row keeps its home.
         // Stop showing here removes the reference from the section the menu
