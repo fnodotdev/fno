@@ -58,9 +58,17 @@ fn close_tab_command_reaps_every_pane_in_the_tab() {
         matches!(flow, Flow::Continue),
         "the sibling tab keeps the session alive"
     );
-    let squad = &core.session.squads[0];
+    let squad = core
+        .session
+        .squads
+        .first()
+        .expect("the squad survives the close");
     assert_eq!(squad.tabs.len(), 1, "the closed tab is removed");
-    assert_eq!(squad.tabs[0].id, 6, "the sibling tab survives");
+    assert_eq!(
+        squad.tabs.first().map(|t| t.id),
+        Some(6),
+        "the sibling tab survives"
+    );
     assert!(!core.panes.contains_key(&p1), "pane 1 reaped with its tab");
     assert!(!core.panes.contains_key(&p2), "pane 2 reaped with its tab");
     assert!(

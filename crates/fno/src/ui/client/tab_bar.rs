@@ -134,7 +134,11 @@ impl View {
         // and every count, anchor and counter hit below speaks in tabs, not
         // spans - the group index IS the tab index.
         let mut groups: Vec<(TabSpan, Option<TabSpan>)> = Vec::new();
-        let mut spans = full[1..full.len() - 1].iter().cloned();
+        let mut spans = full
+            .iter()
+            .skip(1)
+            .take(full.len().saturating_sub(2))
+            .cloned();
         while let Some(s) = spans.next() {
             if s.role == SpanRole::TabClose {
                 continue;
@@ -157,17 +161,17 @@ impl View {
         let fit_end = |start: usize| -> usize {
             let mut used = if start > 0 { marker_w(start) } else { 0 };
             let mut end = start;
-            while end < groups.len() {
+            while let Some(g) = groups.get(end) {
                 let rest_after = groups.len() - end - 1;
                 let reserve = if rest_after > 0 {
                     marker_w(rest_after)
                 } else {
                     0
                 };
-                if used + group_w(&groups[end]) + reserve > avail {
+                if used + group_w(g) + reserve > avail {
                     break;
                 }
-                used += group_w(&groups[end]);
+                used += group_w(g);
                 end += 1;
             }
             end
@@ -201,14 +205,16 @@ impl View {
                 // the strip walks toward the hidden end one click at a time.
                 // The carrier is always a label's hit, never a close glyph's: a
                 // walk-back click must never close a tab.
-                hit: groups[start - 1].0.hit,
+                hit: groups.get(start - 1).and_then(|g| g.0.hit),
                 role: SpanRole::OverflowLeft(start),
             });
         }
-        for g in &groups[start..end] {
-            out.push(g.0.clone());
-            if let Some(c) = &g.1 {
-                out.push(c.clone());
+        if let Some(window) = groups.get(start..end) {
+            for g in window {
+                out.push(g.0.clone());
+                if let Some(c) = &g.1 {
+                    out.push(c.clone());
+                }
             }
         }
         if end < groups.len() {
@@ -216,7 +222,7 @@ impl View {
                 text: format!(" {}\u{203a}", groups.len() - end),
                 flags: cell_flags::DIM,
                 fg: Color::Default,
-                hit: groups[end].0.hit,
+                hit: groups.get(end).and_then(|g| g.0.hit),
                 role: SpanRole::OverflowRight(groups.len() - end),
             });
         }
