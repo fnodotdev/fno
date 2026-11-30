@@ -5,6 +5,7 @@
 //! existing contract, covered by the bell's own tests.
 
 use super::*;
+use crate::ui::client::tests::{focus_agent, two_pane_view};
 
 fn busy_view(pane: u64) -> View {
     let mut view = two_pane_view();

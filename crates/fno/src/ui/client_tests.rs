@@ -22,8 +22,6 @@ mod decisions_book_tests;
 #[path = "client/tests/view_fixture.rs"]
 mod view_fixture;
 pub(super) use view_fixture::{meta, text_frame, two_pane_view};
-#[path = "client/tests/busy_panel_tests.rs"]
-mod busy_panel_tests;
 #[path = "client/tests/nav_tests.rs"]
 mod nav_tests;
 
