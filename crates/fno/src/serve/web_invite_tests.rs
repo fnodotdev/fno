@@ -624,8 +624,14 @@ async fn a_new_process_refuses_the_old_token() {
         ("POST", "/hq/answer/q-1?t=right", r#"{"option":1}"#),
         ("POST", "/hq/mine/look?t=right", look),
     ] {
+        // The act's write guard refuses a proxied caller before the token.
+        let want = if path.starts_with("/backlog/act") {
+            "403"
+        } else {
+            "401"
+        };
         let status = bridge.status(method, path, &via_loopback(ANN), body).await;
-        assert_eq!(status, "401", "{path}");
+        assert_eq!(status, want, "{path}");
     }
     let mut feed = bridge.feed("/ws?t=right", &via(ANN)).await;
     assert_eq!(close_code_of(&mut feed).await, 1008);
