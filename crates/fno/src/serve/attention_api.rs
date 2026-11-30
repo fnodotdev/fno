@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use crate::web_core::DEFAULT_ATTENTION_PORT;
@@ -43,6 +44,14 @@ pub struct AnswerRequest {
     pub evidence: Option<String>,
 }
 
+/// The GET one-item read's query. `t` carries the sink token when the client
+/// is a browser navigation (the ntfy tap fallback), which cannot set an
+/// Authorization header.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TapQuery {
+    pub t: Option<String>,
+}
+
 /// The IO seam the handlers take, so the AC tests drive everything without
 /// disk, a subprocess or a listener.
 pub trait ApiIo {
@@ -55,6 +64,10 @@ pub trait ApiIo {
     /// `fno inbox outstanding clear <id> --answer <text>`.
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<(), String>;
 }
+
+/// The handler IO behind a router extension: `router` installs `RealIo`, a
+/// request test installs its own, and every handler reads the extension.
+pub type SharedIo = std::sync::Arc<dyn ApiIo + Send + Sync>;
 
 fn problem(status: u16, title: &str, detail: String) -> (u16, Value) {
     (
@@ -589,6 +602,12 @@ impl ApiIo for RealIo {
 // ---------------------------------------------------------------------------
 
 pub fn router(file: TrustedFile) -> axum::Router {
+    router_with_io(file, Arc::new(RealIo))
+}
+
+/// The same routes over a caller-supplied IO, so a request test drives the
+/// router without a subprocess.
+pub(crate) fn router_with_io(file: TrustedFile, io: SharedIo) -> axum::Router {
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/v1/attention/items", get(list))
@@ -596,6 +615,7 @@ pub fn router(file: TrustedFile) -> axum::Router {
         .route("/v1/attention/items/{id}", get(get_one))
         .merge(crate::chat_ws::router(crate::chat_events::ChatRoots::host()))
         .layer(axum::Extension(file))
+        .layer(axum::Extension(io))
 }
 
 pub(crate) fn to_response(r: (u16, Value)) -> axum::response::Response {
@@ -606,30 +626,45 @@ pub(crate) fn to_response(r: (u16, Value)) -> axum::response::Response {
 }
 
 async fn list(
+    axum::Extension(file): axum::Extension<TrustedFile>,
+    axum::Extension(io): axum::Extension<SharedIo>,
     axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let (status, body) = tokio::task::spawn_blocking(move || {
-        let mut io = RealIo;
-        handle_list(&mut io, &query)
-    })
-    .await
-    .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
+    // The list answers only a header client; the `t=` form exists for the
+    // ntfy tap, which opens the one-item route.
+    if let Err(refusal) = authorize(&load_sink_auth(&file), bearer(&headers).as_deref()) {
+        return to_response(refusal);
+    }
+    let (status, body) = tokio::task::spawn_blocking(move || handle_list(&mut *io, &query))
+        .await
+        .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
     to_response((status, body))
 }
 
-async fn get_one(axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
-    let (status, body) = tokio::task::spawn_blocking(move || {
-        let mut io = RealIo;
-        handle_get(&mut io, &id)
-    })
-    .await
-    .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
+async fn get_one(
+    axum::Extension(file): axum::Extension<TrustedFile>,
+    axum::Extension(io): axum::Extension<SharedIo>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<TapQuery>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    // The bearer header wins; `t=` is the ntfy tap fallback, which a browser
+    // navigation carries because it cannot set a header.
+    let token = bearer(&headers).or(query.t);
+    if let Err(refusal) = authorize(&load_sink_auth(&file), token.as_deref()) {
+        return to_response(refusal);
+    }
+    let (status, body) = tokio::task::spawn_blocking(move || handle_get(&mut *io, &id))
+        .await
+        .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
     to_response((status, body))
 }
 
 async fn answer(
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::Extension(file): axum::Extension<TrustedFile>,
+    axum::Extension(io): axum::Extension<SharedIo>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
@@ -640,9 +675,8 @@ async fn answer(
         .map(str::to_string);
     let sinks = load_sink_auth(&file);
     let (status, resp) = tokio::task::spawn_blocking(move || {
-        let mut io = RealIo;
         handle_answer(
-            &mut io,
+            &mut *io,
             &sinks,
             &id,
             token.as_deref(),
@@ -755,7 +789,7 @@ mod tests {
         }
     }
 
-    fn item_json(id: &str, kind: &str, options: u32) -> Value {
+    pub(super) fn item_json(id: &str, kind: &str, options: u32) -> Value {
         let opts: Vec<Value> = (1..=options)
             .map(|n| json!({"n": n, "text": format!("option {n} text"), "next": "x", "pros": [], "cons": []}))
             .collect();
@@ -766,8 +800,8 @@ mod tests {
         })
     }
 
-    struct MemIo {
-        items: Vec<Value>,
+    pub(super) struct MemIo {
+        pub(super) items: Vec<Value>,
         journal: String,
         rows: Vec<Value>,
         clears: Vec<(String, String)>,
@@ -1081,3 +1115,6 @@ mod tests {
         assert_eq!(body["items"][0]["id"], "q-3");
     }
 }
+
+#[path = "attention_api_tests.rs"]
+mod api_tests;
