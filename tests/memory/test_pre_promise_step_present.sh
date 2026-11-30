@@ -117,14 +117,14 @@ fi
 # Check 8: MEMORY_DIR is dynamically constructed AND resolves the CANONICAL
 # repo root, not the worktree. Hardcoding would write to the wrong dir for
 # every contributor except Jason; `git rev-parse --show-toplevel` returns the
-# worktree path, which slash-encodes to a different dir and splits memory when
+# worktree path, which encodes to a different dir and splits memory when
 # run from a conductor worktree. The recipe must derive the canonical root from
-# the common git-dir and slash-encode it, matching skills/ship/references/check.md.
+# the common git-dir and encode it, matching skills/ship/references/check.md.
 # -----------------------------------------------------------------------
 if grep -qE 'MEMORY_DIR="[^"]*projects/-Users-[a-z0-9-]+/memory"' "$PRE_PROMISE"; then
     fail "AC8: MEMORY_DIR appears hardcoded to a literal slash-encoded path; derive it dynamically"
 elif grep -q -- '--git-common-dir' "$PRE_PROMISE" && grep -qF "LC_ALL=C tr -c '[:alnum:]' '-'" "$PRE_PROMISE"; then
-    pass "AC8: MEMORY_DIR derives the canonical root from git --git-common-dir + slash-encoding"
+    pass "AC8: MEMORY_DIR derives the canonical root from git --git-common-dir + non-alphanumeric encoding"
 else
     fail "AC8: MEMORY_DIR construction not found or unrecognized (expected canonical git-common-dir scheme)"
 fi

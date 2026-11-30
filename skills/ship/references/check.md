@@ -504,7 +504,7 @@ SESSION_ID=$(grep -E "^[[:space:]]*session_id:" "$STATE_DIR/target-state.md" 2>/
 # directory. Using basename here would write to ~/.claude/projects/<dir>/memory/
 # which is NOT where Claude reads MEMORY.md from.
 # Resolve the CANONICAL repo root, NOT the worktree: from a conductor worktree
-# `git rev-parse --show-toplevel` returns the worktree path, which slash-encodes
+# `git rev-parse --show-toplevel` returns the worktree path, which encodes
 # to a different dir and splits memory in two. The common git-dir's parent is
 # always the main worktree, so both checkpoints land in one place.
 _CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
