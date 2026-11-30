@@ -1312,10 +1312,7 @@ pub fn write_pane_row(
 
 /// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
 fn opencode_pane_vendor(passthrough: &[String]) -> Option<String> {
-    let model = passthrough
-        .windows(2)
-        .find(|w| w[0] == "--model" || w[0] == "-m")
-        .map(|w| w[1].as_str())
+    let model = crate::claude_adopt::opencode_model_flag(passthrough)
         .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL);
     crate::claude_adopt::opencode_model_vendor(model)
 }

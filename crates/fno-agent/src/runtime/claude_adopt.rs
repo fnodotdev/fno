@@ -212,13 +212,21 @@ pub fn opencode_params_model(params: &serde_json::Value) -> Option<String> {
         return Some(model);
     }
     Some(
-        request
-            .harness_args
-            .windows(2)
-            .find(|w| w[0] == "--model" || w[0] == "-m")
-            .map(|w| w[1].clone())
-            .unwrap_or_else(|| crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string()),
+        opencode_model_flag(&request.harness_args)
+            .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL)
+            .to_string(),
     )
+}
+
+/// The value after the first `--model` / `-m` token, if one is present.
+pub fn opencode_model_flag(args: &[String]) -> Option<&str> {
+    let mut tokens = args.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--model" || token == "-m" {
+            return tokens.next().map(String::as_str);
+        }
+    }
+    None
 }
 
 /// [`opencode_model_vendor`] over a spawn request's params.
