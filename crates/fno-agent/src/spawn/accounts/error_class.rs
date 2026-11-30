@@ -315,9 +315,9 @@ fn clock_parts(c: &regex::Captures) -> Option<(u32, u32, u32)> {
 
 /// `+08`, `+08:00`, `+0800` and `-05:30` to seconds east of UTC.
 fn offset_seconds(text: &str) -> Option<i32> {
-    let sign = match text.as_bytes()[0] {
-        b'+' => 1,
-        b'-' => -1,
+    let sign = match text.as_bytes().first() {
+        Some(b'+') => 1,
+        Some(b'-') => -1,
         _ => return None,
     };
     let digits: String = text[1..].chars().filter(|c| c.is_ascii_digit()).collect();
@@ -422,7 +422,9 @@ pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>
         // An unresolvable clock falls through to the dated rules below, so a
         // body carrying both shapes still parses the dated one. With no date
         // either, the clock match is the unparsed name the caller sees.
-        unparsed = Some(c.get(0).unwrap().as_str().to_string());
+        if let Some(m) = c.get(0) {
+            unparsed = Some(m.as_str().to_string());
+        }
     }
     let Some(m) = regex(&NAIVE, stamp!()).find(body) else {
         return (None, unparsed);
