@@ -1842,13 +1842,13 @@ mod tests {
         assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
         let pending = crate::launch_record::pending_for_provider(
             h.root(),
-            "opencode",
+            "zai",
             crate::claims::now_ms(),
         );
         assert_eq!(
             pending,
             vec!["wk-serve".to_string()],
-            "the record holds the lane"
+            "the record holds the model vendor's lane"
         );
 
         // The create body carries the worker rules: three denies and one
