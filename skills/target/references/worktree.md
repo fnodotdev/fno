@@ -1,6 +1,6 @@
 # Worktree Management (Decision Matrix)
 
-Single canonical reference for target, megawalk, the
+Single canonical reference for target, the
 cross-project pipeline, and speculate. Read this *before* writing inline
 `git worktree` snippets in a new pipeline.
 
@@ -11,7 +11,7 @@ not by author preference.
 
 | Use case | Right tool | Why |
 |----------|-----------|-----|
-| target / megawalk production runs | **Manual worktrees** via `scripts/lib/worktree-manager.sh` | Predictable path/branch for retrieval; persists past agent lifetime; expensive setup must not repeat |
+| target production runs | **Manual worktrees** via `scripts/lib/worktree-manager.sh` | Predictable path/branch for retrieval; persists past agent lifetime; expensive setup must not repeat |
 | Cross-project per-project worktrees | **Manual worktrees** | Same as above, plus PR cross-linking needs known branch names |
 | Code-review / discovery agents | **`Agent(isolation: "worktree")`** | Ephemeral sandbox; auto-cleanup when no changes; no artifact retrieval needed |
 | Speculative N-variation runs | **`Agent(isolation: "worktree")`** per variation | Ephemeral; pick-one drop-N pattern; auto-cleanup of losers |
@@ -21,7 +21,7 @@ not by author preference.
 
 These are real bugs that have shipped and shaped the rules above.
 
-- **`isolation: "worktree"` silently no-ops on Claude Code.** Two megawalk
+- **`isolation: "worktree"` silently no-ops on Claude Code.** Two parallel
   workers landed in the same repo and clobbered each other's commits on
   2026-04-22. Production pipelines (target and friends) MUST use manual
   worktrees so two workers cannot share a repo.

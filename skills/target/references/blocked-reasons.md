@@ -4,7 +4,7 @@
 
 Canonical enum for the `blocked_reason.kind` field in `target-state.md` and the `last_blocked_reason.kind` field on graph nodes (`~/.fno/graph.json`). Phases 01-04 of the typed-blocker plan establish that BLOCKED can only be authored by hook-verifiable trip signals; this phase classifies *what kind* of BLOCKED was reached.
 
-When skills, hooks, preflight, or per-phase verifiers set `blocked_reason`, they read this file. Downstream consumers (eval traces, megawalk retros, postmortems) read the same enum.
+When skills, hooks, preflight, or per-phase verifiers set `blocked_reason`, they read this file. Downstream consumers (eval traces, retros, postmortems) read the same enum.
 
 ## Tier 1 - Trip signals (LLM-side BLOCKED transitions)
 
@@ -54,7 +54,7 @@ Decision rule for one-time vs recurring:
 - **One-time (use `other`):** A specific failure mode that is unlikely to recur or whose handling is fully captured by the free-text `details` field.
 - **Recurring (extend the enum):** A failure mode that occurred 3+ times across recent runs. Downstream consumers (eval traces, retros) switch on it. Open a follow-up spec. Add the kind in tier 2. Document the example.
 
-The closed-enum invariant matters because every downstream consumer (eval traces, megawalk retros, postmortem templates) switches on `kind`. A free-text drift silently bypasses classification.
+The closed-enum invariant matters because every downstream consumer (eval traces, retros, postmortem templates) switches on `kind`. A free-text drift silently bypasses classification.
 
 ## State-file shape
 
