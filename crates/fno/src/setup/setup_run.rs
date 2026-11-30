@@ -839,8 +839,8 @@ fn cargo_bin_on_path(path: &std::ffi::OsStr) -> bool {
 }
 
 /// One prereq probe's answer: the pass line's detail, or the failure's.
-/// A plain enum, not `Result<_, String>`: the crate's string-keyed results
-/// are shrink-only (R6), and the pass/fail pair here is not an error path.
+/// A plain enum: the crate's string-keyed results are shrink-only (R6),
+/// and the pass/fail pair here is not an error path.
 enum PrereqProbe {
     Pass(String),
     Fail(String),
