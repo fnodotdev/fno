@@ -6,14 +6,13 @@
 //! registry row name is the only node carrier the row tiers have, so the
 //! tier joins the graph and the claim sweep instead.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use super::{location_lookup, EXIT_AMBIGUOUS, EXIT_NOT_FOUND, EXIT_REGISTRY_UNAVAILABLE};
 use crate::agents_view::RegistryAgent;
 use crate::backlog::node_row::NodeRow;
 use crate::backlog::store_client;
 use crate::config::config_doctor::bounded_output;
-use crate::ui::backlog_view::graph_path;
 use crate::ui::digest_overlay::fno_agent_bin;
 
 /// One ambiguity-refusal line's worth of a candidate: exactly what
@@ -168,7 +167,7 @@ fn collapse(tier: Vec<&RegistryAgent>, now: u64) -> Resolution {
 }
 
 /// The refusal listing: one line per candidate.
-fn print_candidates(command: &str, selector: &str, candidates: &[Candidate]) {
+pub(crate) fn print_candidates(command: &str, selector: &str, candidates: &[Candidate]) {
     eprintln!(
         "{command}: ambiguous selector {selector:?} matches {} agents",
         candidates.len()
@@ -215,7 +214,7 @@ pub(crate) fn registry_rows_or(
 
 /// Resolve a selector to one row, printing the refusal and its exit code on
 /// any non-Found outcome.
-fn resolve_row_or_print(
+pub(crate) fn resolve_row_or_print(
     command: &str,
     selector: &str,
 ) -> Result<crate::agents_view::RegistryAgent, i32> {
@@ -241,7 +240,7 @@ fn resolve_row_or_print(
 /// of `view` and `where`. Ambiguity keeps its own refusal; registry failures
 /// keep their own exit class.
 #[allow(clippy::too_many_arguments)]
-fn resolve_row_or_location(
+pub(crate) fn resolve_row_or_location(
     command: &str,
     selector: &str,
     workspace: Option<&str>,
@@ -381,6 +380,7 @@ fn match_nodes(selector: &str, nodes: &[NodeRef]) -> NodeMatch {
             .iter()
             .enumerate()
             .filter(|(_, n)| n.slug.to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
             .collect();
     }
     match tier.as_slice() {
@@ -519,7 +519,7 @@ fn claim_sessions_bounded() -> Option<HashMap<String, String>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     let out = bounded_output(&mut cmd, None, std::time::Duration::from_secs(2)).ok()?;
-    Some(node_claim_sessions(&String::from_utf8_lossy(&out.stdout)))
+    node_claim_sessions(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Parse the sweep JSON into node id -> holder session id. Only live `node:`
