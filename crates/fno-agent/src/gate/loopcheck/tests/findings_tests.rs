@@ -33,9 +33,6 @@ fn finding_severity_all_badge_levels() {
 
 /// sigma-review: a finding row with a missing id is SKIPPED
 /// (under-block per locked decision 4), never pooled on a default id
-
-/// sigma-review: a finding row with a missing id is SKIPPED
-/// (under-block per locked decision 4), never pooled on a default id
 /// where one stray reply could clear multiple findings.
 #[test]
 fn finding_missing_id_skipped_not_pooled() {
