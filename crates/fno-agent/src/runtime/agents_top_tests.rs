@@ -199,3 +199,16 @@ fn fleet_roster_drops_an_idle_spare_and_keeps_a_claimed_one() {
     spare.kill().unwrap();
     spare.wait().unwrap();
 }
+
+/// A reading shows its age, and a worker with no registry row reads
+/// `no-live-row` with no age, never a dash a lead could take for idle.
+#[test]
+fn progress_cell_carries_the_reading_age_and_names_a_missing_row() {
+    let aged = json!({"progress": "advancing", "progress_age_s": 240});
+    assert_eq!(
+        progress_cell(&aged),
+        format!("advancing {}", crate::claims::fmt_age_s(240))
+    );
+    let orphan = json!({"progress": "no-live-row", "progress_age_s": null});
+    assert_eq!(progress_cell(&orphan), "no-live-row");
+}
