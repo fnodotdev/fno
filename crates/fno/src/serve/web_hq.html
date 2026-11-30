@@ -167,6 +167,61 @@ function waiting(model) {
       box.append(r);
     }
   }
+  if (w.mine_error) box.append(el("p", "empty", "mine not read: " + w.mine_error));
+  const mine = w.mine || [];
+  if (mine.length) {
+    box.append(el("h3", null, "Mine"));
+    const note = el("p", "note");
+    const send = async (body, c) => {
+      if (c) c.disabled = true;
+      let res = null, text = "";
+      try {
+        res = await fetch((nav ? nav.dataset.base : "./") + "hq/mine/do?t=" + encodeURIComponent(token), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+        text = (await res.text()).trim();
+      } catch (e) { text = String(e.message || e); }
+      if (res && res.ok) {
+        toast("Recorded");
+        if (body.action === "add") load();
+        return;
+      }
+      note.textContent = text || "Refused (" + (res ? res.status : "no reply") + ")";
+      note.className = "note err";
+      note.setAttribute("role", "alert");
+      if (c) c.disabled = false;
+    };
+    const rowFor = (m) => {
+      const r = el("div", "lk qrow"), t = el("span", "lt");
+      r.dataset.fno = "mine_row";
+      t.append(el("b", null, m.text));
+      t.append(el("code", null, ["n" + m.n, m.node || "no node", m.done ? "done" : "open"].join(" · ")));
+      r.append(t);
+      if (canAnswer) {
+        const b = el("button", "lkb", m.done ? "Undo" : "Done");
+        b.dataset.fno = m.done ? "mine_undo" : "mine_done";
+        b.onclick = () => send({action: "done", n: m.n}, b);
+        r.append(b);
+        const drop = el("button", "lkb", "Drop");
+        drop.dataset.fno = "mine_drop";
+        drop.onclick = () => send({action: "drop", n: m.n}, drop);
+        r.append(drop);
+      }
+      return r;
+    };
+    for (const m of mine) {
+      const r = rowFor(m);
+      r.append(note);
+      box.append(r);
+    }
+    if (canAnswer) {
+      const addField = el("input");
+      addField.placeholder = "Add an item";
+      addField.setAttribute("aria-label", "Add an item to Mine");
+      const addBtn = el("button", "lkb", "Add");
+      addBtn.dataset.fno = "mine_add";
+      addBtn.onclick = () => { if (addField.value.trim()) send({action: "add", text: addField.value}, addBtn); };
+      box.append(el("div", "lk"), addField, addBtn);
+    }
+  }
   if (w.prs_error) box.append(el("p", "empty", "PRs not read: " + w.prs_error + "; showing the last read"));
   const prs = w.prs || [];
   if (prs.length) box.append(el("h3", null, "PRs in review"));

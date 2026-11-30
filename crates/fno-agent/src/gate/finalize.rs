@@ -2,7 +2,7 @@
 //! WRITER the stop-hook shim invokes on a terminal-allow `loop-check` decision.
 //!
 //! It re-homes the mechanical session side-effects out of the skill's
-//! pre-promise bash so they fire in EVERY mode (attended, autonomous, megawalk
+//! pre-promise bash so they fire in EVERY mode (attended, autonomous,
 //! worker) and survive context compaction:
 //!
 //! - **Always** (any terminal reason): one ledger session-record, carrying
@@ -69,7 +69,7 @@ use std::process::Command;
 /// (2026-08-14) is that the eval must run on every completion, success and
 /// failure alike, so the corpus stops being biased by construction.
 ///
-/// `NoWork` is the sole exclusion: it means megawalk/backlog found nothing
+/// `NoWork` is the sole exclusion: it means the backlog loop found nothing
 /// to do, so there is no session to evaluate. Every other terminal - every
 /// ship reason, every stuck reason, `DoneBatched`/`DoneAwaitingMerge`/
 /// `DoneUnreviewed`/`DoneAwaitingReview`/`DonePlanned` alike - gets an eval.

@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# test_megawalk_args.sh -- guardrails around the 2026-04-20 megawalk surface reduction.
-#
-# Covers the parts we CAN exercise mechanically: the `fno backlog`
-# argument parsing that the skill delegates to, and the shared graph-ID
-# resolver that all three shipping skills source before dispatch. The
-# SKILL.md prose itself is LLM-interpreted and cannot be asserted here.
+# test_graph_resolve_args.sh -- guardrails for the `fno backlog` argument
+# parsing and the shared graph-ID resolver that the shipping skills source
+# before dispatch.
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-TMP=$(mktemp -d -t megawalk-args.XXXXXX)
+TMP=$(mktemp -d -t graph-resolve-args.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 
 export HOME="$TMP"

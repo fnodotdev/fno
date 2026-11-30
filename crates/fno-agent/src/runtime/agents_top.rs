@@ -485,7 +485,9 @@ fn worker_rows(
                 .map(|i| &rows[i])
                 .or_else(|| w.session_id.as_deref().and_then(|s| by_session.get(s).copied()));
             let probe = truth.get(&truth_handle(w, entry));
-            let progress = entry.map(|e| {
+            // No registry row means no live fleet row to read progress from:
+            // say so, so a lead never reads an old line as a working worker.
+            let progress = Some(entry.map_or("no-live-row", |e| {
                 crate::daemon::list_rows::progress_from_truth(
                     probe,
                     outcome,
@@ -493,7 +495,7 @@ fn worker_rows(
                     e.route_settings_path.as_deref(),
                 )
                 .0
-            });
+            }));
             // The registry name the row joins wins over the roster short id,
             // so a claude bg worker reads as its name, not its handle.
             let display = entry
@@ -534,6 +536,7 @@ fn worker_rows(
                 "stored_status": w.stored_status,
                 "status_basis": w.status_basis,
                 "progress": progress,
+                "progress_age_s": entry.and(probe).and_then(|p| p.last_activity_age_s),
                 "reach": opt_str(probe.and_then(|p| p.reachability.as_deref())),
                 "reach_basis": opt_str(probe.and_then(|p| p.basis.as_deref())),
                 // The session's claim or graph row first, the registry row's
@@ -609,6 +612,16 @@ fn denied_cell(d: &Value) -> String {
     match (t["permission_denied"].as_u64(), t["user_rejected"].as_u64()) {
         (Some(a), Some(b)) => (a + b).to_string(),
         _ => "-".into(),
+    }
+}
+
+/// The PROGRESS cell: the word plus the age of the reading it came from, so a
+/// stale reading shows its age instead of reading as current.
+fn progress_cell(r: &Value) -> String {
+    let word = cell(&r["progress"]);
+    match r["progress_age_s"].as_f64() {
+        Some(age) => format!("{word} {}", crate::claims::fmt_age_s(age as i64)),
+        None => word,
     }
 }
 
@@ -1196,7 +1209,7 @@ pub fn render(p: &Value) -> String {
             cell(&r["pid"]),
             cell(&r["rss_mb"]),
             cell(&r["node"]),
-            cell(&r["progress"]),
+            progress_cell(r),
             cell(&r["reach"]),
             denied_cell(&r["denied"]),
             last_turn_cell(&r["last_turn"]),

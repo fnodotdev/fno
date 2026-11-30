@@ -1143,7 +1143,9 @@ use meter::spawn_meter_sampler;
 
 mod confirm;
 
-pub(crate) use confirm::{remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX};
+pub(crate) use confirm::{
+    arm_tab_close_confirm, remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX,
+};
 
 // The needs overlay's projection + render, moved out of this file (file
 // budget); the feed overlay answers its own question from its own module and
@@ -3586,6 +3588,9 @@ async fn attach_and_run(
         org_board::maybe_kick(&mut view, &org_tx);
         messages_view::maybe_kick(&mut view, &messages_tx);
         bell::maybe_kick(&mut view, &bell_tx);
+        // Busy mode shows the decisions side panel: the gate runs beside
+        // the kick, every frame.
+        bell::apply_busy_gate(&mut view);
         // a queued board write command runs off the UI loop too.
         if let Some(action) = view
             .backlog_board
