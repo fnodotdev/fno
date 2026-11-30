@@ -196,6 +196,7 @@ pub(super) fn render_prune_json(
     unreachable: &[tab_prune::UnreachableSession],
     notice: Option<&str>,
     reload: &ReloadOutcome,
+    stops: &[super::orphan_app::OrphanStop],
 ) {
     let pruned: Vec<_> = removed
         .iter()
@@ -261,6 +262,23 @@ pub(super) fn render_prune_json(
             }))
             .collect::<Vec<_>>());
         payload["reload_failed"] = serde_json::json!(reload.failed);
+    }
+    // The orphan rows ride the same key-only-when-present rule as the reload:
+    // a run with no orphan carries no key rather than an empty list that
+    // reads as an evaluated zero.
+    if !stops.is_empty() {
+        payload["orphan_apps"] = serde_json::json!(stops
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "session": s.orphan.session,
+                    "pid": s.orphan.pid,
+                    "age_secs": s.orphan.age_secs,
+                    "stopped": s.how.stopped(),
+                    "how": s.how.word(),
+                })
+            })
+            .collect::<Vec<_>>());
     }
     println!("{payload}");
 }

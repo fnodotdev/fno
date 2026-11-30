@@ -49,7 +49,7 @@ pub(super) fn squad_store_check() -> Check {
     squad_store_verdict(total, orphan)
 }
 
-const SHOT_PIN_REMEDY: &str = "fno mux workspace prune --shot-pins";
+pub(super) const SHOT_PIN_REMEDY: &str = "fno mux workspace prune --shot-pins";
 
 /// The squad-store orphan verdict (US3), pure so the ok/warn/Na rendering
 /// is unit-testable without a store. `total` is the persisted squad count;
@@ -89,7 +89,6 @@ pub(super) fn shot_pin_check() -> Check {
 
 pub(super) fn shot_pin_verdict(squads: &[crate::squad_store::StoredSquad]) -> Check {
     let origins: Vec<&str> = squads
-        .iter()
         .filter(|sq| crate::squad_store::is_shot_pin_squad(sq))
         .flat_map(|sq| sq.origins.iter().map(String::as_str))
         .collect();
