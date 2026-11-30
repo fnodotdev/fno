@@ -1840,11 +1840,8 @@ mod tests {
         );
         let reg = load_registry(&h.registry_json()).unwrap();
         assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
-        let pending = crate::launch_record::pending_for_provider(
-            h.root(),
-            "zai",
-            crate::claims::now_ms(),
-        );
+        let pending =
+            crate::launch_record::pending_for_provider(h.root(), "zai", crate::claims::now_ms());
         assert_eq!(
             pending,
             vec!["wk-serve".to_string()],
