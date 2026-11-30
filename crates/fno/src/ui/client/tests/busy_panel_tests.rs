@@ -1,0 +1,140 @@
+//! The busy-gate family (x-ee5c): busy mode forces the bell notifications
+//! panel open on its Questions tab, an operator close latches the window,
+//! and the gate's own open unwinds on busy-clear. State assertions on
+//! `view.bell`; the rows the Questions tab then renders are the panel's
+//! existing contract, covered by the bell's own tests.
+
+use super::*;
+
+fn busy_view(pane: u64) -> View {
+    let mut view = two_pane_view();
+    view.layout.agents.push(busy_agent_row(pane));
+    view
+}
+
+fn busy_agent_row(pane: u64) -> crate::proto::AgentRow {
+    let mut a = focus_agent(pane);
+    a.dnd = true;
+    a
+}
+
+fn open_question(id: &str) -> crate::needs_overlay::QuestionItem {
+    crate::needs_overlay::QuestionItem {
+        id: id.into(),
+        title: format!("need a ruling: {id}"),
+        state: "open".into(),
+        ..Default::default()
+    }
+}
+
+fn seed_questions(view: &mut View, ids: &[&str]) {
+    view.questions_fold = Some(crate::needs_overlay::QuestionsFold {
+        items: ids.iter().map(|id| open_question(id)).collect(),
+        ..Default::default()
+    });
+}
+
+// AC1-HP: one dnd-armed row and a closed panel - the gate opens it and
+// owns the open.
+#[test]
+fn busy_decisions_panel_busy_row_opens_a_closed_panel() {
+    let mut view = two_pane_view();
+    assert!(!view.bell.open, "the fixture's panel starts closed");
+    view.layout.agents.push(busy_agent_row(11));
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open, "busy mode opens the closed panel");
+    assert!(view.bell.busy_forced, "the gate owns the open");
+}
+
+// AC1-EDGE: no busy row - the gate holds the operator's prior state in
+// both directions.
+#[test]
+fn busy_decisions_panel_clean_layout_moves_nothing() {
+    let mut view = two_pane_view();
+    bell::open(&mut view);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open, "a hand-opened panel stays open");
+    assert!(!view.bell.busy_forced, "the gate does not claim it");
+
+    let mut view = two_pane_view();
+    bell::apply_busy_gate(&mut view);
+    assert!(!view.bell.open, "a closed panel stays closed");
+}
+
+// AC2-HP: a close during busy latches the force-open off for the rest of
+// the window; a fresh busy window opens the panel again.
+#[test]
+fn busy_decisions_panel_operator_close_latches_the_window() {
+    let mut view = busy_view(11);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open);
+    bell::toggle(&mut view);
+    assert!(!view.bell.open, "the operator's close stands");
+    assert!(view.bell.busy_latch, "the dismissal latches");
+    bell::apply_busy_gate(&mut view);
+    assert!(!view.bell.open, "the latch holds for the window");
+    view.layout.agents.clear();
+    bell::apply_busy_gate(&mut view);
+    assert!(
+        !view.bell.busy_latch,
+        "the dismissal lapses with the window"
+    );
+    view.layout.agents.push(busy_agent_row(12));
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open, "a fresh busy window opens the panel again");
+}
+
+// AC2-EDGE: a panel the operator opened by hand before busy armed never
+// moves, in neither direction.
+#[test]
+fn busy_decisions_panel_hand_opened_panel_survives_busy_clear() {
+    let mut view = two_pane_view();
+    bell::open(&mut view);
+    view.layout.agents.push(busy_agent_row(11));
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open);
+    assert!(
+        !view.bell.busy_forced,
+        "the gate does not claim the hand open"
+    );
+    view.layout.agents.clear();
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open, "busy-clear leaves the hand open open");
+}
+
+// The gate's own open unwinds on busy-clear.
+#[test]
+fn busy_decisions_panel_gate_open_unwinds_on_busy_clear() {
+    let mut view = busy_view(11);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open);
+    view.layout.agents.clear();
+    bell::apply_busy_gate(&mut view);
+    assert!(!view.bell.open, "the gate's own open closes again");
+}
+
+// AC3-HP: the gate's force-open lands on Questions when open questions
+// exist.
+#[test]
+fn busy_decisions_panel_force_open_picks_the_questions_tab() {
+    let mut view = busy_view(11);
+    seed_questions(&mut view, &["q-one", "q-two"]);
+    view.bell.tab = Tab::System;
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open);
+    assert_eq!(view.bell.tab, Tab::Questions, "busy reveals the asks");
+}
+
+// AC3-EDGE: with no open questions the operator's tab stands.
+#[test]
+fn busy_decisions_panel_no_open_questions_keeps_the_operator_tab() {
+    let mut view = busy_view(11);
+    seed_questions(&mut view, &["q-done"]);
+    if let Some(fold) = view.questions_fold.as_mut() {
+        fold.items[0].settled = true;
+    }
+    view.bell.tab = Tab::System;
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open);
+    assert_eq!(view.bell.tab, Tab::System, "no open asks, no tab move");
+}

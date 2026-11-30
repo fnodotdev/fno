@@ -46,6 +46,11 @@ pub(crate) struct Panel {
     /// The channel the loop reads, kept so the decisions board can load off
     /// the input thread and answer on it.
     pub(super) tx: Option<Tx>,
+    /// Busy gate (x-ee5c): busy seen last frame, the gate's own open, and
+    /// the operator's dismissal for the current busy window.
+    pub(super) busy_seen: bool,
+    pub(super) busy_forced: bool,
+    pub(super) busy_latch: bool,
 }
 
 /// The generation a decisions-board load answers with; the panel's own
@@ -146,6 +151,9 @@ impl Panel {
             marks: std::collections::BTreeSet::new(),
             audit_only: false,
             tx: None,
+            busy_seen: false,
+            busy_forced: false,
+            busy_latch: false,
         }
     }
 }
@@ -175,6 +183,11 @@ pub(crate) fn open(view: &mut View) -> u64 {
 /// Open the panel on its Decisions tab.
 pub(super) fn open_decisions(view: &mut View) {
     open(view);
+    // An explicit open during a busy window takes the panel from the gate,
+    // same as the toggle: busy-clear leaves it alone.
+    if layout_busy(view) {
+        view.bell.busy_forced = false;
+    }
     show_decisions(view, false);
 }
 
@@ -186,6 +199,11 @@ fn show_decisions(view: &mut View, audit_only: bool) {
 
 pub(crate) fn close(view: &mut View) {
     if view.bell.open {
+        // Every close while a row is busy is an operator's (the toggle, Esc
+        // or a click outside): it dismisses the busy gate for this window.
+        if layout_busy(view) {
+            view.bell.busy_latch = true;
+        }
         view.bell.open = false;
         view.bell.generation = view.bell.generation.wrapping_add(1);
         view.bell.drag_from = None;
@@ -198,6 +216,77 @@ pub(crate) fn toggle(view: &mut View) {
         close(view);
     } else {
         open(view);
+        // An open by hand during a busy window takes the panel from the
+        // gate: busy-clear leaves it where the operator put it.
+        if layout_busy(view) {
+            view.bell.busy_forced = false;
+        }
+    }
+}
+
+/// Busy mode's predicate: any agent row carrying busy state, the same
+/// fields the badges paint - a dnd hold (`[DND]` or `[HELD]`) or held mail
+/// (`[N queued]`). `held_conversation` adds nothing: the hold-store
+/// projection stamps it only beside `dnd` (hold_marks.rs), so every
+/// machine-armed hold already reads through `dnd`.
+fn layout_busy(view: &View) -> bool {
+    view.layout
+        .agents
+        .iter()
+        .any(|a| a.dnd || a.mail_held.unwrap_or(0) > 0)
+}
+
+/// Busy mode shows the decisions side panel (x-ee5c): while a row is busy,
+/// a closed panel opens on its Questions tab when open questions exist.
+/// An operator close during the busy window latches the force-open off
+/// until busy clears, and a panel the gate opened closes again when busy
+/// clears; a panel the operator opened by hand never moves. Runs from the
+/// tick every frame, beside the bell's kick, reading in-memory state only.
+pub(crate) fn apply_busy_gate(view: &mut View) {
+    let busy = layout_busy(view);
+    let was_busy = view.bell.busy_seen;
+    view.bell.busy_seen = busy;
+    if busy {
+        if !was_busy {
+            // A fresh busy window clears the last one's dismissal and
+            // ownership.
+            view.bell.busy_latch = false;
+            view.bell.busy_forced = false;
+        }
+        if view.bell.open || view.bell.busy_latch {
+            // Open by the gate (an earlier frame), open by the operator's
+            // hand, or dismissed for this window: the gate moves nothing.
+            return;
+        }
+        open(view);
+        view.bell.busy_forced = true;
+        pick_busy_tab(view);
+    } else if was_busy {
+        // The busy window ended: the dismissal lapses with it, and only
+        // the gate's own open unwinds.
+        view.bell.busy_latch = false;
+        if view.bell.busy_forced {
+            view.bell.busy_forced = false;
+            if view.bell.open {
+                close(view);
+            }
+        }
+    }
+}
+
+/// The tab a busy force-open lands on: Questions when open questions
+/// exist (the missed asks are what busy mode reveals), the operator's
+/// tab otherwise.
+fn pick_busy_tab(view: &mut View) {
+    let has_open = view
+        .questions_merged()
+        .as_ref()
+        .into_iter()
+        .flat_map(|fold| fold.items.iter())
+        .any(|q| q.state == "open" && !q.settled);
+    if has_open && view.bell.tab != Tab::Questions {
+        view.bell.tab = Tab::Questions;
+        view.bell.selected = 0;
     }
 }
 
