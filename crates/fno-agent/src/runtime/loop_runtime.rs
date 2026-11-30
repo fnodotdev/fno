@@ -1,4 +1,4 @@
-//! Unified loop runtime primitive for target, megawalk, and megatron drivers.
+//! Unified loop runtime primitive for the target driver.
 //!
 //! This module is the generic "walk a queue of units, dispatch sessions,
 //! handle termination" engine. Drivers differ only in their Queue and
