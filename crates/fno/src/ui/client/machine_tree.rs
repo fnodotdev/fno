@@ -732,6 +732,11 @@ mod tests {
             None,
             "a vanished host reads all"
         );
+        assert_eq!(
+            next_machine_filter(Some("u"), &[]),
+            None,
+            "no hosts at all (the pre-read window) reads all"
+        );
     }
 
     #[test]
