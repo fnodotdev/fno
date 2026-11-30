@@ -4130,6 +4130,7 @@ crates/fno-agent/src/gate/loopcheck/bounded_run.rs	clippy::let_underscore_must_u
 crates/fno-agent/src/gate/loopcheck/budget.rs	clippy::too_many_lines	pub(super) fn check_budget(
 crates/fno-agent/src/gate/loopcheck/coverage_classify.rs	clippy::indexing_slicing	data["author_session_id"] = serde_json::json!(author_session_id);
 crates/fno-agent/src/gate/loopcheck/coverage_classify.rs	clippy::indexing_slicing	data["fail_at_head"] = serde_json::json!(true);
+crates/fno-agent/src/gate/loopcheck/coverage_classify.rs	clippy::indexing_slicing	data["min_reviewers_shortfall"] = serde_json::json!(shortfall);
 crates/fno-agent/src/gate/loopcheck/coverage_classify.rs	clippy::indexing_slicing	data["passed_count"] = serde_json::json!(rep.passed_count());
 crates/fno-agent/src/gate/loopcheck/coverage_classify.rs	clippy::indexing_slicing	data["range_tiling"] = serde_json::json!({
 crates/fno-agent/src/gate/loopcheck/coverage_classify.rs	clippy::indexing_slicing	data["repo"] = serde_json::json!(repo);

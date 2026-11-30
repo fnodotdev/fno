@@ -114,6 +114,7 @@ mod tests {
             github_approval_satisfies: true,
             coverage: Coverage::Covered(0),
             verdicts: vec![human_github_approval("bob", false)],
+            min_reviewers_shortfall: None,
         };
         assert_eq!(rep.review_state(), Some(ReviewState::Reviewed));
     }
@@ -128,6 +129,7 @@ mod tests {
             github_approval_satisfies: true,
             coverage: Coverage::Covered(0),
             verdicts: vec![human_github_approval("alice", true)],
+            min_reviewers_shortfall: None,
         };
         assert_eq!(rep.review_state(), Some(ReviewState::Unreviewed));
     }
@@ -171,6 +173,7 @@ mod tests {
                 github_approval_satisfies: false,
                 coverage: Coverage::Covered(usize::from(spent)),
                 verdicts: serde_json::from_value(row["verdicts"].clone()).unwrap(),
+                min_reviewers_shortfall: None,
             };
             let word = rep.review_state_at(spent).map(ReviewState::word);
             assert_eq!(word, row["expected_state"].as_str(), "{}", row["name"]);

@@ -349,6 +349,7 @@ mod tests {
                 github_approval_satisfies: false,
                 coverage: Coverage::Covered(0),
                 verdicts: vec![],
+                min_reviewers_shortfall: None,
             },
         }
     }
