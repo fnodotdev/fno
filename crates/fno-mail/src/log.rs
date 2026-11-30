@@ -151,8 +151,8 @@ pub struct BusRowLite {
 /// segment warns whole, and a row newer than the supported envelope version
 /// warns and skips. Readers are lock-free by contract. A stop fire runs this
 /// walk per block boundary to render one session's unread announcements, and
-/// the non-candidate bulk of a large bus never builds maps (node x-19dd,
-/// measured 2026-11-30).
+/// the non-candidate bulk of a large bus never builds maps (measured
+/// 2026-11-30 from the hook latency log).
 pub fn scan_bus_rows(
     live: &Path,
     materialize: impl Fn(&BusRowLite) -> bool,

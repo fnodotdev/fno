@@ -186,8 +186,8 @@ impl AnnounceStore {
 /// The announce scan of one journal: the announce-kind rows a render needs,
 /// fully parsed and ts-sorted, plus every readable row's id in bus order for
 /// the cursor prune. The two-phase parse keeps the non-announce bulk of a
-/// large bus as lite rows (node x-19dd, measured 2026-11-30): a stop fire
-/// reads this per block boundary.
+/// large bus as lite rows (measured 2026-11-30 from the hook latency log): a
+/// stop fire reads this per block boundary.
 pub(crate) struct AnnounceScan {
     pub rows: Vec<Value>,
     pub ids: Vec<String>,

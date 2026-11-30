@@ -1076,7 +1076,7 @@ fn latency_stop_target_working() {
 /// is the bound the 2026-11-30 cut exists to pin: the loop-check fire
 /// history went session-scoped and the announce bus read went two-phase
 /// because materializing the whole store and bus per fire was most of the
-/// stop hook's wall time (node x-19dd).
+/// stop hook's wall time (measured 2026-11-30 from the hook latency log).
 #[test]
 #[ignore]
 fn latency_stop_target_working_large_state() {

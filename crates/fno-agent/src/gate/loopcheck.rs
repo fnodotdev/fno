@@ -2357,9 +2357,12 @@ pub(crate) fn decide_with_payload(
                             hold_journals.push(home_journal);
                         }
                     }
+                    // held_gate reads the joined session rows; the join is
+                    // bounded by the newest-200 window the history carries.
+                    let held_rows = fires.as_ref().map(|f| f.newest_first.join("\n"));
                     match held_refusal::held_gate(
                         &hold_journals,
-                        fire_rows.as_deref(),
+                        held_rows.as_deref(),
                         &session_id,
                         node,
                         now,

@@ -2191,10 +2191,14 @@ fn session_row_sql(
         placeholders.push("?".to_string());
     }
     args.push(Box::new(session_id.to_string()));
-    let where_sql = format!(
-        " WHERE type IN ({}) AND session_id = ? AND reject_reason IS NULL",
-        placeholders.join(", ")
-    );
+    // An empty type set filters by session alone; `type IN ()` is a syntax
+    // error, not an empty match.
+    let type_clause = if placeholders.is_empty() {
+        String::new()
+    } else {
+        format!("type IN ({}) AND ", placeholders.join(", "))
+    };
+    let where_sql = format!(" WHERE {type_clause}session_id = ? AND reject_reason IS NULL",);
     let sql = match tail_order {
         Some(order) => format!(
             "{select_from} WHERE seq IN (SELECT seq FROM events{where_sql}{order}) ORDER BY seq"

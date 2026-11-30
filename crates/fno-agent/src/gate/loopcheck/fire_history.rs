@@ -40,7 +40,7 @@ pub(super) fn min_fire_gap_secs() -> i64 {
 /// once, through the `events_session_id` index, so the cost stays
 /// O(this session's fires) however long the journal grows - materializing
 /// every row of the type per fire was most of the stop hook's wall time on a
-/// busy machine (measured 2026-11-30, node x-19dd). None when the store
+/// busy machine (measured 2026-11-30 from the hook latency log). None when the store
 /// cannot be read.
 pub(super) struct SessionFires {
     pub total: u64,
@@ -422,8 +422,8 @@ pub(super) fn woke_since_last_fire(journal: &Path, session_id: &str) -> bool {
 /// The envelope ts of this session's newest committed row of one type, or
 /// None when the journal is unreadable or holds none of that type: the one
 /// lookup the wake-grace ordering reads, through the same indexed
-/// session-scoped reader as the fire history (node x-19dd, measured
-/// 2026-11-30).
+/// session-scoped reader as the fire history (measured 2026-11-30 from the
+/// hook latency log).
 fn newest_session_ts(journal: &Path, session_id: &str, ty: &str) -> Option<String> {
     crate::event_store::import_all(journal).ok()?;
     #[derive(serde::Deserialize, Default)]
