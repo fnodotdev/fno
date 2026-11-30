@@ -112,7 +112,7 @@ fn guest_refs_survive_a_server_restart() {
         .session
         .squads
         .iter()
-        .find(|s| s.name == "review")
+        .find(|s| s.name.as_deref() == Some("review"))
         .map(|s| s.id)
         .expect("the review workspace restores");
     assert_eq!(
