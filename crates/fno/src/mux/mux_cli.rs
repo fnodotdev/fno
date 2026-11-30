@@ -59,7 +59,6 @@ use std::time::{Duration, Instant};
 use crate::server::lifecycle_target;
 use crate::server::lifecycle_target::pane_table_host;
 
-pub(crate) use crate::mux_rows::{pid_from_sidecar, read_wire_version};
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
@@ -80,7 +79,9 @@ pub use crate::cli_args::{BlockAnnotateArgs, BlockPipeArgs, MuxCommon};
 mod block_args;
 pub mod kill_policy;
 mod pane_args;
+mod pane_host_list;
 mod pane_keeper_list;
+mod session_ls;
 use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
 use pane_args::resolve_run_cwd;
@@ -94,7 +95,7 @@ pub use server_axis::{
 };
 
 /// What one socket probe learned.
-enum Probe {
+pub(crate) enum Probe {
     /// The server answered `Query`.
     Live {
         clients: u32,
@@ -165,183 +166,12 @@ fn probe(sock: &Path) -> Probe {
     Probe::Unqueryable
 }
 
-/// One enumerated session: its name and what a probe learned. Shared by
-/// `ls` and the pre-attach picker (Locked 8) so both see the same live/stale
-/// verdict from the same code.
-struct SessionRow {
-    name: String,
-    probe: Probe,
-    /// The wire version the server stamped in its `.ver` sidecar, or
-    /// `None` when absent (a pre-sidecar server, i.e. an older build). Only
-    /// meaningful for a `Live` row.
-    wire_version: Option<u32>,
-}
-
-impl SessionRow {
-    fn is_live(&self) -> bool {
-        matches!(self.probe, Probe::Live { .. })
-    }
-
-    /// A LIVE server this client cannot attach to. Floor-admitting
-    /// binaries ([`proto::FLOOR_SINCE_PROTO`] and newer) accept any client at
-    /// or above their floor, so a sidecar at or above that generation is
-    /// compatible, including a newer server. Older sidecars predate the
-    /// floor: those binaries gate attach with `client_proto == PROTO_VERSION`
-    /// and refuse this client outright, so they read as stale (spared while
-    /// they hold panes, auto-healed when pane-less). A missing sidecar
-    /// (`None`) also predates the floor. Non-live rows are never "wire
-    /// stale" (they are dead/wedged).
-    fn wire_stale(&self) -> bool {
-        self.is_live()
-            && self
-                .wire_version
-                .is_none_or(|version| version < proto::FLOOR_SINCE_PROTO)
-    }
-}
-
-/// Enumerate `*.sock` stems in the mux dir, sorted. `Err` is an unreadable dir
-/// the caller must distinguish from "no sessions" (a permissions/IO error must
-/// never read as empty); `NotFound` returns an empty list (no session ever
-/// started here, AC6-FR). A graph keeper's `<graph>.store.sock` sibling is never a session: probing it with a mux frame reads as unreachable and poisons the fold (the e2e sandboxes put the graph inside the mux dir). Shared by `ls`/picker, `doctor` and the sweep so all see the same session set, and each heals a dead server's leftover files ([`dead_session::heal_if_dead`]).
-fn session_names() -> Result<Vec<String>, String> {
-    let dir = proto::mux_dir();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let p = e.path();
-            let is_session = p.extension().and_then(|x| x.to_str()) == Some("sock")
-                && !p.to_string_lossy().ends_with(".store.sock");
-            let name = p.file_stem()?.to_string_lossy().into_owned();
-            (is_session && !dead_session::heal_if_dead(&name, &p)).then_some(name)
-        })
-        .collect();
-    names.sort();
-    Ok(names)
-}
-
-/// Enumerate sessions and probe each (`Query`/`Info`) for the live/stale verdict
-/// `ls` and the picker render.
-fn session_rows() -> Result<Vec<SessionRow>, String> {
-    let dir = proto::mux_dir();
-    Ok(session_names()?
-        .into_iter()
-        .map(|name| {
-            let sock = dir.join(format!("{name}.sock"));
-            let probe = probe(&sock);
-            let wire_version = read_wire_version(&sock);
-            SessionRow {
-                name,
-                probe,
-                wire_version,
-            }
-        })
-        .collect())
-}
-
-/// One `fno mux ls --json` row. The `state` string is the stable contract
-/// `fno agent restart --mux` reads (a `wedged` row is what makes restart report a
-/// non-zero exit); a wedged row also carries its `log` path so the operator can
-/// find the stuck server. Pure, so the state contract is unit-testable.
-fn session_row_json(row: &SessionRow) -> serde_json::Value {
-    let stale = row.wire_stale();
-    let SessionRow {
-        name,
-        probe,
-        wire_version,
-    } = row;
-    match probe {
-        Probe::Live {
-            clients,
-            squads,
-            panes,
-        } => serde_json::json!({
-            "session": name, "state": "live",
-            "clients": clients, "squads": squads, "panes": panes,
-            // `stale` = live but on a wire this client cannot attach
-            // to. Restart policy may auto-restart a pane-less server, but
-            // spares live-pane servers. `wire_version` is null for a
-            // pre-sidecar (older) server.
-            "stale": stale, "wire_version": wire_version,
-            // change 4: the census classifies the mux server's build
-            // from this pid; null when the sidecar is absent or unparseable.
-            "pid": pid_from_sidecar(name),
-        }),
-        Probe::Unqueryable => serde_json::json!({ "session": name, "state": "unqueryable" }),
-        Probe::Wedged => {
-            let log = proto::socket_path(name)
-                .map(|p| p.with_extension("log").display().to_string())
-                .unwrap_or_default();
-            serde_json::json!({ "session": name, "state": "wedged", "log": log })
-        }
-        Probe::Stale => serde_json::json!({ "session": name, "state": "stale" }),
-        Probe::Unprobeable(e) => {
-            serde_json::json!({ "session": name, "state": "unprobeable", "error": e })
-        }
-    }
-}
-
-/// `fno mux ls`: one row per `*.sock` in the mux dir. A proven-dead session
-/// is healed away first; a stale row left is one that proof refused. Exits 0
-/// even when every row is stale or unqueryable; only "no sessions" is
-/// distinguishable by text, not exit code, so scripts can `grep`.
-pub fn ls(json: bool) -> i32 {
-    let rows = match session_rows() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("fno: {e}");
-            return EXIT_ERROR;
-        }
-    };
-    // Any config warning recorded during resolution reaches stderr via
-    // main.rs's exit_mux wrapper, which covers every non-TUI mux command.
-    if json {
-        // Stable per-row envelope: `state` is always present; live rows carry
-        // the counts. An empty listing is `[]` (never the "no sessions" prose).
-        let arr: Vec<_> = rows.iter().map(session_row_json).collect();
-        println!("{}", serde_json::Value::Array(arr));
-        return EXIT_OK;
-    }
-    if rows.is_empty() {
-        println!("no sessions");
-        return EXIT_OK;
-    }
-    for row in &rows {
-        let stale = row.wire_stale();
-        let SessionRow { name, probe, .. } = row;
-        match probe {
-            Probe::Live {
-                clients,
-                squads,
-                panes,
-            } => {
-                // An incompatible live server is flagged with the fix
-                // that actually applies: plain restart auto-heals a pane-less
-                // one; a server holding panes needs the --mux lever.
-                let tail = if stale {
-                    if *panes > 0 {
-                        " [incompatible wire - spared; `fno agent restart --mux` restarts it]"
-                    } else {
-                        " [incompatible wire - `fno agent restart` auto-heals it]"
-                    }
-                } else {
-                    ""
-                };
-                println!("{name}: {clients} clients, {squads} workspaces, {panes} panes{tail}")
-            }
-            probe => {
-                if let Some(text) = tab_prune::row_text(name, probe) {
-                    println!("{text}");
-                }
-            }
-        }
-    }
-    EXIT_OK
-}
+// The session-listing cluster moved to session_ls (file-budget: mux_cli.rs
+// is over the 5,000-line cap and shrink-only). The re-exports keep every
+// existing caller path working: main.rs, the sibling modules that glob
+// super::*, and the tests.
+pub use session_ls::ls;
+pub(crate) use session_ls::{session_names, session_row_json, session_rows, SessionRow};
 
 // ---------------------------------------------------------------------------
 // Pre-attach session picker (US5, Locked 8)
@@ -2028,6 +1858,11 @@ pub enum PaneCmd {
         /// `--fno-id <id>`: filter the listing to panes hosting this
         /// fno session id (client-side over `PaneInfo.fno_id`).
         fno_id: Option<String>,
+        /// `--all`: the host-wide list. Every session's server is asked
+        /// for its pane table, and a session whose server did not answer
+        /// falls back to its keeper sockets. No session resolves, because
+        /// the answer must cover panes whose server is dead.
+        all: bool,
     },
     Read {
         pane: u64,
@@ -2191,6 +2026,16 @@ pub fn pane(op: crate::cli_args::PaneOp, env_session: Option<&str>) -> i32 {
     // survived the server's death - so it never touches session resolution.
     if let PaneCmd::KeeperList { json, stale_after } = parsed.cmd {
         return pane_keeper_list(json, stale_after);
+    }
+    // The host-wide list answers for panes whose server is DEAD, so it
+    // fans out itself and never resolves a host session - the same
+    // no-server early return the keeper read above uses.
+    if let PaneCmd::Ls { all: true, fno_id } = parsed.cmd {
+        return pane_host_list::pane_host_list(
+            parsed.json,
+            fno_id.as_deref(),
+            parsed.session.as_deref(),
+        );
     }
     // focus by selector or picker resolves the HOST session from the
     // registry row: FNO_SESSION names the session you sit in, not the one the
@@ -3447,7 +3292,7 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
     // `pane ls --fno-id` filters the listing client-side over the
     // reply's PaneInfo.fno_id, so capture the filter before `cmd` is consumed.
     let ls_fno_id = match &cmd {
-        PaneCmd::Ls { fno_id } => fno_id.clone(),
+        PaneCmd::Ls { fno_id, .. } => fno_id.clone(),
         _ => None,
     };
     // `pane run` self-spawns a server for a script-only session (AC1-EDGE);
@@ -4992,48 +4837,6 @@ mod tests {
 
     // -- pre-attach picker (US5) -------------------------------------------
 
-    fn live(name: &str) -> SessionRow {
-        SessionRow {
-            name: name.into(),
-            probe: Probe::Live {
-                clients: 1,
-                squads: 2,
-                panes: 3,
-            },
-            // A live server on the current wire (not stale).
-            wire_version: Some(proto::PROTO_VERSION),
-        }
-    }
-
-    fn stale(name: &str) -> SessionRow {
-        SessionRow {
-            name: name.into(),
-            probe: Probe::Stale,
-            wire_version: None,
-        }
-    }
-
-    fn wedged(name: &str) -> SessionRow {
-        SessionRow {
-            name: name.into(),
-            probe: Probe::Wedged,
-            wire_version: None,
-        }
-    }
-
-    #[test]
-    fn mux_ls_json_state_contract() {
-        // The `state` string is the contract `fno agent restart --mux` reads; a wedged
-        // row is what flips restart to a non-zero exit, split from the
-        // (still-live) unqueryable old-build row.
-        assert_eq!(session_row_json(&live("s"))["state"], "live");
-        assert_eq!(session_row_json(&stale("s"))["state"], "stale");
-        let w = session_row_json(&wedged("s"));
-        assert_eq!(w["state"], "wedged");
-        assert!(w.get("log").is_some(), "a wedged row carries its log path");
-        // A wedged row is NOT live: it must never be auto-attached.
-        assert!(!wedged("s").is_live());
-    }
     #[test]
     fn mux_pick_key_decoding() {
         let mut esc = Vec::new();
@@ -5074,6 +4877,26 @@ mod tests {
             pick_keys_from_read(&mut esc, b"\x1bx"),
             vec![PickKey::Esc, PickKey::Char(b'x')]
         );
+    }
+    // SessionRow fixtures for the picker tests below; the definitions moved
+    // to session_ls with the listing, and these tests kept their own copies.
+    fn live(name: &str) -> SessionRow {
+        SessionRow {
+            name: name.into(),
+            probe: Probe::Live {
+                clients: 1,
+                squads: 2,
+                panes: 3,
+            },
+            wire_version: None,
+        }
+    }
+    fn stale(name: &str) -> SessionRow {
+        SessionRow {
+            name: name.into(),
+            probe: Probe::Stale,
+            wire_version: None,
+        }
     }
     #[test]
     fn mux_picker_enter_attaches_live_bells_on_stale() {
@@ -5261,7 +5084,10 @@ mod tests {
             ParsedPane {
                 session: None,
                 json: false,
-                cmd: PaneCmd::Ls { fno_id: None }
+                cmd: PaneCmd::Ls {
+                    fno_id: None,
+                    all: false
+                }
             }
         );
         assert_eq!(
@@ -5360,8 +5186,19 @@ mod tests {
                 .cmd,
             PaneCmd::Ls {
                 fno_id: Some("abc123".into()),
+                all: false,
             }
         );
+        // AC: `--all` parses on ls; on any other pane command it is a
+        // usage error, so a typo cannot widen the listing silently.
+        assert_eq!(
+            parse_pane_args(&op_of("ls"), &os(&["--all"])).unwrap().cmd,
+            PaneCmd::Ls {
+                fno_id: None,
+                all: true,
+            }
+        );
+        assert!(parse_pane_args(&op_of("send"), &os(&["5", "--text", "x", "--all"])).is_err());
 
         // AC2-HP: `run --tab id:10 --at 2 --split down -- <argv>`.
         let p = parse_pane_args(
