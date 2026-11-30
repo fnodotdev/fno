@@ -35,10 +35,9 @@ pub(crate) mod completion;
 pub use crate::shell_init::shell_init;
 mod graft_slot;
 mod harness_command;
-mod selector;
 
-pub(crate) use selector::{registry_rows_or, resolve_node_tier, resolve_selector, Resolution};
-use selector::{resolve_row_or_location, resolve_row_or_print};
+pub(crate) mod selector;
+use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
 
 mod pane_prepare;
 mod pane_shot;

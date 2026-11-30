@@ -162,8 +162,11 @@ fn collapse(tier: Vec<&RegistryAgent>, now: u64) -> Resolution {
         .iter()
         .find(|a| !a.exited && a.mux.is_some())
         .or_else(|| tier.iter().find(|a| a.mux.is_some()))
-        .unwrap_or(&tier[0]);
-    Resolution::Found(Box::new((*row).clone()))
+        .or_else(|| tier.first().copied());
+    let Some(row) = row else {
+        return Resolution::NotFound;
+    };
+    Resolution::Found(Box::new(row.clone()))
 }
 
 /// The refusal listing: one line per candidate.
@@ -419,12 +422,19 @@ fn node_tier_resolve(
     now: u64,
 ) -> Option<NodeTier> {
     let node = match match_nodes(selector, nodes) {
-        NodeMatch::One(idx) => &nodes[idx],
+        NodeMatch::One(idx) => nodes.get(idx),
         NodeMatch::Many(idxs) => {
-            let lines = idxs.iter().map(|i| node_line(&nodes[*i])).collect();
+            let lines = idxs
+                .iter()
+                .filter_map(|i| nodes.get(*i))
+                .map(node_line)
+                .collect();
             return Some(NodeTier::NodeAmbiguous(lines));
         }
         NodeMatch::None => return None,
+    };
+    let Some(node) = node else {
+        return None;
     };
     let mut ids: Vec<String> = Vec::new();
     if let Some(holder) = claims.get(&node.id) {
@@ -522,6 +532,15 @@ fn claim_sessions_bounded() -> Option<HashMap<String, String>> {
     node_claim_sessions(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The sweep document, typed just enough to reach its claim rows. A missing
+/// array parses as empty, which joins nothing - the honest read of an
+/// unexpected shape.
+#[derive(serde::Deserialize)]
+struct ClaimSweep {
+    #[serde(default)]
+    claims: Vec<serde_json::Value>,
+}
+
 /// One row of `fno-agent claim sweep --json`, typed for the one join the
 /// node tier needs. Rows that fail to parse as this shape drop, the same
 /// skip semantics the Value-based reader had.
@@ -537,10 +556,9 @@ struct ClaimRow {
 /// claims with a session_id count; every other row drops. Exported for the
 /// tests only through the test mod's `use super::*`.
 fn node_claim_sessions(stdout: &str) -> Option<HashMap<String, String>> {
-    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
-    let rows: Vec<serde_json::Value> = serde_json::from_value(v["claims"].clone()).ok()?;
+    let sweep: ClaimSweep = serde_json::from_str(stdout.trim()).ok()?;
     let mut map = HashMap::new();
-    for row in &rows {
+    for row in &sweep.claims {
         let Ok(c) = serde_json::from_value::<ClaimRow>(row.clone()) else {
             continue;
         };
@@ -761,9 +779,13 @@ mod tests {
             Some(NodeTier::NodeAmbiguous(lines)) => {
                 assert_eq!(lines.len(), 3);
                 assert!(lines.iter().all(|l| l.contains("  x-a00")));
-                assert!(lines[0].contains("pane-gate-one"));
-                assert!(lines[1].contains("pane-gate-two"));
-                assert!(lines[2].contains("pane-gate-three"));
+                for (line, slug) in
+                    lines
+                        .iter()
+                        .zip(["pane-gate-one", "pane-gate-two", "pane-gate-three"])
+                {
+                    assert!(line.contains(slug), "line {line} names {slug}");
+                }
             }
             other => panic!("expected NodeAmbiguous, got {other:?}"),
         }
@@ -823,7 +845,8 @@ mod tests {
             {"key":"node:x-00fdd","state":"live"}
         ]}"#;
         let map = node_claim_sessions(stdout).expect("sweep json parses");
-        assert_eq!(map["x-00faa"], "3809a1");
+        const KEY: &str = "x-00faa";
+        assert_eq!(map.get(KEY).map(String::as_str), Some("3809a1"));
         assert!(!map.contains_key("x-00fbb"));
         assert!(!map.contains_key("x-00fcc"));
         assert!(!map.contains_key("x-00fdd"));
