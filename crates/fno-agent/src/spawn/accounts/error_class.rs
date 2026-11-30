@@ -399,6 +399,7 @@ pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>
     // With its own offset the stamp resolves standalone; without one it
     // follows the naive rules' zone discipline and surfaces unparsed when no
     // zone is known.
+    let mut unparsed: Option<String> = None;
     let clock_re = regex(
         &CLOCK,
         r"(?i)\bresets?\b[:\s]+(?:at\s+|by\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([+-]\d{2}(?::?\d{2})?))?",
@@ -408,7 +409,6 @@ pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>
         .find(|c| clock_parts(c).is_some())
     {
         let (h, m, s) = clock_parts(c).expect("validated by find");
-        let stamp = c.get(0).unwrap().as_str().to_string();
         let resolved = match c.get(4) {
             Some(off) => offset_seconds(off.as_str())
                 .and_then(|off_s| fixed_offset_reset_epoch(now, off_s, h, m, s)),
@@ -416,13 +416,16 @@ pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>
                 .filter(|tz| !tz.is_empty())
                 .and_then(|tz| zoned_reset_epoch(now, tz, h, m, s)),
         };
-        return match sane(resolved) {
-            Some(epoch) => (Some(epoch), None),
-            None => (None, Some(stamp)),
-        };
+        if let Some(epoch) = sane(resolved) {
+            return (Some(epoch), None);
+        }
+        // An unresolvable clock falls through to the dated rules below, so a
+        // body carrying both shapes still parses the dated one. With no date
+        // either, the clock match is the unparsed name the caller sees.
+        unparsed = Some(c.get(0).unwrap().as_str().to_string());
     }
     let Some(m) = regex(&NAIVE, stamp!()).find(body) else {
-        return (None, None);
+        return (None, unparsed);
     };
     let stamp = m.as_str().to_string();
     let resolved = tz.filter(|tz| !tz.is_empty()).and_then(|tz| {
