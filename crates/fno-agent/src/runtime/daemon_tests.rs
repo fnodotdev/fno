@@ -1058,6 +1058,7 @@ pub(super) fn seed_stream_row(home: &AgentsHome, name: &str, short_id: &str) {
 
 #[test]
 fn list_row_key_set_matches_shared_contract() {
+    assert_dnd_follows_the_hold_store();
     const CONTRACT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/agents-list-row.json"
@@ -1470,8 +1471,7 @@ fn handle_report_stores_on_matching_row() {
 /// The list row says DND only for a live user hold or the mail-only
 /// capability. A machine-armed conversation hold is its own key, and a
 /// nonzero `mail_held` queue count alone reads as neither.
-#[test]
-fn list_row_dnd_follows_the_hold_store() {
+fn assert_dnd_follows_the_hold_store() {
     use fno_mail::hold::{Hold, SetBy};
     const SID: &str = "e6f78b98-e594-47ed-ad81-84f8a78b8bb7";
     let list = |home: &AgentsHome| {
