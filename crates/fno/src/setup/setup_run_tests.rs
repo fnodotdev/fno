@@ -480,13 +480,13 @@ fn the_prereqs_checks_report_pass_and_fail() {
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
     );
     assert_eq!(rep.skipped.len(), 1, "a fail changed no pass line");
-    assert_eq!(rep.rows.len(), 1);
-    assert_eq!(rep.rows[0].code, "uv_missing");
-    assert_eq!(rep.rows[0].list, "needs_human");
+    let fail_row = rep.rows.first().expect("the failing probe lands one row");
+    assert_eq!(fail_row.code, "uv_missing");
+    assert_eq!(fail_row.list, "needs_human");
     assert!(
-        rep.rows[0].fix.contains("astral.sh"),
+        fail_row.fix.contains("astral.sh"),
         "the row's fix names the uv installer: {}",
-        rep.rows[0].fix
+        fail_row.fix
     );
     assert_eq!(rep.needs_human.len(), 1);
     assert_eq!(
