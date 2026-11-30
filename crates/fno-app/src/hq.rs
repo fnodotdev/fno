@@ -68,7 +68,7 @@ pub async fn read(
         fno::needs_overlay::mine_now(),
         gather,
     );
-    let measured_at = tokio::Utc::now().timestamp().max(0) as u64;
+    let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     board.record(fleet, questions, mine, &backlog, measured_at, agents);
     backlog
 }

@@ -723,6 +723,8 @@ fn router(state: AppState) -> Router {
         .route("/hq/model.json", get(hq_model))
         .route("/hq/decisions.json", get(hq_decisions))
         .route("/hq/answer/{id}", post(hq_answer))
+        .route("/hq/mine.json", get(hq_mine))
+        .route("/hq/mine/look", post(hq_mine_look))
         .route("/hq/mine/do", post(hq_mine_do))
         .route("/command", get(command_redirect))
         .route("/command/model.json", get(command_model_redirect))
@@ -1975,7 +1977,7 @@ async fn hq_mine_do(
     if let Err(msg) = crate::web_answer::same_origin(&headers) {
         return plain_status(StatusCode::FORBIDDEN, msg);
     }
-    let Json(body) = match body {
+    let body = match body {
         Ok(Json(b)) => b,
         Err(_) => return plain_status(
             StatusCode::BAD_REQUEST,
@@ -3475,7 +3477,7 @@ console.log("backlog page helpers: 18 cases ok");
         let none = backlog_model::Inputs::default();
         hq.board()
             .await
-            .record(Ok(fleet), Err("x".into()), &none, 1, &[]);
+            .record(Ok(fleet), Err("x".into()), None, &none, 1, &[]);
         hq.first.set(()).unwrap();
         let state = AppState {
             tx,
@@ -3547,7 +3549,7 @@ console.log("backlog page helpers: 18 cases ok");
         let none = backlog_model::Inputs::default();
         hq.board()
             .await
-            .record(Ok(fleet), Err("x".into()), &none, 1, &[]);
+            .record(Ok(fleet), Err("x".into()), None, &none, 1, &[]);
         hq.first.set(()).unwrap();
         let state = AppState {
             tx,
@@ -4271,6 +4273,12 @@ console.log("backlog page helpers: 18 cases ok");
                 ]}
             ]})),
             Err("the test seeds no questions".into()),
+            Some(vec![crate::needs_overlay::MineItem {
+                n: 5,
+                text: "private row".into(),
+                done: false,
+                node: None,
+            }]),
             &inputs,
             0,
             &[],
@@ -4295,6 +4303,10 @@ console.log("backlog page helpers: 18 cases ok");
             reply.contains("\"x-oth\""),
             "star invite reads whole: {reply}"
         );
+        assert!(
+            reply.contains("private row"),
+            "the star invite reads the operator lane whole: {reply}"
+        );
         let reply = get(addr, "ann@example.com").await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         let body = reply.split("\r\n\r\n").nth(1).unwrap_or_default();
@@ -4306,6 +4318,10 @@ console.log("backlog page helpers: 18 cases ok");
         );
         assert!(reply.contains("\"x-hq1\""), "{reply}");
         assert!(!reply.contains("\"x-oth\""), "{reply}");
+        assert!(
+            !reply.contains("private row"),
+            "a scoped viewer reads none of the operator lane: {reply}"
+        );
         server.abort();
     }
 
