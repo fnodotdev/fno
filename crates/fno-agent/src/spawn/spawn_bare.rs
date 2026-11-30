@@ -783,8 +783,8 @@ fn render_node_seed(
 
 /// The launch dir a node-seeded spawn answers. A tree minted this second is
 /// never in claude's trust store: pointing a checked surface at it
-/// reintroduces the paid-queue trust death the preflight exists to catch
-/// (x-ccde), so a fresh tree on a checked surface launches from the project
+/// reintroduces the paid-queue trust death the preflight exists to catch,
+/// so a fresh tree on a checked surface launches from the project
 /// checkout and the session's own /fno:target run adopts the tree through
 /// target start (the same name-keyed ensure reads created=false reuse).
 /// Every other combination lands in the tree: a reused tree is trusted by
@@ -1731,8 +1731,8 @@ mod tests {
     #[test]
     fn the_launch_dir_decision_table() {
         // Fresh tree on a checked surface: the checkout, never the tree a
-        // trust store has never seen (x-ccde). Every other combination lands
-        // in the tree.
+        // trust store has never seen. Every other combination lands in the
+        // tree.
         let tree = Path::new("/wt/fresh");
         let checkout = Path::new("/repo");
         for (created, checked, expect) in [

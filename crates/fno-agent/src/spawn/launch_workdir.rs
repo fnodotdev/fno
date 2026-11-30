@@ -234,7 +234,7 @@ fn uv_env_path(env: &std::ffi::OsStr) -> PathBuf {
 /// The typed ensure answer the two cwd decisions read: the node's worktree
 /// path and whether THIS ensure call minted it. A tree minted this second is
 /// never in claude's trust store, so the client seam launches a checked
-/// surface from the project checkout instead (x-ccde); the codex lane keeps
+/// surface from the project checkout instead; the codex lane keeps
 /// landing in the tree, which has no trust store to miss it.
 #[derive(Debug)]
 pub struct NodeWorkdir {
