@@ -86,7 +86,13 @@ fn parse_public(tail: &[String]) -> Result<PublicArgs, String> {
                 out.node = Some(other.to_string());
             }
             other if out.text.is_none() => out.text = Some(other.to_string()),
-            other => return Err(format!("unexpected argument {other}")),
+            other => {
+                let node = out.node.as_deref().unwrap_or_default();
+                return Err(format!(
+                    "unexpected argument {other}: `{node}` was read as the node id, and note has no verbs. \
+                     The form is: fno backlog note <id> TEXT (quote the text)"
+                ));
+            }
         }
     }
     Ok(out)
@@ -683,6 +689,14 @@ mod tests {
 
     fn no_lead(_: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
+    }
+
+    #[test]
+    fn a_verb_word_before_the_id_is_refused_with_the_right_form() {
+        let tail: Vec<String> = ["notify", "x-1", "text"].map(String::from).to_vec();
+        let err = parse_public(&tail).err().expect("refused");
+        assert!(err.contains("`notify` was read as the node id"), "{err}");
+        assert!(err.contains("fno backlog note <id> TEXT"), "{err}");
     }
 
     #[test]
