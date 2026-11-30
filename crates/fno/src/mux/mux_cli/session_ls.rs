@@ -6,6 +6,7 @@
 //! super::*, and the tests.
 
 use super::*;
+use crate::mux_rows::{pid_from_sidecar, read_wire_version};
 
 /// One enumerated session: its name and what a probe learned. Shared by
 /// `ls` and the pre-attach picker (Locked 8) so both see the same live/stale

@@ -55,7 +55,6 @@ use std::time::{Duration, Instant};
 use crate::server::lifecycle_target;
 use crate::server::lifecycle_target::pane_table_host;
 
-pub(crate) use crate::mux_rows::{pid_from_sidecar, read_wire_version};
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
@@ -78,6 +77,7 @@ pub mod kill_policy;
 mod pane_args;
 mod pane_host_list;
 mod pane_keeper_list;
+mod session_ls;
 use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
 use pane_args::resolve_run_cwd;

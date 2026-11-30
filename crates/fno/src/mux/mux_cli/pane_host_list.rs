@@ -11,6 +11,7 @@
 //! name). Moved out of mux_cli under the file-budget gate, like the
 //! keeper listing beside it.
 
+use super::pane_keeper_list::keeper_identify_over;
 use super::*;
 use crate::pid::Pid;
 use serde::Serialize;
@@ -198,7 +199,7 @@ fn holder_joins() -> Vec<(String, u64, String)> {
         return Vec::new();
     };
     rows.into_iter()
-        .filter_map(|r| r.pane.map(|(s, p)| (s, p, r.name)))
+        .filter_map(|r| r.mux.map(|(s, p)| (s, p, r.name)))
         .collect()
 }
 
