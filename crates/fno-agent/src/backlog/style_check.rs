@@ -1016,7 +1016,13 @@ pub fn check_cannot_claims(masked: &str) -> Vec<Violation> {
     for line in text.split('\n') {
         for sentence in split_sentences(line) {
             let lowered_sentence = sentence.to_lowercase();
-            let Some(found) = cannot_claim_re().find(&lowered_sentence) else {
+            // A marker inside a hyphenated token is a name, not a claim:
+            // `t-spawn-promote-cannot` is a worker.
+            let Some(found) = cannot_claim_re().find_iter(&lowered_sentence).find(|m| {
+                let before = lowered_sentence[..m.start()].chars().next_back();
+                let after = lowered_sentence[m.end()..].chars().next();
+                !matches!(before, Some('-' | '_' | '/')) && !matches!(after, Some('-' | '_' | '/'))
+            }) else {
                 continue;
             };
             // ends_with on the prefix, never a [start-4..start] slice: the
@@ -2240,6 +2246,13 @@ mod tests {
         // A fenced log quoting a cannot-shaped line is not a claim.
         assert!(!has_unrouted_cannot_claim(
             "```\nerror: cannot read file\n```\nThe build finished green.\n"
+        ));
+        // A worker name that ends in the marker is a name, not a claim.
+        assert!(!has_unrouted_cannot_claim(
+            "Worker t-spawn-promote-cannot finished the node.\n"
+        ));
+        assert!(has_unrouted_cannot_claim(
+            "Worker t-spawn-promote-cannot is idle. Cannot reach it.\n"
         ));
     }
 }

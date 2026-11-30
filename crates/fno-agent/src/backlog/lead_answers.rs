@@ -145,10 +145,11 @@ fn answered_from_pages(pages: &[(String, String)], scope_ids: &BTreeSet<String>)
 pub(crate) fn quiet_reading(
     top: Option<&Value>,
     scope_ids: &BTreeSet<String>,
+    cwd: &Path,
 ) -> Result<Value, String> {
     let payload = top.ok_or("the workers reading failed; quiet workers are unreadable")?;
     let rows_all = payload_workers(payload)?;
-    let quiet = quiet_scope_workers(rows_all, scope_ids);
+    let quiet = quiet_scope_workers(rows_all, scope_ids, quiet_floor_secs(cwd));
     let total = quiet.len();
     let rows: Vec<Value> = quiet
         .into_iter()
@@ -167,10 +168,17 @@ pub(crate) fn quiet_reading(
 fn quiet_scope_workers<'a>(
     workers: &'a [Value],
     scope_ids: &BTreeSet<String>,
+    floor_secs: f64,
 ) -> Vec<(String, String, &'a Value)> {
     let mut rows = Vec::new();
     for w in workers {
         if crate::lead_checkin::s_str(w, "status") != Some("quiet") {
+            continue;
+        }
+        // A worker mid-task goes quiet for a few minutes between tool calls.
+        // An unknown age stays listed: absence of a reading is not activity.
+        let row: QuietRow = serde::Deserialize::deserialize(w).unwrap_or_default();
+        if row.status_age_s.is_some_and(|age| age < floor_secs) {
             continue;
         }
         let Some(name) = crate::lead_checkin::s_str(w, "name") else {
@@ -185,6 +193,18 @@ fn quiet_scope_workers<'a>(
         rows.push((name.to_string(), node, w));
     }
     rows
+}
+
+/// Minutes a worker's last entry must age before the quiet line lists it.
+const DEFAULT_QUIET_MINUTES: u64 = 30;
+
+/// `lead.quiet_worker_minutes` in seconds, default 30 minutes.
+fn quiet_floor_secs(cwd: &Path) -> f64 {
+    let minutes = crate::agents_config::config_value_deep(cwd, &["lead", "quiet_worker_minutes"])
+        .and_then(|v| v.as_integer())
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(DEFAULT_QUIET_MINUTES);
+    (minutes * 60) as f64
 }
 
 /// The two top-row fields a quiet line reads. A lead row carries a role.
@@ -1125,6 +1145,20 @@ mod tests {
         );
         let failed = quiet_line(&worker, || Tail::Unreadable("transcript unreadable".into()));
         assert_eq!(failed, "READER FAILED transcript unreadable");
+        // A worker mid-task is quiet for minutes between tool calls: only
+        // one past the floor lists. An unknown age stays listed.
+        let aged = |name: &str, age: Value| json!({"name": name, "node": "x-9", "status": "quiet", "status_age_s": age});
+        let rows = vec![
+            aged("t-fresh", json!(120.0)),
+            aged("t-stale", json!(2900.0)),
+            aged("t-unknown", Value::Null),
+        ];
+        let scope: BTreeSet<String> = ["x-9".to_string()].into();
+        let listed: Vec<String> = quiet_scope_workers(&rows, &scope, 1800.0)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(listed, ["t-stale", "t-unknown"]);
     }
 
     fn open_page(question_id: &str, team: &str) -> (String, String) {

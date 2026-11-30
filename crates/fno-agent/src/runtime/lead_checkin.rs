@@ -1563,10 +1563,11 @@ fn collect_readings(
     take_reading(&mut readings, beat_started, "quiet_workers", {
         let workers_payload = workers_payload.clone();
         let scope_ids = scope_ids.clone();
+        let cwd = cwd.clone();
         move || {
             let top = workers_payload.as_ref().ok();
             match (top, scope_ids.as_ref()) {
-                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids),
+                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids, &cwd),
                 (None, _) => Err("the workers reading failed; quiet workers are unreadable".into()),
                 (_, Err(e)) => Err(e.clone()),
             }
