@@ -3855,9 +3855,9 @@ fn apply_request_axes(
     }
     if let Some(axes) = axes {
         if let Some(v) = &axes.provider {
-            // Spawn never reaches here with a value (scan refuses the axis
-            // tokens up front); the arm stays a named refusal should the
-            // strip ever regress.
+            // Spawn never reaches here with a value (scan skips the axis
+            // tokens; the tombstone above is the real gate); the arm stays a
+            // named refusal should the strip ever regress.
             if KNOWN_PROVIDERS.contains(&v.as_str()) || v == "agy" || "opencode" == v {
                 return Err(format!("{v} is a harness, not a provider; use --harness {v}").into());
             }
