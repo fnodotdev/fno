@@ -650,6 +650,7 @@ mod tests {
         b.record(
             Err("org unreachable".into()),
             Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
             &Inputs::default(),
             1,
             &[],
