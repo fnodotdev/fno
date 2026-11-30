@@ -1945,8 +1945,9 @@ fn spawn_worker_cwd(params: &Value, substrate: &str) -> Result<(std::path::PathB
         return Ok((std::path::PathBuf::new(), false));
     }
     let caller = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // An explicit --cwd (or the node's worktree, spawn_bare's render)
-    // wins over the node row's recorded checkout, as on the daemon path.
+    // An explicit --cwd (or spawn_bare's render answer: the node's worktree,
+    // or the project checkout for a tree the render found fresh) wins over
+    // the node row's recorded checkout, as on the daemon path.
     let node_cwd = match params.get("cwd") {
         Some(_) => Ok(None),
         None => fno_agent::spawn_cwd::node_cwd_or_refuse(params, &caller),
