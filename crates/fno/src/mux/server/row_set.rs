@@ -387,6 +387,7 @@ impl Core {
                                 a,
                             );
                             AgentRow {
+                                guest_of: Vec::new(),
                                 remote: None,
                                 harness: a.harness.clone(),
                                 model: self.row_model(a),
@@ -496,6 +497,7 @@ impl Core {
                             // pane labels (v22) so the two agree.
                             let e = pane_entry;
                             AgentRow {
+                                guest_of: Vec::new(),
                                 remote: None,
                                 harness: None,
                                 model: None,
@@ -639,6 +641,7 @@ impl Core {
                         a,
                     );
                     out.push(AgentRow {
+                        guest_of: Vec::new(),
                         remote: None,
                         harness: a.harness.clone(),
                         model: self.row_model(a),
@@ -743,6 +746,7 @@ impl Core {
                         a,
                     );
                     out.push(AgentRow {
+                        guest_of: Vec::new(),
                         remote: None,
                         harness: a.harness.clone(),
                         model: self.row_model(a),
@@ -921,6 +925,7 @@ impl Core {
             // still renders (the "every row" wire contract; codex review).
             let cwd_base = cwd_basename(&r.cwd);
             out.push(AgentRow {
+                guest_of: Vec::new(),
                 remote: None,
                 // squads.json records no lane axes (ExternalLifecycle carries
                 // none), so the row renders default-colored.

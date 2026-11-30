@@ -57,6 +57,7 @@ fn agent_hit_resolves_pane_then_attach_then_notice() {
     // dedicated thread pane: one AttachAgent with the thread_pane flag,
     // no placement dialog. The server owns the tier.
     let bg = AgentRow {
+        guest_of: Vec::new(),
         harness: None,
         model: None,
         route: None,
@@ -76,6 +77,7 @@ fn agent_hit_resolves_pane_then_attach_then_notice() {
     // so the reach arm gates on !exited: a dead agent never reaches, it
     // notices.
     let dead = AgentRow {
+        guest_of: Vec::new(),
         harness: None,
         model: None,
         route: None,
@@ -94,6 +96,7 @@ fn agent_hit_resolves_pane_then_attach_then_notice() {
     // A live paneless row with NO attach id reaches BY NAME - the Follow
     // and Locate tiers (the dedicated pane tails or explains).
     let orphan = AgentRow {
+        guest_of: Vec::new(),
         session_input_tokens: None,
         session_output_tokens: None,
         session_cache_read_tokens: None,
@@ -136,6 +139,7 @@ fn agent_hit_resolves_pane_then_attach_then_notice() {
         (AgentNoPaneReason::UnsupportedHarness, "unsupported harness"),
     ] {
         let dead = AgentRow {
+            guest_of: Vec::new(),
             session_input_tokens: None,
             session_output_tokens: None,
             session_cache_read_tokens: None,

@@ -138,6 +138,7 @@ fn agent_row_done_respects_seen_bit() {
     assert_eq!(agent_lattice_state(&unseen), LatticeState::DoneUnseen);
     assert_eq!(lattice_glyph(agent_lattice_state(&unseen)).0, '✓');
     let seen = AgentRow {
+        guest_of: Vec::new(),
         portal: None,
         harness: None,
         model: None,
@@ -161,6 +162,7 @@ fn agent_row_unmeasured_renders_a_distinct_dim_glyph_from_exited() {
     assert_eq!(lattice_glyph(agent_lattice_state(&confirmed_dead)).0, '✗');
 
     let uncorroborated = AgentRow {
+        guest_of: Vec::new(),
         session_input_tokens: None,
         session_output_tokens: None,
         session_cache_read_tokens: None,
@@ -191,6 +193,7 @@ fn agent_row_unmeasured_renders_a_distinct_dim_glyph_from_exited() {
     // at all renders Unmeasured for the absence, which is the new
     // predicate, not the old bug.)
     let live_with_stale_bit = AgentRow {
+        guest_of: Vec::new(),
         session_input_tokens: None,
         session_output_tokens: None,
         session_cache_read_tokens: None,

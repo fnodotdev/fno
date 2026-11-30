@@ -430,6 +430,7 @@ fn sticky_footer_and_the_in_list_new_squad_row_never_paint_twice() {
     let panes = view.layout.panes.clone();
     let agents: Vec<AgentRow> = (0..12)
         .map(|i| AgentRow {
+            guest_of: Vec::new(),
             harness: None,
             model: None,
             route: None,

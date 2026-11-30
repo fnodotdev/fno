@@ -330,6 +330,7 @@ fn remote_row(seat: &Value, host: &str, needs_input: bool) -> AgentRow {
     // machine's own mux reading, forwarded verbatim, so the one typed parse
     // happens here and every other crate stays schema-agnostic.
     AgentRow {
+        guest_of: Vec::new(),
         name: address.clone(),
         harness: text(seat, "harness"),
         route: text(seat, "route"),

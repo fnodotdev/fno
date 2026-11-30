@@ -527,6 +527,7 @@ mod tests {
 
     fn agent(name: &str, node: Option<&str>) -> AgentRow {
         AgentRow {
+            guest_of: Vec::new(),
             name: name.into(),
             node: node.map(str::to_string),
             ..AgentRow::default()
