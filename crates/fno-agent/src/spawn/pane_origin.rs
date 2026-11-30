@@ -193,7 +193,7 @@ mod pane_origin_default_tests {
     #[test]
     fn an_unseatable_provider_never_flips() {
         let mut params = Map::new();
-        apply_pane_origin_default(&mut params, true, false, Some(7));
+        apply_pane_origin_default(&mut params, true, false, || Some(7));
         assert!(!params.contains_key("substrate"));
     }
 }
