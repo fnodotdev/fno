@@ -109,6 +109,13 @@ impl MachineTree {
             view.set_notice("machine filter needs the other machines layer on".into());
             return;
         }
+        // Before the first fleet read lands the cycle knows no hosts; a
+        // press here would read as "back to all" and overwrite the persisted
+        // filter, so it waits instead.
+        if view.machine_tree.bands.is_empty() {
+            view.set_notice("machines: the fleet read has not landed yet".into());
+            return;
+        }
         let hosts: Vec<String> = view
             .machine_tree
             .bands
