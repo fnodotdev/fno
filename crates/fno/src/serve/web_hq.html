@@ -328,7 +328,7 @@ function openQuestion(q) {
   const sec = (title, text) => { const d = el("div", "sec"); d.append(el("h3", null, title), box(text)); return d; };
   const links = el("div", "links");
   // A row with a link offers Open, which opens it, and Copy, which copies
-  // that same link minus the bridge token, never a command. A row with no
+  // that same link (no link carries the bridge token), never a command. A row with no
   // link reads as plain text with no buttons.
   const copyTo = (value, t) => {
     const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(value) : Promise.reject(new Error("no clipboard"));
@@ -348,9 +348,8 @@ function openQuestion(q) {
     if (href) {
       const u = new URL(href, location.href), url = u.href, open = el("a", "lkb", "Open"), copy = el("button", "lkb", "Copy");
       open.href = url;
-      if (u.protocol.startsWith("http")) u.searchParams.delete("t");
-      const shared = u.href;
-      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; }
+      const shared = url;
+      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; if (window.fnoOpen) window.fnoOpen(open); }
       copy.dataset.fno = "copy";
       copy.onclick = () => copyTo(shared, t);
       d.append(open, copy);
@@ -364,19 +363,19 @@ function openQuestion(q) {
   };
   // The asker's live pane deep links to the bridge's own pane view; with no
   // pane here the row says so, and the attach command still shows.
-  if (q.watch_pane != null) row("Watch the session", "pane " + q.watch_pane, (nav ? nav.dataset.base : "./") + "?t=" + encodeURIComponent(token) + "&pane=" + q.watch_pane);
+  if (q.watch_pane != null) row("Watch the session", "pane " + q.watch_pane, (nav ? nav.dataset.base : "./") + "?pane=" + q.watch_pane);
   else row("Watch the session", "session not on this bridge");
   // The session the node came from, apart from the asker above: the live
   // pane when this bridge serves it, else the copyable command or the reason.
   const no = q.node_origin;
   if (no) {
     const what = "came from " + (no.harness || "session") + " " + no.session_id.slice(0, 8);
-    if (no.pane != null) row("Node origin session", what, (nav ? nav.dataset.base : "./") + "?t=" + encodeURIComponent(token) + "&pane=" + no.pane);
+    if (no.pane != null) row("Node origin session", what, (nav ? nav.dataset.base : "./") + "?pane=" + no.pane);
     else row("Node origin session", no.command || (what + (no.reason ? " · " + no.reason : "")), null, no.command);
   }
   const asker = o.name || o.handle;
   if (asker) row("Attach" + (q.host == null ? "" : " on " + q.host), "fno agent session attach " + asker);
-  if (q.node) row("Trace", "trace · " + q.node, (nav ? nav.dataset.base : "./") + "trace?t=" + encodeURIComponent(token) + "&node=" + encodeURIComponent(q.node));
+  if (q.node) row("Trace", "trace · " + q.node, (nav ? nav.dataset.base : "./") + "trace?node=" + encodeURIComponent(q.node));
   const open_sec = el("div", "sec");
   open_sec.append(el("h3", null, "Open"), links);
   document.getElementById("dbody").replaceChildren(...[
@@ -549,13 +548,12 @@ function openSeat(r) {
     t.append(el("b", null, title), el("code", null, code));
     d.append(t);
     if (href) {
-      // Open keeps the bridge token; Copy never carries it, so a pasted
-      // link grants nothing.
+      // No link carries the bridge token, so a pasted link grants nothing;
+      // fnoOpen hands a same-origin tab this tab's token.
       const u = new URL(href, location.href), url = u.href, open = el("a", "lkb", "Open"), copy = el("button", "lkb", "Copy");
       open.href = url;
-      if (u.protocol.startsWith("http")) u.searchParams.delete("t");
-      const shared = u.href;
-      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; }
+      const shared = url;
+      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; if (window.fnoOpen) window.fnoOpen(open); }
       const select = () => {
         const code = t.querySelector("code"), range = document.createRange();
         code.textContent = shared;
@@ -590,8 +588,8 @@ function openSeat(r) {
   const seat = s.short || s.name;
   row("Attach in the mux" + (r.local ? "" : " on " + r.machine), seat + " · mux link comes later");
   row("Peek without attaching", seat + " · mux link comes later");
-  if (w.id) row("Node in the backlog", "backlog · " + w.id, (nav ? nav.dataset.base : "./") + "backlog?t=" + encodeURIComponent(token) + "&node=" + encodeURIComponent(w.id));
-  if (w.id) row("Trace", "trace · " + w.id, (nav ? nav.dataset.base : "./") + "trace?t=" + encodeURIComponent(token) + "&node=" + encodeURIComponent(w.id));
+  if (w.id) row("Node in the backlog", "backlog · " + w.id, (nav ? nav.dataset.base : "./") + "backlog?node=" + encodeURIComponent(w.id));
+  if (w.id) row("Trace", "trace · " + w.id, (nav ? nav.dataset.base : "./") + "trace?node=" + encodeURIComponent(w.id));
   const sec = (title, body) => { const d = el("div", "sec"); d.append(el("h3", null, title), body); return d; };
   const msgAge = s.last_message_at ? " · " + ago(since(s.last_message_at)) + " ago" : "";
   document.getElementById("dbody").replaceChildren(...[
@@ -838,7 +836,7 @@ requestAnimationFrame(frame);
 let canAnswer = false, lastModel = null;
 const answered = new Set();
 const nav = document.querySelector("nav.fno-nav");
-const token = new URLSearchParams(location.search).get("t") || "";
+const token = window.fnoToken ? window.fnoToken() : "";
 const url = (nav ? nav.dataset.base : "./") + "hq/model.json?t=" + encodeURIComponent(token);
 const decUrl = (nav ? nav.dataset.base : "./") + "hq/decisions.json?t=" + encodeURIComponent(token);
 let decRows = [], decReviewed = new Set();
@@ -875,7 +873,8 @@ async function load() {
   let res;
   try { res = await fetch(url, {cache: "no-store"}); } catch (e) { res = {ok: false, status: e.message}; }
   if (!res.ok) {
-    document.getElementById("banners").replaceChildren(el("div", "banner", "model.json not reachable: " + res.status));
+    if (res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
+    document.getElementById("banners").replaceChildren(el("div", "banner", res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status));
     return;
   }
   const model = await res.json();
@@ -910,7 +909,7 @@ document.addEventListener("click", (e) => {
 (() => {
 const nav = document.querySelector("nav.fno-nav");
 const base = nav ? nav.dataset.base : "./";
-const token = new URLSearchParams(location.search).get("t") || "";
+const token = window.fnoToken ? window.fnoToken() : "";
 const box = document.getElementById("mine");
 const ACCENT = {blue: "var(--blue)", green: "var(--green)", violet: "var(--violet)"};
 const CHOICES = {theme: ["auto", "light", "dark"], density: ["comfortable", "compact"], accent: ["ink", "blue", "green", "violet"]};
