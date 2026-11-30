@@ -277,6 +277,12 @@ pub struct StoredSquad {
     /// folder. `#[serde(default)]`, same no-bump rule as `tab_trees`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// (v135, x-e942) The rows guested INTO this workspace: their
+    /// `reach_key()`s, display references only. A guest key is never a member,
+    /// never a tab-tree leaf, and never a reap key. `#[serde(default)]`, same
+    /// no-bump rule as `tab_trees`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<String>,
 }
 
 /// One operator move of a session into a workspace. A paneless row has no
@@ -405,6 +411,7 @@ pub struct SquadSnapshot {
     pub key: String,
     pub origins: Vec<String>,
     pub members: Vec<StoredMember>,
+    pub guests: Vec<String>,
     pub tab_trees: Vec<StoredTabTree>,
     pub active_tab: Option<usize>,
     pub project: Option<String>,
@@ -853,6 +860,7 @@ pub fn upsert_with_generations(
         let project = existing.and_then(|s| s.project.clone());
         squads.retain(|s| !same_squad(s, name, key));
         squads.push(StoredSquad {
+            guests: Vec::new(),
             name: name.to_string(),
             key: key.to_string(),
             origins: origins.to_vec(),
@@ -885,6 +893,7 @@ pub fn set_tab_specs_with_generations(
             s.tab_specs = tab_specs.to_vec();
         } else {
             squads.push(StoredSquad {
+                guests: Vec::new(),
                 name: name.to_string(),
                 key: String::new(), // templates are a named-squad feature
                 origins: Vec::new(),
@@ -922,6 +931,7 @@ pub fn set_tab_trees(
             s.active_tab = active_tab;
         } else {
             squads.push(StoredSquad {
+                guests: Vec::new(),
                 name: name.to_string(),
                 key: key.to_string(),
                 origins: origins.to_vec(),
@@ -994,6 +1004,7 @@ fn set_snapshots_inner(
                 key: key.to_string(),
                 origins: snapshot.origins.clone(),
                 members: snapshot.members.clone(),
+                guests: snapshot.guests.clone(),
                 created_at,
                 tab_specs,
                 tab_trees: snapshot.tab_trees.clone(),
@@ -1998,6 +2009,7 @@ pub fn rename_with_generations(
         let project = existing.and_then(|s| s.project.clone());
         squads.retain(|s| s.name != old && s.name != new);
         squads.push(StoredSquad {
+            guests: Vec::new(),
             name: new.to_string(),
             key: String::new(), // rename is a named->named op
             origins: origins.to_vec(),

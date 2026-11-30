@@ -2171,6 +2171,22 @@ pub enum Command {
         #[serde(default)]
         measure: bool,
     },
+    /// (v135, x-e942) Show a sideline row as a GUEST in a second workspace:
+    /// a display reference rendered in that workspace's section while
+    /// `AgentRow.squad` stays the one canonical home. A guest key is never a
+    /// reap key (reaping is structural, from tab trees). `key` is the row's
+    /// `reach_key()`. Idempotent; a key matching more than one live row
+    /// stores nothing and answers with a notice.
+    GuestAgent {
+        key: String,
+        squad: u64,
+    },
+    /// (v135, x-e942) Remove a guest display reference: the undo of
+    /// [`Command::GuestAgent`].
+    UnguestAgent {
+        key: String,
+        squad: u64,
+    },
     /// Rename a sideline row's LABEL. Grammar-checked server-side before any
     /// subprocess; unknown/external/ambiguous rows refuse. Live rows too.
     RenameAgent {

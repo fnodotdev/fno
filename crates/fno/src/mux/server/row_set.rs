@@ -1018,6 +1018,23 @@ impl Core {
         for at in off_sideline_at.iter().rev() {
             out.remove(*at);
         }
+        // (v135, x-e942) Guest display refs: one enrichment pass over the
+        // finished rows. A guest says where else a row renders; it never
+        // touches `squad` (the canonical home) and its key is never a reap
+        // key. The canonical squad itself is dropped so a row never
+        // double-renders in its own section, even if a stale client guested
+        // it there.
+        if !self.guests.is_empty() {
+            for row in &mut out {
+                if let Some(squads) = self.guests.get(&row.reach_key()) {
+                    row.guest_of = squads
+                        .iter()
+                        .copied()
+                        .filter(|s| Some(*s) != row.squad)
+                        .collect();
+                }
+            }
+        }
         out
     }
 
