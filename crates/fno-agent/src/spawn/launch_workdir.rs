@@ -470,7 +470,10 @@ mod tests {
             "branch": "feature/x",
         });
         let (answer, _receipt) = decide(&payload);
-        assert_eq!(answer, json!({ "workdir": "/wt/branch-target" }));
+        assert_eq!(
+            answer,
+            json!({ "workdir": "/wt/branch-target", "created": false })
+        );
         let recorded = std::fs::read_to_string(&args).unwrap();
         let recorded: Vec<String> = recorded.lines().map(str::to_string).collect();
         // The Rust front owns this door: the Python CLI has no `agents` or
