@@ -713,7 +713,7 @@ fn render_node_seed(
         .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
-    let (command, lifecycle) = node_seed_command(row, &floor, named).map_err(|e| (e, 2))?;
+    let (command, lifecycle) = node_seed_command(row, &floor, named)?;
     let brief = crate::backlog::autobrief::resolve_dispatch_brief(row);
     let stage = lifecycle.0.clone().unwrap_or_else(|| command.clone());
     let cfg = crate::backlog::dispatch_resolve::dispatch_cfg_for(None, &stage);
@@ -771,8 +771,9 @@ pub(crate) fn node_seed_command(
     row: &Value,
     floor: &str,
     named: Option<&str>,
-) -> Result<(String, (Option<String>, String)), String> {
-    let lifecycle = crate::backlog_ready::effective_command_with_floor(row, floor)?;
+) -> Result<(String, (Option<String>, String)), (String, i32)> {
+    let lifecycle =
+        crate::backlog_ready::effective_command_with_floor(row, floor).map_err(|e| (e, 2))?;
     if let Some(named) = named {
         let note = format!("command=named({named}; {})", lifecycle.1);
         return Ok((named.to_string(), (Some(named.to_string()), note)));
@@ -791,9 +792,12 @@ pub(crate) fn node_seed_command(
     });
     match stored.or_else(|| lifecycle.0.clone()) {
         Some(command) => Ok((command, lifecycle)),
-        None => Err(format!(
-            "refusing node-seeded spawn: no command derives for this node ({})",
-            lifecycle.1
+        None => Err((
+            format!(
+                "refusing node-seeded spawn: no command derives for this node ({})",
+                lifecycle.1
+            ),
+            2,
         )),
     }
 }
@@ -1610,7 +1614,10 @@ mod tests {
                     assert_eq!(command, want_cmd, "{row}");
                     assert_eq!(lifecycle.0.as_deref(), want_life, "{row}");
                 }
-                (Err(e), Err(needle)) => assert!(e.contains(needle), "{row}: {e}"),
+                (Err((e, code)), Err(needle)) => {
+                    assert!(e.contains(needle), "{row}: {e}");
+                    assert_eq!(code, 2, "{row}");
+                }
                 (got, want) => panic!("{row}: got {got:?}, want {want:?}"),
             }
         }
