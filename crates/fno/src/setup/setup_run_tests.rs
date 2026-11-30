@@ -442,9 +442,22 @@ fn the_prereqs_checks_report_pass_and_fail() {
         "the contributor-only cargo leg must not survive beside prereqs"
     );
     // The three codes are reportable; row refuses an unregistered code, so
-    // the failing fold below doubles as their admit arm.
-    for code in ["cargo_bin_off_path", "uv_missing", "skills_channel_missing"] {
-        assert!(CODES.iter().any(|(c, _)| *c == code), "missing {code}");
+    // the failing fold below doubles as their admit arm. Each code's fix
+    // names its own one command, so the report's fix line stays per-check.
+    for (code, needle) in [
+        ("cargo_bin_off_path", ".cargo/bin"),
+        ("uv_missing", "astral.sh"),
+        ("skills_channel_missing", "npx skills add"),
+    ] {
+        let fix = CODES
+            .iter()
+            .find(|(c, _)| *c == code)
+            .expect("code in CODES")
+            .1;
+        assert!(
+            fix.contains(needle),
+            "{code}'s fix must name {needle}: {fix}"
+        );
     }
     // A passing probe rides skipped and lands no row or needs_human line.
     let mut rep = Report::default();
