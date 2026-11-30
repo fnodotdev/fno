@@ -141,6 +141,9 @@ pub(super) enum ChromeHit {
     OpenPr(String),
     /// The `+` on a workspace header: open that workspace's draft card.
     OpenDraft(u64),
+    /// A tab's close glyph: arm the close confirm locally. Carries the
+    /// stable tab id, so the confirm can never retarget.
+    TabClose(crate::tree::TabId),
     /// A tap on the open card.
     Card(agent_launcher::card::CardHit),
 }
@@ -178,6 +181,7 @@ impl ChromeHit {
             ChromeHit::OpenNode(_) => "node_link",
             ChromeHit::OpenPr(_) => "pr_link",
             ChromeHit::OpenDraft(_) => "draft_open",
+            ChromeHit::TabClose(_) => "tab_close",
             ChromeHit::Card(_) => "card",
         }
     }

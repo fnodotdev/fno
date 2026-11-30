@@ -1065,6 +1065,23 @@ pub(super) async fn apply_hit(
         }
         ChromeHit::ToggleComposer => sideline::toggle_composer(view, sock_w).await?,
         ChromeHit::OpenDraft(squad) => sideline::open_draft(view, squad, sock_w).await?,
+        // The tab strip's close glyph runs the SAME arm as the tab menu's
+        // close entry, so the two doors cannot drift: resolve the captured
+        // id, gate the prompt height, arm, and send nothing until Enter.
+        ChromeHit::TabClose(tid) => {
+            let Some((_, _, tab)) = view.find_tab(tid) else {
+                view.set_notice("tab is no longer here".into());
+                return Ok(());
+            };
+            if view.term.0 < MIN_ROWS_FOR_STATUS {
+                view.set_notice("terminal too short for the confirm prompt".into());
+                return Ok(());
+            }
+            view.open_confirm(ConfirmAction {
+                action: ConfirmKind::CloseTab { tab: tid },
+                label: tab.name.clone(),
+            });
+        }
         ChromeHit::Card(hit) => agent_launcher::card::card_hit(view, hit, sock_w).await?,
         ChromeHit::AddRemoteHost => remote_hosts::open_add(view),
         // US4: open the sideline MENU popup anchored at the clicked cell.
