@@ -604,13 +604,13 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
         .map_err(|error| format!("node {node_owned}: launch-workdir join failed: {error}"))?
         .map_err(|reason| format!("node {node_owned}: {reason}"))?
     };
-    if !ensured.is_dir() {
+    if !ensured.path.is_dir() {
         return Err(format!(
             "node {node_owned}: target worktree disappeared before thread start: {}",
-            ensured.display()
+            ensured.path.display()
         ));
     }
-    Ok(ensured)
+    Ok(ensured.path)
 }
 
 #[cfg(test)]
