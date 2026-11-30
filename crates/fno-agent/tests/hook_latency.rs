@@ -1073,10 +1073,10 @@ fn latency_stop_target_working() {
 /// The stop fire against an accumulated state store: 50k foreign-session
 /// loop_check rows in the store and a 2-segment bus of foreign rows on the
 /// bus, and the working fire still answers inside the working budget. This
-/// is the bound the 2026-11-30 cut exists to pin: the loop-check fire
+/// is the bound the 2026-11-30 cut exists to pin (fixture-date-ok: provenance date, not sample data): the loop-check fire
 /// history went session-scoped and the announce bus read went two-phase
 /// because materializing the whole store and bus per fire was most of the
-/// stop hook's wall time (measured 2026-11-30 from the hook latency log).
+/// stop hook's wall time (measured 2026-11-30 from the hook latency log; fixture-date-ok: provenance date, not sample data).
 #[test]
 #[ignore]
 fn latency_stop_target_working_large_state() {
@@ -1129,7 +1129,6 @@ fn latency_stop_target_working_large_state() {
         }
         write(&bus_dir.join(name), &bus_body);
     }
-    drop(b);
     run_fixture(
         "stop_target_working_large_state",
         "hooks/target-stop-hook.sh",

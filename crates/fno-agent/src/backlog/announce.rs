@@ -1642,63 +1642,65 @@ mod tests {
         assert!(!transcript_has_id(&path, "fmail-000000000000").unwrap());
         std::fs::remove_dir_all(&fixture.root).ok();
     }
-}
 
-/// The scan reads kind/id/ts from every row and full-parses announce rows
-/// only, so a mail row that shares an announce row's id still wins the
-/// first-occurrence dedupe exactly as the single-list retain did, and the
-/// prune id set names every row id (mail ids included) the cursor's
-/// seen-set can hold.
-#[test]
-fn bus_scan_dedupes_candidates_across_kinds_and_prunes_by_every_id() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let f = fixture("scan");
-    write_registry(&f.paths, &[]);
-    let expires = (chrono::Utc::now() + chrono::Duration::hours(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let row = |kind: &str, id: &str| {
-        serde_json::json!({
-            "v": 1, "id": id, "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "thread": "t", "from": "op", "to": "all", "kind": kind, "to_kind": "session",
-            "from_session": "another-session",
-            "meta": {"subject": "note", "expires_at": expires, "audience": ["sess-1"]},
-            "body": "b"
-        })
-    };
-    // A mail row whose id preempts a later announce row: the announce row is
-    // deduped away, so nothing fresh renders for the session.
-    std::fs::write(
-        &f.paths.bus_live,
-        format!(
-            "{}\n{}\n",
-            row("mail", "shared-id"),
-            row("announce", "shared-id")
-        ),
-    )
-    .unwrap();
-    let rendered = read_render(&f.paths, "sess-1", Boundary::Loop).expect("read_render succeeds");
-    assert!(rendered.is_none(), "the mail row preempts the announce id");
-    let scan = read_announce_rows(&f.paths.bus_live, &AnnounceStore::from_env().unwrap())
-        .expect("scan succeeds");
-    assert!(
-        scan.rows.is_empty(),
-        "no announce row survives: {:?}",
-        scan.rows
-    );
-    assert!(
-        scan.ids.iter().all(|i| i == "shared-id"),
-        "the prune set holds the one first-occurrence id: {:?}",
-        scan.ids
-    );
+    /// The scan reads kind/id/ts from every row and full-parses announce rows
+    /// only, so a mail row that shares an announce row's id still wins the
+    /// first-occurrence dedupe exactly as the single-list retain did, and the
+    /// prune id set names every row id (mail ids included) the cursor's
+    /// seen-set can hold.
+    #[test]
+    fn bus_scan_dedupes_candidates_across_kinds_and_prunes_by_every_id() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fixture("scan");
+        write_registry(&f.paths, &[]);
+        let expires = (chrono::Utc::now() + chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let row = |kind: &str, id: &str| {
+            serde_json::json!({
+                "v": 1, "id": id, "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "thread": "t", "from": "op", "to": "all", "kind": kind, "to_kind": "session",
+                "from_session": "another-session",
+                "meta": {"subject": "note", "expires_at": expires, "audience": ["sess-1"]},
+                "body": "b"
+            })
+        };
+        // A mail row whose id preempts a later announce row: the announce row is
+        // deduped away, so nothing fresh renders for the session.
+        std::fs::write(
+            &f.paths.bus_live,
+            format!(
+                "{}\n{}\n",
+                row("mail", "shared-id"),
+                row("announce", "shared-id")
+            ),
+        )
+        .unwrap();
+        let rendered =
+            read_render(&f.paths, "sess-1", Boundary::Loop).expect("read_render succeeds");
+        assert!(rendered.is_none(), "the mail row preempts the announce id");
+        let scan = read_announce_rows(&f.paths.bus_live, &AnnounceStore::from_env().unwrap())
+            .expect("scan succeeds");
+        assert!(
+            scan.rows.is_empty(),
+            "no announce row survives: {:?}",
+            scan.rows
+        );
+        assert!(
+            scan.ids.iter().all(|i| i == "shared-id"),
+            "the prune set holds the one first-occurrence id: {:?}",
+            scan.ids
+        );
 
-    // Positive control: a fresh announce with its own id renders once and
-    // the cursor marks it seen.
-    let mut bus = std::fs::read_to_string(&f.paths.bus_live).unwrap();
-    bus.push_str(&format!("{}\n", row("announce", "unique-id")));
-    std::fs::write(&f.paths.bus_live, bus).unwrap();
-    let rendered = read_render(&f.paths, "sess-1", Boundary::Loop).expect("read_render succeeds");
-    assert!(rendered.is_some(), "the unique-id announce renders fresh");
-    let again = read_render(&f.paths, "sess-1", Boundary::Loop).expect("second read succeeds");
-    assert!(again.is_none(), "the cursor marks the announce seen");
-    std::fs::remove_dir_all(&f.root).ok();
+        // Positive control: a fresh announce with its own id renders once and
+        // the cursor marks it seen.
+        let mut bus = std::fs::read_to_string(&f.paths.bus_live).unwrap();
+        bus.push_str(&format!("{}\n", row("announce", "unique-id")));
+        std::fs::write(&f.paths.bus_live, bus).unwrap();
+        let rendered =
+            read_render(&f.paths, "sess-1", Boundary::Loop).expect("read_render succeeds");
+        assert!(rendered.is_some(), "the unique-id announce renders fresh");
+        let again = read_render(&f.paths, "sess-1", Boundary::Loop).expect("second read succeeds");
+        assert!(again.is_none(), "the cursor marks the announce seen");
+        std::fs::remove_dir_all(&f.root).ok();
+    }
 }
