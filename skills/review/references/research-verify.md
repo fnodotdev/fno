@@ -29,7 +29,7 @@ sidecar; each returns notes only.
 2. **Dispatch the four reviewers** in parallel (one Task call each), passing the
    brief text + the sidecar rows. Prompt each with its lens above and require
    notes only - no verdict, no score.
-3. **Relay honestly.** Print each reviewer's findings under its name. If a reviewer fails to return (a label under the panel's `missing`), name it under `## Reviewers that failed` (agent +
+3. **Relay honestly.** Print each reviewer's findings under its name. If a reviewer fails to return, name it under `## Reviewers that failed` (agent +
    reason) - never present a partial panel as complete.
 4. **Close with the boundary, every time.** End the report with one line: `advisory only - run \`fno doctor evals grade --brief <md> --golden <golden>\` for the verdict.`
 
