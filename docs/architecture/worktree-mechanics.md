@@ -195,7 +195,7 @@ An all-inert tree falls through to `would-archive` (dry run) or removal. `archiv
 
 `scripts/setup/setup-worktree.sh` installs a shared `post-commit` dispatcher that runs the committing worktree's `hooks/worktree-salvage-ref.sh`. Every commit advances a local `refs/fno/salvage/<worktree>` ref so a detached or provider-killed worktree stays recoverable without a network dependency.
 
-Remote mirroring is off: `setup-worktree.sh` never enables it. When this machine is the only home for in-flight work, set `fno.salvageRemoteMirror true` in the worktree by hand. The local salvage ref stays active either way, and a remote failure never blocks the commit. When `fno do target start` dispatches, it reads `origin/feature/<node>` and the salvage ref and continues whichever is ahead of main. See `worktree ensure`.
+Remote mirroring is removed. The old `fno.salvageRemoteMirror` opt-in armed every worktree in the clone at once. `git config --local` set inside a worktree writes the clone-common `.git/config`, so one key armed all worktrees. Worktree-scoped config needs `extensions.worktreeConfig`, which stays off here. Its only push target was origin, and a commit reached a public remote with no explicit push. The local salvage ref stays active. A commit reaches a remote only through an explicit push. Deliberate recovery pushes stay with the stranded classifier. `worktree ensure` still reads salvage refs already present on a remote. When `fno do target start` dispatches, it reads `origin/feature/<node>` and the salvage ref and continues whichever is ahead of main. See `worktree ensure`.
 
 ## Cargo build storage
 
