@@ -72,7 +72,7 @@ When `phases_since_check >= check_interval` (default: 2):
 
 **If drift warning (score 0.5-0.8):**
 
-Set `alignment.drift_detected: true`, `alignment.drift_details` to missing tasks list. Increment `alignment.consecutive_drifts`. Present to user via AskUserQuestion:
+Set `alignment.drift_detected: true`, `alignment.drift_details` to missing tasks list. Increment `alignment.consecutive_drifts`. Present to user via AskUserQuestion (a worker files it with `fno inbox outstanding ask`, lead first):
 
 ```
 Direction check after phase {N} - DRIFT WARNING ({score}%):
