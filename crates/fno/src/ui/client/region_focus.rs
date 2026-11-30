@@ -1065,6 +1065,12 @@ pub(super) async fn apply_hit(
         }
         ChromeHit::ToggleComposer => sideline::toggle_composer(view, sock_w).await?,
         ChromeHit::OpenDraft(squad) => sideline::open_draft(view, squad, sock_w).await?,
+        // The tab strip's close glyph arms the SAME confirm as the tab
+        // menu's close entry: one arm in confirm.rs, so the two doors
+        // cannot drift. No wire command moves until Enter commits.
+        ChromeHit::TabClose(tid) => {
+            arm_tab_close_confirm(view, tid);
+        }
         ChromeHit::Card(hit) => agent_launcher::card::card_hit(view, hit, sock_w).await?,
         ChromeHit::AddRemoteHost => remote_hosts::open_add(view),
         // US4: open the sideline MENU popup anchored at the clicked cell.

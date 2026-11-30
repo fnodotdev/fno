@@ -152,6 +152,25 @@ impl ConfirmKind {
     }
 }
 
+/// Arm the tab-close confirm for BOTH faces of the destructive action:
+/// the tab menu's close entry and the strip's per-tab close glyph. The
+/// resolve, the prompt's row floor and the notice words live here once,
+/// so the two doors cannot drift.
+pub(crate) fn arm_tab_close_confirm(view: &mut View, tid: TabId) {
+    let Some((_, _, tab)) = view.find_tab(tid) else {
+        view.set_notice("tab is no longer here".into());
+        return;
+    };
+    if view.term.0 < MIN_ROWS_FOR_STATUS {
+        view.set_notice("terminal too short for the confirm prompt".into());
+        return;
+    }
+    view.open_confirm(ConfirmAction {
+        action: ConfirmKind::CloseTab { tab: tid },
+        label: tab.name.clone(),
+    });
+}
+
 /// Card-dispatch confirm keys: Enter (CR/LF) as the first byte sends
 /// the targeted `DispatchNode`; any other key cancels. The whole chunk is
 /// swallowed (like the overlay dismiss) so an arrow's escape tail can't leak
