@@ -162,8 +162,61 @@ pub fn gate_route_provider(params: &serde_json::Value) -> Option<String> {
             return Some(provider);
         }
     }
+    if let Some(vendor) = opencode_params_vendor(params) {
+        return Some(vendor);
+    }
     let model = params.get("model").and_then(|v| v.as_str());
     provider_from_route_settings(model)
+}
+
+/// The fno provider an opencode `provider/model` id runs on: the id's provider
+/// half, lowercased, with opencode's `-coding-plan` plan suffix dropped so
+/// `zai-coding-plan/glm-5.3` counts against `agents.provider_limits.zai`. A
+/// bare model (no provider half) names none.
+pub fn opencode_model_vendor(model: &str) -> Option<String> {
+    let (provider, rest) = model.trim().split_once('/')?;
+    let provider = provider.trim().to_lowercase();
+    if provider.is_empty() || rest.trim().is_empty() {
+        return None;
+    }
+    Some(
+        provider
+            .strip_suffix("-coding-plan")
+            .unwrap_or(&provider)
+            .to_string(),
+    )
+}
+
+/// The model an opencode spawn names: the request's `model`, else the value
+/// after `--model` / `-m` in `harness_args`, else opencode's default model.
+/// `None` for any other harness.
+pub fn opencode_params_model(params: &serde_json::Value) -> Option<String> {
+    if params.get("provider").and_then(|v| v.as_str()) != Some("opencode") {
+        return None;
+    }
+    if let Some(model) = params
+        .get("model")
+        .and_then(|v| v.as_str())
+        .filter(|m| !m.is_empty())
+    {
+        return Some(model.to_string());
+    }
+    let args: Vec<&str> = params
+        .get("harness_args")
+        .and_then(|v| v.as_array())
+        .map(|items| items.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    Some(
+        args.windows(2)
+            .find(|w| w[0] == "--model" || w[0] == "-m")
+            .map(|w| w[1].to_string())
+            .unwrap_or_else(|| crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string()),
+    )
+}
+
+/// [`opencode_model_vendor`] over a spawn request's params.
+pub fn opencode_params_vendor(params: &serde_json::Value) -> Option<String> {
+    opencode_model_vendor(&opencode_params_model(params)?)
 }
 
 /// The model-provider this session's observed model is recorded to run on,
@@ -428,6 +481,27 @@ pub fn acquire_pty_claim(uuid: &str, holder: &str, holder_pid: u32) -> ClaimOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opencode_spawn_counts_against_its_models_vendor() {
+        let spawn = |args: serde_json::Value| {
+            gate_route_provider(&serde_json::json!({"provider": "opencode", "harness_args": args}))
+        };
+        assert_eq!(
+            spawn(serde_json::json!([
+                "--model",
+                "zai-coding-plan/glm-5.3-flash"
+            ]))
+            .as_deref(),
+            Some("zai")
+        );
+        assert_eq!(
+            spawn(serde_json::json!(["-m", "openai/gpt-6"])).as_deref(),
+            Some("openai")
+        );
+        assert_eq!(spawn(serde_json::json!([])).as_deref(), Some("zai"));
+        assert_eq!(opencode_model_vendor("glm-5.3"), None);
+    }
     use crate::claude_roster::RosterWorker;
     use crate::state::{Lineage, HOST_MODE_ATTACHED};
     use crate::AgentStatus;

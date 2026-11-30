@@ -851,7 +851,12 @@ fn dispatch_opencode_serve_inner(
             name: Some(name.to_string()),
             node: node.filter(|v| !v.is_empty()).map(str::to_string),
             slot: None,
-            provider: Some("opencode".to_string()),
+            // The lane the cap counts: the model's vendor (zai-coding-plan/x
+            // is zai), so provider_limits holds for opencode like any harness.
+            provider: Some(
+                crate::claude_adopt::opencode_model_vendor(model_value)
+                    .unwrap_or_else(|| "opencode".to_string()),
+            ),
             cwd: cwd.to_string_lossy().into_owned(),
         },
         lineage.session.as_deref().unwrap_or(""),

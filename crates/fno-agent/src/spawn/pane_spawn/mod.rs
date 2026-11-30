@@ -1265,7 +1265,11 @@ pub fn write_pane_row(
     let entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
-        provider: None,
+        // An opencode pane runs on the vendor its `--model` names, the lane
+        // `agents.provider_limits` counts; other harnesses stamp at adopt.
+        provider: (ctx.provider == "opencode")
+            .then(|| opencode_pane_vendor(&ctx.passthrough))
+            .flatten(),
         model: requested.clone(),
         model_basis: requested.map(|_| "requested".to_string()),
         effort: None,
@@ -1304,6 +1308,16 @@ pub fn write_pane_row(
         )
     };
     write_pane_row_txn(home, name, entry, replacing)
+}
+
+/// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
+fn opencode_pane_vendor(passthrough: &[String]) -> Option<String> {
+    let model = passthrough
+        .windows(2)
+        .find(|w| w[0] == "--model" || w[0] == "-m")
+        .map(|w| w[1].as_str())
+        .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL);
+    crate::claude_adopt::opencode_model_vendor(model)
 }
 
 /// The declared-lane row's one field [`requested_model`] reads, parsed once
