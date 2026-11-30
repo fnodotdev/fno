@@ -1064,7 +1064,7 @@ impl Core {
     /// squad row carries it across restarts. An unknown squad refuses; a key
     /// matching two live rows (the reach_key name fallback's collision)
     /// stores nothing (AC11). Idempotent.
-    pub(crate) fn guest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
+    pub(super) fn guest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
         if self.session.squad(squad).is_none() {
             self.notice(client_id, "no such workspace");
             return Flow::Continue;
@@ -1098,7 +1098,7 @@ impl Core {
     /// (v135) Remove a guest display ref. Converges the store
     /// snapshot even when the map entry was absent, so a stale client's
     /// unguest still lands.
-    pub(crate) fn unguest_agent(&mut self, _client_id: u64, key: String, squad: u64) -> Flow {
+    pub(super) fn unguest_agent(&mut self, _client_id: u64, key: String, squad: u64) -> Flow {
         if let Some(list) = self.guests.get_mut(&key) {
             list.retain(|s| *s != squad);
             if list.is_empty() {
