@@ -496,8 +496,10 @@ For each candidate that passes the bar, call `write-memory-entry.sh`:
 ```bash
 SESSION_ID=$(grep -E "^[[:space:]]*session_id:" "$STATE_DIR/target-state.md" 2>/dev/null \
     | tail -1 | sed -e 's/^[[:space:]]*session_id:[[:space:]]*//' -e 's/[[:space:]]*$//')
-# Memory dir uses Claude's slash-encoded full-path scheme (e.g.
-# /Users/foo/code/me/fno -> -Users-foo-code-me-fno). MUST match
+# Memory dir uses Claude's path-encoding scheme: EVERY non-alphanumeric
+# byte becomes '-', dots included (e.g. /Users/foo/.fno/w ->
+# -Users-foo--fno-w; a slash-only sed keeps the dot and misses the dir).
+# MUST match
 # the pre-promise pass recipe so both checkpoints land entries in the same
 # directory. Using basename here would write to ~/.claude/projects/<dir>/memory/
 # which is NOT where Claude reads MEMORY.md from.
@@ -506,12 +508,12 @@ SESSION_ID=$(grep -E "^[[:space:]]*session_id:" "$STATE_DIR/target-state.md" 2>/
 # to a different dir and splits memory in two. The common git-dir's parent is
 # always the main worktree, so both checkpoints land in one place.
 _CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
-MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | sed 's|/|-|g')/memory"
+MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | LC_ALL=C tr -c '[:alnum:]' '-')/memory"
 
 # Evidence pointer: "<session id>:<transcript offset>" (same recipe as the
 # pre-promise pass). The writer refuses a candidate without it, and
 # use-tracked retirement reads the pointer.
-TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | sed 's|/|-|g')/${SESSION_ID}.jsonl"
+TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | LC_ALL=C tr -c '[:alnum:]' '-')/${SESSION_ID}.jsonl"
 EVIDENCE="${SESSION_ID}:$(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0)"
 
 CANDIDATE='<JSON for this candidate>'

@@ -123,7 +123,7 @@ fi
 # -----------------------------------------------------------------------
 if grep -qE 'MEMORY_DIR="[^"]*projects/-Users-[a-z0-9-]+/memory"' "$PRE_PROMISE"; then
     fail "AC8: MEMORY_DIR appears hardcoded to a literal slash-encoded path; derive it dynamically"
-elif grep -q -- '--git-common-dir' "$PRE_PROMISE" && grep -qF "sed 's|/|-|g'" "$PRE_PROMISE"; then
+elif grep -q -- '--git-common-dir' "$PRE_PROMISE" && grep -qF "LC_ALL=C tr -c '[:alnum:]' '-'" "$PRE_PROMISE"; then
     pass "AC8: MEMORY_DIR derives the canonical root from git --git-common-dir + slash-encoding"
 else
     fail "AC8: MEMORY_DIR construction not found or unrecognized (expected canonical git-common-dir scheme)"
@@ -138,12 +138,28 @@ fi
 # -----------------------------------------------------------------------
 CHECK_PR="$(cd "$(dirname "$0")/../.." && pwd)/skills/ship/references/check.md"
 if [[ -f "$CHECK_PR" ]]; then
-    if grep -q -- '--git-common-dir' "$CHECK_PR" && grep -qF "sed 's|/|-|g'" "$CHECK_PR"; then
+    if grep -q -- '--git-common-dir' "$CHECK_PR" && grep -qF "LC_ALL=C tr -c '[:alnum:]' '-'" "$CHECK_PR"; then
         pass "AC9: check-pr SKILL.md uses the same canonical MEMORY_DIR scheme"
     else
         fail "AC9: check-pr SKILL.md does not use the same canonical MEMORY_DIR scheme; the two checkpoints will write to different directories"
     fi
 fi
+
+# -----------------------------------------------------------------------
+# Check 10: the evidence TRANSCRIPT path encodes dots as well as slashes.
+# Claude keys ~/.claude/projects by every non-alphanumeric byte, so a
+# worktree cwd (/x/.fno/w -> -x--fno-w) misses under a slash-only sed and
+# the evidence pointer silently stamps offset 0. Both checkpoint recipes
+# must use the non-alphanumeric encoder for $PWD.
+# -----------------------------------------------------------------------
+Q="'"
+for doc in "$PRE_PROMISE" "$CHECK_PR"; do
+    if grep -qF "TRANSCRIPT=\"\${HOME}/.claude/projects/\$(printf ${Q}%s${Q} \"\$PWD\" | LC_ALL=C tr -c ${Q}[:alnum:]${Q} ${Q}-${Q})/\${SESSION_ID}.jsonl\"" "$doc"; then
+        pass "AC10: $(basename "$doc") TRANSCRIPT uses the non-alphanumeric path encoder"
+    else
+        fail "AC10: $(basename "$doc") TRANSCRIPT missing or still uses a slash-only encoder; evidence pointers stamp offset 0 from worktree sessions"
+    fi
+done
 
 # -----------------------------------------------------------------------
 # Summary
