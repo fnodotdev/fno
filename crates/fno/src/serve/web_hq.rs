@@ -609,7 +609,10 @@ mod tests {
         assert_eq!(board.mine_error(), Some("the mine fold failed"));
         let m = board.model();
         assert_eq!(m["waiting"]["mine_error"], "the mine fold failed");
-        assert!(m["waiting"]["mine"].is_null(), "a failed read carries no mine key");
+        assert!(
+            m["waiting"]["mine"].is_null(),
+            "a failed read carries no mine key"
+        );
     }
 
     #[tokio::test]
