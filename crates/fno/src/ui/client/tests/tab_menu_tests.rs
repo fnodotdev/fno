@@ -74,9 +74,8 @@ async fn x_click_arms_the_pane_count_confirm() {
     let mut v = view_with_agents(vec![]);
     let cc = first_close_col(&v);
     let mut buf: Vec<u8> = Vec::new();
-    apply_hit(&mut v, v.chrome_hit(0, cc).unwrap(), &mut buf)
-        .await
-        .unwrap();
+    let hit = v.chrome_hit(0, cc).unwrap();
+    apply_hit(&mut v, hit, &mut buf).await.unwrap();
     assert!(buf.is_empty(), "arming sends nothing");
     match v.confirm.as_ref().map(|c| &c.action) {
         Some(super::ConfirmKind::CloseTab { tab: 0 }) => {}
@@ -96,9 +95,8 @@ async fn x_click_arms_the_pane_count_confirm() {
     v.term = (MIN_ROWS_FOR_STATUS - 1, 80);
     let cc = first_close_col(&v);
     let mut buf: Vec<u8> = Vec::new();
-    apply_hit(&mut v, v.chrome_hit(0, cc).unwrap(), &mut buf)
-        .await
-        .unwrap();
+    let hit = v.chrome_hit(0, cc).unwrap();
+    apply_hit(&mut v, hit, &mut buf).await.unwrap();
     assert!(buf.is_empty());
     assert!(v.confirm.is_none(), "a too-short terminal armed the prompt");
     assert_eq!(
