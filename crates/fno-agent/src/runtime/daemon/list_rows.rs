@@ -181,6 +181,7 @@ where
     // same single-walk shape the watchdog sweep uses, so the backstop adds
     // one store walk per page, not per row.
     let tail_listing = crate::watchdog::tail::sweep_listing();
+    let live_holds = live_hold_marks();
     let classified: Vec<_> = filtered
         .into_iter()
         .map(|e| {
@@ -348,6 +349,7 @@ where
                     )),
                     None => Value::Null,
                 };
+                let (dnd, held_conversation, dnd_until) = dnd_of(e, &live_holds);
                 let mut row = json!({
                     "name": e.name,
                     // `harness` is the sole identity axis, and it names the CLI,
@@ -411,6 +413,17 @@ where
                     // when nothing is held or no stamp was read, the same
                     // always-on-key shape as the count.
                     "mail_held_since": e.mail_held_since,
+                    // Do-not-disturb, read from the fno-mail hold store the
+                    // way the sideline's `[DND]` mark is: true for a live
+                    // hold the user set or the mail-only capability, so a
+                    // nonzero `mail_held` alone never reads as DND.
+                    // `held_conversation` is the machine-armed hold while the
+                    // user talks to the session, its own state. `dnd_until`
+                    // is the live hold's end, null for bus-only (never ends)
+                    // and for a session with no hold.
+                    "dnd": dnd,
+                    "held_conversation": held_conversation,
+                    "dnd_until": dnd_until,
                     // The harness's own title for the session, served
                     // from the probe's fresh reading; a probe that ANSWERED
                     // None is trusted (the harness carries no title now, e.g.
@@ -555,6 +568,37 @@ where
         all,
         &ctx.home,
     )
+}
+
+/// Live holds by harness session id, one store read per list call.
+fn live_hold_marks() -> std::collections::HashMap<String, (fno_mail::hold::SetBy, String)> {
+    let now = chrono::Utc::now();
+    crate::mail_hold::hold_store()
+        .list()
+        .into_iter()
+        .filter(|h| h.live(now))
+        .map(|h| {
+            let until = h.until().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            (h.session().as_str().to_string(), (h.set_by(), until))
+        })
+        .collect()
+}
+
+/// `(dnd, held_conversation, dnd_until)` for one registry row.
+fn dnd_of(
+    e: &RegistryEntry,
+    live: &std::collections::HashMap<String, (fno_mail::hold::SetBy, String)>,
+) -> (bool, bool, Option<String>) {
+    let bus_only = e.delivery_policy.as_deref() == Some("bus-only");
+    let hold = e
+        .harness_session_id
+        .as_deref()
+        .and_then(|sid| live.get(sid));
+    match hold {
+        Some((fno_mail::hold::SetBy::Conversation, until)) => (bus_only, true, Some(until.clone())),
+        Some((_, until)) => (true, false, Some(until.clone())),
+        None => (bus_only, false, None),
+    }
 }
 
 pub(super) fn handle_list(ctx: &Ctx, req: &Request) -> Response {
