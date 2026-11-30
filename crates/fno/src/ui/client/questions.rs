@@ -2084,6 +2084,17 @@ mod tests {
         v.open_detail_to_answer("q-done");
         assert!(v.question_detail.as_ref().unwrap().free.is_none());
 
+        // A deep link keeps the plain open: the field stays closed and
+        // detail Enter still opens it on an option-less row (OpenFree).
+        let mut q = item("q-link", true);
+        q.options = vec![];
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![q]));
+        v.open_detail_on("q-link");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert!(v.question_detail.as_ref().unwrap().free.is_some());
+
         let mut q = item("q-pin", true);
         q.kind = "pin".into();
         q.options = vec![];
