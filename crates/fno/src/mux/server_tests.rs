@@ -564,7 +564,7 @@ pub(super) fn leaf_tab(id: TabId, pane: u64) -> Tab {
 }
 // ---- v41 (x-d865) layout script API server ops ----------------------
 
-/// squad 1: tab 10 = panes [1,2] (H-split); tab 20 "bee" = pane [3].
+/// Squad 1: tab 10 = panes [1,2]; tab 20 "bee" = pane [3].
 fn two_tab_core() -> Core {
     let mut core = empty_core();
     core.session.add_squad(
@@ -3584,8 +3584,8 @@ fn idle_shell_takeover_verdicts() {
     assert!(!idle_shell_takeover(1, Some("claude attach ab12"), true));
 }
 
-/// A scratch store dir for write-through tests, installed via the per-thread
-/// path override so no test mutates the shared environment (no env race).
+/// A scratch store dir for write-through tests, via the per-thread path
+/// override so no test races the shared environment.
 struct StoreScratch {
     dir: std::path::PathBuf,
 }
@@ -4329,10 +4329,8 @@ fn churn_tombstones_and_user_close_de_recruits() {
 
 #[test]
 fn cross_squad_member_move_de_recruits_from_the_source() {
-    // (x-d6a8, codex P1) Moving a persisted member's pane into another
-    // squad's tab de-recruits it from the source workspace - its
-    // squad_members entry must not linger under a squad it no longer lives
-    // in. Regression for the codex re-review finding on move_pane_cross_tab.
+    // (x-d6a8, codex P1) A persisted member moved into another squad's tab
+    // de-recruits from the source; regression for the codex re-review.
     let _s = StoreScratch::new("cross-squad-member-move");
     let mut core = empty_core();
     // Source workspace "harden" (squad 7): member pane 100 in tab 7, plus a
