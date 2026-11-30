@@ -5245,6 +5245,26 @@ mod tests {
             vec![PickKey::Esc, PickKey::Char(b'x')]
         );
     }
+    // SessionRow fixtures for the picker tests below; the definitions moved
+    // to session_ls with the listing, and these tests kept their own copies.
+    fn live(name: &str) -> SessionRow {
+        SessionRow {
+            name: name.into(),
+            probe: Probe::Live {
+                clients: 2,
+                squads: 1,
+                panes: 3,
+            },
+            wire_version: None,
+        }
+    }
+    fn stale(name: &str) -> SessionRow {
+        SessionRow {
+            name: name.into(),
+            probe: Probe::Stale,
+            wire_version: None,
+        }
+    }
     #[test]
     fn mux_picker_enter_attaches_live_bells_on_stale() {
         let mut p = Picker::new(vec![live("work"), stale("dead")]);
