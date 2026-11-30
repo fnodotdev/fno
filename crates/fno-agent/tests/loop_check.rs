@@ -1715,12 +1715,15 @@ fn human_lane_finding_blocks_until_answered() {
     );
     assert!(
         d.message.contains("src/h.rs:3"),
-        "block message must name the human finding; got: {}",
+        "block message must name the first finding; got: {}",
         d.message
     );
+    // The renderer names finding[0] and folds the rest into [+N more]
+    // (block_reason.rs); the lane finding's collection is proven by the
+    // clear leg below, which only passes once BOTH findings discharge.
     assert!(
-        d.message.contains("src/h.rs:5"),
-        "block message must name the lane finding; got: {}",
+        d.message.contains("[+1 more]"),
+        "the second finding rides the count marker; got: {}",
         d.message
     );
 
