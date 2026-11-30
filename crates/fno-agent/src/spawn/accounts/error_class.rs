@@ -302,16 +302,75 @@ pub fn naive_epoch_in_zone(naive: NaiveDateTime, tz: &str) -> Option<f64> {
     Some(micros_epoch(secs, micros))
 }
 
+/// The undated clock rule's pieces, numerically sane.
+fn clock_parts(c: &regex::Captures) -> Option<(u32, u32, u32)> {
+    let h: u32 = c[1].parse().ok()?;
+    let m: u32 = c[2].parse().ok()?;
+    let s: u32 = match c.get(3) {
+        Some(sec) => sec.as_str().parse().ok()?,
+        None => 0,
+    };
+    (h <= 23 && m <= 59 && s <= 59).then_some((h, m, s))
+}
+
+/// `+08`, `+08:00`, `+0800` and `-05:30` to seconds east of UTC.
+fn offset_seconds(text: &str) -> Option<i32> {
+    let sign = match text.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits: String = text[1..].chars().filter(|c| c.is_ascii_digit()).collect();
+    let (h, m) = match digits.len() {
+        2 => (digits.parse::<i32>().ok()?, 0),
+        4 => (
+            digits[..2].parse::<i32>().ok()?,
+            digits[2..].parse::<i32>().ok()?,
+        ),
+        _ => return None,
+    };
+    (h <= 23 && m <= 59).then_some(sign * (h * 3600 + m * 60))
+}
+
+/// The next occurrence of the wall time `h:m:s` after `now`, dated in the
+/// fixed offset the stamp itself carried.
+fn fixed_offset_reset_epoch(now: f64, off_s: i32, h: u32, m: u32, s: u32) -> Option<f64> {
+    let off = chrono::FixedOffset::east_opt(off_s)?;
+    let local = chrono::DateTime::from_timestamp(now.floor() as i64, 0)?.with_timezone(&off);
+    let naive = local.date_naive().and_hms_opt(h, m, s)?;
+    let mut epoch = off.from_local_datetime(&naive).earliest()?.timestamp() as f64;
+    if epoch <= now {
+        epoch += 86_400.0;
+    }
+    Some(epoch)
+}
+
+/// The next occurrence of the wall time after `now`, dated in the IANA zone
+/// `tz`'s local frame.
+fn zoned_reset_epoch(now: f64, tz: &str, h: u32, m: u32, s: u32) -> Option<f64> {
+    let zone = tz.parse::<chrono_tz::Tz>().ok()?;
+    let local = chrono::DateTime::from_timestamp(now.floor() as i64, 0)?.with_timezone(&zone);
+    let date = local.date_naive();
+    let mut epoch = naive_epoch_in_zone(date.and_hms_opt(h, m, s)?, tz)?;
+    if epoch <= now {
+        epoch = naive_epoch_in_zone(date.succ_opt()?.and_hms_opt(h, m, s)?, tz)?;
+    }
+    Some(epoch)
+}
+
 /// `(epoch, unparsed_stamp)` for the reset time `body` names; at most one is
 /// set. An offset-bearing stamp and a reset-keyed epoch resolve on their own.
-/// A naive stamp resolves only in an explicit `tz`, because a wrong-by-eight-
-/// hours reset unlocks a capped provider early or locks a healthy one out;
-/// without one it comes back as the unparsed stamp. Anything past
-/// [`MAX_RESET_HORIZON_S`] from `now` is a misread and reads `None`.
+/// An undated wall clock after a reset word ("resets 14:55 +08") resolves to
+/// the next occurrence of that wall time after `now`. A naive stamp resolves
+/// only in an explicit `tz`, because a wrong-by-eight-hours reset unlocks a
+/// capped provider early or locks a healthy one out; without one it comes
+/// back as the unparsed stamp. Anything past [`MAX_RESET_HORIZON_S`] from
+/// `now` is a misread and reads `None`.
 pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>, Option<String>) {
     static OFFSET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static EPOCH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static NAIVE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static CLOCK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let sane = |epoch: Option<f64>| epoch.filter(|e| *e <= now + MAX_RESET_HORIZON_S);
     if body.is_empty() {
         return (None, None);
@@ -333,6 +392,34 @@ pub fn parse_reset_stamp(body: &str, tz: Option<&str>, now: f64) -> (Option<f64>
             sane(Some(if digits.len() > 11 { raw / 1000.0 } else { raw })),
             None,
         );
+    }
+    // The vendor's undated wall clock ("resets 14:55 +08"): a time of day
+    // with its own offset and no date, printed while the window is live, so
+    // the named reset is the next occurrence of that wall time after `now`.
+    // With its own offset the stamp resolves standalone; without one it
+    // follows the naive rules' zone discipline and surfaces unparsed when no
+    // zone is known.
+    let clock_re = regex(
+        &CLOCK,
+        r"(?i)\bresets?\b[:\s]+(?:at\s+|by\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([+-]\d{2}(?::?\d{2})?))?",
+    );
+    if let Some(c) = clock_re
+        .captures_iter(body)
+        .find(|c| clock_parts(c).is_some())
+    {
+        let (h, m, s) = clock_parts(c).expect("validated by find");
+        let stamp = c.get(0).unwrap().as_str().to_string();
+        let resolved = match c.get(4) {
+            Some(off) => offset_seconds(off.as_str())
+                .and_then(|off_s| fixed_offset_reset_epoch(now, off_s, h, m, s)),
+            None => tz
+                .filter(|tz| !tz.is_empty())
+                .and_then(|tz| zoned_reset_epoch(now, tz, h, m, s)),
+        };
+        return match sane(resolved) {
+            Some(epoch) => (Some(epoch), None),
+            None => (None, Some(stamp)),
+        };
     }
     let Some(m) = regex(&NAIVE, stamp!()).find(body) else {
         return (None, None);
@@ -379,4 +466,81 @@ pub fn reset_window_seconds_from(body: &str) -> Option<f64> {
     };
     let span = count * unit;
     (count > 0.0 && span <= MAX_RESET_HORIZON_S).then_some(span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // zai's 2026-11 429 shape: an undated wall clock with its own offset.
+    // The fixtures are the recorded 2026-11-21 incident.
+    const NEW_BODY: &str =
+        "API Error: Request rejected (429) · Usage limit reached for 5 hour, resets 14:55 +08";
+
+    #[test]
+    fn undated_offset_clock_resolves_same_day_when_ahead() {
+        let now = 1_795_241_100.0; // 2026-11-21T06:05:00Z
+        let (resets_at, unparsed) = parse_reset_stamp(NEW_BODY, None, now);
+        assert_eq!(resets_at, Some(1_795_244_100.0)); // 06:55Z, 50m out
+        assert_eq!(unparsed, None);
+    }
+
+    #[test]
+    fn same_stamp_past_its_window_rolls_to_the_next_day() {
+        let now = 1_795_262_400.0; // 2026-11-21T12:00:00Z, past 06:55Z
+        let (resets_at, _) = parse_reset_stamp(NEW_BODY, None, now);
+        assert_eq!(resets_at, Some(1_795_330_500.0)); // next day 06:55Z
+    }
+
+    #[test]
+    fn undated_zone_clock_resolves_in_the_lane_zone() {
+        let now = 1_795_241_100.0; // 2026-11-21T06:05:00Z
+        let body = "Your limit will reset at 14:55";
+        let (resets_at, unparsed) = parse_reset_stamp(body, Some("Asia/Shanghai"), now);
+        assert_eq!(resets_at, Some(1_795_244_100.0)); // 14:55+08 = 06:55Z
+        assert_eq!(unparsed, None);
+    }
+
+    #[test]
+    fn undated_clock_without_a_zone_surfaces_unparsed() {
+        let now = 1_795_241_100.0;
+        let body = "Your limit will reset at 14:55";
+        let (resets_at, unparsed) = parse_reset_stamp(body, None, now);
+        assert_eq!(resets_at, None);
+        assert_eq!(unparsed.as_deref(), Some("reset at 14:55"));
+    }
+
+    #[test]
+    fn dated_naive_stamps_still_parse_in_a_zone() {
+        let now = 1_795_241_100.0;
+        let body = "Usage limit reached for 5 hour. Your limit will reset at 2026-09-11 14:37:39";
+        let (resets_at, unparsed) = parse_reset_stamp(body, Some("Asia/Shanghai"), now);
+        assert_eq!(resets_at, Some(1_789_108_659.0)); // 06:37:39Z
+        assert_eq!(unparsed, None);
+    }
+
+    #[test]
+    fn no_reset_word_names_no_stamp() {
+        let now = 1_795_241_100.0;
+        let (resets_at, unparsed) = parse_reset_stamp("quota exceeded for 5 hour", None, now);
+        assert_eq!(resets_at, None);
+        assert_eq!(unparsed, None);
+    }
+
+    #[test]
+    fn normalize_harvests_the_true_reset_from_the_new_body() {
+        let now = 1_795_241_100.0;
+        let outcome = Outcome {
+            http_status: Some(429),
+            exit_code: None,
+            body: NEW_BODY,
+            parser_failed: false,
+            model: None,
+            reset_timezone: None,
+            now,
+        };
+        let n = normalize(&outcome).unwrap();
+        assert_eq!(n.resets_at, Some(1_795_244_100.0));
+        assert!(!n.reset_is_derived);
+    }
 }
