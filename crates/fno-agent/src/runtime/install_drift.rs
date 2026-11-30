@@ -60,7 +60,7 @@ fn reading_from(binary: Option<String>, cwd: &Path, cache: Option<String>) -> Re
     })?;
     let binary_rev = match version_rev(&binary) {
         Ok(rev) => rev,
-        Err(detail) => return Ok(unknown(&binary, None, None, &detail)),
+        Err(probe) => return Ok(unknown(&binary, None, None, &probe.detail())),
     };
     let Some(root) = source_root(cwd, cache) else {
         return Ok(unknown(
@@ -173,26 +173,79 @@ fn resolve_installed_binary() -> Option<String> {
     None
 }
 
-/// The binary's crates rev, or the reason it has none. Each probe step names
-/// its own failure: a timeout, a non-zero exit, unparsable JSON, and a parsed
-/// answer with no usable `crates_rev` are four different readings.
-fn version_rev(binary: &str) -> Result<String, String> {
+/// Why the `version --json` probe gave no rev. Each probe step is its own
+/// variant, so the reading names the step that failed.
+#[derive(Debug, PartialEq)]
+enum VersionProbeError {
+    /// The probe never answered: it failed to run or hit the time budget.
+    NoAnswer { binary: String },
+    /// The probe exited non-zero.
+    ExitStatus {
+        binary: String,
+        code: String,
+        head: String,
+    },
+    /// The probe exited zero but its stdout was not JSON.
+    NotJson { binary: String, head: String },
+    /// The JSON parsed but carried no usable `crates_rev`.
+    NoRev {
+        binary: String,
+        code: String,
+        head: String,
+        human: String,
+    },
+}
+
+impl VersionProbeError {
+    /// The one-line detail the reading carries.
+    fn detail(&self) -> String {
+        match self {
+            Self::NoAnswer { binary } => format!("{binary} version --json failed or timed out"),
+            Self::ExitStatus { binary, code, head } => {
+                join_detail(&[format!("{binary} version --json exit {code}"), head.clone()])
+            }
+            Self::NotJson { binary, head } => join_detail(&[
+                format!("{binary} version --json output is not JSON"),
+                head.clone(),
+            ]),
+            Self::NoRev {
+                binary,
+                code,
+                head,
+                human,
+            } => join_detail(&[
+                "installed binary reports no crates/ rev".to_string(),
+                format!("{binary} version --json exit {code}"),
+                head.clone(),
+                human.clone(),
+            ]),
+        }
+    }
+}
+
+/// The binary's crates rev, or the step that failed to produce one.
+fn version_rev(binary: &str) -> Result<String, VersionProbeError> {
     let Some(out) = version_json_raw(binary) else {
-        return Err(format!("{binary} version --json failed or timed out"));
+        return Err(VersionProbeError::NoAnswer {
+            binary: binary.to_string(),
+        });
     };
     let code = out
         .status
         .code()
         .map_or_else(|| "?".to_string(), |c| c.to_string());
-    let exit = format!("{binary} version --json exit {code}");
     if !out.status.success() {
-        return Err(join_detail(&[exit, stdout_head(&out.stdout)]));
+        return Err(VersionProbeError::ExitStatus {
+            binary: binary.to_string(),
+            code,
+            head: stdout_head(&out.stdout),
+        });
     }
     let Ok(version) = serde_json::from_slice::<BinaryVersion>(&out.stdout) else {
-        return Err(join_detail(&[
-            format!("{binary} version --json output is not JSON"),
-            stdout_head(&out.stdout),
-        ]));
+        return Err(VersionProbeError::NotJson {
+            binary: binary.to_string(),
+            head: stdout_head(&out.stdout),
+        });
     };
     match version
         .crates_rev
@@ -204,12 +257,12 @@ fn version_rev(binary: &str) -> Result<String, String> {
                 Some(line) => format!("--version: {line}"),
                 None => "--version: unreadable".to_string(),
             };
-            Err(join_detail(&[
-                "installed binary reports no crates/ rev".to_string(),
-                exit,
-                stdout_head(&out.stdout),
+            Err(VersionProbeError::NoRev {
+                binary: binary.to_string(),
+                code,
+                head: stdout_head(&out.stdout),
                 human,
-            ]))
+            })
         }
     }
 }
