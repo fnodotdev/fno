@@ -183,21 +183,46 @@ impl AnnounceStore {
 /// the primary's rows, deduped by id (the sender's own machine holds both
 /// copies) and ordered oldest -> newest by ts, so the supersede and
 /// standing-announcements folds see one timeline.
-fn read_announce_rows(live: &Path, store: &AnnounceStore) -> Result<Vec<Value>, String> {
-    let mut out = read_bus_segments(live);
-    out.extend(store.rows()?);
-    let mut seen: HashSet<String> = HashSet::new();
-    out.retain(|row| match row_str(row, "id") {
-        Some(id) => seen.insert(id.to_string()),
-        None => true,
-    });
-    out.sort_by_key(|row| {
+/// The announce scan of one journal: the announce-kind rows a render needs,
+/// fully parsed and ts-sorted, plus every readable row's id in bus order for
+/// the cursor prune. The two-phase parse keeps the non-announce bulk of a
+/// large bus as lite rows (node x-19dd, measured 2026-11-30): a stop fire
+/// reads this per block boundary.
+pub(crate) struct AnnounceScan {
+    pub rows: Vec<Value>,
+    pub ids: Vec<String>,
+}
+
+fn read_announce_rows(live: &Path, store: &AnnounceStore) -> Result<AnnounceScan, String> {
+    let (bus_rows, bus_ids, _warnings) =
+        fno_mail::log::scan_bus_rows(live, |lite| lite.kind.as_str() == Some(ANNOUNCE_KIND));
+    let store_rows = store.rows()?;
+    // First occurrence wins, bus before store, exactly as the single-list
+    // retain did.
+    let mut seen: HashSet<String> = bus_ids.iter().cloned().collect();
+    let mut ids = bus_ids;
+    let retained_store: Vec<Value> = store_rows
+        .into_iter()
+        .filter(|row| match row_str(row, "id") {
+            Some(id) => {
+                let fresh = seen.insert(id.to_string());
+                if fresh {
+                    ids.push(id.to_string());
+                }
+                fresh
+            }
+            None => true,
+        })
+        .collect();
+    let mut rows = bus_rows.into_iter().map(|p| p.row).collect::<Vec<_>>();
+    rows.extend(retained_store);
+    rows.sort_by_key(|row| {
         row_str(row, "ts")
             .and_then(parse_iso)
             .map(|t| t.timestamp_millis())
             .unwrap_or(i64::MAX)
     });
-    Ok(out)
+    Ok(AnnounceScan { rows, ids })
 }
 
 fn row_session_id(row: &Value) -> Option<String> {
@@ -556,7 +581,7 @@ fn send_announcement_in(
     let mut supersedes: Vec<String> = Vec::new();
     let bus_rows = read_announce_rows(&paths.bus_live, store)
         .map_err(|e| (12, format!("announce send: {e}")))?;
-    for m in bus_rows.iter() {
+    for m in bus_rows.rows.iter() {
         if row_str(&m, "kind") != Some(ANNOUNCE_KIND) {
             continue;
         }
@@ -974,9 +999,9 @@ fn read_render_in(
     boundary: Boundary,
     store: &AnnounceStore,
 ) -> Result<Option<String>, String> {
-    let rows = read_announce_rows(&paths.bus_live, store)?;
+    let scan = read_announce_rows(&paths.bus_live, store)?;
     let now = chrono::Utc::now();
-    let (standing, _superseded) = standing_announcements(&rows, now);
+    let (standing, _superseded) = standing_announcements(&scan.rows, now);
     if standing.is_empty() {
         return Ok(None);
     }
@@ -1029,7 +1054,7 @@ fn read_render_in(
                     seen.insert(id.to_string());
                 }
             }
-            prune_seen(seen, &rows);
+            prune_seen(seen, &scan.ids);
             result = (!out.is_empty()).then(|| out.join("\n"));
             // The compact read always saves: the prune keeps the cursor
             // bounded even when nothing new fired.
@@ -1047,7 +1072,7 @@ fn read_render_in(
                     seen.insert(id.to_string());
                 }
             }
-            prune_seen(seen, &rows);
+            prune_seen(seen, &scan.ids);
             result = Some(out);
             true
         }
@@ -1058,13 +1083,9 @@ fn read_render_in(
 /// Keep the cursor bounded: ids no longer on any retained segment leave the
 /// set (nudge.py's `nudged &= unread_ids` pruning). The save belongs to the
 /// `update_cursor` caller.
-fn prune_seen(seen: &mut HashSet<String>, rows: &[Value]) {
-    let live_ids: HashSet<String> = rows
-        .iter()
-        .filter_map(|m| row_str(m, "id"))
-        .map(str::to_string)
-        .collect();
-    seen.retain(|id| live_ids.contains(id));
+fn prune_seen(seen: &mut HashSet<String>, live_ids: &[String]) {
+    let live: HashSet<String> = live_ids.iter().cloned().collect();
+    seen.retain(|id| live.contains(id));
 }
 
 pub(crate) fn run_announce_read(args: &[String], paths: &AnnouncePaths) -> i32 {
@@ -1621,4 +1642,63 @@ mod tests {
         assert!(!transcript_has_id(&path, "fmail-000000000000").unwrap());
         std::fs::remove_dir_all(&fixture.root).ok();
     }
+}
+
+/// The scan reads kind/id/ts from every row and full-parses announce rows
+/// only, so a mail row that shares an announce row's id still wins the
+/// first-occurrence dedupe exactly as the single-list retain did, and the
+/// prune id set names every row id (mail ids included) the cursor's
+/// seen-set can hold.
+#[test]
+fn bus_scan_dedupes_candidates_across_kinds_and_prunes_by_every_id() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = fixture("scan");
+    write_registry(&f.paths, &[]);
+    let expires = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let row = |kind: &str, id: &str| {
+        serde_json::json!({
+            "v": 1, "id": id, "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "thread": "t", "from": "op", "to": "all", "kind": kind, "to_kind": "session",
+            "from_session": "another-session",
+            "meta": {"subject": "note", "expires_at": expires, "audience": ["sess-1"]},
+            "body": "b"
+        })
+    };
+    // A mail row whose id preempts a later announce row: the announce row is
+    // deduped away, so nothing fresh renders for the session.
+    std::fs::write(
+        &f.paths.bus_live,
+        format!(
+            "{}\n{}\n",
+            row("mail", "shared-id"),
+            row("announce", "shared-id")
+        ),
+    )
+    .unwrap();
+    let rendered = read_render(&f.paths, "sess-1", Boundary::Loop).expect("read_render succeeds");
+    assert!(rendered.is_none(), "the mail row preempts the announce id");
+    let scan = read_announce_rows(&f.paths.bus_live, &AnnounceStore::from_env().unwrap())
+        .expect("scan succeeds");
+    assert!(
+        scan.rows.is_empty(),
+        "no announce row survives: {:?}",
+        scan.rows
+    );
+    assert!(
+        scan.ids.iter().all(|i| i == "shared-id"),
+        "the prune set holds the one first-occurrence id: {:?}",
+        scan.ids
+    );
+
+    // Positive control: a fresh announce with its own id renders once and
+    // the cursor marks it seen.
+    let mut bus = std::fs::read_to_string(&f.paths.bus_live).unwrap();
+    bus.push_str(&format!("{}\n", row("announce", "unique-id")));
+    std::fs::write(&f.paths.bus_live, bus).unwrap();
+    let rendered = read_render(&f.paths, "sess-1", Boundary::Loop).expect("read_render succeeds");
+    assert!(rendered.is_some(), "the unique-id announce renders fresh");
+    let again = read_render(&f.paths, "sess-1", Boundary::Loop).expect("second read succeeds");
+    assert!(again.is_none(), "the cursor marks the announce seen");
+    std::fs::remove_dir_all(&f.root).ok();
 }

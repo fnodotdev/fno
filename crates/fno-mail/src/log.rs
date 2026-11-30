@@ -127,6 +127,127 @@ pub fn read_bus_segments_reported(live: &Path) -> (Vec<PositionedBusRow>, Vec<St
     (out, warnings)
 }
 
+/// One bus row the bulk readers need, without materializing the row's full
+/// JSON: version, kind, id, ts. Every field is a scalar `Value`, so a row of
+/// any shape parses without a type error and reads exactly like the full
+/// read's `row_str` probes would.
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+pub struct BusRowLite {
+    #[serde(default)]
+    pub v: Value,
+    #[serde(default)]
+    pub kind: Value,
+    #[serde(default)]
+    pub id: Value,
+    #[serde(default)]
+    pub ts: Value,
+}
+
+/// The segment walk behind [`read_bus_segments_reported`], parsing each line
+/// into [`BusRowLite`] instead of a full `Value`. `materialize` decides from
+/// the lite fields which rows a caller full-parses immediately; every other
+/// row contributes its id only. Same skip rules as the full read: blank lines
+/// skip silently, a non-blank line that fails to parse warns, an unreadable
+/// segment warns whole, and a row newer than the supported envelope version
+/// warns and skips. Readers are lock-free by contract. A stop fire runs this
+/// walk per block boundary to render one session's unread announcements, and
+/// the non-candidate bulk of a large bus never builds maps (node x-19dd,
+/// measured 2026-11-30).
+pub fn scan_bus_rows(
+    live: &Path,
+    materialize: impl Fn(&BusRowLite) -> bool,
+) -> (Vec<PositionedBusRow>, Vec<String>, Vec<String>) {
+    let mut paths: Vec<(u64, PathBuf)> = Vec::new();
+    if let Some(parent) = live.parent() {
+        let prefix = format!(
+            "{}.",
+            live.file_name().unwrap_or_default().to_string_lossy()
+        );
+        if let Ok(rd) = std::fs::read_dir(parent) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(suffix) = name.strip_prefix(&prefix) {
+                    if let Ok(n) = suffix.parse::<u64>() {
+                        paths.push((n, entry.path()));
+                    }
+                }
+            }
+        }
+    }
+    paths.sort_by(|a, b| b.0.cmp(&a.0)); // oldest (highest N) first
+    let mut rows = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut warnings = Vec::new();
+    for p in paths
+        .iter()
+        .map(|(_, p)| p.as_path())
+        .chain(std::iter::once(live))
+    {
+        let text = match std::fs::read_to_string(p) {
+            Ok(text) => text,
+            Err(e) => {
+                warnings.push(format!("bus log: cannot read segment {}: {e}", p.display()));
+                continue;
+            }
+        };
+        for (lineno, line) in text.lines().enumerate() {
+            let is_blank = line.trim().is_empty();
+            let parsed: Option<BusRowLite> = serde_json::from_str(line).ok();
+            match parsed {
+                Some(lite) if lite_version(&lite) > u64::from(ENVELOPE_VERSION) => {
+                    warnings.push(format!(
+                        "bus log: skipping row {}:{} (v={} is newer than supported v={})",
+                        p.file_name()
+                            .and_then(std::ffi::OsStr::to_str)
+                            .unwrap_or_default(),
+                        lineno + 1,
+                        lite_version(&lite),
+                        super::envelope::ENVELOPE_VERSION
+                    ))
+                }
+                Some(lite) => {
+                    let fresh = match lite.id.as_str().filter(|s| !s.is_empty()) {
+                        Some(id) => seen.insert(id.to_string()),
+                        None => true,
+                    };
+                    if let Some(id) = lite.id.as_str().filter(|s| !s.is_empty()) {
+                        if fresh {
+                            ids.push(id.to_string());
+                        }
+                    }
+                    if fresh && materialize(&lite) {
+                        if let Ok(v) = serde_json::from_str::<Value>(line) {
+                            rows.push(PositionedBusRow {
+                                row: v,
+                                source: p
+                                    .file_name()
+                                    .and_then(std::ffi::OsStr::to_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                line: lineno + 1,
+                            });
+                        }
+                    }
+                }
+                None if is_blank => {}
+                None => warnings.push(format!(
+                    "bus log: skipping malformed line {}:{} (JSONDecodeError)",
+                    p.file_name()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .unwrap_or_default(),
+                    lineno + 1
+                )),
+            }
+        }
+    }
+    (rows, ids, warnings)
+}
+
+fn lite_version(lite: &BusRowLite) -> u64 {
+    lite.v.as_u64().unwrap_or(1)
+}
+
 /// Exclusive flock on the Python sidecar lockfile (`messages.jsonl + .lock`),
 /// so the one-line writer serializes against every Python appender.
 struct BusLock {
