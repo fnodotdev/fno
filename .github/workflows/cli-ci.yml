@@ -966,6 +966,20 @@ jobs:
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
         run: cargo nextest run --lib --bins --no-fail-fast
 
+      - name: cargo nextest --lib --bins (fno setup)
+        # The front door's unit suite has no CI leg; this runs the setup
+        # module's slice, which now guards the prereq checks. The env pins
+        # mirror the fno-agent leg: a test that mutates HOME or the cargo
+        # env must not reach the runner's real state. The filter widens to
+        # more of the suite once each module proves CI-clean.
+        working-directory: crates/fno
+        env:
+          HOME: ${{ runner.temp }}/fno-test-home
+          CARGO_HOME: /home/runner/.cargo
+          RUSTUP_HOME: /home/runner/.rustup
+          FNO_TEST_HERMETIC: "0"
+        run: "cargo nextest run --lib --bins setup:: --no-fail-fast"
+
       - name: cargo test (fno-mail)
         # Plain cargo test, not nextest: the suite includes the SPEC-pinning
         # compile_fail doctest on ShortForm, and nextest never runs doctests.
