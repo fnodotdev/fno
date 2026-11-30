@@ -1971,7 +1971,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       notice = v.notice || text;
       // A launch names its result; an unknown one is never retried here.
       const said = { launched: "Started", refused: "Refused", unknown: "Unknown, not retried" }[v.state];
-      if (said) notice = said + ": " + notice;
+      if (said) notice = said + ": " + notice + (v.name ? " (session " + v.name + ")" : "");
     } catch { /* quiet-ok: a plain-text answer is the notice as it stands */ }
     lastAct = { id: body.id, text: (resp.ok ? "" : resp.status + ": ") + notice };
     showActLine(lastAct.text);
@@ -1993,7 +1993,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   // loses control and bidi override characters, so a title cannot disguise
   // the command.
   const plainText = (s) => String(s == null ? "unknown" : s)
-    .replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, "");
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
   function confirmLaunch(kind, view) {
     const card = view.card || {};
     const dlg = document.createElement("dialog");
