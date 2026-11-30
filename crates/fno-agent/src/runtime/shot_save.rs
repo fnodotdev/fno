@@ -299,6 +299,8 @@ mod tests {
         std::fs::write(&src, b"png-bytes").unwrap();
         let png = src.to_string_lossy().into_owned();
         let staging = staging_dir(&checkout);
+        // run_shot_save owns this setup step; the test mirrors it.
+        std::fs::create_dir_all(&staging).unwrap();
         let code = save_shots(
             "x-9",
             "abc123def456",
@@ -334,6 +336,7 @@ mod tests {
         let existing = vault.join("x-9-abc123def456-chat-after-dark.png");
         std::fs::write(&existing, b"earlier-bytes").unwrap();
         let staging = staging_dir(&checkout);
+        std::fs::create_dir_all(&staging).unwrap();
         let code = save_shots(
             "x-9",
             "abc123def456",
