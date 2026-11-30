@@ -49,6 +49,11 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Publish freshness
+        # The decoupled-version preflight: a crate whose tree changed while
+        # its manifest still reads a version crates.io has would be skipped
+        # by the release probe and strand that change off the registry.
+        run: bash scripts/release/check-publish-freshness.sh
       - name: Dry-run package + verify
         # Explicit --manifest-path (never a cwd/glob resolution) so the stale
         # untracked pre-rename crate dir can never be packaged by mistake (AC5-FR).
