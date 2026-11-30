@@ -723,8 +723,7 @@ fn router(state: AppState) -> Router {
         .route("/hq/model.json", get(hq_model))
         .route("/hq/decisions.json", get(hq_decisions))
         .route("/hq/answer/{id}", post(hq_answer))
-        .route("/hq/mine.json", get(hq_mine))
-        .route("/hq/mine/look", post(hq_mine_look))
+        .route("/hq/mine/do", post(hq_mine_do))
         .route("/command", get(command_redirect))
         .route("/command/model.json", get(command_model_redirect))
         .route("/command/answer/{id}", post(command_answer_redirect))
@@ -886,6 +885,11 @@ fn scope_hq_model(
     let Some(waiting) = obj.get_mut("waiting") else {
         return model;
     };
+    // The MINE lane is the operator's own list, never node-scoped content,
+    // so a scoped viewer sees none of it - the same arm that refuses their
+    // board acts on the write doors.
+    waiting.remove("mine");
+    waiting.remove("mine_error");
     for key in ["questions", "prs", "next"] {
         let Some(items) = waiting
             .get_mut(key)
@@ -1463,16 +1467,17 @@ async fn hq_decisions(
 
 async fn refresh_hq(st: AppState) {
     let inputs = model_inputs(&st).await;
-    let (fleet, questions) = tokio::join!(
+    let (fleet, questions, mine) = tokio::join!(
         crate::client::org_seats::read_fleet(),
-        crate::needs_overlay::questions_now()
+        crate::needs_overlay::questions_now(),
+        crate::needs_overlay::mine_now()
     );
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     let agents = layout_agents(&st.snap).unwrap_or_default();
     st.hq
         .board()
         .await
-        .record(fleet, questions, &inputs, measured_at, &agents);
+        .record(fleet, questions, mine, &inputs, measured_at, &agents);
 }
 
 /// `GET /backlog/model.json`: the whole board as JSON behind the token.
@@ -1935,6 +1940,99 @@ async fn hq_answer(
                 f.message
             },
         ),
+    }
+}
+
+/// `POST /hq/mine/do`: one MINE lane mutation (done, drop or add) from the
+/// page, the same guarded-subprocess shape as the answer door - the browser
+/// byte never touches the mux socket, and the CLI stays the one writer.
+/// `done` and `drop` address a row the page already shows (`MineItem.n`), so
+/// an index the cache does not hold is refused, never guessed; `add` carries
+/// the text. The invite resolves on the row's node chain exactly as an
+/// answer's does.
+#[derive(serde::Deserialize)]
+struct MineDoBody {
+    action: String,
+    n: Option<usize>,
+    text: Option<String>,
+}
+
+async fn hq_mine_do(
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<MineDoBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if !st.writable {
+        return plain_status(
+            StatusCode::FORBIDDEN,
+            "the bridge is read-only: it is not bound to loopback",
+        );
+    }
+    if !token_ok(q.t.as_deref(), &st.token) {
+        return unauthorized();
+    }
+    if let Err(msg) = crate::web_answer::same_origin(&headers) {
+        return plain_status(StatusCode::FORBIDDEN, msg);
+    }
+    let Json(body) = match body {
+        Ok(Json(b)) => b,
+        Err(_) => return plain_status(
+            StatusCode::BAD_REQUEST,
+            "the body is JSON: action done|drop|add, an index n for done and drop, or text for add",
+        ),
+    };
+    let (mutation, node) = match body.action.as_str() {
+        "done" | "drop" => {
+            let Some(n) = body.n else {
+                return plain_status(
+                    StatusCode::BAD_REQUEST,
+                    "done and drop carry the row index n",
+                );
+            };
+            // The page only offers a row it already holds, so the cache
+            // answers the index. A question the cache has not seen yet takes
+            // one fold read; the lane takes none - a blind write against a
+            // row the page never rendered is refused.
+            let node = match st.hq.mine_node(n).await {
+                Some(node) => node,
+                None => return plain_status(StatusCode::NOT_FOUND, "no such mine row"),
+            };
+            let mutation = if body.action == "done" {
+                crate::needs_overlay::MineMutation::Toggle(n)
+            } else {
+                crate::needs_overlay::MineMutation::Drop(n)
+            };
+            (mutation, node)
+        }
+        "add" => {
+            let text = match body.text.as_deref().map(str::trim) {
+                Some(t) if !t.is_empty() => t.to_string(),
+                _ => return plain_status(StatusCode::BAD_REQUEST, "add carries text"),
+            };
+            (crate::needs_overlay::MineMutation::Add(text), None)
+        }
+        _ => return plain_status(StatusCode::BAD_REQUEST, "action is done, drop or add"),
+    };
+    let inputs = model_inputs(&st).await;
+    let chain = crate::web_answer::chain_of(&inputs.rows, node.as_deref());
+    // Read again after the last wait: the gate's read predates the body.
+    let grants = st.invites.read();
+    let person = match crate::web_invites::decide(
+        &caller_of(&headers, st.writable),
+        grants.list(),
+        Some(&chain),
+        crate::web_invites::Role::Editor,
+    ) {
+        Ok(person) => person,
+        Err(r) => return refused(&r),
+    };
+    match crate::needs_overlay::mine_mutate(mutation).await {
+        Ok(()) => {
+            tokio::spawn(refresh_hq(st.clone()));
+            json_response(&serde_json::json!({ "recorded": true }))
+        }
+        Err(msg) => plain_status(StatusCode::INTERNAL_SERVER_ERROR, &msg),
     }
 }
 
@@ -3855,6 +3953,145 @@ console.log("backlog page helpers: 18 cases ok");
         assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
         assert!(reply.contains("read-only"), "{reply}");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn hq_mine_do_refuses_without_token() {
+        let post = |addr: std::net::SocketAddr,
+                    extra: &str,
+                    door_path: &str,
+                    body: &'static [u8]| {
+            let head = format!(
+                "POST {door_path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                addr.port(),
+                body.len()
+            );
+            async move { raw_request(addr, &head, body).await }
+        };
+        let body = br#"{"action":"done","n":3}"#;
+        let mut st = answer_state(true, None);
+        st.hq.first.set(()).unwrap();
+        let inputs = seed_model(&mut st, vec![]).await;
+        let mine = vec![crate::needs_overlay::MineItem {
+            n: 3,
+            text: "the row".into(),
+            done: false,
+            node: None,
+        }];
+        st.hq.board().await.record(
+            Ok(serde_json::json!({"machines": []})),
+            Err("the test seeds no questions".into()),
+            Some(mine),
+            &inputs,
+            0,
+            &[],
+        );
+        let (addr, door_server) = serve_state(st).await;
+        let reply = post(addr, "", "/hq/mine/do", body).await;
+        assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+        let reply = post(addr, "", "/hq/mine/do?t=wrong", body).await;
+        assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+        let reply = post(
+            addr,
+            "Origin: https://evil.example\r\n",
+            "/hq/mine/do?t=right",
+            body,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(reply.contains("Origin does not match Host"), "{reply}");
+        let reply = post(
+            addr,
+            "",
+            "/hq/mine/do?t=right",
+            br#"{"action":"purge","n":3}"#,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(reply.contains("action is done, drop or add"), "{reply}");
+        let reply = post(addr, "", "/hq/mine/do?t=right", br#"{"action":"done"}"#).await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(reply.contains("carry the row index n"), "{reply}");
+        let reply = post(addr, "", "/hq/mine/do?t=right", br#"{"action":"add"}"#).await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(reply.contains("add carries text"), "{reply}");
+        let reply = post(
+            addr,
+            "",
+            "/hq/mine/do?t=right",
+            br#"{"action":"done","n":9}"#,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+        assert!(reply.contains("no such mine row"), "{reply}");
+        door_server.abort();
+        let (addr, door_server) = serve_state(answer_state(false, None)).await;
+        let reply = post(addr, "", "/hq/mine/do?t=right", body).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(reply.contains("read-only"), "{reply}");
+        door_server.abort();
+    }
+
+    #[tokio::test]
+    async fn hq_mine_do_runs_mine_mutate_through_stub() {
+        let post = |addr: std::net::SocketAddr,
+                    extra: &str,
+                    door_path: &str,
+                    body: &'static [u8]| {
+            let head = format!(
+                "POST {door_path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                addr.port(),
+                body.len()
+            );
+            async move { raw_request(addr, &head, body).await }
+        };
+        let stub_log = std::env::temp_dir().join("fno-hq-mine-do-stub-log");
+        let stub = std::env::temp_dir().join("fno-hq-mine-do-stub.sh");
+        std::fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_file(&stub_log);
+        let mut st = answer_state(true, None);
+        st.hq.first.set(()).unwrap();
+        let inputs = seed_model(&mut st, vec![]).await;
+        let mine = vec![crate::needs_overlay::MineItem {
+            n: 3,
+            text: "the row".into(),
+            done: false,
+            node: None,
+        }];
+        st.hq.board().await.record(
+            Ok(serde_json::json!({"machines": []})),
+            Err("the test seeds no questions".into()),
+            Some(mine),
+            &inputs,
+            0,
+            &[],
+        );
+        std::env::set_var("FNO_BIN", &stub);
+        let (addr, door_server) = serve_state(st).await;
+        let reply = post(
+            addr,
+            "",
+            "/hq/mine/do?t=right",
+            br#"{"action":"done","n":3}"#,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.contains("recorded"), "{reply}");
+        let called = std::fs::read_to_string(&stub_log).unwrap_or_default();
+        assert!(
+            called.contains("inbox outstanding mine do done 3"),
+            "the door runs the CLI: {called}"
+        );
+        std::env::remove_var("FNO_BIN");
+        let _ = std::fs::remove_file(&stub);
+        let _ = std::fs::remove_file(&stub_log);
+        door_server.abort();
     }
 
     // The read-side route table for a scoped viewer: board reads carry only
