@@ -156,7 +156,7 @@ impl ConfirmKind {
 /// the tab menu's close entry and the strip's per-tab close glyph. The
 /// resolve, the prompt's row floor and the notice words live here once,
 /// so the two doors cannot drift.
-pub(super) fn arm_tab_close_confirm(view: &mut View, tid: TabId) {
+pub(crate) fn arm_tab_close_confirm(view: &mut View, tid: TabId) {
     let Some((_, _, tab)) = view.find_tab(tid) else {
         view.set_notice("tab is no longer here".into());
         return;
