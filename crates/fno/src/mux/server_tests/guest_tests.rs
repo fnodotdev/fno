@@ -102,17 +102,29 @@ fn guest_refs_survive_a_server_restart() {
         "the guest key rides the squad's stored row"
     );
 
-    // Second life: a fresh core restores and re-arms the reverse map.
+    // Second life: a fresh core restores and re-arms the reverse map. The
+    // restored sid is whatever the fresh core assigns (home merges into the
+    // home sid; the next squad takes the next fresh id), so the reads resolve
+    // the workspaces by name, never by the first life's ids.
     let mut core = empty_core();
     core.restore_squads(24, 80, 999);
+    let review_sid = core
+        .session
+        .squads
+        .iter()
+        .find(|s| s.name == "review")
+        .map(|s| s.id)
+        .expect("the review workspace restores");
     assert_eq!(
         core.guests.get("x-e942-guest-key").map(|l| l.as_slice()),
-        Some(&[2u64][..]),
+        Some(std::slice::from_ref(&review_sid)),
         "restore re-arms the guest map against the restored squad"
     );
     assert!(
-        core.session.squad(1).is_some() && core.session.squad(2).is_some(),
-        "both workspaces restore; the guest added no membership"
+        core.squad_members
+            .get(&review_sid)
+            .is_none_or(|m| m.is_empty()),
+        "the guest added no membership to the restored workspace"
     );
 }
 
