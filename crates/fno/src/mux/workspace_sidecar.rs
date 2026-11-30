@@ -175,7 +175,6 @@ mod tests {
     #[test]
     fn named_squads_file_their_sessions_and_each_write_replaces_the_last() {
         let row = |session: Option<&str>, squad| AgentRow {
-            guest_of: Vec::new(),
             harness_session_id: session.map(str::to_string),
             squad,
             session_cost_cents: session.filter(|s| *s == "s1").map(|_| 42),
