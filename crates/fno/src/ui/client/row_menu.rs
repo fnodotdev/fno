@@ -100,6 +100,16 @@ pub(super) enum MenuAction {
     /// [`View::open_row_menu`] only when another workspace exists,
     /// so the entry never offers a move with no destination.
     MoveToWorkspace,
+    /// Show this row as a GUEST in another workspace (v135): a
+    /// display reference rendered in that section while the row keeps its
+    /// canonical squad. Opens the workspace picker; the picked id rides
+    /// `Command::GuestAgent` with the row's `reach_key()`. Nothing moves.
+    /// Appended only when another workspace exists, like [`MenuAction::MoveToWorkspace`].
+    ShowInWorkspace,
+    /// Remove this row's guest reference from the section the menu was
+    /// opened on (the undo of [`MenuAction::ShowInWorkspace`]). The squad is
+    /// the viewed workspace when it holds the guest, else the row's first.
+    UnguestHere,
     /// Focus an existing pane-hosted row.
     Focus,
     /// Open the read-only peek overlay.
@@ -1308,6 +1318,48 @@ pub(super) async fn execute_row_menu_action(
                 None => view.set_notice("this row has no session id to pin".into()),
             }
         }
+        MenuAction::ShowInWorkspace => {
+            // (v135) The picked workspace gains a display reference;
+            // the row keeps its canonical squad. The picker carries the row's
+            // reach_key; the commit sends GuestAgent. The picker re-reads the
+            // destination list at open (recomputed at execute, like the move).
+            if !wire_version::server_has_guests(view.server_proto) {
+                server_skew::offer_server_restart(view, "show a row in another workspace");
+                return Ok(());
+            }
+            let dsts = view.move_dst_squads(a.squad);
+            if dsts.is_empty() {
+                view.set_notice("no other workspace to show it in".into());
+            } else {
+                view.open_move_pick(MoveSrc::Guest { key: a.reach_key() }, dsts);
+            }
+        }
+        MenuAction::UnguestHere => {
+            // (v135) Drop the guest ref from the section the menu
+            // was opened on: the viewed workspace when it holds the guest,
+            // else the row's first. The canonical row is untouched.
+            if !wire_version::server_has_guests(view.server_proto) {
+                server_skew::offer_server_restart(view, "stop showing a row here");
+                return Ok(());
+            }
+            let squad = if a.guest_of.contains(&view.layout.active_squad) {
+                view.layout.active_squad
+            } else {
+                a.guest_of
+                    .first()
+                    .copied()
+                    .expect("menu built only on a guested row")
+            };
+            write_msg(
+                sock_w,
+                &ClientMsg::Command(Command::UnguestAgent {
+                    key: a.reach_key(),
+                    squad,
+                }),
+            )
+            .await
+            .map_err(|e| format!("unguest send failed: {e}"))?;
+        }
         MenuAction::Focus => match (a.pane_id, a.remote.clone()) {
             (Some(pid), _) => write_msg(sock_w, &ClientMsg::Command(Command::FocusPane(pid)))
                 .await
@@ -1445,10 +1497,9 @@ pub(super) async fn execute_row_menu_action(
             });
         }
         MenuAction::Peek => {
-            let idx = view
-                .display_rows()
-                .iter()
-                .position(|r| matches!(r, DisplayRow::Agent(x) if target.matches(x)));
+            let idx = view.display_rows().iter().position(
+                |r| matches!(r, DisplayRow::Agent(x) | DisplayRow::Guest(x) if target.matches(x)),
+            );
             match idx {
                 Some(idx) => {
                     fetch_peek(view, idx, a.name.clone(), sock_w).await?;
@@ -1526,7 +1577,9 @@ pub(super) async fn execute_row_menu_action(
             view.row_slot = view
                 .display_rows()
                 .iter()
-                .position(|r| matches!(r, DisplayRow::Agent(row) if row.name == a.name));
+                .position(|r| {
+                    matches!(r, DisplayRow::Agent(row) | DisplayRow::Guest(row) if row.name == a.name)
+                });
             // The confirm pref arms the overlay; the default (off)
             // dispatches the SAME command the confirm would commit, so the two
             // paths cannot disagree about what a gesture sends. The
@@ -1856,6 +1909,29 @@ impl View {
             });
             menu.actions.push(MenuAction::MoveToWorkspace);
         }
+        // (v135) The guest commands. Show in workspace opens the same
+        // workspace picker the move entry uses, but nothing moves: the picked
+        // workspace gains a display reference and the row keeps its home.
+        // Stop showing here removes the reference from the section the menu
+        // was opened on. Each appends only when it can act.
+        if a.remote.is_none() && !self.move_dst_squads(a.squad).is_empty() {
+            menu.popup.rows.push(PopupRow::Entry {
+                glyph: "\u{2295}".into(),
+                label: "Show in workspace".into(),
+                hint: String::new(),
+                enabled: true,
+            });
+            menu.actions.push(MenuAction::ShowInWorkspace);
+        }
+        if !a.guest_of.is_empty() {
+            menu.popup.rows.push(PopupRow::Entry {
+                glyph: "\u{2298}".into(),
+                label: "Stop showing here".into(),
+                hint: String::new(),
+                enabled: true,
+            });
+            menu.actions.push(MenuAction::UnguestHere);
+        }
         menu
     }
 
@@ -1922,9 +1998,12 @@ impl View {
         let pick = match self.display_rows().get(i) {
             // A card's detail and metrics lines are the agent row's own
             // span, so the menu opens from any line of the card.
-            Some(DisplayRow::Agent(a) | DisplayRow::CardDetail(a) | DisplayRow::CardMetrics(a)) => {
-                Some(Pick::Menu(Box::new(self.agent_menu(a, anchor))))
-            }
+            Some(
+                DisplayRow::Agent(a)
+                | DisplayRow::Guest(a)
+                | DisplayRow::CardDetail(a)
+                | DisplayRow::CardMetrics(a),
+            ) => Some(Pick::Menu(Box::new(self.agent_menu(a, anchor)))),
             Some(DisplayRow::Sel(row)) if row.tab.is_none() => self
                 .squad_section(row.squad)
                 .map(|(key, label)| Pick::Section(key, label, Some(row.squad))),
