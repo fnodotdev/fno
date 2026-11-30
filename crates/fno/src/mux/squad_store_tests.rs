@@ -1922,6 +1922,7 @@ fn a_workspace_project_id_survives_a_topology_upsert() {
         key: String::new(),
         origins: vec!["/foot".into()],
         members: Vec::new(),
+        guests: Vec::new(),
         tab_trees: Vec::new(),
         active_tab: None,
         project: Some("foot".into()),
