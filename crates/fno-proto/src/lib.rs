@@ -1214,7 +1214,7 @@ pub struct AgentRow {
     #[serde(skip)]
     pub remote: Option<RemoteRow>,
     pub squad: Option<u64>,
-    /// (v135, x-e942) The squads showing this row as a GUEST: a display
+    /// (v135) The squads showing this row as a GUEST: a display
     /// reference rendered in a second workspace's sideline while `squad`
     /// stays the one canonical home. Membership never moves and a guest key
     /// is never a reap key. Empty (the default) serializes nothing, so an
@@ -2171,7 +2171,7 @@ pub enum Command {
         #[serde(default)]
         measure: bool,
     },
-    /// (v135, x-e942) Show a sideline row as a GUEST in a second workspace:
+    /// (v135) Show a sideline row as a GUEST in a second workspace:
     /// a display reference rendered in that workspace's section while
     /// `AgentRow.squad` stays the one canonical home. A guest key is never a
     /// reap key (reaping is structural, from tab trees). `key` is the row's
@@ -2181,7 +2181,7 @@ pub enum Command {
         key: String,
         squad: u64,
     },
-    /// (v135, x-e942) Remove a guest display reference: the undo of
+    /// (v135) Remove a guest display reference: the undo of
     /// [`Command::GuestAgent`].
     UnguestAgent {
         key: String,
@@ -3648,7 +3648,7 @@ mod tests {
         let row: AgentRow = serde_json::from_str(older).unwrap();
         assert_eq!(row.subline, None, "missing subline key => None");
 
-        // (v135, x-e942) `guest_of` rides the same additive path: a pre-v135
+        // (v135) `guest_of` rides the same additive path: a pre-v135
         // row (no key) decodes to an empty list; an empty list stays off the
         // wire so an ungued row is byte-identical to the pre-135 shape; a
         // guested row round-trips losslessly with `squad` still the home.

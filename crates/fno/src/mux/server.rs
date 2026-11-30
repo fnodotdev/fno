@@ -1639,7 +1639,7 @@ pub(crate) struct Core {
     /// and `agent_rows()` present the mapped watch-only row pane-hosted.
     /// Swept on pane teardown; `agent_rows()` re-checks pane liveness lazily.
     attached: HashMap<String, u64>,
-    /// (v135, x-e942) Guest display refs: reach_key -> squads showing the row
+    /// (v135) Guest display refs: reach_key -> squads showing the row
     /// as a guest. Persisted via StoredSquad.guests; never a reap key.
     guests: HashMap<String, Vec<u64>>,
     /// Live resumed worker panes: `registry name -> pane`, the worker twin

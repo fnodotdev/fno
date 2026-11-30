@@ -1339,7 +1339,7 @@ impl View {
                     format!("{mark} ")
                 };
                 let mut suffix = String::new();
-                // (v135, x-e942) The guest marker names why the row is dim:
+                // (v135) The guest marker names why the row is dim:
                 // the canonical row lives in another workspace.
                 if matches!(drow, DisplayRow::Guest(_)) {
                     suffix.push_str(" guest");

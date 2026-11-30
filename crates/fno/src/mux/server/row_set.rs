@@ -1018,7 +1018,7 @@ impl Core {
         for at in off_sideline_at.iter().rev() {
             out.remove(*at);
         }
-        // (v135, x-e942) Guest display refs: one enrichment pass over the
+        // (v135) Guest display refs: one enrichment pass over the
         // finished rows. A guest says where else a row renders; it never
         // touches `squad` (the canonical home) and its key is never a reap
         // key. The canonical squad itself is dropped so a row never
@@ -1058,7 +1058,7 @@ impl Core {
         }
     }
 
-    /// (v135, x-e942) Guest a row into a second workspace: a display ref
+    /// (v135) Guest a row into a second workspace: a display ref
     /// rendered in that section while `AgentRow.squad` stays the canonical
     /// home. A guest key is never a member and never a reap key; the stored
     /// squad row carries it across restarts. An unknown squad refuses; a key
@@ -1095,7 +1095,7 @@ impl Core {
         Flow::Continue
     }
 
-    /// (v135, x-e942) Remove a guest display ref. Converges the store
+    /// (v135) Remove a guest display ref. Converges the store
     /// snapshot even when the map entry was absent, so a stale client's
     /// unguest still lands.
     pub(crate) fn unguest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
@@ -1127,12 +1127,12 @@ impl Core {
     pub(crate) fn restore_guest_keys(
         guests: &mut HashMap<String, Vec<u64>>,
         stored: &[String],
-        sid: sid,
+        sid: u64,
     ) {
         for key in stored {
             let list = guests.entry(key.clone()).or_default();
-            if !list.contains(&LINE1) {
-                list.push(LINE1);
+            if !list.contains(&sid) {
+                list.push(sid);
             }
         }
     }

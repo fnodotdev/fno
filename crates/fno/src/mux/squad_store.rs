@@ -277,7 +277,7 @@ pub struct StoredSquad {
     /// folder. `#[serde(default)]`, same no-bump rule as `tab_trees`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// (v135, x-e942) The rows guested INTO this workspace: their
+    /// (v135) The rows guested INTO this workspace: their
     /// `reach_key()`s, display references only. A guest key is never a member,
     /// never a tab-tree leaf, and never a reap key. `#[serde(default)]`, same
     /// no-bump rule as `tab_trees`.

@@ -577,7 +577,7 @@ impl View {
             | DisplayRow::TableEmpty
             | DisplayRow::Card(..)
             | DisplayRow::Ghost(..) => None,
-            // (v135, x-e942) A guest row drags nothing: it is a display ref
+            // (v135) A guest row drags nothing: it is a display ref
             // into this section, and the only movable seat is the canonical
             // pane in its home workspace.
             DisplayRow::Guest(_) => None,

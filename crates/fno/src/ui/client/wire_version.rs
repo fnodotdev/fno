@@ -32,7 +32,7 @@ pub(super) fn server_has_remote_reach(server_proto: Option<u32>) -> bool {
 }
 
 /// True when the attached server parses `Command::{GuestAgent, UnguestAgent}`
-/// (v135, x-e942). Same reading of "never announced" as the SplitDir gate:
+/// (v135). Same reading of "never announced" as the SplitDir gate:
 /// unable.
 pub(super) fn server_has_guests(server_proto: Option<u32>) -> bool {
     server_proto.is_some_and(|proto| proto >= 135)

@@ -92,7 +92,7 @@ pub(super) async fn commit(
                     None => view.set_notice("no pane in that workspace to anchor against".into()),
                 }
             }
-            // (v135, x-e942) The guest commit: nothing moves. The picked
+            // (v135) The guest commit: nothing moves. The picked
             // workspace gains a display reference to this row (keyed by its
             // reach_key); the row keeps its canonical squad. The version gate
             // runs at menu build and at execute, so the picker only opens on

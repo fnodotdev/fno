@@ -8,7 +8,7 @@ use super::*;
 pub(super) enum DisplayRow<'a> {
     Sel(SelRow),
     Agent(&'a AgentRow),
-    /// (v135, x-e942) A row guested into this workspace: a display reference
+    /// (v135) A row guested into this workspace: a display reference
     /// rendered in this section while `AgentRow.squad` stays the one
     /// canonical home. The borrow is the same row that renders in its own
     /// squad (one wire row, never a copy), so a guest can never diverge from
@@ -377,7 +377,7 @@ impl View {
                 // idle overflow folds into one `+N more` row. Dead rows (present
                 // only in Expanded) sit OUTSIDE the budget under the view's
                 // control, so `+N more` and the header's `✗N` never double-count.
-                // (v135, x-e942) Guest rows share that budget: display refs
+                // (v135) Guest rows share that budget: display refs
                 // into this section, after the own rows, never their own squad.
                 let guest_rows: Vec<&AgentRow> = self
                     .layout
@@ -427,7 +427,7 @@ impl View {
                     agent_depth_at.insert(out.len(), depth);
                     out.push(DisplayRow::Agent(a));
                 }
-                // (v135, x-e942) Guest rows render after the own rows, drawing
+                // (v135) Guest rows render after the own rows, drawing
                 // from the same idle budget the own fill just consumed, so the
                 // overflow of both folds into the section's one `+N more` row.
                 // Depth 0: a guest is not part of this section's lineage tree.

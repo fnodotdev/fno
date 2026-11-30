@@ -100,7 +100,7 @@ pub(super) enum MenuAction {
     /// [`View::open_row_menu`] only when another workspace exists,
     /// so the entry never offers a move with no destination.
     MoveToWorkspace,
-    /// Show this row as a GUEST in another workspace (v135, x-e942): a
+    /// Show this row as a GUEST in another workspace (v135): a
     /// display reference rendered in that section while the row keeps its
     /// canonical squad. Opens the workspace picker; the picked id rides
     /// `Command::GuestAgent` with the row's `reach_key()`. Nothing moves.
@@ -1319,7 +1319,7 @@ pub(super) async fn execute_row_menu_action(
             }
         }
         MenuAction::ShowInWorkspace => {
-            // (v135, x-e942) The picked workspace gains a display reference;
+            // (v135) The picked workspace gains a display reference;
             // the row keeps its canonical squad. The picker carries the row's
             // reach_key; the commit sends GuestAgent. The picker re-reads the
             // destination list at open (recomputed at execute, like the move).
@@ -1335,7 +1335,7 @@ pub(super) async fn execute_row_menu_action(
             }
         }
         MenuAction::UnguestHere => {
-            // (v135, x-e942) Drop the guest ref from the section the menu
+            // (v135) Drop the guest ref from the section the menu
             // was opened on: the viewed workspace when it holds the guest,
             // else the row's first. The canonical row is untouched.
             if !server_has_guests(view.server_proto) {
@@ -1909,7 +1909,7 @@ impl View {
             });
             menu.actions.push(MenuAction::MoveToWorkspace);
         }
-        // (v135, x-e942) The guest verbs. Show in workspace opens the same
+        // (v135) The guest verbs. Show in workspace opens the same
         // workspace picker the move entry uses, but nothing moves: the picked
         // workspace gains a display reference and the row keeps its home.
         // Stop showing here removes the reference from the section the menu
