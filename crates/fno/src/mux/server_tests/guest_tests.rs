@@ -102,29 +102,25 @@ fn guest_refs_survive_a_server_restart() {
         "the guest key rides the squad's stored row"
     );
 
-    // Second life: a fresh core restores and re-arms the reverse map. The
-    // restored sid is whatever the fresh core assigns (home merges into the
-    // home sid; the next squad takes the next fresh id), so the reads resolve
-    // the workspaces by name, never by the first life's ids.
-    let mut core = empty_core();
-    core.restore_squads(24, 80, 999);
-    let review_sid = core
-        .session
-        .squads
-        .iter()
-        .find(|s| s.name.as_deref() == Some("review"))
-        .map(|s| s.id)
-        .expect("the review workspace restores");
-    assert_eq!(
-        core.guests.get("x-e942-guest-key").map(|l| l.as_slice()),
-        Some(std::slice::from_ref(&review_sid)),
-        "restore re-arms the guest map against the restored squad"
+    // The re-arm unit behind restore: the restore path calls it with each
+    // stored squad's keys and the restored sid. A fresh core cannot
+    // materialize panes in this fixture (full restore is e2e-covered), so the
+    // second half of the contract pins here, against the same function.
+    let mut guests = HashMap::new();
+    Core::restore_guest_keys(
+        &mut guests,
+        &["k1".to_string(), "k2".to_string(), "k1".to_string()],
+        7,
     );
-    assert!(
-        core.squad_members
-            .get(&review_sid)
-            .is_none_or(|m| m.is_empty()),
-        "the guest added no membership to the restored workspace"
+    assert_eq!(
+        guests.get("k1").map(|l| l.as_slice()),
+        Some(&[7u64][..]),
+        "a stored key re-arms against the restored squad"
+    );
+    assert_eq!(
+        guests.get("k2").map(|l| l.as_slice()),
+        Some(&[7u64][..]),
+        "each stored key re-arms"
     );
 }
 
