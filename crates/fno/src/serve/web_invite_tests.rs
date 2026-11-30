@@ -545,8 +545,10 @@ async fn a_board_act_passes_nobody_new() {
     let global = dir.path().join("config.toml");
     let no_list = Bridge::start(TrustedFile::Global(global.clone()), &[]).await;
     // No node is named x-none, so a caller past the guards gets 404 and no
-    // process starts.
-    assert_eq!(no_list.act(&via_loopback(ANN)).await, "404");
+    // process starts. Board acts are owner-local: every proxied caller is
+    // refused, an owner invite and a loopback Host included.
+    assert_eq!(no_list.act(LOCAL).await, "404");
+    assert_eq!(no_list.act(&via_loopback(ANN)).await, "403");
     put(
         &global,
         &format!("{}{}", row(ANN, "*", "owner"), row(BEN, "x-1", "owner")),
@@ -554,23 +556,16 @@ async fn a_board_act_passes_nobody_new() {
     let bridge = Bridge::start(TrustedFile::Global(global.clone()), &[]).await;
     for (who, status) in [
         (LOCAL.to_string(), "404"),
-        (via_loopback(ANN), "404"),
+        (via_loopback(ANN), "403"),
         (via(ANN), "403"),
         (via_loopback(BEN), "403"),
     ] {
         assert_eq!(bridge.act(&who).await, status, "{who}");
     }
-    // write_guard passes a proxy that rewrote Host, so the route reads the
-    // scope itself and says so.
     let reply = bridge
-        .reply("POST", "/backlog/act?t=right", &via_loopback(BEN), ACT)
+        .reply("POST", "/backlog/act?t=right", &via_loopback(ANN), ACT)
         .await;
-    assert!(
-        reply.contains("board acts run from the local machine"),
-        "{reply}"
-    );
-    put(&global, &row(BEN, "x-1", "owner"));
-    assert_eq!(bridge.act(&via_loopback(ANN)).await, "403", "revoked");
+    assert!(reply.contains("came through a proxy"), "{reply}");
 }
 
 async fn a_waiting_write_reads_the_revoke() {

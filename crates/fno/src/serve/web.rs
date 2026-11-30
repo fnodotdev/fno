@@ -786,6 +786,10 @@ fn refused(r: &crate::web_invites::Refusal) -> Response {
     )
 }
 
+/// Headers a forwarding proxy adds. Any one marks a request as proxied,
+/// whatever its Host says.
+const PROXY_HEADERS: [&str; 3] = ["x-forwarded-for", "x-forwarded-host", "forwarded"];
+
 /// The facts of one request that the invite decision reads.
 pub(crate) fn caller_of(
     headers: &HeaderMap,
@@ -800,9 +804,7 @@ pub(crate) fn caller_of(
         // A proxy can rewrite Host, but tailscale serve and every common
         // reverse proxy add a forwarding header, so one of those marks the
         // request as proxied whatever Host says.
-        loopback_host: !["x-forwarded-for", "x-forwarded-host", "forwarded"]
-            .iter()
-            .any(|h| headers.contains_key(*h))
+        loopback_host: !PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
             && headers
                 .get(header::HOST)
                 .and_then(|h| h.to_str().ok())
@@ -1142,8 +1144,7 @@ pub(crate) fn bind_addr(bind: &str, port: u16) -> String {
 // ---------------------------------------------------------------------------
 
 async fn page() -> impl IntoResponse {
-    let body = PAGE.replacen("<!--fno-nav-->", &nav_fragment(NavPage::Live), 1);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body)
+    html_response(PAGE.replacen("<!--fno-nav-->", &nav_fragment(NavPage::Live), 1))
 }
 
 #[derive(serde::Deserialize)]
@@ -1151,18 +1152,30 @@ struct WsQuery {
     t: Option<String>,
 }
 
-async fn backlog(Query(q): Query<WsQuery>, State(st): State<AppState>) -> Response {
+async fn backlog(
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
     if !token_ok(q.t.as_deref(), &st.token) {
         return unauthorized();
     }
-    // The page's write controls exist only when the serving bridge can
-    // write: one string replace, no second page.
+    // The page's write controls exist only when this request could write:
+    // the same guard the act route runs, read per request, so a proxied
+    // viewer sees the reason instead of a control that refuses. The machine
+    // name is what a launch confirm shows.
     let page = house(BACKLOG_PAGE);
-    let page = if st.writable {
-        page.replacen("<body>", "<body data-writable=\"true\">", 1)
-    } else {
-        page
+    let body = match write_guard(&headers, st.writable) {
+        Ok(()) => format!(
+            "<body data-writable=\"true\" data-machine=\"{}\">",
+            super::web_agent::xml_escape(&crate::agents_view::demo_hostname())
+        ),
+        Err((_, why)) => format!(
+            "<body data-write-off=\"{}\">",
+            super::web_agent::xml_escape(&why)
+        ),
     };
+    let page = page.replacen("<body>", &body, 1);
     html_response(with_nav(&page, NavPage::Backlog))
 }
 
@@ -1255,11 +1268,17 @@ async fn trace_model(
     }
 }
 
+/// Every served page refuses to be framed (so a leaked URL cannot be laid
+/// under another site's click) and sends no referrer (so the token in its
+/// URL never leaves in a link click).
 fn html_response(body: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
         ],
         body,
     )
@@ -1623,35 +1642,31 @@ fn names_loopback(authority: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The ruling's write guards, in order: the bridge must be bound to
-/// loopback, the request's Host must name loopback (DNS-rebinding guard),
-/// and the Origin header, when the browser sent one, must be an http URL
-/// on loopback (cross-site guard; the value `null` included). Host must
-/// always pass; Origin only when sent.
+/// The write guards, in order. Board acts are owner-local: the bridge must
+/// be bound to loopback, no proxy or tailnet identity header may be present
+/// (tailscale serve keeps a loopback Host, so Host alone cannot tell), the
+/// Host must name loopback (DNS-rebinding guard), and a sent Origin must be
+/// this very page (cross-site and cross-port guard; `null` included).
 fn write_guard(headers: &HeaderMap, writable: bool) -> Result<(), (StatusCode, String)> {
+    let deny = |why: &str| Err((StatusCode::FORBIDDEN, why.to_string()));
     if !writable {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "the bridge is read-only: it is not bound to loopback".into(),
-        ));
+        return deny("the bridge is read-only: it is not bound to loopback");
     }
-    let host = headers
+    if caller_of(headers, writable).login.is_some()
+        || PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
+    {
+        return deny("write refused: this request came through a proxy; board acts run only on the machine that serves the board");
+    }
+    let Some(host) = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .filter(|h| names_loopback(h));
-    if host.is_none() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "write refused: Host does not name loopback".into(),
-        ));
-    }
+        .filter(|h| names_loopback(h))
+    else {
+        return deny("write refused: Host does not name loopback");
+    };
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
-        let ok = origin.strip_prefix("http://").is_some_and(names_loopback);
-        if !ok {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "write refused: Origin does not name loopback".into(),
-            ));
+        if origin.strip_prefix("http://") != Some(host) {
+            return deny("write refused: Origin is not this page");
         }
     }
     Ok(())
@@ -1805,7 +1820,6 @@ async fn run_planned(_st: &AppState, id: &str, planned: Planned) -> serde_json::
 async fn backlog_act(
     Query(q): Query<WsQuery>,
     State(st): State<AppState>,
-    Extension(grants): Extension<Grants>,
     headers: HeaderMap,
     Json(body): Json<Act>,
 ) -> Response {
@@ -1814,16 +1828,6 @@ async fn backlog_act(
     }
     if !token_ok(q.t.as_deref(), &st.token) {
         return unauthorized();
-    }
-    // write_guard reads Host and Origin, both of which tailscale serve
-    // rewrites or omits for a proxied caller, so it does not see the
-    // invite: an act on any node would undo the read scoping. A scoped
-    // viewer acts from their CLI session, never this bridge.
-    if read_scope(&headers, &st, &grants).is_scoped() {
-        return plain_status(
-            StatusCode::FORBIDDEN,
-            "scoped invites read a node-scoped fold; board acts run from the local machine",
-        );
     }
     let id = body.id().to_string();
     let inputs = model_inputs(&st).await;
@@ -3799,38 +3803,51 @@ console.log("backlog page helpers: 18 cases ok");
         }
     }
 
-    // The ruling's guard order: loopback bind, loopback Host, loopback
-    // Origin when sent. The token gate sits after these in the handler.
+    // Writes are owner-local: loopback bind, no proxy or tailnet identity
+    // header, loopback Host, and a sent Origin equal to this page. The token
+    // gate sits after these in the handler.
     #[test]
-    fn write_guard_refuses_in_ruling_order() {
-        use axum::http::{header, HeaderMap};
-        let mut h = HeaderMap::new();
-        // AC6-ERR: a non-loopback bind is read-only, every request refused.
-        let err = write_guard(&h, false).unwrap_err();
-        assert_eq!(err.0, StatusCode::FORBIDDEN);
-        assert_eq!(
-            err.1,
-            "the bridge is read-only: it is not bound to loopback"
+    fn write_guard_direct_loopback_only() {
+        let (ro, host, origin) = (
+            "the bridge is read-only: it is not bound to loopback",
+            "write refused: Host does not name loopback",
+            "write refused: Origin is not this page",
         );
-        // Host must always name loopback.
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Host does not name loopback");
-        h.insert(header::HOST, "evil.example:8722".parse().unwrap());
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Host does not name loopback");
-        h.insert(header::HOST, "127.0.0.1:8722".parse().unwrap());
-        assert!(write_guard(&h, true).is_ok(), "no Origin header: pass");
-        // AC5-ERR: an Origin that names another site is refused; `null` too.
-        h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Origin does not name loopback");
-        h.insert(header::ORIGIN, "null".parse().unwrap());
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Origin does not name loopback");
-        h.insert(header::ORIGIN, "http://127.0.0.1:8722".parse().unwrap());
-        assert!(write_guard(&h, true).is_ok());
-        h.insert(header::ORIGIN, "http://localhost:8722".parse().unwrap());
-        assert!(write_guard(&h, true).is_ok());
+        let proxy = "write refused: this request came through a proxy; board acts run only on the machine that serves the board";
+        let l = ("host", "127.0.0.1:8722");
+        let cases: [(bool, &[(&str, &str)], Option<&str>); 13] = [
+            (false, &[l], Some(ro)),
+            (true, &[], Some(host)),
+            (true, &[("host", "evil.example:8722")], Some(host)),
+            (true, &[l], None),
+            (true, &[l, ("origin", "http://127.0.0.1:8722")], None),
+            (
+                true,
+                &[l, ("origin", "http://localhost:8722")],
+                Some(origin),
+            ),
+            (
+                true,
+                &[l, ("origin", "http://127.0.0.1:9999")],
+                Some(origin),
+            ),
+            (true, &[l, ("origin", "https://evil.example")], Some(origin)),
+            (true, &[l, ("origin", "null")], Some(origin)),
+            (true, &[l, ("x-forwarded-for", "100.64.0.9")], Some(proxy)),
+            (true, &[l, ("x-forwarded-host", "m.ts.net")], Some(proxy)),
+            (true, &[l, ("forwarded", "for=100.64.0.9")], Some(proxy)),
+            (true, &[l, ("tailscale-user-login", "a@b.c")], Some(proxy)),
+        ];
+        for (writable, sent, want) in cases {
+            let mut h = HeaderMap::new();
+            for (k, v) in sent {
+                let name = axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap();
+                h.insert(name, v.parse().unwrap());
+            }
+            let got = write_guard(&h, writable);
+            assert_eq!(got.as_ref().err().map(|e| e.1.as_str()), want, "{sent:?}");
+            assert!(got.err().is_none_or(|e| e.0 == StatusCode::FORBIDDEN));
+        }
     }
 
     // AC4, AC9, AC10, and the 503/404/400 map of the pure half.
@@ -4463,14 +4480,40 @@ console.log("backlog page helpers: 18 cases ok");
         let server = tokio::spawn(async move {
             axum::serve(listener, router(router_state)).await.unwrap();
         });
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        stream
-            .write_all(b"GET /backlog?t=right HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply).await.unwrap();
-        assert!(reply.contains("data-writable=\"true\""), "{reply}");
+        // Writability is read per request: a direct local request writes and
+        // names the machine; a proxied one, or a foreign Host, says why not.
+        // Every page refuses framing and sends no referrer.
+        for (extra, writable, off) in [
+            ("Host: 127.0.0.1\r\n", true, ""),
+            (
+                "Host: 127.0.0.1\r\nX-Forwarded-For: 100.64.0.9\r\n",
+                false,
+                "came through a proxy",
+            ),
+            ("Host: x\r\n", false, "Host does not name loopback"),
+        ] {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!("GET /backlog?t=right HTTP/1.1\r\n{extra}Connection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            assert_eq!(
+                reply.contains("data-writable=\"true\" data-machine="),
+                writable,
+                "{extra}"
+            );
+            assert!(reply.contains(off), "{extra}: {reply}");
+            for h in [
+                "frame-ancestors 'none'",
+                "x-frame-options: DENY",
+                "referrer-policy: no-referrer",
+            ] {
+                assert!(
+                    reply.to_ascii_lowercase().contains(&h.to_ascii_lowercase()),
+                    "{h}"
+                );
+            }
+        }
         server.abort();
         // The read-only state: no flag anywhere in the page.
         let ro_state = AppState {
