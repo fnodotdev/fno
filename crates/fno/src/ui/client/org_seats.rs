@@ -53,6 +53,11 @@ pub struct Seat {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub model_basis: Option<String>,
+    /// The vendor lane the session bills: the beat's `route` key, the same
+    /// published axis the fleet top folds, so the org seat data speaks the
+    /// lane cascade's coarsest key. `None` when the beat carries none; the
+    /// cascade then falls to the harness axis, never a wrong lane.
+    pub route: Option<String>,
     pub started_at: Option<String>,
     pub last_message_at: Option<String>,
     pub cwd: Option<String>,
@@ -305,6 +310,7 @@ pub fn fold(map: &Value, backlog: &Inputs, agents: &[AgentRow], measured_at: u64
                     harness,
                     model: text(s, "model"),
                     model_basis: text(s, "model_basis"),
+                    route: text(s, "route"),
                     started_at: text(s, "started_at"),
                     last_message_at: text(s, "last_message_at"),
                     cwd: text(s, "cwd"),
