@@ -753,17 +753,17 @@ mod tests {
         // AC2-ERR: several node matches refuse with one line per node,
         // carrying the id, the slug and the status.
         let nodes = vec![
-            node_ref("x-a0011", "pane-verb-one", "in_progress", &[]),
-            node_ref("x-a0022", "pane-verb-two", "done", &[]),
-            node_ref("x-a0033", "pane-verb-three", "deferred", &[]),
+            node_ref("x-a0011", "pane-gate-one", "in_progress", &[]),
+            node_ref("x-a0022", "pane-gate-two", "done", &[]),
+            node_ref("x-a0033", "pane-gate-three", "deferred", &[]),
         ];
-        match node_tier_resolve("pane-verb", &[], &nodes, &claims(&[]), 0) {
+        match node_tier_resolve("pane-gate", &[], &nodes, &claims(&[]), 0) {
             Some(NodeTier::NodeAmbiguous(lines)) => {
                 assert_eq!(lines.len(), 3);
                 assert!(lines.iter().all(|l| l.contains("  x-a00")));
-                assert!(lines[0].contains("pane-verb-one"));
-                assert!(lines[1].contains("pane-verb-two"));
-                assert!(lines[2].contains("pane-verb-three"));
+                assert!(lines[0].contains("pane-gate-one"));
+                assert!(lines[1].contains("pane-gate-two"));
+                assert!(lines[2].contains("pane-gate-three"));
             }
             other => panic!("expected NodeAmbiguous, got {other:?}"),
         }
