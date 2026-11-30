@@ -4,6 +4,7 @@
 //! is resolved here, and the anchor rides the request as a number string
 //! the daemon's mux child never has to resolve from FNO_PANE.
 
+use super::pane_spawn::{resolve_mux_session, MuxCli};
 use serde_json::{Map, Value};
 
 /// Lane and geometry keys whose presence means the caller already chose a
@@ -27,6 +28,70 @@ pub fn caller_pane_id() -> Option<u64> {
     std::env::var("FNO_PANE")
         .ok()
         .and_then(|s| s.trim().trim_start_matches('%').parse::<u64>().ok())
+}
+
+/// The pane ids of the target session's active tab: the leaves a bare split
+/// actually lands in (`resolve_squad` defaults the workspace to the
+/// session's active squad, and the placement to that squad's active tab).
+/// `fno mux tab ls` with no `--workspace` resolves exactly that tab, and its
+/// rows carry `active` plus `pane_ids`. None means the mux answered nothing
+/// usable: spawn error, non-zero exit, or unparseable output.
+fn active_tab_leaves(session: &str, mux: &dyn MuxCli) -> Option<Vec<u64>> {
+    let proc = mux
+        .run(
+            &[
+                "mux".into(),
+                "tab".into(),
+                "ls".into(),
+                "--server".into(),
+                session.into(),
+                "--json".into(),
+            ],
+            &[],
+        )
+        .ok()?;
+    if !proc.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&proc.stdout);
+    let rows: Vec<Value> = serde_json::from_str(stdout.trim()).ok()?;
+    let active = rows
+        .iter()
+        .find(|row| row.get("active").and_then(Value::as_bool) == Some(true))?;
+    Some(
+        active
+            .get("pane_ids")
+            .and_then(Value::as_array)?
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect(),
+    )
+}
+
+/// The caller's pane id, but only when FNO_PANE names a leaf of the target
+/// session's active tab. This is the occupancy evidence the bare number
+/// lacks: a bg session inherits the launching shell's FNO_PANE, and that
+/// pane is gone or in another workspace's tab by spawn time, while the
+/// split it drives targets whatever tab is active at spawn time. Passing
+/// None here keeps the settled thread lane instead of a placement refusal
+/// no thread fallback exists for.
+///
+/// An unanswerable mux read is not evidence, so it keeps the bare pane:
+/// today's flip survives a lazily started daemon, and the explicit-geometry
+/// refusal stays the named failure mode. One mux read runs, and only on the
+/// about-to-flip path (a paneless caller never spawns the subprocess).
+pub fn seatable_caller_pane(explicit: Option<&str>, mux: &dyn MuxCli) -> Option<u64> {
+    seatable_caller_pane_in(resolve_mux_session(explicit), caller_pane_id(), mux)
+}
+
+/// The env-free core of `seatable_caller_pane`: the resolved session name
+/// and the raw FNO_PANE read ride in, so tests need no process env.
+fn seatable_caller_pane_in(session: String, pane: Option<u64>, mux: &dyn MuxCli) -> Option<u64> {
+    let pane = pane?;
+    match active_tab_leaves(&session, mux) {
+        Some(leaves) => leaves.contains(&pane).then_some(pane),
+        None => Some(pane),
+    }
 }
 
 /// A spawn typed inside a mux pane with no lane and no geometry seats the
@@ -125,5 +190,118 @@ mod pane_origin_default_tests {
         let mut params = Map::new();
         apply_pane_origin_default(&mut params, true, false, Some(7));
         assert!(!params.contains_key("substrate"));
+    }
+}
+
+mod seatable_caller_pane_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Output;
+
+    /// One mux read with canned `tab ls --json` output; counts the calls so
+    /// the paneless fast path proves it spawns nothing.
+    struct FakeMux {
+        stdout: &'static str,
+        fail: bool,
+        calls: Cell<u32>,
+    }
+
+    impl FakeMux {
+        fn answering(stdout: &'static str) -> Self {
+            Self {
+                stdout,
+                fail: false,
+                calls: Cell::new(0),
+            }
+        }
+
+        fn dead() -> Self {
+            Self {
+                stdout: "",
+                fail: true,
+                calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl MuxCli for FakeMux {
+        fn run(&self, _args: &[String], _env: &[(String, String)]) -> std::io::Result<Output> {
+            self.calls.set(self.calls.get() + 1);
+            if self.fail {
+                return Err(std::io::Error::other("no server"));
+            }
+            Ok(Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: self.stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// The fleet shape the specimen recorded: the active tab holds one pane,
+    /// the inherited FNO_PANE names a pane of another workspace (or none at
+    /// all). The gate answers None and the flip injects nothing, so the
+    /// spawn stays on the settled thread lane.
+    #[test]
+    fn an_inherited_pane_outside_the_active_tab_keeps_the_thread_lane() {
+        let mux =
+            FakeMux::answering(r#"[{"tab_id":105,"name":null,"pane_ids":[1198],"active":true}]"#);
+        let gate = seatable_caller_pane_in("main".into(), Some(1001), &mux);
+        assert_eq!(gate, None);
+        let mut params = Map::new();
+        apply_pane_origin_default(&mut params, true, true, gate);
+        assert!(!params.contains_key("substrate"));
+        assert!(!params.contains_key("split"));
+        assert!(!params.contains_key("at"));
+        assert_eq!(mux.calls.get(), 1);
+    }
+
+    /// A genuine in-pane caller: their pane is a leaf of the active tab, so
+    /// the flip fires unchanged and the worker seats beside them.
+    #[test]
+    fn a_pane_in_the_active_tab_still_flips() {
+        let mux =
+            FakeMux::answering(r#"[{"tab_id":105,"name":null,"pane_ids":[1198,7],"active":true}]"#);
+        let gate = seatable_caller_pane_in("main".into(), Some(7), &mux);
+        assert_eq!(gate, Some(7));
+        let mut params = Map::new();
+        apply_pane_origin_default(&mut params, true, true, gate);
+        assert_eq!(view_ptr(&params, "/substrate"), Some("pane"));
+        assert_eq!(view_ptr(&params, "/at"), Some("7"));
+    }
+
+    /// An unanswerable mux is not evidence: the bare pane survives and
+    /// today's flip stands (the daemon can still seat it lazily).
+    #[test]
+    fn an_unanswerable_mux_keeps_todays_flip() {
+        let mux = FakeMux::dead();
+        let gate = seatable_caller_pane_in("main".into(), Some(1001), &mux);
+        assert_eq!(gate, Some(1001));
+    }
+
+    /// A read that answers without an active row is also no evidence.
+    #[test]
+    fn a_read_without_an_active_row_keeps_todays_flip() {
+        let mux =
+            FakeMux::answering(r#"[{"tab_id":105,"name":null,"pane_ids":[1198],"active":false}]"#);
+        let gate = seatable_caller_pane_in("main".into(), Some(1001), &mux);
+        assert_eq!(gate, Some(1001));
+    }
+
+    /// A paneless caller never reaches the mux: the gate returns None with
+    /// zero subprocess calls (threads, scripts, CI stay free of the read).
+    #[test]
+    fn a_paneless_caller_runs_no_mux_read() {
+        let mux = FakeMux::answering("[]");
+        let gate = seatable_caller_pane_in("main".into(), None, &mux);
+        assert_eq!(gate, None);
+        assert_eq!(mux.calls.get(), 0);
+    }
+
+    fn view_ptr<'a>(params: &'a Map<String, Value>, pointer: &str) -> Option<&'a str> {
+        Value::Object(params.clone())
+            .pointer(pointer)
+            .and_then(Value::as_str)
     }
 }

@@ -13,7 +13,9 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
-use fno_agent::spawn::pane_origin::{apply_pane_origin_default, caller_pane_id};
+use fno_agent::spawn::pane_origin::{
+    apply_pane_origin_default, caller_pane_id, seatable_caller_pane,
+};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -4472,7 +4474,15 @@ fn finish_spawn_request(
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
     fno_agent::spawn_bare::settle_substrate(params);
-    apply_pane_origin_default(params, lane_unflagged, pty_capable, caller_pane_id());
+    apply_pane_origin_default(
+        params,
+        lane_unflagged,
+        pty_capable,
+        seatable_caller_pane(
+            params.get("session").and_then(Value::as_str),
+            &fno_agent::pane_spawn::FsMux,
+        ),
+    );
     let substrate = params
         .get("substrate")
         .and_then(Value::as_str)
