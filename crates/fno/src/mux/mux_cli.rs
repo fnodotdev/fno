@@ -5251,8 +5251,8 @@ mod tests {
         SessionRow {
             name: name.into(),
             probe: Probe::Live {
-                clients: 2,
-                squads: 1,
+                clients: 1,
+                squads: 2,
                 panes: 3,
             },
             wire_version: None,

@@ -408,8 +408,8 @@ mod tests {
         );
         assert_eq!(
             rows.len(),
-            4,
-            "2 live + 1 keeper + 1 stale; the answered session's keeper row is dropped: {rows:?}"
+            5,
+            "2 live + 1 keeper + 1 stale + 1 session-level unqueryable; the answered session's keeper row is dropped: {rows:?}"
         );
         let live: Vec<_> = rows.iter().filter(|r| r.state == "live").collect();
         assert_eq!(live.len(), 2);
