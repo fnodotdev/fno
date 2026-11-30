@@ -139,3 +139,35 @@ fn busy_decisions_panel_no_open_questions_keeps_the_operator_tab() {
     assert!(view.bell.open);
     assert_eq!(view.bell.tab, Tab::System, "no open asks, no tab move");
 }
+
+// The force-open is passive: revealed, not modal. The keyboard routing and
+// the mouse block read the flag, so a mid-typing reveal never steals input.
+#[test]
+fn busy_decisions_panel_force_open_is_revealed_passive() {
+    let mut view = busy_view(11);
+    bell::apply_busy_gate(&mut view);
+    assert!(
+        view.bell.busy_revealed,
+        "the gate reveals, it does not take keys"
+    );
+    bell::adopt(&mut view);
+    assert!(!view.bell.busy_revealed, "a touch adopts the reveal");
+}
+
+// The unwind and an explicit open both clear the reveal.
+#[test]
+fn busy_decisions_panel_unwind_and_ownership_clear_the_reveal() {
+    let mut view = busy_view(11);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.busy_revealed);
+    view.layout.agents.clear();
+    bell::apply_busy_gate(&mut view);
+    assert!(!view.bell.open);
+    assert!(!view.bell.busy_revealed, "the unwind clears the reveal");
+
+    let mut view = busy_view(12);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.busy_revealed);
+    bell::open_decisions(&mut view);
+    assert!(!view.bell.busy_revealed, "an explicit open adopts");
+}

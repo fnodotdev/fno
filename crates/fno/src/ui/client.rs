@@ -3589,7 +3589,7 @@ async fn attach_and_run(
         messages_view::maybe_kick(&mut view, &messages_tx);
         bell::maybe_kick(&mut view, &bell_tx);
         // Busy mode shows the decisions side panel: the gate runs beside
-        // the kick, every frame (x-ee5c).
+        // the kick, every frame.
         bell::apply_busy_gate(&mut view);
         // a queued board write command runs off the UI loop too.
         if let Some(action) = view

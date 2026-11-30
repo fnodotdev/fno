@@ -46,11 +46,15 @@ pub(crate) struct Panel {
     /// The channel the loop reads, kept so the decisions board can load off
     /// the input thread and answer on it.
     pub(super) tx: Option<Tx>,
-    /// Busy gate (x-ee5c): busy seen last frame, the gate's own open, and
+    /// Busy gate: busy seen last frame, the gate's own open, and
     /// the operator's dismissal for the current busy window.
     pub(super) busy_seen: bool,
     pub(super) busy_forced: bool,
     pub(super) busy_latch: bool,
+    /// The gate's open is passive until the operator touches it: keys do
+    /// not route to the panel and a click outside neither closes nor
+    /// swallows, so a mid-typing reveal never steals input.
+    pub(super) busy_revealed: bool,
 }
 
 /// The generation a decisions-board load answers with; the panel's own
@@ -154,6 +158,7 @@ impl Panel {
             busy_seen: false,
             busy_forced: false,
             busy_latch: false,
+            busy_revealed: false,
         }
     }
 }
@@ -187,6 +192,7 @@ pub(super) fn open_decisions(view: &mut View) {
     // same as the toggle: busy-clear leaves it alone.
     if layout_busy(view) {
         view.bell.busy_forced = false;
+        view.bell.busy_revealed = false;
     }
     show_decisions(view, false);
 }
@@ -220,8 +226,22 @@ pub(crate) fn toggle(view: &mut View) {
         // gate: busy-clear leaves it where the operator put it.
         if layout_busy(view) {
             view.bell.busy_forced = false;
+            view.bell.busy_revealed = false;
         }
     }
+}
+
+/// A revealed panel is passive: it paints and its rows answer clicks, but
+/// it owns neither the keyboard nor the click-outside dismissal until the
+/// operator touches it, so a mid-typing reveal never steals input.
+pub(crate) fn revealed(view: &View) -> bool {
+    view.bell.busy_revealed
+}
+
+/// The operator touched a revealed panel (a click on it or its border):
+/// it becomes a real open and the normal panel semantics resume.
+pub(crate) fn adopt(view: &mut View) {
+    view.bell.busy_revealed = false;
 }
 
 /// Busy mode's predicate: any agent row carrying busy state, the same
@@ -236,7 +256,7 @@ fn layout_busy(view: &View) -> bool {
         .any(|a| a.dnd || a.mail_held.unwrap_or(0) > 0)
 }
 
-/// Busy mode shows the decisions side panel (x-ee5c): while a row is busy,
+/// Busy mode shows the decisions side panel: while a row is busy,
 /// a closed panel opens on its Questions tab when open questions exist.
 /// An operator close during the busy window latches the force-open off
 /// until busy clears, and a panel the gate opened closes again when busy
@@ -252,6 +272,7 @@ pub(crate) fn apply_busy_gate(view: &mut View) {
             // ownership.
             view.bell.busy_latch = false;
             view.bell.busy_forced = false;
+            view.bell.busy_revealed = false;
         }
         if view.bell.open || view.bell.busy_latch {
             // Open by the gate (an earlier frame), open by the operator's
@@ -260,6 +281,7 @@ pub(crate) fn apply_busy_gate(view: &mut View) {
         }
         open(view);
         view.bell.busy_forced = true;
+        view.bell.busy_revealed = true;
         pick_busy_tab(view);
     } else if was_busy {
         // The busy window ended: the dismissal lapses with it, and only
@@ -267,6 +289,7 @@ pub(crate) fn apply_busy_gate(view: &mut View) {
         view.bell.busy_latch = false;
         if view.bell.busy_forced {
             view.bell.busy_forced = false;
+            view.bell.busy_revealed = false;
             if view.bell.open {
                 close(view);
             }
@@ -287,6 +310,8 @@ fn pick_busy_tab(view: &mut View) {
     if has_open && view.bell.tab != Tab::Questions {
         view.bell.tab = Tab::Questions;
         view.bell.selected = 0;
+        // The field's own rule: any tab switch clears it.
+        view.bell.audit_only = false;
     }
 }
 
