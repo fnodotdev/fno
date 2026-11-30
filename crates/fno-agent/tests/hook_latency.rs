@@ -1108,7 +1108,7 @@ fn latency_stop_target_working_large_state() {
         body.push('\n');
     }
     write(&seed_path, &body);
-    let bus_dir = PathBuf::from(&b.env["FNO_BUS_DIR"]);
+    let bus_dir = PathBuf::from(b.env.get("FNO_BUS_DIR").expect("bench pins FNO_BUS_DIR"));
     let bus_row = |kind: &str, i: usize| {
         serde_json::json!({
             "v": 1, "id": format!("{kind}-{i}"), "ts": now_iso,
