@@ -1019,11 +1019,12 @@ pub(super) async fn answer_keys(
             }
             b'0'..=b'9' => {
                 // A question row: a digit opens the full-context detail
-                // overlay with that option preselected, where the answer is
-                // reviewed and sent. A NEED row answers as before; a MINE row
-                // has no options and beeps below.
+                // overlay, where the answer is reviewed and sent (an
+                // option-less row arrives with the answer field armed). A
+                // NEED row answers as before; a MINE row has no options and
+                // beeps below.
                 if let Some(q) = projection.rows[cur].question() {
-                    view.open_detail_on(&q.id);
+                    view.open_detail_to_answer(&q.id);
                     continue;
                 }
                 let picked = projection.rows[cur].need().and_then(|sel| {
@@ -1068,7 +1069,7 @@ pub(super) async fn answer_keys(
                 // overlay (the answer gestures live there now, for every
                 // kind - options, free text, pins).
                 if let Some(q) = projection.rows[cur].question() {
-                    view.open_detail_on(&q.id);
+                    view.open_detail_to_answer(&q.id);
                     continue;
                 }
                 // Goto the row's target: SelectSquad/SelectTab only when
