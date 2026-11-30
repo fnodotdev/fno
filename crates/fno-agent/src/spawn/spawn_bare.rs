@@ -758,8 +758,7 @@ fn render_node_seed(
                 2,
             )
         })?;
-        let substrate = params
-            .get("substrate")
+        let substrate = param_value(params, "substrate")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let checked = crate::claude_workspace_trust::checks_workspace(harness, substrate);

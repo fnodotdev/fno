@@ -242,6 +242,20 @@ pub struct NodeWorkdir {
     pub created: bool,
 }
 
+/// R1: the JSON seam's answer deserializes once into this struct; nothing
+/// past it reads a string key. Every field carries a default so a partial
+/// answer parses, and the neither-a-workdir-nor-a-hold case stays the empty
+/// match below.
+#[derive(serde::Deserialize)]
+struct EnsureAnswer {
+    #[serde(default)]
+    workdir: Option<String>,
+    #[serde(default)]
+    hold: Option<String>,
+    #[serde(default)]
+    created: bool,
+}
+
 /// The typed answer the hosted Codex thread lane reads. The same `decide`
 /// contract unwrapped: the node's worktree path plus the created stamp, or
 /// the hold reason.
@@ -260,16 +274,15 @@ pub(crate) fn ensure_node_workdir(
     if let Some(line) = receipt {
         eprintln!("{line}");
     }
-    if let Some(hold) = answer.get("hold").and_then(Value::as_str) {
-        return Err(hold.to_string());
+    let parsed: EnsureAnswer = serde_json::from_value(answer)
+        .map_err(|_| "launch-workdir answered neither a workdir nor a hold".to_string())?;
+    if let Some(hold) = parsed.hold {
+        return Err(hold);
     }
-    match answer.get("workdir").and_then(Value::as_str) {
+    match parsed.workdir {
         Some(dir) if !dir.is_empty() => Ok(NodeWorkdir {
             path: PathBuf::from(dir),
-            created: answer
-                .get("created")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            created: parsed.created,
         }),
         _ => Err("launch-workdir answered neither a workdir nor a hold".to_string()),
     }
