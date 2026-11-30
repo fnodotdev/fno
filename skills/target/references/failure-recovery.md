@@ -9,7 +9,7 @@ When validation fails:
 1. Track consecutive failures in-session (no state file writes needed).
 2. If fewer than 3: continue fixing forward.
 3. If 3 or more AND a checkpoint exists:
-   - Present to user via AskUserQuestion (a worker files it with `fno inbox outstanding ask`, lead first): "Build has failed 3 times since checkpoint. Options:
+   - Present to user via AskUserQuestion (a worker uses `fno inbox outstanding ask`): "Build has failed 3 times since checkpoint. Options:
      1. Rollback to pre-execute checkpoint and retry with different approach
      2. Continue fixing forward
      3. Pause for manual intervention (writes the cancel sentinel)"
@@ -43,7 +43,7 @@ After any failure during execute/review/validate phases, check for burn loops:
 
 **If `consecutive_same_error >= 3` (circuit trips):**
 
-Set `circuit_breaker.tripped: true`, increment `circuit_breaker.trip_count`, and present to user via AskUserQuestion (a worker files it with `fno inbox outstanding ask`, lead first):
+Set `circuit_breaker.tripped: true`, increment `circuit_breaker.trip_count`, and present to user via AskUserQuestion (a worker uses `fno inbox outstanding ask`):
 
 ```
 Circuit breaker tripped - same error 3 times:
