@@ -680,7 +680,10 @@ pub fn admit(params: &mut Map<String, Value>) -> Result<(), (String, i32)> {
 
 /// `--node` with no message: the node's own seed fills the message, its brief
 /// env joins this process's env, and with no `--cwd` or `--here` the node's
-/// worktree becomes the launch dir. `cmd_spawn`'s `render_node_seed` twin.
+/// worktree becomes the launch dir, except a tree minted this second on a
+/// claude surface the trust preflight checks, which launches from the
+/// project checkout (`node_launch_dir`). `cmd_spawn`'s `render_node_seed`
+/// twin.
 fn render_node_seed(
     params: &mut Map<String, Value>,
     node: &str,
