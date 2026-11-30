@@ -145,7 +145,7 @@ fi
 
 ### 2b. Run the lane
 
-Load [single-lane.md](references/single-lane.md) and execute it in full, in this context, with the resolved level, flags, and target. The lane runs inline as ordinary tool calls: mechanical checks, finder angles, dedup, three-state verify, cite-or-drop, carry-forward, then the classified emit. Its finders run as one `/fno:panel` workflow on a granted claude session (`finders: workflow`) and inline everywhere else (`finders: inline`); it fires no native review command. The panel that used to run here is retired, and the six specialist hunter agents remain individually invocable by their own names. The lane checks changed prose and PR-body figures against the Claims section of `fno:verify-footnotes`.
+Load [single-lane.md](references/single-lane.md) and execute it in full, in this context, with the resolved level, flags, and target. The lane runs inline as ordinary tool calls: mechanical checks, finder angles, dedup, three-state verify, cite-or-drop, carry-forward, then the classified emit. Its finders run as one `/fno:panel` workflow on a granted claude session (`finders: workflow`). Everywhere else they run inline (`finders: inline`). It fires no native review command. The panel that used to run here is retired, and the six specialist hunter agents remain individually invocable by their own names. The lane checks changed prose and PR-body figures against the Claims section of `fno:verify-footnotes`.
 
 ### 2f. Run the lane fresh (`--fresh`)
 

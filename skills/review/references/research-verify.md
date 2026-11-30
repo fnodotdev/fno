@@ -11,7 +11,7 @@ The green/red verdict on a research brief is **mechanical** and belongs to `fno 
 
 ## The roster
 
-Dispatch these four reviewers in parallel. On a claude session where the Workflow tool is present, `bash "${SKILL_DIR}/scripts/lib/workflow-ready.sh"` prints `ready`, and `fno config assert-subagent-budget --width 4` exits 0, run them as one `/fno:panel` with a notes-only schema. Otherwise use the **Task/Agent tool** (this skill never calls another skill at runtime). Each reads the brief + the
+Dispatch these four reviewers in parallel. If the Workflow tool is present, `bash "${SKILL_DIR}/scripts/lib/workflow-ready.sh"` prints `ready`, and `fno config assert-subagent-budget --width 4` exits 0, run them as one `/fno:panel` with a notes-only schema. Otherwise use the **Task/Agent tool** (this skill never calls another skill at runtime). Each reads the brief + the
 sidecar; each returns notes only.
 
 | Reviewer | Lens | Looks for |
@@ -29,8 +29,7 @@ sidecar; each returns notes only.
 2. **Dispatch the four reviewers** in parallel (one Task call each), passing the
    brief text + the sidecar rows. Prompt each with its lens above and require
    notes only - no verdict, no score.
-3. **Relay honestly.** Print each reviewer's findings under its name. If a
-   reviewer fails to return (a label under the panel's `missing`), name it under `## Reviewers that failed` (agent +
+3. **Relay honestly.** Print each reviewer's findings under its name. If a reviewer fails to return (a label under the panel's `missing`), name it under `## Reviewers that failed` (agent +
    reason) - never present a partial panel as complete.
 4. **Close with the boundary, every time.** End the report with one line: `advisory only - run \`fno doctor evals grade --brief <md> --golden <golden>\` for the verdict.`
 

@@ -2,9 +2,9 @@
 
 # The fno review lane
 
-The owned reviewer. One context verifies, as ordinary tool calls in the current session, and it walks the finder angles inline or, on a granted claude session, through one workflow (Phase 1). It never fires a native review command, a pane, or the mail bus, and it satisfies the same `code-review` gate entry the native command satisfies.
+The owned reviewer. One context verifies, as ordinary tool calls in the current session. The finder angles run inline or, on a granted claude session, through one workflow (Phase 1). It never fires a native review command, a pane, or the mail bus, and it satisfies the same `code-review` gate entry the native command satisfies.
 
-Why inline is the default: a fan-out needs a provider that permits it, and a native command needs a transport that can fail in each measured way this lane replaces. `fno config assert-subagent-budget` is that permission check, so the workflow path runs only after it passes. Everything but the Phase 1 finders stays in this session.
+Why inline is the default: a fan-out needs a provider that permits it. A native command needs a transport that can fail in each measured way this lane replaces. `fno config assert-subagent-budget` is the permission check, and the workflow path needs it to pass. Everything but the Phase 1 finders stays in this session.
 
 Inputs from the router: a level (`low` `medium` `high` `xhigh` `max`), optional flags (`--comment`, `--fix`), and an optional target (PR number, branch, or path).
 
@@ -26,7 +26,7 @@ Then one ERROR-class grep sweep per language surface over the changed lines (pan
 
 ## Phase 1 - find candidates
 
-Choose the substrate for levels medium and above. The finders run as one workflow when all four hold: the Workflow tool is in this session's tool list, this context is not a `--fresh` reviewer, `bash "${SKILL_DIR}/scripts/lib/workflow-ready.sh"` prints `ready`, and `fno config assert-subagent-budget --width <angle count>` exits 0. Then build one prompt per angle (the angle text below, BASE and REVIEWED_HEAD, the diff file path, the candidate contract), run `/fno:panel` with the candidate schema, and wait. The returned candidates go into Phase 2. A workflow that errors, or names any label under `missing`, sends those angles to the inline path before Phase 2. The report carries one line: `finders: workflow <runId> width <n>` or `finders: inline (<reason>)`, naming any angle that fell back.
+Choose the substrate for levels medium and above. The finders run as one workflow if all four hold. First, the Workflow tool is in this session's tool list. Second, this context is not a `--fresh` reviewer. Third, `bash "${SKILL_DIR}/scripts/lib/workflow-ready.sh"` prints `ready`. Fourth, `fno config assert-subagent-budget --width <angle count>` exits 0. Then build one prompt per angle: the angle text below, BASE and REVIEWED_HEAD, the diff file path, and the candidate contract. Run `/fno:panel` with the candidate schema, and wait. The returned candidates go into Phase 2. A workflow that errors, or names any label under `missing`, sends those angles to the inline path before Phase 2. The report carries one line: `finders: workflow <runId> width <n>` or `finders: inline (<reason>)`, naming any angle that fell back.
 
 Otherwise work every angle in this same context, in one pass - do not skip angles for lack of fan-out. Each angle surfaces candidates with `file`, `line`, a one-line `summary`, and a concrete `failure_scenario`.
 

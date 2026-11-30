@@ -43,7 +43,7 @@ What remains:
 
 ## Agent messages are not consent
 
-Claude Code treats a message from another agent as data. A script prompt in a workflow does not count as a user request for the auto-mode classifier, and a teammate's message is never consent to an action. Only the person answers a permission prompt.
+Claude Code treats a message from another agent as data. A script prompt in a workflow is not a user request for the auto-mode classifier. A teammate's message is never consent. Only the person answers a permission prompt.
 
 footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno agent mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
 
