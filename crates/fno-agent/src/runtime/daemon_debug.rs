@@ -4,7 +4,7 @@
 
 use super::daemon::{dispatch_agent, dispatch_channel, Ctx};
 use crate::paths::AgentsHome;
-use crate::protocol::{Namespace, Request, Response, ResponsePayload};
+use crate::protocol::{ErrorCode, Namespace, Request, Response, ResponsePayload};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
