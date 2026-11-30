@@ -1058,6 +1058,85 @@ impl Core {
         }
     }
 
+    /// (v135, x-e942) Guest a row into a second workspace: a display ref
+    /// rendered in that section while `AgentRow.squad` stays the canonical
+    /// home. A guest key is never a member and never a reap key; the stored
+    /// squad row carries it across restarts. An unknown squad refuses; a key
+    /// matching two live rows (the reach_key name fallback's collision)
+    /// stores nothing (AC11). Idempotent.
+    pub(crate) fn guest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
+        if self.session.squad(squad).is_none() {
+            self.notice(client_id, "no such workspace");
+            return Flow::Continue;
+        }
+        if self
+            .agent_rows()
+            .iter()
+            .filter(|r| r.reach_key() == key)
+            .count()
+            > 1
+        {
+            self.notice(
+                client_id,
+                "two rows share that identity; cannot guest unambiguously",
+            );
+            return Flow::Continue;
+        }
+        let fresh = self.guests.entry(key).or_default();
+        let added = !fresh.contains(&squad);
+        if added {
+            fresh.push(squad);
+        }
+        drop(fresh);
+        if added {
+            self.persist_squad(squad);
+            self.push_layout(true);
+        }
+        Flow::Continue
+    }
+
+    /// (v135, x-e942) Remove a guest display ref. Converges the store
+    /// snapshot even when the map entry was absent, so a stale client's
+    /// unguest still lands.
+    pub(crate) fn unguest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
+        if let Some(list) = self.guests.get_mut(&key) {
+            list.retain(|s| *s != squad);
+            if list.is_empty() {
+                self.guests.remove(&key);
+            }
+        }
+        self.persist_squad(squad);
+        self.push_layout(true);
+        Flow::Continue
+    }
+
+    /// The guests INTO `sid`, from the reverse of the guest map, sorted (a
+    /// durable row, and HashMap order is not).
+    pub(crate) fn squad_guest_keys(guests: &HashMap<String, Vec<u64>>, sid: u64) -> Vec<String> {
+        let mut keys: Vec<String> = guests
+            .iter()
+            .filter(|(_, squads)| squads.contains(&sid))
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// Re-arm the restored squad's guest display refs in the reverse map.
+    /// Never touches membership or panes.
+    pub(crate) fn restore_guest_keys(
+        guests: &mut HashMap<String, Vec<u64>>,
+        stored: &[String],
+        sid: sid,
+    ) {
+        for key in stored {
+            let list = guests.entry(key.clone()).or_default();
+            if !list.contains(&LINE1) {
+                list.push(LINE1);
+            }
+        }
+    }
+
     pub(crate) fn agent_rows_receipt(&self) -> Vec<AgentRowReceipt> {
         self.agent_rows()
             .into_iter()

@@ -5395,15 +5395,7 @@ impl Core {
         }
         let members = self.squad_members.get(&sid).cloned().unwrap_or_default();
         let (tab_trees, active_tab) = self.stored_tab_trees(sid)?;
-        // Guests INTO this squad, from the reverse of the guest map. Sorted:
-        // HashMap iteration order is not, and this is a durable row.
-        let mut guests: Vec<String> = self
-            .guests
-            .iter()
-            .filter(|(_, squads)| squads.contains(&sid))
-            .map(|(k, _)| k.clone())
-            .collect();
-        guests.sort();
+        let guests = row_set::squad_guest_keys(&self.guests, sid);
         Some(SquadSnapshot {
             name,
             key,
@@ -6954,15 +6946,7 @@ impl Core {
                 self.squad_members.insert(sid, members);
                 sid
             };
-            // (v135, x-e942) Re-arm the squad's guest display refs: the stored
-            // keys go back in the reverse map pointing at the restored (or
-            // fold-adopting) squad id. Never touches membership or panes.
-            for guest in &ps.guests {
-                let list = self.guests.entry(guest.clone()).or_default();
-                if !list.contains(&sid) {
-                    list.push(sid);
-                }
-            }
+            row_set::restore_guest_keys(&mut self.guests, &ps.guests, sid);
             for (pane, member) in detached_adoptions {
                 if let Some(detached) = DetachedPane::from_member(
                     &member,
@@ -9810,49 +9794,9 @@ impl Core {
                 }
                 Flow::Continue
             }
-            Command::GuestAgent { key, squad } => {
-                // A guest is a display ref, not membership: the row keeps its
-                // canonical squad and the key is never a reap key. A reach_key
-                // matching more than one live row (the name fallback's
-                // degenerate collision) stores nothing (AC11).
-                if self.session.squad(squad).is_none() {
-                    self.notice(client_id, "no such workspace");
-                    return Flow::Continue;
-                }
-                if self
-                    .agent_rows()
-                    .iter()
-                    .filter(|r| r.reach_key() == key)
-                    .count()
-                    > 1
-                {
-                    self.notice(
-                        client_id,
-                        "two rows share that identity; cannot guest unambiguously",
-                    );
-                    return Flow::Continue;
-                }
-                let fresh = self.guests.entry(key).or_default();
-                if !fresh.contains(&squad) {
-                    fresh.push(squad);
-                    drop(fresh);
-                    self.persist_squad(squad);
-                    self.push_layout(true);
-                }
-                Flow::Continue
-            }
+            Command::GuestAgent { key, squad } => row_set::guest_agent(self, client_id, key, squad),
             Command::UnguestAgent { key, squad } => {
-                if let Some(list) = self.guests.get_mut(&key) {
-                    list.retain(|s| *s != squad);
-                    if list.is_empty() {
-                        self.guests.remove(&key);
-                    }
-                }
-                // Persist even when the map entry was absent: a stale client's
-                // unguest still converges the store snapshot.
-                self.persist_squad(squad);
-                self.push_layout(true);
-                Flow::Continue
+                row_set::unguest_agent(self, client_id, key, squad)
             }
             Command::MoveTab { tab, squad } => {
                 // Re-home a whole tab into another squad. move_tab does
