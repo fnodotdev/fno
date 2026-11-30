@@ -550,6 +550,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::indexing_slicing)]
     fn mine_json_serializes_rows() {
         let rows = vec![
             MineItem {
@@ -577,6 +578,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::indexing_slicing)]
     async fn record_keeps_last_good_mine_on_failed_read() {
         let mine = vec![MineItem {
             n: 0,
