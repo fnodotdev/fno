@@ -807,11 +807,26 @@ fn ntfy_priority(item: &AttentionItem) -> u8 {
     }
 }
 
+/// Percent-encode a query value: the RFC 3986 unreserved characters pass,
+/// everything else goes out as %XX, so a hand-set sink token cannot split
+/// the tap link at an `&` or hide a `%` past the route's decode.
+fn encode_query_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// The ntfy notification for one item: the tap target in `click` (the HQ
-/// page on `view_base_url`, else the `/v1` JSON route), answer buttons as
-/// `http` actions with the recommended option first (only with an
-/// `answer_base_url`), and a literal `Open` button when a slot is free. A
-/// pin gets one `Done` action.
+/// page on `view_base_url`, else the `/v1` JSON route with the sink token
+/// as `t=`), answer buttons as `http` actions with the recommended option
+/// first (only with an `answer_base_url`), and a literal `Open` button when
+/// a slot is free. A pin gets one `Done` action.
 pub fn ntfy_body(item: &AttentionItem, sink: &Sink, did: &str) -> String {
     // Without a reachable door there is no click: the notification stays
     // text-only, never buttons pointing at a loopback.
@@ -828,13 +843,16 @@ pub fn ntfy_body(item: &AttentionItem, sink: &Sink, did: &str) -> String {
     }
     // The page is the answer surface: a view base turns the tap into the HQ
     // question card (every option, a words box); the `/v1` JSON route stays
-    // the fallback when no page is configured.
+    // the fallback when no page is configured, carrying the sink token as
+    // `t=` because the route requires a bearer a browser navigation cannot
+    // set.
     let view_link = match view_base {
         Some(v) => format!("{}/hq?question={}", v.trim_end_matches('/'), item.id),
         None => format!(
-            "{}/v1/attention/items/{}",
+            "{}/v1/attention/items/{}?t={}",
             answer_base.unwrap_or_default().trim_end_matches('/'),
-            item.id
+            item.id,
+            encode_query_value(&sink.token)
         ),
     };
     let message = if sink.full_body {
@@ -1291,7 +1309,23 @@ mod tests {
         let body: Value = serde_json::from_str(&ntfy_body(item, &sink, &did)).unwrap();
         assert_eq!(
             body["click"],
-            "https://reach.example/v1/attention/items/q-9"
+            "https://reach.example/v1/attention/items/q-9?t=tok-1"
+        );
+    }
+
+    // A hand-set token with reserved characters cannot split the tap link:
+    // the fallback percent-encodes it before it rides the click URL.
+    #[test]
+    fn the_tap_token_is_percent_encoded() {
+        let mut sink = ntfy_sink();
+        sink.token = "tok one&2".to_string();
+        let items = ready_items();
+        let item = items.first().unwrap();
+        let did = delivery_id(&sink.name, &item.id, "item.opened");
+        let body: Value = serde_json::from_str(&ntfy_body(item, &sink, &did)).unwrap();
+        assert_eq!(
+            body["click"],
+            "https://reach.example/v1/attention/items/q-9?t=tok%20one%262"
         );
     }
 

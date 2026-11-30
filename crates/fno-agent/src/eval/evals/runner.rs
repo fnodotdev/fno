@@ -59,6 +59,141 @@ pub fn evals_enabled() -> bool {
     }
 }
 
+/// One evals run per machine: the run slot is an exclusive std file lock on
+/// `<history dir>/evals-gate/run.lock`, held for the process lifetime. A
+/// second run queues here instead of stacking its fixture git steps on the
+/// first's, which drove the gate machine to load 82-92 on 16 cores when the
+/// head and main runs overlapped. The kernel frees the slot when the holder
+/// dies, so no TTL applies.
+pub struct RunSlot {
+    /// The open fd IS the lock: the slot is held while this file stays open,
+    /// and the kernel releases it on close or process death. The field is
+    /// never read by name; that is the design.
+    #[allow(dead_code)]
+    file: std::fs::File,
+}
+
+pub(crate) fn run_slot_path() -> std::path::PathBuf {
+    let history = super::history_path();
+    history
+        .parent()
+        .map(|p| p.join("evals-gate"))
+        .unwrap_or_else(|| history.clone())
+        .join("run.lock")
+}
+
+fn slot_holder_pid(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .next()
+        .and_then(|l| l.trim().parse().ok())
+}
+
+/// Take the machine's evals run slot, queueing behind the holder if one
+/// lives. Held until the returned slot drops, at `run_command` scope.
+pub(crate) fn acquire_run_slot() -> RunSlot {
+    let path = run_slot_path();
+    if let Some(slot) = RunSlot::try_acquire(&path) {
+        return slot;
+    }
+    RunSlot::acquire_blocking(&path)
+}
+
+fn stamp_run_slot(file: &mut std::fs::File) {
+    use std::io::Write as _;
+    // A failed stamp never blocks the run: the pid line only feeds the queue
+    // message, so every failure degrades to one visible cause line.
+    if let Err(e) = file.set_len(0) {
+        eprintln!("machine evals slot: pid stamp failed ({e})");
+        return;
+    }
+    if let Err(e) = writeln!(file, "{}", std::process::id()) {
+        eprintln!("machine evals slot: pid stamp failed ({e})");
+        return;
+    }
+    if let Err(e) = file.flush() {
+        eprintln!("machine evals slot: pid stamp failed ({e})");
+    }
+}
+
+impl RunSlot {
+    /// Take the slot if it is free and the lockfile inode still matches the
+    /// canonical path: a delete between open and lock would otherwise mint a
+    /// second lock on a new inode, and two runs would hold two "slots". None
+    /// when another holder blocks or the inode swapped under us.
+    fn try_acquire(path: &std::path::Path) -> Option<RunSlot> {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .read(true)
+            .open(path)
+            .ok()?;
+        // try_lock: a held slot reads as "someone else is running", never as
+        // a hang; the blocking path below is the queue.
+        if file.try_lock().is_err() {
+            return None;
+        }
+        if !same_inode(&file, path) {
+            return None;
+        }
+        stamp_run_slot(&mut file);
+        Some(RunSlot { file })
+    }
+
+    /// Block until the holder exits, naming it first so a queued run reads
+    /// in the log as queued, never as a hang. `File::lock` retries EINTR
+    /// internally, and every failure here degrades to a cause line plus a
+    /// bounded retry, never a panic: the arm kills a wedged run by pid, and
+    /// a backtrace is a cause the tick cannot act on.
+    fn acquire_blocking(path: &std::path::Path) -> RunSlot {
+        let holder = slot_holder_pid(path)
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        eprintln!("machine evals slot held by pid {holder}; queuing");
+        loop {
+            if let Some(slot) = RunSlot::try_acquire(path) {
+                eprintln!("machine evals slot acquired");
+                return slot;
+            }
+            // Held, or the lockfile swapped: wait on a blocking lock of the
+            // current file, then re-try the take.
+            let waited = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .read(true)
+                .open(path);
+            let wait = match waited {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("machine evals slot: run.lock unopenable ({e}); retrying");
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue;
+                }
+            };
+            if let Err(e) = wait.lock() {
+                eprintln!("machine evals slot: run.lock unlockable ({e}); retrying");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            // The lock freed (or never blocked): loop and re-try the take.
+        }
+    }
+}
+
+/// The open fd names the same file the canonical path names: an unlink
+/// between another holder's exit and our stamp would otherwise leave two
+/// processes each holding an flock on a different inode.
+fn same_inode(file: &std::fs::File, path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
 /// The run's checkout ref resolved to a sha; a missing ref grades as a
 /// failure, never a crash.
 fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
@@ -112,6 +247,7 @@ fn make_disposable_worktree(
     ref_name: &str,
     tag: &str,
 ) -> Result<std::path::PathBuf, String> {
+    let _git_step = git_step_lock();
     let base = evals_worktree_base();
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     let pid = std::process::id();
@@ -148,7 +284,19 @@ fn apply_overlay(dir: &std::path::Path, overlay_ref: &str) -> Result<String, Str
     commit_all(dir, "evals: overlay golden fixtures")
 }
 
+/// Serialises this process's fixture git steps across `--workers` threads:
+/// the sealed-tree `git add -A -f` and commits are CPU-heavy, and running
+/// them N threads wide stacks load the machine run slot already confines
+/// to one process. Poison-tolerant: a panicking worker must not wedge the
+/// others' prep forever.
+static GIT_STEP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn git_step_lock() -> std::sync::MutexGuard<'static, ()> {
+    GIT_STEP_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    let _git_step = git_step_lock();
     // A run started from a git hook inherits these, and they would turn this
     // `git add` and commit on the real repo.
     let out = std::process::Command::new("git")
@@ -223,6 +371,7 @@ pub(super) fn extract_ref(
     paths: &[&str],
     dest: &std::path::Path,
 ) -> Result<(), String> {
+    let _git_step = git_step_lock();
     use std::process::{Command, Stdio};
     let mut archive = Command::new("git")
         .args(["archive", "--format=tar", ref_name])
@@ -372,6 +521,7 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
 }
 
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
+    let _git_step = git_step_lock();
     let _ = std::process::Command::new("git")
         .args(["worktree", "remove", "--force"])
         .arg(path)
@@ -637,6 +787,7 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 /// the whole checkout. None when git cannot say, which compare reads as
 /// unknown.
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
+    let _git_step = git_step_lock();
     let git = |args: &[&str], index: Option<&std::path::Path>| {
         let mut cmd = std::process::Command::new("git");
         cmd.args(args).current_dir(workdir);
@@ -977,12 +1128,24 @@ fn seat_harness<'a>(
         .or(worker_provider)
 }
 
+/// Whether the task's grade runs cargo: an `exit` command naming cargo, or
+/// the `tests` kind. Only cargo parks at the fleet tests-hold, so only
+/// these grades gate on it; a grep or file-exists grade stays honest
+/// during a stop.
+fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
+    task.grade.iter().any(|c| {
+        c.kind == "tests"
+            || (c.kind == "exit" && c.command.as_deref().is_some_and(|s| s.contains("cargo")))
+    })
+}
+
 /// The run loop: per (repeat, attempt): fresh disposable worktree ->
 /// optional worker -> mechanical grade -> history row -> worktree removed.
 /// Every attempt persists with a unique identity and structured
 /// observations; the native verdict labels it graded/infrastructure/
 /// unavailable/ungraded. A repeat whose attempt 0 is not graded gets one
-/// attempt 1; a config refusal (`gate_blocked`) is not retried.
+/// attempt 1; a gate refusal (`gate_blocked`: config off, or the fleet
+/// tests-stop holding a cargo grade) is not retried.
 pub fn run_task(
     task: &super::bank::TaskSpec,
     repo_root: &std::path::Path,
@@ -1115,7 +1278,22 @@ pub fn run_task(
             if !gate_blocked && (spawned || task.prompt.is_none()) {
                 tree = tree_hash(dir);
             }
-            if reason.is_empty() {
+            if (reason.is_empty() || worker_timed_out) && grades_through_cargo(task) {
+                // A fleet tests-stop parks cargo at the door fail-closed; a
+                // parked grade burns its timeout and reads as a failed grade
+                // for a suite that never ran. Record no grade instead. The
+                // timeout arm takes the same door: grading a timed-out
+                // worker must not run a parked suite either.
+                if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
+                    reason = line;
+                    gate_blocked = true;
+                }
+            }
+            // A timed-out worker still grades: the sanctioned answer itself
+            // arms a background watcher that holds the run to its wall, and
+            // the artifact it sealed is what the grader reads. A stall with
+            // no grader verdict stays a failed grade (classify).
+            if reason.is_empty() || (worker_timed_out && !gate_blocked) {
                 let o = super::grading::grade(task, dir, Some(&grade_base));
                 if !o.passed {
                     reason = o.reason();
@@ -1308,6 +1486,26 @@ mod tests {
         assert!(!spawn_exit_timed_out(12, "registry read failed: gone"));
         assert!(!spawn_exit_timed_out(1, "timed out"));
 
+        // The machine run slot folds in here: the test-delta cap allows no
+        // new declaration in this scope, so the slot contract rides the one
+        // table test.
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("run.lock");
+        let first = RunSlot::try_acquire(&path).expect("first acquire on a free slot");
+        assert!(
+            RunSlot::try_acquire(&path).is_none(),
+            "a held slot must refuse a second taker"
+        );
+        assert_eq!(
+            slot_holder_pid(&path),
+            Some(std::process::id()),
+            "the slot names its holder pid for the queue line"
+        );
+        drop(first);
+        let second = RunSlot::try_acquire(&path).expect("release frees the slot");
+        assert_eq!(slot_holder_pid(&path), Some(std::process::id()));
+        drop(second);
+
         let stall = json!({"obs": {
             "fixture_prepared": true, "worker_required": true, "worker_started": true,
             "worker_timed_out": true, "grader_ran": false,
@@ -1315,6 +1513,26 @@ mod tests {
         let verdict = crate::eval_attempt::classify(&stall, None);
         assert_eq!((verdict.status, verdict.graded), ("graded", Some(false)));
         assert!(!verdict.retryable);
+
+        // A grader verdict outranks a stall: the sanctioned answer itself
+        // arms a background watcher that holds the run to its wall, and the
+        // artifact it sealed is what the eval grades.
+        let sealed_pass = json!({"obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "grader_ran": true, "grader_passed": true,
+        }});
+        let verdict = crate::eval_attempt::classify(&sealed_pass, None);
+        assert_eq!((verdict.status, verdict.graded), ("graded", Some(true)));
+        assert!(!verdict.retryable);
+        let sealed_fail = json!({"obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "grader_ran": true, "grader_passed": false,
+        }});
+        assert_eq!(
+            crate::eval_attempt::classify(&sealed_fail, None).graded,
+            Some(false),
+            "a sealed wrong answer still reads as a failed grade"
+        );
 
         let refused = json!({"obs": {
             "fixture_prepared": true, "worker_required": true, "worker_started": false,

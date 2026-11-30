@@ -13,6 +13,9 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
+use fno_agent::spawn::pane_origin::{
+    apply_pane_origin_default, caller_pane_id, seatable_caller_pane,
+};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -281,6 +284,12 @@ fn run_transport_doors(args: &[String]) {
     if args.first().map(String::as_str) == Some("harness-roster") {
         fno_agent::usage_events::exit_cli(fno_agent::harness_roster::run_harness_roster(
             &args[1..],
+        ));
+    }
+    // `user-hours`: refusal-or-ok JSON read of `[user.working_hours]`.
+    if args.first().map(String::as_str) == Some("user-hours") {
+        fno_agent::usage_events::exit_cli(fno_agent::agents_config::run_user_hours(
+            args.get(1..).unwrap_or_default(),
         ));
     }
     // `terminals`: the delivered-terminal vocabulary JSON read; Python's
@@ -1494,9 +1503,7 @@ fn place_thread_portal_after_spawn(params: &Value, name: &str) -> Result<(), Str
         }
     }
     if from_current {
-        let fno_pane = std::env::var("FNO_PANE")
-            .ok()
-            .and_then(|s| s.trim().trim_start_matches('%').parse::<u64>().ok());
+        let fno_pane = caller_pane_id();
         match fno_pane {
             Some(pane) => {
                 args.push("--at".to_string());
@@ -1644,6 +1651,7 @@ fn client_spawn(
             &harness_args,
             route.as_ref(),
             sandbox_settings.as_deref(),
+            params.pointer("/role").and_then(Value::as_str),
         ),
         output_format: output_format.as_deref(),
     };
@@ -2059,6 +2067,7 @@ fn spawn_claude_flags<'a>(
     harness_args: &'a [String],
     route: Option<&'a fno_agent::spawn_route::Route>,
     settings: Option<&'a str>,
+    role: Option<&'a str>,
 ) -> fno_agent::claude_ask::HarnessFlags<'a> {
     fno_agent::claude_ask::HarnessFlags {
         add_dir: None,
@@ -2073,6 +2082,7 @@ fn spawn_claude_flags<'a>(
             settings: &r.settings,
         }),
         settings,
+        role,
     }
 }
 
@@ -2466,9 +2476,10 @@ fn launch_codex_headless(call: &SpawnCall<'_>) -> Option<i32> {
         false,
         call.timeout,
         None,
-        None,
+        call.route.and_then(|r| r.effort.as_deref()),
         None,
         call.harness_args,
+        call.route.and_then(|r| r.codex.as_ref()),
     );
     if let Some(receipt) = daemon_receipt.as_ref() {
         fno_agent::codex_ask::append_daemon_receipt(&mut outcome, receipt);
@@ -3845,9 +3856,9 @@ fn apply_request_axes(
     }
     if let Some(axes) = axes {
         if let Some(v) = &axes.provider {
-            // Spawn never reaches here with a value (scan refuses the axis
-            // tokens up front); the arm stays a named refusal should the
-            // strip ever regress.
+            // Spawn never reaches here with a value (scan skips the axis
+            // tokens; the tombstone above is the real gate); the arm stays a
+            // named refusal should the strip ever regress.
             if KNOWN_PROVIDERS.contains(&v.as_str()) || v == "agy" || "opencode" == v {
                 return Err(format!("{v} is a harness, not a provider; use --harness {v}").into());
             }
@@ -4457,15 +4468,19 @@ fn finish_spawn_request(
     // `thread` and `headless` never touch the daemon's PTY host. An
     // unknown provider keeps today's behavior (the daemon's
     // provider_for_pty errors as before).
-    fno_agent::spawn_bare::settle_substrate(params);
-    let substrate = params
-        .get("substrate")
-        .and_then(Value::as_str)
-        .unwrap_or("pane");
+    let lane_unflagged = !params.contains_key("substrate");
     let pty_capable = params
         .get("provider")
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
+    fno_agent::spawn_bare::settle_substrate(params);
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, || {
+        seatable_caller_pane(&fno_agent::pane_spawn::FsMux)
+    });
+    let substrate = params
+        .get("substrate")
+        .and_then(Value::as_str)
+        .unwrap_or("pane");
     if substrate == "pane" && pty_capable {
         apply_interactive_defaults(params)?;
     }

@@ -57,6 +57,7 @@ pub const SCALAR_OWNED_FLAGS: &[&str] = &[
     "--in-place",
     "--bounded-placement",
     "--list-scheduled",
+    "--rehearse",
 ];
 
 /// Whether a post-prompt `token` is spawn-owned: a flag whose job is spawn
@@ -586,9 +587,15 @@ pub fn admit(params: &mut Map<String, Value>) -> Result<(), (String, i32)> {
             return Err((line, 2));
         }
     }
-    let blank = text(params, "message").is_none_or(|m| m.trim().is_empty());
-    if let Some(node) = text(params, "node").filter(|n| blank && !n.is_empty()) {
-        render_node_seed(params, &node, &harness)?;
+    // A blank message, or one that only names a family command for this
+    // node (a board's "launch target" press), renders the node seed, so the
+    // brief, the node env and the worktree ride either way.
+    if let Some(node) = text(params, "node").filter(|n| !n.is_empty()) {
+        let message = text(params, "message").unwrap_or_default();
+        let named = named_family_seed(&message, &node);
+        if message.trim().is_empty() || named.is_some() {
+            render_node_seed(params, &node, &harness, named)?;
+        }
     }
     let promoted = params
         .get("promote")
@@ -678,6 +685,7 @@ fn render_node_seed(
     params: &mut Map<String, Value>,
     node: &str,
     harness: &str,
+    named: Option<&str>,
 ) -> Result<(), (String, i32)> {
     let row = crate::spawn_compose::graph_row_for(node)
         .filter(|row| row.get("archived_at").is_none_or(Value::is_null));
@@ -690,13 +698,9 @@ fn render_node_seed(
             .map(str::to_string)
     };
     let id = field("id").unwrap_or_else(|| node.to_string());
-    let command = field("dispatch_command")
-        .or_else(|| field(crate::backlog::model::LEGACY_DISPATCH_COMMAND_KEY));
-    let (Some(row), Some(command)) = (row.as_ref(), command) else {
+    let Some(row) = row.as_ref() else {
         return Err((
-            format!(
-                "refusing node-seeded spawn: node {id} carries no dispatch_command and no message was typed; an idle worker holds a fleet slot and reads as alive. Encode one with `fno backlog update {id} dispatch_command=<command>`."
-            ),
+            format!("refusing node-seeded spawn: --node {id} names no readable backlog row"),
             2,
         ));
     };
@@ -709,8 +713,7 @@ fn render_node_seed(
         .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
-    let lifecycle =
-        crate::backlog_ready::effective_command_with_floor(row, &floor).map_err(|e| (e, 2))?;
+    let (command, lifecycle) = node_seed_command(row, &floor, named)?;
     let brief = crate::backlog::autobrief::resolve_dispatch_brief(row);
     let stage = lifecycle.0.clone().unwrap_or_else(|| command.clone());
     let cfg = crate::backlog::dispatch_resolve::dispatch_cfg_for(None, &stage);
@@ -758,6 +761,61 @@ fn render_node_seed(
         );
     }
     Ok(())
+}
+
+/// The command a node seed runs and the lifecycle facts the resolver reads.
+/// A named family command wins, then the stored command, then the lifecycle
+/// answer. The lifecycle read runs first, so a user-only, finished or
+/// unbanded node refuses with its own reason whatever was named or stored.
+pub(crate) fn node_seed_command(
+    row: &Value,
+    floor: &str,
+    named: Option<&str>,
+) -> Result<(String, (Option<String>, String)), (String, i32)> {
+    let lifecycle =
+        crate::backlog_ready::effective_command_with_floor(row, floor).map_err(|e| (e, 2))?;
+    if let Some(named) = named {
+        let note = format!("command=named({named}; {})", lifecycle.1);
+        return Ok((named.to_string(), (Some(named.to_string()), note)));
+    }
+    let stored = [
+        "dispatch_command",
+        crate::backlog::model::LEGACY_DISPATCH_COMMAND_KEY,
+    ]
+    .iter()
+    .find_map(|key| {
+        row.get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    });
+    match stored.or_else(|| lifecycle.0.clone()) {
+        Some(command) => Ok((command, lifecycle)),
+        None => Err((
+            format!(
+                "refusing node-seeded spawn: no command derives for this node ({})",
+                lifecycle.1
+            ),
+            2,
+        )),
+    }
+}
+
+/// The family command a seed names when the seed is only `/target <node>` or
+/// `/blueprint <node>`, in any namespace. Prose after it, or another node,
+/// makes it the caller's own message.
+pub(crate) fn named_family_seed(message: &str, node: &str) -> Option<&'static str> {
+    let mut toks = message.split_whitespace();
+    let (first, second) = (toks.next()?, toks.next()?);
+    if toks.next().is_some() || second != node {
+        return None;
+    }
+    match crate::provider::parse_command_token(first)?.0 {
+        "target" => Some("/target"),
+        "blueprint" => Some("/blueprint"),
+        _ => None,
+    }
 }
 
 /// A `--sandbox-write-policy` file's enabled `sandbox` block, behind the
@@ -831,12 +889,20 @@ pub fn pre_gate(
                 .collect()
         })
         .unwrap_or_default();
-    let written =
-        crate::route_settings::write_composed(&env, &Map::new(), Some(sandbox), None, None, cwd)
-            .map_err(|e| {
-                eprintln!("fno agent spawn: {e}");
-                2
-            })?;
+    let written = crate::route_settings::write_composed(
+        &env,
+        &Map::new(),
+        Some(sandbox),
+        None,
+        None,
+        cwd,
+        None,
+        params.pointer("/role").and_then(Value::as_str),
+    )
+    .map_err(|e| {
+        eprintln!("fno agent spawn: {e}");
+        2
+    })?;
     match (route, written) {
         (Some(route), Some(path)) => {
             route.settings = path;
@@ -1497,6 +1563,73 @@ mod tests {
         }
         assert!(spawn_owned("--wait=5m"), "the glued owned form refuses too");
         assert!(!spawn_owned("--model=x"), "the glued passthrough rides");
+    }
+
+    /// A node with no stored command derives its seed from the lifecycle,
+    /// a named family press wins, a stored command keeps precedence, and a
+    /// user-only or unbanded node still refuses.
+    #[test]
+    fn node_seed_derives_without_stored_command() {
+        let floor = crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR;
+        let user_only = json!({"id": "x-7", "difficulty": "low", "tags": ["user-only"]});
+        let cases: [(Value, Option<&str>, Result<(&str, Option<&str>), &str>); 9] = [
+            (
+                json!({"id": "x-1", "difficulty": "low"}),
+                None,
+                Ok(("/target", Some("/target"))),
+            ),
+            (
+                json!({"id": "x-2", "difficulty": "high"}),
+                None,
+                Ok(("/blueprint", Some("/blueprint"))),
+            ),
+            (
+                json!({"id": "x-2", "difficulty": "high"}),
+                Some("/target"),
+                Ok(("/target", Some("/target"))),
+            ),
+            (
+                json!({"id": "x-3", "difficulty": "low", "dispatch_command": "/fno:fix"}),
+                None,
+                Ok(("/fno:fix", None)),
+            ),
+            (
+                json!({"id": "x-4", "difficulty": "high", "dispatch_command": "/target"}),
+                None,
+                Ok(("/target", Some("/target"))),
+            ),
+            (
+                json!({"id": "x-5", "difficulty": "high", "dispatch_verb": "/target"}), // verb-wording: allow (stored key)
+                None,
+                Ok(("/target", Some("/blueprint"))),
+            ),
+            (user_only.clone(), None, Err("user-only")),
+            (user_only, Some("/target"), Err("user-only")),
+            (json!({"id": "x-8"}), None, Err("x-8")),
+        ];
+        for (row, named, want) in cases {
+            let got = node_seed_command(&row, floor, named);
+            match (got, want) {
+                (Ok((command, lifecycle)), Ok((want_cmd, want_life))) => {
+                    assert_eq!(command, want_cmd, "{row}");
+                    assert_eq!(lifecycle.0.as_deref(), want_life, "{row}");
+                }
+                (Err((e, code)), Err(needle)) => {
+                    assert!(e.contains(needle), "{row}: {e}");
+                    assert_eq!(code, 2, "{row}");
+                }
+                (got, want) => panic!("{row}: got {got:?}, want {want:?}"),
+            }
+        }
+        assert_eq!(named_family_seed("/fno:target x-1", "x-1"), Some("/target"));
+        assert_eq!(
+            named_family_seed(" /blueprint  x-1 ", "x-1"),
+            Some("/blueprint")
+        );
+        assert_eq!(named_family_seed("/fno:target x-2", "x-1"), None);
+        assert_eq!(named_family_seed("/fno:target x-1 and more", "x-1"), None);
+        assert_eq!(named_family_seed("/fno:fix x-1", "x-1"), None);
+        assert_eq!(named_family_seed("", "x-1"), None);
     }
 
     #[test]

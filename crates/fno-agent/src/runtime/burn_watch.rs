@@ -1139,6 +1139,15 @@ fn wake(sid: &str, node: &str, busy: bool, reason: &str, runner: Runner) -> (boo
     wake_with_text(sid, busy, &wake_text(node, reason), SENDER, runner)
 }
 
+/// Did the wake reach the worker by a lane that guarantees the read? A
+/// durable-queued mail lands at the worker's next turn, so it counts:
+/// recording only live-lane deliveries left a busy lead's warning set
+/// unrecorded, and every later pass re-mailed it (the 2026-11-27 resend
+/// storm). watch_expiry's `via != "durable"` read shares this rule.
+pub(crate) fn wake_reached(sent: bool, lane: &str) -> bool {
+    sent || lane == "durable"
+}
+
 pub(crate) fn wake_with_text(
     sid: &str,
     busy: bool,
@@ -1165,7 +1174,8 @@ pub(crate) fn wake_with_text(
     if crate::mail_inject::mail_send_accepted(code, &stdout) {
         return (true, "mail");
     }
-    let durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable");
+    let durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
+        || crate::mail_inject::mail_send_queued_for_drain(&stdout);
     if durable && busy {
         return (false, "durable");
     }
@@ -1183,6 +1193,15 @@ pub(crate) fn wake_with_text(
         resume_argv.insert(4, "--message-already-queued".to_string());
     }
     let (code, _, _) = runner(&resume_argv, "");
+    if durable && code != 0 {
+        // The mail leg already queued the bytes durably, so a
+        // not-delivered resume leaves the copy with the recipient's
+        // drain: the wake reached by the durable lane and the caller
+        // records. The busy-session hold (the "already queued and will
+        // not be resent" arm) read as unreached here, and every later
+        // pass re-mailed the same unchanged set.
+        return (false, "durable");
+    }
     (code == 0, "resume")
 }
 
@@ -1462,7 +1481,7 @@ fn run_pass(
     );
     let live_entries =
         match crate::spawn_gate::live_rows_checked(&home.registry_json(), &mut warnings) {
-            LiveRead::Rows(rows) => rows,
+            LiveRead::Rows { rows, .. } => rows,
             LiveRead::RegistryUnreadable(e) => {
                 // A degraded read must not erase what it failed to see: hold
                 // the sweep so ladders and once-notes survive the glitch.
@@ -1866,6 +1885,128 @@ mod tests {
         assert!(escalated.escalated);
         let (d, _) = decide(Some(&escalated), &flat, 9000, 7200, 0.01);
         assert_eq!(d, Decision::Hold);
+    }
+
+    #[test]
+    fn an_exit14_failed_live_leg_wake_maps_to_the_durable_hold_counting_one_queue() {
+        // The refused-live-leg arm: the send door prints the demotion JSON
+        // ("queued (durable)"), then report_landing appends the
+        // failed-live-leg ladder, whose last line is the re-send rung - so a
+        // last-line parse reads neither verdict, and the copy the door
+        // already queued durably (mail_receipt.rs NOT_LANDED_EXIT=14) would
+        // fall to an unflagged resume carrying the full text. The busy arm
+        // ends on the durable lane with one queue (the mail leg only); the
+        // idle arm's resume carries --message-already-queued, so the body
+        // never types twice. Fixtures ride the real renderers, so rewording
+        // either verdict fails beside its own test.
+        let stdout = format!(
+            "{}\n{}",
+            crate::mail_receipt::demotion(
+                "fmail-14",
+                Some("no-pane-ref"),
+                6.0,
+                Some("s-1"),
+                None,
+                None,
+                None,
+                None,
+            ),
+            crate::mail_receipt::failed_live_leg("fmail-14", "s-1", Some("no-pane-ref")),
+        );
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+            calls.push(argv.to_vec());
+            if argv.get(2).is_some_and(|step| step == "mail") {
+                (14, stdout.clone(), String::new())
+            } else {
+                panic!("busy durable hold must not run a resume");
+            }
+        };
+        let (landed, via) = wake_with_text("s-1", true, "body", "fno/notice-router", &mut runner);
+        assert_eq!((landed, via), (false, "durable"));
+        assert_eq!(
+            calls.len(),
+            1,
+            "exit-14 busy hold: the mail leg is the only leg"
+        );
+
+        // The idle arm: the resume runs flagged, and its refusal records as
+        // the durable lane - the sitting copy owns the body.
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+            calls.push(argv.to_vec());
+            if argv.get(2).is_some_and(|step| step == "mail") {
+                (14, stdout.clone(), String::new())
+            } else {
+                (
+                    16,
+                    String::new(),
+                    "already queued and will not be resent".into(),
+                )
+            }
+        };
+        let (landed, via) = wake_with_text("s-1", false, "body", "fno/notice-router", &mut runner);
+        assert_eq!((landed, via), (false, "durable"));
+        assert!(calls
+            .last()
+            .is_some_and(|argv| argv.iter().any(|a| a == "--message-already-queued")));
+    }
+
+    #[test]
+    fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
+        // The notice-router's live lane: the send door prints the demotion
+        // JSON whose status names "queued (durable)", then report_landing
+        // appends the held text, whose last line is only the verify hint -
+        // so a last-line receipt parse reads neither verdict. With
+        // busy=false (the notice leg's only posture) the wake must still
+        // end on the durable lane: the resume carries
+        // --message-already-queued, and its not-delivered exit records, so
+        // the next beat stays silent. Fixtures ride the real renderers, so
+        // rewording either verdict fails this test beside its own.
+        let stdout = format!(
+            "{}\n{}",
+            crate::mail_receipt::demotion(
+                "fmail-1",
+                Some("not-confirmed"),
+                6.0,
+                Some("s-1"),
+                None,
+                None,
+                None,
+                None,
+            ),
+            crate::mail_receipt::held_for_turn("fmail-1", "s-1"),
+        );
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+            calls.push(argv.to_vec());
+            if argv.get(2).is_some_and(|step| step == "mail") {
+                (0, stdout.clone(), String::new())
+            } else {
+                (
+                    16,
+                    String::new(),
+                    "already queued and will not be resent".into(),
+                )
+            }
+        };
+        let (landed, via) = wake_with_text("s-1", false, "body", "fno/notice-router", &mut runner);
+        assert_eq!((landed, via), (false, "durable"));
+        assert_eq!(calls.len(), 2, "held send: one mail leg, one wake resume");
+        assert!(calls
+            .last()
+            .is_some_and(|argv| argv.iter().any(|a| a == "--message-already-queued")));
+
+        // The idle arm: the same held stdout, the resume wakes the session.
+        let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+            if argv.get(2).is_some_and(|step| step == "mail") {
+                (0, stdout.clone(), String::new())
+            } else {
+                (0, String::new(), String::new())
+            }
+        };
+        let (landed, via) = wake_with_text("s-1", false, "body", "fno/notice-router", &mut runner);
+        assert_eq!((landed, via), (true, "resume"));
     }
 
     #[test]

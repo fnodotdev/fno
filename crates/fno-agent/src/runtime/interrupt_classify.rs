@@ -97,7 +97,10 @@ pub fn parse_transcript_entries(line: &str) -> Vec<TranscriptEntry> {
 
 /// Read and parse a JSONL transcript.
 pub fn read_transcript(path: &Path) -> Result<Vec<TranscriptEntry>, std::io::Error> {
-    let content = std::fs::read_to_string(path)?;
+    parse_transcript_text(&std::fs::read_to_string(path)?)
+}
+
+fn parse_transcript_text(content: &str) -> Result<Vec<TranscriptEntry>, std::io::Error> {
     if content.trim().is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -113,6 +116,33 @@ pub fn read_transcript(path: &Path) -> Result<Vec<TranscriptEntry>, std::io::Err
         })?;
     }
     Ok(content.lines().flat_map(parse_transcript_entries).collect())
+}
+
+/// Bytes of transcript tail the resume classifier reads. Only the newest calls
+/// can still be in flight, so the head of a large transcript is never parsed.
+pub const TAIL_WINDOW_BYTES: u64 = 512 * 1024;
+
+/// Read and parse the last `window` bytes of a JSONL transcript. A window that
+/// starts mid-line drops that partial first line; a whole-file window behaves
+/// like `read_transcript`.
+pub fn read_transcript_tail(
+    path: &Path,
+    window: u64,
+) -> Result<Vec<TranscriptEntry>, std::io::Error> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(window);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let body = match (start > 0, text.find('\n')) {
+        (true, Some(i)) => &text[i + 1..],
+        (true, None) => "",
+        (false, _) => &text[..],
+    };
+    parse_transcript_text(body)
 }
 
 /// Classify tool calls by pairing each recorded `tool_use` with a later result.
@@ -308,6 +338,24 @@ mod tests {
         ));
         std::fs::write(&path, "not-json\n").unwrap();
         assert!(read_transcript(&path).is_err());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn tail_read_skips_the_head_and_finds_the_open_call() {
+        let path =
+            std::env::temp_dir().join(format!("fno-interrupt-tail-{}.jsonl", std::process::id()));
+        let call = r#"{"message":{"content":[{"type":"tool_use","id":"t9","name":"Bash"}]}}"#;
+        let head = "not-json head that a full read would reject\n".repeat(64);
+        std::fs::write(&path, format!("{head}{call}\n")).unwrap();
+        assert!(read_transcript(&path).is_err());
+        let entries = read_transcript_tail(&path, call.len() as u64 + 8).unwrap();
+        assert_eq!(
+            classify_interrupted(&entries),
+            InterruptedCallOutcome::Unknown {
+                name: "Bash".to_string()
+            }
+        );
         std::fs::remove_file(path).ok();
     }
 }

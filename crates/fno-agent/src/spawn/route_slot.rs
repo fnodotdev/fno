@@ -488,6 +488,10 @@ fn inv_row(v: &Value) -> InvRow {
     }
 }
 
+fn unrouted_last(r: &InvRow) -> i32 {
+    i32::from(row_value(&r.raw, "route").is_empty())
+}
+
 /// The declared objective orders candidates; it never lowers a band. Ties
 /// break on name so the order is a fact, not an accident.
 fn order_candidates(mut rows: Vec<InvRow>, objective: &str, prefer_harness: &str) -> Vec<InvRow> {
@@ -539,6 +543,10 @@ fn order_candidates(mut rows: Vec<InvRow>, objective: &str, prefer_harness: &str
             };
             inner(a, b)
                 .then(band_rank(&a.band).cmp(&band_rank(&b.band)))
+                // Same band, no declared cost: a routed row is a vendor
+                // subscription lane (zai), so it beats a bare native row
+                // before the name tiebreak lets "claude-..." win by spelling.
+                .then(unrouted_last(a).cmp(&unrouted_last(b)))
                 .then(a.name.cmp(&b.name))
         }),
     }
@@ -3390,6 +3398,19 @@ mod tests {
         assert_eq!(out["candidate"]["model"], "sonnet");
         assert!(out["candidate"].get("route").is_none());
         assert!(out["candidate"].get("account").is_none());
+
+        // A medium node with a routed and a bare row in the same band takes
+        // the routed one, whatever the names sort to.
+        let out = resolve_slot_payload(&payload(json!({
+            "lanes_raw": [], "node": {"difficulty": "medium", "priority": "p2"},
+            "inventory": {"declared": true, "objective": "cheapest-that-clears",
+                          "rows": [
+                {"name": "claude-sonnet", "harness": "claude", "model": "sonnet", "band": "medium"},
+                {"name": "zai-flash", "harness": "claude", "model": "glm", "band": "medium",
+                 "route": "zai/glm-5.3-flash[1m]"},
+            ]},
+        })));
+        assert_eq!(out["candidate"]["route"], "zai/glm-5.3-flash[1m]");
 
         let out = resolve_slot_payload(&payload(json!({
             "lanes_raw": [], "node": {"difficulty": "high", "priority": "p2"},

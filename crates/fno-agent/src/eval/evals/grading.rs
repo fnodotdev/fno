@@ -122,13 +122,26 @@ fn grade_exit(
 ) -> CheckResult {
     let command = check.command.clone().unwrap_or_default();
     let mut cmd = std::process::Command::new("sh");
-    // The verdict is the exit code; a grader's output must not reach a report.
+    // The verdict is the exit code. The probe's captured output reaches the
+    // recorded reason only as a bounded tail on a non-pass verdict; a green
+    // grade's detail stays byte-identical to the bare verdict line.
     cmd.arg("-c")
         .arg(&command)
         .current_dir(workdir)
         .env("FNO_EVALS_GRADER", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        // A disposable worktree has no target/ of its own, so an unset cache
+        // cold-builds on every tick; graders share the tests grade's target.
+        .env("CARGO_TARGET_DIR", super::tests_grade::target_dir());
+    // Capture is best-effort: a broken TMPDIR degrades to the null streams
+    // of the pre-tail grader instead of failing every grade.
+    let capture = ProbeCapture::new();
+    match &capture {
+        Some(c) => c.attach(&mut cmd),
+        None => {
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+    }
     if let Some(r) = base_ref {
         cmd.env("FNO_EVALS_BASE_REF", r);
     }
@@ -149,26 +162,97 @@ fn grade_exit(
             cmd.env("PATH", joined);
         }
     }
+    // The tail is lazy: a green grade, the common case, reads no capture
+    // bytes at all.
+    let tail = || capture.as_ref().map(ProbeCapture::tail).unwrap_or_default();
     match spawn_wait_timeout(&mut cmd, timeout_s) {
         WaitOutcome::Done(code) => {
             let ok = i64::from(code) == check.expect;
             let want = check.expect;
+            let detail = if ok {
+                format!("exit: `{command}` -> {code} (want {want})")
+            } else {
+                format!("exit: `{command}` -> {code} (want {want}){}", tail())
+            };
             CheckResult {
                 kind: "exit".into(),
                 passed: ok,
-                detail: format!("exit: `{command}` -> {code} (want {want})"),
+                detail,
             }
         }
         WaitOutcome::TimedOut => CheckResult {
             kind: "exit".into(),
             passed: false,
-            detail: format!("exit: `{command}` timed out after {timeout_s}s"),
+            detail: format!("exit: `{command}` timed out after {timeout_s}s{}", tail()),
         },
         WaitOutcome::Failed(e) => CheckResult {
             kind: "exit".into(),
             passed: false,
-            detail: format!("exit: `{command}` failed to run: {e}"),
+            detail: format!("exit: `{command}` failed to run: {e}{}", tail()),
         },
+    }
+}
+
+/// The exit grader's captured probe output: the child's stdout and stderr in
+/// one temp file, plus the FNO_EVALS_PROBE_OUT file a tee-shaped probe (see
+/// the bank yamls) writes its piped bytes into. Both ride the run_cargo
+/// pattern in tests_grade.rs: file redirects over the shared poll-wait, so
+/// no pipe buffer can wedge the wait.
+struct ProbeCapture {
+    stream: tempfile::NamedTempFile,
+    probe_out: tempfile::NamedTempFile,
+}
+
+impl ProbeCapture {
+    fn new() -> Option<Self> {
+        Some(Self {
+            stream: tempfile::NamedTempFile::new().ok()?,
+            probe_out: tempfile::NamedTempFile::new().ok()?,
+        })
+    }
+
+    fn attach(&self, cmd: &mut std::process::Command) {
+        let err = match self.stream.reopen() {
+            Ok(f) => f,
+            Err(_) => {
+                cmd.stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                return;
+            }
+        };
+        cmd.env("FNO_EVALS_PROBE_OUT", self.probe_out.path());
+        if let Ok(out) = self.stream.reopen() {
+            cmd.stdout(std::process::Stdio::from(out));
+        } else {
+            cmd.stdout(std::process::Stdio::null());
+        }
+        cmd.stderr(std::process::Stdio::from(err));
+    }
+
+    /// Bounded single-line tail for the recorded reason: the last bytes of
+    /// both capture files, snapped to a line start, newlines joined with
+    /// `|`. Empty when nothing was captured.
+    fn tail(&self) -> String {
+        let mut buf = std::fs::read(self.stream.path()).unwrap_or_default();
+        buf.extend(std::fs::read(self.probe_out.path()).unwrap_or_default());
+        if buf.is_empty() {
+            return String::new();
+        }
+        const TAIL_BYTES: usize = 2000;
+        let skip = buf.len().saturating_sub(TAIL_BYTES);
+        let mut window: &[u8] = buf.get(skip..).unwrap_or(&[]);
+        if skip > 0 {
+            if let Some(pos) = window.iter().position(|&b| b == b'\n') {
+                window = buf.get(skip + pos + 1..).unwrap_or(&[]);
+            }
+        }
+        let text = String::from_utf8_lossy(window).replace('\r', "");
+        let joined = text.lines().collect::<Vec<_>>().join(" | ");
+        if joined.is_empty() {
+            String::new()
+        } else {
+            format!(" tail: {joined}")
+        }
     }
 }
 
@@ -463,6 +547,101 @@ mod tests {
         let r = grade_tool_budget(&budget(40), dir_with(&lines).path());
         assert!(!r.passed);
         assert_eq!(r.detail, "tool-budget: 91 tool calls (max 40)");
+    }
+
+    fn exit_check(command: &str, expect: i64) -> super::super::bank::GradeCheck {
+        super::super::bank::GradeCheck {
+            kind: "exit".into(),
+            command: Some(command.into()),
+            expect,
+            path: None,
+            pattern: None,
+            max_tool_calls: None,
+            tests: None,
+            rubric: None,
+        }
+    }
+
+    #[test]
+    fn all_contracts_in_one_declaration() {
+        exit_grader_sees_the_shared_cargo_target_dir();
+        a_failing_exit_still_grades_failed_with_the_code();
+        a_red_exit_retains_the_probe_output_tail();
+        a_green_exit_keeps_today_s_detail_without_a_tail();
+        a_probe_file_writing_red_grade_tails_the_file();
+        a_timed_out_exit_retains_partial_output();
+    }
+
+    fn exit_grader_sees_the_shared_cargo_target_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("target-env");
+        let cmd = format!(r#"printf %s "$CARGO_TARGET_DIR" > '{}'"#, out.display());
+        let r = grade_exit(&exit_check(&cmd, 0), dir.path(), 30, None, None);
+        assert!(r.passed, "{}", r.detail);
+        let seen = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            seen,
+            super::super::tests_grade::target_dir().to_string_lossy()
+        );
+    }
+
+    fn a_failing_exit_still_grades_failed_with_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = grade_exit(&exit_check("false", 0), dir.path(), 30, None, None);
+        assert!(!r.passed);
+        assert!(r.detail.contains("-> 1 (want 0)"), "{}", r.detail);
+    }
+
+    fn a_red_exit_retains_the_probe_output_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = grade_exit(
+            &exit_check("echo out-line; echo err-line >&2; false", 0),
+            dir.path(),
+            30,
+            None,
+            None,
+        );
+        assert!(!r.passed);
+        assert!(r.detail.contains("-> 1 (want 0)"), "{}", r.detail);
+        assert!(r.detail.contains("tail:"), "{}", r.detail);
+        assert!(r.detail.contains("out-line"), "{}", r.detail);
+        assert!(r.detail.contains("err-line"), "{}", r.detail);
+        assert!(!r.detail.contains('\n'), "{}", r.detail);
+    }
+
+    fn a_green_exit_keeps_today_s_detail_without_a_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = grade_exit(
+            &exit_check("echo noisy; true", 0),
+            dir.path(),
+            30,
+            None,
+            None,
+        );
+        assert!(r.passed, "{}", r.detail);
+        assert_eq!(r.detail, "exit: `echo noisy; true` -> 0 (want 0)");
+    }
+
+    fn a_probe_file_writing_red_grade_tails_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = r#"printf 'from-file' >> "$FNO_EVALS_PROBE_OUT"; false"#;
+        let r = grade_exit(&exit_check(cmd, 0), dir.path(), 30, None, None);
+        assert!(!r.passed);
+        assert!(r.detail.contains("from-file"), "{}", r.detail);
+    }
+
+    fn a_timed_out_exit_retains_partial_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = grade_exit(
+            &exit_check("echo partial-out; sleep 30", 0),
+            dir.path(),
+            2,
+            None,
+            None,
+        );
+        assert!(!r.passed);
+        assert!(r.detail.contains("timed out after 2s"), "{}", r.detail);
+        assert!(r.detail.contains("partial-out"), "{}", r.detail);
     }
 
     fn rubric_check(hurdle_first: bool) -> super::super::bank::GradeCheck {

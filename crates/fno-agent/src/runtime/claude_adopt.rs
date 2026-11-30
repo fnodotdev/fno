@@ -148,6 +148,12 @@ pub fn transcript_title_in(base: &Path, session_id: &str) -> Option<String> {
 /// axis-skipped semantics for an unrouted spawn, the same posture the Python
 /// lane's gate takes when it resolved no route.
 pub fn gate_route_provider(params: &serde_json::Value) -> Option<String> {
+    // An opencode spawn takes no `--route`, so no seam binds the stamp for it:
+    // an ambient `FNO_ROUTE_PROVIDER` is the spawning session's own route, and
+    // the model it names decides the lane instead.
+    if let Some(vendor) = opencode_params_vendor(params) {
+        return Some(vendor);
+    }
     if let Some(stamp) = std::env::var_os("FNO_ROUTE_PROVIDER")
         .map(|v| v.to_string_lossy().trim().to_string())
         .filter(|v| !v.is_empty())
@@ -164,6 +170,68 @@ pub fn gate_route_provider(params: &serde_json::Value) -> Option<String> {
     }
     let model = params.get("model").and_then(|v| v.as_str());
     provider_from_route_settings(model)
+}
+
+/// The fno provider an opencode `provider/model` id runs on: the id's provider
+/// half, lowercased, with opencode's `-coding-plan` plan suffix dropped so
+/// `zai-coding-plan/glm-5.3` counts against `agents.provider_limits.zai`. A
+/// bare model (no provider half) names none.
+pub fn opencode_model_vendor(model: &str) -> Option<String> {
+    let (provider, rest) = model.trim().split_once('/')?;
+    let provider = provider.trim().to_lowercase();
+    if provider.is_empty() || rest.trim().is_empty() {
+        return None;
+    }
+    Some(
+        provider
+            .strip_suffix("-coding-plan")
+            .unwrap_or(&provider)
+            .to_string(),
+    )
+}
+
+/// The model an opencode spawn names: the request's `model`, else the value
+/// after `--model` / `-m` in `harness_args`, else opencode's default model.
+/// `None` for any other harness.
+pub fn opencode_params_model(params: &serde_json::Value) -> Option<String> {
+    /// The three request fields this read needs, parsed once.
+    #[derive(serde::Deserialize, Default)]
+    struct Request {
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        harness_args: Vec<String>,
+    }
+    let request: Request = serde_json::from_value(params.clone()).unwrap_or_default();
+    if request.provider.as_deref() != Some("opencode") {
+        return None;
+    }
+    if let Some(model) = request.model.filter(|m| !m.is_empty()) {
+        return Some(model);
+    }
+    Some(
+        opencode_model_flag(&request.harness_args)
+            .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL)
+            .to_string(),
+    )
+}
+
+/// The value after the first `--model` / `-m` token, if one is present.
+pub fn opencode_model_flag(args: &[String]) -> Option<&str> {
+    let mut tokens = args.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--model" || token == "-m" {
+            return tokens.next().map(String::as_str);
+        }
+    }
+    None
+}
+
+/// [`opencode_model_vendor`] over a spawn request's params.
+pub fn opencode_params_vendor(params: &serde_json::Value) -> Option<String> {
+    opencode_model_vendor(&opencode_params_model(params)?)
 }
 
 /// The model-provider this session's observed model is recorded to run on,
@@ -320,8 +388,16 @@ pub fn upsert_adopted_row(registry_path: &Path, entry: RegistryEntry) -> Result<
                 // observed nothing about the birth); a user-typed adopt
                 // upgrades it to `operator`, the origin the gc keeps
                 // (rev-2 scope, ruling d-79e0186b).
+                let named_spawner = prev
+                    .spawned_by_session
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty());
                 reg.entries[i].origin = if crate::claims::adopter_is_operator() {
-                    Some("operator".to_string())
+                    if named_spawner {
+                        prev.origin
+                    } else {
+                        Some("operator".to_string())
+                    }
                 } else {
                     prev.origin
                 };
@@ -343,23 +419,39 @@ pub fn upsert_adopted_row(registry_path: &Path, entry: RegistryEntry) -> Result<
         // A claude --bg worker has no spawn birth, so its launcher is the
         // launch record its SessionStart claimed. A born edge always wins.
         let root = registry_path.parent().unwrap_or(Path::new("."));
-        for row in reg.entries.iter_mut().filter(|r| {
-            r.spawned_by_session
-                .as_deref()
-                .unwrap_or_default()
-                .is_empty()
-                && r.claude_session_uuid.as_deref() == key.as_deref()
-        }) {
-            let Some(uuid) = row.claude_session_uuid.as_deref() else {
-                continue;
-            };
-            if let Some(launch) = crate::launch_record::claimed_edge(root, uuid) {
-                row.spawned_by_session = Some(launch.launcher_session);
-                row.spawned_by_harness = launch.launcher_harness;
-                row.spawned_by_cwd = launch.launcher_cwd;
+        for row in reg
+            .entries
+            .iter_mut()
+            .filter(|r| r.claude_session_uuid.as_deref() == key.as_deref())
+        {
+            if let Some(uuid) = row.claude_session_uuid.clone() {
+                apply_launch_edge(root, &uuid, row);
             }
         }
     })
+}
+
+/// Stamp the launcher a claimed launch record names onto `row`. A born edge
+/// always wins, so a row that already names its spawner is left alone. A row
+/// with a recorded launcher is fleet work, never `operator`: an adopt that
+/// guessed `operator` before the record was read is corrected here.
+pub(crate) fn apply_launch_edge(root: &Path, session: &str, row: &mut RegistryEntry) {
+    if row
+        .spawned_by_session
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+    {
+        return;
+    }
+    let Some(launch) = crate::launch_record::claimed_edge(root, session) else {
+        return;
+    };
+    row.spawned_by_session = Some(launch.launcher_session);
+    row.spawned_by_harness = launch.launcher_harness;
+    row.spawned_by_cwd = launch.launcher_cwd;
+    if row.origin.as_deref() == Some("operator") {
+        row.origin = Some("spawn".to_string());
+    }
 }
 
 /// Outcome of acquiring the `pty:<short_id>` single-writer claim.
@@ -404,6 +496,27 @@ pub fn acquire_pty_claim(uuid: &str, holder: &str, holder_pid: u32) -> ClaimOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opencode_spawn_counts_against_its_models_vendor() {
+        let spawn = |args: serde_json::Value| {
+            gate_route_provider(&serde_json::json!({"provider": "opencode", "harness_args": args}))
+        };
+        assert_eq!(
+            spawn(serde_json::json!([
+                "--model",
+                "zai-coding-plan/glm-5.3-flash"
+            ]))
+            .as_deref(),
+            Some("zai")
+        );
+        assert_eq!(
+            spawn(serde_json::json!(["-m", "openai/gpt-6"])).as_deref(),
+            Some("openai")
+        );
+        assert_eq!(spawn(serde_json::json!([])).as_deref(), Some("zai"));
+        assert_eq!(opencode_model_vendor("glm-5.3"), None);
+    }
     use crate::claude_roster::RosterWorker;
     use crate::state::{Lineage, HOST_MODE_ATTACHED};
     use crate::AgentStatus;
@@ -798,5 +911,28 @@ mod tests {
         );
         std::env::remove_var("FNO_CLAIMS_ROOT");
         std::fs::remove_dir_all(&td).ok();
+    }
+
+    #[test]
+    fn launch_edge_turns_an_operator_guess_into_the_launchers_child() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sid = "a1b2c3d4-1111-2222-3333-444455556666";
+        let claimed = dir.path().join("launches").join("claimed");
+        std::fs::create_dir_all(&claimed).unwrap();
+        std::fs::write(
+            claimed.join(format!("{sid}.json")),
+            r#"{"harness":"claude","cwd":"/w","launcher_session":"lead-1","launcher_harness":"claude","launcher_cwd":"/l","launched_at_ms":1}"#,
+        )
+        .unwrap();
+        let mut row = fixture_entry("now");
+        row.origin = Some("operator".into());
+        apply_launch_edge(dir.path(), sid, &mut row);
+        assert_eq!(row.origin.as_deref(), Some("spawn"));
+        assert_eq!(row.spawned_by_session.as_deref(), Some("lead-1"));
+
+        let mut bare = fixture_entry("now");
+        bare.origin = Some("operator".into());
+        apply_launch_edge(dir.path(), "no-such-session", &mut bare);
+        assert_eq!(bare.origin.as_deref(), Some("operator"));
     }
 }

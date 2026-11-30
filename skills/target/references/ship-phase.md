@@ -42,6 +42,8 @@ The blocked_by link routes the node. It stays unblocked until the code PR merges
 
 The doc PR holds at merge for the user's look. The user sees real screenshots on the Footnote Visual Log before the doc merges. This is the same hold a UI PR takes.
 
+That merge goes through the door too: `fno do pr merge <n>` run in the fno-web checkout. Never `gh pr merge` and never a hand-rolled check read. A failed commit status carries its result in `state` and has no `conclusion` key, so a jq read of `conclusion` reports it green.
+
 ## Before a paint PR asks for the look
 
 A PR that touches a paint path holds for the user's look. Run the design critic first, so the user judges taste, not defects. Do these steps in this order:

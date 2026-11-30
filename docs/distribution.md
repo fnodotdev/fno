@@ -1,6 +1,6 @@
 # Distribution
 
-How the Rust binaries (`fno`, `fno-agent`, `fno-agent-daemon`, `fno-agent-worker`, and `fno-app` on the macOS tarball) reach users.
+How the Rust binaries (`fno`, `fno-agent`, `fno-agent-daemon`, and `fno-agent-worker`) reach users. `fno-app` ships only on its own `fno-app-v*` line (`release-app.yml`), never in these tarballs.
 
 > **Three channels.** The nightly publishes itself. An rc or a stable release is a
 > deliberate act behind the `release` environment approval click (runbook at the
@@ -10,7 +10,7 @@ How the Rust binaries (`fno`, `fno-agent`, `fno-agent-daemon`, `fno-agent-worker
 
 | Artifact | Built by | Installed by | Audience |
 |----------|----------|--------------|----------|
-| Standalone binary tarball (`fno`, `fno-agent`, `fno-agent-daemon`, `fno-agent-worker`; `fno-app` on the macOS legs) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
+| Standalone binary tarball (`fno`, `fno-agent`, `fno-agent-daemon`, and `fno-agent-worker`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
 | `fno-agent` crate | `release.yml` (stable promotion) | `cargo install fno-agent` / `cargo add fno-agent` | other Rust projects |
 
 Target platforms: darwin-arm64, darwin-x64, linux-x64, linux-arm64. Windows is
@@ -98,7 +98,7 @@ Dispatch `release.yml` on your fork with `dry_run=true` for any channel. The reh
 
 ### First-time setup (one-time)
 
-- [ ] Publish the real crates. Today `fno`, `fno-agent` and `fno-proto` on crates.io are `0.0.0` name reservations, and `fno-mail` is at 0.1.0. A publish is public and needs the owner's yes. The order is `fno-proto`, `fno-mail`, `fno`, `fno-agent`, because `fno` needs `fno-proto` 0.2 and `fno-mail` 0.1. The release job publishes all four at the next stable promotion, and that approval click is the yes. Until then `cargo install fno fno-agent` installs nothing usable, and `docs/install.md` says so. The crate READMEs describe the published state.
+- [x] Publish the real crates. `fno` and `fno-agent` are at 0.0.17, `fno-proto` at 0.2.0 and `fno-mail` at 0.1.0 on crates.io (`cargo search fno`). The release job publishes all four, `fno-proto` first and `fno-agent` last. The approval click is the owner's yes. The `cargo` row of `install-channels` expects pass.
 - [x] Set the `release` environment secret `CARGO_REGISTRY_TOKEN` for crates.io.
 - [ ] Replace the `release` environment secret `HOMEBREW_TAP_TOKEN` with a fine-grained PAT that has Contents read and write on `fnodotdev/homebrew-fno`. The secret set on 2026-11-11 never pushed. The v0.0.17 tap leg failed with `fatal: Authentication failed`, and every earlier bump landed by hand. The tap repo is public, so a clone works with any token, and only the push proves write access. `scripts/release/bump-homebrew-tap.sh` now probes the token first and names a rejected token apart from one that lacks write. After the swap, run the `homebrew-tap` workflow once to prove the CI leg.
 - [x] fno.sh channel: wired and served at `https://fno.sh`. Every stable publish attaches `scripts/install/fno.sh` as a release asset. `releases/latest/download/fno.sh` therefore always names the newest stable's script. The published copy is byte-identical to that tag's tree.

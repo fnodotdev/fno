@@ -97,6 +97,35 @@ pub const EXIT_OPEN_PR_CAP: i32 = 94;
 /// A team's known metered model spend has reached `budget.team.cost_cap_usd`.
 pub const EXIT_TEAM_COST_CAP: i32 = 95;
 
+/// The class word an exit code carries when a refusal arrives with no axis
+/// or reason of its own: the verdict line's last fallback, so a bare exit
+/// never prints the literal `unknown`. An exit outside this table still
+/// reads `unknown`. Contract: docs/architecture/spawn-gate.md (Reading a
+/// refusal).
+fn exit_class(exit_code: i32) -> &'static str {
+    match exit_code {
+        EXIT_QUEUE_TIMEOUT => "queue-timeout",
+        EXIT_NO_WAIT => "no-wait",
+        EXIT_RAM_REFUSED => "ram",
+        EXIT_PROVIDER_CAP => "provider-cap",
+        EXIT_LOAD_REFUSED => "load",
+        EXIT_LEAD_SHARE => "lead-share",
+        EXIT_REGISTRY_SCHEMA => "registry-schema",
+        EXIT_FLEET_STOP => "fleet-stop",
+        EXIT_FLEET_STOP_UNAVAILABLE => "fleet-stop-unavailable",
+        EXIT_STATE_ROOT_UNGRANTED => "state-root-ungranted",
+        EXIT_TERRITORY_CAP => "territory-cap",
+        EXIT_BLUEPRINT_CAP => "blueprint-cap",
+        EXIT_GATE_UNAVAILABLE => "gate-unavailable",
+        EXIT_REVIEW_SESSION => "review-session",
+        EXIT_NODE_OCCUPIED => "node-occupied",
+        EXIT_RULE_REFUSED => "rule-refused",
+        EXIT_OPEN_PR_CAP => "open-pr-cap",
+        EXIT_TEAM_COST_CAP => "team-cost-cap",
+        _ => "unknown",
+    }
+}
+
 /// The prefix every PASS-path gate line carries. Only a refusal may start
 /// `spawn-gate: ` - the verdict line and the refusal sentences - so the
 /// readers (`crates/fno/src/ui/dispatch_launch.rs refusal_detail`, and the
@@ -144,7 +173,8 @@ impl Refusal {
 
 /// The one-line verdict every refusal ends with: `spawn-gate: refused on
 /// <axis> (<reason>, exit <code>): <figures>`. The axis prefers the event's
-/// explicit axis, then the receipt's axis/held_on/reason; the figures are
+/// explicit axis, then the receipt's axis/held_on/reason, then the exit
+/// code's class word (`exit_class`); the figures are
 /// the receipt's scalar fields in key order (serde_json `preserve_order`),
 /// skipping the words already named. Contract:
 /// docs/architecture/spawn-gate.md (Reading a refusal).
@@ -156,7 +186,7 @@ fn refusal_axis(r: &Refusal) -> &str {
         .or_else(|| rc_str("held_on"))
         .or_else(|| rc_str("reason"))
         .or_else(|| ev_str("reason"))
-        .unwrap_or("unknown")
+        .unwrap_or_else(|| exit_class(r.exit_code))
 }
 
 fn refusal_reason(r: &Refusal) -> &str {
@@ -165,7 +195,7 @@ fn refusal_reason(r: &Refusal) -> &str {
         .and_then(|v| v.get("reason"))
         .and_then(serde_json::Value::as_str)
         .or_else(|| r.event.get("reason").and_then(serde_json::Value::as_str))
-        .unwrap_or("unknown")
+        .unwrap_or_else(|| exit_class(r.exit_code))
 }
 
 pub(crate) fn verdict_line(r: &Refusal) -> String {
@@ -293,17 +323,10 @@ const KNOWN_UNROUTED_PROVIDER: &str = "__uncapped__";
 
 /// Registry statuses that can hold a live process (idle counts: an
 /// idle-but-unreaped process still holds RAM; a reaped pid drops out via the
-/// liveness check). Mirrors `spawn_gate.py::LIVE_STATUSES`.
+/// liveness check). Reads `AgentStatus::LIVE_STATUSES`, the one vocabulary
+/// every fleet arm shares.
 pub(crate) fn status_is_liveish(s: &AgentStatus) -> bool {
-    matches!(
-        s,
-        AgentStatus::Spawning
-            | AgentStatus::Ready
-            | AgentStatus::Idle
-            | AgentStatus::Busy
-            | AgentStatus::Live
-            | AgentStatus::Restarting
-    )
+    AgentStatus::LIVE_STATUSES.contains(&s.as_str())
 }
 
 // ---------------------------------------------------------------------------
@@ -3142,6 +3165,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_vocabulary_const_predicate_and_serde_names_agree_per_variant() {
+        // (variant, serde name, holds a live process)
+        let all = [
+            (AgentStatus::Spawning, "spawning", true),
+            (AgentStatus::Ready, "ready", true),
+            (AgentStatus::Idle, "idle", true),
+            (AgentStatus::Busy, "busy", true),
+            (AgentStatus::Live, "live", true),
+            (AgentStatus::Restarting, "restarting", true),
+            (AgentStatus::Orphaned, "orphaned", false),
+            (AgentStatus::Failed, "failed", false),
+            (AgentStatus::Exited, "exited", false),
+            (AgentStatus::PermanentDead, "permanent_dead", false),
+        ];
+        for (status, word, liveish) in all {
+            assert_eq!(
+                status.as_str(),
+                word,
+                "{word}: as_str is not the variant's serde name"
+            );
+            let wire = serde_json::to_value(&status).expect("AgentStatus serializes");
+            assert_eq!(wire.as_str(), Some(word), "{word}: serde rename drifted");
+            assert_eq!(
+                status_is_liveish(&status),
+                liveish,
+                "{word}: predicate liveness drifted"
+            );
+            assert_eq!(
+                AgentStatus::LIVE_STATUSES.contains(&word),
+                liveish,
+                "{word}: const membership drifted"
+            );
+        }
+        // Every const word parses back to a live variant, so a serde rename
+        // must land in the const in the same commit.
+        for word in AgentStatus::LIVE_STATUSES {
+            let parsed: AgentStatus = serde_json::from_value(serde_json::json!(word))
+                .unwrap_or_else(|e| panic!("const word {word:?} is not a serde name: {e}"));
+            assert!(
+                status_is_liveish(&parsed),
+                "const word {word:?} is not liveish"
+            );
+        }
+    }
+
+    #[test]
     fn gate_node_from_params_reads_a_set_node_and_drops_a_blank_one() {
         assert_eq!(gate_node_from_params(&serde_json::json!({})), None);
         assert_eq!(
@@ -3341,10 +3410,16 @@ mod tests {
             "spawn-gate: refused on territory (territory_cap, exit 86): territory=team-x, count=3, current_count=3, max_live_per_territory=3"
         );
 
-        let refusal = Refusal::code(82);
+        let refusal = Refusal::code(EXIT_FLEET_STOP);
         assert_eq!(
             verdict_line(&refusal),
-            "spawn-gate: refused on unknown (unknown, exit 82)"
+            "spawn-gate: refused on fleet-stop (fleet-stop, exit 82)"
+        );
+
+        let refusal = Refusal::code(42);
+        assert_eq!(
+            verdict_line(&refusal),
+            "spawn-gate: refused on unknown (unknown, exit 42)"
         );
 
         let refusal = Refusal::code(EXIT_LEAD_SHARE)
@@ -3857,12 +3932,12 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&["FNO_CLAIMS_ROOT", "FNO_SPAWN_GATE"]);
         let dir = std::env::temp_dir().join(format!("fno-gate-nowait-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
         // A high cap so the ONLY thing that can refuse here is the mutex.
         let fnodir = dir.join(".fno");
@@ -3922,11 +3997,6 @@ Swapouts: 3444531.\n";
         );
         let elapsed = started.elapsed();
         let _ = claims::release("gate:spawn", "spawn-gate:999999:ghost", Some(&root), None);
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
 
         assert_eq!(
             got.err().map(|r| r.exit_code),
@@ -3949,14 +4019,17 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&[
+            "FNO_CLAIMS_ROOT",
+            "FNO_SPAWN_GATE",
+            "FNO_TEST_FOOTPRINT_PAYLOAD",
+        ]);
         let dir = std::env::temp_dir().join(format!("fno-gate-seat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
-        let prior_payload = std::env::var_os("FNO_TEST_FOOTPRINT_PAYLOAD");
         std::env::set_var(
             "FNO_TEST_FOOTPRINT_PAYLOAD",
             r#"{"admission":{"verdict":"admit","axis":"fleet_cpu_share","reason":"fixture","bound":"exact","ceiling":0.5}}"#,
@@ -4083,15 +4156,6 @@ Swapouts: 3444531.\n";
         )
         .expect("the freed lane admits again");
         guard_c.release();
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_payload {
-            Some(value) => std::env::set_var("FNO_TEST_FOOTPRINT_PAYLOAD", value),
-            None => std::env::remove_var("FNO_TEST_FOOTPRINT_PAYLOAD"),
-        }
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4103,14 +4167,17 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&[
+            "FNO_CLAIMS_ROOT",
+            "FNO_SPAWN_GATE",
+            "FNO_TEST_FOOTPRINT_PAYLOAD",
+        ]);
         let dir = std::env::temp_dir().join(format!("fno-gate-seatf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
-        let prior_payload = std::env::var_os("FNO_TEST_FOOTPRINT_PAYLOAD");
         std::env::set_var(
             "FNO_TEST_FOOTPRINT_PAYLOAD",
             r#"{"admission":{"verdict":"admit","axis":"fleet_cpu_share","reason":"fixture","bound":"exact","ceiling":0.5}}"#,
@@ -4171,15 +4238,6 @@ Swapouts: 3444531.\n";
             "the forced seat claim names the provider lane"
         );
         guard.release();
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_payload {
-            Some(value) => std::env::set_var("FNO_TEST_FOOTPRINT_PAYLOAD", value),
-            None => std::env::remove_var("FNO_TEST_FOOTPRINT_PAYLOAD"),
-        }
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4191,22 +4249,25 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&[
+            "FNO_CLAIMS_ROOT",
+            "FNO_SPAWN_GATE",
+            "FNO_CONFIG",
+            "FNO_TEST_FOOTPRINT_PAYLOAD",
+        ]);
         let dir = std::env::temp_dir().join(format!("fno-gate-share-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("claims-root");
         std::fs::create_dir_all(&root).unwrap();
         std::env::set_var("FNO_CLAIMS_ROOT", &root);
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
         // A prior test's FNO_CONFIG can name a deleted TempDir; config
         // candidates then resolve to that dead path alone and max_live
         // defaults, so this test's own config.toml never gets read.
-        let prior_config = std::env::var_os("FNO_CONFIG");
         std::env::remove_var("FNO_CONFIG");
         // Pin the CPU axis to an admit: the lead share under test sits AFTER
         // the CPU axis in gate order, so a busy machine (or a CI runner with
         // no probe installed) would refuse with 79 before reaching it.
-        let prior_payload = std::env::var_os("FNO_TEST_FOOTPRINT_PAYLOAD");
         std::env::set_var(
             "FNO_TEST_FOOTPRINT_PAYLOAD",
             r#"{"admission":{"verdict":"admit","axis":"fleet_cpu_share","reason":"fixture","bound":"exact","ceiling":0.5}}"#,
@@ -4264,19 +4325,6 @@ Swapouts: 3444531.\n";
                 ..Default::default()
             },
         );
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
-        match prior_config {
-            Some(value) => std::env::set_var("FNO_CONFIG", value),
-            None => std::env::remove_var("FNO_CONFIG"),
-        }
-        match prior_payload {
-            Some(value) => std::env::set_var("FNO_TEST_FOOTPRINT_PAYLOAD", value),
-            None => std::env::remove_var("FNO_TEST_FOOTPRINT_PAYLOAD"),
-        }
         let refusal = got.err().expect("the full share must refuse");
         assert_eq!(refusal.exit_code, EXIT_LEAD_SHARE, "{refusal:?}");
         assert_eq!(
@@ -4300,6 +4348,7 @@ Swapouts: 3444531.\n";
         let _g = claims::test_env_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _env = EnvPin::take(&["FNO_CLAIMS_ROOT", "FNO_CLAUDE_DAEMON_DIR"]);
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/spawn_gate/spawn_gate_slot_agreement.json");
         let raw = std::fs::read_to_string(&fixture_path)
@@ -4382,8 +4431,6 @@ Swapouts: 3444531.\n";
                 sc["name"].as_str().unwrap_or("?")
             );
         }
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
     }
     /// Snapshot-and-restore scope for the env vars a fixture pins: the
     /// original value (or its absence) is put back on drop, panic included,
@@ -4419,6 +4466,7 @@ Swapouts: 3444531.\n";
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _id = crate::spawn_gate_admission::AgentSelfFixture::set();
+        let _env = EnvPin::take(&["FNO_HOME", "FNO_NODE", "FNO_CLAIMS_ROOT", "FNO_SPAWN_GATE"]);
         let dir = tempfile::tempdir().unwrap();
         let fnodir = dir.path().join(".fno");
         std::fs::create_dir_all(&fnodir).unwrap();
@@ -4430,9 +4478,7 @@ Swapouts: 3444531.\n";
         .unwrap();
         std::env::set_var("FNO_HOME", dir.path());
         std::env::set_var("FNO_NODE", "x-1");
-        let prior_claims = std::env::var_os("FNO_CLAIMS_ROOT");
         std::env::set_var("FNO_CLAIMS_ROOT", dir.path().join("claims-root"));
-        let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
         std::env::remove_var("FNO_SPAWN_GATE");
         let reg = dir.path().join("registry.json");
         let mut e = RegistryEntry::default();
@@ -4456,15 +4502,6 @@ Swapouts: 3444531.\n";
                 ..Default::default()
             },
         );
-        std::env::remove_var("FNO_HOME");
-        std::env::remove_var("FNO_NODE");
-        std::env::remove_var("FNO_CLAIMS_ROOT");
-        if let Some(v) = prior_claims {
-            std::env::set_var("FNO_CLAIMS_ROOT", v);
-        }
-        if let Some(v) = prior_spawn_gate {
-            std::env::set_var("FNO_SPAWN_GATE", v);
-        }
         let refusal = got.err().expect("the spawn must refuse");
         assert_eq!(
             refusal.exit_code, EXIT_BLUEPRINT_CAP,

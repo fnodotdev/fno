@@ -13,7 +13,6 @@ use super::settings;
 use super::workflows::{archived_entry, text_at};
 use crate::graph_store;
 use crate::spawn_context::session_identity_key;
-use crate::worktree::OWNERSHIP_LIVE_STATUSES;
 
 const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
@@ -87,7 +86,13 @@ fn parse_public(tail: &[String]) -> Result<PublicArgs, String> {
                 out.node = Some(other.to_string());
             }
             other if out.text.is_none() => out.text = Some(other.to_string()),
-            other => return Err(format!("unexpected argument {other}")),
+            other => {
+                let node = out.node.as_deref().unwrap_or_default();
+                return Err(format!(
+                    "unexpected argument {other}: the first word `{node}` is read as the node id and note takes no subcommand,\
+                     and the text is one quoted argument. The form is: fno backlog note <id> TEXT"
+                ));
+            }
         }
     }
     Ok(out)
@@ -139,7 +144,7 @@ fn row_name(row: &Value) -> &str {
 fn row_live(row: &Value) -> bool {
     row.get("status")
         .and_then(Value::as_str)
-        .is_some_and(|s| OWNERSHIP_LIVE_STATUSES.contains(&s))
+        .is_some_and(|s| crate::AgentStatus::LIVE_STATUSES.contains(&s))
 }
 
 /// The agent behind a claim holder, or None: a role holder is a marker, not an
@@ -684,6 +689,17 @@ mod tests {
 
     fn no_lead(_: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
+    }
+
+    #[test]
+    fn a_command_word_before_the_id_is_refused_with_the_right_form() {
+        let tail: Vec<String> = ["notify", "x-1", "text"].map(String::from).to_vec();
+        let err = parse_public(&tail).err().expect("refused");
+        assert!(
+            err.contains("first word `notify` is read as the node id"),
+            "{err}"
+        );
+        assert!(err.contains("fno backlog note <id> TEXT"), "{err}");
     }
 
     #[test]

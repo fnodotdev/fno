@@ -340,6 +340,7 @@ mod tests {
             stale_bots: vec![],
             unaddressed_findings: vec![],
             review_skipped: false,
+            human_approval_owed: false,
             unattested_reviewers: vec![],
             malformed_attestations: 0,
             posture: None,
@@ -348,6 +349,7 @@ mod tests {
                 github_approval_satisfies: false,
                 coverage: Coverage::Covered(0),
                 verdicts: vec![],
+                min_reviewers_shortfall: None,
             },
         }
     }

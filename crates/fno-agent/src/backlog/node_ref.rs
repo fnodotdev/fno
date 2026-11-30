@@ -115,7 +115,8 @@ pub fn has_node_id_prefix(s: &str) -> bool {
     if is_wellformed_node_id(s) {
         return true;
     }
-    s.starts_with(settings::node_id_prefix().as_str()) || s.starts_with("ab-")
+    let configured = settings::node_id_prefix();
+    s.starts_with(&format!("{configured}-")) || s.starts_with("ab-")
 }
 
 /// The claim-store key a node reference reads under: a bare well-formed id
@@ -170,6 +171,9 @@ pub fn resolve_tiers<'a>(entries: &'a [Value], query: &str) -> Option<&'a Value>
             .iter()
             .find(|e| e.get("id").and_then(Value::as_str) == Some(id.as_str()))
         {
+            if let Some(line) = number_only_notice(query, &id) {
+                eprintln!("{line}");
+            }
             return Some(hit);
         }
     }
@@ -186,11 +190,10 @@ pub fn resolve_tiers<'a>(entries: &'a [Value], query: &str) -> Option<&'a Value>
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
     if bare_hex {
-        let mut prefixes = vec![settings::node_id_prefix()];
-        prefixes.push("ab-".to_string());
+        let mut prefixes = vec![settings::node_id_prefix(), "ab".to_string()];
         prefixes.dedup();
         for p in &prefixes {
-            let cand = format!("{p}{query}");
+            let cand = format!("{p}-{query}");
             if let Some(hit) = entries
                 .iter()
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(cand.as_str()))
@@ -229,7 +232,7 @@ pub struct ResolutionIndex<'a> {
 
 impl<'a> ResolutionIndex<'a> {
     pub fn new(entries: &'a [Value]) -> Self {
-        let pref = settings::node_id_prefix();
+        let pref_dash = format!("{}-", settings::node_id_prefix());
         let mut index = ResolutionIndex {
             by_id: std::collections::HashMap::new(),
             by_alias: std::collections::HashMap::new(),
@@ -240,7 +243,7 @@ impl<'a> ResolutionIndex<'a> {
         for e in entries {
             if let Some(id) = e.get("id").and_then(Value::as_str) {
                 index.by_id.entry(id).or_insert(e);
-                if let Some(body) = id.strip_prefix(pref.as_str()) {
+                if let Some(body) = id.strip_prefix(pref_dash.as_str()) {
                     if is_bare_hex(body) {
                         index.hex_pref.entry(body).or_insert(e);
                     }
@@ -439,6 +442,9 @@ pub fn find_node_index(entries: &[Value], node_id: &str) -> Option<usize> {
             .iter()
             .position(|e| crate::backlog::row_facts::RowFacts::id_of(e) == Some(id.as_str()))
         {
+            if let Some(line) = number_only_notice(node_id, &id) {
+                eprintln!("{line}");
+            }
             return Some(hit);
         }
     }
@@ -451,6 +457,22 @@ pub fn find_node_index(entries: &[Value], node_id: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The stderr line for a token that is both a display number and the shape of
+/// an all-digit hash id (`pre-2844`: four to eight decimal digits), served by the
+/// number tier alone. It names both readings so a typo of a hash id is seen
+/// before a write lands on the node the number names. `None` for any other
+/// token.
+pub(crate) fn number_only_notice(token: &str, served_id: &str) -> Option<String> {
+    let digits = token.split_once('-').map_or("", |(_, d)| d);
+    let hash_width = (4..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    (hash_width && token != served_id).then(|| {
+        format!(
+            "note: no node has id '{token}'; '{token}' is the display number of {served_id}, \
+             so that node was used. If you meant a hash id, retype it."
+        )
+    })
 }
 
 /// The token gate the write doors apply: the id grammar, or a display
@@ -783,6 +805,16 @@ mod tests {
         assert!(names_node_token("x-15"));
         assert!(names_node_token("x-bbbb"));
         assert!(!names_node_token("--flag"));
+    }
+
+    #[test]
+    fn a_hash_width_number_served_by_the_number_tier_names_both_readings() {
+        let note = number_only_notice("pre-2844", "pre-ea0e").unwrap();
+        assert!(note.contains("no node has id 'pre-2844'"));
+        assert!(note.contains("display number of pre-ea0e"));
+        assert!(number_only_notice("pre-15", "pre-ea0e").is_none());
+        assert!(number_only_notice("pre-2844", "pre-2844").is_none());
+        assert!(number_only_notice("pre-ea0e", "pre-ea0e").is_none());
     }
 
     #[test]

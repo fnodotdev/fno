@@ -801,13 +801,21 @@ pub fn snapshot_with(
             .or_else(|| built_in_reset_zone(&provider).map(String::from));
         let reset_raw = health_reset_at(&scan.runtime_state, &account).or_else(|| {
             // No health lock: the newest stamp among the capped members is
-            // the lane's reset, naive stamps resolved in the lane's zone.
+            // the lane's reset. An undated clock stamp resolves against the
+            // 429's OWN moment (the member's newest assistant entry), so a
+            // strand scanned after its window reset reads returning instead
+            // of rolling forward into a fresh lock.
             capped
                 .iter()
                 .filter_map(|m| {
+                    let obs = m
+                        .newest_assistant
+                        .as_deref()
+                        .and_then(ts_epoch)
+                        .unwrap_or(now_epoch);
                     m.excerpt
                         .as_deref()
-                        .and_then(|ex| reset_epoch_from_excerpt(ex, lane_tz.as_deref(), now_epoch))
+                        .and_then(|ex| reset_epoch_from_excerpt(ex, lane_tz.as_deref(), obs))
                 })
                 .max()
         });
@@ -1047,49 +1055,10 @@ pub fn questions_path(home: &AgentsHome) -> PathBuf {
 // Leaving (wave 3): short waits hold, sleep hours decide, else ask.
 // ---------------------------------------------------------------------------
 
-/// True when `now_epoch` falls inside `cfg.sleep_hours` ("HH:MM-HH:MM")
-/// resolved in `cfg.sleep_timezone` (IANA; empty = the machine's local zone).
-/// A window that crosses midnight is a window, not an error.
+/// True when the user is away at `now_epoch`: outside their `[user]` working
+/// hours (see [`crate::agents_config::UserHours`]).
 pub fn in_sleep_window(cfg: &ProviderCapConfig, now_epoch: i64) -> bool {
-    use chrono::{Local, TimeZone, Timelike};
-    let (start, end) = match parse_sleep_hours(&cfg.sleep_hours) {
-        Some(v) => v,
-        None => return false,
-    };
-    let local_minutes: i64 = if cfg.sleep_timezone.is_empty() {
-        Local
-            .timestamp_opt(now_epoch, 0)
-            .single()
-            .map(|dt| (dt.hour() as i64) * 60 + dt.minute() as i64)
-            .unwrap_or(0)
-    } else {
-        let tz = match cfg.sleep_timezone.parse::<chrono_tz::Tz>() {
-            Ok(tz) => tz,
-            Err(_) => return false, // an unparseable zone is never "asleep"
-        };
-        tz.timestamp_opt(now_epoch, 0)
-            .single()
-            .map(|dt| (dt.hour() as i64) * 60 + dt.minute() as i64)
-            .unwrap_or(0)
-    };
-    if start <= end {
-        local_minutes >= start && local_minutes < end
-    } else {
-        local_minutes >= start || local_minutes < end
-    }
-}
-
-fn parse_sleep_hours(spec: &str) -> Option<(i64, i64)> {
-    let spec = spec.trim();
-    if spec.is_empty() {
-        return None;
-    }
-    let (a, b) = spec.split_once('-')?;
-    let hm = |s: &str| -> Option<i64> {
-        let (h, m) = s.trim().split_once(':')?;
-        Some(h.trim().parse::<i64>().ok()? * 60 + m.trim().parse::<i64>().ok()?)
-    };
-    Some((hm(a)?, hm(b)?))
+    cfg.user_hours.away(now_epoch)
 }
 
 /// The operator's recorded answer for a lane, from `provider-cap decide`.
@@ -2148,6 +2117,9 @@ mod tests {
     use crate::agents_config::provider_cap_config;
 
     const FOUR29_LINE: &str = r#"{"parentUuid":"p1","isSidechain":false,"type":"assistant","timestamp":"2026-09-11T06:22:32.000Z","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: Request rejected (429) · [1308][Usage limit reached for 5 hour. Your limit will reset at 2026-09-11 14:37:39][20260911143739fc56663065714c5e]"}]}}"#;
+    /// The 2026-11-21 incident shape: the vendor names an undated reset
+    /// clock with its own offset and no date.
+    const NEW429_LINE: &str = r#"{"parentUuid":"p2","isSidechain":false,"type":"assistant","timestamp":"2026-11-21T06:05:00.000Z","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: Request rejected (429) · Usage limit reached for 5 hour, resets 14:55 +08"}]}}"#;
     const OK_LINE: &str = r#"{"type":"assistant","timestamp":"2026-09-13T10:00:00.000Z","message":{"role":"assistant","model":"glm-5.3-flash","content":[{"type":"text","text":"Running the tests now."}]}}"#;
 
     fn write(path: &Path, body: &str) {
@@ -2173,6 +2145,86 @@ mod tests {
             quorum,
             ..ProviderCapConfig::default()
         }
+    }
+
+    fn two_glm_rows_on_new429(root: &Path) -> CapScan {
+        let home_dir = root.join("home");
+        let projects = root.join("projects").join("-repo");
+        let state_path = root.join("runtime-state.json");
+        let registry = format!(
+            "[{}]",
+            [
+                four29_row(
+                    "glm-5.3-flash[1m]",
+                    "11111111-1111-1111-1111-111111111111",
+                    None
+                ),
+                four29_row(
+                    "glm-5.3-flash[1m]",
+                    "22222222-2222-2222-2222-222222222222",
+                    None
+                ),
+            ]
+            .join(",")
+        );
+        write(
+            &home_dir.join("registry.json"),
+            format!(r#"{{"schema_version":25,"agents":{registry}}}"#).as_str(),
+        );
+        for sid in [
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+        ] {
+            write(
+                &projects.join(format!("{sid}.jsonl")),
+                &format!("{OK_LINE}\n{NEW429_LINE}\n"),
+            );
+        }
+        write(&state_path, "{}");
+        scan(
+            home_dir.join("registry.json"),
+            projects.parent().unwrap().to_path_buf(),
+            state_path,
+            home_dir,
+        )
+    }
+
+    /// The 2026-11-21 incident, pre-reset: an undated reset clock parses,
+    /// and a lone pair of capped rows reads capped with a future reset.
+    #[test]
+    fn undated_clock_reads_capped_with_a_future_reset_before_the_window_ends() {
+        let root = std::env::temp_dir().join(format!("pc-undated-a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let snap = snapshot_with(
+            &two_glm_rows_on_new429(&root),
+            1_795_241_400, // 2026-11-21T06:10Z, before the 06:55Z reset
+            &cfg(2),
+        )
+        .unwrap();
+        let lane = snap.lanes.iter().find(|l| l.provider == "zai").unwrap();
+        assert_eq!(lane.state, "capped");
+        assert_eq!(lane.reset_epoch, Some(1_795_244_100)); // 06:55Z
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The 08:52Z half of the incident: the same strand scanned after its
+    /// reset must read returning (the return ladder's trigger), never a
+    /// rolled-forward lock. The undated stamp resolves against the 429's own
+    /// moment, not the scan clock.
+    #[test]
+    fn undated_clock_reads_returning_after_the_window_ends() {
+        let root = std::env::temp_dir().join(format!("pc-undated-b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let snap = snapshot_with(
+            &two_glm_rows_on_new429(&root),
+            1_795_255_200, // 2026-11-21T10:00Z, past the 06:55Z reset
+            &cfg(2),
+        )
+        .unwrap();
+        let lane = snap.lanes.iter().find(|l| l.provider == "zai").unwrap();
+        assert_eq!(lane.state, "returning");
+        assert_eq!(lane.reset_passed_epoch, Some(1_795_244_100));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn scan(registry: PathBuf, projects: PathBuf, state: PathBuf, home: PathBuf) -> CapScan {
@@ -2777,7 +2829,6 @@ mod tests {
         let _ = std::fs::create_dir_all(lanes_dir(&home));
         let lane = lane_fixture(Some(now_epoch_secs() + 3 * 3600), None);
         let cfg = ProviderCapConfig {
-            sleep_hours: String::new(),
             mode: "ask".into(),
             ..Default::default()
         };
@@ -2803,11 +2854,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.root());
         let lane = lane_fixture(Some(now_epoch_secs() + 3 * 3600), None);
         let cfg = ProviderCapConfig {
-            // 24:00, not 23:59: the window is end-exclusive, so 23:59 is
-            // awake for one minute a day and this CI test ran inside it
-            // (2026-09-26 23:59 UTC). The test wants "asleep now", always.
-            sleep_hours: "00:00-24:00".into(),
-            sleep_timezone: String::new(),
+            user_hours: crate::agents_config::UserHours::always_away(),
             mode: "ask".into(),
             ..Default::default()
         };

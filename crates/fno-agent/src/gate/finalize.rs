@@ -2,7 +2,7 @@
 //! WRITER the stop-hook shim invokes on a terminal-allow `loop-check` decision.
 //!
 //! It re-homes the mechanical session side-effects out of the skill's
-//! pre-promise bash so they fire in EVERY mode (attended, autonomous, megawalk
+//! pre-promise bash so they fire in EVERY mode (attended, autonomous,
 //! worker) and survive context compaction:
 //!
 //! - **Always** (any terminal reason): one ledger session-record, carrying
@@ -69,7 +69,7 @@ use std::process::Command;
 /// (2026-08-14) is that the eval must run on every completion, success and
 /// failure alike, so the corpus stops being biased by construction.
 ///
-/// `NoWork` is the sole exclusion: it means megawalk/backlog found nothing
+/// `NoWork` is the sole exclusion: it means the backlog loop found nothing
 /// to do, so there is no session to evaluate. Every other terminal - every
 /// ship reason, every stuck reason, `DoneBatched`/`DoneAwaitingMerge`/
 /// `DoneUnreviewed`/`DoneAwaitingReview`/`DonePlanned` alike - gets an eval.
@@ -2424,6 +2424,13 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
     });
     if in_progress {
         eprintln!("finalize: worktree is mid-merge/rebase; skipping WIP rescue commit ({reason})");
+        return None;
+    }
+    // A sandbox's host worktree holds none of its work: the export under
+    // refs/sandbox/<id>/ keeps that, and an add here would commit host state
+    // as if the worker wrote it.
+    if let Some(id) = crate::sandbox::clone_source_of(cwd) {
+        eprintln!("finalize: worktree is sandbox {id}'s clone source; no WIP commit ({reason})");
         return None;
     }
     let status = git_capture(cwd, &["status", "--porcelain"])?;

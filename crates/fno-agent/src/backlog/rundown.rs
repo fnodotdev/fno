@@ -865,18 +865,33 @@ pub struct Arm {
     last_page: std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
 }
 
+fn ledger_budget_s() -> u64 {
+    crate::bounded_cmd::load_scaled_budget_s(LEDGER_BUDGET_FLOOR_S, LEDGER_BUDGET_CAP_S)
+}
+
+/// The render child runs under a wall budget. An unbounded `output()` let a
+/// child parked on the graph store hold the arm's one-in-flight gate for
+/// hours, so no tick ran again. The floor sits above the child's measured
+/// loaded cost: 51 s wall at load 48 on the 16-core fleet machine, and every
+/// render beat after the 2026-11-28 09:40Z daemon restart was killed at the
+/// old 60 s floor for three hours. The cap stays under the 300 s beat.
+const LEDGER_BUDGET_FLOOR_S: u64 = 120;
+const LEDGER_BUDGET_CAP_S: u64 = 240;
+
 /// The production runner: the page render, cwd-bound (config, the graph and
 /// the default out path all resolve per cwd). The Rust front is the program:
 /// `hq chart rundown` is its rewrite of `lead ledger` plus the faithful-root
 /// `--out`; bare `lead ledger` defaults to lead.html, which the /team route
 /// does not read. Returns the page path
 /// the child named, so a tick can never call the wrong file rendered.
-fn run_ledger() -> Result<String, String> {
-    let output = std::process::Command::new(crate::scrape::fno_bin())
-        .args(crate::door_argv::TEAM_LEDGER)
-        .stdin(std::process::Stdio::null())
-        .output()
+fn run_ledger(budget_s: u64) -> Result<String, String> {
+    let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
+    cmd.args(crate::door_argv::TEAM_LEDGER);
+    let output = crate::bounded_cmd::output_with_timeout_result(cmd, budget_s)
         .map_err(|e| format!("spawn: {e}"))?;
+    if output.status.code().is_none() {
+        return Err(format!("render killed after {budget_s}s budget"));
+    }
     if !output.status.success() {
         let last = output
             .stderr
@@ -963,7 +978,7 @@ fn emit_one(
 /// only after a viewer was served the page since the last render, so an
 /// unread page stops spending the core bucket's requests.
 pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
-    maybe_tick_with(arm, home, run_ledger);
+    maybe_tick_with(arm, home, || run_ledger(ledger_budget_s()));
 }
 
 fn maybe_tick_with(
@@ -1574,7 +1589,7 @@ mod tests {
         );
         std::env::set_var("FNO_BIN", &stub);
         let h = home();
-        let (o, named) = emit_one(&h, run_ledger);
+        let (o, named) = emit_one(&h, || run_ledger(5));
         assert_eq!(o.acted, 1);
         assert_eq!(o.skip_reason, None);
         assert_eq!(o.detail, format!("{} rendered", page.display()));
@@ -1587,7 +1602,7 @@ mod tests {
             "#!/bin/sh\necho \"lead ledger: /nonexistent/ghost.html\"\n",
         );
         std::env::set_var("FNO_BIN", &ghost);
-        let (o, ghost_named) = emit_one(&h, run_ledger);
+        let (o, ghost_named) = emit_one(&h, || run_ledger(5));
         match prior_bin {
             Some(v) => std::env::set_var("FNO_BIN", v),
             None => std::env::remove_var("FNO_BIN"),
@@ -1632,7 +1647,7 @@ mod tests {
             ),
         );
         std::env::set_var("FNO_BIN", &stub);
-        let run = run_ledger();
+        let run = run_ledger(5);
         match prior_bin {
             Some(v) => std::env::set_var("FNO_BIN", v),
             None => std::env::remove_var("FNO_BIN"),
@@ -1648,6 +1663,48 @@ mod tests {
             argv,
             crate::door_argv::TEAM_LEDGER,
             "the arm's spawned argv must equal the door_argv table row"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_render_that_outlives_its_budget_is_killed_and_reads_as_an_error() {
+        let _guard = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prior_bin = std::env::var_os("FNO_BIN");
+        let dir = tempfile::tempdir().unwrap();
+        let stub = crate::write_exec_stub(dir.path(), "fno", "#!/bin/sh\nsleep 30\n");
+        std::env::set_var("FNO_BIN", &stub);
+        let started = std::time::Instant::now();
+        let run = run_ledger(1);
+        match prior_bin {
+            Some(v) => std::env::set_var("FNO_BIN", v),
+            None => std::env::remove_var("FNO_BIN"),
+        }
+        assert!(started.elapsed().as_secs() < 20, "the stall was not cut");
+        assert!(run.unwrap_err().contains("killed after 1s"));
+    }
+
+    #[test]
+    fn ledger_render_budget_covers_the_measured_loaded_cost_under_the_beat() {
+        // The 2026-11-28 band: the loaded render measured 51 s wall at load
+        // 48, one beat was killed at an 80 s scaled budget, and 38 more at
+        // the old 60 s floor. The floor must stay above that measured cost,
+        // or the stall guard kills real renders again; the cap must stay
+        // under the 300 s beat, or a stuck child holds the one-in-flight
+        // gate past the arm's own next tick.
+        assert!(
+            LEDGER_BUDGET_FLOOR_S >= 90,
+            "floor {LEDGER_BUDGET_FLOOR_S}s is back inside the measured 51-80s+ loaded render cost"
+        );
+        assert!(
+            LEDGER_BUDGET_CAP_S < TEAM_LEDGER_INTERVAL_S,
+            "cap {LEDGER_BUDGET_CAP_S}s must stay under the {TEAM_LEDGER_INTERVAL_S}s beat"
+        );
+        assert!(
+            LEDGER_BUDGET_FLOOR_S <= LEDGER_BUDGET_CAP_S,
+            "floor {LEDGER_BUDGET_FLOOR_S}s above cap {LEDGER_BUDGET_CAP_S}s"
         );
     }
 
@@ -1671,7 +1728,7 @@ mod tests {
             &format!("#!/bin/sh\necho \"lead ledger: {}\"\n", lead.display()),
         );
         std::env::set_var("FNO_BIN", &stub);
-        let run = run_ledger();
+        let run = run_ledger(5);
         match prior_bin {
             Some(v) => std::env::set_var("FNO_BIN", v),
             None => std::env::remove_var("FNO_BIN"),

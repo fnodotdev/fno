@@ -26,6 +26,11 @@ a Rust Debug literal (build-only), notify_dispatch.rs carries // @fno-copy:
 regions build.rs splices with crate-bound bodies (build-only), and the
 codegen and doc rows have their own generators.
 
+--check mode compares instead of writing: every tractable copy is rebuilt
+in memory from its source and refused by name (source plus regen command)
+when its bytes differ. hooks/pre-push.sh runs it, so a drifted copy dies
+at push time instead of at build.rs inside CI.
+
 A regen never moves a copy backwards: when the copy is newer than its
 source and the rebuild would change its bytes, the write is refused, since
 that copy was produced after the source's last edit by something this
@@ -35,6 +40,7 @@ script cannot see (a build.rs splice, a different generator, a hand edit).
 import json
 import os
 import re
+import sys
 import tempfile
 
 TEST_DECL_SUFFIX = "\n#[cfg(test)]\nmod tests;\n"
@@ -49,7 +55,7 @@ def rows():
             continue
         cols = line.rstrip("\n").split("\t")
         if len(cols) == 3 and cols[2] == REGEN_NEEDLE and cols[0].endswith(".rs"):
-            yield cols[0], cols[1]
+            yield cols[0], cols[1], cols[2]
 
 
 #: The sources build.rs copies VERBATIM (sync_harness_capabilities and
@@ -172,7 +178,7 @@ def byte_copy_rows():
         # The TSV's regen cell may carry env prefixes (FNO_SYNC_EVENTS_SCHEMA=1
         # cargo build ...); match on the command so those rows still mirror.
         if len(cols) == 3 and cols[2].endswith(REGEN_NEEDLE) and cols[1] in BYTE_COPY_SOURCES:
-            yield cols[0], cols[1]
+            yield cols[0], cols[1], cols[2]
 
 
 def rebuilt_text(source_rel, text):
@@ -233,16 +239,89 @@ def newer_copy_refusal(copy_rel, source_rel, out_text):
     )
 
 
-def main():
+def check_main():
+    """--check: rebuild every tractable copy in memory and refuse a drifted
+    one with no write. The projection is computed first and reused, matching
+    the write path's order: the fno twin of events_schema.json copies the
+    projection output, so it compares against those bytes, never the on-disk
+    (possibly drifted) twin. Cargo-only rows are skipped by name, never
+    failed: a check that refuses on rows it cannot judge fails every run."""
+    computed = {}
+    events_regen = None
+    for line in open(TSV, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) == 3 and cols[0] == EVENTS_SCHEMA_COPY:
+            events_regen = cols[2]
+    if events_regen is None:
+        print(f"skipped: {EVENTS_SCHEMA_COPY}: no row in {TSV} tracks it")
+    else:
+        try:
+            schema_text = open(EVENTS_SCHEMA_SOURCE, encoding="utf-8").read()
+            computed[EVENTS_SCHEMA_COPY] = events_schema_projection(schema_text)
+        except SystemExit as exc:
+            print(f"skipped: {EVENTS_SCHEMA_COPY}: {exc}")
+    pairs = []
+    if events_regen is not None:
+        pairs.append((EVENTS_SCHEMA_COPY, EVENTS_SCHEMA_SOURCE, events_regen, False))
+    pairs += [(c, s, r, False) for c, s, r in byte_copy_rows()]
+    pairs += [(c, s, r, True) for c, s, r in rows()]
+    if not pairs:
+        raise SystemExit(f"no plain-copy rows found in {TSV}")
+    findings = 0
+    for copy_rel, source_rel, regen, shaped in pairs:
+        if copy_rel in computed:
+            out_text = computed[copy_rel]
+        elif source_rel in computed:
+            out_text = computed[source_rel]
+        else:
+            if copy_rel == EVENTS_SCHEMA_COPY or source_rel == EVENTS_SCHEMA_COPY:
+                print(f"skipped: {copy_rel}: the schema.yaml projection needs PyYAML")
+                continue
+            text = open(source_rel, encoding="utf-8").read()
+            out_text = text
+            if shaped:
+                out_text, refusal = rebuilt_text(source_rel, text)
+                if refusal:
+                    print(f"skipped: {refusal}")
+                    continue
+        existing = (
+            open(copy_rel, encoding="utf-8").read() if os.path.isfile(copy_rel) else None
+        )
+        if existing == out_text:
+            print(f"fresh: {copy_rel}")
+            continue
+        findings += 1
+        guard = newer_copy_refusal(copy_rel, source_rel, out_text)
+        if guard:
+            print(f"drifted: {copy_rel}: {guard}")
+        else:
+            reason = "missing" if existing is None else "differs from its source"
+            print(f"drifted: {copy_rel} ({reason}); source {source_rel}; regenerate: {regen}")
+    if findings:
+        raise SystemExit(1)
+    print("check: clean")
+
+
+def main(argv):
+    unknown = [a for a in argv if a != "--check"]
+    if unknown:
+        raise SystemExit(
+            "unknown argument(s) " + " ".join(unknown)
+            + "; usage: scripts/regen-generated-copies.py [--check]"
+        )
+    if "--check" in argv:
+        return check_main()
     # The projection runs first: the crates/fno twin byte-copies its output.
     schema_text = open(EVENTS_SCHEMA_SOURCE, encoding="utf-8").read()
     write_if_different(EVENTS_SCHEMA_COPY, events_schema_projection(schema_text))
-    pairs = [(copy, source, False) for copy, source in byte_copy_rows()]
-    pairs += [(copy, source, True) for copy, source in rows()]
+    pairs = [(copy, source, regen, False) for copy, source, regen in byte_copy_rows()]
+    pairs += [(copy, source, regen, True) for copy, source, regen in rows()]
     if not pairs:
         raise SystemExit(f"no plain-copy rows found in {TSV}")
     refusals = []
-    for copy_rel, source_rel, shaped in pairs:
+    for copy_rel, source_rel, _regen, shaped in pairs:
         text = open(source_rel, encoding="utf-8").read()
         out_text = text
         if shaped:
@@ -262,4 +341,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

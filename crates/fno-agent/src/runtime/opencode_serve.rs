@@ -851,7 +851,12 @@ fn dispatch_opencode_serve_inner(
             name: Some(name.to_string()),
             node: node.filter(|v| !v.is_empty()).map(str::to_string),
             slot: None,
-            provider: Some("opencode".to_string()),
+            // The lane the cap counts: the model's vendor (zai-coding-plan/x
+            // is zai), so provider_limits holds for opencode like any harness.
+            provider: Some(
+                crate::claude_adopt::opencode_model_vendor(model_value)
+                    .unwrap_or_else(|| "opencode".to_string()),
+            ),
             cwd: cwd.to_string_lossy().into_owned(),
         },
         lineage.session.as_deref().unwrap_or(""),
@@ -1835,15 +1840,12 @@ mod tests {
         );
         let reg = load_registry(&h.registry_json()).unwrap();
         assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
-        let pending = crate::launch_record::pending_for_provider(
-            h.root(),
-            "opencode",
-            crate::claims::now_ms(),
-        );
+        let pending =
+            crate::launch_record::pending_for_provider(h.root(), "zai", crate::claims::now_ms());
         assert_eq!(
             pending,
             vec!["wk-serve".to_string()],
-            "the record holds the lane"
+            "the record holds the model vendor's lane"
         );
 
         // The create body carries the worker rules: three denies and one

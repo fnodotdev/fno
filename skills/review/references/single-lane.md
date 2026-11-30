@@ -2,9 +2,9 @@
 
 # The fno review lane
 
-The owned reviewer. One context walks every angle, then verifies, as ordinary tool calls in the current session. It never dispatches subagents, never fires a native review command, a pane, or the mail bus, and it satisfies the same `code-review` gate entry the native command satisfies.
+The owned reviewer. One context verifies, as ordinary tool calls in the current session. The finder angles run inline or, on a granted claude session, through one workflow (Phase 1). It never fires a native review command, a pane, or the mail bus, and it satisfies the same `code-review` gate entry the native command satisfies.
 
-Why inline, always: a fan-out needs a provider that permits it, and a native command needs a transport that can fail in each measured way this lane replaces. A single context has neither dependency. Inline is the primary shape, not a fallback.
+Why inline is the default: a fan-out needs a provider that permits it. A native command needs a transport that can fail in each measured way this lane replaces. `fno config assert-subagent-budget` is the permission check, and the workflow path needs it to pass. Everything but the Phase 1 finders stays in this session.
 
 Inputs from the router: a level (`low` `medium` `high` `xhigh` `max`), optional flags (`--comment`, `--fix`), and an optional target (PR number, branch, or path).
 
@@ -14,7 +14,7 @@ When `--fresh` dispatched this lane ([fresh.md](fresh.md)), everything here runs
 
 ## Phase 0 - gather the diff
 
-Run `git diff @{upstream}...HEAD` (or `git diff main...HEAD` / `git diff HEAD~1` if there's no upstream) to get the unified diff under review. If there are uncommitted changes, or the range diff is empty, also run `git diff HEAD` and include the working-tree changes in scope - the review often runs before the commit. If a PR number, branch name, or file path was passed as an argument, review that target instead. Treat this diff as the review scope.
+Run `fno do review read`. It prints the whole diff this round must read, scoped by git and the attestation journals, and records a receipt for this session and head. Read all of its output: the clean attestation needs the receipt, and a slice, count or filter of the output leaves the review unread. The receipt proves the diff was served, not that it was read. With uncommitted changes, or an empty range diff, also run `git diff HEAD`. Include the working-tree changes in scope, because the review often runs before the commit. If a PR number, branch name, or file path was passed as an argument, review that target instead. Treat this diff as the review scope.
 
 Pin the reviewed head now: `REVIEWED_HEAD=$(git rev-parse HEAD)`. Do not resolve it again after the pass runs.
 
@@ -26,7 +26,9 @@ Then one ERROR-class grep sweep per language surface over the changed lines (pan
 
 ## Phase 1 - find candidates
 
-Work every angle in this same context, in one pass - do not skip angles for lack of fan-out, and do not spawn subagents. Each angle surfaces candidates with `file`, `line`, a one-line `summary`, and a concrete `failure_scenario`.
+Choose the substrate for levels medium and above. If all four hold, the finders run as one workflow. First, the Workflow tool is in this session's tool list. Second, this context is not a `--fresh` reviewer. Third, `bash "${SKILL_DIR}/scripts/lib/workflow-ready.sh"` prints `ready`. Fourth, `fno config assert-subagent-budget --width <angle count>` exits 0. Then build one prompt per angle. It holds the angle text below, BASE and REVIEWED_HEAD, the path of a file with the saved Phase 0 diff, and the candidate contract. Run `/fno:panel` with the candidate schema, and wait. The returned candidates go into Phase 2. A workflow that errors, or names any label under `missing`, sends those angles to the inline path before Phase 2. Before the emit, count the markers in `fno-agent state path dir review-invocations --file <invocation_id>.subagents`, where `fno do pr review-hold metadata --branch <branch>` names the invocation id. If the count is below the returned finders, touch one empty file per missing finder there and say the count is session-typed. The report carries one line: `finders: workflow <runId> width <n>` or `finders: inline (<reason>)`, naming any angle that fell back.
+
+Otherwise work every angle in this same context, in one pass - do not skip angles for lack of fan-out. Each angle surfaces candidates with `file`, `line`, a one-line `summary`, and a concrete `failure_scenario`.
 
 | level | angles | cap | bias |
 |-------|--------|-----|------|
