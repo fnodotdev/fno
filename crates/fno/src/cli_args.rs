@@ -156,7 +156,8 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: LayoutOp,
     },
-    /// `mux where <fno_id-or-tab>`: resolve an fno session id or tab to its
+    /// `mux where <fno_id-or-tab-or-node>`: resolve an fno session id, tab,
+    /// or backlog node token (id, bare hex, or slug fragment) to its
     /// location. The selector is required; a bare `mux where`
     /// refuses.
     #[command(disable_help_flag = true)]
@@ -174,7 +175,8 @@ pub enum MuxCmd {
     #[command(hide = true, disable_help_flag = true)]
     RetireSession(MuxTailReq),
     /// `mux view <selector> [--url] [--fzf] [--json]`: point your view at
-    /// the pane hosting an agent. The selector is required.
+    /// the pane hosting an agent, by pane id, registry selector, or backlog
+    /// node token (id, bare hex, or slug fragment). The selector is required.
     #[command(disable_help_flag = true)]
     View(MuxTailReq),
     /// `mux workspace prune|restore|origin ...`: prune, restore, or read the
@@ -746,7 +748,7 @@ pub enum PaneOp {
     /// Break a pane out into its own named tab
     #[command(disable_help_flag = true)]
     Break(MuxTail),
-    /// Focus a pane, a registry selector, or --fzf for the picker
+    /// Focus a pane, a registry selector, a backlog node token (id, bare hex, or slug fragment), or --fzf for the picker
     #[command(disable_help_flag = true)]
     Focus(MuxTail),
     /// Keeper-survival reads (direct socket scan, no server)
