@@ -4,6 +4,8 @@
 
 use super::*;
 
+use crate::restore_gate::{set_restore_registry_rows, RestoreRegistryRowsGuard};
+
 use super::portal_tests::thread_core;
 
 #[test]

@@ -4,9 +4,7 @@ use super::*;
 use crate::pid::{Pid, SignalResult};
 use crate::proto::TemplateName;
 use crate::pty::ChildGuard;
-use crate::restore_gate::{set_restore_registry_rows, RestoreRegistryRowsGuard};
 use crate::server::mouse_route::{bounded_scroll_target, MOUSE_WHEEL_LINES};
-use crate::server::pane_scroll::{wheel_gate, WHEEL_GATE_BUDGET, WHEEL_GATE_WINDOW};
 
 #[path = "server_tests/pane_scroll_tests.rs"]
 mod pane_scroll_tests;
@@ -14,6 +12,8 @@ mod pane_scroll_tests;
 // (v135, x-e942) The guest display-ref family.
 #[path = "server_tests/guest_tests.rs"]
 mod guest_tests;
+#[path = "server_tests/tab_close_tests.rs"]
+mod tab_close_tests;
 
 #[path = "server/server_thread_viewer_tests.rs"]
 mod thread_viewer_tests;
