@@ -6,11 +6,13 @@
 use super::*;
 
 /// The strip column of the first tab's close glyph, walked from the same
-/// spans the click path walks.
+/// spans the click path walks, with the same width measure it walks them
+/// by (tab_text_cols: the wordmark's wide glyph shifts every column after
+/// it, so a chars() walk lands one short).
 fn first_close_col(v: &View) -> u16 {
     let mut c = v.panel_w() as usize;
     for span in v.tab_bar_window() {
-        let w = span.text.chars().count();
+        let w = tab_text_cols(&span.text);
         if matches!(span.hit, Some(super::TabHit::Close(_))) {
             return c as u16;
         }
