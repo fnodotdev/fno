@@ -198,6 +198,7 @@ mod pane_origin_default_tests {
     }
 }
 
+#[cfg(test)]
 mod seatable_caller_pane_tests {
     use super::*;
     use std::cell::Cell;
