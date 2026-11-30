@@ -804,9 +804,9 @@ mod tests {
 
     pub(super) struct MemIo {
         pub(super) items: Vec<Value>,
-        journal: String,
-        rows: Vec<Value>,
-        clears: Vec<(String, String)>,
+        pub(super) journal: String,
+        pub(super) rows: Vec<Value>,
+        pub(super) clears: Vec<(String, String)>,
     }
 
     impl Default for MemIo {
