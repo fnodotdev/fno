@@ -108,6 +108,8 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 **Fix what you find. Carve out only what is too big.** A problem you spot mid-task gets FIXED in this PR as its own commit, unrelated or not. SIZE is the only justification for filing instead: `fno backlog carveout add --kind deferred|oos-bug "<what + why>"`. Harvested at merge, cleared only by `fno backlog retro sweep-carveouts --apply`. Prefer a node. Applies in every pipeline.
 
+**File the node, never ask first.** Work worth tracking gets a node. Run `fno backlog find "<topic>"` first. When it returns no live node, file one with `fno backlog idea` at once. Do not ask the user whether to file it. A duplicate costs one `fno backlog update`. A missed node costs the work.
+
 **Vote on each node that cost you time.** `fno backlog encounter <id> --evidence "what it cost"` records an encounter with a node hit mid-task. Evidence required; capped at one vote per node per session. Read with `fno backlog demand`; never vote to seed a number.
 
 ## fno-app
