@@ -606,7 +606,7 @@ mod tests {
                 "{out} {err}"
             );
         }
-        // No slug falls back to the id; neither names the bare verb.
+        // No slug falls back to the id; with neither, the notice is the bare word.
         assert_eq!(
             dispatch_report(true, r#"{"pane_id":7,"seed":"submitted"}"#, "", "x-1", "").notice,
             "dispatched x-1"

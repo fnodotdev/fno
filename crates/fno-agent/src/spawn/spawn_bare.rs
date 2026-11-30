@@ -1599,7 +1599,7 @@ mod tests {
                 Ok(("/target", Some("/target"))),
             ),
             (
-                json!({"id": "x-5", "difficulty": "high", "dispatch_verb": "/target"}),
+                json!({"id": "x-5", "difficulty": "high", "dispatch_verb": "/target"}), // verb-wording: allow (stored key)
                 None,
                 Ok(("/target", Some("/blueprint"))),
             ),
