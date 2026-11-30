@@ -464,7 +464,7 @@ fn the_prereqs_checks_report_pass_and_fail() {
     fold_prereq(
         &mut rep,
         "uv",
-        Ok("uv 0.9.5".into()),
+        PrereqProbe::Pass("uv 0.9.5".into()),
         "uv_missing",
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
     );
@@ -475,7 +475,7 @@ fn the_prereqs_checks_report_pass_and_fail() {
     fold_prereq(
         &mut rep,
         "uv",
-        Err("uv: command not found".into()),
+        PrereqProbe::Fail("uv: command not found".into()),
         "uv_missing",
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
     );

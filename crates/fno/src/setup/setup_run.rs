@@ -838,19 +838,21 @@ fn cargo_bin_on_path(path: &std::ffi::OsStr) -> bool {
     std::env::split_paths(path).any(|d| d.ends_with(".cargo/bin"))
 }
 
+/// One prereq probe's answer: the pass line's detail, or the failure's.
+/// A plain enum, not `Result<_, String>`: the crate's string-keyed results
+/// are shrink-only (R6), and the pass/fail pair here is not an error path.
+enum PrereqProbe {
+    Pass(String),
+    Fail(String),
+}
+
 /// One prereq result folded into the report: a pass rides `skipped`, a
 /// failure lands as a coded row plus its needs_human line, so the report's
 /// next action names the one command that fixes it.
-fn fold_prereq(
-    rep: &mut Report,
-    label: &str,
-    probe: Result<String, String>,
-    code: &'static str,
-    fix: &str,
-) {
+fn fold_prereq(rep: &mut Report, label: &str, probe: PrereqProbe, code: &'static str, fix: &str) {
     match probe {
-        Ok(detail) => rep.skipped.push(format!("{label}: {detail}")),
-        Err(detail) => {
+        PrereqProbe::Pass(detail) => rep.skipped.push(format!("{label}: {detail}")),
+        PrereqProbe::Fail(detail) => {
             let message = format!("{label}: {detail} - fix: {fix}");
             rep.rows.push(row("needs_human", code, message.clone()));
             rep.needs_human.push(message);
@@ -864,9 +866,9 @@ fn fold_prereq(
 fn step_prereqs(rep: &mut Report) {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let cargo = if cargo_bin_on_path(&path) {
-        Ok("~/.cargo/bin is on PATH".to_string())
+        PrereqProbe::Pass("~/.cargo/bin is on PATH".to_string())
     } else {
-        Err("~/.cargo/bin is off PATH".to_string())
+        PrereqProbe::Fail("~/.cargo/bin is off PATH".to_string())
     };
     fold_prereq(
         rep,
@@ -878,16 +880,23 @@ fn step_prereqs(rep: &mut Report) {
     fold_prereq(
         rep,
         "uv",
-        crate::setup_detect::bounded_output(&["uv", "--version"])
-            .map(|v| format!("uv is present ({})", v.trim())),
+        match crate::setup_detect::bounded_output(&["uv", "--version"]) {
+            Ok(v) => PrereqProbe::Pass(format!("uv is present ({})", v.trim())),
+            Err(detail) => PrereqProbe::Fail(detail),
+        },
         "uv_missing",
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
     );
     fold_prereq(
         rep,
         "npx-skills",
-        crate::setup_detect::bounded_output(&["npx", "--version"])
-            .map(|v| format!("the npx skills channel is ready (npx {})", v.trim())),
+        match crate::setup_detect::bounded_output(&["npx", "--version"]) {
+            Ok(v) => PrereqProbe::Pass(format!(
+                "the npx skills channel is ready (npx {})",
+                v.trim()
+            )),
+            Err(detail) => PrereqProbe::Fail(detail),
+        },
         "skills_channel_missing",
         "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
     );
