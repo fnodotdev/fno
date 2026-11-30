@@ -1,7 +1,8 @@
 name: crates-publish
 
-# Validate that `fno-agent`, `fno`, `fno-mail` and `fno-proto` still PACKAGE: on PRs
-# touching either crate it runs `cargo publish --dry-run` only (no upload).
+# Validate that `fno-agent`, `fno`, `fno-mail`, `fno-proto` and `fno-homes`
+# still PACKAGE: on PRs touching any of them it runs `cargo publish --dry-run`
+# only (no upload).
 # Publishing lives in release.yml's `publish` job, behind the `release`
 # environment approval - crates.io uploads are permanent (a version cannot be
 # re-uploaded), so the one click is the only path.
@@ -18,6 +19,7 @@ on:
     paths:
       - crates/fno-agent/**
       - crates/fno/**
+      - crates/fno-homes/**
       - crates/fno-mail/**
       - crates/fno-proto/**
       - .github/workflows/crates-publish.yml
@@ -40,6 +42,8 @@ jobs:
             dir: crates/fno-mail
           - crate: fno-proto
             dir: crates/fno-proto
+          - crate: fno-homes
+            dir: crates/fno-homes
           - crate: fno-agent
             dir: crates/fno-agent
           - crate: fno
