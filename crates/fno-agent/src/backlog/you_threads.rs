@@ -1102,14 +1102,25 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
 /// that survives: the transcript row carries the same origin shape as a
 /// person's typed turn, so the row's own fields cannot tell a lead's
 /// dispatch from an operator's ask in a bg session.
+/// The registry row fields the seed reads, parsed once into a typed shape.
+#[derive(Deserialize)]
+struct SpawnEdgeRow {
+    #[serde(default)]
+    harness_session_id: Option<String>,
+    #[serde(default)]
+    spawned_by_session: Option<String>,
+}
+
 pub(crate) fn spawned_sessions(registry: &[Value]) -> HashSet<String> {
     registry
         .iter()
-        .filter_map(|reg| {
-            let sid = reg.get("harness_session_id")?.as_str()?;
-            let parent = reg.get("spawned_by_session")?.as_str()?;
-            (!sid.is_empty() && !parent.is_empty()).then(|| sid.to_string())
-        })
+        .filter_map(|reg| serde_json::from_value::<SpawnEdgeRow>(reg.clone()).ok())
+        .filter_map(
+            |row| match (row.harness_session_id, row.spawned_by_session) {
+                (Some(sid), Some(parent)) if !sid.is_empty() && !parent.is_empty() => Some(sid),
+                _ => None,
+            },
+        )
         .collect()
 }
 
@@ -1894,6 +1905,7 @@ mod tests {
             &BusIndex::empty(),
             "cx",
             None,
+            &no_spawns(),
         );
         assert_eq!(full.items.first().expect("one item").turn_id, first_id);
         let _ = std::fs::remove_file(&file);
