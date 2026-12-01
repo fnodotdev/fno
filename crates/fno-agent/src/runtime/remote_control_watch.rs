@@ -55,7 +55,8 @@ const BRIDGE_PORT: u16 = 443;
 const ADDR_CACHE_TTL: Duration = Duration::from_secs(600);
 
 /// One watched process, keyed by pid plus start time so a reused pid is a
-/// different process and a dead pid's row is never mistaken for its heir.
+/// different process and a dead pid's row is never mistaken for its
+/// successor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ProcKey {
     pid: u32,
