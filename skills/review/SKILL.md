@@ -206,7 +206,7 @@ The event is pinned to the current HEAD; if a new commit lands afterward, the de
   - Codex triggers on a `Stop` payload with a readable structured completion. Both hooks require an object-valued findings array equal to `[]`.
   - Either hook's clean pass is refused at emit unless this session ran `fno do review read` at that head. Run it before the native review, or a clean pass will not attest.
   - The Codex attester runs before `target-stop-hook.sh`. No second step is needed.
-  - If the lane is unavailable or a clean review's hook failed, recover with `skills/review/scripts/emit-attestation.sh code-review`. Confirm the attestation before promising.
+  - If the lane is unavailable or a clean review's hook failed, recover with `skills/review/scripts/emit-attestation.sh code-review`. Run it as one plain command, never inside a `cd`, `&&`, or `echo` wrapper, and `--repo-root` names another checkout. Confirm the attestation before promising.
   - Never use recovery to attest over findings.
   - A separate session can emit the same label. Its origin is `other_session`, not `self_attested`. See the attestation-origin section in the review-lanes architecture doc.
   - User decision bars spawning a reviewer session. It costs a lane and adds only another session ID. Run the lane inline instead.

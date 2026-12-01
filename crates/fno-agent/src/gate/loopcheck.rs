@@ -309,7 +309,8 @@ pub(crate) use self_review_floor::is_documentation_path;
 pub(crate) use self_review_floor::reviewer_entry;
 pub(crate) use self_review_floor::self_review_floor_applies;
 use self_review_floor::{
-    classify_payload_for_floor, floor_self_review, reviewer_invocation_for, REVIEW_ORDER,
+    classify_payload_for_floor, floor_self_review, review_order, reviewer_invocation_for,
+    EMIT_SHAPE,
 };
 #[cfg(test)]
 pub(crate) use settings::parse_settings;

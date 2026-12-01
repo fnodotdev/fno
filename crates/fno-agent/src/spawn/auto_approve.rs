@@ -110,7 +110,7 @@ pub(crate) fn command_rules(role: Option<&str>) -> Vec<String> {
 /// itself, so the worker re-sent the same block each stop (ruling D3750).
 /// The path may be relative or absolute, so the pattern leads with a
 /// wildcard.
-const EXTRA_ALLOW_RULES: [&str; 1] = ["Bash(bash */emit-attestation.sh code-review*)"];
+pub(crate) const EXTRA_ALLOW_RULES: [&str; 1] = ["Bash(bash */emit-attestation.sh code-review*)"];
 
 /// The vendored byte-copy of crate fno's must-enable table
 /// (`crates/fno/src/setup/must_enable.toml`). This crate links `fno` as a

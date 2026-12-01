@@ -226,9 +226,10 @@ pub fn coverage_receipt_line(
                 // a bare "run the review command" names none.
                 match self_review_hint {
                     Some(hint) => {
-                        format!("run the review command at HEAD - `{hint}` - {REVIEW_ORDER}")
+                        let order = review_order();
+                        format!("run the review command at HEAD - `{hint}` - {order}")
                     }
-                    None => format!("run the review command at HEAD - {REVIEW_ORDER}"),
+                    None => format!("run the review command at HEAD - {}", review_order()),
                 }
             };
             // An unowed absence is named on every arm, not only the one it no
