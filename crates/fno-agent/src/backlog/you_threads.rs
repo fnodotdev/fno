@@ -420,12 +420,19 @@ pub(crate) fn walk(
                 // so is the first row of a session the spawn registry names
                 // with a parent edge - the lead's dispatch prompt ("Run the
                 // slash command ...") is another agent's words, never the
-                // operator's ask. `!resuming` keeps the guard off the suffix
-                // walk: a resumed opener is the tail's own row, already
-                // open, and re-seeding it would drop the item every advance
-                // rebuilds.
+                // operator's ask. The seed reads only a walk that can see
+                // the session's first row (`base`/`line_base` at zero): a
+                // suffix walk from a consumed offset never meets row 1, and
+                // seeding there would drop a genuine follow-up ask. The
+                // resume re-read of an opener is protected by `!resuming`
+                // the same way.
                 let seeded = headless || spawned.contains(session);
-                let seed = !first_user_seen && !resuming && seeded && p == Provenance::Unknown;
+                let seed = base == 0
+                    && line_base == 0
+                    && !resuming
+                    && !first_user_seen
+                    && seeded
+                    && p == Provenance::Unknown;
                 first_user_seen |= matches!(p, Provenance::Unknown | Provenance::Operator);
                 let typed = matches!(p, Provenance::Unknown | Provenance::Operator) && !seed;
                 let ts = turn_stamp(&obj).unwrap_or("");
