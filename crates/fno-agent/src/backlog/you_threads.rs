@@ -28,7 +28,7 @@ use crate::provenance::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
@@ -226,6 +226,7 @@ pub(crate) fn walk(
     bus: &BusIndex,
     session: &str,
     resume: Option<WalkTail>,
+    spawned: &HashSet<String>,
 ) -> WalkOut {
     let mut items: Vec<YouItem> = Vec::new();
     let mut open: Option<OpenItem> = None;
@@ -414,10 +415,17 @@ pub(crate) fn walk(
                 let Some(p) = classify_user_row(&obj, bus, session) else {
                     continue; // tool results and empty rows never touch the walk
                 };
-                // The headless seed: a headless session's first user row is
-                // the machine's dispatch payload (intel_corpus.rs:840), not a
-                // person's turn.
-                let seed = !first_user_seen && headless && p == Provenance::Unknown;
+                // The dispatch seed: a headless session's first user row is
+                // the machine's dispatch payload (intel_corpus.rs:840), and
+                // so is the first row of a session the spawn registry names
+                // with a parent edge - the lead's dispatch prompt ("Run the
+                // slash command ...") is another agent's words, never the
+                // operator's ask. `!resuming` keeps the guard off the suffix
+                // walk: a resumed opener is the tail's own row, already
+                // open, and re-seeding it would drop the item every advance
+                // rebuilds.
+                let seeded = headless || spawned.contains(session);
+                let seed = !first_user_seen && !resuming && seeded && p == Provenance::Unknown;
                 first_user_seen |= matches!(p, Provenance::Unknown | Provenance::Operator);
                 let typed = matches!(p, Provenance::Unknown | Provenance::Operator) && !seed;
                 let ts = turn_stamp(&obj).unwrap_or("");
@@ -707,6 +715,9 @@ pub(crate) struct YouStore {
     /// `--since` run never evicts the wider window another read cached.
     trim: bool,
     visited: std::collections::HashSet<String>,
+    /// The seeded sessions for this fold: see [`spawned_sessions`]. Empty
+    /// keeps every first turn, the historical behavior.
+    spawned: HashSet<String>,
 }
 
 /// A trimmed reply keeps its head, which the 200-char excerpt reads, and
@@ -752,7 +763,15 @@ impl YouStore {
             persist,
             trim,
             visited: Default::default(),
+            spawned: Default::default(),
         }
+    }
+
+    /// The seeded sessions for this fold: the spawn registry's parent edges.
+    /// Set once after `open`; the walk reads it on every advance.
+    pub(crate) fn with_spawned(&mut self, spawned: HashSet<String>) -> &mut Self {
+        self.spawned = spawned;
+        self
     }
 
     /// One session's You items, oldest first, advancing the cache entry.
@@ -784,7 +803,15 @@ impl YouStore {
                 // stay the prefix: drop exactly the open one it rebuilds,
                 // or none when the previous entry closed cleanly.
                 Ok(text) => {
-                    let out = walk(&text, start, line_base, bus, session, e.open.clone());
+                    let out = walk(
+                        &text,
+                        start,
+                        line_base,
+                        bus,
+                        session,
+                        e.open.clone(),
+                        &self.spawned,
+                    );
                     let keep = e.items.len().saturating_sub(usize::from(e.open.is_some()));
                     let mut items = e.items[..keep].to_vec();
                     // A suffix after a closed item opens mid-gap: what it
@@ -806,10 +833,10 @@ impl YouStore {
                         dropped,
                     )
                 }
-                Err(_) => full_walk(path, bus, session),
+                Err(_) => full_walk(path, bus, session, &self.spawned),
             }
         } else {
-            full_walk(path, bus, session)
+            full_walk(path, bus, session, &self.spawned)
         };
         let (mut out, gap_dropped) = out;
         if self.trim {
@@ -890,10 +917,15 @@ impl YouStore {
 }
 
 /// A walk from byte zero, with the count of gap entries no item holds.
-fn full_walk(path: &Path, bus: &BusIndex, session: &str) -> (WalkOut, u64) {
+fn full_walk(
+    path: &Path,
+    bus: &BusIndex,
+    session: &str,
+    spawned: &HashSet<String>,
+) -> (WalkOut, u64) {
     match std::fs::read_to_string(path) {
         Ok(text) => {
-            let mut out = walk(&text, 0, 0, bus, session, None);
+            let mut out = walk(&text, 0, 0, bus, session, None, spawned);
             let dropped = std::mem::take(&mut out.lead_gap).len() as u64;
             (out, dropped)
         }
@@ -959,6 +991,7 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
         crate::gh_budget::FileLock::try_acquire(&crate::gh_budget::lock_path(&inputs.cache_path));
     let persist = lock.is_ok();
     let mut store = YouStore::open(inputs.cache_path.clone(), persist);
+    store.with_spawned(spawned_sessions(inputs.registry));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1052,6 +1085,24 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
             .cmp(&a.get("last_ts").and_then(Value::as_str))
     });
     rows
+}
+
+/// The spawn registry's parent edges: every session another agent started.
+/// The first user row such a session sees is the dispatch payload, never a
+/// person's ask, so the walk seeds it out the way it already seeds a
+/// headless session's first row. The registry is the one authorship record
+/// that survives: the transcript row carries the same origin shape as a
+/// person's typed turn, so the row's own fields cannot tell a lead's
+/// dispatch from an operator's ask in a bg session.
+fn spawned_sessions(registry: &[Value]) -> HashSet<String> {
+    registry
+        .iter()
+        .filter_map(|reg| {
+            let sid = reg.get("harness_session_id")?.as_str()?;
+            let parent = reg.get("spawned_by_session")?.as_str()?;
+            (!sid.is_empty() && !parent.is_empty()).then(|| sid.to_string())
+        })
+        .collect()
 }
 
 /// Capture-dir sessions: each window-fresh `<session>.scan.json` names its
@@ -1331,6 +1382,7 @@ pub(crate) fn ask_turns_since(
     let lock = crate::gh_budget::FileLock::try_acquire(&crate::gh_budget::lock_path(cache_path));
     let persist = lock.is_ok();
     let mut store = YouStore::open_trimmed(cache_path.to_path_buf(), persist);
+    store.with_spawned(spawned_sessions(inputs.registry));
     let mut turns: Vec<AskTurn> = Vec::new();
     for (sid, path, project) in since_transcripts(&inputs.projects_dir, codex_dir, since_epoch) {
         let acked = crate::operator_turns::read_acked_turn_ids(
@@ -1502,7 +1554,7 @@ mod tests {
             assistant_row("Opening the PR.", "2026-10-27T00:00:10Z"),
         ]
         .join("\n");
-        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None).items;
+        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns()).items;
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].typed_text, "why did the gate refuse?");
         assert_eq!(
@@ -1528,7 +1580,7 @@ mod tests {
             row("user", "now my own ask", "2026-10-27T00:00:02Z"),
         ]
         .join("\n");
-        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None).items;
+        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns()).items;
         assert_eq!(items.len(), 1);
         assert_eq!(
             items.first().map(|item| item.typed_text.as_str()),
@@ -1567,7 +1619,7 @@ mod tests {
             assistant_row("Relay ack text.", "2026-10-27T00:00:08Z"),
         ]
         .join("\n");
-        let items = walk(&raw, 0, 0, &bus, "sess", None).items;
+        let items = walk(&raw, 0, 0, &bus, "sess", None, &no_spawns()).items;
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].typed_text, "before the digest");
         assert_eq!(items[0].reply_text, "");
@@ -1589,7 +1641,7 @@ mod tests {
             assistant_row("Answered.", "2026-10-27T00:00:03Z"),
         ]
         .join("\n");
-        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None).items;
+        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns()).items;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].typed_text, "still counts");
         assert_eq!(items[0].reply_text, "Answered.");
@@ -1691,7 +1743,7 @@ mod tests {
                 .to_string(),
         ]
         .join("\n");
-        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None);
+        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns());
         assert_eq!(out.items.len(), 1);
         let it = out.items.first().expect("one item");
         assert_eq!(it.turn_id, uuid);
@@ -1737,7 +1789,7 @@ mod tests {
             ),
         ]
         .join("\n");
-        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None);
+        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns());
         assert_eq!(out.items.len(), 1);
         // No uuid on codex rows: the derived digest folds the line index.
         let it = out.items.first().expect("one item");
@@ -1760,7 +1812,7 @@ mod tests {
             payload_row("assistant", Some("final_answer"), "Green."),
         ]
         .join("\n");
-        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None);
+        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns());
         assert_eq!(
             out.items.len(),
             1,
@@ -1917,7 +1969,7 @@ mod tests {
             row("user", "thanks", "2026-11-21T00:00:08Z"),
         ]
         .join("\n");
-        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None);
+        let out = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns());
         let [first, second, _] = out.items.as_slice() else {
             panic!("three items: {:?}", out.items);
         };
@@ -2173,5 +2225,115 @@ mod tests {
         assert_eq!(after.get("s-b"), before.get("s-b"), "s-b did not grow");
         assert!(after.get("s-a") > before.get("s-a"), "s-a advanced");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn no_spawns() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    /// A session the spawn registry names with a parent edge seeds its first
+    /// user row: the lead's dispatch prompt opens no item, and a later
+    /// genuine typed turn in the same session still opens one. A session
+    /// with no parent edge keeps its first turn.
+    #[test]
+    fn spawned_session_first_dispatch_prompt_opens_no_item() {
+        let raw = [
+            row(
+                "user",
+                "Run the slash command /fno:target x-9 now. Deliverable: a green PR.",
+                "2026-10-27T00:00:00Z",
+            ),
+            assistant_row("On it.", "2026-10-27T00:00:01Z"),
+            row("user", "and the second thing", "2026-10-27T00:00:02Z"),
+            assistant_row("Answered.", "2026-10-27T00:00:03Z"),
+        ]
+        .join("\n");
+        let spawned: HashSet<String> = ["spawned-sid".to_string()].into_iter().collect();
+        let items = walk(
+            &raw,
+            0,
+            0,
+            &BusIndex::empty(),
+            "spawned-sid",
+            None,
+            &spawned,
+        )
+        .items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].typed_text, "and the second thing");
+        let items = walk(
+            &raw,
+            0,
+            0,
+            &BusIndex::empty(),
+            "plain-sid",
+            None,
+            &no_spawns(),
+        )
+        .items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].typed_text,
+            "Run the slash command /fno:target x-9 now. Deliverable: a green PR."
+        );
+    }
+
+    /// A resumed walk never re-seeds: the trailing item of a spawned session
+    /// survives the suffix walk and its reply grows in place.
+    #[test]
+    fn spawned_session_resume_keeps_its_tail() {
+        let file = temp_transcript("spawned-resume.jsonl");
+        let part1 = [
+            row(
+                "user",
+                "Run the slash command /fno:target x-9 now.",
+                "2026-10-27T00:00:00Z",
+            ),
+            assistant_row("On it.", "2026-10-27T00:00:01Z"),
+            row("user", "second question", "2026-10-27T00:00:02Z"),
+        ]
+        .join("\n");
+        std::fs::write(&file, format!("{part1}\n")).expect("write part 1");
+        let mut store = YouStore::open(PathBuf::from("/dev/null"), false);
+        let spawned: HashSet<String> = ["s1".to_string()].into_iter().collect();
+        store.with_spawned(spawned);
+        let items = store.advance(&file, "s1", &BusIndex::empty());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].typed_text, "second question");
+
+        let mut text = std::fs::read_to_string(&file).expect("read");
+        text.push_str(&assistant_row("Second answer.", "2026-10-27T00:00:03Z"));
+        text.push('\n');
+        std::fs::write(&file, &text).expect("write part 2");
+        let items = store.advance(&file, "s1", &BusIndex::empty());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].typed_text, "second question");
+        assert_eq!(items[0].reply_text, "Second answer.");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A daemon restart notice is machine input: it opens no item, closes
+    /// the open span, and the reply written after it joins no item.
+    #[test]
+    fn daemon_restart_notice_opens_no_item() {
+        let raw = [
+            row("user", "before the notice", "2026-10-27T00:00:00Z"),
+            assistant_row("Working.", "2026-10-27T00:00:01Z"),
+            row(
+                "user",
+                "The claude daemon restarted to fix DNS. Continue your work from where you stopped.",
+                "2026-10-27T00:00:02Z",
+            ),
+            assistant_row("Continuing.", "2026-10-27T00:00:03Z"),
+            row("user", "and a real ask", "2026-10-27T00:00:04Z"),
+            assistant_row("Answered.", "2026-10-27T00:00:05Z"),
+        ]
+        .join("\n");
+        let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns()).items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].typed_text, "before the notice");
+        assert_eq!(items[0].reply_text, "Working.");
+        assert_eq!(items[1].typed_text, "and a real ask");
+        assert_eq!(items[1].reply_text, "Answered.");
     }
 }
