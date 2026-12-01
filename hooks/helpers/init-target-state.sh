@@ -944,9 +944,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
       _PP_WIPE="session_mismatch"
     fi
     if [[ -n "$_PP_WIPE" ]]; then
-      command -p rm -f "$PENDING_PLAN" 2>/dev/null \
-        || /bin/rm -f "$PENDING_PLAN" 2>/dev/null \
-        || _srm -f "$PENDING_PLAN" 2>/dev/null || true
+      _srm -f "$PENDING_PLAN" 2>/dev/null || true
       if [[ ! -f "$PENDING_PLAN" ]]; then
         echo "target: init: removed stale .pending-plan.md ($_PP_WIPE)" >&2
       else
