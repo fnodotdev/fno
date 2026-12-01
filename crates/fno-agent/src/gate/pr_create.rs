@@ -436,6 +436,27 @@ fn owners_gate_refusal(a: &Args) -> Option<i32> {
     }
 }
 
+/// The scoped test-delta gate for the create leg: the same table the guards
+/// workflow reads in CI, refused before the PR opens so an over-cap scope
+/// costs a local retry instead of a CI round. A diff read failure is exit
+/// 2 (transport, never a refusal), matching the owners gate.
+fn scoped_delta_refusal(a: &Args) -> Option<i32> {
+    let base = crate::pr_body_check::base_ref(&a.base);
+    match crate::test_delta::scoped_gate("git", &a.cwd, &base, &a.head) {
+        Ok(()) => None,
+        Err(
+            crate::test_delta::ShrinkGate::OverCap(msg) | crate::test_delta::ShrinkGate::Table(msg),
+        ) => {
+            eprintln!("pr-create: REFUSED: {msg}");
+            Some(5)
+        }
+        Err(crate::test_delta::ShrinkGate::Diff(msg)) => {
+            eprintln!("pr-create: could not read the scope delta: {msg}");
+            Some(2)
+        }
+    }
+}
+
 /// The open unknowns in a plan: each unchecked `- [ ]` line under its
 /// `## Unknowns` heading, up to the next `#` or `##` heading. A `###`
 /// subheading stays inside the section. A plan with no such section has none,
@@ -1125,6 +1146,9 @@ fn run(a: &Args, gh: Gh) -> i32 {
                     return code;
                 }
             }
+            if let Some(code) = scoped_delta_refusal(&a) {
+                return code;
+            }
             if let Some(code) = unknowns_gate_refusal(&a) {
                 return code;
             }
@@ -1321,6 +1345,7 @@ mod tests {
         a_body_that_closes_a_node_and_defers_part_of_it_refuses();
         a_second_branch_editing_one_file_refuses_and_names_the_first();
         a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2();
+        the_scoped_scope_refusal_fires_before_the_pr_opens();
     }
 
     fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
@@ -1518,5 +1543,69 @@ mod tests {
 
     fn json_array(items: Vec<Value>) -> String {
         Value::Array(items).to_string()
+    }
+
+    fn the_scoped_scope_refusal_fires_before_the_pr_opens() {
+        // The table the guards workflow reads refuses the create leg before
+        // gh matters: an over-cap add exits 5, and the same branch without
+        // the table creates cleanly.
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "core.hooksPath="])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
+        std::fs::create_dir_all(dir.path().join("docs/test-audit")).unwrap();
+        std::fs::write(
+            dir.path().join("docs/test-audit/scopes.tsv"),
+            "key\tpath_regex\texclude_regex\tmax_net\nS\tlib\\.rs\t-\t0\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "#[test]\nfn kept() {}\n").unwrap();
+        git(&["add", "lib.rs", "docs"]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "feature/scope"]);
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "#[test]\nfn kept() {}\n#[test]\nfn fresh() {}\n",
+        )
+        .unwrap();
+        git(&["add", "lib.rs"]);
+        git(&["commit", "-q", "-m", "feat: one over the cap"]);
+        let a = Args {
+            title: "feat: the scope subject".into(),
+            body_file: String::new(),
+            base: "main".into(),
+            not_duplicates: vec![],
+            check_only: true,
+            cwd: dir.path().to_path_buf(),
+            head: "HEAD".into(),
+            bound_branch: None,
+        };
+        let clean = |path: &str| {
+            assert!(path.contains("/pulls?state=open"));
+            Ok("[]".to_string())
+        };
+        assert_eq!(scoped_delta_refusal(&a), Some(5));
+        assert_eq!(run(&a, &clean), 5);
+        // The same branch with no table in the tree runs the create leg
+        // gate-free: no table is no scoped gate, so check-only reaches its
+        // clean exit.
+        std::fs::remove_file(dir.path().join("docs/test-audit/scopes.tsv")).unwrap();
+        assert_eq!(scoped_delta_refusal(&a), None);
+        assert_eq!(run(&a, &clean), 0);
     }
 }

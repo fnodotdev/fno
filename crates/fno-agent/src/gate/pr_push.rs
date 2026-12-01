@@ -1692,6 +1692,27 @@ pub fn run_push(argv: &[String]) -> i32 {
         }
     }
 
+    // (5d) The scoped test-delta gate, the same `--scopes
+    // docs/test-audit/scopes.tsv` table the guards workflow reads in CI.
+    // Scope G3 caps net additions at 0 over plan/lead/review/pr_/eval
+    // paths, so a branch that adds such a test passes the unscoped cap and
+    // dies only in CI without this. A malformed table refuses too: a cap
+    // that cannot be read is never read as no cap, and CI would refuse the
+    // same branch one full round later.
+    if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
+        match gate {
+            crate::test_delta::ShrinkGate::OverCap(msg)
+            | crate::test_delta::ShrinkGate::Table(msg) => {
+                eprintln!("pr-push: refusing: {msg}");
+                return 3;
+            }
+            crate::test_delta::ShrinkGate::Diff(msg) => {
+                eprintln!("pr-push: could not read the scope delta ({msg}); nothing pushed");
+                return 4;
+            }
+        }
+    }
+
     // (6) The fetched remote head of the TARGET branch, read BEFORE
     // preflight: a doomed push must not first spend a rehearsal of up to an
     // hour. This is the head both the lease and the in-flight read pin to;
@@ -2229,5 +2250,65 @@ exit 1
             .map(str::to_string);
             assert_eq!(run_push(&argv), expected);
         }
+
+        // Scoped-gate wiring: with the table present, the push of a +1 head
+        // refuses even though the config knob is unset. The scoped gate is
+        // the CI table read (G3 caps net adds at 0 over plan/lead/review/
+        // pr_/eval paths), so a branch that adds such a test passes the
+        // unscoped cap and dies only in CI without this.
+        let dir = tempfile::tempdir().unwrap();
+        let (_origin, work) = push_repo(
+            dir.path(),
+            "#[test]\nfn kept_case() {}\n",
+            "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+        );
+        let scope_dir = std::path::Path::new(&work).join("docs/test-audit");
+        std::fs::create_dir_all(&scope_dir).unwrap();
+        std::fs::write(
+            scope_dir.join("scopes.tsv"),
+            "key\tpath_regex\texclude_regex\tmax_net\nS\tlib\\.rs\t-\t0\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "core.hooksPath="])
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["add", "docs"]);
+        git(&["commit", "-q", "-m", "table"]);
+        let argv = [
+            "--cwd",
+            work.as_str(),
+            "--no-preflight",
+            "--stamps-dir",
+            dir.path().join("scoped-stamps").to_str().unwrap(),
+        ]
+        .map(str::to_string);
+        assert_eq!(run_push(&argv), 3);
+        // Paying the scope (net 0) lets the same branch push.
+        std::fs::write(
+            std::path::Path::new(&work).join("lib.rs"),
+            "#[test]\nfn kept_case() {}\n",
+        )
+        .unwrap();
+        git(&["add", "lib.rs"]);
+        git(&["commit", "-q", "-m", "feat: pay the scope"]);
+        let argv = [
+            "--cwd",
+            work.as_str(),
+            "--no-preflight",
+            "--stamps-dir",
+            dir.path().join("second-scoped-stamps").to_str().unwrap(),
+        ]
+        .map(str::to_string);
+        assert_eq!(run_push(&argv), 0);
     }
 }

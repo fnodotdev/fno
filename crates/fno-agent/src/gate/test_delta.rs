@@ -206,17 +206,40 @@ fn parse_scopes(text: &str) -> Result<Vec<Scope>, ScopeTableError> {
     Ok(scopes)
 }
 
+/// One scope key's net over the diff, with the files whose added
+/// declarations landed in it. A refusal names them: a path rule matches
+/// substrings (`pr_`, `eval`) a worker cannot see from the key alone, and
+/// the file list is what the worker edits to pay the cap.
+struct ScopeNet {
+    key: String,
+    net: i64,
+    cap: Option<i64>,
+    add_files: Vec<String>,
+}
+
 /// Net declarations per scope key, in table order, over a unified=0 diff.
-fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<(String, i64, Option<i64>)> {
-    let mut nets: Vec<(String, i64, Option<i64>)> = Vec::new();
+/// Repeated keys share one net; adds attribute to the `+++ b/` path.
+fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<ScopeNet> {
+    let mut nets: Vec<ScopeNet> = Vec::new();
     for scope in scopes {
-        if !nets.iter().any(|(key, _, _)| key == &scope.key) {
-            nets.push((scope.key.clone(), 0, scope.cap));
+        if !nets.iter().any(|n| n.key == scope.key) {
+            nets.push(ScopeNet {
+                key: scope.key.clone(),
+                net: 0,
+                cap: scope.cap,
+                add_files: Vec::new(),
+            });
         }
     }
     let mut owner: Option<usize> = None;
     let mut ext = "";
+    let mut file = "";
     for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            if path != "/dev/null" {
+                file = path;
+            }
+        }
         if let Some(path) = line
             .strip_prefix("--- a/")
             .or_else(|| line.strip_prefix("+++ b/"))
@@ -227,7 +250,7 @@ fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<(String, i64, Option<i64>)> {
                 .find(|s| {
                     s.path.is_match(path) && !s.exclude.as_ref().is_some_and(|x| x.is_match(path))
                 })
-                .and_then(|s| nets.iter().position(|(key, _, _)| key == &s.key));
+                .and_then(|s| nets.iter().position(|n| n.key == s.key));
             continue;
         }
         let (step, source) = match line.as_bytes().first() {
@@ -237,20 +260,46 @@ fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<(String, i64, Option<i64>)> {
         };
         if let Some(entry) = owner.and_then(|i| nets.get_mut(i)) {
             if declaration_bucket(ext, source.trim_start()).is_some() {
-                entry.1 += step;
+                entry.net += step;
+                if step == 1 && entry.add_files.last().map(String::as_str) != Some(file) {
+                    entry.add_files.push(file.to_string());
+                }
             }
         }
+    }
+    for entry in &mut nets {
+        entry.add_files.sort();
+        entry.add_files.dedup();
     }
     nets
 }
 
-fn scope_markdown(nets: &[(String, i64, Option<i64>)]) -> String {
+fn scope_markdown(nets: &[ScopeNet]) -> String {
     let mut out = String::from("| Scope | Net | Cap |\n|---|---:|---:|");
-    for (key, net, cap) in nets {
-        let cap = cap.map_or("-".to_string(), |c| c.to_string());
-        out.push_str(&format!("\n| {key} | {net:+} | {cap} |"));
+    for net in nets {
+        let cap = net.cap.map_or("-".to_string(), |c| c.to_string());
+        out.push_str(&format!("\n| {} | {:+} | {} |", net.key, net.net, cap));
     }
     out
+}
+
+/// One over-cap refusal line, shared by the CLI and the doors: names the
+/// scope, the cap, and the files that added into it.
+fn scope_refusal_line(net: &ScopeNet, base: &str) -> String {
+    let files = if net.add_files.is_empty() {
+        String::new()
+    } else {
+        format!(" Added into {}: {}.", net.key, net.add_files.join(", "))
+    };
+    format!(
+        "scope {} nets {:+} test declarations against {}, over its cap {}. Pay for each new test by deleting one in {} that guards no contract of its own.{}",
+        net.key,
+        net.net,
+        base,
+        net.cap.map_or_else(String::new, |c| c.to_string()),
+        net.key,
+        files
+    )
 }
 
 pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, String> {
@@ -275,6 +324,9 @@ pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, Stri
 #[derive(Debug, PartialEq, Eq)]
 pub enum ShrinkGate {
     OverCap(String),
+    /// The scope table itself is malformed: a cap that cannot be read is
+    /// never read as no cap, and CI would refuse the same branch later.
+    Table(String),
     Diff(String),
 }
 
@@ -343,6 +395,54 @@ pub fn shrink_only_gate(
         )));
     }
     Ok(())
+}
+
+/// The scope table the push and create doors read; the guards workflow
+/// passes the same path to `--scopes`.
+const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
+
+/// The scoped test-delta gate the push and create doors share with CI: nets
+/// per scope over the committed `{base}...{head}` diff, refused when a scope
+/// exceeds its cap (`docs/test-audit/scopes.tsv`). A repo with no table
+/// never opted in, so the gate is absent there. A malformed table refuses:
+/// a cap that cannot be read is never read as no cap, and CI would refuse
+/// the same branch one full round later. The refusal carries the scope
+/// table and the files that added into the over-cap scope.
+pub fn scoped_gate(git_bin: &str, dir: &Path, base: &str, head: &str) -> Result<(), ShrinkGate> {
+    let table = dir.join(SCOPES_TABLE);
+    let text = match std::fs::read_to_string(&table) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(ShrinkGate::Diff(format!(
+                "cannot read {}: {err}",
+                table.display()
+            )))
+        }
+    };
+    let scopes = parse_scopes(&text).map_err(|err| {
+        ShrinkGate::Table(format!(
+            "scope table {} refused: {err}. Fix the table, then retry: the guards workflow reads the same file and would refuse this branch in CI.",
+            table.display()
+        ))
+    })?;
+    let diff = diff_range(git_bin, dir, &format!("{base}...{head}")).map_err(ShrinkGate::Diff)?;
+    let nets = scope_nets(&diff, &scopes);
+    let over: Vec<&ScopeNet> = nets
+        .iter()
+        .filter(|n| n.cap.is_some_and(|cap| n.net > cap))
+        .collect();
+    if over.is_empty() {
+        return Ok(());
+    }
+    let mut message = over
+        .iter()
+        .map(|net| scope_refusal_line(net, base))
+        .collect::<Vec<_>>()
+        .join("\n");
+    message.push('\n');
+    message.push_str(&scope_markdown(&nets));
+    Err(ShrinkGate::OverCap(message))
 }
 
 /// `fno-agent test-delta --base <ref>` prints test declaration changes on
@@ -419,11 +519,9 @@ pub fn run_test_delta(args: &[String]) -> i32 {
     if let Some(scopes) = scopes {
         let nets = scope_nets(&diff, &scopes);
         println!("{}", scope_markdown(&nets));
-        for (key, net, cap) in &nets {
-            if let Some(cap) = cap.filter(|cap| net > cap) {
-                eprintln!(
-                    "test-delta: scope {key} nets {net:+} test declarations against {base}, over its cap {cap}. Pay for each new test by deleting one in {key} that guards no contract of its own."
-                );
+        for net in &nets {
+            if net.cap.is_some_and(|cap| net.net > cap) {
+                eprintln!("test-delta: {}", scope_refusal_line(net, base));
                 refused = true;
             }
         }
@@ -741,6 +839,7 @@ mod tests {
         checks_census_paths_touches_and_cuts();
         checks_owner_mapping_report_and_gate();
         checks_scope_caps();
+        checks_scoped_gate();
     }
 
     fn checks_scope_caps() {
@@ -756,8 +855,15 @@ mod tests {
         let add = "+++ b/crates/a/src/review.rs\n+#[test]\n\
             +++ b/crates/fno/src/review.rs\n+#[test]\n";
         let nets = scope_nets(add, &scopes);
-        assert_eq!(nets.first(), Some(&("G4".to_string(), 1, None)));
-        assert_eq!(nets.get(2), Some(&("G3".to_string(), 1, Some(0))));
+        assert_eq!(
+            nets.first().map(|n| (&n.key, n.net, n.cap)),
+            Some((&"G4".to_string(), 1, None))
+        );
+        let g3 = &nets[2];
+        assert_eq!((g3.key.as_str(), g3.net, g3.cap), ("G3", 1, Some(0)));
+        // The refusal names the file that added into the scope: a path rule
+        // matches substrings (`review`) a worker cannot see from the key.
+        assert_eq!(g3.add_files, vec!["crates/a/src/review.rs"]);
         assert!(scope_markdown(&nets).contains("| G3 | +1 | 0 |"));
         // A cut in the same scope pays for the add; a deleted file counts
         // under its `--- a/` path; an uncapped scope may grow.
@@ -765,8 +871,11 @@ mod tests {
             --- a/crates/a/src/merge.rs\n+++ /dev/null\n-#[test]\n-#[test]\n\
             +++ b/crates/a/src/spawn.rs\n+#[test]\n";
         let nets = scope_nets(paid, &scopes);
-        assert_eq!(nets.get(2).map(|n| n.1), Some(-1));
-        assert_eq!(nets.get(3), Some(&("G2".to_string(), 1, None)));
+        assert_eq!(nets.get(2).map(|n| n.net), Some(-1));
+        assert_eq!(
+            nets.get(3).map(|n| (&n.key, n.net, n.cap)),
+            Some((&"G2".to_string(), 1, None))
+        );
         // A bad row refuses the whole table rather than reading as no cap.
         let err = parse_scopes("G3\treview\t-\tnone\n").err().unwrap();
         assert_eq!(err.line, 1);
@@ -774,6 +883,96 @@ mod tests {
         assert!(parse_scopes("# only comments\n").is_err());
         let err = parse_scopes("G1\ta\t-\t-\nG1\tb\t-\t3\n").err().unwrap();
         assert_eq!(err.line, 2);
+    }
+
+    /// The door-level scoped gate: a cap-0 scope refuses an added test under
+    /// it, naming the file and the table; no table is no gate; a malformed
+    /// table is its own refusal; a paid branch passes.
+    fn checks_scoped_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "core.hooksPath="])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.path().join("lib.rs"), "#[test]\nfn kept() {}\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("docs/test-audit")).unwrap();
+        std::fs::write(
+            dir.path().join(SCOPES_TABLE),
+            "key\tpath_regex\texclude_regex\tmax_net\nT3\tlib\\.rs\t-\t0\n",
+        )
+        .unwrap();
+        git(&["add", "lib.rs", "docs"]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "feature/scope"]);
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "#[test]\nfn kept() {}\n#[test]\nfn fresh() {}\n",
+        )
+        .unwrap();
+        git(&["add", "lib.rs"]);
+        git(&["commit", "-q", "-m", "feat: one over the cap"]);
+        let work = dir.path();
+        let err = match scoped_gate("git", work, "main", "HEAD") {
+            Err(ShrinkGate::OverCap(msg)) => msg,
+            other => panic!("expected an over-cap refusal: {other:?}"),
+        };
+        assert!(err.contains("scope T3 nets +1"), "{err}");
+        assert!(err.contains("Added into T3: lib.rs"), "{err}");
+        assert!(err.contains("| T3 | +1 | 0 |"), "{err}");
+        // A cut paying for the add lets the same branch through.
+        std::fs::write(dir.path().join("lib.rs"), "#[test]\nfn fresh() {}\n").unwrap();
+        git(&["add", "lib.rs"]);
+        git(&["commit", "-q", "-m", "feat: pay for the add"]);
+        assert_eq!(scoped_gate("git", work, "main", "HEAD"), Ok(()));
+        // A malformed table is its own refusal, never a silent no-cap.
+        std::fs::write(dir.path().join(SCOPES_TABLE), "broken row\n").unwrap();
+        assert!(matches!(
+            scoped_gate("git", work, "main", "HEAD"),
+            Err(ShrinkGate::Table(_))
+        ));
+        // No table in the repo, no gate: a repo that never opted in adds
+        // tests freely through the doors.
+        let plain = tempfile::tempdir().unwrap();
+        let plain_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "core.hooksPath="])
+                .args(args)
+                .current_dir(plain.path())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        plain_git(&["init", "-q", "-b", "main"]);
+        plain_git(&["config", "user.email", "t@example.com"]);
+        plain_git(&["config", "user.name", "t"]);
+        std::fs::write(plain.path().join("lib.rs"), "#[test]\nfn kept() {}\n").unwrap();
+        plain_git(&["add", "lib.rs"]);
+        plain_git(&["commit", "-q", "-m", "base"]);
+        plain_git(&["checkout", "-q", "-b", "feature/scope"]);
+        std::fs::write(
+            plain.path().join("lib.rs"),
+            "#[test]\nfn kept() {}\n#[test]\nfn fresh() {}\n",
+        )
+        .unwrap();
+        plain_git(&["add", "lib.rs"]);
+        plain_git(&["commit", "-q", "-m", "feat: one over the cap"]);
+        assert_eq!(scoped_gate("git", plain.path(), "main", "HEAD"), Ok(()));
     }
 
     fn checks_census_paths_touches_and_cuts() {
