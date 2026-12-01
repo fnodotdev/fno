@@ -1182,7 +1182,10 @@ fn prepare_fixture_tree(
     task_id: &str,
     sha: &str,
 ) -> bool {
-    let _ = std::fs::create_dir_all(base);
+    if std::fs::create_dir_all(base).is_err() {
+        // No base, no fixture: the run falls back to the disposable tree.
+        return false;
+    }
     let mut prepared = false;
     if dir.join(".git").exists() {
         prepared = git_in(dir, &["reset", "--hard", sha]).is_ok();
@@ -1225,7 +1228,9 @@ fn prepare_fixture_tree(
     if !prepared {
         return false;
     }
-    let _ = git_in(dir, &["clean", "-fd"]);
+    // Junk removal is best-effort: a failed clean leaves junk files, the
+    // grade stays honest, and the next prepare retries.
+    drop(git_in(dir, &["clean", "-fd"]));
     let _ = std::fs::write(dir.join(".fno-evals-tree"), "persistent evals fixture\n");
     prune_stale_fixtures(repo_root, base, dir, task_id);
     true
