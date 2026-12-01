@@ -1199,8 +1199,8 @@ fn prepare_fixture_tree(
             .arg(dir)
             .arg(sha)
             .current_dir(repo_root)
-            .status()
-            .map(|s| s.success())
+            .output()
+            .map(|o| o.status.success())
             .unwrap_or(false);
         if !prepared {
             // Stale registration or junk left at the path: prune and clear,
@@ -1208,15 +1208,17 @@ fn prepare_fixture_tree(
             let _ = std::process::Command::new("git")
                 .args(["worktree", "prune"])
                 .current_dir(repo_root)
-                .status();
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
             let _ = std::fs::remove_dir_all(dir);
             prepared = std::process::Command::new("git")
                 .args(["worktree", "add", "--detach"])
                 .arg(dir)
                 .arg(sha)
                 .current_dir(repo_root)
-                .status()
-                .map(|s| s.success())
+                .output()
+                .map(|o| o.status.success())
                 .unwrap_or(false);
         }
     }
