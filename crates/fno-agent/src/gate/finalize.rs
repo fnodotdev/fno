@@ -1400,7 +1400,15 @@ pub(crate) fn resolve_handoffs_dir(
     if !vault_write_is_temp_stray(home, cwd) {
         if let Some(vault) = resolve_obsidian_vault(&candidates) {
             if let Some(vroot) = resolve_vault_root(&vault, home) {
-                return vroot.join("internal").join(&project).join("handoffs");
+                // A cwd inside `internal/<owner>/` names its project even with
+                // no id declared; the basename would name a subfolder instead.
+                let declared = read_project_id(&cwd.join(".fno/config.toml")).is_some()
+                    || home.is_some_and(|h| read_project_id(&h.join(".fno/config.toml")).is_some());
+                let vault_project = match crate::escalation::classify_vault_cwd(&vroot, cwd) {
+                    crate::escalation::VaultCwd::Owned(owner) if !declared => owner,
+                    _ => project.clone(),
+                };
+                return vroot.join("internal").join(vault_project).join("handoffs");
             }
         }
     }
@@ -3308,6 +3316,49 @@ mod tests {
             declared,
             home.join("myvault/internal/demo/handoffs"),
             "a declared project id keeps the vault branch"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_handoffs_dir_names_the_vault_owner_of_a_cwd_inside_it() {
+        let _lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _pins = [
+            crate::claims::EnvVarGuard::unset("HANDOFFS_DIR"),
+            crate::claims::EnvVarGuard::unset("FNO_STATE_DIR"),
+            crate::claims::EnvVarGuard::unset("FNO_CONFIG"),
+        ];
+        // A bare vault name anchors at home, and a cwd under internal/<owner>/
+        // writes to that owner's folder, not to a folder named after the cwd.
+        let dir = std::env::temp_dir().join(format!("fin-hd-owner-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let cwd = home.join("myvault/internal/ownerproj/sub");
+        let _ = fs::create_dir_all(&cwd);
+        write_settings(&home, "[obsidian]\nenabled = true\nvault = \"myvault\"\n");
+        // A remote names another project; the vault folder still owns the cwd.
+        let _ = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&cwd)
+            .status();
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&cwd)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:acme/otherrepo.git",
+            ])
+            .status();
+        let got = resolve_handoffs_dir(None, None, &cwd, Some(&home));
+        assert_eq!(
+            got,
+            home.join("myvault/internal/ownerproj/handoffs"),
+            "a cwd inside internal/<owner>/ resolves to that owner"
         );
         let _ = fs::remove_dir_all(&dir);
     }
