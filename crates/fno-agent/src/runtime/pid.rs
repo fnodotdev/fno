@@ -427,7 +427,7 @@ impl Pid {
         }
         let filled = written as usize / fdinfo_size;
         for fd in &fds[..filled] {
-            if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE as libc::c_uint {
                 continue;
             }
             // The per-fd read is `proc_pidfdinfo`, not `proc_pidinfo`: the
@@ -514,7 +514,7 @@ impl Pid {
         }
         let filled = written as usize / fdinfo_size;
         for fd in &fds[..filled] {
-            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as libc::c_uint {
                 continue;
             }
             // sys/proc_info.h fd-level selector; the libc crate names the
