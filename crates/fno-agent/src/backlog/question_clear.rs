@@ -50,6 +50,15 @@ mod tests {
         })
     }
 
+    fn ask_with_session(qid: &str, asker: &str, session_id: &str) -> Value {
+        let mut ask = ask_from(qid, asker, "which lane?");
+        ask.get_mut("data")
+            .and_then(Value::as_object_mut)
+            .expect("ask_from builds a data object")
+            .insert("session_id".to_string(), json!(session_id));
+        ask
+    }
+
     fn decision(qid: &str, decision_id: &str, answer: &str) -> Value {
         json!({
             "ts": "2026-09-23T00:01:00Z",
@@ -501,8 +510,7 @@ mod tests {
         let full_session = "01a0cbdd-baed-4482-9135-37ba1cb0f0d2";
         let tmp = tempfile::tempdir().unwrap();
         let mut req = request(&tmp, "q-own-handle", None);
-        let mut ask = ask_from("q-own-handle", "01a0cbdd", "which lane?");
-        ask["data"]["session_id"] = json!(full_session);
+        let ask = ask_with_session("q-own-handle", "01a0cbdd", full_session);
         req.closed_by = Some("01a0cbdd".to_string());
         req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
         seed_question(&req, &ask);
@@ -513,8 +521,7 @@ mod tests {
         // (c3) A closer carrying the full session id withdraws too.
         let tmp = tempfile::tempdir().unwrap();
         let mut req = request(&tmp, "q-own-session", None);
-        let mut ask = ask_from("q-own-session", "01a0cbdd", "which lane?");
-        ask["data"]["session_id"] = json!(full_session);
+        let ask = ask_with_session("q-own-session", "01a0cbdd", full_session);
         req.closed_by = Some(full_session.to_string());
         req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
         seed_question(&req, &ask);
@@ -525,8 +532,7 @@ mod tests {
         // (c4) Another session's id still cannot withdraw the ask.
         let tmp = tempfile::tempdir().unwrap();
         let mut req = request(&tmp, "q-own-other", None);
-        let mut ask = ask_from("q-own-other", "01a0cbdd", "which lane?");
-        ask["data"]["session_id"] = json!(full_session);
+        let ask = ask_with_session("q-own-other", "01a0cbdd", full_session);
         req.closed_by = Some("99990000-0000-4000-8000-000000000009".to_string());
         req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
         seed_question(&req, &ask);
