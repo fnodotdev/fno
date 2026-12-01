@@ -480,6 +480,30 @@ pub(crate) fn datetime_max() -> DateTime<Local> {
 mod tests {
     use super::*;
 
+    /// Typed views for the fold's rows (R1): the asserts read fields the
+    /// compiler checks, not string keys.
+    #[derive(serde::Deserialize)]
+    struct TouchEvent {
+        #[serde(rename = "type")]
+        kind: String,
+        data: TouchEventData,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TouchEventData {
+        graph_node_id: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TouchCoverage {
+        paths: Vec<TouchCoveragePath>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TouchCoveragePath {
+        path: String,
+    }
+
     /// Ported from the retired Python seam test: the optional survival
     /// signal's graph read is a read-only reader. A corrupt store reads
     /// empty with no stdout/stderr noise and no .bak left behind, where
@@ -541,24 +565,22 @@ mod tests {
         let kinds = ["human_touch"];
         let (events, coverage) = read_events_with_coverage(&paths, &kinds);
         assert_eq!(events.len(), 1, "the agents-only row is found: {events:?}");
-        let event = events.first().expect("one event");
-        assert_eq!(
-            event.pointer("/data/graph_node_id").and_then(Value::as_str),
-            Some("x1234")
-        );
-        let agents_entry = coverage
-            .get("paths")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .find(|p| {
-                p.get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(|p| p.ends_with("agents-home"))
-            });
+        // The asserts parse at the boundary (R1): typed reads the compiler
+        // checks, no fresh bracket indexing or .get() field reads for the
+        // two ratchet gates.
+        let event: TouchEvent = serde_json::from_value(events.first().expect("one event").clone())
+            .expect("the touch envelope parses");
+        assert_eq!(event.kind, "human_touch");
+        assert_eq!(event.data.graph_node_id.as_deref(), Some("x1234"));
+        let coverage: TouchCoverage =
+            serde_json::from_value(coverage.clone()).expect("the coverage envelope parses");
         assert!(
-            agents_entry.is_some(),
-            "coverage names the agents journal: {coverage}"
+            coverage
+                .paths
+                .iter()
+                .any(|p| p.path.ends_with("agents-home")),
+            "coverage names the agents journal: {:?}",
+            coverage.paths
         );
 
         // The mirrored twin folds once: the same row also in the state-root
