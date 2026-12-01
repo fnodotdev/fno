@@ -15,7 +15,9 @@
 //! gate task of its seat becomes the baseline of that seat, and it is compared to
 //! that seat's one before. A cohort that graded only part of the set is no
 //! baseline: it retries the same day, then falls back. A regression files a
-//! node, so a route change that breaks a golden reaches the backlog.
+//! node, so a route change that breaks a golden reaches the backlog; a call
+//! the older baseline's own unstable window cannot prove reads withheld in
+//! the note instead of a node.
 //!
 //! **Head leg.** An open same-repo PR whose head touches a gated path gets a
 //! pending `evals/gate` status, then one run of the `gate` goldens at that
@@ -1673,17 +1675,19 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         p.state_dir.join(format!("compare-{cohort}.json")),
         serde_json::to_string_pretty(&view).unwrap_or_default(),
     );
-    let failures: BTreeMap<String, String> = view["regressions"]
+    let rows = read_rows(&p.history.to_string_lossy(), None, None);
+    let (regressed, unstable): (Vec<String>, Vec<String>) = view["regressions"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|r| r["task"].as_str())
-        .map(|t| {
-            (
-                t.to_string(),
-                format!("always pass to always fail, {cohort}"),
-            )
-        })
+        .filter_map(|r| r["task"].as_str().map(str::to_string))
+        .partition(|task| {
+            let (passes, grades) = main_stability(&rows, &previous, task);
+            grades > 0 && passes == grades
+        });
+    let failures: BTreeMap<String, String> = regressed
+        .into_iter()
+        .map(|t| (t, format!("always pass to always fail, {cohort}")))
         .collect();
     let failures: BTreeMap<String, crate::evals_arm::GradedFailure> = failures
         .into_iter()
@@ -1705,7 +1709,13 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         failures,
         "The gate's main run",
     );
-    format!("main {cohort}: {count} regressed against {previous}")
+    if unstable.is_empty() {
+        return format!("main {cohort}: {count} regressed against {previous}");
+    }
+    format!(
+        "main {cohort}: {count} regressed against {previous}; withheld as unstable in {previous}: {}",
+        unstable.join(", ")
+    )
 }
 
 /// One enqueue: the disposition and the age the launch order reads. Every
@@ -2945,6 +2955,49 @@ mod tests {
         assert!(!state_dir(&w.history())
             .join(format!("compare-{cohort}.json"))
             .exists());
+
+        // Same-rev cohorts compare. The older baseline's window is 3/6, so
+        // its newest-run pass is a flake and the regression call is withheld:
+        // no failure node, and the note names the unstable side.
+        let w = World::new("crates/x.rs\n");
+        w.state(|s| s.worker.baseline = Some("old".into()));
+        w.tick(true, now);
+        let cohort = load_state(&state_dir(&w.history()))
+            .worker
+            .main_tried
+            .unwrap();
+        std::fs::create_dir_all(w.history().parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(w.history())
+            .unwrap();
+        let plan = [
+            ("old", false),
+            ("old", false),
+            ("old", false),
+            ("old", true),
+            ("old", true),
+            ("old", true),
+            (cohort.as_str(), false),
+            (cohort.as_str(), false),
+            (cohort.as_str(), false),
+        ];
+        for (c, pass) in plan {
+            let row = json!({"task_id": "g2", "tier": "capability", "pass": pass,
+                "status": "graded", "variant": "v1", "experiment_id": c, "bank_rev": "bbb"});
+            writeln!(f, "{row}").unwrap();
+        }
+        drop(f);
+        w.tick(false, now);
+        let state = load_state(&state_dir(&w.history()));
+        assert!(
+            state
+                .last_note
+                .contains("0 regressed against old; withheld as unstable in old: g2"),
+            "{}",
+            state.last_note
+        );
     }
 
     #[test]
