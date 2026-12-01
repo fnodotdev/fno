@@ -45,8 +45,10 @@ fetch_tarball() { # fetch_tarball <name> <ver> <dest>
     return 1
   fi
   if [ -n "$cache_dir" ]; then
-    mkdir -p "$cache_dir"
-    cp "$dest" "$cached"
+    # A cache-write failure must not fail the fetch: the tarball is already
+    # in dest, and the compare matters more than the cache.
+    mkdir -p "$cache_dir" 2>/dev/null && cp "$dest" "$cached" \
+      || echo "  warn: $name $ver cache write failed; comparing uncached" >&2
   fi
 }
 
