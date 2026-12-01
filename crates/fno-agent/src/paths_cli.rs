@@ -816,17 +816,34 @@ pub fn observer_reports_dir(cwd: &Path, project_id: Option<&str>) -> PathBuf {
     let owner = project_id
         .filter(|id| !id.contains('/') && !id.contains(".."))
         .unwrap_or("fno");
-    if let Ok(vault) = vault_root(cwd) {
-        return PathBuf::from(vault)
-            .join("internal")
-            .join(owner)
-            .join("observer-reports");
+    if let Some(vault) = obsidian_vault(cwd) {
+        return vault.join("internal").join(owner).join("observer-reports");
     }
     let state = state_dir_resolved(cwd)
         .ok()
         .filter(|d| d.is_absolute())
         .unwrap_or_else(|| crate::decision_index::default_state_path(""));
     crate::state_layout::place(&state, "observer-reports").join(owner)
+}
+
+/// The Obsidian vault root from config (`obsidian.enabled` + `obsidian.vault`).
+/// `$VAR` and `~` expand as before. A bare name anchors at HOME, the same rule
+/// `plans_path::vault_root` applies, so it never resolves against the cwd.
+fn obsidian_vault(cwd: &Path) -> Option<PathBuf> {
+    let enabled = live_lookup(cwd, &["obsidian", "enabled"])
+        .and_then(|r| r.ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let vault = cfg_str(cwd, &["obsidian", "vault"])?;
+    let expanded = crate::plans_path::expanduser(&crate::plans_path::expandvars(&vault));
+    if expanded.is_absolute() {
+        return Some(expanded);
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(expanded))
 }
 
 /// One `paths.<key>` override value, the shape Python's emitter shares for
@@ -1600,6 +1617,25 @@ mod tests {
         assert!(
             got.is_absolute(),
             "a bare vault never resolves against the cwd"
+        );
+    }
+
+    #[test]
+    fn observer_reports_dir_expands_a_home_relative_vault() {
+        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("fno-obs-env-home-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let fx = LiveFx::new(
+            "obsenv",
+            "[obsidian]\nenabled = true\nvault = \"$HOME/c3po\"\n",
+        );
+        let mut pins = fx.pins();
+        pins.push(("HOME", home.display().to_string()));
+        let _env = EnvGuard::new(&pins);
+        assert_eq!(
+            observer_reports_dir(&fx.root, Some("fno")),
+            home.join("c3po/internal/fno/observer-reports"),
+            "a $HOME vault expands before it anchors"
         );
     }
 }
