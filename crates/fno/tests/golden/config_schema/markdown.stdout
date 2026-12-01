@@ -402,6 +402,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `questions.judge.batch` | int | `10` | never | Max questions the judge takes per run. |
 | `questions.judge.enabled` | bool | `false` | never | Arm the question judge: when true, judge runs read the question board and decide open questions against the law record. |
 | `questions.judge.model` | str | `sonnet` | never | DEPRECATED: the stage table (agents.profiles.question-judge.model) is the home for the judge model; this key reads as the fallback rung beneath it for one release. Migrate with `fno config set agents.profiles.question-judge.model <model>`. |
+| `debug` | bool | `false` | advanced | While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup. |
 | `schema_version` | int | `1` | never | Settings schema version; managed by fno, not hand-set. |
 | `telemetry.usage_report.enabled` | bool | `true` | advanced | Set false to force the opt-in daily usage report off, whatever consent says. Consent itself is recorded only by fno doctor telemetry on or the setup wizard. |
 | `merge.architect.enabled` | bool | `true` | advanced | Run the final architect judgment at merge time. False skips it. |

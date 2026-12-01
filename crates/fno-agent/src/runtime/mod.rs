@@ -70,6 +70,7 @@ pub mod context_window;
 pub mod convert;
 pub mod cutover;
 pub mod daemon;
+pub mod daemon_debug;
 pub mod daemon_memory;
 pub mod daemon_predecessor;
 pub mod discovered_sessions;

@@ -2242,6 +2242,15 @@
       "doc": "The /loop prompt text a lead self-injects at each check-in (default: run fno agent hq checkin, which gathers the readings, diffs the last beat, and journals lead_checkin; print 'no change' when idle)."
     },
     {
+      "path": "debug",
+      "type": "bool",
+      "default": false,
+      "tier": "advanced",
+      "question": "",
+      "default_source": "default",
+      "doc": "While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup."
+    },
+    {
       "path": "telemetry.usage_report.enabled",
       "type": "bool",
       "default": true,
