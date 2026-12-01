@@ -49,6 +49,22 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Restore cargo registry cache
+        # The dry run downloads every dependency .crate from crates.io,
+        # including the registry copies of fno-mail/fno-proto when the API
+        # check finds their versions published. Those downloads inflate the
+        # crates' public download counters on crates.io. Key the cache on
+        # the four crate lockfiles: a re-run on an unchanged lockfile
+        # downloads nothing, and a version bump misses the key exactly once
+        # before the new entry is warm.
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-crates-publish-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-crates-publish-
       - name: Publish freshness
         # The decoupled-version preflight: a crate whose tree changed while
         # its manifest still reads a version crates.io has would be skipped
