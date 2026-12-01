@@ -13,9 +13,19 @@ use std::path::PathBuf;
 
 use crate::runtime::event_store::journal_text;
 
-/// The text the leaf prints for `journal` filtered to `types`.
+/// The text the leaf prints for `journal` filtered to `types`. The store's
+/// no-store fallback answers the whole family unfiltered, so the leaf keeps
+/// only the lines whose type it was asked for, whichever path answered.
 pub fn render(journal: &std::path::Path, types: &[&str]) -> String {
     journal_text(journal, types)
+        .lines()
+        .filter(|line| {
+            types
+                .iter()
+                .any(|t| line.contains(&format!("\"type\":\"{t}\"")))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 /// CLI entry. Returns the process exit code.
