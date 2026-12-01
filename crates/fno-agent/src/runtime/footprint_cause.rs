@@ -1928,7 +1928,7 @@ fn is_fleet_binary(command: &str) -> bool {
 /// exec. The fleet instrument names it because nothing else on the machine
 /// did: on 2026-11-29 it reached 28.9 GB rss and exhausted the machine's
 /// 94 GB of swap before any reading named it. A naming row, never a gate.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FseventsdRow {
     pub pid: u32,
     pub rss_kb: u64,
