@@ -79,9 +79,12 @@ demo_world_init() { # demo_world_init <lesson-tag>
   git add README.md
   git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
     commit -q -m "demo checkout"
-  # A named remote, so the doors that resolve owner/repo from the checkout
-  # resolve demo/checkout instead of refusing the resolution itself.
-  git remote add origin https://github.com/demo/checkout.git
+  # A remote that stays on disk: a bare repo inside the world. A URL here
+  # must never name a network host - a git-level read (a worktree archive's
+  # unpushed-commit check) would dial it and hang the cast (measured
+  # 2026-11-30: the suite wedged fifteen minutes on one archive beat).
+  git init -q --bare "$DEMO_WORLD/remote.git"
+  git remote add origin "$DEMO_WORLD/remote.git"
   # The spawn launch's trust preflight reads projects[cwd].hasTrustDialogAccepted
   # out of the .claude.json the spawn resolves. Seed the world's checkout as
   # trusted under every store a launch could read, both spellings of the
