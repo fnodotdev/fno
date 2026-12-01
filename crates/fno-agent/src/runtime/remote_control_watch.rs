@@ -349,18 +349,18 @@ fn emit_one(home: &AgentsHome, state: &WatchState, outcome: PassOutcome) {
     );
     let interval = REMOTE_CONTROL_WATCH_INTERVAL_S;
     match outcome {
-        Err(detail) => {
+        PassOutcome::GatewayUnresolved => {
             crate::tick_ledger::emit_tick(
                 &journal,
                 "remote_control_watch",
                 crate::tick_ledger::SCHED_DAEMON,
                 0,
                 Some("error"),
-                Some(&detail),
+                Some("bridge host unresolved; refusing to guess presence"),
                 interval,
             );
         }
-        Ok(rows) if rows.is_empty() => {
+        PassOutcome::Rows(rows) if rows.is_empty() => {
             let watched = state
                 .present
                 .lock()
@@ -376,7 +376,7 @@ fn emit_one(home: &AgentsHome, state: &WatchState, outcome: PassOutcome) {
                 interval,
             );
         }
-        Ok(rows) => {
+        PassOutcome::Rows(rows) => {
             let load = now_load();
             for t in &rows {
                 let payload = serde_json::json!({
