@@ -222,7 +222,7 @@ mod tests {
             assert!(rest.starts_with("fno "));
         }
         let big = "x".repeat(CAP as usize);
-        std::fs::write(&path, big).unwrap();
+        std::fs::write(&path, &big).unwrap();
         note_always(&path, "fno", "after rotation");
         assert!(dir.path().join("logs/debug.log.1").exists());
         let fresh = std::fs::read_to_string(&path).unwrap();
