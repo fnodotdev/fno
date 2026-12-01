@@ -747,8 +747,14 @@ fi
 for _b in "${release_branches[@]}"; do
   [[ -n "$_b" && "$_b" != "HEAD" ]] || continue
   # Releasing the same name twice costs one no-op and says "no hold" the second
-  # time, which is cheaper than a dedup nobody reads.
+  # time, which is cheaper than a dedup nobody reads. The target-scoped second
+  # attempt mirrors the join read: a hold registered from the TARGET checkout
+  # lives in the target repo's space, which the caller-cwd release never
+  # reaches, and a hold left live reads as "review in flight" until its TTL.
   "${FNO:-fno}" do pr review-hold release --branch "$_b" >/dev/null 2>&1 || true
+  if [[ -n "$repo_root_target" ]]; then
+    (cd "$repo_root_target" && "${FNO:-fno}" do pr review-hold release --branch "$_b" >/dev/null 2>&1) || true
+  fi
 done
 
 # The one receipt: the verdict shown is the measured one on the classified

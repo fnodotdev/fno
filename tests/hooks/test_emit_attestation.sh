@@ -910,6 +910,7 @@ CR_EMITTED="$TMP/cr-attest.json"
 CR_ENV="$TMP/cr-env.txt"
 CR_ALL="$TMP/cr-all-calls.txt"
 CR_CLAIM_CALLS="$TMP/cr-claim-list-cwds.txt"
+CR_RELEASE_CWDS="$TMP/cr-release-cwds.txt"
 cat > "$TMP/fno-cr-stub" <<STUB
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "agents" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
@@ -941,6 +942,9 @@ if [[ "\${1:-}" == "doctor" && "\${2:-}" == "event" && "\${3:-}" == "emit" ]]; t
     esac
   done
   [[ "\$type" == "review_attestation" ]] && { printf '%s\\n' "\$data" > "$CR_EMITTED"; printf '%s\\n' "\${FNO_REPO_ROOT:-unset}" > "$CR_ENV"; }
+fi
+if [[ "\${1:-}" == "do" && "\${2:-}" == "pr" && "\${3:-}" == "review-hold" && "\${4:-}" == "release" ]]; then
+  printf '%s\\n' "\$PWD" >> "$CR_RELEASE_CWDS"
 fi
 printf '%s\\n' "\$*" >> "$CR_ALL"
 exit 0
@@ -978,7 +982,7 @@ grep -q "cannot record it" <<<"$CR_OUT" && pass "refusal states the non-reviewer
 # CR-3: the admit arm. The held claim supplies the invocation id (it wins over
 # the hold metadata fixture's id), the payload carries the TARGET branch, head
 # and diff, and the emit sink ran with FNO_REPO_ROOT pinned at the target.
-rm -f "$CR_EMITTED" "$CR_ENV" "$CR_ALL" "$CR_CLAIM_CALLS"
+rm -f "$CR_EMITTED" "$CR_ENV" "$CR_ALL" "$CR_CLAIM_CALLS" "$CR_RELEASE_CWDS"
 CR_RC=0
 (cd "$REPO" && env -u ANTHROPIC_MODEL -u ANTHROPIC_BASE_URL \
   CASE_CLAIMS=held FNO="$TMP/fno-cr-stub" FNO_AGENT_BIN="$TMP/fno-cr-stub" \
@@ -1004,6 +1008,9 @@ got="$(jq -r '.reviewed_file_count // ""' "$CR_EMITTED" 2>/dev/null)"
 grep -q "review-hold release --branch docs/pair-case" "$CR_ALL" \
   && pass "completion releases the TARGET hold" \
   || fail "no target-branch release: $(grep 'review-hold' "$CR_ALL" 2>/dev/null || echo none)"
+grep -qxF "$TARGET" "$CR_RELEASE_CWDS" \
+  && pass "release attempt runs with cwd at the TARGET repo (target-scope hold)" \
+  || fail "release never ran at the target cwd: $(tr '\n' ' ' < "$CR_RELEASE_CWDS" 2>/dev/null)"
 grep -q "review-hold release --branch wt/r-4" "$CR_ALL" \
   && fail "cross-repo emit released the caller's own branch hold" \
   || pass "cross-repo emit leaves the caller's own branch hold alone"
