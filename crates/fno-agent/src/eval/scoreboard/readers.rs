@@ -494,12 +494,12 @@ mod tests {
         graph_node_id: Option<String>,
     }
 
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, Debug)]
     struct TouchCoverage {
         paths: Vec<TouchCoveragePath>,
     }
 
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, Debug)]
     struct TouchCoveragePath {
         path: String,
     }
