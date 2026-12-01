@@ -26,7 +26,10 @@
 //! the selection it compares against that baseline; when it does not - no
 //! baseline yet, or one that predates a golden at the head - the head grades
 //! on its own pass rate instead, so no PR waits forever on the day's main
-//! run. A queued head reposts pending, so a re-run never keeps an older red.
+//! run. A regression call reads the baseline as stable: a golden that failed
+//! any of its newest same-day main grades reads unstable and the call is
+//! withheld, so a main-side flake cannot mark a clean head regressed. A queued
+//! head reposts pending, so a re-run never keeps an older red.
 //!
 //! The runs are detached, and the daemon arm never waits on one. A later arm tick reads
 //! the history rows, so a daemon restart loses no run. Plumbing never reads as
@@ -51,7 +54,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::evals_trend::read_rows;
+use crate::evals_trend::{is_scored, read_rows, Row};
 use crate::gate_probes::RunProbe;
 use crate::pr_status_facts::GhProbe;
 
@@ -68,6 +71,12 @@ const GATE_TAG: &str = "gate";
 const GOLDEN_TAG: &str = "golden";
 const LEAD_TAG: &str = "lead";
 pub(crate) const REPEATS: usize = 3;
+/// The main-stability window behind a regression call: the newest
+/// `2 * REPEATS` same-day main grades. The compare folds only the newest
+/// run's grades, so a golden that failed its earlier run today still reads
+/// always-pass on main; the wider window is what proves it was already
+/// flaking there. A golden under this bar cannot prove a head regressed.
+const MAIN_STABILITY_GRADES: usize = 2 * REPEATS;
 const HEAD_WORKERS: u32 = 4;
 const MAIN_WORKERS: u32 = 2;
 const HEAD_LIMIT_S: i64 = 1200;
@@ -601,9 +610,25 @@ fn gate_tasks(
         .collect()
 }
 
+/// (passes, grades) over one task's newest main-stability window. The
+/// filter matches the compare's fold: scored rows of the baseline cohort.
+fn main_stability(rows: &[Row], baseline: &str, task: &str) -> (usize, usize) {
+    let grades: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.experiment_id.as_deref() == Some(baseline) && r.task_id == task && is_scored(r)
+        })
+        .collect();
+    let newest = &grades[grades.len().saturating_sub(MAIN_STABILITY_GRADES)..];
+    (newest.iter().filter(|r| r.pass).count(), newest.len())
+}
+
 /// The status for one finished compare. Only always pass to always fail, or a
-/// missing result, is red. Everything else lists and passes.
-fn verdict(view: &Value, sha: &str) -> (&'static str, String) {
+/// missing result, is red. Everything else lists and passes. A regression
+/// whose golden failed any grade in its main-stability window was already
+/// flaking on main, so the call is withheld and the task reads unstable
+/// instead: the gate refuses a regression its baseline sample cannot prove.
+fn verdict(view: &Value, rows: &[Row], baseline: &str, sha: &str) -> (&'static str, String) {
     let names = |key: &str, keep: &dyn Fn(&Value) -> bool| -> Vec<String> {
         view[key]
             .as_array()
@@ -613,15 +638,21 @@ fn verdict(view: &Value, sha: &str) -> (&'static str, String) {
             .filter_map(|r| r["task"].as_str().map(str::to_string))
             .collect()
     };
-    let regressed = names("regressions", &|_| true);
+    let (regressed, unstable): (Vec<String>, Vec<String>) = names("regressions", &|_| true)
+        .into_iter()
+        .partition(|task| {
+            let (passes, grades) = main_stability(rows, baseline, task);
+            grades > 0 && passes == grades
+        });
     if !regressed.is_empty() {
-        return (
-            "failure",
-            format!(
-                "regressed over {REPEATS} runs: {}. Fix it or push a new head.",
-                regressed.join(", ")
-            ),
+        let mut text = format!(
+            "regressed over {REPEATS} runs: {}. Fix it or push a new head.",
+            regressed.join(", ")
         );
+        if !unstable.is_empty() {
+            text += &format!("; withheld as unstable on main: {}", unstable.join(", "));
+        }
+        return ("failure", text);
     }
     let missing = names("errors", &|r| {
         r["b"] == "error" && r["a_grades"].as_u64().unwrap_or(0) > 0
@@ -634,6 +665,12 @@ fn verdict(view: &Value, sha: &str) -> (&'static str, String) {
     let mut text = format!("0 regressed, {} now flaky", flaky.len());
     if !flaky.is_empty() {
         text += &format!(": {}", flaky.join(", "));
+    }
+    for task in &unstable {
+        let (passes, grades) = main_stability(rows, baseline, task);
+        text += &format!(
+            "; {task} unstable on main ({passes}/{grades} under the {grades}/{grades} stability bar)"
+        );
     }
     if !unmeasured.is_empty() {
         text += &format!("; {} with no baseline", unmeasured.len());
@@ -1946,7 +1983,8 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
                                         .to_string(),
                                 )
                             } else {
-                                verdict(&view, &run.sha)
+                                let rows = read_rows(&p.history.to_string_lossy(), None, None);
+                                verdict(&view, &rows, baseline, &run.sha)
                             }
                         }
                         // The covers read and the compare read the history at
@@ -2910,7 +2948,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_flake_passes_and_lists_a_new_always_fail_is_red_and_names_it() {
+    fn a_flaky_head_passes_a_stable_main_keeps_the_call_and_an_unstable_main_withholds_it() {
         let w = World::new("skills/x/SKILL.md\n");
         w.with_baseline();
         w.tick(true, Utc::now());
@@ -2929,6 +2967,23 @@ mod tests {
         let post = w.posts.borrow().last().cloned().unwrap();
         assert!(post.contains("state=failure"), "{post}");
         assert!(post.contains("regressed over 3 runs: g1"), "{post}");
+
+        // Main's newest run passed 3/3 but the day's fuller sample is 3/6: the
+        // golden was already flaking on main, so its newest-run pass proves
+        // nothing and the regression call is withheld.
+        let w = World::new("skills/x/SKILL.md\n");
+        w.with_baseline();
+        w.rows("base", "g1", [false, false, false]);
+        w.rows("base", "g1", [true, true, true]);
+        w.tick(true, Utc::now());
+        w.rows(&cohort, "g1", [false, false, false]);
+        w.tick(false, Utc::now());
+        let post = w.posts.borrow().last().cloned().unwrap();
+        assert!(post.contains("state=success"), "{post}");
+        assert!(
+            post.contains("g1 unstable on main (3/6 under the 6/6 stability bar)"),
+            "{post}"
+        );
     }
 
     #[test]
