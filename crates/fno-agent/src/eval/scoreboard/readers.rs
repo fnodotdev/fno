@@ -424,16 +424,30 @@ pub(crate) fn graph_db_path() -> PathBuf {
 }
 
 /// The state-root files the fold reads beside the ledger: the live journal
-/// and its ephemeral sibling (`events.jsonl` + `.ephemeral`).
+/// and its ephemeral sibling (`events.jsonl` + `.ephemeral`), plus the
+/// agents-home journal pair where the mux appends `human_touch`.
 pub(crate) fn events_paths(ledger_path: &Path) -> Vec<PathBuf> {
     let parent = ledger_path
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    vec![
+    let mut paths = vec![
         parent.join("events.jsonl"), // events-discipline:allow: a read-only path lister, not a journal writer
         parent.join("events.jsonl.ephemeral"), // events-discipline:allow: same lister, the ephemeral sibling
-    ]
+    ];
+    // The mux queues `human_touch` onto the agents journal the mail lane
+    // shares (`~/.fno/agents/events.jsonl.ephemeral`), and no global mirror
+    // carries it, so the fold reads that pair instead of the mux writing a
+    // second row. Signature dedup folds a row present in both journals
+    // once. `from_env_opt` answers None in an undeclared test process, so
+    // such a test lists no agents journal rather than resolving the
+    // operator's live one.
+    if let Some(home) = crate::paths::AgentsHome::from_env_opt() {
+        let agents = home.events_jsonl();
+        paths.push(agents.clone());
+        paths.push(agents.with_extension("jsonl.ephemeral"));
+    }
+    paths
 }
 
 /// `(event["data"] or {})` as a borrowed map.
@@ -477,6 +491,70 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".bak"))
             .collect();
         assert!(bak.is_empty(), "read-only reader left a backup file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The mux queues `human_touch` onto the agents journal pair, which the
+    /// state-root list alone never read (x879c): the fold must find a row
+    /// that exists only there, and fold a row mirrored into both journals
+    /// once.
+    #[test]
+    fn the_touch_fold_reads_the_agents_journal_without_double_counting() {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("scoreboard-touch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("agents-home")).unwrap();
+        let ledger = dir.join("ledger.json");
+        let row = serde_json::json!({
+            "ts": "2026-12-01T12:00:00Z",
+            "type": "human_touch",
+            "source": "daemon",
+            "data": {"graph_node_id": "x879c", "source": "inject", "resolution": "ok"}
+        });
+        let agents_ephemeral = dir.join("agents-home").join("events.jsonl.ephemeral");
+        std::fs::write(&agents_ephemeral, format!("{row}\n")).unwrap();
+
+        let _home = crate::claims::EnvVarGuard::set(
+            "FNO_AGENT_HOME",
+            dir.join("agents-home").to_str().expect("utf-8 temp path"),
+        );
+        let paths = events_paths(&ledger);
+
+        let agents_live = dir.join("agents-home").join("events.jsonl");
+        assert!(
+            paths.contains(&agents_live),
+            "the agents journal joins the fold: {paths:?}"
+        );
+        assert!(
+            paths.contains(&agents_ephemeral),
+            "the agents ephemeral sibling joins the fold: {paths:?}"
+        );
+
+        let kinds = ["human_touch"];
+        let (events, coverage) = read_events_with_coverage(&paths, &kinds);
+        assert_eq!(events.len(), 1, "the agents-only row is found: {events:?}");
+        assert_eq!(events[0]["data"]["graph_node_id"], "x879c");
+        let agents_entry = coverage["paths"].as_array().unwrap().iter().find(|p| {
+            p["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("agents-home"))
+        });
+        assert!(
+            agents_entry.is_some(),
+            "coverage names the agents journal: {coverage}"
+        );
+
+        // The mirrored twin folds once: the same row also in the state-root
+        // ephemeral sibling must not double the count.
+        std::fs::write(dir.join("events.jsonl.ephemeral"), format!("{row}\n")).unwrap();
+        let (events, _) = read_events_with_coverage(&paths, &kinds);
+        assert_eq!(
+            events.len(),
+            1,
+            "a row in both journals folds once: {events:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
