@@ -48,7 +48,7 @@ A person's own skill joins the loop as a registered reviewer: [references/own-sk
 
 That is the whole job when a backlog node or plan is already bound. `fno do target start` prints an orientation report (node, worktree, tests, done-when) - read it and go. Everything below is detail on a spine step or an **"only if"** branch you skip unless its trigger fires.
 
-When a run owes no PR, see [Runs that owe no PR](../../docs/architecture/unified-loop.md#runs-that-owe-no-pr) for the init flag, plan gate, completed-node rule, and delivery evidence path.
+When a run owes no PR, see [Runs that owe no PR](https://github.com/fnodotdev/fno/blob/main/docs/architecture/unified-loop.md#runs-that-owe-no-pr) for the init flag, plan gate, completed-node rule, and delivery evidence path.
 
 **Which path you are on is a READ, not a guess** - dispatch off the node's real state (`fno backlog get <id>`), never self-classification:
 
@@ -68,7 +68,7 @@ If the invocation carries a leading `steps`, `ordinary`, or `regular` word or a 
 - **only if** the node's rung is `design` (a plan IS bound, but its frontmatter still reads `status: design` - a `/think` doc that was never blueprinted): run `/blueprint <plan_path>` FIRST, then implement. A bound `plan_path` alone does NOT mean the plan is executable: `/blueprint` is what appends the Execution Strategy and flips the doc to `ready`. Skipping it here builds off a design doc that has no execution plan. Autonomous selection never hands you this rung (it is gated); you only reach it when a human named the node explicitly, which IS the consent to carry it the rest of the way.
 - **only if** `$TARGET_BRIEF` is set in the environment (a dispatcher passed a per-node brief via `dispatch_brief`, US3): read it as extra mission context - the scope/"why" the dispatcher wanted this worker to carry. It is plain text (capped at 8 KB) and travels via env, never the command line; treat it as guidance for this node, not as a command to execute.
 - **only if** the run carries `authority: full` (invoked as `/target beastmode`, surfaced on the `attended` line of `fno do target status`): a judgment call that would emit `<help>` and stall is decided and recorded instead - [references/beastmode-authority.md](references/beastmode-authority.md).
-- **A `<help>` starts a workflow, never a stop.** Emit the `class` attribute. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget. Take the routed step. The router blocks the in-session classes with their next move. It mails the off-session ones to the rung that owns them. It climbs the question ladder until a named owner rules. STOP only for irreversible, money, public surface, or taste. The class table: [docs/architecture/help-routing.md](docs/architecture/help-routing.md).
+- **A `<help>` starts a workflow, never a stop.** Emit the `class` attribute. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget. Take the routed step. The router blocks the in-session classes with their next move. It mails the off-session ones to the rung that owns them. It climbs the question ladder until a named owner rules. STOP only for irreversible, money, public surface, or taste. The class table: [help-routing.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/help-routing.md).
 - **Workers ask the lead, never the user.** A spawned, `bg`, or unattended worker never opens `AskUserQuestion`. Nobody sees it, so the worker idles. Every "present to user via AskUserQuestion" step in the references below means, for a worker, `fno inbox outstanding ask`. It goes to the lead first. The lead rules it or climbs it to the user. Keep working on other work while it waits. An attended session in the user's own terminal can still ask directly.
 - **A filed question is async.** Say it once in the reply that files it, then keep working on other work. If no other work exists, block. Do not restate it in later replies. The hooks carry it. If its state changes (answered, overdue, or asked about), say so.
 - **only if** `.fno/target-state.md` already exists for this session: you are **mid-loop** - re-verify the world and re-emit `<promise>`; do NOT re-init or rebuild.
@@ -384,7 +384,7 @@ Append feature-level metrics to `.fno/ledger.json`. Per-wave cost estimates use 
 
 The full pre-promise sequence is mandatory and must run in order: calculate session cost → handoff artifact → completion summary → task registry update → plan stamp → plan graduate → cross-project ship recap → promise output. See [references/pre-promise.md](references/pre-promise.md).
 
-**Record every decision a later session can ask about**. Decision writes refuse agent sessions, so an agent records rulings where readers already look. Three rules cover it. A ruling about this node goes on the node itself: `fno backlog note <node> "<ruling>"`. The note appends a comment to the node thread and mails it. It never replaces the node text. A ruling that kills another node's work defers that node too: `fno backlog defer <other> -K wont_do -R "<ruling, and where it was made>"`. `fno backlog undefer` prints that reason back to whoever reverses the deferral. A plan records the same ruling under `consolidation.rejected`, where `fno backlog decisions <id>` and the think inspect receipt read it back. Full contract: `docs/architecture/decision-record.md` in the repo root.
+**Record every decision a later session can ask about**. Decision writes refuse agent sessions, so an agent records rulings where readers already look. Three rules cover it. A ruling about this node goes on the node itself: `fno backlog note <node> "<ruling>"`. The note appends a comment to the node thread and mails it. It never replaces the node text. A ruling that kills another node's work defers that node too: `fno backlog defer <other> -K wont_do -R "<ruling, and where it was made>"`. `fno backlog undefer` prints that reason back to whoever reverses the deferral. A plan records the same ruling under `consolidation.rejected`, where `fno backlog decisions <id>` and the think inspect receipt read it back. Full contract: [decision-record.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/decision-record.md).
 
 The cross-project completion-gate variant (all projects must have status COMPLETE + pr_url + pr_number) and the post-promise behavior contract (STOP IMMEDIATELY, no AskUserQuestion, ignore late notifications) are in the same reference.
 
@@ -454,9 +454,9 @@ Loaded by state — the "read X when Y" load conditions are inline above; this i
 - [references/iteration-loop.md](references/iteration-loop.md) - Bounded iteration protocol
 - [references/preflight-checks.md](references/preflight-checks.md) - Preflight check catalog
 - [references/cli-tool-mapping.md](references/cli-tool-mapping.md) - Multi-CLI tool equivalents
-- [references/gate-artifacts.md](references/gate-artifacts.md) - SUPERSEDED: see docs/architecture/control-plane-loop.md
-- [references/phase-verifiers.md](references/phase-verifiers.md) - SUPERSEDED: see docs/architecture/control-plane-loop.md
-- `docs/architecture/control-plane-loop.md` (repo root) - Post-wedge stop hook architecture: shim + loop-check command + immutable manifest
+- [references/gate-artifacts.md](references/gate-artifacts.md) - SUPERSEDED: see [control-plane-loop.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/control-plane-loop.md)
+- [references/phase-verifiers.md](references/phase-verifiers.md) - SUPERSEDED: see [control-plane-loop.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/control-plane-loop.md)
+- [control-plane-loop.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/control-plane-loop.md) (repo root) - Post-wedge stop hook architecture: shim + loop-check command + immutable manifest
 
 ## Known Limitations and Deferred Work
 
