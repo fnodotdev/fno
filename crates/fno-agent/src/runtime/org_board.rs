@@ -1652,6 +1652,18 @@ fn unanswered_blocked_children(
     )))
 }
 
+/// The sweep wait ceiling. The sweep is enrichment for the row stamp, so a
+/// fleet-load run (measured 2026-12-01 on this fleet: 28.7s isolated at load
+/// 27) must drop its answer instead of holding the check-in board; 10s keeps
+/// the source under the 15s answer bar while an idle-machine sweep still lands.
+const SWEEP_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The bound a sweep wait may spend: the fixed ceiling above, never the whole
+/// board budget. A spent budget still spends.
+fn sweep_wait_bound(dl: std::time::Instant) -> std::time::Duration {
+    Budget::spawn_bound(dl).min(SWEEP_WAIT_CAP)
+}
+
 /// The watchdog's distress verdicts for every candidate session and holder.
 fn distress_verdict_payload(
     mail_candidates: &[(String, Option<String>, String)],
@@ -1669,7 +1681,7 @@ fn distress_verdict_payload(
             }
         }
     }
-    let verdict_bound = Budget::spawn_bound(dl);
+    let verdict_bound = sweep_wait_bound(dl);
     if verdict_bound.is_zero() {
         return SourceRead::err(spent_err.to_string());
     }
@@ -2201,6 +2213,20 @@ mod tests {
             run_sequential_read(&budget, || "fast")
         };
         assert_eq!(fast.ok(), Some("fast"));
+    }
+
+    /// The sweep wait spends at most the cap: a wide board budget still caps
+    /// at 10s, a narrow one keeps its remaining wall, and a spent budget
+    /// spends. This pins the blocked_child answer bar against fleet load.
+    #[test]
+    fn the_sweep_wait_is_capped_and_a_spent_budget_still_spends() {
+        let now = std::time::Instant::now();
+        let wide = sweep_wait_bound(now + std::time::Duration::from_secs(45));
+        assert_eq!(wide, SWEEP_WAIT_CAP);
+        let narrow = sweep_wait_bound(now + std::time::Duration::from_secs(3));
+        assert!(narrow > std::time::Duration::ZERO);
+        assert!(narrow <= std::time::Duration::from_secs(3));
+        assert_eq!(sweep_wait_bound(now), std::time::Duration::ZERO);
     }
 
     #[test]
