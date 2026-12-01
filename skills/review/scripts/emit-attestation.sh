@@ -353,7 +353,16 @@ if [[ -n "$repo_root_target" ]]; then
     echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted" >&2
     exit 1
   fi
+  # The hold may register in EITHER repo's space: the sanctioned dispatch
+  # rides this session's own checkout (the hook's process cwd), while a
+  # chain-shaped dispatch or a docs-fork session registers from the TARGET
+  # checkout, whose space the caller-scoped list never scans: the claim list
+  # resolves to the cwd's repo space. Read both and let the filter below pick
+  # the live row this session holds.
   claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  claims_json="$(printf '%s\n%s\n' "$claims_json" "$target_claims_json" \
+    | jq -c -s 'add // []' 2>/dev/null || true)"
   held_claim="$(printf '%s' "$claims_json" | jq -c --arg holder "review-session:$harness_session_id" --arg key "review:branch:$branch" --arg head "$head_sha" '
     [ .[] | select(type == "object" and .holder == $holder and .key == $key
         and ((.expired // false) | not)

@@ -393,6 +393,26 @@ fn acquire_cap_refusal() {
 
 // ── metadata: structural compare over the volatile fields ───────────────────
 
+/// The PR-number acquire path records the GitHub-ANSWERED head in the hold's
+/// metadata, not the (absent) --head flag: the cross-repo emit's join filters
+/// on metadata.head_sha, and an empty row there refuses every join.
+#[test]
+fn pr_acquire_records_resolved_head() {
+    let fx = fixture("repo");
+    let head = repo_head(&fx.repo);
+    let (rc, out, err) = run(
+        &fx,
+        &["acquire", "41", "--holder", "review-session:s1"],
+        &[],
+    );
+    assert_eq!(rc, 0, "pr acquire failed: {out}{err}");
+    let (_rc, meta_line, _e) = run(&fx, &["metadata", "--branch", "feat/a"], &[]);
+    assert!(
+        meta_line.contains(&format!(r#""head_sha":"{head}""#)),
+        "hold metadata carries the resolved head; got: {meta_line}"
+    );
+}
+
 // ── the stdin JSON door (no argv) ────────────────────────────────────────────
 
 #[test]
