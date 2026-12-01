@@ -680,7 +680,10 @@ pub fn admit(params: &mut Map<String, Value>) -> Result<(), (String, i32)> {
 
 /// `--node` with no message: the node's own seed fills the message, its brief
 /// env joins this process's env, and with no `--cwd` or `--here` the node's
-/// worktree becomes the launch dir. `cmd_spawn`'s `render_node_seed` twin.
+/// worktree becomes the launch dir, except a tree minted this second on a
+/// claude surface the trust preflight checks, which launches from the
+/// project checkout (`node_launch_dir`). `cmd_spawn`'s `render_node_seed`
+/// twin.
 fn render_node_seed(
     params: &mut Map<String, Value>,
     node: &str,
@@ -755,12 +758,49 @@ fn render_node_seed(
                 2,
             )
         })?;
+        let substrate = param_value(params, "substrate")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let checked = crate::claude_workspace_trust::checks_workspace(harness, substrate);
+        let launch_dir = node_launch_dir(workdir.created, checked, &workdir.path, &recorded);
+        // The receipt derives from the helper's answer, so the message and
+        // the launched dir cannot drift apart: it prints exactly when the
+        // helper rerouted a fresh tree to the checkout.
+        if launch_dir != workdir.path {
+            eprintln!(
+                "fno agent spawn: worktree {} is fresh; launching {id} from the project checkout {}",
+                workdir.path.display(),
+                recorded.display()
+            );
+        }
         params.insert(
             "cwd".into(),
-            Value::String(workdir.to_string_lossy().into_owned()),
+            Value::String(launch_dir.to_string_lossy().into_owned()),
         );
     }
     Ok(())
+}
+
+/// The launch dir a node-seeded spawn answers. A tree minted this second is
+/// never in claude's trust store: pointing a checked surface at it
+/// reintroduces the paid-queue trust death the preflight exists to catch,
+/// so a fresh tree on a checked surface launches from the project
+/// checkout and the session's own /fno:target run adopts the tree through
+/// target start (the same name-keyed ensure reads created=false reuse).
+/// Every other combination lands in the tree: a reused tree is trusted by
+/// its own history, and the surfaces the preflight skips (pane, headless,
+/// non-claude) have no trust store to miss the fresh path.
+fn node_launch_dir(
+    created: bool,
+    trust_checked: bool,
+    tree: &Path,
+    checkout: &Path,
+) -> std::path::PathBuf {
+    if created && trust_checked {
+        checkout.to_path_buf()
+    } else {
+        tree.to_path_buf()
+    }
 }
 
 /// The command a node seed runs and the lifecycle facts the resolver reads.
@@ -1686,5 +1726,29 @@ mod tests {
             ("harness_args", json!(["--model", "glm-5.3-flash[1m]"])),
         ]);
         (params, tmp.path().to_path_buf(), tmp)
+    }
+
+    #[test]
+    fn the_launch_dir_decision_table() {
+        // Fresh tree on a checked surface: the checkout, never the tree a
+        // trust store has never seen. Every other combination lands in the
+        // tree.
+        let tree = Path::new("/wt/fresh");
+        let checkout = Path::new("/repo");
+        for (created, checked, expect) in [
+            (true, true, checkout),
+            (true, false, tree),
+            (false, true, tree),
+            (false, false, tree),
+        ] {
+            assert_eq!(
+                node_launch_dir(created, checked, tree, checkout),
+                expect,
+                "created={created} checked={checked}"
+            );
+        }
+        // A checkout identical to the tree (worktree policy never) reads as
+        // the same path either way.
+        assert_eq!(node_launch_dir(false, true, checkout, checkout), checkout);
     }
 }

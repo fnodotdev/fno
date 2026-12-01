@@ -1,6 +1,6 @@
 # Single-Doc Blueprint Spec
 
-Reference for the `/blueprint` mutation behavior introduced in PR1 (2026-05-18, ``). The architectural overview lives at [docs/architecture/lean-blueprint.md](../../../docs/architecture/lean-blueprint.md).
+Reference for the `/blueprint` mutation behavior introduced in PR1 (2026-05-18, ``). The architectural overview lives at [lean-blueprint.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/lean-blueprint.md).
 
 ## Design doc shape
 

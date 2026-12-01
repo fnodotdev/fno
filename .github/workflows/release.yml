@@ -512,11 +512,18 @@ jobs:
           # Main's manifests can lag a shipped stable, so publish the version
           # the resolve job printed: a workspace-only stamp, never committed.
           bash scripts/release/sync-version.sh "$VERSION"
+          # The decoupled-version preflight: a crate whose tree changed while
+          # its manifest still reads a version crates.io has would be skipped
+          # by the probe below and strand that change off the registry. It
+          # runs after the stamp, so fno reads its release number here.
+          bash scripts/release/check-publish-freshness.sh --include-fno
           # crates.io uploads are permanent: a version already there is an
           # idempotent skip, so a re-run after a partial publish never retries.
           # Each crate publishes at its own manifest version: fno-mail and
           # fno-proto version on their own API, so most releases skip them as
-          # already published. They go first: fno-agent and fno depend on them.
+          # already published. They go first: fno-agent and fno depend on
+          # them. The class-home resolver lives in fno-proto's homes module,
+          # so no separate homes crate publishes.
           for pair in "fno-mail:crates/fno-mail" "fno-proto:crates/fno-proto" "fno-agent:crates/fno-agent" "fno:crates/fno"; do
             name="${pair%%:*}"
             dir="${pair#*:}"

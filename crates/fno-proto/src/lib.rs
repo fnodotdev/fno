@@ -1,5 +1,8 @@
 //! Wire protocol + socket lifecycle for the fno mux.
 //!
+//! The `homes` module carries the one class-home resolver both binaries
+//! share (std-only, no feature).
+//!
 //! Length-prefixed (u32 big-endian) JSON messages over a Unix socket at
 //! `~/.fno/mux/<session>.sock`. The socket dir is 0700 - it accepts keystrokes
 //! into your shell, so it is a security boundary. The socket bind claims the
@@ -40,6 +43,10 @@ pub mod vt_text;
 /// `feed` feature so a plain wire client never links chrono.
 #[cfg(feature = "feed")]
 pub mod feed;
+
+/// The one class-home resolver (cache/data/state precedence + platform
+/// defaults) both binaries share. std-only, so it needs no feature.
+pub mod homes;
 
 /// `#[serde(default = ...)]` helper for a field whose omitted default is `true`
 /// rather than serde's `bool` default of `false` (`PaneSplit.no_focus`).

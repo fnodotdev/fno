@@ -85,6 +85,28 @@ pub enum Skip {
     UnresolvableCwd,
 }
 
+/// The skip set as one predicate, the single spelling both readers use: the
+/// preflight below, and the spawn seam's cwd choice, which must know whether
+/// the refusal it predicts would fire before it points claude at a tree
+/// minted this second. `thread` and its normalized `bg` spelling read the
+/// same way; only `pane` and `headless` skip.
+pub fn checks_workspace(provider: &str, substrate: &str) -> bool {
+    skip_reason(provider, substrate).is_none()
+}
+
+fn skip_reason(provider: &str, substrate: &str) -> Option<Skip> {
+    if provider.as_harness() != Harness::Claude {
+        return Some(Skip::NotClaude);
+    }
+    if substrate == "pane" {
+        return Some(Skip::InteractivePane);
+    }
+    if substrate == "headless" {
+        return Some(Skip::PrintMode);
+    }
+    None
+}
+
 #[derive(Debug)]
 pub enum Verdict {
     Trusted,
@@ -129,14 +151,8 @@ pub fn preflight(
     account: Option<&str>,
     cwd: &str,
 ) -> Result<Verdict, Skip> {
-    if provider.as_harness() != Harness::Claude {
-        return Err(Skip::NotClaude);
-    }
-    if substrate == "pane" {
-        return Err(Skip::InteractivePane);
-    }
-    if substrate == "headless" {
-        return Err(Skip::PrintMode);
+    if let Some(skip) = skip_reason(provider, substrate) {
+        return Err(skip);
     }
     let dir = PathBuf::from(cwd);
     let dir = if dir.is_absolute() {
@@ -197,6 +213,27 @@ pub fn spawn_preflight_refuses(params: &serde_json::Value, substrate: &str) -> b
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn checks_workspace_matches_the_skip_set() {
+        // The exact surface the preflight refuses: claude on neither the
+        // pane (the dialog is the remedy) nor the headless lane (`claude -p`
+        // never asks). Both thread spellings check.
+        for (provider, substrate, expect) in [
+            ("claude", "bg", true),
+            ("claude", "thread", true),
+            ("claude", "pane", false),
+            ("claude", "headless", false),
+            ("codex", "bg", false),
+            ("opencode", "thread", false),
+        ] {
+            assert_eq!(
+                checks_workspace(provider, substrate),
+                expect,
+                "{provider} {substrate}"
+            );
+        }
+    }
 
     #[test]
     fn check_verdicts_by_config_shape() {

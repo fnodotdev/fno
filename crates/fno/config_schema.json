@@ -9033,6 +9033,17 @@
    "edit": "editor"
   },
   {
+   "path": "debug",
+   "label": "Debug log",
+   "type": "bool",
+   "default": false,
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "default",
+   "doc": "While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup.",
+   "edit": "toggle"
+  },
+  {
    "path": "schema_version",
    "label": "Settings version",
    "type": "int",

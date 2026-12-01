@@ -53,6 +53,7 @@ fn main() {
     sync_module_copy("lenient_de");
     sync_module_copy("legacy_env");
     sync_module_copy("trusted_config");
+    sync_module_copy("debug_log");
     sync_module_copy("spawn/harness");
     sync_module_copy("eval/proc_table");
     sync_module_copy("runtime/identity_markers");

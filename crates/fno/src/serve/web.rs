@@ -51,6 +51,7 @@ pub(crate) use crate::web_core::{
 pub(crate) use crate::web_core::{print_pane_url, LiveBridge};
 pub(crate) const HQ_PAGE: &str = include_str!("web_hq.html");
 const TRACE_PAGE: &str = include_str!("web_trace.html");
+const TEAM_LOADER: &str = include_str!("web_team_loader.html");
 /// The browser drives nothing, so anything it sends is dropped - but cap it so
 /// a hostile client cannot OOM the bridge with one giant frame.
 const INBOUND_WS_CAP: usize = 64 * 1024;
@@ -643,14 +644,13 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
     // `::1` count, `0.0.0.0`, `::` and a tailscale address do not.
     let writable = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
     println!(
-        "fno mux web ({}): http://{host}:{}/?t={}",
+        "fno mux web ({}): {}",
         if writable {
             "backlog writes on, loopback only"
         } else {
             "read-only"
         },
-        args.port,
-        token
+        crate::web_core::bridge_url(&format!("http://{host}:{}", args.port), "/", "", &token)
     );
     if wide {
         println!(
@@ -1157,7 +1157,7 @@ async fn backlog(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+    if page_token(q.t.as_deref(), &st.token) == PageAuth::Wrong {
         return unauthorized();
     }
     // The page's write controls exist only when this request could write:
@@ -1181,7 +1181,7 @@ async fn backlog(
 
 /// `GET /hq`: the HQ page; it reads `/hq/model.json`.
 async fn hq(Query(q): Query<WsQuery>, State(st): State<AppState>) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+    if page_token(q.t.as_deref(), &st.token) == PageAuth::Wrong {
         return unauthorized();
     }
     html_response(with_nav(&house(HQ_PAGE), NavPage::Hq))
@@ -1224,7 +1224,7 @@ struct TraceQuery {
 
 /// `GET /trace`: the trace page for one node; it reads `/trace/model.json`.
 async fn trace(Query(q): Query<TraceQuery>, State(st): State<AppState>) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+    if page_token(q.t.as_deref(), &st.token) == PageAuth::Wrong {
         return unauthorized();
     }
     html_response(with_nav(&house(TRACE_PAGE), NavPage::Hq))
@@ -1291,10 +1291,16 @@ async fn team(
     Extension(grants): Extension<Grants>,
     headers: HeaderMap,
 ) -> Response {
-    let authorized = token_ok(q.t.as_deref(), &st.token);
+    // The rundown is a private file, not a shell: with no token in the
+    // request the loader fetches it with the tab's token and writes it in.
+    match page_token(q.t.as_deref(), &st.token) {
+        PageAuth::Wrong => return unauthorized(),
+        PageAuth::Absent => return html_response(with_nav(TEAM_LOADER, NavPage::Team)),
+        PageAuth::Valid => {}
+    }
     // The chart is org-wide: refuse a scoped viewer before any marker write,
     // so their visit never triggers a render they cannot read.
-    if authorized && read_scope(&headers, &st, &grants).is_scoped() {
+    if read_scope(&headers, &st, &grants).is_scoped() {
         return plain_status(
             StatusCode::FORBIDDEN,
             "scoped invites read a node-scoped fold; the rundown chart is machine-wide",
@@ -1306,16 +1312,14 @@ async fn team(
     // An unfaithful root is never written through: the republish would pass
     // the fallback as `--out` and overwrite the global page with this
     // project's org data.
-    if st.rundown_republish && team_needs_republish(authorized, modified, SystemTime::now()) {
+    if st.rundown_republish && team_needs_republish(modified, SystemTime::now()) {
         start_team_republish(&st.rundown_html);
     }
     // Option A (ruling recorded on the node): the daemon arm renders only
     // after a viewer was served the page, so an authorized serve stamps
     // the sibling marker the arm reads. Best effort: a failed stamp just
     // means the arm's next render waits for another serve.
-    if authorized {
-        let _ = std::fs::write(served_marker(&st.rundown_html), b"");
-    }
+    let _ = std::fs::write(served_marker(&st.rundown_html), b"");
     let notice = if st.rundown_republish {
         "fno agent hq chart rundown (a render has started; reload in about a minute)"
     } else {
@@ -2137,6 +2141,24 @@ fn token_ok(supplied: Option<&str>, expected: &str) -> bool {
     supplied.is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
 }
 
+/// A page route's token reading. The page shells hold no data, so a request
+/// with no token gets the shell and the nav script supplies the tab's token
+/// to the data routes. A wrong token (a stale bookmark) still fails loudly.
+#[derive(Debug, PartialEq)]
+enum PageAuth {
+    Absent,
+    Valid,
+    Wrong,
+}
+
+fn page_token(supplied: Option<&str>, expected: &str) -> PageAuth {
+    match supplied {
+        None | Some("") => PageAuth::Absent,
+        t if token_ok(t, expected) => PageAuth::Valid,
+        Some(_) => PageAuth::Wrong,
+    }
+}
+
 /// Republish-on-read: a render costs about a minute, so the bridge serves the
 /// current file at once and starts ONE background render when the page is
 /// stale. `team()` checks; this spawns through the fleet admission gate.
@@ -2144,13 +2166,10 @@ const TEAM_REPUBLISH_AFTER: Duration = Duration::from_secs(300);
 const TEAM_REPUBLISH_TIMEOUT: Duration = Duration::from_secs(300);
 static TEAM_REPUBLISHING: AtomicBool = AtomicBool::new(false);
 
-/// Pure staleness verdict: unauthorized reads start nothing, a missing file
+/// Pure staleness verdict, read only after a valid token: a missing file
 /// is maximally stale, a future mtime reads as fresh, and anything older
 /// than the threshold needs a render.
-fn team_needs_republish(authorized: bool, modified: Option<SystemTime>, now: SystemTime) -> bool {
-    if !authorized {
-        return false;
-    }
+fn team_needs_republish(modified: Option<SystemTime>, now: SystemTime) -> bool {
     match modified {
         None => true,
         Some(m) if m > now => false,
@@ -2234,6 +2253,47 @@ fn start_team_republish(out: &Path) {
     });
 }
 
+/// The nav script. It runs before every page script, takes the token from
+/// `#t=` (printed URLs) or `?t=` (old bookmarks) into this tab's
+/// sessionStorage, and strips it from the address bar, so no link a user can
+/// copy carries it. Page scripts read it through `fnoToken()`. A same-origin
+/// new tab opens with an opener so the browser copies the tab's storage into
+/// it, then drops the opener: a `#t=` URL there would land in history.
+const NAV_JS: &str = r##"(function(){var nav=document.querySelector("nav.fno-nav");if(!nav)return;
+var p=location.pathname,base;
+if(nav.dataset.current==="live"){base=p.endsWith("/")?p:p+"/";}
+else{base=p.slice(0,p.lastIndexOf("/")+1);}
+nav.dataset.base=base;
+function fnoTakeToken(href, stored) {
+  var u = new URL(href), h = new URLSearchParams(u.hash.slice(1));
+  var token = h.get('t') || u.searchParams.get('t') || stored || "";
+  if (u.searchParams.has("t")) u.searchParams.delete("t");
+  if (h.has("t")) { h.delete("t"); u.hash = h.toString(); }
+  var clean = u.href;
+  if (clean.endsWith("#")) clean = clean.slice(0, -1);
+  return { token: token, clean: clean };
+}
+var key="fno.t:"+base,stored="";
+try{stored=sessionStorage.getItem(key)||"";}catch(e){/* quiet-ok: a blocked store keeps the token for this load only */}
+var got=fnoTakeToken(location.href,stored),token=got.token;
+if(token){try{sessionStorage.setItem(key,token);}catch(e){/* quiet-ok: same */}}
+if(got.clean!==location.href)history.replaceState(history.state,"",got.clean);
+window.fnoToken=function(){return token;};
+window.fnoTokenRejected=function(){token="";try{sessionStorage.removeItem(key);}catch(e){/* quiet-ok: nothing stored */}};
+window.fnoOpen=function(a){
+var go=function(e){
+if(e.type==="auxclick"&&e.button!==1)return;
+var u;try{u=new URL(a.href);}catch(x){return;}
+if(u.origin!==location.origin||!token)return;
+if(e.type==="click"&&a.target!=="_blank"&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey)return;
+e.preventDefault();
+var w=window.open(u.href,"_blank");if(w)w.opener=null;};
+a.addEventListener("click",go);a.addEventListener("auxclick",go);};
+var pj=new URLSearchParams(location.search).get('project');
+nav.querySelectorAll("a").forEach(function(a){var page=a.dataset.page;
+a.href=base+(page==="live"?"":page)+(pj?"?project="+encodeURIComponent(pj):"");
+window.fnoOpen(a);});})();"##;
+
 /// One sticky nav shared by the live, backlog and team pages. Links are
 /// computed in the browser from `location.pathname`, so any mount prefix
 /// works, and no prefix works too.
@@ -2273,17 +2333,7 @@ fn nav_fragment(current: NavPage) -> String {
          min-height:30px;padding:0 4px;border-bottom:2px solid transparent}}\
          nav.fno-nav a[aria-current=\"page\"]{{color:#fff;border-bottom-color:#c99b45}}\
          nav.fno-nav a:hover{{color:#fff}}{controls}</style>\
-         {}{}{}{}\
-         <script>(function(){{var nav=document.querySelector(\"nav.fno-nav\");if(!nav)return;\
-         var p=location.pathname,base;\
-         if(nav.dataset.current===\"live\"){{base=p.endsWith(\"/\")?p:p+\"/\";}}\
-         else{{base=p.slice(0,p.lastIndexOf(\"/\")+1);}}\
-         nav.dataset.base=base;\
-         var q=new URLSearchParams(location.search),t=q.get(\"t\")||\"\",pj=q.get(\"project\");\
-         nav.querySelectorAll(\"a\").forEach(function(a){{\
-         var page=a.dataset.page;\
-         a.href=base+(page===\"live\"?\"\":page)+\"?t=\"+encodeURIComponent(t)\
-         +(pj?\"&project=\"+encodeURIComponent(pj):\"\");}});}})();</script></nav>",
+         {}{}{}{}<script>{NAV_JS}</script></nav>",
         name(current),
         link(NavPage::Live),
         link(NavPage::Backlog),
@@ -2547,6 +2597,10 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 #[path = "web_invite_tests.rs"]
 mod invite_tests;
+
+#[cfg(test)]
+#[path = "web_token_tests.rs"]
+mod token_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3325,10 +3379,21 @@ eq(snap.hidden.total, 3, "snapshot cards compute the total");
 eq(snap.hidden.deferred, 1, "snapshot deferred bucket");
 eq(snap.hidden.roadmap, 1, "the roadmap kind buckets first");
 eq(snap.cards.length, 3, "the snapshot reveal lists the off-board cards");
-console.log("backlog page helpers: 18 cases ok");
+// The nav's token handoff: #t= beats ?t= beats the stored token, and the
+// clean URL drops only t.
+const tk = (href, stored) => JSON.stringify(fnoTakeToken(href, stored));
+eq(tk("http://h/backlog?project=p#t=abc&k=z", ""), JSON.stringify({token: "abc", clean: "http://h/backlog?project=p#k=z"}), "fragment token, other keys kept");
+eq(tk("http://h/backlog?t=abc&project=p&node=x-1", ""), JSON.stringify({token: "abc", clean: "http://h/backlog?project=p&node=x-1"}), "old bookmark query token");
+eq(tk("http://h/?pane=3#t=tok", ""), JSON.stringify({token: "tok", clean: "http://h/?pane=3"}), "empty fragment dropped");
+eq(tk("http://h/hq#t=new", "old"), JSON.stringify({token: "new", clean: "http://h/hq"}), "a new printed URL replaces a stale stored token");
+eq(tk("http://h/hq?t=q#t=f", ""), JSON.stringify({token: "f", clean: "http://h/hq"}), "fragment beats query");
+eq(tk("http://h/backlog?project=p", "old"), JSON.stringify({token: "old", clean: "http://h/backlog?project=p"}), "reload reads the stored token");
+eq(tk("http://h/hq", ""), JSON.stringify({token: "", clean: "http://h/hq"}), "no token anywhere");
+console.log("backlog page helpers: 25 cases ok");
 "#;
         let src = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            lift_js_fn(NAV_JS, "fnoTakeToken"),
             lift_js_fn(BACKLOG_PAGE, "cellHead"),
             lift_js_fn(BACKLOG_PAGE, "laneTotal"),
             lift_js_fn(BACKLOG_PAGE, "mergeBoard"),
@@ -3358,7 +3423,7 @@ console.log("backlog page helpers: 18 cases ok");
                 // The end-of-harness marker is the whole verdict.
                 let stdout = String::from_utf8_lossy(&o.stdout);
                 assert!(
-                    stdout.contains("backlog page helpers: 18 cases ok"),
+                    stdout.contains("backlog page helpers: 25 cases ok"),
                     "the shipped backlog helpers did not clear every case:\n{}{}",
                     stdout,
                     String::from_utf8_lossy(&o.stderr)
@@ -3381,8 +3446,7 @@ console.log("backlog page helpers: 18 cases ok");
             assert!(frag.contains(&format!(
                 "<a data-page=\"{name}\" aria-current=\"page\" href=\"#\">{name}</a>"
             )));
-            assert!(frag.contains("encodeURIComponent(t)"));
-            assert!(frag.contains("encodeURIComponent(pj)"));
+            assert!(frag.contains(&format!("<script>{NAV_JS}</script>")));
         }
 
         let out = with_nav(
@@ -3445,23 +3509,21 @@ console.log("backlog page helpers: 18 cases ok");
     #[test]
     fn team_republish_truth_table() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        // Unauthorized never starts a render.
-        assert!(!team_needs_republish(false, None, now));
         // A missing file is maximally stale.
-        assert!(team_needs_republish(true, None, now));
+        assert!(team_needs_republish(None, now));
         // Fresh, and a future mtime, read as fresh.
         let fresh = now.checked_sub(Duration::from_secs(10)).unwrap();
-        assert!(!team_needs_republish(true, Some(fresh), now));
+        assert!(!team_needs_republish(Some(fresh), now));
         let future = now.checked_add(Duration::from_secs(10)).unwrap();
-        assert!(!team_needs_republish(true, Some(future), now));
+        assert!(!team_needs_republish(Some(future), now));
         // Older than the threshold needs a render.
         let stale = now
             .checked_sub(TEAM_REPUBLISH_AFTER + Duration::from_secs(1))
             .unwrap();
-        assert!(team_needs_republish(true, Some(stale), now));
+        assert!(team_needs_republish(Some(stale), now));
         // Exactly at the threshold is still fresh ("older than" is strict).
         let boundary = now.checked_sub(TEAM_REPUBLISH_AFTER).unwrap();
-        assert!(!team_needs_republish(true, Some(boundary), now));
+        assert!(!team_needs_republish(Some(boundary), now));
         // The served marker names a page sibling by this exact shape, and
         // the authorized serve stamps it: drift on either side stands the
         // daemon arm down forever (the feature fails silent in production,
@@ -3546,7 +3608,7 @@ console.log("backlog page helpers: 18 cases ok");
         assert!(reply.contains("\"host\":\"u\""), "{reply}");
         assert!(reply.contains("\"questions_error\":\"x\""), "{reply}");
         assert!(ask("/hq/decisions.json").await.starts_with("HTTP/1.1 401"));
-        assert!(ask("/hq").await.starts_with("HTTP/1.1 401"));
+        assert!(ask("/hq?t=wrong").await.starts_with("HTTP/1.1 401"));
         let reply = ask("/hq?t=right").await;
         assert!(reply.contains("data-current=\"hq\""), "{reply}");
         let reply = ask("/fleet?t=right").await;
@@ -3599,7 +3661,9 @@ console.log("backlog page helpers: 18 cases ok");
             reply
         };
         assert!(
-            ask("/fno/backlog").await.starts_with("HTTP/1.1 401"),
+            ask("/fno/backlog?t=wrong")
+                .await
+                .starts_with("HTTP/1.1 401"),
             "the prefix reaches the auth wall"
         );
         let reply = ask("/fno/backlog?t=right").await;

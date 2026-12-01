@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       paint_binary:
-        description: "Build and upload the macOS fno binaries (arm64 and x64) without paint-path selection. For a paint gate armed outside the repo, in the canonical or global config tier a runner cannot read. pull_request selection stays config-driven."
+        description: "Build and upload the macOS fno and fno-app binaries (arm64 and x64) without paint-path selection. For a paint gate armed outside the repo, in the canonical or global config tier a runner cannot read. pull_request selection stays config-driven."
         type: boolean
         default: false
   push:
@@ -966,6 +966,20 @@ jobs:
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
         run: cargo nextest run --lib --bins --no-fail-fast
 
+      - name: cargo nextest --lib --bins (fno setup)
+        # The front door's unit suite has no CI leg; this runs the setup
+        # module's slice, which now guards the prereq checks. The env pins
+        # mirror the fno-agent leg: a test that mutates HOME or the cargo
+        # env must not reach the runner's real state. The filter widens to
+        # more of the suite once each module proves CI-clean.
+        working-directory: crates/fno
+        env:
+          HOME: ${{ runner.temp }}/fno-test-home
+          CARGO_HOME: /home/runner/.cargo
+          RUSTUP_HOME: /home/runner/.rustup
+          FNO_TEST_HERMETIC: "0"
+        run: "cargo nextest run --lib --bins setup:: --no-fail-fast"
+
       - name: cargo test (fno-mail)
         # Plain cargo test, not nextest: the suite includes the SPEC-pinning
         # compile_fail doctest on ShortForm, and nextest never runs doctests.
@@ -1373,13 +1387,17 @@ jobs:
       paint: ${{ steps.select.outputs.paint }}
 
   # Build half of the paint-artifact pair: a PR touching a configured paint
-  # surface gets the branch's fno binary built for macOS, so the visual look
-  # never needs a local cargo build. Two legs cover the paint fleet's
-  # machines: Apple Silicon native, and Intel x64. The paint worker fetches a
-  # leg with `gh run download <run> -n fno-macos-arm64` (or fno-macos-x64).
-  # Public repo, so the macOS minutes and the artifact storage cost nothing.
-  # Uncached on purpose: one build per paint PR, and a cache no other job
-  # shares is dead weight.
+  # surface gets the branch's binaries built for macOS, so the visual look
+  # never needs a local cargo build. Each artifact carries the fno front door
+  # and the fno-app desktop binary side by side: the desktop app's src tree is
+  # a builtin paint path, so an app paint PR's shots need the app binary, and
+  # `fno mux app` finds fno-app beside the downloaded front door
+  # (resolve_app_bin) instead of building one. Two legs cover the paint
+  # fleet's machines: Apple Silicon native, and Intel x64. The paint worker
+  # fetches a leg with `gh run download <run> -n fno-macos-arm64` (or
+  # fno-macos-x64). Public repo, so the macOS minutes and the artifact storage
+  # cost nothing. Uncached on purpose: one build per paint PR, and a cache no
+  # other job shares is dead weight.
   paint-binary:
     needs: [paint-paths]
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.paint_binary) || needs.paint-paths.outputs.paint == 'true') }}
@@ -1394,7 +1412,7 @@ jobs:
           - { name: fno-macos-arm64, rust-target: aarch64-apple-darwin }
           - { name: fno-macos-x64, rust-target: x86_64-apple-darwin }
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1411,15 +1429,22 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
-      - name: Build the fno front-door binary (release, ${{ matrix.target.rust-target }})
-        working-directory: crates/fno
-        run: cargo build --release --target ${{ matrix.target.rust-target }} --bin fno
+      - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
+        run: |
+          cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
+          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
 
-      - name: Upload the paint binary (${{ matrix.target.name }})
+      - name: Stage the paint binaries (${{ matrix.target.name }})
+        run: |
+          mkdir -p paint-bin
+          cp crates/fno/target/${{ matrix.target.rust-target }}/release/fno paint-bin/
+          cp crates/fno-app/target/${{ matrix.target.rust-target }}/release/fno-app paint-bin/
+
+      - name: Upload the paint binaries (${{ matrix.target.name }})
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target.name }}
-          path: crates/fno/target/${{ matrix.target.rust-target }}/release/fno
+          path: paint-bin
           retention-days: 7
           # A missing binary must red here, not hand the paint worker an empty
           # download directory to puzzle over.

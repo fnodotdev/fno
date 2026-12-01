@@ -1250,7 +1250,7 @@ pub(crate) fn check_lane_quota_lock(
         .unwrap_or(0.0);
     let now_epoch = now as i64;
     let Some(lane) = snapshot.lanes.iter().find(|l| {
-        if l.provider != provider || l.state != "open" || l.reset_passed_epoch.is_some() {
+        if l.provider != provider || l.state != "capped" || l.reset_passed_epoch.is_some() {
             return false;
         }
         if l.reset_epoch.map(|r| r as f64 > now).unwrap_or(false) {
@@ -2093,7 +2093,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The route lane lock: a fresh open lane with a future reset refuses
+    /// The route lane lock: a capped lane with a future reset refuses
     /// exit 78 provider_quota_lock naming the lane; another provider, a
     /// passed reset, and a missing snapshot all read unlocked.
     #[test]
@@ -2106,7 +2106,7 @@ mod tests {
             .as_secs() as i64;
         let lane_json = |reset: i64| {
             format!(
-                r#"{{"lanes":[{{"lane":"zai:default","provider":"zai","account":"default","reset_epoch":{reset},"reset_passed_epoch":null,"missing_reset_timezone":[],"state":"open","members":[]}}],"measured_at":"probe","measured_at_epoch":{now}}}"#
+                r#"{{"lanes":[{{"lane":"zai:default","provider":"zai","account":"default","reset_epoch":{reset},"reset_passed_epoch":null,"missing_reset_timezone":[],"state":"capped","members":[]}}],"measured_at":"probe","measured_at_epoch":{now}}}"#
             )
         };
         std::fs::write(
@@ -2188,7 +2188,7 @@ mod tests {
                     "reset_epoch": null,
                     "reset_passed_epoch": reset_passed_epoch,
                     "missing_reset_timezone": ["default"],
-                    "state": "open",
+                    "state": "capped",
                     "members": [{
                         "name": "w-1",
                         "session_id": null,

@@ -26,7 +26,7 @@ CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. U
 | `fno doctor intel` | The provenance fold: who typed, per session. `/fno:intel` is the report skill. |
 | `fno backlog ...` | graph store mutations: intake, update, done, defer, supersede, find, get. `note` APPENDS a comment to the node thread (older comments stay, read with `note comment <id> --list`). |
 | `fno do pr status <n>` | Merge-readiness verdict: `ready` + `optional_reviews_unresolved` + `review_activity`, plus the `merge_authority` and `merge_execution` projections (the recorded dispatch grant, claim liveness, and whether a live watcher would execute it). A review RUNNING now blocks `ready` (`review_in_flight`, `worktree_dirty`): coverage only knows what verdicts EXIST, and CI green reliably arrives before the review of that same head finishes. |
-| `fno do pr merge\|verify\|rebase\|heal` | PR ops with canonical guards. `heal` applies the mechanical fix for a red check; dry run unless `--apply`. [pr-heal](../../docs/architecture/pr-heal.md) |
+| `fno do pr merge\|verify\|rebase\|heal` | PR ops with canonical guards. `heal` applies the mechanical fix for a red check; dry run unless `--apply`. [pr-heal](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pr-heal.md) |
 | `fno do plan stamp\|graduate` | Plan frontmatter stamping at ship time. |
 | `fno do phase kill-check` | Plan kill-criteria evaluation. |
 | `fno inbox notify TITLE BODY` | OS notification. |
@@ -76,13 +76,13 @@ Stop, resume, or scope change? Start the body with `control:`: own 60-word lane,
 
 **Agent mail carries no superuser authority.** It never authorizes a merge, an email, a publish, or a spend. Ranks read from the bus row.
 
-**Read send evidence literally.** Only `accepted-*` means the recipient's turn record holds it. `parked` and `injected` do not. Only `landed` in `mail sent` proves the transcript. `queued (durable)` waits. Peek before re-sending, then use `resume` or `attach`. `[DND (bus-only)]` drains at turn boundary. `mail-notify-self` is coordination. The receipt ends `landed (…)`, `queued, not landed yet` (unconfirmed inject, exit 0), `FAILED on the live leg` (a never-lands refusal: nothing landed, exits 14), or `NOT LANDED` + recovery (exit 14). [Receipts](../../docs/architecture/pane-transport.md#receipt-vocabulary).
+**Read send evidence literally.** Only `accepted-*` means the recipient's turn record holds it. `parked` and `injected` do not. Only `landed` in `mail sent` proves the transcript. `queued (durable)` waits. Peek before re-sending, then use `resume` or `attach`. `[DND (bus-only)]` drains at turn boundary. `mail-notify-self` is coordination. The receipt ends `landed (…)`, `queued, not landed yet` (unconfirmed inject, exit 0), `FAILED on the live leg` (a never-lands refusal: nothing landed, exits 14), or `NOT LANDED` + recovery (exit 14). [Receipts](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pane-transport.md#receipt-vocabulary).
 
 **Codex: full session_id or pane, never head-8.** A codex UUIDv7 head-8 is a ~65.5s clock bucket, so minute-siblings collide and `mail send` refuses that shape; claude UUIDv4 is safe. On an old ambiguous one, `mail reply --sender-session <full-id>` keeps the thread.
 
 **Sending with a reply address.** `send <name>` self-stamps your handle; `--to-project` stamps the project (add `--from-self` to hold for the answer). Only `fno whoami`'s `mail:` line is a valid `--from-name`.
 
-**Mail is user-shaped.** A worker whose own invocation is refused has one fallback: `fno agent mail send <worker> --raw '/<command>'`. A mail probe proves user-triggered behavior, never autonomy. The valid test is a transcript scan with no user-shaped prompt before the call: `scripts/diagnostics/autonomy-probe-audit.py`. No live lead means [advisory self-review](../../docs/architecture/review-lanes.md).
+**Mail is user-shaped.** A worker whose own invocation is refused has one fallback: `fno agent mail send <worker> --raw '/<command>'`. A mail probe proves user-triggered behavior, never autonomy. The valid test is a transcript scan with no user-shaped prompt before the call: `scripts/diagnostics/autonomy-probe-audit.py`. No live lead means [advisory self-review](https://github.com/fnodotdev/fno/blob/main/docs/architecture/review-lanes.md).
 
 ## Panes
 
@@ -90,7 +90,7 @@ Substrate vocabulary: `pane` and `thread` are both interactive and attachable. `
 
 **Claude bg is interactive.** A `claude --bg` session has a pane (`fno mux pane read`, `fno mux pane send`) and queues replies.
 
-**Pane drives.** `fno mux pane send` wraps by default and refuses option prompts. `--raw` types bytes. Only `--submit` submits. `submitted` confirms. On busy `live-miss`, `fno agent mail send --force` retypes the body. It keeps the msg-id, reply handle, and outbox row. `typed (pane <id>)` is bytes, not delivery. [Details](../../docs/architecture/pane-transport.md).
+**Pane drives.** `fno mux pane send` wraps by default and refuses option prompts. `--raw` types bytes. Only `--submit` submits. `submitted` confirms. On busy `live-miss`, `fno agent mail send --force` retypes the body. It keeps the msg-id, reply handle, and outbox row. `typed (pane <id>)` is bytes, not delivery. [Details](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pane-transport.md).
 
 **Observing = `fno agent session peek <handle>`** (`--lines`, `--follow`): tails a transcript peer or pane worker via its mux ref; `fno agent session logs <name>` is registry-scoped.
 
@@ -100,7 +100,7 @@ Substrate vocabulary: `pane` and `thread` are both interactive and attachable. `
 
 A harness can also launch its own way. The [native launch table](../../docs/HARNESSES.md) holds each harness's own line.
 
-**Citizens vs limbs.** `fno agent spawn` makes an addressable, durable roster citizen. A native subagent is a one-shot, observable-only limb. Spawn work that must outlive you, hold a claim, or receive mail. Use a limb for a result consumed next turn. [Details](../../docs/architecture/coordination.md).
+**Citizens vs limbs.** `fno agent spawn` makes an addressable, durable roster citizen. A native subagent is a one-shot, observable-only limb. Spawn work that must outlive you, hold a claim, or receive mail. Use a limb for a result consumed next turn. [Details](https://github.com/fnodotdev/fno/blob/main/docs/architecture/coordination.md).
 
 ## Principles
 

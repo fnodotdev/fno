@@ -536,7 +536,7 @@ recheck_probes:
   - "fno agent reap --dry-run --json | grep -o '\"kept_open_pr\"'"   # the open-PR keep still fires
 ```
 
-Write no window into a recheck probe, and name no file that a later port deletes. The same shape rules apply: at most 3 probes, a 60 s timeout each, and only a FAIL verdict counts. Doc: `docs/architecture/plan-completion-stamp.md`, section "Re-checking after close".
+Write no window into a recheck probe, and name no file that a later port deletes. The same shape rules apply: at most 3 probes, a 60 s timeout each, and only a FAIL verdict counts. Doc: [plan-completion-stamp.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/plan-completion-stamp.md), section "Re-checking after close".
 
 ## Join posture (step 3, every plan carrying an `## Execution Strategy`)
 

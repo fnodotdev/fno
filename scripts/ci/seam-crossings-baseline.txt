@@ -163,7 +163,7 @@ resolver	crates/fno-agent/src/runtime/scrape.rs	pub fn fno_bin() -> std::ffi::Os
 resolver	crates/fno-agent/src/spawn/loop_dispatch.rs	pub(crate) fn fno_cmd(fno_bin: &str) -> Command {
 resolver	crates/fno-agent/src/spawn/opencode_install.rs	fn resolve_source(cwd: &Path) -> Result<PathBuf, String> {
 resolver	crates/fno-agent/src/spawn/project_sandbox.rs	fn write_fresh_config(root: &Path) -> std::io::Result<()> {
-resolver	crates/fno-homes/src/lib.rs	pub fn default_class_home(class: ClassHome) -> PathBuf {
+resolver	crates/fno-proto/src/homes.rs	pub fn default_class_home(class: ClassHome) -> PathBuf {
 resolver	crates/fno/src/checks/doctor/report.rs	pub(crate) fn front_door() -> Option<String> {
 resolver	crates/fno/src/checks/repo_lint.rs	pub fn plans_content_dir_from(root: &Path) -> Option<PathBuf> {
 resolver	crates/fno/src/checks/repo_lint/shellout_drift.rs	fn resolve_fno() -> Option<std::path::PathBuf> {

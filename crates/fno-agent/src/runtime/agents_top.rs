@@ -706,7 +706,7 @@ fn parked_until(registry: &Path) -> std::collections::BTreeMap<String, String> {
         .map(|snap| {
             snap.lanes
                 .iter()
-                .filter(|l| l.state == "open")
+                .filter(|l| l.state == "capped")
                 .filter_map(|l| Some((l.provider.clone(), l.reset_epoch.filter(|r| *r > now)?)))
                 .map(|(p, r)| (p, crate::provider_cap::epoch_to_rfc3339(r)))
                 .collect()

@@ -1339,16 +1339,16 @@ fn git_root_of(path: &Path) -> Option<String> {
         if let Some(root) = memo.get(&dir) {
             return root.clone();
         }
-        let root = std::process::Command::new("git")
-            .args(["-C", &dir.to_string_lossy(), "rev-parse", "--show-toplevel"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
+        // Markers settle a plain checkout with no fork; git only when they
+        // cannot (env redirect, malformed marker, Unsure layouts). A forked
+        // root cost one full git start plus the spawner's PATH probes, and a
+        // scanned-script call forked once per distinct target directory - the
+        // latency gate's largest single slice on the scanned path.
+        let root =
+            crate::paths::worktree_toplevel(&dir).map(|top| top.to_string_lossy().into_owned());
         if std::env::var_os("FNO_GUARD_TRACE").is_some() {
             match &root {
-                None => eprintln!("write-gate: git rev-parse failed in {}", dir.display()),
+                None => eprintln!("write-gate: no repo root for {}", dir.display()),
                 Some(root) => eprintln!("write-gate: root={root}"),
             }
         }

@@ -58,12 +58,9 @@ fn reading_from(binary: Option<String>, cwd: &Path, cache: Option<String>) -> Re
     let binary = binary.ok_or_else(|| {
         "installed fno-agent binary not found beside the running exe or on PATH".to_string()
     })?;
-    let binary_rev = binary_version(&binary)
-        .and_then(|v| v.crates_rev)
-        .filter(|rev| !rev.is_empty() && rev != "unknown");
-    let Some(binary_rev) = binary_rev else {
-        let detail = revless_detail(&binary);
-        return Ok(unknown(&binary, None, None, &detail));
+    let binary_rev = match version_rev(&binary) {
+        Ok(rev) => rev,
+        Err(probe) => return Ok(unknown(&binary, None, None, &probe.detail())),
     };
     let Some(root) = source_root(cwd, cache) else {
         return Ok(unknown(
@@ -176,12 +173,121 @@ fn resolve_installed_binary() -> Option<String> {
     None
 }
 
-fn binary_version(binary: &str) -> Option<BinaryVersion> {
-    let out = version_json_raw(binary)?;
-    if !out.status.success() {
-        return None;
+/// Why the `version --json` probe gave no rev. Each probe step is its own
+/// variant, so the reading names the step that failed.
+#[derive(Debug, PartialEq)]
+enum VersionProbeError {
+    /// The probe never answered: it failed to run or hit the time budget.
+    NoAnswer { binary: String },
+    /// The probe exited non-zero.
+    ExitStatus {
+        binary: String,
+        code: String,
+        head: String,
+    },
+    /// The probe exited zero but its stdout was not JSON.
+    NotJson { binary: String, head: String },
+    /// The JSON parsed but carried no usable `crates_rev`.
+    NoRev {
+        binary: String,
+        code: String,
+        head: String,
+        human: String,
+    },
+}
+
+impl VersionProbeError {
+    /// The one-line detail the reading carries.
+    fn detail(&self) -> String {
+        match self {
+            Self::NoAnswer { binary } => format!("{binary} version --json failed or timed out"),
+            Self::ExitStatus { binary, code, head } => {
+                join_detail(&[format!("{binary} version --json exit {code}"), head.clone()])
+            }
+            Self::NotJson { binary, head } => join_detail(&[
+                format!("{binary} version --json output is not JSON"),
+                head.clone(),
+            ]),
+            Self::NoRev {
+                binary,
+                code,
+                head,
+                human,
+            } => join_detail(&[
+                "installed binary reports no crates/ rev".to_string(),
+                format!("{binary} version --json exit {code}"),
+                head.clone(),
+                human.clone(),
+            ]),
+        }
     }
-    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// The binary's crates rev, or the step that failed to produce one.
+fn version_rev(binary: &str) -> Result<String, VersionProbeError> {
+    let Some(out) = version_json_raw(binary) else {
+        return Err(VersionProbeError::NoAnswer {
+            binary: binary.to_string(),
+        });
+    };
+    // A probe the time budget killed leaves no exit code: it never answered.
+    let Some(code) = out.status.code() else {
+        return Err(VersionProbeError::NoAnswer {
+            binary: binary.to_string(),
+        });
+    };
+    let code = code.to_string();
+    if !out.status.success() {
+        return Err(VersionProbeError::ExitStatus {
+            binary: binary.to_string(),
+            code,
+            head: stdout_head(&out.stdout),
+        });
+    }
+    let Ok(version) = serde_json::from_slice::<BinaryVersion>(&out.stdout) else {
+        return Err(VersionProbeError::NotJson {
+            binary: binary.to_string(),
+            head: stdout_head(&out.stdout),
+        });
+    };
+    match version
+        .crates_rev
+        .filter(|rev| !rev.is_empty() && rev != "unknown")
+    {
+        Some(rev) => Ok(rev),
+        None => {
+            let human = match human_version_line(binary) {
+                Some(line) => format!("--version: {line}"),
+                None => "--version: unreadable".to_string(),
+            };
+            Err(VersionProbeError::NoRev {
+                binary: binary.to_string(),
+                code,
+                head: stdout_head(&out.stdout),
+                human,
+            })
+        }
+    }
+}
+
+fn join_detail(parts: &[String]) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The first 160 characters of a probe's stdout, one line.
+fn stdout_head(stdout: &[u8]) -> String {
+    let head: String = String::from_utf8_lossy(stdout).chars().take(160).collect();
+    let head = flatten_line(&head);
+    if head.is_empty() {
+        String::new()
+    } else {
+        format!("stdout: {head}")
+    }
 }
 
 /// The unfiltered `version --json` answer, kept raw so a rev-less answer
@@ -214,37 +320,6 @@ fn human_version_line(binary: &str) -> Option<String> {
 /// spaces, so a banner-printing binary cannot split the beat line.
 fn flatten_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// The detail a rev-less answer reports: which binary, what its json read
-/// returned, what its human line says. The 2026-11-28 blind read was
-/// diagnosed by hand; this composes the same evidence into the beat line.
-fn revless_detail(binary: &str) -> String {
-    let mut parts = vec!["installed binary reports no crates/ rev".to_string()];
-    match version_json_raw(binary) {
-        Some(out) => {
-            let code = out
-                .status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "?".to_string());
-            parts.push(format!("{binary} version --json exit {code}"));
-            let head: String = String::from_utf8_lossy(&out.stdout)
-                .chars()
-                .take(160)
-                .collect();
-            let head = flatten_line(&head);
-            if !head.is_empty() {
-                parts.push(format!("stdout: {head}"));
-            }
-        }
-        None => parts.push(format!("{binary} version --json failed or timed out")),
-    }
-    match human_version_line(binary) {
-        Some(line) => parts.push(format!("--version: {line}")),
-        None => parts.push("--version: unreadable".to_string()),
-    }
-    parts.join("; ")
 }
 
 /// The source checkout through the same ladder an update installs from:
@@ -654,13 +729,13 @@ mod tests {
     }
 
     #[test]
-    fn revless_detail_names_path_exit_and_human_line() {
+    fn no_rev_detail_names_path_exit_and_human_line() {
         let (_guard, root, _rev) = source_repo("revless-detail-repo");
         let bin_dir = tempfile::tempdir().unwrap();
-        // Answer version --json with a rev-less object; --version with the
-        // human line a real build prints. Both answers carry a second line,
-        // so the detail must collapse them: the beat line is one line.
-        let body = "#!/bin/bash\nif [ \"$1\" = \"version\" ]; then echo '{}'; echo 'banner line'; else echo 'fno-agent 0.0.17 (deadbeef1234, release)'; echo 'second line'; fi\n";
+        // Answer version --json with a parsed, rev-less object; --version with
+        // the human line a real build prints, plus a second line. The second
+        // line must collapse into the detail: the beat line is one line.
+        let body = "#!/bin/bash\nif [ \"$1\" = \"version\" ]; then echo '{}'; else echo 'fno-agent 0.0.17 (deadbeef1234, release)'; echo 'second line'; fi\n";
         let binary = crate::write_exec_stub(bin_dir.path(), "fake-fno-agent", body)
             .to_string_lossy()
             .into_owned();
@@ -682,8 +757,59 @@ mod tests {
             "{detail}"
         );
         assert!(
-            detail.contains("banner line") && !detail.contains('\n'),
+            detail.contains("second line") && !detail.contains('\n'),
             "the detail stays one line: {detail}"
         );
+    }
+
+    /// Read a fake binary whose `version --json` runs `body`; return the
+    /// unknown reading's detail.
+    fn detail_of_version_body(body: &str) -> String {
+        let (_guard, root, _rev) = source_repo("probe-case-repo");
+        let bin_dir = tempfile::tempdir().unwrap();
+        let script = format!("#!/bin/bash\nif [ \"$1\" = \"version\" ]; then {body}; else echo 'fno-agent 0.0.17'; fi\n");
+        let binary = crate::write_exec_stub(bin_dir.path(), "fake-fno-agent", &script)
+            .to_string_lossy()
+            .into_owned();
+        let drift = drift_of(
+            &reading_from(
+                Some(binary),
+                &root,
+                Some("/nonexistent/install/source-path".into()),
+            )
+            .unwrap(),
+        );
+        assert_eq!(drift.status.as_deref(), Some("unknown"), "{drift:?}");
+        drift.detail.unwrap_or_default()
+    }
+
+    #[test]
+    fn nonzero_version_exit_is_not_reported_as_a_missing_rev() {
+        let detail = detail_of_version_body("echo 'boom'; exit 3");
+        assert!(detail.contains("version --json exit 3"), "{detail}");
+        assert!(detail.contains("stdout: boom"), "{detail}");
+        assert!(!detail.contains("no crates/ rev"), "{detail}");
+    }
+
+    #[test]
+    fn unparsable_version_json_is_named_as_such() {
+        let detail = detail_of_version_body("echo 'not json at all'");
+        assert!(detail.contains("is not JSON"), "{detail}");
+        assert!(detail.contains("stdout: not json at all"), "{detail}");
+        assert!(!detail.contains("no crates/ rev"), "{detail}");
+    }
+
+    #[test]
+    fn timed_out_version_probe_is_named_as_such() {
+        let detail = detail_of_version_body("sleep 9");
+        assert!(detail.contains("failed or timed out"), "{detail}");
+        assert!(!detail.contains("no crates/ rev"), "{detail}");
+    }
+
+    #[test]
+    fn parsed_json_without_a_rev_reports_no_rev() {
+        let detail = detail_of_version_body("echo '{}'");
+        assert!(detail.contains("no crates/ rev"), "{detail}");
+        assert!(detail.contains("version --json exit 0"), "{detail}");
     }
 }

@@ -498,6 +498,18 @@ pub(crate) fn pr_binding_keys(
         }
     }
     backrefs.sort_unstable();
+    // An unambiguous back-pointer hands the branch's nodes away when the two
+    // disagree. The retarget recipe binds the moved-to node before the body
+    // carries the Retarget line, so a sweep inside that window must not read
+    // the stale branch name and re-stamp the node the recipe just unbound:
+    // explicit graph state carries the same authority as the body line.
+    let branch: Vec<String> = match backrefs.as_slice() {
+        [kept] => branch
+            .into_iter()
+            .filter(|nid| nid.as_str() == kept.as_str())
+            .collect(),
+        _ => branch,
+    };
     PrBinding {
         branch,
         backrefs,
@@ -528,8 +540,10 @@ pub(crate) struct PrVerdict {
 /// only when the branch names nothing - the graph's own `(pr_number, pr_url)`
 /// back-pointer, scoped by normalized URL because a pr_number is only unique
 /// within one repository; then the body's exact `Backlog-Closure:` trailer.
-/// The keys come from [`pr_binding_keys`], the same predicate the merge owner
-/// reads.
+/// Branch matching itself drops what an unambiguous back-pointer hands away,
+/// so an explicit retarget outranks the stale branch name while the recipe's
+/// body edit is still in flight. The keys come from [`pr_binding_keys`], the
+/// same predicate the merge owner reads.
 pub(crate) fn pr_binding_verdicts<'a>(
     rows: impl IntoIterator<Item = &'a Value>,
     entries: &[Value],
@@ -896,5 +910,25 @@ mod tests {
             .any(|w| w.contains("pr_node_binding_ambiguous")
                 && w.contains("x-dddd")
                 && w.contains("x-aaaa")));
+    }
+
+    #[test]
+    fn an_unambiguous_backpointer_hands_the_branch_node_away_when_they_disagree() {
+        // A retargeted PR inside the recipe's window: the moved-to node
+        // carries the back-pointer, the branch still names the just-unbound
+        // node, and the body edit has not landed. Explicit graph state beats
+        // the stale branch name.
+        let url = "https://github.com/o/r/pull/3770";
+        let entries = vec![
+            json!({"id": "x-aaaa"}),
+            json!({"id": "x-bbbb", "pr_number": 3770, "pr_url": url}),
+        ];
+        let keys = pr_binding_keys(3770, "bugfix/x-aaaa-thing", Some(url), Some(""), &entries);
+        assert!(keys.branch.is_empty(), "{:?}", keys.branch);
+        assert_eq!(keys.backrefs, vec!["x-bbbb".to_string()]);
+        // When the keys agree, nothing moves: the branch still reads.
+        let keys = pr_binding_keys(3770, "bugfix/x-bbbb-thing", Some(url), Some(""), &entries);
+        assert_eq!(keys.branch, vec!["x-bbbb".to_string()]);
+        assert_eq!(keys.backrefs, vec!["x-bbbb".to_string()]);
     }
 }

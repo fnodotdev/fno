@@ -611,7 +611,7 @@ pub(crate) fn state_dir_absolute(cwd: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// The class homes resolve through `fno_homes`, the one resolver both
+/// The class homes resolve through `fno_proto::homes`, the one resolver both
 /// binaries share (precedence, value treatment and the platform table).
 /// The env carrier is the test and CI pin (the `FNO_STATE_DIR` precedent),
 /// then the `config.paths` override through this crate's YAML-capable
@@ -623,11 +623,11 @@ pub(crate) fn state_dir_absolute(cwd: &Path) -> Result<PathBuf, String> {
 ///
 /// [`live_lookup`]: paths_cli::live_lookup
 pub(crate) fn cache_home(cwd: &Path) -> PathBuf {
-    fno_homes::class_home(
+    fno_proto::homes::class_home(
         cwd,
         "FNO_CACHE_HOME",
         cfg_str(cwd, &["paths", "cache_dir"]).as_deref(),
-        fno_homes::ClassHome::Cache,
+        fno_proto::homes::ClassHome::Cache,
     )
 }
 
@@ -635,26 +635,26 @@ pub(crate) fn cache_home(cwd: &Path) -> PathBuf {
 /// the platform default. The twin of `fno_cache_home_fast` in
 /// `scripts/lib/class-home.sh`.
 pub(crate) fn cache_home_fast(cwd: &Path) -> PathBuf {
-    fno_homes::class_home_fast(cwd, "FNO_CACHE_HOME", fno_homes::ClassHome::Cache)
+    fno_proto::homes::class_home_fast(cwd, "FNO_CACHE_HOME", fno_proto::homes::ClassHome::Cache)
 }
 
 /// Binaries and installed release payloads.
 pub(crate) fn data_home(cwd: &Path) -> PathBuf {
-    fno_homes::class_home(
+    fno_proto::homes::class_home(
         cwd,
         "FNO_DATA_HOME",
         cfg_str(cwd, &["paths", "data_dir"]).as_deref(),
-        fno_homes::ClassHome::Data,
+        fno_proto::homes::ClassHome::Data,
     )
 }
 
 /// Logs and the other state files that belong outside the config home.
 pub(crate) fn state_home(cwd: &Path) -> PathBuf {
-    fno_homes::class_home(
+    fno_proto::homes::class_home(
         cwd,
         "FNO_STATE_HOME",
         cfg_str(cwd, &["paths", "state_dir_local"]).as_deref(),
-        fno_homes::ClassHome::State,
+        fno_proto::homes::ClassHome::State,
     )
 }
 

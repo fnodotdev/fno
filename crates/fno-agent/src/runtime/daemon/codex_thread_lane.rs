@@ -596,7 +596,12 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
         let node = node_owned.clone();
         tokio::task::spawn_blocking(move || {
             if !crate::canonical_check::is_canonical_checkout(&requested) {
-                return Ok(requested);
+                // A non-canonical requested cwd passes through untouched; this
+                // call minted nothing, so the stamp reads false.
+                return Ok(crate::launch_workdir::NodeWorkdir {
+                    path: requested,
+                    created: false,
+                });
             }
             crate::launch_workdir::ensure_node_workdir(&requested, &node, "codex")
         })
@@ -604,13 +609,13 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
         .map_err(|error| format!("node {node_owned}: launch-workdir join failed: {error}"))?
         .map_err(|reason| format!("node {node_owned}: {reason}"))?
     };
-    if !ensured.is_dir() {
+    if !ensured.path.is_dir() {
         return Err(format!(
             "node {node_owned}: target worktree disappeared before thread start: {}",
-            ensured.display()
+            ensured.path.display()
         ));
     }
-    Ok(ensured)
+    Ok(ensured.path)
 }
 
 #[cfg(test)]

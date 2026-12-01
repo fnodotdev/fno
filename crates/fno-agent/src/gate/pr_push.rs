@@ -51,6 +51,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::gate::preflight_line::{timeout_line, PREFLIGHT_READ};
+
 /// A `gh` read. Generous next to the stop gate's 30s because a paginated
 /// check-runs read on a busy PR is slower than a single rollup read.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -541,13 +543,14 @@ pub(crate) fn dirty(git_bin: &str, cwd: &Path) -> bool {
 // ── the guarded push ────────────────────────────────────────────────────────
 
 /// One bounded git read for the remote compare. `ok=false` means git ran
-/// and reported failure, not that the read could not happen.
+/// and reported failure, not that the read could not happen. A read that
+/// could not happen (timeout, spawn failure) carries its real diagnostic,
+/// so a slow queue never reads as a broken compare.
 fn read_remote(git_bin: &str, cwd: &Path, args: &[&str]) -> (bool, String, String) {
-    run_labeled("pr-push", git_bin, args, cwd, READ_TIMEOUT).unwrap_or((
-        false,
-        String::new(),
-        "compare read failed".to_string(),
-    ))
+    match run_labeled("pr-push", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok(triple) => triple,
+        Err(diagnostic) => (false, String::new(), diagnostic),
+    }
 }
 
 /// The exit-4 refusal for a remote that cannot be compared; nothing pushed.
@@ -1879,17 +1882,42 @@ pub fn run_push(argv: &[String]) -> i32 {
             Some(runner) => {
                 let runner_str = runner.to_string_lossy().into_owned();
                 let script = runner_str.as_str();
-                let (ok, _, err) =
-                    run_labeled("pr-push-preflight", script, &[], &cwd, PREFLIGHT_TIMEOUT)
-                        .unwrap_or((false, String::new(), "preflight spawn failed".to_string()));
-                if ok {
-                    (PreflightMode::Full, true)
-                } else {
-                    eprintln!("pr-push: preflight is red; nothing pushed");
-                    if !err.is_empty() {
-                        eprint!("{err}");
+                let read = crate::loopcheck::bounded_read(
+                    script.as_ref(),
+                    &[],
+                    &cwd,
+                    PREFLIGHT_READ,
+                    PREFLIGHT_TIMEOUT,
+                );
+                match read {
+                    Ok(out) => {
+                        let err = String::from_utf8_lossy(&out.stderr_tail).into_owned();
+                        if out.status.success() {
+                            (PreflightMode::Full, true)
+                        } else {
+                            eprintln!("pr-push: preflight is red; nothing pushed");
+                            if !err.is_empty() {
+                                eprint!("{err}");
+                            }
+                            (PreflightMode::Full, false)
+                        }
                     }
-                    (PreflightMode::Full, false)
+                    Err(err) => {
+                        // A kill at the bound is a slow queue, not a broken
+                        // environment. Name the leg and the escape hatch, so
+                        // a timeout never renders as spawn-failed again.
+                        if let Some(bound) = err.timeout_bound() {
+                            eprintln!("{}", timeout_line(bound));
+                        } else {
+                            eprintln!("pr-push: preflight could not run; nothing pushed");
+                        }
+                        eprintln!(
+                            "{}",
+                            crate::loopcheck::bounded_read_diagnostic(PREFLIGHT_READ, &err)
+                                .replacen("loop-check: ", "", 1)
+                        );
+                        (PreflightMode::Full, false)
+                    }
                 }
             }
             None => (PreflightMode::Absent, true),

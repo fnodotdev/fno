@@ -13,7 +13,9 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
-use fno_agent::spawn::pane_origin::{apply_pane_origin_default, caller_pane_id};
+use fno_agent::spawn::pane_origin::{
+    apply_pane_origin_default, caller_pane_id, seatable_caller_pane,
+};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -144,6 +146,15 @@ fn main() {
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno_agent::debug_log::enabled() {
+        let joined = args.join(" ");
+        let path = fno_agent::state_layout::home_of(AgentsHome::from_env().root(), "logs")
+            .join("debug.log");
+        fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
+    }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1791,8 +1802,9 @@ fn spawn_worker_cwd(params: &Value, substrate: &str) -> Result<(std::path::PathB
         return Ok((std::path::PathBuf::new(), false));
     }
     let caller = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // An explicit --cwd (or the node's worktree, spawn_bare's render)
-    // wins over the node row's recorded checkout, as on the daemon path.
+    // An explicit --cwd (or spawn_bare's render answer: the node's worktree,
+    // or the project checkout for a tree the render found fresh) wins over
+    // the node row's recorded checkout, as on the daemon path.
     let node_cwd = match params.get("cwd") {
         Some(_) => Ok(None),
         None => fno_agent::spawn_cwd::node_cwd_or_refuse(params, &caller),
@@ -4300,7 +4312,9 @@ fn finish_spawn_request(
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
     fno_agent::spawn_bare::settle_substrate(params);
-    apply_pane_origin_default(params, lane_unflagged, pty_capable, caller_pane_id());
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, || {
+        seatable_caller_pane(&fno_agent::pane_spawn::FsMux)
+    });
     let substrate = params
         .get("substrate")
         .and_then(Value::as_str)

@@ -100,7 +100,7 @@ These limits remain:
 
 - A tool such as direnv can set `FNO_CONFIG` for a folder. Read an `.envrc` before you allow it.
 - A raw TCP or SSH forward looks like this machine. Whoever holds it and the token counts as you, and can launch after the confirm.
-- The board token rides in the page URL. A no-referrer policy keeps it out of link clicks, but a copied address bar carries it.
+- The board token rides in the fragment of the printed URL. The page moves it into tab storage and out of the address bar. A copied address bar or link carries no token. The first URL that a browser opens can stay in its history.
 - A read that is already in flight can finish after a revoke.
 - An open chat socket outlives the removal of its sink.
 - A cloned folder can hold invite rows that force the bridge closed at start. It cannot open it.

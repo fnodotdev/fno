@@ -1226,8 +1226,11 @@ mod tests {
             json!({"id":"x-bbbb", "cwd":"/repo", "project":"fno", "dispatch_hold":hold}),
             json!({"id":"x-aaaa", "cwd":"/repo", "project":"fno", "dispatch_hold":branch}),
         ];
+        // The unambiguous back-pointer owns the PR: the refusal carries the
+        // backref-owned node's hold with its fields, never the branch-named
+        // node's, the same precedence pr_binding_keys applies everywhere.
         assert!(
-            matches!(dispatch_hold_rows(Path::new("/repo"), &ordered, &entries), ProbeOutcome::Refused(reason) if reason.contains("branch first"))
+            matches!(dispatch_hold_rows(Path::new("/repo"), &ordered, &entries), ProbeOutcome::Refused(reason) if reason.contains("awaiting ops") && !reason.contains("branch first"))
         );
     }
 
