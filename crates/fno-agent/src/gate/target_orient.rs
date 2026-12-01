@@ -1178,6 +1178,18 @@ pub fn report(project_root: &Path) -> String {
         .join("\n")
 }
 
+/// The one transport-vs-argv decision the door makes after reading stdin:
+/// payload bytes mean a `command_call` request; no value bytes mean a bare
+/// argv call inherited an empty pipe. `Some` carries the input to the
+/// transport parse; `None` renders the argv report.
+fn transport_payload(input: &str) -> Option<&str> {
+    if input.trim().is_empty() {
+        None
+    } else {
+        Some(input)
+    }
+}
+
 /// The `target-status` door, two modes. The transport shape reads one
 /// `command_call` payload on stdin (`{"root": path, "node": id?,
 /// "plan_path": path?}`) and prints `{"lines": [...]}` for the caller to
@@ -1198,7 +1210,15 @@ pub fn run_status(args: &[String]) -> i32 {
         eprintln!("target-status: stdin read failed");
         return 3;
     }
-    let req: serde_json::Value = match serde_json::from_str(&input) {
+    // An empty or whitespace pipe is a bare argv call, not a payload: the
+    // front door execs this door with inherited stdin, so an agent shell's
+    // bare `fno do target status` arrives here with zero bytes. Parsing
+    // them read an EOF and refused the door every non-TTY caller shares;
+    // a real command_call payload always carries a JSON value.
+    let Some(payload) = transport_payload(&input) else {
+        return run_status_argv(args);
+    };
+    let req: serde_json::Value = match serde_json::from_str(payload) {
         Ok(v) => v,
         Err(error) => {
             eprintln!("target-status: bad payload: {error}");
@@ -1275,6 +1295,24 @@ fn run_status_argv(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod transport_payload_tests {
+    use super::transport_payload;
+
+    #[test]
+    fn empty_pipe_reads_as_bare_call_not_transport() {
+        // The inherited-stdin shape: a bare non-TTY `fno do target status`
+        // carries zero bytes, and whitespace only slightly more. Both are
+        // the argv door, never a parse request - parsing them was the EOF
+        // refusal every agent shell got while a human terminal worked.
+        assert_eq!(transport_payload(""), None);
+        assert_eq!(transport_payload("  \n\t\n"), None);
+        // Any real command_call payload parses as transport, even minimal.
+        let payload = transport_payload(r#"{"root":"/repo"}"#);
+        assert_eq!(payload, Some(r#"{"root":"/repo"}"#));
+    }
 }
 
 #[cfg(test)]
