@@ -1232,6 +1232,36 @@ mod tests {
         assert!(heals[0].followup);
         assert!(!heals[0].rebind);
     }
+
+    #[test]
+    fn a_retargeted_binding_survives_an_open_binding_sweep() {
+        // A retargeted PR inside the recipe's window: the recipe unbound the
+        // branch-named node, bound the moved-to node, and the body edit has
+        // not landed. The sweep must leave the unbound node alone instead of
+        // re-stamping it from the stale branch name.
+        let url = "https://github.com/o/r/pull/3770";
+        let entries = vec![
+            open_node(json!({"cwd": "."})),
+            open_node(json!({
+                "id": "x-bbbb",
+                "pr_number": 3770,
+                "pr_url": url,
+                "cwd": ".",
+            })),
+        ];
+        let mut row = pr_row(3770, "bugfix/x-aaaa-retargeted-binding", "");
+        row["body"] = json!("");
+        let cache = ListingCache::new();
+        cache
+            .rows_for_with("open", ".", |_| Ok(vec![row.clone()]))
+            .expect("seed open");
+        let (heals, advisories) =
+            collect_open_binding_heals(&entries, None, Some(&cache), |_, _, _, _| {
+                panic!("query owed nothing: no primary-closed read was owed")
+            });
+        assert!(heals.is_empty(), "{heals:?}");
+        assert!(advisories.is_empty(), "{advisories:?}");
+    }
 }
 
 /// One open-PR binding heal: a missing verdict on a node the PR resolves to.
