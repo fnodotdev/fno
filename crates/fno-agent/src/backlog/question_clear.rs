@@ -1306,7 +1306,9 @@ fn is_own_ask(
         asker_session,
     ) {
         (Some(closer_id), Some(asker_id)) => {
-            closer_id == asker_id || closer_id == asker || asker_id.starts_with(closer_id)
+            closer_id == asker_id
+                || closer_id == asker
+                || (closer_id.len() == 8 && asker_id.starts_with(closer_id))
         }
         _ => agent == Some(asker),
     }
