@@ -1214,7 +1214,7 @@ fn prepare_fixture_tree(
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false);
-            let _ = std::fs::remove_dir_all(dir);
+            drop(std::fs::remove_dir_all(dir));
             prepared = std::process::Command::new("git")
                 .args(["worktree", "add", "--detach"])
                 .arg(dir)
@@ -1231,7 +1231,12 @@ fn prepare_fixture_tree(
     // Junk removal is best-effort: a failed clean leaves junk files, the
     // grade stays honest, and the next prepare retries.
     drop(git_in(dir, &["clean", "-fd"]));
-    let _ = std::fs::write(dir.join(".fno-evals-tree"), "persistent evals fixture\n");
+    // A missing marker only costs warmth: the sweeps may then reap the tree
+    // and the next run rebuilds it.
+    drop(std::fs::write(
+        dir.join(".fno-evals-tree"),
+        "persistent evals fixture\n",
+    ));
     prune_stale_fixtures(repo_root, base, dir, task_id);
     true
 }
