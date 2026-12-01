@@ -83,12 +83,37 @@ Run this list the same hour the stable job finishes. The release is not done unt
 | Plugin pin | `.claude-plugin/marketplace.json` on main pins `v<version>` | Open a PR from `plugin-pin/v<version>` |
 | Version sync | `scripts/release/sync-version.sh --check` passes on main at `<version>` | Open a PR from `version-sync/v<version>` |
 | Homebrew | `fnodotdev/homebrew-fno` `Formula/fno.rb` reads `version "<version>"` | Run the `homebrew-tap` workflow (`gh workflow run homebrew-tap.yml -f version=<version>`). It runs only the tap leg, behind one `release` approval |
-| fno.sh | `curl -s https://fno.sh` serves the `v<version>` script | Bump `INSTALL_SCRIPT_URL` in `fno-sh/wrangler.jsonc`, then redeploy the `fno-sh` Worker |
-| fno.dev | `curl -s https://fno.dev/install.sh` serves the `v<version>` script | Bump `INSTALL_SCRIPT_URL` in `fno-dev/wrangler.jsonc`, then redeploy fno.dev |
+| fno.sh | `curl -s https://fno.sh` matches `curl -sL https://github.com/fnodotdev/fno/releases/latest/download/fno.sh` | Nothing to do normally: the publish attached the script and the Worker follows `releases/latest` through a 5-minute cache. Still wrong past the cache window: [the fno.sh redeploy rule](#the-fnosh-redeploy-rule) |
+| fno.dev | `curl -s https://fno.dev/install.sh` matches the same latest asset | Same as the fno.sh row: the fno-dev Worker follows the same URL |
 
-The fno.sh row blocks every fno PR. The `channel (fno-sh-fresh)` CI row compares the served script with the newest stable tag. From the moment the tag exists until fno.sh is redeployed, that row fails on every PR head, so nothing can merge. Bump and redeploy fno.sh first.
+The fno.sh row blocks every fno PR. The `channel (fno-sh-fresh)` CI row compares the served script with the newest stable tag. The row can run red for a few minutes after the tag lands while the Worker's cache expires, and it heals itself. A row still red roughly ten minutes after the publish means the Worker is not following: run [the fno.sh redeploy rule](#the-fnosh-redeploy-rule).
 
-A deploy ships a whole site, not only the pin. fno.dev is the main site, and it also serves `/install.sh`. fno.sh is the install path and a small site. A deploy from fno-web `main` ships every change that landed since the last deploy of that site. Before a deploy, compare what `main` holds under `fno-sh/` or `fno-dev/` with what the site serves. When `main` carries a site change that still waits on a decision, deploy from the last deployed commit plus the pin bump.
+A deploy ships a whole site, not only the install script. fno.dev is the main site, and it also serves `/install.sh`. fno.sh is the install path and a small site. A deploy from fno-web `main` ships every change that landed since the last deploy of that site. Before a deploy, compare what `main` holds under `fno-sh/` or `fno-dev/` with what the site serves. When `main` carries a site change that still waits on a decision, deploy from the last deployed commit. For one isolated change, use a `fno-sh-deploy/<version>` branch.
+
+### The fno.sh redeploy rule
+
+The normal path needs nobody. A stable promotion attaches `scripts/install/fno.sh` from the resolved sha to the GitHub Release, so `releases/latest/download/fno.sh` names the new script the moment the tag lands. Both Workers, fno.sh and fno.dev, follow that URL and cache it for 5 minutes. The live site serves the new version within minutes, with no action from anyone.
+
+The only manual step is the Worker redeploy. It belongs to a person as a deliberate act, never to a merge: the workflow fires on `workflow_dispatch` only. The trigger is a serve still stale past the cache window, or a 502 from fno.sh:
+
+```bash
+gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web
+# isolating branch instead of main (see the deploy caution above):
+gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web -f ref fno-sh-deploy/v<version>
+```
+
+The workflow checks out the ref, installs with a frozen lockfile, runs the fno-sh test suite, and runs `wrangler deploy` with the repo's `CLOUDFLARE_API_TOKEN` secret. A deploy ships the whole fno-sh site at that ref, not only the install script.
+
+Verify the live site two ways. By hand, compare bytes against the release the tag just published:
+
+```bash
+diff <(curl -fsSL https://fno.sh) <(curl -fsSL https://github.com/fnodotdev/fno/releases/latest/download/fno.sh)
+diff <(curl -fsSL https://fno.dev/install.sh) <(curl -fsSL https://github.com/fnodotdev/fno/releases/latest/download/fno.sh)
+```
+
+In CI, the `channel (fno-sh-fresh)` row is the standing verdict: green means the served bytes match the newest stable tag.
+
+A stale serve is not always a stale Worker. When the Worker cannot reach the source, it fails closed to the last good copy in KV. A broken source fetch then serves stale bytes with a 200. The tell is `source: last-good` on the Worker's `fno_sh_served` PostHog events. Seeing it means the source, the release asset or GitHub, needs a look before any redeploy.
 
 The stable job opens two PRs with `GITHUB_TOKEN`. The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. When it is off, both steps print a warning with a compare link and the job continues.
 
@@ -102,8 +127,8 @@ Dispatch `release.yml` on your fork with `dry_run=true` for any channel. The reh
 - [x] Set the `release` environment secret `CARGO_REGISTRY_TOKEN` for crates.io.
 - [ ] Replace the `release` environment secret `HOMEBREW_TAP_TOKEN` with a fine-grained PAT that has Contents read and write on `fnodotdev/homebrew-fno`. The secret set on 2026-11-11 never pushed. The v0.0.17 tap leg failed with `fatal: Authentication failed`, and every earlier bump landed by hand. The tap repo is public, so a clone works with any token, and only the push proves write access. `scripts/release/bump-homebrew-tap.sh` now probes the token first and names a rejected token apart from one that lacks write. After the swap, run the `homebrew-tap` workflow once to prove the CI leg.
 - [x] fno.sh channel: wired and served at `https://fno.sh`. Every stable publish attaches `scripts/install/fno.sh` as a release asset. `releases/latest/download/fno.sh` therefore always names the newest stable's script. The published copy is byte-identical to that tag's tree.
-  - **Script changes ride stable promotions:** the publish job reads the script from the resolved sha. Promote a stable, and the URL serves the new bytes. No pin bump, no redeploy. The fno-web Worker's move to that URL is its own change. Until it lands, a script change still costs the pin bump and redeploy.
-  - **Until the Worker moves, fno.sh lags a fresh release:** it served 0.3.1 after 0.4.0 shipped, and 0.4.8 after 0.4.9 shipped. The `channel (fno-sh-fresh)` row fails on every PR until the redeploy. See [After stable publishes](#after-stable-publishes-the-checklist).
+  - **Script changes ride stable promotions:** the publish job reads the script from the resolved sha. Promote a stable, and the URL serves the new bytes. No pin bump, no redeploy.
+  - **Both Workers moved on 2026-11-14:** fno-sh and fno-dev follow `releases/latest/download/fno.sh` with a 5-minute cache and a KV last-good fallback. fno.sh no longer lags a fresh release. The manual redeploy path is [the fno.sh redeploy rule](#the-fnosh-redeploy-rule).
 - [x] brew channel: the own tap repo is created, with `Formula/fno.rb` built from `scripts/install/homebrew/fno.rb`. The tap serves 0.3.1 for macOS. Each stable promotion re-bumps `url` and `sha256`. The 0.4.0 bump lands with that promotion's tap step. Move the tap by GitHub repo transfer + redirect. Never delete it. Deleting the old repo breaks that redirect, and every installed user resolves through it.
 
 Version lockstep is no longer hand-maintained. `scripts/release/sync-version.sh` is the single propagation point. Its `--check` is the drift guard. If any surface lags the release version, the check fails.
