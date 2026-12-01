@@ -728,26 +728,13 @@ mod tests {
         assert!(resolve_source(&req("x-aaaa x-bbbb"), &rows).is_none());
         assert!(resolve_source(&req("fix the login bug"), &rows).is_none());
 
-        // Exit codes the hook reads.
-        let mut r = receipt("forked", "new_child", Some("x-aaaa"));
-        assert_eq!(r.exit_code(), 3);
-        r.verdict = "refused";
-        assert_eq!(r.exit_code(), 1);
-        r.verdict = "adopt";
-        assert_eq!(r.exit_code(), 0);
-    }
-
-    #[test]
-    fn fork_remedy_names_no_merge_only_without_a_parent_grant() {
+        // The forked remedy names --no-merge only when the parent manifest
+        // holds no grant. The grant is read from the bound parent's manifest.
         assert_eq!(
             fork_remedy("x-child", false),
             "fno do target start x-child --no-merge"
         );
         assert_eq!(fork_remedy("x-child", true), "fno do target start x-child");
-    }
-
-    #[test]
-    fn manifest_grants_only_a_bound_approved_parent() {
         let granted =
             "graph_node_id: x-par\nauto_merge_approved: true\nauto_merge_source: config\n";
         assert!(manifest_grants(granted, "x-par"));
@@ -759,5 +746,13 @@ mod tests {
         assert!(!manifest_grants(granted, "x-other"));
         // No manifest fields at all reads as not granted.
         assert!(!manifest_grants("", "x-par"));
+
+        // Exit codes the hook reads.
+        let mut r = receipt("forked", "new_child", Some("x-aaaa"));
+        assert_eq!(r.exit_code(), 3);
+        r.verdict = "refused";
+        assert_eq!(r.exit_code(), 1);
+        r.verdict = "adopt";
+        assert_eq!(r.exit_code(), 0);
     }
 }
