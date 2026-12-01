@@ -1,0 +1,601 @@
+use super::*;
+
+// A promise-intent loop_check (the review-wedge case). Non-wedge tests care
+// about the other fields, so a promise intent is the convenient default.
+fn loop_check(
+    ts: &str,
+    session: &str,
+    decision: &str,
+    ci: &str,
+    pr_state: &str,
+    reviewed: bool,
+    fires: u64,
+) -> String {
+    loop_check_i(
+        ts, session, decision, "promise", ci, pr_state, reviewed, fires,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn loop_check_i(
+    ts: &str,
+    session: &str,
+    decision: &str,
+    intent: &str,
+    ci: &str,
+    pr_state: &str,
+    reviewed: bool,
+    fires: u64,
+) -> String {
+    format!(
+        r#"{{"ts":"{ts}","type":"loop_check","source":"hook","data":{{"session_id":"{session}","decision":"{decision}","intent":"{intent}","ci":"{ci}","pr_state":"{pr_state}","reviewed":{reviewed},"fires":{fires}}}}}"#
+    )
+}
+
+// The whole default window: since=0 lets every fixture ts through.
+const ALL: u64 = 0;
+
+#[test]
+fn green_open_unreviewed_block_is_review_wedged() {
+    let events = loop_check(
+        "2026-07-03T02:00:00Z",
+        "s",
+        "block",
+        "SUCCESS",
+        "OPEN",
+        false,
+        5,
+    );
+    let items = fold(&events, "", ALL, DEFAULT_FIRES_FLOOR);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, "review_wedged");
+    assert_eq!(items[0].session_id, "s");
+    assert!(items[0].evidence.contains("5 checks"));
+}
+
+/// A registry home with `rows` claude rows, each with a resolvable handle.
+fn refused_home(tag: &str, rows: usize) -> AgentsHome {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static C: AtomicU32 = AtomicU32::new(0);
+    let n = C.fetch_add(1, Ordering::Relaxed);
+    let root = std::path::PathBuf::from(format!("/tmp/fnoneeds{tag}{}_{n}", std::process::id()));
+    let home = AgentsHome::at(&root);
+    home.ensure_root().unwrap();
+    // Written as JSON rather than a struct literal: `RegistryEntry` has 30
+    // optional fields with serde defaults and none of them matter here.
+    let entries: Vec<serde_json::Value> = (0..rows)
+        .map(|i| {
+            serde_json::json!({
+                "name": format!("worker-{i:02}"),
+                "short_id": format!("{i:02}aaaaaa"),
+                "harness": "claude",
+                "harness_session_id": format!("sid-{i:02}"),
+                "cwd": "/tmp",
+                "project_root": "/tmp",
+                "status": "live",
+                "created_at": "2026-08-19T00:00:00Z",
+            })
+        })
+        .collect();
+    std::fs::write(
+        home.registry_json(),
+        serde_json::to_string(&serde_json::json!({
+            "schema_version": 6,
+            "agents": entries,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    home
+}
+
+fn refused_probe(model: &str) -> crate::truth_probe::TruthProbe {
+    crate::truth_probe::TruthProbe {
+        state: "working".into(),
+        reachability: Some("reachable".into()),
+        basis: Some("transcript".into()),
+        last_activity_age_s: Some(1.0),
+        last_activity_basis: None,
+        last_event_at: None,
+        last_message: None,
+        observed_model: serde_json::json!({"kind": "observed", "model": model}),
+        provider_refusal: None,
+        harness_title: None,
+    }
+}
+
+#[test]
+fn refused_leg_pays_exactly_one_batch_call_regardless_of_roster_size() {
+    // this leg used to spawn one Python interpreter per registry
+    // row on every `fno agent needs`. One batch, one process, 24 rows.
+    let home = refused_home("batchonce", 24);
+    let calls = std::cell::RefCell::new(Vec::new());
+
+    let items = refused_worker_items_with(&home, |handles: &[String]| {
+        calls.borrow_mut().push(handles.to_vec());
+        handles
+            .iter()
+            .map(|h| (h.clone(), refused_probe("gpt-5.6-luna")))
+            .collect()
+    });
+
+    let calls = calls.into_inner();
+    assert_eq!(calls.len(), 1, "one registry read, one probe process");
+    assert_eq!(calls[0].len(), 24, "every row rides that one batch");
+    assert_eq!(items.len(), 24, "and every row is still classified");
+    assert!(items[0].title.as_ref().unwrap().contains("gpt-5.6-luna"));
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+// --- operator_question (x-bbbb: NeedKind::Decision producer) --------------
+
+#[test]
+fn question_index_is_a_default_source_and_ask_is_folded_as_evidence() {
+    let _root = crate::paths::DeclaredRoot::declare("question_index_is_a_default_");
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join(".fno");
+    let home = AgentsHome::at(state_dir.join("agents"));
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let index = state_dir.join("questions.jsonl");
+    std::fs::write(
+            &index,
+            r#"{"ts":"2026-07-03T02:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-index-only","question":"long context","ask":"pick alpha or beta"}}
+"#,
+        )
+        .unwrap();
+
+    let (sources, _) = default_sources(&home, tmp.path());
+    let events = sources
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let items = fold(&events, "", ALL, DEFAULT_FIRES_FLOOR);
+
+    assert!(
+        sources.contains(&index),
+        "the machine-wide question index is read"
+    );
+    assert_eq!(items.len(), 1, "the index-only row reaches the needs fold");
+    assert_eq!(items[0].session_id, "q-index-only");
+    assert_eq!(items[0].evidence, "pick alpha or beta");
+}
+
+// --- held fold --------------------------------------------------
+
+fn operator_question_blocked(ts: &str, qid: &str, question: &str, blocks: &[&str]) -> String {
+    let blocks = blocks
+        .iter()
+        .map(|b| format!("\"{b}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"ts":"{ts}","type":"operator_question","source":"target","data":{{"question_id":"{qid}","question":"{question}","blocks":[{blocks}]}}}}"#
+    )
+}
+
+fn fold_facts(
+    statuses: &[(&str, &str)],
+    merged: &[(&str, u64)],
+) -> crate::question_sweep::RungFacts {
+    let mut merged_prs: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+    for (n, p) in merged {
+        merged_prs.entry(n.to_string()).or_default().push(*p);
+    }
+    crate::question_sweep::RungFacts {
+        statuses: statuses
+            .iter()
+            .map(|(n, s)| (n.to_string(), s.to_string()))
+            .collect(),
+        merged_prs,
+        raw: String::new(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_done_node_holds_a_question_until_the_pr_it_names_reads_closed() {
+    // The two real spellings: the PR only in the text, and only in the
+    // subject. An unread PR holds the row and moves nothing.
+    for (text, subject) in [
+        ("Close PR 3212 (x-gone)?", ""),
+        ("Land or close it?", r#","subject":"pr-3212-land-or-close"#),
+    ] {
+        let subject = if subject.is_empty() {
+            String::new()
+        } else {
+            format!(r#"{subject}""#)
+        };
+        let raw = format!(
+            r#"{{"ts":"2026-10-19T17:08:01Z","type":"operator_question","source":"target","data":{{"question_id":"q-pr","question":"{text}","cwd":"/repo","node":"x-gone"{subject}}}}}"#
+        );
+        let mut facts = fold_facts(&[("x-gone", "done")], &[]);
+        let key = ("/repo".to_string(), 3212);
+        assert!(settled_questions(&raw, &facts).is_empty(), "{raw}");
+        assert!(questions_for_the_lead(&raw, &facts, &[]).is_empty());
+        assert!(prs_to_read(&raw, &facts).contains(&key));
+
+        facts.pr_open.insert(key.clone(), true);
+        assert!(settled_questions(&raw, &facts).is_empty(), "{raw}");
+        let held = questions_for_the_lead(&raw, &facts, &[]);
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].node.as_str(), held[0].pr), ("x-gone", 3212));
+
+        facts.pr_open.insert(key, false);
+        assert_eq!(
+            settled_questions(&raw, &facts),
+            vec![("q-pr".to_string(), "node-closed: x-gone done".to_string())]
+        );
+    }
+    // A bare `#99` in prose names no PR, so it reads nothing and holds nothing.
+    let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-opt","question":"Take option #99?","cwd":"/repo","node":"x-gone"}}"#;
+    let facts = fold_facts(&[("x-gone", "done")], &[]);
+    assert!(prs_to_read(raw, &facts).is_empty());
+    assert_eq!(settled_questions(raw, &facts).len(), 1);
+}
+
+#[test]
+fn a_classed_ask_on_the_user_board_outlives_its_closed_node() {
+    let ask = |extra: &str| {
+        format!(
+            r#"{{"ts":"2026-11-13T18:18:56Z","type":"operator_question","source":"target","data":{{"question_id":"q-rel","question":"Approve the publish?","cwd":"/repo","node":"x-rel","class":"public-surface"{extra}}}}}"#
+        )
+    };
+    let facts = fold_facts(&[("x-rel", "done")], &[]);
+    // No rung yet reads the user's board: the node closing is no answer.
+    assert!(settled_questions(&ask(""), &facts).is_empty());
+    assert_eq!(stale_user_asks(&ask(""), &facts).len(), 1);
+    // A lead holds the row on its rung, so the node closing still settles it.
+    let lead = ask(r#","rung":{"level":"lead"}"#);
+    assert_eq!(settled_questions(&lead, &facts).len(), 1);
+    assert!(stale_user_asks(&lead, &facts).is_empty());
+}
+
+#[test]
+fn sweep_closes_only_terminal_rungs() {
+    let raw = operator_question_blocked("2026-07-03T02:00:00Z", "q-hold", "pick", &["x-bbbb"]);
+    let mk = |status: &str| settled_questions(&raw, &fold_facts(&[("x-bbbb", status)], &[]));
+    assert_eq!(
+        mk("done"),
+        vec![("q-hold".to_string(), "node-closed: x-bbbb done".to_string())]
+    );
+    assert_eq!(
+        mk("superseded"),
+        vec![(
+            "q-hold".to_string(),
+            "node-closed: x-bbbb superseded".to_string()
+        )]
+    );
+    assert!(mk("in_progress").is_empty());
+    assert!(mk("blocked").is_empty());
+}
+
+#[test]
+fn a_probe_done_reading_settles_the_ask_and_a_done_baseline_does_not() {
+    // The probe read the very action the ask waited on, so it settles
+    // even a user-class ask; a done baseline (done before the ask) and
+    // an unread state never close.
+    let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-probe","question":"Approve release run 123456789?","cwd":"/repo","node":"x-open","why_user":"irreversible"}}"#;
+    let mut facts = fold_facts(&[], &[]);
+    use crate::question_probe::ProbeState::{Done, Unread, Waiting};
+    let reading = |baseline, state| crate::question_probe::ProbeReading {
+        kind: "run".to_string(),
+        target: "123456789".to_string(),
+        baseline,
+        state,
+        evidence: "completed success".to_string(),
+        checked_at: 1,
+    };
+    facts
+        .probes
+        .insert("q-probe".to_string(), reading(Waiting, Done));
+    assert_eq!(
+        settled_questions(raw, &facts),
+        vec![(
+            "q-probe".to_string(),
+            "probe-done: run 123456789 completed success".to_string()
+        )]
+    );
+    // Done before the first check: the ask was about something else.
+    facts
+        .probes
+        .insert("q-probe".to_string(), reading(Done, Done));
+    assert!(settled_questions(raw, &facts).is_empty());
+    // A failed read never closes.
+    facts
+        .probes
+        .insert("q-probe".to_string(), reading(Waiting, Unread));
+    assert!(settled_questions(raw, &facts).is_empty());
+}
+
+#[test]
+fn a_question_blocking_two_nodes_stays_open_until_both_read_terminal() {
+    // A question blocking two nodes closed on the first done node
+    // while the other still blocked on the answer. Every node in the
+    // set reads a terminal rung before the ask settles.
+    let raw = operator_question_blocked(
+        "2026-11-08T07:50:00Z",
+        "q-two",
+        "pick a lane",
+        &["x-still", "x-done"],
+    );
+    let partial = fold_facts(&[("x-still", "blocked"), ("x-done", "done")], &[]);
+    assert!(settled_questions(&raw, &partial).is_empty());
+    assert!(prs_to_read(&raw, &partial).is_empty());
+    assert!(questions_for_the_lead(&raw, &partial, &[]).is_empty());
+
+    let both = fold_facts(&[("x-still", "done"), ("x-done", "done")], &[]);
+    assert_eq!(
+        settled_questions(&raw, &both),
+        vec![(
+            "q-two".to_string(),
+            "node-closed: x-still done, x-done done".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_user_class_ask_outlives_its_filing_node() {
+    // The relay go/no-go shape: the row names its filer in `node`,
+    // carries no blocks list, and the class is the user's. The filer
+    // merging is the campaign finishing, not the question answered,
+    // so the sweep neither closes it nor spends a REST read on PRs
+    // it names.
+    let raw = r#"{"ts":"2026-11-09T06:50:31Z","type":"operator_question","source":"target","data":{"question_id":"q-relay","question":"Turn the relay on for your workers? See PR 415.","cwd":"/repo","node":"x-filer","class":"money-security","why_user":"money-security","subject":"relay go/no-go"}}"#;
+    let facts = fold_facts(&[("x-filer", "done")], &[]);
+    assert!(settled_questions(raw, &facts).is_empty());
+    assert!(prs_to_read(raw, &facts).is_empty());
+    assert!(questions_for_the_lead(raw, &facts, &[]).is_empty());
+}
+
+#[test]
+fn the_stored_class_alone_holds_the_ask_off_the_sweep() {
+    // The intake validates the class field; the why_user prose may
+    // carry no keyword. The judge holds on the stored class, so the
+    // sweep reads the same field before it ever keyword-scans.
+    let raw = r#"{"ts":"2026-11-09T07:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-look","question":"Does the page read well?","node":"x-filer","class":"taste","why_user":"whether the page reads well is the user's call"}}"#;
+    let facts = fold_facts(&[("x-filer", "done")], &[]);
+    assert!(settled_questions(raw, &facts).is_empty());
+}
+
+#[test]
+fn a_node_named_twice_closes_with_one_mention() {
+    // A row can name one node in both the node field and blocks; the
+    // set reads each node once, so the close reason mentions it once.
+    let raw = r#"{"ts":"2026-11-08T08:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-dup","question":"pick","node":"x-done","blocks":["x-done","x-b"]}}"#;
+    let facts = fold_facts(&[("x-done", "done"), ("x-b", "done")], &[]);
+    assert_eq!(
+        settled_questions(raw, &facts),
+        vec![(
+            "q-dup".to_string(),
+            "node-closed: x-done done, x-b done".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_newer_head_supersedes_the_older_open_question_in_its_family() {
+    // One open question per head family: the older ask closes
+    // superseded when a newer ask re-asks the family at a different
+    // head. The same family on another node is its own family, a
+    // prefix of the same sha is the same head (no supersede), and a
+    // non-head subject never supersedes.
+    let mk = |qid: &str, hh: &str, subject: &str, node: &str| {
+        format!(
+            r#"{{"ts":"2026-07-03T{hh}:00:00Z","type":"operator_question","source":"target","data":{{"question_id":"{qid}","question":"does the paint look right?","node":"{node}","blocks":["{node}"],"subject":"{subject}"}}}}"#
+        )
+    };
+    let raw = [
+        mk("q-old", "02", "visual approval PR 7 at 1111111a", "x-aaaa"),
+        mk("q-new", "05", "visual approval PR 7 at 2222222b", "x-aaaa"),
+    ]
+    .join("\n");
+    let settled = settled_questions(&raw, &fold_facts(&[("x-aaaa", "in_progress")], &[]));
+    assert_eq!(
+        settled,
+        vec![(
+            "q-old".to_string(),
+            "superseded: q-new re-asks at head 2222222b".to_string()
+        )]
+    );
+    // The same family on two nodes: neither closes.
+    let raw = [
+        mk("q-a", "02", "visual approval PR 7 at 1111111a", "x-aaaa"),
+        mk("q-b", "05", "visual approval PR 7 at 2222222b", "x-bbbb"),
+    ]
+    .join("\n");
+    assert!(settled_questions(
+        &raw,
+        &fold_facts(&[("x-aaaa", "in_progress"), ("x-bbbb", "in_progress")], &[])
+    )
+    .is_empty());
+    // A prefix of the same sha is the same head: no supersede.
+    let raw = [
+        mk("q-old", "02", "visual approval PR 7 at 1111111a", "x-aaaa"),
+        mk("q-new", "05", "visual approval PR 7 at 1111111", "x-aaaa"),
+    ]
+    .join("\n");
+    assert!(settled_questions(&raw, &fold_facts(&[("x-aaaa", "in_progress")], &[])).is_empty());
+    // A subject whose last token is not a sha never supersedes.
+    let raw = [
+        mk("q-old", "02", "visual approval PR 7 at 1111111a", "x-aaaa"),
+        mk("q-new", "05", "approve the rules", "x-aaaa"),
+    ]
+    .join("\n");
+    assert!(settled_questions(&raw, &fold_facts(&[("x-aaaa", "in_progress")], &[])).is_empty());
+    // head_scoped's shape: the split spellings, the hex gate, and the
+    // no-family guard.
+    assert_eq!(
+        crate::question_sweep::head_scoped("visual approval PR 7 at 05ea5bcc"),
+        Some(("visual approval PR 7 at", "05ea5bcc"))
+    );
+    assert_eq!(
+        crate::question_sweep::head_scoped("merge-grant:footnote#3354@d2ad514dabc"),
+        Some(("merge-grant:footnote#3354", "d2ad514dabc"))
+    );
+    assert_eq!(crate::question_sweep::head_scoped("lead-hold-cap"), None);
+    assert_eq!(
+        crate::question_sweep::head_scoped("visual approval PR 12 at defaced"),
+        None
+    );
+    assert_eq!(crate::question_sweep::head_scoped("@abcdef1"), None);
+}
+
+// --- carveout_age_item ------------------------------------------------
+
+// --- stale_claim_item ---------------------------------------------------
+
+/// An open question row in the space journal, and the args for a mux
+/// option answer against it. The [`DeclaredRoot`] guard rides the return
+/// so the fixture outlives setup: dropping it restores the env and
+/// deletes the root.
+fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, NeedsArgs) {
+    let root = crate::paths::DeclaredRoot::declare(tag);
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("repo");
+    let space = crate::paths::space_dir(&cwd).join("events.jsonl");
+    std::fs::create_dir_all(crate::paths::space_dir(&cwd)).unwrap();
+    let ask = serde_json::json!({
+        "ts": "2026-09-26T05:00:00Z", "type": "operator_question", "source": "test",
+        "data": {
+            "question_id": "q-door", "question": "pick one", "ask": "pick one",
+            "session_id": "s1", "cwd": "/repo/fno", "asker": "w1", "node": "x-1",
+            "options": ["a", "b"]
+        }
+    });
+    crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
+    let args = NeedsArgs {
+        since_epoch: None,
+        fires_floor: 0,
+        json: false,
+        items: false,
+        clear_settled: false,
+        answer: Some("q-door".to_string()),
+        option: Some(2),
+        words: None,
+        done: false,
+        delegate: false,
+        archive: vec![],
+        sink: Some("mux".to_string()),
+        email: None,
+        events_override: vec![],
+        ledger_override: None,
+    };
+    (dir, root, args)
+}
+
+#[test]
+fn ac1_hp_the_mux_door_records_a_durable_answer_row() {
+    let (dir, _root, args) = door_setup("needs_door_hp_open_");
+    let cwd = dir.path().join("repo");
+    let home = crate::paths::AgentsHome::from_env();
+    let code = run_answer(&home, &cwd, &args, "q-door");
+    assert_eq!(code, 0);
+    let home2 = crate::paths::AgentsHome::from_env();
+    let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
+    assert!(
+        raw.contains("attention_answer") && raw.contains("\"sink\":\"mux\""),
+        "the mux row landed: {raw}"
+    );
+    // The projection shows it answered.
+    let fno_dir = home2.root().parent().map(Path::to_path_buf).unwrap();
+    let (items, _, _) = crate::attention_arm::read_items_at(&fno_dir, &cwd);
+    let item = items.iter().find(|i| i.id == "q-door").unwrap();
+    assert_eq!(item.state, "answered");
+}
+
+#[test]
+fn ac1_err_the_door_refuses_and_names_the_reason() {
+    let (dir, _root, mut args) = door_setup("needs_door_err_refus");
+    let cwd = dir.path().join("repo");
+    let home = crate::paths::AgentsHome::from_env();
+    // Absent id.
+    assert_eq!(run_answer(&home, &cwd, &args, "q-none"), 2);
+    // Sink other than mux (and a missing sink).
+    args.sink = Some("file".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.sink = None;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.sink = Some("mux".to_string());
+    // Two picks at once.
+    args.words = Some("nope".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.words = None;
+    // Option out of range.
+    args.option = Some(3);
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.option = None;
+    // --done on a question.
+    args.done = true;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    // --delegate on an unstated, an irreversible, and a reversible call
+    // with no live team over its node: each stays the user's.
+    args.done = false;
+    args.delegate = true;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    let space = crate::paths::space_dir(&cwd).join("events.jsonl");
+    for (id, rev) in [("q-rev-no", "no"), ("q-rev-yes", "yes")] {
+        let ask = serde_json::json!({
+            "ts": "2026-09-26T05:00:00Z", "type": "operator_question", "source": "test",
+            "data": {"question_id": id, "question": "pick", "asker": "w1", "node": "x-1",
+                     "options": ["a", "b"], "context": {"reversible": rev}}
+        });
+        crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
+        assert_eq!(run_answer(&home, &cwd, &args, id), 2, "{id}");
+    }
+    // Nothing landed: the door writes nothing on a refusal.
+    let home2 = crate::paths::AgentsHome::from_env();
+    let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
+    assert!(
+        !raw.contains("attention_answer"),
+        "refusals write nothing: {raw}"
+    );
+}
+
+#[test]
+fn the_archive_door_withdraws_open_items_and_refuses_the_rest() {
+    let (dir, _root, mut args) = door_setup("needs_door_archive_");
+    let cwd = dir.path().join("repo");
+    let home = crate::paths::AgentsHome::from_env();
+    let space = crate::paths::space_dir(&cwd).join("events.jsonl");
+    let index = crate::provider_cap::questions_path(&home);
+    let ask = |id: &str| {
+        serde_json::json!({
+            "ts": "2026-09-26T05:00:00Z", "type": "operator_question", "source": "test",
+            "data": {"question_id": id, "question": "pick one", "asker": "w1",
+                     "session_id": "s1", "cwd": "/repo/fno", "options": ["a", "b"]}
+        })
+    };
+    crate::event_store::append_envelope(&space, &ask("q-two").to_string(), None).unwrap();
+    for id in ["q-door", "q-two"] {
+        crate::provider_cap::append_questions_row(&index, &ask(id)).unwrap();
+    }
+    args.answer = None;
+    args.archive = vec!["q-door".into(), "q-two".into(), "q-none".into()];
+    // An unknown id is refused by name; the open ones still close.
+    assert_eq!(run_archive(&home, &cwd, &args, Some(Default::default())), 2);
+    let closes = |path: &Path| {
+        crate::event_store::journal_text(path, &[])
+            .matches("operator_question_closed")
+            .count()
+    };
+    assert_eq!(closes(&space), 2, "one project close each");
+    assert_eq!(closes(&index), 2, "one index close each");
+    let fno_dir = home.root().parent().map(Path::to_path_buf).unwrap();
+    let (items, _, _) = crate::attention_arm::read_items_at(&fno_dir, &cwd);
+    assert!(items.iter().all(|i| i.state != "open"), "{items:?}");
+    // A closed id is refused and writes nothing more.
+    args.archive = vec!["q-door".into()];
+    assert_eq!(run_archive(&home, &cwd, &args, Some(Default::default())), 2);
+    assert_eq!(closes(&index), 2);
+    // --archive beside --answer is a usage error.
+    let rest: Vec<String> = ["--archive", "q-door", "--answer", "q-door", "--sink", "mux"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(run_needs(&rest, &home)),
+        2
+    );
+}
