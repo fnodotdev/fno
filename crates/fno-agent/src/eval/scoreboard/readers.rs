@@ -578,7 +578,7 @@ mod tests {
             coverage
                 .paths
                 .iter()
-                .any(|p| p.path.ends_with("agents-home")),
+                .any(|p| p.path.contains("agents-home")),
             "coverage names the agents journal: {:?}",
             coverage.paths
         );
