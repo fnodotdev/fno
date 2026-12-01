@@ -123,6 +123,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "lead-checkin" => Some("fno agent checkin-raw - The check-in body over explicit scope and event paths."),
         "lead-history" => Some("fno agent history-raw - The check-in readback over explicit scope and event paths."),
         "lead-rundown" => Some("fno agent rundown-raw - The rundown page renderer over explicit inputs."),
+        "journal-text" => Some("fno agent journal-text - The typed events reader: committed rows of --type from --journal."),
         "mcp" => Some("fno agent mcp - MCP sidecar client commands."),
         "orphans" => Some("fno agent orphans - Processes that outlived whatever started them."),
         "org-fold" => Some("fno agent org chart fold - The role scope fold."),
