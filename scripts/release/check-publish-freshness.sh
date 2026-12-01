@@ -25,6 +25,31 @@ manifest_version() { perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "crates/
 
 probe() { curl -s -o /dev/null -w '%{http_code}' -A "$UA" "https://crates.io/api/v1/crates/$1/$2"; }
 
+# Opt-in tarball cache (FRESHNESS_CACHE_DIR). The download endpoint serves the
+# .crate file, and crates.io counts every serve as a public download, so a
+# wired CI run pays one download per (name, version) instead of one per run.
+# A (name, version) pair is immutable on crates.io - a version can never be
+# re-uploaded - so a cached tarball under this key is byte-identical to the
+# published one forever.
+cache_dir="${FRESHNESS_CACHE_DIR:-}"
+
+fetch_tarball() { # fetch_tarball <name> <ver> <dest>
+  local name="$1" ver="$2" dest="$3"
+  local cached="$cache_dir/$name-$ver.crate"
+  if [ -n "$cache_dir" ] && [ -s "$cached" ]; then
+    cp "$cached" "$dest"
+    echo "  cache: $name $ver tarball served from cache" >&2
+    return 0
+  fi
+  if ! curl -sfL -A "$UA" -o "$dest" "https://crates.io/api/v1/crates/$name/$ver/download"; then
+    return 1
+  fi
+  if [ -n "$cache_dir" ]; then
+    mkdir -p "$cache_dir"
+    cp "$dest" "$cached"
+  fi
+}
+
 # Exit 0 when the published tarball and the tree tell the same story.
 # A fetch or unpack problem fails open: a registry hiccup must not block a
 # release, so it warns and reports "unchanged".
@@ -35,7 +60,7 @@ tree_matches_registry() { # tree_matches_registry <name> <version>
   local p
 
   rm -rf "$pkg"
-  if ! curl -sfL -o "$work/c.crate" "https://crates.io/api/v1/crates/$name/$ver/download"; then
+  if ! fetch_tarball "$name" "$ver" "$work/c.crate"; then
     echo "  warn: $name $ver tarball fetch failed; assuming unchanged" >&2
     return 0
   fi
