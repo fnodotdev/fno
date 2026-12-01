@@ -85,6 +85,8 @@ Tagged `review-score`, the set scores the review lane against stored incidents. 
 
 Each run executes the task in a disposable worktree via the one-shot spawn lane (`fno agent spawn --once`, never bare `claude -p`). The spawn cap and provider rotation stay in play. The run removes the worktree after grading. A bank task never runs in your working copy. One run executes per machine. A second `evals run` queues on `<history dir>/evals-gate/run.lock` until the first exits, naming the holder pid. Inside one run, the runner's own git steps hold one mutex instead of running workers-wide. This stops the gate's head and main runs stacking six fixture commits on one machine. History appends to `~/.fno/db/history/evals-history.jsonl` (override via `config.paths.evals_history`).
 
+Two exceptions keep a repeat grade warm. A grade-only cargo task (no prompt, no overlay) grades in a persistent fixture tree under the evals worktree base. The tree name pins the task and the checked sha (`fixture-<task>-<sha8>`). The tree resets to the sha in place between attempts, so identical files keep their mtimes. A warm cargo target dir reuses every fingerprint. The tree survives the grade and the orphan sweeps. A moved ref prunes the task's stale sha trees. Every other task still gets a fresh disposable worktree that the run removes after grading.
+
 ## Macro eval
 
 Macro eval reads the existing event journals offline, including retained rotations, so it uses no model and has zero per-run API cost. Use `fno doctor evals macro --since 90d` to find patterns across the evidence fno already produced, or pass `--events PATH` to inspect a fixture or selected journal.
