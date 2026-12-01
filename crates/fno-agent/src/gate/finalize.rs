@@ -3318,8 +3318,24 @@ mod tests {
             "a declared project id keeps the vault branch"
         );
         // An undeclared cwd inside internal/<owner>/ names that owner, not its basename.
+        // A remote naming another project does not move it: the vault folder owns the cwd.
         let owner_cwd = home.join("myvault/internal/ownerproj/sub");
         let _ = fs::create_dir_all(&owner_cwd);
+        let _ = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&owner_cwd)
+            .status();
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&owner_cwd)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:acme/otherrepo.git",
+            ])
+            .status();
         let owned = resolve_handoffs_dir(None, None, &owner_cwd, Some(&home));
         assert_eq!(
             owned,
