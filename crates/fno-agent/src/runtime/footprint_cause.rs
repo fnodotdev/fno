@@ -1924,6 +1924,57 @@ fn is_fleet_binary(command: &str) -> bool {
     )
 }
 
+/// One fseventsd reading: the daemon's pid and rss, from one bounded `ps`
+/// exec. The fleet instrument names it because nothing else on the machine
+/// did: on 2026-11-29 it reached 28.9 GB rss and exhausted the machine's
+/// 94 GB of swap before any reading named it. A naming row, never a gate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FseventsdRow {
+    pub pid: u32,
+    pub rss_kb: u64,
+}
+
+/// The alarm floor, 1 GB. Healthy on this machine reads 24-29 MB (2026-11-30
+/// samples); the flood era crossed 1.2 GB mid-burst on the way to 28.9 GB
+/// (the 2026-11-26 cpu_resource.diag), so 1 GB names the flood while it is
+/// young.
+pub(crate) const FSEVENTSD_RSS_ALARM_KB: u64 = 1_000_000;
+
+/// Parse `ps -axo pid=,rss=,comm=` text into the fseventsd row, matched on
+/// the command path's basename so an unrelated row never takes it. `None`
+/// when no row names it (no daemon, or not macOS).
+pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let mut parts = trimmed.splitn(3, char::is_whitespace);
+        let Some(pid) = parts.next().and_then(|t| t.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(rss_kb) = parts.next().and_then(|t| t.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(comm) = parts.next() else {
+            continue;
+        };
+        if basename(comm) == "fseventsd" {
+            return Some(FseventsdRow { pid, rss_kb });
+        }
+    }
+    None
+}
+
+/// The live fseventsd read. The census table cannot serve this row: on
+/// macOS its libproc walk drops other-uid pids and fseventsd runs as root,
+/// while `ps` reads other-uid rss through sysctl with no root. Paid by the
+/// doctor readout only; the spawn gate's cause-only probe never asks.
+pub(crate) fn fseventsd_via_ps() -> Option<FseventsdRow> {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pid=,rss=,comm="])
+        .output()
+        .ok()?;
+    fseventsd_row_from_ps(&String::from_utf8_lossy(&out.stdout))
+}
+
 pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     let reading = match cause_reading(!cause_only, Duration::from_secs(5)) {
         Ok(reading) => reading,
@@ -1956,6 +2007,15 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     let mut payload = cause_payload(&reading, cause_only, threshold, degraded, &cwd);
     payload["ppid1_fleet_processes"] =
         serde_json::Value::Array(ppid1_fleet_processes(&crate::census::process_table().0));
+    let fseventsd = if cause_only { None } else { fseventsd_via_ps() };
+    payload["fseventsd"] = match fseventsd {
+        Some(row) => json!({
+            "pid": row.pid,
+            "rss_mb": (row.rss_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+            "alarm": row.rss_kb > FSEVENTSD_RSS_ALARM_KB,
+        }),
+        None => Value::Null,
+    };
     if json_output {
         println!("{}", sorted_json(&payload));
         return payload["exit_code"].as_i64().map(|c| c as i32).unwrap_or(0);
@@ -2052,6 +2112,20 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
                 .unwrap_or_else(|| "unknown".into())
         ),
         None => println!("sccache server: none running"),
+    }
+    if let Some(fs) = fseventsd {
+        let mb = fs.rss_kb as f64 / 1024.0;
+        if fs.rss_kb > FSEVENTSD_RSS_ALARM_KB {
+            println!(
+                "fseventsd: pid {}, rss {:.0} MB (OVER ALARM at {:.0} MB); a restart frees the swap it holds (launchd relaunches it: sudo kill {})",
+                fs.pid,
+                mb,
+                FSEVENTSD_RSS_ALARM_KB as f64 / 1024.0,
+                fs.pid,
+            );
+        } else {
+            println!("fseventsd: pid {}, rss {:.0} MB", fs.pid, mb);
+        }
     }
     if fp.spare_pool_process_count > 0 {
         println!(
@@ -2378,6 +2452,35 @@ mod tests {
             ppid1_fleet_processes(&[row(311, 4321, 700, 0.0, "claude --bg")]).len(),
             0
         );
+    }
+
+    /// The fseventsd row parses out of ps text by command-path basename;
+    /// other daemons, spaced paths and malformed rows never match, and the
+    /// alarm floor sits between the healthy reading and the flood.
+    #[test]
+    fn fseventsd_row_parses_ps_text_and_alarms_above_one_gb() {
+        let text = concat!(
+            "  58022 28832 /System/Library/Frameworks/CoreServices.framework",
+            "/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd\n",
+            "  917 47520 /Users/u/wt/fnh/target/debug/footnote serve /tmp/x\n",
+            "   30 1200 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n",
+            "   40 96 /usr/sbin/syslogd\n",
+        );
+        let fs = fseventsd_row_from_ps(text).expect("the daemon row is named");
+        assert_eq!(fs.pid, 58022);
+        assert_eq!(fs.rss_kb, 28832);
+        assert!(
+            fs.rss_kb < FSEVENTSD_RSS_ALARM_KB,
+            "the healthy reading sits under the alarm"
+        );
+        let flood = fseventsd_row_from_ps("  77495 1300000 /System/Support/fseventsd")
+            .expect("the flood row is named");
+        assert!(
+            flood.rss_kb > FSEVENTSD_RSS_ALARM_KB,
+            "the flood reading sits over the alarm"
+        );
+        assert_eq!(fseventsd_row_from_ps("no columns"), None);
+        assert_eq!(fseventsd_row_from_ps(""), None);
     }
 
     /// The naming rows the leak investigation asked for: MCP-server children
