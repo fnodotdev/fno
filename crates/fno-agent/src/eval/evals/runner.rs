@@ -597,6 +597,9 @@ fn sweep_sealed_trees(base: &std::path::Path) -> usize {
     };
     let mut removed = 0usize;
     for entry in entries.flatten() {
+        if is_persistent_fixture(&entry.path()) {
+            continue;
+        }
         if !owner_alive(&entry.path().display().to_string())
             && std::fs::remove_dir_all(entry.path()).is_ok()
         {
@@ -621,6 +624,9 @@ fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
             continue;
         };
         if !wt.contains(&evals_base.display().to_string()) {
+            continue;
+        }
+        if is_persistent_fixture(std::path::Path::new(wt)) {
             continue;
         }
         if owner_alive(wt) {
@@ -1139,6 +1145,130 @@ fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
     })
 }
 
+/// The persistent fixture tree a plain grade-only cargo task reuses across
+/// attempts: the name pins the task and the checked sha, because a stable
+/// path with untouched mtimes is what keeps cargo's fingerprints valid from
+/// one attempt to the next. The disposable tree's churn is why the suite
+/// never graded warm.
+fn fixture_tree_name(task_id: &str, sha: &str) -> String {
+    let short: String = sha.chars().take(8).collect();
+    format!("fixture-{task_id}-{short}")
+}
+
+/// A persistent evals fixture: a `fixture-` name AND the persistent marker,
+/// because no owner pid can be parsed from the name and a task whose own id
+/// starts with `fixture-` must still have its disposable trees swept.
+fn is_persistent_fixture(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return false;
+    };
+    name.starts_with("fixture-")
+        && std::fs::read_to_string(path.join(".fno-evals-tree"))
+            .map(|c| c.starts_with("persistent"))
+            .unwrap_or(false)
+}
+
+/// Reuse-or-create the persistent fixture at *dir*. An existing tree resets
+/// to *sha* in place: `reset --hard` touches only files whose content
+/// differs, so identical sources keep their mtimes and the previous
+/// attempt's compiled artifacts stay valid. A fresh path checks out once.
+/// Returns false when the tree cannot be prepared and the caller must fall
+/// back to the disposable worktree. Best-effort, the task's other sha trees
+/// are pruned, so a moved ref leaves exactly one live fixture.
+fn prepare_fixture_tree(
+    repo_root: &std::path::Path,
+    base: &std::path::Path,
+    dir: &std::path::Path,
+    task_id: &str,
+    sha: &str,
+) -> bool {
+    if std::fs::create_dir_all(base).is_err() {
+        // No base, no fixture: the run falls back to the disposable tree.
+        return false;
+    }
+    let mut prepared = false;
+    if dir.join(".git").exists() {
+        prepared = git_in(dir, &["reset", "--hard", sha]).is_ok();
+        if !prepared {
+            // A corrupt or deregistered tree recovers through a full
+            // recreate, never a failed grade.
+            remove_worktree(repo_root, dir);
+        }
+    }
+    if !prepared {
+        let _git_step = git_step_lock();
+        prepared = std::process::Command::new("git")
+            .args(["worktree", "add", "--detach"])
+            .arg(dir)
+            .arg(sha)
+            .current_dir(repo_root)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !prepared {
+            // Stale registration or junk left at the path: prune and clear,
+            // then one retry before giving up to the disposable tree.
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "prune"])
+                .current_dir(repo_root)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            drop(std::fs::remove_dir_all(dir));
+            prepared = std::process::Command::new("git")
+                .args(["worktree", "add", "--detach"])
+                .arg(dir)
+                .arg(sha)
+                .current_dir(repo_root)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+        }
+    }
+    if !prepared {
+        return false;
+    }
+    // Junk removal is best-effort: a failed clean leaves junk files, the
+    // grade stays honest, and the next prepare retries.
+    drop(git_in(dir, &["clean", "-fd"]));
+    // A missing marker only costs warmth: the sweeps may then reap the tree
+    // and the next run rebuilds it.
+    drop(std::fs::write(
+        dir.join(".fno-evals-tree"),
+        "persistent evals fixture\n",
+    ));
+    prune_stale_fixtures(repo_root, base, dir, task_id);
+    true
+}
+
+/// Remove the task's fixture trees other than *keep*, best-effort: each is
+/// a registered worktree, so removal also clears its registration.
+fn prune_stale_fixtures(
+    repo_root: &std::path::Path,
+    base: &std::path::Path,
+    keep: &std::path::Path,
+    task_id: &str,
+) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    let prefix = format!("fixture-{task_id}-");
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // The exact fixture shape: the prefix plus the 8-char sha. A bare
+        // prefix match would prune a sibling task whose id extends this one
+        // ("a" would match "a-b"), and that task's grade could be running
+        // in the tree right now.
+        if !name.starts_with(&prefix) || name.len() != prefix.len() + 8 {
+            continue;
+        }
+        if entry.path() == keep {
+            continue;
+        }
+        remove_worktree(repo_root, &entry.path());
+    }
+}
+
 /// The run loop: per (repeat, attempt): fresh disposable worktree ->
 /// optional worker -> mechanical grade -> history row -> worktree removed.
 /// Every attempt persists with a unique identity and structured
@@ -1202,6 +1332,23 @@ pub fn run_task(
         let mut lane_fields: Option<serde_json::Value> = None;
         let mut grade_base = checkout_ref.clone();
         let golden = task.golden.is_some();
+        // A plain grade-only cargo task reuses one persistent fixture tree,
+        // so a repeat grade compiles nothing: the stable path and untouched
+        // mtimes keep cargo's fingerprints valid across attempts. Worker,
+        // golden and overlay runs keep disposable trees: a worker mutates
+        // the tree for its grade and an overlay commits onto it.
+        let persist =
+            !golden && task.prompt.is_none() && overlay_rev.is_none() && grades_through_cargo(task);
+        let fixture = if persist {
+            git_rev(repo_root, &checkout_ref).and_then(|sha| {
+                let base = evals_worktree_base();
+                let dir = base.join(fixture_tree_name(&task.id, &sha));
+                prepare_fixture_tree(repo_root, &base, &dir, &task.id, &sha).then_some(dir)
+            })
+        } else {
+            None
+        };
+        let persisted = fixture.is_some();
         if golden {
             let overlay = overlay_rev.as_deref().or(overlay_ref);
             match sealed_base(&std::env::temp_dir(), &home_dir()).and_then(|base| {
@@ -1223,6 +1370,10 @@ pub fn run_task(
                     workdir = Some(dir);
                 }
             }
+        } else if let Some(dir) = fixture {
+            // The persistent fixture is already at *sha*: no overlay runs
+            // here, so the grade grades exactly the checked-out tree.
+            workdir = Some(dir);
         } else {
             match make_disposable_worktree(repo_root, &checkout_ref, &task.id) {
                 Err(e) => {
@@ -1313,7 +1464,7 @@ pub fn run_task(
             });
             if golden {
                 let _ = std::fs::remove_dir_all(dir);
-            } else {
+            } else if !persisted {
                 remove_worktree(repo_root, dir);
             }
             if outcome.as_ref().is_some_and(|o| o.passed) {
@@ -1607,6 +1758,69 @@ mod tests {
         );
         let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
         assert!(!config.contains(repo.to_str().unwrap()), "{config}");
+
+        // The fixture contract folds here: the test-delta G3 cap allows no
+        // new declaration in this scope (docs/test-audit/scopes.tsv), the
+        // same fold the run slot rides. A grade-only cargo task's persistent
+        // tree keeps its path, drops junk between attempts, and survives the
+        // sweeps that reap the disposable ones.
+        let fbase = tempfile::tempdir().unwrap();
+        let fname = fixture_tree_name("t", &old);
+        assert!(fname.starts_with("fixture-t-"));
+        assert!(
+            !is_persistent_fixture(&fbase.path().join(&fname)),
+            "a fixture-named dir without the marker is not spared"
+        );
+        assert!(!is_persistent_fixture(
+            &fbase
+                .path()
+                .join("regression-loop-check-suite-33805-1791000000000")
+        ));
+        let fdir = fbase.path().join(&fname);
+        assert!(
+            prepare_fixture_tree(&repo, fbase.path(), &fdir, "t", &old),
+            "first prepare creates the fixture tree"
+        );
+        assert_eq!(
+            git(&["-C", fdir.to_str().unwrap(), "rev-parse", "HEAD"]),
+            old
+        );
+        std::fs::write(fdir.join("junk.txt"), "junk").unwrap();
+        assert!(
+            prepare_fixture_tree(&repo, fbase.path(), &fdir, "t", &old),
+            "second prepare reuses the tree in place"
+        );
+        assert!(
+            !fdir.join("junk.txt").exists(),
+            "clean drops junk between attempts"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fdir.join("AGENTS.md")).unwrap(),
+            "rules",
+            "reset restores tracked content"
+        );
+        assert!(
+            is_persistent_fixture(&fdir),
+            "prepare wrote the persistent marker"
+        );
+        assert_eq!(
+            sweep_sealed_trees(fbase.path()),
+            0,
+            "the sweep spares the fixture"
+        );
+        let fname_new = fixture_tree_name("t", &new);
+        let fdir_new = fbase.path().join(&fname_new);
+        assert!(prepare_fixture_tree(
+            &repo,
+            fbase.path(),
+            &fdir_new,
+            "t",
+            &new
+        ));
+        assert!(
+            !fdir.exists(),
+            "a moved ref prunes the task's stale sha tree"
+        );
     }
 
     #[test]
