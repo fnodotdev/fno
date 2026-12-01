@@ -555,6 +555,27 @@ mod tests {
             Some(&json!(["Edit(//w/**/.git)"]))
         );
         let none = Map::new();
+        // The spawn's REAL command rules ride the payload too: the review
+        // emitter's allow rule (D3750) must reach the settings file a native
+        // lane writes, not only the Rules struct. A rule that stops at the
+        // struct is a grant the worker never sees.
+        let real = crate::spawn::auto_approve::command_rules(None);
+        let real_bytes = payload_bytes(
+            &Map::new(),
+            None,
+            &crate::spawn::auto_approve::Rules {
+                allow: real,
+                ask: vec![],
+            },
+        );
+        let real_doc: Value = serde_json::from_slice(&real_bytes).unwrap();
+        let real_allow = real_doc.pointer("/permissions/allow").unwrap();
+        for rule in crate::spawn::auto_approve::EXTRA_ALLOW_RULES {
+            assert!(
+                real_allow.iter().any(|r| r == rule),
+                "the composed payload drops {rule}"
+            );
+        }
         let env = env_for_write(&none, &none, false, true).expect("rules alone owe a file");
         assert!(env.is_empty(), "no scrub floor on a plain lane");
         assert!(

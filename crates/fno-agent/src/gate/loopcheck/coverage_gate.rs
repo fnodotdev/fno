@@ -576,7 +576,7 @@ config.review)",
         "{prefix}{reviewed} reviewed (no head-pinned pass attestation - run \
 the review command at HEAD{hint_segment} - close every finding, commit and push \
 first, then attest at the final head with `bash \
-skills/review/scripts/emit-attestation.sh <reviewer>`)"
+skills/review/scripts/emit-attestation.sh <reviewer>`; {EMIT_SHAPE})"
     )
 }
 

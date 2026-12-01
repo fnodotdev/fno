@@ -5,6 +5,7 @@
 //! goldens, which carry this report byte for byte on the states a fresh init
 //! lands in.
 
+use crate::gate::loopcheck::self_review_floor::EMIT_SHAPE;
 use crate::harness::{AsHarness, Harness};
 use crate::pid::Pid;
 use std::collections::BTreeMap;
@@ -1063,8 +1064,8 @@ fn self_review_clause(project_root: &Path) -> String {
         "self-review required for code ({harness}): run `{spelled} {level} \
          --comment` (the lane emits its own attestation; \
          `bash skills/review/scripts/emit-attestation.sh code-review` is the \
-         recovery path when emission fails); on refusal, report the literal \
-         refusal and stop"
+         recovery path when emission fails; {EMIT_SHAPE}); on refusal, report \
+         the literal refusal and stop"
     )
 }
 

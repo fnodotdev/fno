@@ -28,6 +28,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::claude_ask::py_repr;
+use crate::gate::loopcheck::self_review_floor::EMIT_SHAPE;
 
 /// The statuses a verdict can carry. A plain string, not an enum, on purpose:
 /// `blocks_autonomy` is the fail-closed default ("not in the non-blocking
@@ -451,12 +452,11 @@ fn reviewers_refusal_message(
     if blocked.iter().any(|v| v.status == "unavailable")
         && unavailable_requires != BTreeSet::from(["skill"])
     {
-        remedies.push(
+        remedies.push(format!(
             "run on a harness that dispatches subagents, or run the review by \
              hand and attest with `bash skills/review/scripts/emit-attestation.sh \
-             <reviewer>`"
-                .to_string(),
-        );
+             <reviewer>` ({EMIT_SHAPE})"
+        ));
     }
     lines.push(String::new());
     lines.push(
