@@ -530,7 +530,7 @@ fn holds_unreadable(error: &crate::state_layout_move::MoveError) -> Entry {
 /// Dry run (default) reports every owed row `pending` and writes nothing;
 /// `apply` moves, merges, parks and deletes per kind. A held name stays.
 /// Idempotent: a second apply over a migrated root moves nothing and writes
-/// no stamp. The class homes resolve through `fno_homes`, the same leg the
+/// no stamp. The class homes resolve through `fno_proto::homes`, the same leg the
 /// front door reads, so no pre-check holds the pass back on a setting one
 /// binary would answer differently.
 pub fn migrate(root: &Path, apply: bool) -> Receipt {
