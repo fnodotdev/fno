@@ -2,7 +2,7 @@
 //! installed payloads and logs live outside the state root.
 //!
 //! The front door (`crates/fno`) and the daemon (`crates/fno-agent`) shell
-//! each other at runtime; this crate is the lowest one both link, so the
+//! each other at runtime. This crate is the lowest one both link, so the
 //! whole answer lives in this module: the precedence (env carrier, config
 //! value, platform default), the value treatment, and the platform table. A
 //! caller passes the raw config string from whatever config walk it already
@@ -244,7 +244,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// Serializes the env-touching tests; concurrent set_var/remove_var races otherwise.
+    /// Serializes the env-touching tests. Concurrent set_var and remove_var calls would race otherwise.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Sets or removes the named vars, runs `f`, then restores every prior

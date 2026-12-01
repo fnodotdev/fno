@@ -45,7 +45,7 @@ pub mod vt_text;
 pub mod feed;
 
 /// The one class-home resolver (cache/data/state precedence + platform
-/// defaults) both binaries share. std-only; it needs no feature.
+/// defaults) both binaries share. std-only, so it needs no feature.
 pub mod homes;
 
 /// `#[serde(default = ...)]` helper for a field whose omitted default is `true`
