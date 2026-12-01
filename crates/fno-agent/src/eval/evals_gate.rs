@@ -621,8 +621,20 @@ fn main_stability(rows: &[Row], baseline: &str, task: &str) -> (usize, usize) {
             r.experiment_id.as_deref() == Some(baseline) && r.task_id == task && is_scored(r)
         })
         .collect();
-    let newest = &grades[grades.len().saturating_sub(MAIN_STABILITY_GRADES)..];
-    (newest.iter().filter(|r| r.pass).count(), newest.len())
+    let skip = grades.len().saturating_sub(MAIN_STABILITY_GRADES);
+    let passes = grades.iter().skip(skip).filter(|r| r.pass).count();
+    (passes, grades.len() - skip)
+}
+
+/// The task names one compare-view list carries, kept by `keep`.
+fn compare_names(view: &Value, key: &str, keep: &dyn Fn(&Value) -> bool) -> Vec<String> {
+    view[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| keep(r))
+        .filter_map(|r| r["task"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// The status for one finished compare. Only always pass to always fail, or a
@@ -631,15 +643,7 @@ fn main_stability(rows: &[Row], baseline: &str, task: &str) -> (usize, usize) {
 /// flaking on main, so the call is withheld and the task reads unstable
 /// instead: the gate refuses a regression its baseline sample cannot prove.
 fn verdict(view: &Value, rows: &[Row], baseline: &str, sha: &str) -> (&'static str, String) {
-    let names = |key: &str, keep: &dyn Fn(&Value) -> bool| -> Vec<String> {
-        view[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| keep(r))
-            .filter_map(|r| r["task"].as_str().map(str::to_string))
-            .collect()
-    };
+    let names = |key: &str, keep: &dyn Fn(&Value) -> bool| compare_names(view, key, keep);
     let (regressed, unstable): (Vec<String>, Vec<String>) = names("regressions", &|_| true)
         .into_iter()
         .partition(|task| {
@@ -1676,15 +1680,13 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         serde_json::to_string_pretty(&view).unwrap_or_default(),
     );
     let rows = read_rows(&p.history.to_string_lossy(), None, None);
-    let (regressed, unstable): (Vec<String>, Vec<String>) = view["regressions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r["task"].as_str().map(str::to_string))
-        .partition(|task| {
-            let (passes, grades) = main_stability(&rows, &previous, task);
-            grades > 0 && passes == grades
-        });
+    let (regressed, unstable): (Vec<String>, Vec<String>) =
+        compare_names(view, "regressions", &|_| true)
+            .into_iter()
+            .partition(|task| {
+                let (passes, grades) = main_stability(&rows, &previous, task);
+                grades > 0 && passes == grades
+            });
     let failures: BTreeMap<String, String> = regressed
         .into_iter()
         .map(|t| (t, format!("always pass to always fail, {cohort}")))
