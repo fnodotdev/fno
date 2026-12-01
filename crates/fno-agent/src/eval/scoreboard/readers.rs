@@ -495,7 +495,7 @@ mod tests {
     }
 
     /// The mux queues `human_touch` onto the agents journal pair, which the
-    /// state-root list alone never read (x879c): the fold must find a row
+    /// state-root list alone never read: the fold must find a row
     /// that exists only there, and fold a row mirrored into both journals
     /// once.
     #[test]
@@ -511,7 +511,7 @@ mod tests {
             "ts": "2026-12-01T12:00:00Z",
             "type": "human_touch",
             "source": "daemon",
-            "data": {"graph_node_id": "x879c", "source": "inject", "resolution": "ok"}
+            "data": {"graph_node_id": "x1234", "source": "inject", "resolution": "ok"}
         });
         let agents_ephemeral = dir.join("agents-home").join("events.jsonl.ephemeral");
         std::fs::write(&agents_ephemeral, format!("{row}\n")).unwrap();
@@ -535,7 +535,7 @@ mod tests {
         let kinds = ["human_touch"];
         let (events, coverage) = read_events_with_coverage(&paths, &kinds);
         assert_eq!(events.len(), 1, "the agents-only row is found: {events:?}");
-        assert_eq!(events[0]["data"]["graph_node_id"], "x879c");
+        assert_eq!(events[0]["data"]["graph_node_id"], "x1234");
         let agents_entry = coverage["paths"].as_array().unwrap().iter().find(|p| {
             p["path"]
                 .as_str()
