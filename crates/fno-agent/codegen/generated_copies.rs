@@ -32,7 +32,9 @@ pub fn write_if_different(path: &Path, bytes: &[u8]) {
     ));
     let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
     if let Err(err) = written {
-        let _ = std::fs::remove_file(&temp);
+        // Best effort only: the rename already decided the outcome, and a
+        // leftover temp file is the next build's noise, not this one's error.
+        let _cleanup = std::fs::remove_file(&temp);
         println!(
             "cargo:warning=fno-agent build: could not write {}: {err}",
             path.display()
