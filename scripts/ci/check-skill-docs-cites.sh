@@ -7,7 +7,8 @@
 # --self-test plants one violation per class and asserts each is rejected
 # and each sanctioned form is accepted.
 #
-# Node x-3e4e: skills cite docs/architecture pages a plugin user lacks.
+# Origin: an operator report that a random project using fno cannot follow a
+# skill's cite to docs/architecture/review-lanes.md.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -59,10 +60,13 @@ if [[ "${1:-}" == "--self-test" ]]; then
   printf 'copy body citing `docs/architecture/x.md` internally\n' > "$T/repo/skills/demo/references/x.md"
   printf '# demo\ncontract: `docs/architecture/x.md`\nlink [y](docs/architecture/x.md) and [z](../../docs/architecture/x.md)\n' > "$T/repo/skills/demo/SKILL.md"
   git -C "$T/repo" add -A
-  if scan "$T/repo"; then
+  # T1's scan output stays muted: a self-test that prints a FAIL-shaped line
+  # into CI logs reads as a real failure at a glance.
+  if scan "$T/repo" >/dev/null 2>&1; then
     echo "FAIL: self-test T1: planted violations must be rejected" >&2
     exit 1
   fi
+  echo "self-test T1: planted violations rejected"
   printf '# demo\npublic: [x](https://github.com/fnodotdev/fno/blob/main/docs/architecture/x.md)\ntemplate: `docs/architecture/{feature}.md`\n' > "$T/repo/skills/demo/SKILL.md"
   git -C "$T/repo" add -A
   if ! scan "$T/repo" >/dev/null 2>&1; then
