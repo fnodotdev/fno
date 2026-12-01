@@ -405,6 +405,32 @@ pub(crate) fn resolve_merge_evidence(
     resolve_merge_evidence_with(refs, cwd, &query_pr_state)
 }
 
+/// Extra reads before a 404 counts as a missing PR. gh answers a transient
+/// 404 under a burst of concurrent calls, so one miss is not the ref's fault.
+const NOT_FOUND_RETRIES: u32 = 2;
+const NOT_FOUND_BACKOFF: Duration = Duration::from_millis(250);
+
+fn read_pr_state_with_retry<Q>(
+    query: &Q,
+    pr_number: i64,
+    repo: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<(String, Option<String>), PrReadError>
+where
+    Q: Fn(i64, Option<&str>, Option<&str>) -> Result<(String, Option<String>), PrReadError>,
+{
+    let mut attempt = 0;
+    loop {
+        match query(pr_number, repo, cwd) {
+            Err(exc) if exc.kind == "not_found" && attempt < NOT_FOUND_RETRIES => {
+                attempt += 1;
+                std::thread::sleep(NOT_FOUND_BACKOFF * attempt);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The seam variant: the same decision with the PR-state read injectable,
 /// so tests drive this form with a stub instead of gh.
 pub(crate) fn resolve_merge_evidence_with<Q>(
@@ -438,7 +464,7 @@ where
     for (pr_number, pr_url) in refs {
         let pr_repo = repo_slug_from_url(pr_url.as_deref()).or_else(|| repo.clone());
         let pr_cwd = if pr_repo.is_none() { cwd } else { None };
-        match query(*pr_number, pr_repo.as_deref(), pr_cwd) {
+        match read_pr_state_with_retry(query, *pr_number, pr_repo.as_deref(), pr_cwd) {
             Err(exc) => {
                 let remedy = exc.remedy_for(*pr_number, pr_repo.as_deref());
                 if exc.retryable() {
@@ -583,6 +609,35 @@ mod tests {
             text,
             "Refused: ab-1234abcd cross-check failed: PR #7 state=CLOSED (not merged)"
         );
+    }
+
+    #[test]
+    fn a_burst_404_retries_before_the_ref_is_refused() {
+        let calls = std::cell::Cell::new(0);
+        let query = |_n: i64, _: Option<&str>, _: Option<&str>| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return Err(PrReadError::new("gh: Not Found (HTTP 404)", ""));
+            }
+            Ok(("MERGED".to_string(), None))
+        };
+        let refs = vec![(7, Some("https://github.com/o/r/pull/7".to_string()))];
+        let ev = resolve_merge_evidence_with(&refs, None, &query);
+        assert_eq!(ev.outcome, Outcome::Merged);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_404_that_persists_still_refuses_after_the_retries() {
+        let calls = std::cell::Cell::new(0);
+        let query = |_n: i64, _: Option<&str>, _: Option<&str>| {
+            calls.set(calls.get() + 1);
+            Err(PrReadError::new("gh: Not Found (HTTP 404)", ""))
+        };
+        let refs = vec![(7, Some("https://github.com/o/r/pull/7".to_string()))];
+        let ev = resolve_merge_evidence_with(&refs, None, &query);
+        assert_eq!(ev.outcome, Outcome::Refused);
+        assert_eq!(calls.get(), 1 + NOT_FOUND_RETRIES as i32);
     }
 
     #[test]
