@@ -110,6 +110,23 @@ pub(crate) fn under_temp_dir(path: &Path) -> bool {
         .any(|r| tmp_forms.iter().any(|t| r.starts_with(t)))
 }
 
+/// Whether a write under `root` must refuse: a process carrying a test or
+/// probe marker never writes a state root outside the temp dir. The mail-hold
+/// park store (`mail-hold/<handle>.parked`) takes this fence the way the shared
+/// registry does, so a test that parks a payload cannot land it in the
+/// operator's real hold directory.
+pub(crate) fn probe_write_refused(probe_marked: bool, root: &Path) -> bool {
+    probe_marked && !under_temp_dir(root)
+}
+
+/// The env reader for [`probe_write_refused`]: `cargo test` (the lib's own
+/// `cfg(test)` build), `PYTEST_CURRENT_TEST`, or `FNO_TEST_HERMETIC=1`.
+pub(crate) fn probe_marked() -> bool {
+    cfg!(test)
+        || std::env::var_os("PYTEST_CURRENT_TEST").is_some()
+        || std::env::var_os("FNO_TEST_HERMETIC").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 fn fence_declared_root(claimed: bool, root: &Path) {
     if !cfg!(test) || !claimed {
         return;
@@ -1811,6 +1828,18 @@ mod tests {
             true,
             Path::new("/nonexistent-outside-any-tmpdir/.fno/agents"),
         );
+    }
+
+    /// A probe-marked process never writes a real state root, and a pinned
+    /// temp root (the test's own HOME) stays writable. Unmarked processes are
+    /// not fenced.
+    #[test]
+    fn a_probe_marked_write_to_the_real_root_is_refused() {
+        let real = Path::new("/nonexistent-outside-any-tmpdir/.fno/mail-hold");
+        assert!(probe_write_refused(true, real));
+        assert!(!probe_write_refused(false, real));
+        let pinned = std::env::temp_dir().join("fno-park-fence-pinned");
+        assert!(!probe_write_refused(true, &pinned));
     }
 
     /// Mirror of the Python row "durable-config-root-migrates": the durable
