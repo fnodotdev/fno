@@ -826,8 +826,9 @@ pub fn observer_reports_dir(cwd: &Path, project_id: Option<&str>) -> PathBuf {
     crate::state_layout::place(&state, "observer-reports").join(owner)
 }
 
-/// The Obsidian vault root from config (`obsidian.enabled` + `obsidian.vault`,
-/// `~`-expanded), `plan._paths.vault_root()`'s read as paths_cli serves it.
+/// The Obsidian vault root from config (`obsidian.enabled` + `obsidian.vault`).
+/// `$VAR` and `~` expand as before. A bare name anchors at HOME, the same rule
+/// `plans_path::vault_root` applies, so it never resolves against the cwd.
 fn obsidian_vault(cwd: &Path) -> Option<PathBuf> {
     let enabled = live_lookup(cwd, &["obsidian", "enabled"])
         .and_then(|r| r.ok())
@@ -837,9 +838,12 @@ fn obsidian_vault(cwd: &Path) -> Option<PathBuf> {
         return None;
     }
     let vault = cfg_str(cwd, &["obsidian", "vault"])?;
-    Some(crate::plans_path::expanduser(
-        &crate::plans_path::expandvars(&vault),
-    ))
+    let expanded = crate::plans_path::expanduser(&crate::plans_path::expandvars(&vault));
+    if expanded.is_absolute() {
+        return Some(expanded);
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(expanded))
 }
 
 /// One `paths.<key>` override value, the shape Python's emitter shares for
@@ -1595,5 +1599,43 @@ mod tests {
         fs::write(&yaml, "paths:\n  cache_dir: /tmp/fno-yaml-cache\n").unwrap();
         let _yaml_env = EnvGuard::new(&[("FNO_CONFIG", yaml.display().to_string())]);
         assert_eq!(cache_home(&fx.root), PathBuf::from("/tmp/fno-yaml-cache"));
+    }
+
+    #[test]
+    fn observer_reports_dir_resolves_a_bare_vault_name_under_home() {
+        // A bare `obsidian.vault` used to stay relative and land under the
+        // sweep's cwd. It must anchor at HOME like `vault_root` does.
+        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("fno-obs-bare-home-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let fx = LiveFx::new("obsbare", "[obsidian]\nenabled = true\nvault = \"c3po\"\n");
+        let mut pins = fx.pins();
+        pins.push(("HOME", home.display().to_string()));
+        let _env = EnvGuard::new(&pins);
+        let got = observer_reports_dir(&fx.root, Some("fno"));
+        assert_eq!(got, home.join("c3po/internal/fno/observer-reports"));
+        assert!(
+            got.is_absolute(),
+            "a bare vault never resolves against the cwd"
+        );
+    }
+
+    #[test]
+    fn observer_reports_dir_expands_a_home_relative_vault() {
+        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("fno-obs-env-home-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let fx = LiveFx::new(
+            "obsenv",
+            "[obsidian]\nenabled = true\nvault = \"$HOME/c3po\"\n",
+        );
+        let mut pins = fx.pins();
+        pins.push(("HOME", home.display().to_string()));
+        let _env = EnvGuard::new(&pins);
+        assert_eq!(
+            observer_reports_dir(&fx.root, Some("fno")),
+            home.join("c3po/internal/fno/observer-reports"),
+            "a $HOME vault expands before it anchors"
+        );
     }
 }

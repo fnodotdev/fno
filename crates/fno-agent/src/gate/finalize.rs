@@ -1400,7 +1400,15 @@ pub(crate) fn resolve_handoffs_dir(
     if !vault_write_is_temp_stray(home, cwd) {
         if let Some(vault) = resolve_obsidian_vault(&candidates) {
             if let Some(vroot) = resolve_vault_root(&vault, home) {
-                return vroot.join("internal").join(&project).join("handoffs");
+                // A cwd inside `internal/<owner>/` names its project even with
+                // no id declared; the basename would name a subfolder instead.
+                let declared = read_project_id(&cwd.join(".fno/config.toml")).is_some()
+                    || home.is_some_and(|h| read_project_id(&h.join(".fno/config.toml")).is_some());
+                let vault_project = match crate::escalation::classify_vault_cwd(&vroot, cwd) {
+                    crate::escalation::VaultCwd::Owned(owner) if !declared => owner,
+                    _ => project.clone(),
+                };
+                return vroot.join("internal").join(vault_project).join("handoffs");
             }
         }
     }
@@ -3308,6 +3316,31 @@ mod tests {
             declared,
             home.join("myvault/internal/demo/handoffs"),
             "a declared project id keeps the vault branch"
+        );
+        // An undeclared cwd inside internal/<owner>/ names that owner, not its basename.
+        // A remote naming another project does not move it: the vault folder owns the cwd.
+        let owner_cwd = home.join("myvault/internal/ownerproj/sub");
+        let _ = fs::create_dir_all(&owner_cwd);
+        let _ = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&owner_cwd)
+            .status();
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&owner_cwd)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:acme/otherrepo.git",
+            ])
+            .status();
+        let owned = resolve_handoffs_dir(None, None, &owner_cwd, Some(&home));
+        assert_eq!(
+            owned,
+            home.join("myvault/internal/ownerproj/handoffs"),
+            "a cwd inside internal/<owner>/ resolves to that owner"
         );
         let _ = fs::remove_dir_all(&dir);
     }
