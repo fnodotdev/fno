@@ -541,12 +541,21 @@ mod tests {
         let kinds = ["human_touch"];
         let (events, coverage) = read_events_with_coverage(&paths, &kinds);
         assert_eq!(events.len(), 1, "the agents-only row is found: {events:?}");
-        assert_eq!(events[0]["data"]["graph_node_id"], "x1234");
-        let agents_entry = coverage["paths"].as_array().unwrap().iter().find(|p| {
-            p["path"]
-                .as_str()
-                .is_some_and(|p| p.ends_with("agents-home"))
-        });
+        let event = events.first().expect("one event");
+        assert_eq!(
+            event.pointer("/data/graph_node_id").and_then(Value::as_str),
+            Some("x1234")
+        );
+        let agents_entry = coverage
+            .get("paths")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .find(|p| {
+                p.get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.ends_with("agents-home"))
+            });
         assert!(
             agents_entry.is_some(),
             "coverage names the agents journal: {coverage}"
