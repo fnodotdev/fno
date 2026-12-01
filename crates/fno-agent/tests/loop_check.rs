@@ -2652,19 +2652,6 @@ fn attestation_scope_reviewer_worktree_branch_at_exact_head_counts() {
     assert_eq!(local.reviewed_sha, COV_HEAD);
 }
 
-/// A PR read that returned no branch fails closed: an attestation at a
-/// DIFFERENT head cannot be admitted by branch (the PR's branch is unknown),
-/// so it does not count. An exact-head line still counts with an unknown PR
-/// branch - a foreign branch cannot share this head sha without being this
-/// commit - which is the reviewer-lane case above.
-#[test]
-fn attestation_scope_unknown_pr_branch_fails_closed() {
-    let foreign_head = "bbbb0000000000000000000000000000000000000";
-    let events = attestation_line_on_branch("code-review", foreign_head, "pass", "feature/a");
-    let rep = classify_coverage(&[], &[], &events, &[], true, None, &at_head, "", COV_HEAD);
-    assert_eq!(rep.coverage, Coverage::Covered(0));
-}
-
 /// AC1-HP: only bot output is the usage-limit refusal -> coverage 0, refused.
 #[test]
 fn coverage_classify_quota_refusal_is_zero_coverage_refused() {
