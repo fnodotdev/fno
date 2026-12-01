@@ -425,7 +425,8 @@ pub(crate) fn graph_db_path() -> PathBuf {
 
 /// The state-root files the fold reads beside the ledger: the live journal
 /// and its ephemeral sibling (`events.jsonl` + `.ephemeral`), plus the
-/// agents-home journal pair where the mux appends `human_touch`.
+/// agents-home journal pair where the mux appends `human_touch`, listed
+/// only when the files exist.
 pub(crate) fn events_paths(ledger_path: &Path) -> Vec<PathBuf> {
     let parent = ledger_path
         .parent()
@@ -438,14 +439,22 @@ pub(crate) fn events_paths(ledger_path: &Path) -> Vec<PathBuf> {
     // The mux queues `human_touch` onto the agents journal the mail lane
     // shares (`~/.fno/agents/events.jsonl.ephemeral`), and no global mirror
     // carries it, so the fold reads that pair instead of the mux writing a
-    // second row. Signature dedup folds a row present in both journals
-    // once. `from_env_opt` answers None in an undeclared test process, so
-    // such a test lists no agents journal rather than resolving the
-    // operator's live one.
+    // second row. The pair joins the list only when the files exist: a
+    // missing journal contributes no rows, and the coverage array keeps
+    // its frozen shape (the scoreboard parity goldens replay with no
+    // agents home under the pin). Signature dedup folds a row present in
+    // both journals once. `from_env_opt` answers None in an undeclared
+    // test process, so such a test lists no agents journal rather than
+    // resolving the operator's live one.
     if let Some(home) = crate::paths::AgentsHome::from_env_opt() {
         let agents = home.events_jsonl();
-        paths.push(agents.clone());
-        paths.push(agents.with_extension("jsonl.ephemeral"));
+        let ephemeral = agents.with_extension("jsonl.ephemeral");
+        for journal in [agents, ephemeral] {
+            // events-discipline:allow: a read-only path lister, not a journal writer
+            if journal.exists() {
+                paths.push(journal);
+            }
+        }
     }
     paths
 }
@@ -515,6 +524,9 @@ mod tests {
         });
         let agents_ephemeral = dir.join("agents-home").join("events.jsonl.ephemeral");
         std::fs::write(&agents_ephemeral, format!("{row}\n")).unwrap();
+        // The live sibling joins the list when it exists too; write it empty.
+        let agents_live = dir.join("agents-home").join("events.jsonl");
+        std::fs::write(&agents_live, "").unwrap();
 
         let _home = crate::claims::EnvVarGuard::set(
             "FNO_AGENT_HOME",
@@ -522,7 +534,6 @@ mod tests {
         );
         let paths = events_paths(&ledger);
 
-        let agents_live = dir.join("agents-home").join("events.jsonl");
         assert!(
             paths.contains(&agents_live),
             "the agents journal joins the fold: {paths:?}"
@@ -554,6 +565,17 @@ mod tests {
             events.len(),
             1,
             "a row in both journals folds once: {events:?}"
+        );
+
+        // A missing agents home lists no agents paths, so the coverage
+        // array keeps its two-entry shape wherever no agents journal
+        // exists (the parity goldens replay that shape).
+        std::fs::remove_file(&agents_live).unwrap();
+        std::fs::remove_file(&agents_ephemeral).unwrap();
+        let paths = events_paths(&ledger);
+        assert!(
+            !paths.iter().any(|p| p.starts_with(dir.join("agents-home"))),
+            "a missing agents home joins no fold: {paths:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
