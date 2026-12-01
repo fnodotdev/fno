@@ -859,7 +859,7 @@ mod tests {
             nets.first().map(|n| (&n.key, n.net, n.cap)),
             Some((&"G4".to_string(), 1, None))
         );
-        let g3 = &nets[2];
+        let g3 = nets.get(2).expect("four scope rows");
         assert_eq!((g3.key.as_str(), g3.net, g3.cap), ("G3", 1, Some(0)));
         // The refusal names the file that added into the scope: a path rule
         // matches substrings (`review`) a worker cannot see from the key.

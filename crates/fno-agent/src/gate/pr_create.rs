@@ -1551,17 +1551,14 @@ mod tests {
         // the table creates cleanly.
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
-            let out = Command::new("git")
+            let ok = Command::new("git")
                 .args(["-c", "core.hooksPath="])
                 .args(args)
                 .current_dir(dir.path())
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.email", "t@example.com"]);
