@@ -800,6 +800,10 @@ fn park_payload_inner(session_id: &str, payload: &str) -> Result<String, i32> {
         eprintln!("mail-hold: no registry row carries session {session_id}");
         return Err(3);
     };
+    if crate::paths::probe_write_refused(crate::paths::probe_marked(), &state_root()) {
+        eprintln!("mail-hold: refusing to park under a test or probe marker outside the temp dir; pin FNO_HOME");
+        return Err(1);
+    }
     let handle = identity_key(&matched);
     let dir = parked_dir(&handle);
     if std::fs::create_dir_all(&dir).is_err() {

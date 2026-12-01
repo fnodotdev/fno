@@ -1411,19 +1411,28 @@ fn caller_in_message(line: &Value, caller: &str) -> bool {
         .as_ref()
         .and_then(|m| parse::<de::MetaTail>(m).to_session)
         .filter(|s| !s.is_empty());
+    // The prompt hook delivers a row whose bus `to` equals the session key
+    // (mail_control_drain::unread_messages). A row can also carry a
+    // `to_session` that names someone else, so the delivered key is checked
+    // on its own, the same way the hook matches it.
+    let delivered_to =
+        l.to.as_deref()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|to| norm(to) == caller);
     side(
         l.from_session.as_deref().filter(|s| !s.is_empty()),
         [l.from.as_deref().filter(|s| !s.is_empty()), None],
-    ) || side(
-        l.to_session
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(meta_to_session.as_deref()),
-        [
-            l.to_key.as_deref().filter(|s| !s.is_empty()),
-            l.to.as_deref().filter(|s| !s.is_empty()),
-        ],
-    )
+    ) || delivered_to
+        || side(
+            l.to_session
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or(meta_to_session.as_deref()),
+            [
+                l.to_key.as_deref().filter(|s| !s.is_empty()),
+                l.to.as_deref().filter(|s| !s.is_empty()),
+            ],
+        )
 }
 
 fn message_body(line: &Value) -> String {
@@ -2472,6 +2481,40 @@ mod tests {
         assert!(!reads("bb2eb475-0000-4000-8000-000000000000"));
         // A sibling in the same clock bucket shares the head, not the full id.
         assert!(!reads("aa2f99d7-0000-4000-8000-000000000000"));
+    }
+
+    #[test]
+    fn show_admits_the_header_the_prompt_hook_delivered() {
+        // The hook delivers a row whose bus `to` is this session's key, even
+        // when the stored `to_session` names another session. Show must read
+        // that same row, or the hook's header points at a refusal.
+        let caller = "fd47d906-428e-4125-aaf7-f52e448a5507";
+        let root = temp_root("delivered-header");
+        let chats = root.join("chats");
+        let db = root.join("db").join("chats.db");
+        let chat_id = chat_id_for_pair("jordan", caller);
+        std::fs::create_dir_all(chats.join(&chat_id)).unwrap();
+        let row = serde_json::json!({
+            "type": "message", "chat_id": chat_id, "id": "fmail-4f159d562cfc",
+            "ts": "2026-12-01T16:00:00Z", "from": "jordan", "from_session": "jordan",
+            "to": caller, "to_session": "0c0c0c0c-0000-4000-8000-000000000000",
+            "body": "fleet-wide order",
+        });
+        std::fs::write(
+            chats.join(&chat_id).join("messages.jsonl"),
+            format!("{row}\n"),
+        )
+        .unwrap();
+        let q = ShowQuery {
+            thread: false,
+            json: false,
+            all: false,
+            limit: 50,
+            caller: Some(caller.to_string()),
+        };
+        let shown = show_at(&chats, &db, "fmail-4f159d562cfc", &q).unwrap();
+        assert!(shown.contains("fleet-wide order"), "{shown}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// One temp root per test; env-mutating tests share the process, so the

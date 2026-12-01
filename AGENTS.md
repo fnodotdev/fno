@@ -33,14 +33,6 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-### Run the scoped test-delta before a push that adds a test
-
-The guards workflow runs test-delta with `--scopes docs/test-audit/scopes.tsv`. Without it a test passes that G3 refuses: cap 0, `path_regex` matches `plan`, `lead`, `review`, `pr_` anywhere.
-
-specimens: `docs/test-audit/scopes.tsv:8`, `crates/fno-agent/src/gate/pr_push.rs:1624`
-graduates-to: push and create doors run no scoped test-delta (an over-cap G3 fails only in CI)
-added: 2026-11-24
-
 ## Repository
 
 ```
