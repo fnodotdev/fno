@@ -429,9 +429,12 @@ fn cut_test_tail(text: &str) -> &str {
         let last = lines.last().copied().unwrap_or("");
         let trimmed = last.trim();
         let is_decl = trimmed.starts_with("mod ") && trimmed.ends_with(';');
-        let attrs_only = lines[..lines.len() - 1]
-            .iter()
-            .all(|l| l.trim_start().starts_with("#["));
+        // An empty tail is not a decl form either; guard the slice so the
+        // len-1 subtraction cannot underflow on it.
+        let attrs_only = !lines.is_empty()
+            && lines[..lines.len() - 1]
+                .iter()
+                .all(|l| l.trim_start().starts_with("#["));
         if is_decl && attrs_only {
             return code.trim_end_matches('\n');
         }
