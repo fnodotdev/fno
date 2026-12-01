@@ -41,6 +41,14 @@ pub(crate) const SKIP_RULES: &[(&str, &str)] = &[
     // session's own cache warmer, not a person.
     ("<cross-session-message", "cross_session"),
     ("[cache-keepalive]", "keepalive"),
+    // The daemon's restart notice, injected as a queued user row while the
+    // session was away. Measured 29 of 29 occurrences verbatim across
+    // transcripts, so the full boilerplate line is the prefix; a person
+    // discussing the daemon never reproduces it.
+    (
+        "The claude daemon restarted to fix DNS. Continue your work from where you stopped.",
+        "synthetic",
+    ),
 ];
 
 pub(crate) fn system_reminder_re() -> &'static regex::Regex {
