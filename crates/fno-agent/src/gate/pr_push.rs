@@ -51,28 +51,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::gate::preflight_line::{timeout_line, PREFLIGHT_READ};
+
 /// A `gh` read. Generous next to the stop gate's 30s because a paginated
 /// check-runs read on a busy PR is slower than a single rollup read.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// A full preflight rehearsal. Opt-in policy makes this the push's gate, and
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(3600);
-
-/// The preflight leg's read label. Shared by the bounded read and the
-/// timeout line, so the operator's two printed lines name the same leg.
-const PREFLIGHT_READ: &str = "pr-push-preflight";
-
-/// The operator line for a preflight leg killed at its bound: it names the
-/// leg, the bound, and the escape hatch, so a slow queue reads as a slow
-/// queue and never as a broken environment.
-fn preflight_timeout_line(bound: Duration) -> String {
-    format!(
-        "pr-push: the preflight leg ({PREFLIGHT_READ}) timed out after {}s and was killed; \
-         nothing pushed. That is a slow queue, not a broken environment: \
-         rerun with --no-preflight, or narrow the preflight.",
-        bound.as_secs()
-    )
-}
 
 /// Branches the push command refuses to move, same set the rebase door
 /// refuses to rebase.
@@ -1920,7 +1906,7 @@ pub fn run_push(argv: &[String]) -> i32 {
                         // environment. Name the leg and the escape hatch, so
                         // a timeout never renders as spawn-failed again.
                         if let Some(bound) = err.timeout_bound() {
-                            eprintln!("{}", preflight_timeout_line(bound));
+                            eprintln!("{}", timeout_line(bound));
                         } else {
                             eprintln!("pr-push: preflight could not run; nothing pushed");
                         }
@@ -2016,19 +2002,6 @@ mod tests {
         assert!(failed.contains("protected branch 'main'"), "{failed}");
         let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
         assert!(!log.contains(" push"), "no git push ran: {log}");
-    }
-
-    /// The timeout line names the leg, the bound, and the escape hatch, and
-    /// never carries the old spawn-failed wording: a kill at the preflight
-    /// bound must read as a slow queue, not a broken environment.
-    #[test]
-    fn preflight_timeout_message_names_the_leg_and_the_escape() {
-        let line = preflight_timeout_line(PREFLIGHT_TIMEOUT);
-        assert!(line.contains(PREFLIGHT_READ), "{line}");
-        assert!(line.contains("timed out after 3600s"), "{line}");
-        assert!(!line.contains("spawn failed"), "{line}");
-        assert!(line.contains("--no-preflight"), "{line}");
-        assert!(line.contains("narrow the preflight"), "{line}");
     }
 
     /// A fake gh: green rust-ci check runs, an empty status read, a failed
