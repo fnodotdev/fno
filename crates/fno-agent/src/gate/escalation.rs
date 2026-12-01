@@ -134,7 +134,7 @@ pub fn questions_dir(cwd: &Path) -> PathBuf {
 }
 
 /// Where a cwd sits against the vault root.
-enum VaultCwd {
+pub(crate) enum VaultCwd {
     Outside,
     /// Inside `internal/<project>/`, or `internal/agents/<project>/`, so the
     /// folder names the project that owns it.
@@ -148,7 +148,7 @@ enum VaultCwd {
 /// `internal/footnote -> fno` symlink reads as `fno`. `internal/agents` is the
 /// cross-project inbox, never a project: only a child that is itself a vault
 /// project folder names an owner.
-fn classify_vault_cwd(vroot: &Path, cwd: &Path) -> VaultCwd {
+pub(crate) fn classify_vault_cwd(vroot: &Path, cwd: &Path) -> VaultCwd {
     let vroot = vroot.canonicalize().unwrap_or_else(|_| vroot.to_path_buf());
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let Ok(rel) = cwd.strip_prefix(&vroot) else {

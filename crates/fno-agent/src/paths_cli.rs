@@ -826,8 +826,9 @@ pub fn observer_reports_dir(cwd: &Path, project_id: Option<&str>) -> PathBuf {
     crate::state_layout::place(&state, "observer-reports").join(owner)
 }
 
-/// The Obsidian vault root from config (`obsidian.enabled` + `obsidian.vault`,
-/// `~`-expanded), `plan._paths.vault_root()`'s read as paths_cli serves it.
+/// The Obsidian vault root from config (`obsidian.enabled` + `obsidian.vault`).
+/// `$VAR` and `~` expand as before. A bare name anchors at HOME, the same rule
+/// `plans_path::vault_root` applies, so it never resolves against the cwd.
 fn obsidian_vault(cwd: &Path) -> Option<PathBuf> {
     let enabled = live_lookup(cwd, &["obsidian", "enabled"])
         .and_then(|r| r.ok())
@@ -837,9 +838,12 @@ fn obsidian_vault(cwd: &Path) -> Option<PathBuf> {
         return None;
     }
     let vault = cfg_str(cwd, &["obsidian", "vault"])?;
-    Some(crate::plans_path::expanduser(
-        &crate::plans_path::expandvars(&vault),
-    ))
+    let expanded = crate::plans_path::expanduser(&crate::plans_path::expandvars(&vault));
+    if expanded.is_absolute() {
+        return Some(expanded);
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(expanded))
 }
 
 /// One `paths.<key>` override value, the shape Python's emitter shares for

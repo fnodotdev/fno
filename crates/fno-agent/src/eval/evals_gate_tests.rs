@@ -476,10 +476,53 @@ fn a_main_run_after_a_bank_change_resets_the_baseline_and_compares_nothing() {
     assert!(!state_dir(&w.history())
         .join(format!("compare-{cohort}.json"))
         .exists());
+
+    // Same-rev cohorts compare. The older baseline's window is 3/6, so
+    // its newest-run pass is a flake and the regression call is withheld:
+    // no failure node, and the note names the unstable side.
+    let w = World::new("crates/x.rs\n");
+    w.state(|s| s.worker.baseline = Some("old".into()));
+    w.tick(true, now);
+    let cohort = load_state(&state_dir(&w.history()))
+        .worker
+        .main_tried
+        .unwrap();
+    std::fs::create_dir_all(w.history().parent().unwrap()).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(w.history())
+        .unwrap();
+    let plan = [
+        ("old", false),
+        ("old", false),
+        ("old", false),
+        ("old", true),
+        ("old", true),
+        ("old", true),
+        (cohort.as_str(), false),
+        (cohort.as_str(), false),
+        (cohort.as_str(), false),
+    ];
+    for (c, pass) in plan {
+        let row = json!({"task_id": "g2", "tier": "capability", "pass": pass,
+                "status": "graded", "variant": "v1", "experiment_id": c, "bank_rev": "bbb"});
+        writeln!(f, "{row}").unwrap();
+    }
+    drop(f);
+    w.tick(false, now);
+    let state = load_state(&state_dir(&w.history()));
+    assert!(
+        state
+            .last_note
+            .contains("0 regressed against old; withheld as unstable in old: g2"),
+        "{}",
+        state.last_note
+    );
 }
 
 #[test]
-fn a_new_flake_passes_and_lists_a_new_always_fail_is_red_and_names_it() {
+fn a_flaky_head_passes_a_stable_main_keeps_the_call_and_an_unstable_main_withholds_it() {
     let w = World::new("skills/x/SKILL.md\n");
     w.with_baseline();
     w.tick(true, Utc::now());
@@ -498,6 +541,23 @@ fn a_new_flake_passes_and_lists_a_new_always_fail_is_red_and_names_it() {
     let post = w.posts.borrow().last().cloned().unwrap();
     assert!(post.contains("state=failure"), "{post}");
     assert!(post.contains("regressed over 3 runs: g1"), "{post}");
+
+    // Main's newest run passed 3/3 but the day's fuller sample is 3/6: the
+    // golden was already flaking on main, so its newest-run pass proves
+    // nothing and the regression call is withheld.
+    let w = World::new("skills/x/SKILL.md\n");
+    w.with_baseline();
+    w.rows("base", "g1", [false, false, false]);
+    w.rows("base", "g1", [true, true, true]);
+    w.tick(true, Utc::now());
+    w.rows(&cohort, "g1", [false, false, false]);
+    w.tick(false, Utc::now());
+    let post = w.posts.borrow().last().cloned().unwrap();
+    assert!(post.contains("state=success"), "{post}");
+    assert!(
+        post.contains("g1 unstable on main (3/6 under the 6/6 stability bar)"),
+        "{post}"
+    );
 }
 
 #[test]
