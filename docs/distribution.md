@@ -99,7 +99,7 @@ The only manual step is the Worker redeploy. It belongs to a person as a deliber
 ```bash
 gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web
 # isolating branch instead of main (see the deploy caution above):
-gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web -f ref fno-sh-deploy/v<version>
+gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web -f ref=fno-sh-deploy/v<version>
 ```
 
 The workflow checks out the ref, installs with a frozen lockfile, runs the fno-sh test suite, and runs `wrangler deploy` with the repo's `CLOUDFLARE_API_TOKEN` secret. A deploy ships the whole fno-sh site at that ref, not only the install script.
@@ -113,7 +113,7 @@ diff <(curl -fsSL https://fno.dev/install.sh) <(curl -fsSL https://github.com/fn
 
 In CI, the `channel (fno-sh-fresh)` row is the standing verdict: green means the served bytes match the newest stable tag.
 
-A stale serve is not always a stale Worker. When the Worker cannot reach the source, it fails closed to the last good copy in KV. A broken source fetch then serves stale bytes with a 200. The tell is `source: last-good` on the Worker's `fno_sh_served` PostHog events. Seeing it means the source, the release asset or GitHub, needs a look before any redeploy.
+A stale serve is not always a stale Worker. When the Worker cannot reach the source, it fails closed to the last good copy in KV. A broken source fetch then serves stale bytes with a 200. When the stored copy answered, `curl -sI https://fno.sh | grep -i x-fno-script-source` names `last-good`. The Worker's `fno_sh_served` PostHog events carry the same fact as `source: last-good`. Either tell means the source, the release asset or GitHub, needs a look before any redeploy.
 
 The stable job opens two PRs with `GITHUB_TOKEN`. The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. When it is off, both steps print a warning with a compare link and the job continues.
 
