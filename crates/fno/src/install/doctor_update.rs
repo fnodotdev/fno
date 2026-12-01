@@ -2695,6 +2695,10 @@ pub(crate) fn receipt_channel_wins(
 /// wins over the cwd pin, or a release install has no source and no marker.
 /// An unknown channel never takes it: `run` refuses a no-source install of that
 /// kind and keeps the source path for the rest.
+fn pin_origin(pin: Option<&Value>) -> Option<&str> {
+    pin.and_then(|p| p.get("origin")).and_then(Value::as_str)
+}
+
 pub(crate) fn release_world(
     channel: &crate::release_install::InstallChannel,
     pin: Option<&Value>,
@@ -2703,8 +2707,7 @@ pub(crate) fn release_world(
     if matches!(channel, crate::release_install::InstallChannel::Other) {
         return false;
     }
-    let origin = pin.and_then(|p| p.get("origin")).and_then(Value::as_str);
-    receipt_channel_wins(channel, origin)
+    receipt_channel_wins(channel, pin_origin(pin))
         || pin.is_some_and(|p| is_release_install(p, installed_rev))
 }
 
@@ -2804,7 +2807,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
         }
     };
     let channel = crate::release_install::current_channel();
-    if receipt_channel_wins(&channel, pin.get("origin").and_then(Value::as_str)) {
+    if receipt_channel_wins(&channel, pin_origin(Some(&pin))) {
         return crate::release_install::update(&channel, flags.dry_run, flags.force);
     }
     if is_release_install(&pin, read_marker(&installed_rev_file()).as_deref()) {
