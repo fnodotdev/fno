@@ -80,11 +80,23 @@ impl Kind {
     }
 }
 
+/// What the watch remembers about one process's bridge presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// A bridge connection was present as of the last sighting.
+    Live,
+    /// A drop was observed and the connection has not returned.
+    Dropped,
+    /// The pid was first seen with no bridge connection: a session that
+    /// never went remote (yet), not a dropped one.
+    NeverLive,
+}
+
 /// The watch's memory: per-process presence map and the resolved bridge
 /// address cache.
 #[derive(Default)]
 pub(crate) struct WatchState {
-    present: Mutex<HashMap<ProcKey, bool>>,
+    present: Mutex<HashMap<ProcKey, Presence>>,
     addrs: Mutex<Option<(Instant, HashSet<IpAddr>)>>,
 }
 
@@ -144,7 +156,7 @@ pub(crate) struct Transition {
 /// that left the table is forgotten silently, because process exit is not
 /// a Remote Control drop.
 fn transitions(
-    prev: &mut HashMap<ProcKey, bool>,
+    prev: &mut HashMap<ProcKey, Presence>,
     sightings: &[(ProcKey, bool)],
 ) -> Vec<(ProcKey, Kind)> {
     let mut events = Vec::new();
@@ -152,21 +164,32 @@ fn transitions(
     for (key, present) in sightings {
         match prev.get(key) {
             None => {
-                prev.insert(*key, *present);
+                let remembered = if *present {
+                    Presence::Live
+                } else {
+                    Presence::NeverLive
+                };
+                prev.insert(*key, remembered);
             }
-            Some(true) => {
-                if !*present {
+            Some(Presence::Live) => {
+                if !present {
                     events.push((*key, Kind::Drop));
-                    prev.insert(*key, false);
+                    prev.insert(*key, Presence::Dropped);
                 }
             }
-            Some(false) => {
+            Some(Presence::Dropped) => {
                 if *present {
                     events.push((*key, Kind::Regain));
-                    prev.insert(*key, true);
+                    prev.insert(*key, Presence::Live);
                 }
             }
-            _ => {}
+            // NeverLive turning live is a Remote Control session START,
+            // not a regain: no drop was ever observed for this process.
+            Some(Presence::NeverLive) => {
+                if *present {
+                    prev.insert(*key, Presence::Live);
+                }
+            }
         }
     }
     prev.retain(|k, _| seen.contains(k));
@@ -410,6 +433,14 @@ mod tests {
         // Death is not a drop: the key leaves, no event, state pruned.
         assert!(transitions(&mut prev, &[]).is_empty());
         assert!(!prev.contains_key(&k));
+        // A session first seen without a bridge, then starting one, fires
+        // nothing: a start is not a regain.
+        let k2 = ProcKey {
+            pid: 8,
+            start_us: 2,
+        };
+        assert!(transitions(&mut prev, &[(k2, false)]).is_empty());
+        assert!(transitions(&mut prev, &[(k2, true)]).is_empty());
     }
 
     /// THE pin for the done-means: a drop journals a row with the pid,
