@@ -15,8 +15,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 UA="fno-release (https://crates.io)"
-SELF_VERSIONED="fno-mail fno-proto fno-homes fno-agent"
-DEPENDENCIES_OF_FNO="fno-mail fno-proto fno-homes"
+SELF_VERSIONED="fno-mail fno-proto fno-agent"
+DEPENDENCIES_OF_FNO="fno-mail fno-proto"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

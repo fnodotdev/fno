@@ -3,7 +3,7 @@
 //! semantics as `fno-agent/src/runtime/state_layout.rs` - the dual-implementation
 //! inventory pattern. No migration lives here; the daemon crate owns it. The
 //! class homes (cache, logs) are not a copy: both binaries resolve them
-//! through `fno_homes`, the one resolver.
+//! through `fno_proto::homes`, the one resolver.
 //!
 //! A destination that starts with `cache/` or `logs/` names a class home on
 //! the default root ([`home_of`]); every other root keeps both inside itself.
@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use fno_homes::ClassHome;
+use fno_proto::homes::ClassHome;
 
 pub const LAYOUT_TSV: &str = include_str!("../state-root-layout.tsv");
 
@@ -139,7 +139,7 @@ fn is_default_root(root: &Path) -> bool {
 }
 
 /// A root-relative table destination as a path. Only a class name reads the
-/// environment or config, through `fno_homes`, the one resolver both
+/// environment or config, through `fno_proto::homes`, the one resolver both
 /// binaries share.
 pub fn home_of(root: &Path, rel: &str) -> PathBuf {
     let (head, rest) = rel.split_once('/').unwrap_or((rel, ""));
@@ -148,13 +148,13 @@ pub fn home_of(root: &Path, rel: &str) -> PathBuf {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let base = match head {
-        "cache" => fno_homes::class_home(
+        "cache" => fno_proto::homes::class_home(
             &cwd,
             "FNO_CACHE_HOME",
             crate::digest_overlay::config_str_any_format(&cwd, "paths", "cache_dir").as_deref(),
             ClassHome::Cache,
         ),
-        _ => fno_homes::class_home(
+        _ => fno_proto::homes::class_home(
             &cwd,
             "FNO_STATE_HOME",
             crate::digest_overlay::config_str_any_format(&cwd, "paths", "state_dir_local")

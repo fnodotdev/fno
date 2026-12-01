@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "fno"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "axum",
  "blake3",
@@ -1210,7 +1210,6 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossterm",
- "fno-homes",
  "fno-mail",
  "fno-proto",
  "futures-util",
@@ -1240,12 +1239,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "fno-homes"
-version = "0.1.0"
-
-[[package]]
 name = "fno-mail"
-version = "0.1.2"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -1254,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "fno-proto"
-version = "0.2.5"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "rio-vt",

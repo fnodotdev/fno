@@ -521,10 +521,9 @@ jobs:
           # idempotent skip, so a re-run after a partial publish never retries.
           # Each crate publishes at its own manifest version: fno-mail and
           # fno-proto version on their own API, so most releases skip them as
-          # already published. They go first: fno-agent and fno depend on them.
-          # fno-homes stays out of the loop while the question whether it
-          # ships to crates.io at all is open; the freshness preflight probes
-          # it and skips it as unpublished.
+          # already published. They go first: fno-agent and fno depend on
+          # them. The class-home resolver lives in fno-proto's homes module,
+          # so no separate homes crate publishes.
           for pair in "fno-mail:crates/fno-mail" "fno-proto:crates/fno-proto" "fno-agent:crates/fno-agent" "fno:crates/fno"; do
             name="${pair%%:*}"
             dir="${pair#*:}"
