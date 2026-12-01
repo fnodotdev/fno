@@ -115,7 +115,8 @@ pub fn note(path: &Path, source: &str, msg: &str) {
 
 /// Append without consulting the switch: the shared writer behind `note`.
 pub fn note_always(path: &Path, source: &str, msg: &str) {
-    let _ = append_line(path, source, msg);
+    // Silent by design: debugging must never break the caller.
+    drop(append_line(path, source, msg));
 }
 
 fn append_line(path: &Path, source: &str, msg: &str) -> std::io::Result<()> {
@@ -164,6 +165,8 @@ struct FlockGuard(std::fs::File);
 
 impl FlockGuard {
     fn acquire(file: std::fs::File) -> std::io::Result<Self> {
+        // SAFETY: flock is an advisory-lock syscall on a file descriptor we
+        // just opened; it touches no memory and no invariant here.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -173,6 +176,8 @@ impl FlockGuard {
 
 impl Drop for FlockGuard {
     fn drop(&mut self) {
+        // SAFETY: releasing the advisory lock on the same descriptor the
+        // guard acquired; touches no memory.
         unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
     }
 }
