@@ -700,7 +700,9 @@ struct YouEntry {
 
 /// Bumped 2026-11-21 to 6: items carry the gap band, so a cached walk
 /// computed before it holds no worker mail at all.
-const YOU_CACHE_VERSION: u32 = 6;
+/// Bumped to 7: the dispatch seed drops a spawned session's first user row,
+/// so entries computed before it carry an item the seeded walk never opens.
+const YOU_CACHE_VERSION: u32 = 7;
 
 /// The loaded cache plus its lock discipline. `save` is best effort: an
 /// unwritable cache degrades the next projection to a full re-walk.
@@ -769,9 +771,8 @@ impl YouStore {
 
     /// The seeded sessions for this fold: the spawn registry's parent edges.
     /// Set once after `open`; the walk reads it on every advance.
-    pub(crate) fn with_spawned(&mut self, spawned: HashSet<String>) -> &mut Self {
+    pub(crate) fn with_spawned(&mut self, spawned: HashSet<String>) {
         self.spawned = spawned;
-        self
     }
 
     /// One session's You items, oldest first, advancing the cache entry.
@@ -1094,7 +1095,7 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
 /// that survives: the transcript row carries the same origin shape as a
 /// person's typed turn, so the row's own fields cannot tell a lead's
 /// dispatch from an operator's ask in a bg session.
-fn spawned_sessions(registry: &[Value]) -> HashSet<String> {
+pub(crate) fn spawned_sessions(registry: &[Value]) -> HashSet<String> {
     registry
         .iter()
         .filter_map(|reg| {
