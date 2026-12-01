@@ -869,13 +869,13 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
         return Some(fno_agent::operator_notice::run_notify_watch_command(rest));
     }
 
-    // `verify-evidence`: Rust port of scripts/lib/verify-event-evidence.sh
-    // (see verify_evidence.rs doc). Direct dispatch.
     // `journal-text`: the typed events reader for shell callers (init's
     // delegated-event match). Reads the store, never the raw journal.
     if command == "journal-text" {
         return Some(fno_agent::runtime::journal_text_cli::run_journal_text(rest));
     }
+    // `verify-evidence`: Rust port of scripts/lib/verify-event-evidence.sh
+    // (see verify_evidence.rs doc). Direct dispatch.
     if command == "verify-evidence" {
         return Some(fno_agent::verify_evidence::run_verify_evidence(rest));
     }
