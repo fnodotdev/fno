@@ -1681,7 +1681,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         crate::test_delta::max_net_new(&cwd),
     ) {
         match gate {
-            crate::test_delta::ShrinkGate::OverCap(msg) => {
+            crate::test_delta::ShrinkGate::OverCap(msg)
+            | crate::test_delta::ShrinkGate::Table(msg) => {
                 eprintln!("pr-push: refusing: {msg}");
                 return 3;
             }

@@ -34,7 +34,7 @@ Rust collects one case per `#[test]`, so the G3 collected count equals its decla
 
 ## Regrowth cap
 
-`fno-agent test-delta --scopes docs/test-audit/scopes.tsv` runs in the guards workflow. G3 carries `max_net 0`: a branch that adds a G3 test with no G3 cut fails the check. See the README's Regrowth cap section.
+`fno-agent test-delta --scopes docs/test-audit/scopes.tsv` runs in the guards workflow, and the `fno do pr push` and `fno do pr create` doors run the same table first. G3 carries `max_net 0`: a branch that adds a G3 test with no G3 cut fails the check before CI. See the README's Regrowth cap section.
 
 ## Files
 
