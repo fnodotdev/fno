@@ -42,6 +42,12 @@ demo_world_init() { # demo_world_init <lesson-tag>
     printf 'state_dir = "%s"\n' "$DEMO_WORLD/.fno"
     printf '[backlog]\n'
     printf 'id_prefix = "demo"\n'
+    # Autonomous relay draws plan credit and, with a daemon up, prompts on
+    # a send. The demo world opts out in writing. The canonical table is
+    # [agents.a2a]: the config.agents.* spelling is the CLI's key
+    # namespace, not the file layout (measured 2026-11-30).
+    printf '[agents.a2a]\n'
+    printf 'auto = false\n'
   } >"$DEMO_WORLD/config.toml"
   cp "$DEMO_WORLD/config.toml" "$DEMO_WORLD/.fno/config.toml"
   export FNO_CONFIG="$DEMO_WORLD/config.toml"
@@ -49,6 +55,9 @@ demo_world_init() { # demo_world_init <lesson-tag>
   export FNO_AGENT_HOME="$DEMO_WORLD/.fno/agents"
   export FNO_MUX_DIR="$DEMO_WORLD/mux"
   export FNO_CLAIMS_ROOT="$DEMO_WORLD/claimroot"
+  # Harness transcripts live in the world too, so registry adoption can
+  # find a session the world owns.
+  export FNO_CLAUDE_PROJECTS_DIR="$DEMO_WORLD/transcripts"
   mkdir -p "$FNO_CLAIMS_ROOT/.fno/claims"
   # The claims legacy lock takes a filesystem root; a fresh root carries
   # the migration tombstone as a file where the lock needs a directory.
@@ -68,6 +77,28 @@ demo_world_init() { # demo_world_init <lesson-tag>
   git add README.md
   git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
     commit -q -m "demo checkout"
+  # The spawn launch's trust preflight reads projects[cwd].hasTrustDialogAccepted
+  # out of the .claude.json the spawn resolves. Seed the world's checkout as
+  # trusted under every store a launch could read, both spellings of the
+  # temp path. World-owned fixture, the public-shot rig's shape.
+  python3 - "$DEMO_WORLD" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+key = root + "/code/checkout"
+canon = os.path.realpath(key)
+entry = {"hasTrustDialogAccepted": True}
+stores = [root + "/.claude.json"]
+for store in stores:
+    os.makedirs(os.path.dirname(store), exist_ok=True)
+    try:
+        with open(store) as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    data.setdefault("projects", {}).update({p: dict(entry) for p in (key, canon)})
+    with open(store, "w") as f:
+        json.dump(data, f)
+PY
 }
 
 # Everything that could name a real session, a real route or a real
@@ -98,6 +129,128 @@ demo_track() { # demo_track <pid>
   DEMO_PIDS+=("$1")
 }
 
+demo_seed_daemon_roster() { # demo_seed_daemon_roster <sid>: the daemon
+  # roster a claude launch's post-create preflight reads, the public-shot
+  # rig's shape: this script's own pid as the live supervisor, the seed
+  # sid behind a fake pty that walks up to a control.sock. Nothing here
+  # runs a real harness, so nothing bills.
+  local sid="$1"
+  local d="$DEMO_WORLD/.claude/daemon"
+  mkdir -p "$d/fake-pty/spare"
+  : >"$d/fake-pty/control.sock"
+  python3 - "$d/roster.json" "$$" "$PWD" "$d" "$sid" <<'PY'
+import json, sys
+path, pid, cwd, base, sid = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+worker = {
+    "sessionId": sid,
+    "pid": pid,
+    "cwd": cwd,
+    "ptySock": base + "/fake-pty/spare/" + sid + ".sock",
+}
+roster = {
+    "proto": 1,
+    "supervisorPid": pid,
+    "updatedAt": 0,
+    "workers": {sid[:8]: worker},
+}
+with open(path, "w") as f:
+    json.dump(roster, f)
+PY
+}
+
+demo_seed_session() { # demo_seed_session <sid> [<first-line>]: a fixture
+  # transcript under the world's own harness store, the evidence the
+  # registry adoption door searches. Disclosed demo data, world-owned.
+  # Timestamps read "now", so a fresh transcript never reads as stalled.
+  local sid="$1" line="${2:-demo fixture turn}"
+  local d ts
+  ts="$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')"
+  d="$FNO_CLAUDE_PROJECTS_DIR/$(printf '%s' "$PWD" | tr '/' '-')"
+  mkdir -p "$d"
+  printf '%s\n' '{"type":"user","uuid":"u1","sessionId":"'"$sid"'","timestamp":"'"$ts"'","message":{"role":"user","content":"'"$line"'"}}' >"$d/$sid.jsonl"
+  printf '%s\n' '{"type":"assistant","uuid":"a1","sessionId":"'"$sid"'","timestamp":"'"$ts"'","message":{"role":"assistant","content":[{"type":"text","text":"on it"}],"usage":{"input_tokens":100,"output_tokens":20}},"stop_reason":"end_turn"}' >>"$d/$sid.jsonl"
+}
+
+demo_seed_agent() { # demo_seed_agent <name> <sid> [<harness>]: one registry
+  # row for the world's own mesh. The join law keeps the adoption door
+  # from minting rows without a cause (measured 2026-11-30: adopt
+  # resolves but writes no row), so the seed writes the row the way the
+  # public-shot rig does, envelope included. Nothing here is real.
+  local name="$1" sid="$2" harness="${3:-claude}"
+  local db="$DEMO_WORLD/.fno/db/graph.db"
+  # The graph db exists only after the first backlog command touched the
+  # world, so a lesson seeds agents after its idea seeds.
+  mkdir -p "$(dirname "$db")"
+  # The registry validator requires name, cwd and a log_path that exists.
+  local log="$DEMO_WORLD/.fno/agents/logs/$name.log"
+  mkdir -p "$(dirname "$log")"
+  printf '%s\n' "[$name] demo agent started" >"$log"
+  python3 - "$db" "$name" "$sid" "$harness" "$log" <<'PY'
+import json, os, sqlite3, sys, datetime
+db, name, sid, harness, log = sys.argv[1:6]
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+row = {
+    "name": name, "cwd": os.environ.get("PWD", ""),
+    "log_path": log, "harness": harness, "provider": harness,
+    "status": "live", "liveness": "alive",
+    "liveness_measured_at": now, "created_at": now, "last_message_at": now,
+    "harness_session_id": sid, "substrate": "thread",
+}
+conn = sqlite3.connect(db)
+# The envelope mirrors the rows: a post-delivery stamp reads it back and
+# refuses an empty agents list beside populated registry rows.
+envelope = json.dumps({"schema_version": 1, "agents": [row]})
+conn.execute(
+    "CREATE TABLE IF NOT EXISTS registry ("
+    "identity TEXT PRIMARY KEY, ordinal INTEGER NOT NULL, payload TEXT NOT NULL)"
+)
+conn.execute(
+    "CREATE TABLE IF NOT EXISTS registry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+)
+conn.execute(
+    "INSERT INTO registry(identity,ordinal,payload) VALUES (?,?,?) "
+    "ON CONFLICT(identity) DO UPDATE SET payload=excluded.payload",
+    (f"session:{harness}:{sid}", 0, json.dumps(row)),
+)
+conn.execute(
+    "INSERT INTO registry_meta(key,value) VALUES ('document',?) "
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    (envelope,),
+)
+conn.execute(
+    "INSERT INTO registry_meta(key,value) VALUES ('imported','1') "
+    "ON CONFLICT(key) DO UPDATE SET value='1'"
+)
+conn.commit()
+conn.close()
+PY
+  # The file store beside the db: name resolution reads this one, so the
+  # same rows land in both shapes.
+  local reg="$DEMO_WORLD/.fno/agents/registry.json"
+  python3 - "$reg" "$name" "$sid" "$harness" "$log" <<'PY'
+import json, os, sys, datetime
+reg, name, sid, harness, log = sys.argv[1:6]
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+row = {
+    "name": name, "cwd": os.environ.get("PWD", ""),
+    "log_path": log, "harness": harness, "provider": harness,
+    "status": "live", "liveness": "alive",
+    "liveness_measured_at": now, "created_at": now, "last_message_at": now,
+    "harness_session_id": sid, "substrate": "thread",
+}
+data = {}
+if os.path.exists(reg):
+    with open(reg) as f:
+        data = json.load(f)
+data.setdefault("schema_version", 1)
+rows = data.setdefault("agents", [])
+rows[:] = [r for r in rows if r.get("name") != name]
+rows.append(row)
+with open(reg, "w") as f:
+    json.dump(data, f)
+PY
+}
+
 demo_world_teardown() {
   local p pids
   for p in "${DEMO_PIDS[@]+"${DEMO_PIDS[@]}"}"; do
@@ -112,6 +265,18 @@ demo_world_teardown() {
   if [ -n "$pids" ]; then
     kill -TERM $pids 2>/dev/null || true
     sleep 1
+    pids="$(pgrep -f -- "$DEMO_WORLD/" 2>/dev/null || true)"
+  fi
+  if [ -n "$pids" ]; then
+    # A second TERM, then KILL: the pane workers ignore a soft signal
+    # while they hold a pane (measured 2026-11-30, L15 cast one).
+    kill -TERM $pids 2>/dev/null || true
+    sleep 1
+    pids="$(pgrep -f -- "$DEMO_WORLD/" 2>/dev/null || true)"
+  fi
+  if [ -n "$pids" ]; then
+    kill -KILL $pids 2>/dev/null || true
+    sleep 0.5
     pids="$(pgrep -f -- "$DEMO_WORLD/" 2>/dev/null || true)"
   fi
   if [ -n "$pids" ]; then
@@ -201,10 +366,13 @@ demo_note() { # demo_note <line>: a dim caption. A cast has no voice track;
 
 demo_type_keys() { # demo_type_keys <pane> <text>: type into a pane. The
   # typed line renders the command in its $'...' form; the send runs with
-  # the text as a real argument, so newlines arrive as newlines.
+  # the text as a real argument, so newlines arrive as newlines. The
+  # trailing newline is supplied here: a command line without one waits
+  # forever at the pane's prompt (measured 2026-11-30, L15 cast one).
   local pane="$1" text="$2"
   demo_type "fno mux pane send $pane --server demo --raw --text \$'$text'"
-  fno mux pane send "$pane" --server demo --raw --text "$text"
+  fno mux pane send "$pane" --server demo --raw --text "$text
+"
   sleep "$DEMO_WAIT"
 }
 

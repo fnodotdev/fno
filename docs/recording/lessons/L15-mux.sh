@@ -31,11 +31,12 @@ demo_beat "fno mux ls"
 # 3. A pane running a plain shell.
 demo_beat "fno mux pane run --server demo -- /bin/sh -i"
 
-# 4. Type into it: first a neutral prompt, then a command. The pane
+# 4. Type into it: set a neutral prompt, then run a command. The pane
 # executes what it receives, live.
 demo_type_keys 1 'PS1="demo $ "'
+sleep 0.8
 demo_type_keys 1 'echo typed-by-the-runner'
-sleep 0.5
+sleep 0.8
 
 # 5. Read its screen.
 demo_beat "fno mux pane read 1 --server demo"
@@ -48,5 +49,9 @@ demo_beat "fno mux pane ls --server demo"
 # 7. The teardown: kill the panes; the server leaves with the last one.
 demo_beat "fno mux pane kill 2 --server demo"
 demo_beat "fno mux pane kill 1 --server demo"
+sleep 1
+
+# 8. The proof: no sessions left.
+demo_beat "fno mux ls"
 
 demo_note "run, send, read, kill: panes are the unit the agents live in."
