@@ -68,7 +68,7 @@ The pin reads the included PRs from `git log --first-parent <base_tag>..<sha>` i
 ### Stable (one click)
 
 1. Promote: `gh workflow run release.yml -f channel=stable`. With no `sha`, it promotes the newest `v*rc*` tag.
-2. The one click runs one job. First it uploads `fno` and `fno-agent` to crates.io. Then it creates the `v<version>` tag and GitHub Release as Latest. Last it opens the plugin catalog pin PR, bumps the Homebrew tap and opens the version-sync PR for main. A crates.io upload is permanent: a version cannot be re-uploaded. A re-run skips a version already on crates.io and re-uploads the release assets.
+2. The one click runs one job. First it creates the `v<version>` tag and GitHub Release as Latest. Then it opens the plugin catalog pin PR, bumps the Homebrew tap and opens the version-sync PR for main. Last it publishes `fno` and `fno-agent` to crates.io. The registry runs last so a refusal there cannot block the release artifacts a person installs. A crates.io upload is permanent: a version cannot be re-uploaded. A re-run skips a version already on crates.io and re-uploads the release assets. A package over the crates.io 10 MiB upload cap refuses with 413; the run logs a warning naming the skipped crate and keeps the rest of the release, and a crate that pins the skipped one skips with its own warning.
 3. The job does not push to main: a repository rule rejects it. The nightly and the next candidate skip the released patch on their own. The version-sync PR cuts `version-sync/v<version>`, runs `scripts/release/sync-version.sh <version>`, self-posts the guard status, and squash-merges once green. For an off-cycle bump, run `scripts/release/sync-version.sh <next>`, land it, then verify with `scripts/release/sync-version.sh --check`.
 
 ### After stable publishes (the checklist)
@@ -77,7 +77,7 @@ Run this list the same hour the stable job finishes. The release is not done unt
 
 | Row | How to check | If it is wrong |
 |---|---|---|
-| crates.io | `fno` and `fno-agent` read the new version on crates.io | Re-run the publish job; published versions skip |
+| crates.io | `fno` and `fno-agent` read the new version on crates.io (a warning may name a crate skipped for size) | Re-run the publish job; published versions skip |
 | GitHub Release | `gh release view v<version>` is Latest with 10 assets: the `fno-agent` tarball and its `.sha256` for each of the four platforms, `fno-release.json` and `fno.sh` | Re-run the publish job |
 | Release notes | The release body is the curated changelog, not the generated PR list | `gh release edit v<version> --notes-file <file>` |
 | Plugin pin | `.claude-plugin/marketplace.json` on main pins `v<version>` | Open a PR from `plugin-pin/v<version>` |
