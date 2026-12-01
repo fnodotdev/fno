@@ -419,11 +419,19 @@ const FNO_COPY_TERMINAL_STAMP_BODY: &str = "    let primary = app;\n";
 /// feeds over verbatim.
 fn cut_test_tail(text: &str) -> &str {
     if let Some((code, tail)) = text.rsplit_once("\n#[cfg(test)]") {
-        let mut lines = tail.trim_end().lines();
-        let last = lines.next_back().unwrap_or("");
+        // Drop blank lines before the attribute check: the split leaves one
+        // after the matched separator, and an empty line is not an attribute.
+        let lines: Vec<&str> = tail
+            .trim_end()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let last = lines.last().copied().unwrap_or("");
         let trimmed = last.trim();
         let is_decl = trimmed.starts_with("mod ") && trimmed.ends_with(';');
-        let attrs_only = lines.all(|l| l.trim_start().starts_with("#["));
+        let attrs_only = lines[..lines.len() - 1]
+            .iter()
+            .all(|l| l.trim_start().starts_with("#["));
         if is_decl && attrs_only {
             return code.trim_end_matches('\n');
         }
