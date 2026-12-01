@@ -54,7 +54,7 @@ def rows():
         if line.startswith("#") or not line.strip():
             continue
         cols = line.rstrip("\n").split("\t")
-        if len(cols) == 3 and cols[2] == REGEN_NEEDLE and cols[0].endswith(".rs"):
+        if len(cols) == 3 and cols[2].endswith(REGEN_NEEDLE) and cols[0].endswith(".rs"):
             yield cols[0], cols[1], cols[2]
 
 
@@ -175,7 +175,7 @@ def byte_copy_rows():
         if line.startswith("#") or not line.strip():
             continue
         cols = line.rstrip("\n").split("\t")
-        # The TSV's regen cell may carry env prefixes (FNO_SYNC_EVENTS_SCHEMA=1
+        # The TSV's regen cell may carry env prefixes (FNO_REGEN_GENERATED_COPIES=1
         # cargo build ...); match on the command so those rows still mirror.
         if len(cols) == 3 and cols[2].endswith(REGEN_NEEDLE) and cols[1] in BYTE_COPY_SOURCES:
             yield cols[0], cols[1], cols[2]

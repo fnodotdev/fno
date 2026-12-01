@@ -23,7 +23,7 @@ fn copy_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_fresh_copy_passes_without_a_write() {
+fn a_fresh_copy_passes_the_check() {
     let dir = workdir("fresh");
     let path = copy_path(&dir, "rules.rs");
     check_generated_copy(&path, b"committed bytes\n", false);
