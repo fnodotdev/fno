@@ -56,8 +56,10 @@ demo_world_init() { # demo_world_init <lesson-tag>
   export FNO_MUX_DIR="$DEMO_WORLD/mux"
   export FNO_CLAIMS_ROOT="$DEMO_WORLD/claimroot"
   # Harness transcripts live in the world too, so registry adoption can
-  # find a session the world owns.
+  # find a session the world owns. The daemon roster override points the
+  # spawn preflight's roster read at the world as well.
   export FNO_CLAUDE_PROJECTS_DIR="$DEMO_WORLD/transcripts"
+  export FNO_CLAUDE_DAEMON_DIR="$DEMO_WORLD/.claude/daemon"
   mkdir -p "$FNO_CLAIMS_ROOT/.fno/claims"
   # The claims legacy lock takes a filesystem root; a fresh root carries
   # the migration tombstone as a file where the lock needs a directory.
@@ -77,6 +79,9 @@ demo_world_init() { # demo_world_init <lesson-tag>
   git add README.md
   git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
     commit -q -m "demo checkout"
+  # A named remote, so the doors that resolve owner/repo from the checkout
+  # resolve demo/checkout instead of refusing the resolution itself.
+  git remote add origin https://github.com/demo/checkout.git
   # The spawn launch's trust preflight reads projects[cwd].hasTrustDialogAccepted
   # out of the .claude.json the spawn resolves. Seed the world's checkout as
   # trusted under every store a launch could read, both spellings of the
