@@ -27,14 +27,11 @@ mod generated_copies;
 
 use generated_copies::check_generated_copy;
 
-/// True when the regen escape is set: `FNO_REGEN_GENERATED_COPIES=1`
-/// (canonical) or the older `FNO_SYNC_EVENTS_SCHEMA=1` (still accepted).
+/// True when the regen escape `FNO_REGEN_GENERATED_COPIES=1` is set.
 /// Declared via `cargo:rerun-if-env-changed` in `main`, so flipping the var
 /// always re-runs this script instead of reading a cached verdict.
 fn produce() -> bool {
-    ["FNO_REGEN_GENERATED_COPIES", "FNO_SYNC_EVENTS_SCHEMA"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+    std::env::var_os("FNO_REGEN_GENERATED_COPIES").is_some_and(|v| v == "1")
 }
 
 fn manifest_dir() -> PathBuf {
@@ -118,7 +115,6 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=FNO_RELEASE_STAMP");
     println!("cargo:rerun-if-env-changed=FNO_REGEN_GENERATED_COPIES");
-    println!("cargo:rerun-if-env-changed=FNO_SYNC_EVENTS_SCHEMA");
     if let Some(gitdir) = run("git", &["rev-parse", "--absolute-git-dir"]) {
         let gitdir = gitdir.trim();
         println!("cargo:rerun-if-changed={gitdir}/HEAD");

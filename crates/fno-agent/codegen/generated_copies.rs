@@ -48,8 +48,8 @@ pub fn write_if_different(path: &Path, bytes: &[u8]) {
 /// package include paths cannot leave the crate dir), so a build that rewrote
 /// them dirtied the tree at any head whose committed copy lagged its source and
 /// blocked the next git pull. A drift fails the build; the regen escape
-/// (`FNO_REGEN_GENERATED_COPIES=1`; `FNO_SYNC_EVENTS_SCHEMA=1` still works)
-/// restores produce behavior for the regen-and-commit flow.
+/// (`FNO_REGEN_GENERATED_COPIES=1`) restores produce behavior for the
+/// regen-and-commit flow.
 pub fn check_generated_copy(path: &Path, bytes: &[u8], produce: bool) {
     if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
         return;
