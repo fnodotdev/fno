@@ -2008,14 +2008,19 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     payload["ppid1_fleet_processes"] =
         serde_json::Value::Array(ppid1_fleet_processes(&crate::census::process_table().0));
     let fseventsd = if cause_only { None } else { fseventsd_via_ps() };
-    payload["fseventsd"] = match fseventsd {
-        Some(row) => json!({
-            "pid": row.pid,
-            "rss_mb": (row.rss_kb as f64 / 1024.0 * 10.0).round() / 10.0,
-            "alarm": row.rss_kb > FSEVENTSD_RSS_ALARM_KB,
-        }),
-        None => Value::Null,
-    };
+    if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "fseventsd".to_string(),
+            match fseventsd {
+                Some(row) => json!({
+                    "pid": row.pid,
+                    "rss_mb": (row.rss_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+                    "alarm": row.rss_kb > FSEVENTSD_RSS_ALARM_KB,
+                }),
+                None => Value::Null,
+            },
+        );
+    }
     if json_output {
         println!("{}", sorted_json(&payload));
         return payload["exit_code"].as_i64().map(|c| c as i32).unwrap_or(0);
