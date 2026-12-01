@@ -503,14 +503,12 @@ pub(crate) fn pr_binding_keys(
     // carries the Retarget line, so a sweep inside that window must not read
     // the stale branch name and re-stamp the node the recipe just unbound:
     // explicit graph state carries the same authority as the body line.
-    let branch: Vec<String> = if backrefs.len() == 1 {
-        let kept = backrefs[0].as_str();
-        branch
+    let branch: Vec<String> = match backrefs.as_slice() {
+        [kept] => branch
             .into_iter()
-            .filter(|nid| nid.as_str() == kept)
-            .collect()
-    } else {
-        branch
+            .filter(|nid| nid.as_str() == kept.as_str())
+            .collect(),
+        _ => branch,
     };
     PrBinding {
         branch,
