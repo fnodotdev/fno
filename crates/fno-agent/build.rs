@@ -22,6 +22,21 @@ mod event_retention;
 #[path = "codegen/check_supersession.rs"]
 mod check_supersession_codegen;
 
+#[path = "codegen/generated_copies.rs"]
+mod generated_copies;
+
+use generated_copies::check_generated_copy;
+
+/// True when the regen escape is set: `FNO_REGEN_GENERATED_COPIES=1`
+/// (canonical) or the older `FNO_SYNC_EVENTS_SCHEMA=1` (still accepted).
+/// Declared via `cargo:rerun-if-env-changed` in `main`, so flipping the var
+/// always re-runs this script instead of reading a cached verdict.
+fn produce() -> bool {
+    ["FNO_REGEN_GENERATED_COPIES", "FNO_SYNC_EVENTS_SCHEMA"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+}
+
 fn manifest_dir() -> PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
@@ -29,11 +44,12 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn main() {
-    // Produce the cross-tree copies instead of checking them; the two
-    // events-schema syncs are the exception: they CHECK their tracked copies so
-    // a build never dirties a stale checkout (see check_generated_copy). These
-    // run before the env-var work so a build that later fails still leaves the
-    // copies fresh.
+    // Every tracked generated copy is CHECKED instead of written, so a build
+    // never dirties a stale checkout: a drifted copy fails the build and the
+    // regen escape regenerates it (see check_generated_copy). The exception is
+    // the two OUT_DIR renderers, whose write target is untracked (see
+    // sync_registry_schema and sync_check_supersession). These run before the
+    // env-var work so a build that later fails still names the drifted copy.
     sync_harness_capabilities();
     sync_event_store();
     sync_notify_dispatch();
@@ -101,6 +117,8 @@ fn main() {
     // a missing ref path just makes cargo re-run this script, never an error.
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=FNO_RELEASE_STAMP");
+    println!("cargo:rerun-if-env-changed=FNO_REGEN_GENERATED_COPIES");
+    println!("cargo:rerun-if-env-changed=FNO_SYNC_EVENTS_SCHEMA");
     if let Some(gitdir) = run("git", &["rev-parse", "--absolute-git-dir"]) {
         let gitdir = gitdir.trim();
         println!("cargo:rerun-if-changed={gitdir}/HEAD");
@@ -174,60 +192,7 @@ fn repo_root() -> Option<PathBuf> {
     }
 }
 
-/// Write `bytes` to `path` only when they differ from what is already there.
-///
-/// An unconditional write restamps the mtime on every build, which makes cargo
-/// re-run downstream work forever. Write-on-difference converges. The write
-/// lands in a sibling temp file and renames, so a concurrent reader (a
-/// parallel `cargo build --workspace` compiling the copy) never sees a torn
-/// file.
-fn write_if_different(path: &Path, bytes: &[u8]) {
-    if let Ok(existing) = std::fs::read(path) {
-        if existing == bytes {
-            return;
-        }
-    }
-    let temp = path.with_extension(format!(
-        "{}.tmp{}",
-        path.extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
-    let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&temp);
-        println!(
-            "cargo:warning=fno-agent build: could not write {}: {err}",
-            path.display()
-        );
-    }
-}
-
-/// CHECK a tracked generated copy instead of writing it.
-///
-/// These copies ship in the crates.io packages (the generators' inputs cannot:
-/// package include paths cannot leave the crate dir), so a build that rewrote
-/// them dirtied the tree at any head whose committed copy lagged its source and
-/// blocked the next git pull. A drift fails the build; `FNO_SYNC_EVENTS_SCHEMA=1`
-/// restores produce behavior for the regen-and-commit flow.
-fn check_generated_copy(path: &Path, bytes: &[u8], produce: bool) {
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return;
-    }
-    if !produce {
-        panic!(
-            "tracked copy drifted from its source: {}. Rebuild once with \
-             FNO_SYNC_EVENTS_SCHEMA=1 to regenerate it, then commit. \
-             Without a build: python3 scripts/regen-generated-copies.py \
-             (the events_schema.json copies and the plain-copy twins).",
-            path.display()
-        );
-    }
-    write_if_different(path, bytes);
-}
-
-/// PRODUCE the downstream copy of the capability table instead of checking
+/// CHECK the downstream copy of the capability table instead of producing
 /// it.
 ///
 /// `harness_capabilities.rs` `include_str!`s the canonical TOML, so the Rust
@@ -240,8 +205,7 @@ fn check_generated_copy(path: &Path, bytes: &[u8], produce: bool) {
 /// publishability to a registry state that lags this repo. The developer who
 /// edits the canonical is the developer who builds this crate, so the sync
 /// happens where the edit happens and silent drift is impossible. The
-/// rust-ci generated-copies dirty-tree step is the tripwire for a copy
-/// edited by hand.
+/// build-time drift check is the tripwire for a copy edited by hand.
 ///
 /// No-op when the sibling crate is absent: that is the `cargo
 /// package` / crates.io tarball case, where the crate must still build
@@ -257,21 +221,23 @@ fn sync_harness_capabilities() {
     if !mux_copy.is_file() {
         return;
     }
-    write_if_different(&mux_copy, &bytes);
+    check_generated_copy(&mux_copy, &bytes, produce());
 }
 
-/// PRODUCE the fno crate's event-store copies from this crate's implementation.
+/// CHECK the fno crate's event-store copies against this crate's
+/// implementation.
 ///
 /// The two crates publish independently, so fno must compile a checked-in copy
 /// instead of depending on fno-agent. The module file feeds over minus its
-/// test-module declaration; the observation submodule feeds verbatim. The
-/// generated-copies CI step checks both copies against this owner after every
-/// build.
+/// test-module declaration; the observation and validate_de submodules feed
+/// verbatim. A drifted committed copy fails the build (see
+/// [`check_generated_copy`]).
 fn sync_event_store() {
     println!("cargo:rerun-if-changed=src/runtime/event_store.rs");
     println!("cargo:rerun-if-changed=src/runtime/event_store/observation.rs");
     println!("cargo:rerun-if-changed=src/runtime/event_store/validate.rs");
     println!("cargo:rerun-if-changed=src/runtime/event_store/runs.rs");
+    println!("cargo:rerun-if-changed=src/runtime/event_store/validate_de.rs");
     let manifest = manifest_dir();
     let Some(root) = repo_root() else { return };
     let canonical = manifest.join("src/runtime/event_store.rs");
@@ -279,7 +245,7 @@ fn sync_event_store() {
         return;
     };
     // A Windows checkout can carry CRLF while the generated copies are LF:
-    // the suffix strip below and write_if_different both compare LF shapes.
+    // the suffix strip below and the drift check both compare LF shapes.
     let text = text.replace("\r\n", "\n");
     let copy = root.join("crates/fno/src/event_store.rs");
     if !copy.is_file() {
@@ -292,7 +258,7 @@ fn sync_event_store() {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/runtime/event_store.rs. Do not edit.\n{body}\n"
     );
-    write_if_different(&copy, out.as_bytes());
+    check_generated_copy(&copy, out.as_bytes(), produce());
     let observation = manifest.join("src/runtime/event_store/observation.rs");
     let Ok(observation_text) = std::fs::read_to_string(&observation) else {
         return;
@@ -305,7 +271,7 @@ fn sync_event_store() {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/runtime/event_store/observation.rs. Do not edit.\n{observation_text}"
     );
-    write_if_different(&observation_copy, out.as_bytes());
+    check_generated_copy(&observation_copy, out.as_bytes(), produce());
     let validate_rs = manifest.join("src/runtime/event_store/validate.rs");
     let Ok(validate_text) = std::fs::read_to_string(&validate_rs) else {
         return;
@@ -318,7 +284,7 @@ fn sync_event_store() {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/runtime/event_store/validate.rs. Do not edit.\n{validate_text}"
     );
-    write_if_different(&validate_copy, out.as_bytes());
+    check_generated_copy(&validate_copy, out.as_bytes(), produce());
     let runs = manifest.join("src/runtime/event_store/runs.rs");
     let Ok(runs_text) = std::fs::read_to_string(&runs) else {
         return;
@@ -331,10 +297,26 @@ fn sync_event_store() {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/runtime/event_store/runs.rs. Do not edit.\n{runs_text}"
     );
-    write_if_different(&runs_copy, out.as_bytes());
+    check_generated_copy(&runs_copy, out.as_bytes(), produce());
+    // validate_de rides validate.rs via `#[path = "validate_de.rs"]` in both
+    // crates, so its twin must exist beside the validate twin or the fno
+    // crate cannot compile. Plain verbatim shape: no test module to strip.
+    let validate_de = manifest.join("src/runtime/event_store/validate_de.rs");
+    let Ok(validate_de_text) = std::fs::read_to_string(&validate_de) else {
+        return;
+    };
+    let validate_de_text = validate_de_text.replace("\r\n", "\n");
+    let validate_de_copy = root.join("crates/fno/src/event_store/validate_de.rs");
+    if !validate_de_copy.is_file() {
+        return;
+    }
+    let out = format!(
+        "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/runtime/event_store/validate_de.rs. Do not edit.\n{validate_de_text}"
+    );
+    check_generated_copy(&validate_de_copy, out.as_bytes(), produce());
 }
 
-/// PRODUCE the fno crate's copy of the notify dispatch owner.
+/// CHECK the fno crate's copy of the notify dispatch owner.
 ///
 /// Same publish story as [`sync_event_store`]: one decision table, and fno
 /// compiles the generated copy its front door execs (`fno inbox notify` and
@@ -344,7 +326,9 @@ fn sync_event_store() {
 /// owner's daemon bodies spawn the narrow `fno mux notify` one-shot (the mux
 /// server owns attached clients; a production fno-agent cannot link the mux
 /// crate) and resolve the journal through `state_path`. The owner's inline
-/// test module stays with the owner; the copy is the code alone.
+/// test module stays with the owner; the copy is the code alone. The spliced
+/// bodies make this copy cargo-only: `scripts/regen-generated-copies.py`
+/// refuses it by name.
 fn sync_notify_dispatch() {
     println!("cargo:rerun-if-changed=src/runtime/notify_dispatch.rs");
     let canonical = manifest_dir().join("src/runtime/notify_dispatch.rs");
@@ -352,7 +336,7 @@ fn sync_notify_dispatch() {
         return;
     };
     // A Windows checkout can carry CRLF while the generated copies are LF:
-    // the splice and write_if_different both compare LF shapes.
+    // the splice and the drift check both compare LF shapes.
     let text = text.replace("\r\n", "\n");
     let Some(root) = repo_root() else { return };
     let copy = root.join("crates/fno/src/notify_dispatch.rs");
@@ -376,7 +360,7 @@ fn sync_notify_dispatch() {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/runtime/notify_dispatch.rs. Do not edit.\n{body}\n"
     );
-    write_if_different(&copy, out.as_bytes());
+    check_generated_copy(&copy, out.as_bytes(), produce());
 }
 
 /// Replace the region between the exact `// @fno-copy:begin <name>` /
@@ -427,7 +411,7 @@ const FNO_COPY_JOURNAL_BODY: &str = "    crate::review_invocation::review_events
 /// alone and never resolves the fno-agent stamp path.
 const FNO_COPY_TERMINAL_STAMP_BODY: &str = "    let primary = app;\n";
 
-/// PRODUCE the fno crate's copy of a store module from this crate's
+/// CHECK the fno crate's copy of a store module against this crate's
 /// implementation.
 ///
 /// Same publish story as [`sync_event_store`]: the live-store fence and the
@@ -472,10 +456,10 @@ fn sync_module_copy(src_path: &str) {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/{src_path}.rs. Do not edit.\n{body}\n"
     );
-    write_if_different(&copy, out.as_bytes());
+    check_generated_copy(&copy, out.as_bytes(), produce());
 }
 
-/// PRODUCE the downstream copy of the vendor reach + built-in provider preset.
+/// CHECK the downstream copy of the vendor reach + built-in provider preset.
 ///
 /// The canonical TOML lives in this crate (`provider_route.rs`
 /// `include_str!`s it, and `crates/fno/src/config/model_catalog.rs` reads the byte
@@ -493,7 +477,7 @@ fn sync_model_reach() {
     if !fno_copy.is_file() {
         return;
     }
-    write_if_different(&fno_copy, &bytes);
+    check_generated_copy(&fno_copy, &bytes, produce());
 }
 
 /// Render the registry schema version and writer floor from their single
@@ -501,7 +485,9 @@ fn sync_model_reach() {
 ///
 /// `src/registry_schema.toml` owns both values. `state.rs` `include!`s
 /// the generated constants, so a bump is one edit in one file. This replaces
-/// the parity script that compared two independent literals.
+/// the parity script that compared two independent literals. Stays PRODUCE:
+/// the write target is `OUT_DIR`, untracked, so a build can never dirty the
+/// checkout here.
 fn sync_registry_schema() {
     println!("cargo:rerun-if-changed=src/registry_schema.toml");
     let canonical = manifest_dir().join("src/registry_schema.toml");
@@ -569,11 +555,10 @@ fn sync_events_limits() {
         println!("cargo:warning=fno-agent build: schema.yaml limits block incomplete");
         return;
     };
-    let produce = std::env::var_os("FNO_SYNC_EVENTS_SCHEMA").is_some_and(|v| v == "1");
     check_generated_copy(
         &generated,
         render_events_limits(max_data_bytes, encoding).as_bytes(),
-        produce,
+        produce(),
     );
 }
 
@@ -659,16 +644,15 @@ fn sync_events_schema() {
         "event_types": event_types,
     });
     let body = serde_json::to_vec(&projection).expect("schema projection serializes");
-    let produce = std::env::var_os("FNO_SYNC_EVENTS_SCHEMA").is_some_and(|v| v == "1");
     check_generated_copy(
         &manifest.join("src/runtime/event_store/events_schema.json"),
         &body,
-        produce,
+        produce(),
     );
     check_generated_copy(
         &root.join("crates/fno/src/event_store/events_schema.json"),
         &body,
-        produce,
+        produce(),
     );
 }
 
@@ -706,6 +690,9 @@ fn seq_to_json(v: &serde_yaml_ng::Value) -> serde_json::Value {
 }
 
 /// Generate the shared latest-attempt selector for both runtime languages.
+///
+/// Stays PRODUCE: the write target is `OUT_DIR`, untracked, so a build can
+/// never dirty the checkout here.
 fn sync_check_supersession() {
     let contract_path = manifest_dir().join("codegen/check_supersession.toml");
     println!("cargo:rerun-if-changed={}", contract_path.display());
@@ -721,7 +708,8 @@ fn sync_check_supersession() {
     .expect("generated Rust supersession source must be writable");
 }
 
-/// PRODUCE the fno crate's provider-key copy from this crate's implementation.
+/// CHECK the fno crate's provider-key copy against this crate's
+/// implementation.
 ///
 /// Same publish story as [`sync_module_copy`]: the key rule is one
 /// canonical file whose copy the composer crate compiles (crates/fno does not
@@ -752,7 +740,7 @@ fn sync_provider_key() {
     let out = format!(
         "// @generated by crates/fno-agent/build.rs from crates/fno-agent/src/spawn/provider_key.rs. Do not edit.\n{body}\n"
     );
-    write_if_different(&copy, out.as_bytes());
+    check_generated_copy(&copy, out.as_bytes(), produce());
 }
 
 /// Render the generated `events_limits.toml` body. The CI tripwire renders the
