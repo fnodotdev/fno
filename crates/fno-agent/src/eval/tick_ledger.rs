@@ -280,6 +280,14 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "remote_control_watch",
+        default_interval_s: crate::remote_control_watch::REMOTE_CONTROL_WATCH_INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "team_ledger",
         default_interval_s: crate::rundown::TEAM_LEDGER_INTERVAL_S,
         scheduler: SCHED_DAEMON,

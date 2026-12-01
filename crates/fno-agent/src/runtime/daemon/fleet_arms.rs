@@ -37,6 +37,9 @@ pub(super) struct FleetArms {
     battery_save: crate::battery_save::Arm,
     build_marks: crate::build_marks::Arm,
     machine_watch: crate::machine_watch::Arm,
+    // Remote Control bridge-connection watch: journals drop/regain
+    // transitions with the machine load at the moment (see the module).
+    remote_control_watch: crate::remote_control_watch::Arm,
     claude_restart_watch: crate::claude_restart_watch::Arm,
     merge_close: crate::merge_close::Arm,
     symptom_recheck: crate::symptom_recheck::Arm,
@@ -161,6 +164,7 @@ impl FleetArms {
             tool_scan_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_tool_scan: Instant::now(),
             machine_watch: crate::machine_watch::Arm::default(),
+            remote_control_watch: crate::remote_control_watch::Arm::default(),
             claude_restart_watch: crate::claude_restart_watch::Arm::default(),
             battery_save: crate::battery_save::Arm::default(),
             build_marks: crate::build_marks::Arm::default(),
@@ -410,6 +414,9 @@ impl FleetArms {
         }
         if warm.admit("machine_watch") {
             crate::machine_watch::maybe_tick(&self.machine_watch, ctx.home.clone());
+        }
+        if warm.admit("remote_control_watch") {
+            crate::remote_control_watch::maybe_tick(&self.remote_control_watch, ctx.home.clone());
         }
         if warm.admit("battery_save") {
             crate::battery_save::maybe_tick(&self.battery_save);
