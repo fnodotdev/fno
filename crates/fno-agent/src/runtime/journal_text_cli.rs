@@ -22,35 +22,28 @@ pub fn render(journal: &std::path::Path, types: &[&str]) -> String {
 pub fn run_journal_text(args: &[String]) -> i32 {
     let mut journal: Option<PathBuf> = None;
     let mut types: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--journal" => {
-                i += 1;
-                match args.get(i) {
-                    Some(p) => journal = Some(PathBuf::from(p)),
-                    None => {
-                        eprintln!("fno-agent journal-text: --journal needs a path");
-                        return 2;
-                    }
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--journal" => match rest.next() {
+                Some(p) => journal = Some(PathBuf::from(p)),
+                None => {
+                    eprintln!("fno-agent journal-text: --journal needs a path");
+                    return 2;
                 }
-            }
-            "--type" => {
-                i += 1;
-                match args.get(i) {
-                    Some(t) => types.push(t.clone()),
-                    None => {
-                        eprintln!("fno-agent journal-text: --type needs an event type");
-                        return 2;
-                    }
+            },
+            "--type" => match rest.next() {
+                Some(t) => types.push(t.clone()),
+                None => {
+                    eprintln!("fno-agent journal-text: --type needs an event type");
+                    return 2;
                 }
-            }
+            },
             other => {
                 eprintln!("fno-agent journal-text: unknown flag {other}");
                 return 2;
             }
         }
-        i += 1;
     }
     let Some(journal) = journal else {
         eprintln!("fno-agent journal-text: --journal is required");
