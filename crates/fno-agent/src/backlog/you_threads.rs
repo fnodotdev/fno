@@ -2280,7 +2280,10 @@ mod tests {
         )
         .items;
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].typed_text, "and the second thing");
+        assert_eq!(
+            items.first().expect("one item").typed_text,
+            "and the second thing"
+        );
         let items = walk(
             &raw,
             0,
@@ -2293,7 +2296,7 @@ mod tests {
         .items;
         assert_eq!(items.len(), 2);
         assert_eq!(
-            items[0].typed_text,
+            items.first().expect("one item").typed_text,
             "Run the slash command /fno:target x-9 now. Deliverable: a green PR."
         );
     }
@@ -2319,7 +2322,10 @@ mod tests {
         store.with_spawned(spawned);
         let items = store.advance(&file, "s1", &BusIndex::empty());
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].typed_text, "second question");
+        assert_eq!(
+            items.first().expect("one item").typed_text,
+            "second question"
+        );
 
         let mut text = std::fs::read_to_string(&file).expect("read");
         text.push_str(&assistant_row("Second answer.", "2026-10-27T00:00:03Z"));
@@ -2327,8 +2333,9 @@ mod tests {
         std::fs::write(&file, &text).expect("write part 2");
         let items = store.advance(&file, "s1", &BusIndex::empty());
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].typed_text, "second question");
-        assert_eq!(items[0].reply_text, "Second answer.");
+        let tail = items.first().expect("one item");
+        assert_eq!(tail.typed_text, "second question");
+        assert_eq!(tail.reply_text, "Second answer.");
         let _ = std::fs::remove_file(&file);
     }
 
@@ -2351,9 +2358,11 @@ mod tests {
         .join("\n");
         let items = walk(&raw, 0, 0, &BusIndex::empty(), "sess", None, &no_spawns()).items;
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].typed_text, "before the notice");
-        assert_eq!(items[0].reply_text, "Working.");
-        assert_eq!(items[1].typed_text, "and a real ask");
-        assert_eq!(items[1].reply_text, "Answered.");
+        let before = items.first().expect("one item");
+        assert_eq!(before.typed_text, "before the notice");
+        assert_eq!(before.reply_text, "Working.");
+        let real = items.get(1).expect("second item");
+        assert_eq!(real.typed_text, "and a real ask");
+        assert_eq!(real.reply_text, "Answered.");
     }
 }
