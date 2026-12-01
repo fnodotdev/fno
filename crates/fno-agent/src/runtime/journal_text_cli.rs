@@ -78,7 +78,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let journal = dir.join("events.jsonl");
         let body = concat!(
-            "{\"ts\":\"2026-12-01T00:00:00Z\",\"type\":\"delegated\",\"source\":\"target\",\"data\":{\"node_id\":\"x-4f4a\",\"child_session\":\"aabb1234\"}}\n",
+            "{\"ts\":\"2026-12-01T00:00:00Z\",\"type\":\"delegated\",\"source\":\"target\",\"data\":{\"node_id\":\"demo-node\",\"child_session\":\"aabb1234\"}}\n",
             "{\"ts\":\"2026-12-01T00:00:01Z\",\"type\":\"heartbeat\",\"source\":\"target\",\"data\":{}}\n",
         );
         std::fs::write(&journal, body).expect("journal");
