@@ -42,7 +42,7 @@ pub fn request_note(state_root: &Path, req: &Request, started: Instant, response
 /// Route one request to its namespace handler, the daemon's arm selector.
 /// The handlers stay in daemon.rs (pub(super) to the runtime group); this
 /// module times and logs the round trip so daemon.rs stays shrink-only.
-pub async fn serve(ctx: &Arc<Ctx>, req: &Request) -> Response {
+pub(super) async fn serve(ctx: &Arc<Ctx>, req: &Request) -> Response {
     match Namespace::of(&req.method) {
         Namespace::Agent => dispatch_agent(ctx, req).await,
         Namespace::Channel => dispatch_channel(ctx, req).await,
