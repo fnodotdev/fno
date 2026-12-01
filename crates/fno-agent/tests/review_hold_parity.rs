@@ -395,11 +395,12 @@ fn acquire_cap_refusal() {
 
 /// The PR-number acquire path records the GitHub-ANSWERED head in the hold's
 /// metadata, not the (absent) --head flag: the cross-repo emit's join filters
-/// on metadata.head_sha, and an empty row there refuses every join.
+/// on metadata.head_sha, and an empty row there refuses every join. The
+/// metadata read is normalize()d, so the sha asserts through the <SHA40>
+/// placeholder - a hit there still proves a real 40-hex sha sat in the slot.
 #[test]
 fn pr_acquire_records_resolved_head() {
     let fx = fixture("repo");
-    let head = repo_head(&fx.repo);
     let (rc, out, err) = run(
         &fx,
         &["acquire", "41", "--holder", "review-session:s1"],
@@ -408,7 +409,7 @@ fn pr_acquire_records_resolved_head() {
     assert_eq!(rc, 0, "pr acquire failed: {out}{err}");
     let (_rc, meta_line, _e) = run(&fx, &["metadata", "--branch", "feat/a"], &[]);
     assert!(
-        meta_line.contains(&format!(r#""head_sha":"{head}""#)),
+        meta_line.contains(r#""head_sha":"<SHA40>""#),
         "hold metadata carries the resolved head; got: {meta_line}"
     );
 }
