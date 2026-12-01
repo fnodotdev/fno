@@ -119,7 +119,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
 fn maybe_tick_with(
     arm: &Arm,
     home: AgentsHome,
-    pass: impl FnOnce(&WatchState) -> Result<Vec<Transition>, String> + Send + 'static,
+    pass: impl FnOnce(&WatchState) -> PassOutcome + Send + 'static,
 ) {
     let interval = Duration::from_secs(REMOTE_CONTROL_WATCH_INTERVAL_S);
     {
@@ -287,10 +287,10 @@ fn collect_sightings(
 /// The real-world pass: resolve the gateway (cached), read every watched
 /// process's bridge presence, and return the transitions against the
 /// remembered state.
-fn real_pass(state: &WatchState) -> Result<Vec<Transition>, String> {
+fn real_pass(state: &WatchState) -> PassOutcome {
     let bridge = match bridge_addrs(&state.addrs, resolve_bridge_hosts) {
         Some(set) => set,
-        None => return Err("bridge host unresolved; refusing to guess presence".into()),
+        None => return PassOutcome::GatewayUnresolved,
     };
     let table = crate::eval::proc_table::process_table().0;
     let sightings = collect_sightings(&table, &bridge);
@@ -309,7 +309,7 @@ fn real_pass(state: &WatchState) -> Result<Vec<Transition>, String> {
                 .unwrap_or_default(),
         })
         .collect();
-    Ok(rows)
+    PassOutcome::Rows(rows)
 }
 
 /// The machine load at the moment of the row: getloadavg plus the core
@@ -333,7 +333,16 @@ fn excerpt(command: &str) -> String {
 /// One pass of the arm body: the journal rows for every transition, then
 /// exactly one tick row on every path, so a silent tick cannot be told
 /// from one that never ran.
-fn emit_one(home: &AgentsHome, state: &WatchState, outcome: Result<Vec<Transition>, String>) {
+/// What one pass produced: the transitions to journal, or the one
+/// refusal the pass carries (an unresolved gateway). A typed sum, not
+/// string-typed error: the value-reads ratchet holds that shape
+/// shrink-only per crate.
+pub(crate) enum PassOutcome {
+    Rows(Vec<Transition>),
+    GatewayUnresolved,
+}
+
+fn emit_one(home: &AgentsHome, state: &WatchState, outcome: PassOutcome) {
     let journal = crate::loop_runtime::Journal::new_raw(
         home.events_jsonl(),
         crate::daemon::global_events_path(home),
@@ -461,7 +470,7 @@ mod tests {
             kind: Kind::Drop,
             command: "/usr/local/bin/claude agents".into(),
         }];
-        emit_one(&home, &arm.state, Ok(rows));
+        emit_one(&home, &arm.state, PassOutcome::Rows(rows));
         let log = crate::events::committed_journal_text(&home.events_jsonl());
         assert!(log.contains("remote_control_drop"), "log: {log}");
         assert!(log.contains("\"pid\":42"), "log: {log}");
@@ -491,7 +500,7 @@ mod tests {
             kind: Kind::Regain,
             command: "claude".into(),
         }];
-        emit_one(&home, &arm.state, Ok(rows));
+        emit_one(&home, &arm.state, PassOutcome::Rows(rows));
         let log = crate::events::committed_journal_text(&home.events_jsonl());
         assert!(log.contains("remote_control_regained"), "log: {log}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -502,7 +511,7 @@ mod tests {
     #[test]
     fn a_quiet_pass_writes_a_quiet_tick_row() {
         let (arm, home, dir) = arm_home();
-        emit_one(&home, &arm.state, Ok(Vec::new()));
+        emit_one(&home, &arm.state, PassOutcome::Rows(Vec::new()));
         let log = crate::events::committed_journal_text(&home.events_jsonl());
         assert!(log.contains("\"skip_reason\":\"quiet\""), "log: {log}");
         assert!(
@@ -526,11 +535,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert(key, Presence::Live);
-        emit_one(
-            &home,
-            &arm.state,
-            Err("bridge host unresolved; refusing to guess presence".into()),
-        );
+        emit_one(&home, &arm.state, PassOutcome::GatewayUnresolved);
         let log = crate::events::committed_journal_text(&home.events_jsonl());
         assert!(log.contains("\"skip_reason\":\"error\""), "log: {log}");
         assert!(
