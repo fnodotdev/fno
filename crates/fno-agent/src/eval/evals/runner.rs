@@ -597,8 +597,7 @@ fn sweep_sealed_trees(base: &std::path::Path) -> usize {
     };
     let mut removed = 0usize;
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_fixture_tree(&name) {
+        if is_persistent_fixture(&entry.path()) {
             continue;
         }
         if !owner_alive(&entry.path().display().to_string())
@@ -627,11 +626,7 @@ fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
         if !wt.contains(&evals_base.display().to_string()) {
             continue;
         }
-        let name = std::path::Path::new(wt)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if is_fixture_tree(&name) {
+        if is_persistent_fixture(std::path::Path::new(wt)) {
             continue;
         }
         if owner_alive(wt) {
@@ -1160,11 +1155,17 @@ fn fixture_tree_name(task_id: &str, sha: &str) -> String {
     format!("fixture-{task_id}-{short}")
 }
 
-/// A `fixture-` name is a persistent evals fixture. No owner pid can be
-/// parsed from it, so liveness reads dead and the sweeps must spare it by
-/// the prefix, never by the pid.
-fn is_fixture_tree(name: &str) -> bool {
+/// A persistent evals fixture: a `fixture-` name AND the persistent marker,
+/// because no owner pid can be parsed from the name and a task whose own id
+/// starts with `fixture-` must still have its disposable trees swept.
+fn is_persistent_fixture(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return false;
+    };
     name.starts_with("fixture-")
+        && std::fs::read_to_string(path.join(".fno-evals-tree"))
+            .map(|c| c.starts_with("persistent"))
+            .unwrap_or(false)
 }
 
 /// Reuse-or-create the persistent fixture at *dir*. An existing tree resets
@@ -1242,7 +1243,14 @@ fn prune_stale_fixtures(
     let prefix = format!("fixture-{task_id}-");
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(&prefix) || entry.path() == keep {
+        // The exact fixture shape: the prefix plus the 8-char sha. A bare
+        // prefix match would prune a sibling task whose id extends this one
+        // ("a" would match "a-b"), and that task's grade could be running
+        // in the tree right now.
+        if !name.starts_with(&prefix) || name.len() != prefix.len() + 8 {
+            continue;
+        }
+        if entry.path() == keep {
             continue;
         }
         remove_worktree(repo_root, &entry.path());
@@ -1747,9 +1755,14 @@ mod tests {
         let fbase = tempfile::tempdir().unwrap();
         let fname = fixture_tree_name("t", &old);
         assert!(fname.starts_with("fixture-t-"));
-        assert!(is_fixture_tree(&fname));
-        assert!(!is_fixture_tree(
-            "regression-loop-check-suite-33805-1791000000000"
+        assert!(
+            !is_persistent_fixture(&fbase.path().join(&fname)),
+            "a fixture-named dir without the marker is not spared"
+        );
+        assert!(!is_persistent_fixture(
+            &fbase
+                .path()
+                .join("regression-loop-check-suite-33805-1791000000000")
         ));
         let fdir = fbase.path().join(&fname);
         assert!(
@@ -1773,6 +1786,10 @@ mod tests {
             std::fs::read_to_string(fdir.join("AGENTS.md")).unwrap(),
             "rules",
             "reset restores tracked content"
+        );
+        assert!(
+            is_persistent_fixture(&fdir),
+            "prepare wrote the persistent marker"
         );
         assert_eq!(
             sweep_sealed_trees(fbase.path()),
