@@ -80,6 +80,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `orphan_reap` | `daemon` | `fno-agent-daemon` | reaps confirmed orphaned test binaries, mux servers, and any lease-carrying process whose owner process died | 300 s |
 | `retire` | `daemon` | `fno-agent-daemon` | retires finished work | 300 s |
 | `machine_watch` | `daemon` | `fno-agent-daemon` | watches sustained machine footprint | 300 s |
+| `remote_control_watch` | `daemon` | `fno-agent-daemon` | journals Remote Control bridge-connection drops and regains on claude processes with the machine load at that moment | 60 s |
 | `claude_restart_watch` | `daemon` | `fno-agent-daemon` | revives claude thread workers whose job identity a Claude daemon restart moved, through boot revival's revive door | 120 s |
 | `arm_watch` | `daemon` | `fno-agent-daemon` | pages the operator when arms stay broken past the threshold | 300 s |
 | `lead_settle` | `daemon` | `fno-agent-daemon` | mails the owning lead when a covered PR settles green or its node closes | 300 s |

@@ -392,9 +392,6 @@ impl Pid {
     /// empty where the process is gone or the platform has no reader.
     #[cfg(target_os = "macos")]
     pub fn open_file_paths(self) -> Vec<PathBuf> {
-        // sys/proc_info.h selector for the per-fd vnode info. libc exposes
-        // PROC_PIDLISTFDS but not this one; the ABI value is stable on Darwin.
-        const PROC_PIDFDVNODEINFO: libc::c_int = 3;
         let mut out = Vec::new();
         let fdinfo_size = std::mem::size_of::<libc::proc_fdinfo>();
         // SAFETY: null buffer, size 0: the call ANSWERS the needed buffer
@@ -431,16 +428,26 @@ impl Pid {
         }
         let filled = written as usize / fdinfo_size;
         for fd in &fds[..filled] {
-            let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
-            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-            unsafe { *libc::__error() = 0 };
+            if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE {
+                continue;
+            }
+            // The per-fd read is `proc_pidfdinfo`, not `proc_pidinfo`: the
+            // fd-level flavors share the process-level numbers (2 is
+            // PROC_PIDFDVNODEPATHINFO there, PROC_PIDTASKALLINFO here), so
+            // the old call asked for BSD/task info with an fd as the
+            // flavor argument and every size check failed -
+            // open_file_paths answered empty on every macOS (measured
+            // 2026-11-30 against libc 0.2.189 and Darwin 25.3).
+            const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+            let mut info: VnodeFdInfoWithPath = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<VnodeFdInfoWithPath>() as libc::c_int;
             // SAFETY: `info` is a caller-owned zeroed buffer of exactly
             // `size` bytes; `fd.proc_fd` names the fd this read describes.
             let got = unsafe {
-                libc::proc_pidinfo(
+                libc::proc_pidfdinfo(
                     self.0.get(),
-                    PROC_PIDFDVNODEINFO,
-                    fd.proc_fd as u64,
+                    fd.proc_fd,
+                    PROC_PIDFDVNODEPATHINFO,
                     &mut info as *mut _ as *mut libc::c_void,
                     size,
                 )
@@ -451,12 +458,116 @@ impl Pid {
             // vip_path is [c_char; MAXPATHLEN] (libc models it [[c_char; 32];
             // 32]); the zeroed tail guarantees NUL termination.
             let path = unsafe {
-                std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr() as *const libc::c_char)
+                std::ffi::CStr::from_ptr(info.pvi.vip_path.as_ptr() as *const libc::c_char)
             };
             if let Ok(text) = path.to_str() {
                 if !text.is_empty() {
                     out.push(PathBuf::from(text));
                 }
+            }
+        }
+        out
+    }
+
+    /// The established TCP peers of this pid: one `(remote address,
+    /// remote port)` per open connection socket, read in-process through
+    /// `proc_pidfdinfo` (`PROC_PIDFDSOCKETINFO`). The remote_control_watch
+    /// arm reads it once per minute to see the Remote Control bridge
+    /// connection, so the watch spawns no subprocess. Empty when the
+    /// process is gone, unreadable, or holds no such socket: a refusal
+    /// never invents a peer. Non-macOS answers empty: the read is Darwin
+    /// ABI and no Linux fleet consumes the watch.
+    #[cfg(target_os = "macos")]
+    pub fn established_tcp_peers(self) -> Vec<(std::net::IpAddr, u16)> {
+        let mut out = Vec::new();
+        let fdinfo_size = std::mem::size_of::<libc::proc_fdinfo>();
+        unsafe { *libc::__error() = 0 };
+        // SAFETY: null buffer, size 0: the call ANSWERS the needed buffer
+        // size; errno is cleared first so a stale error from an unrelated
+        // earlier call cannot be honored.
+        let list_size = unsafe {
+            libc::proc_pidinfo(
+                self.0.get(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if list_size <= 0 {
+            return out;
+        }
+        let count = list_size as usize / fdinfo_size;
+        let mut fds: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; count];
+        // SAFETY: `fds` is a caller-owned zeroed buffer of exactly
+        // `list_size` bytes; the kernel fills at most that.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                self.0.get(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr() as *mut libc::c_void,
+                list_size,
+            )
+        };
+        if written <= 0 {
+            return out;
+        }
+        let filled = written as usize / fdinfo_size;
+        for fd in &fds[..filled] {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET {
+                continue;
+            }
+            // sys/proc_info.h fd-level selector; the libc crate names the
+            // process-level constants only.
+            const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+            // tcp_sockinfo connection states: 4 is the established one.
+            const TSI_S_ESTABLISHED: libc::c_int = 4;
+            // The kernel's socket_fdinfo on this ABI is 792 bytes
+            // (measured 2026-11-30, Darwin 25.3); 1024 leaves room. The
+            // field offsets below follow sys/proc_info.h for LP64: the
+            // fileinfo prefix is 24 bytes, socket_info runs
+            // soi_type@152/soi_family@160, and soi_proto.pri_tcp starts at
+            // 240 with insi_fport@240, insi_vflag@264, insi_faddr@272 and
+            // tcpsi_state@320. A future Darwin that moves a field reads
+            // family 0 and the row is skipped, never invented.
+            let mut buf = [0u8; 1024];
+            // SAFETY: `buf` is a caller-owned zeroed buffer of 1024 bytes;
+            // the kernel writes at most `buf.len()`.
+            let got = unsafe {
+                libc::proc_pidfdinfo(
+                    self.0.get(),
+                    fd.proc_fd,
+                    PROC_PIDFDSOCKETINFO,
+                    buf.as_mut_ptr().cast::<libc::c_void>(),
+                    buf.len() as libc::c_int,
+                )
+            };
+            if got < 352 {
+                continue;
+            }
+            let word = |off: usize| -> u32 {
+                u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+            };
+            if word(176) != libc::SOCK_STREAM as u32 || word(344) != TSI_S_ESTABLISHED as u32 {
+                continue;
+            }
+            let port = u16::from_be_bytes([buf[264], buf[265]]);
+            // insi_vflag: 1 is INI_IPV4, 2 is INI_IPV6. The IPv4 answer
+            // sits in an in4in6_addr: three pad words, then the octets.
+            let addr = match word(184) {
+                x if x == libc::AF_INET as u32 => {
+                    let octets = [buf[308], buf[309], buf[310], buf[311]];
+                    Some(std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets)))
+                }
+                x if x == libc::AF_INET6 as u32 => {
+                    let octets: [u8; 16] = buf[296..312].try_into().unwrap_or([0; 16]);
+                    Some(std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets)))
+                }
+                _ => None,
+            };
+            if let Some(ip) = addr {
+                out.push((ip, port));
             }
         }
         out
@@ -479,6 +590,12 @@ impl Pid {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn open_file_paths(self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// See the macOS arm.
+    #[cfg(not(target_os = "macos"))]
+    pub fn established_tcp_peers(self) -> Vec<(std::net::IpAddr, u16)> {
         Vec::new()
     }
 
@@ -673,6 +790,35 @@ impl fmt::Display for Pid {
         write!(f, "{}", self.0.get())
     }
 }
+
+/// `struct proc_fileinfo` (sys/proc_info.h): the prefix of every fd-level
+/// kernel fill. The libc crate names the process-level structs only, so
+/// the fd-level reads declare the prefix here; 24 bytes on LP64.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ProcFileinfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: i64,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+
+/// `struct vnode_fdinfowithpath`: what `proc_pidfdinfo` answers for
+/// `PROC_PIDFDVNODEPATHINFO`. The libc crate carries the process-level
+/// `proc_vnodepathinfo`, which embeds TWO `vnode_info_path`s; the fd-level
+/// answer carries ONE after the fileinfo prefix.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct VnodeFdInfoWithPath {
+    pfi: ProcFileinfo,
+    pvi: libc::vnode_info_path,
+}
+
+#[cfg(target_os = "macos")]
+const _: () = assert!(std::mem::size_of::<ProcFileinfo>() == 24);
+#[cfg(target_os = "macos")]
+const _: () = assert!(std::mem::size_of::<VnodeFdInfoWithPath>() == 1200);
 
 /// libc does not export `kinfo_proc` on Apple targets, so the macOS zombie
 /// read pins the one field it needs: the `extern_proc` prefix (p_un 16, two
