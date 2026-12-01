@@ -569,10 +569,13 @@ mod tests {
             },
         );
         let real_doc: Value = serde_json::from_slice(&real_bytes).unwrap();
-        let real_allow = real_doc.pointer("/permissions/allow").unwrap();
+        let real_allow = real_doc
+            .pointer("/permissions/allow")
+            .and_then(Value::as_array)
+            .expect("the payload carries the allow list");
         for rule in crate::spawn::auto_approve::EXTRA_ALLOW_RULES {
             assert!(
-                real_allow.iter().any(|r| r == rule),
+                real_allow.iter().any(|r| r.as_str() == Some(*rule)),
                 "the composed payload drops {rule}"
             );
         }
