@@ -136,20 +136,23 @@ fn expandvars(raw: &str) -> String {
     let chars: Vec<char> = raw.chars().collect();
     let mut out = String::new();
     let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '$' {
-            out.push(chars[i]);
+    while let Some(&c) = chars.get(i) {
+        if c != '$' {
+            out.push(c);
             i += 1;
             continue;
         }
         let braced = chars.get(i + 1) == Some(&'{');
         let start = if braced { i + 2 } else { i + 1 };
         let mut end = start;
-        while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        while chars
+            .get(end)
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        {
             end += 1;
         }
         let closed = !braced || chars.get(end) == Some(&'}');
-        let name: String = chars[start..end].iter().collect();
+        let name: String = chars.iter().skip(start).take(end - start).collect();
         match (name.is_empty() || !closed, std::env::var(&name)) {
             (false, Ok(value)) => {
                 out.push_str(&value);
@@ -221,13 +224,13 @@ fn resolve_loose(path: &Path) -> PathBuf {
 fn has_template(raw: &str) -> bool {
     let chars: Vec<char> = raw.chars().collect();
     let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '{' || (i > 0 && chars[i - 1] == '{') {
+    while let Some(&c) = chars.get(i) {
+        if c != '{' || (i > 0 && chars.get(i - 1) == Some(&'{')) {
             i += 1;
             continue;
         }
         let mut j = i + 1;
-        while j < chars.len() && chars[j] != '{' && chars[j] != '}' {
+        while chars.get(j).is_some_and(|ch| *ch != '{' && *ch != '}') {
             j += 1;
         }
         let closed = j > i + 1 && chars.get(j) == Some(&'}') && chars.get(j + 1) != Some(&'}');
