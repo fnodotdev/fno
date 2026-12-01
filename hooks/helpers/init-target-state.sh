@@ -1704,12 +1704,14 @@ EOF
           # of the current session's CLAUDE_CODE_SESSION_ID; if matched, retry
           # the claim acquire for up to TARGET_CLAIM_WAIT_TIMEOUT seconds
           # instead of immediately touching the cancel sentinel (AC2-FR).
+          # The typed reader answers, not the raw journal: loop rows commit to
+          # the event store beside events.jsonl, so the raw file can lag behind.
           _EVENTS_FILE="$STATE_DIR/events.jsonl"
           _THIS_SID="${claude_transcript_id:-}"
           # Strip dashes and lowercase for prefix comparison (short bg hex vs UUID)
           _SID_NODASH="$(printf '%s' "$_THIS_SID" | tr -d '-' | tr '[:upper:]' '[:lower:]')"
           _IS_HANDOFF_SUCCESSOR=0
-          if [[ -n "$_SID_NODASH" && -f "$_EVENTS_FILE" ]]; then
+          if [[ -n "$_SID_NODASH" ]]; then
             # Look for a delegated event for this node whose child_session is a
             # prefix of our session id (minimum 6 hex chars).
             #
@@ -1721,7 +1723,8 @@ EOF
             # bg job f47aa2eb <-> transcript f47aa2eb-9913-480f-9af8-a40eadbb2940.
             # The prefix match is therefore sound for sanctioned handoff successors.
             _delegated_evs=""
-            _delegated_evs="$(grep '"type":"delegated"' "$_EVENTS_FILE" 2>/dev/null \
+            _delegated_evs="$("${FNO_AGENT_BIN:-fno-agent}" journal-text \
+                               --journal "$_EVENTS_FILE" --type delegated 2>/dev/null \
                                | grep "\"node_id\":\"${_NODE_ID}\"" 2>/dev/null || true)"
             while IFS= read -r _ev_line; do
               _ev_child="$(printf '%s' "$_ev_line" \

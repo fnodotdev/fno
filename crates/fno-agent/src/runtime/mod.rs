@@ -116,6 +116,7 @@ pub mod identity_markers;
 pub mod inbox_peers;
 pub mod install_drift;
 pub mod interrupt_classify;
+pub mod journal_text_cli;
 pub mod keep_mark;
 pub(crate) mod keeper_revival;
 pub mod lead_checkin;
