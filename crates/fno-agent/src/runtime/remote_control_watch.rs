@@ -113,10 +113,14 @@ pub struct Arm {
 /// board_render shape). The body reads the process table and per-pid fd
 /// tables, so it runs off-loop.
 pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
-    maybe_tick_with(arm, home, run_pass);
+    maybe_tick_with(arm, home, real_pass);
 }
 
-fn maybe_tick_with(arm: &Arm, home: AgentsHome, run: impl FnOnce() -> usize + Send + 'static) {
+fn maybe_tick_with(
+    arm: &Arm,
+    home: AgentsHome,
+    pass: impl FnOnce(&WatchState) -> Result<Vec<Transition>, String> + Send + 'static,
+) {
     let interval = Duration::from_secs(REMOTE_CONTROL_WATCH_INTERVAL_S);
     {
         let mut last = arm.last_tick.lock().unwrap_or_else(|e| e.into_inner());
@@ -131,7 +135,7 @@ fn maybe_tick_with(arm: &Arm, home: AgentsHome, run: impl FnOnce() -> usize + Se
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
         let _gate = crate::daemon::SweepGate(flag);
-        emit_one(&home, &state, run());
+        emit_one(&home, &state, pass(&state));
     });
 }
 
@@ -517,7 +521,11 @@ mod tests {
             pid: 11,
             start_us: 5,
         };
-        arm.state.present.lock().unwrap().insert(key, true);
+        arm.state
+            .present
+            .lock()
+            .unwrap()
+            .insert(key, Presence::Live);
         emit_one(
             &home,
             &arm.state,
