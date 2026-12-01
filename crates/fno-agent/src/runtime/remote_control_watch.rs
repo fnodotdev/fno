@@ -391,7 +391,9 @@ fn emit_one(home: &AgentsHome, state: &WatchState, outcome: PassOutcome) {
                 });
                 for path in [home.events_jsonl(), crate::daemon::global_events_path(home)] {
                     let emitter = crate::events::EventEmitter::new(path, "daemon");
-                    let _ = emitter.emit(t.kind.event_name(), &payload);
+                    if let Err(error) = emitter.emit(t.kind.event_name(), &payload) {
+                        eprintln!("fno remote_control_watch: event write failed: {error}");
+                    }
                 }
             }
             crate::tick_ledger::emit_tick(
