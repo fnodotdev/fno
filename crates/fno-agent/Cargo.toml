@@ -23,7 +23,7 @@ publish = true
 # reached only through #[cfg(test)] declarations (module-graph audited), so
 # the packaged non-test build never reads them. Inline test modules live in
 # sibling *_tests.rs files by the same rule (test motion, docs/rust-style.md).
-exclude = ["tests/**", "examples/**", "clippy.toml", "src/**/*_tests.rs", "src/**/tests.rs", "src/**/tests/**"]
+exclude = ["tests/**", "examples/**", "clippy.toml", "Cargo.lock", "src/**/*_tests.rs", "src/**/tests.rs", "src/**/tests/**"]
 
 [lib]
 name = "fno_agent"
