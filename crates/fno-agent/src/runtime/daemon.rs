@@ -1598,7 +1598,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
 }
 
 /// Daemon-wide context passed to handlers.
-struct Ctx {
+pub(super) struct Ctx {
     home: AgentsHome,
     emitter: EventEmitter,
     opts: DaemonOptions,

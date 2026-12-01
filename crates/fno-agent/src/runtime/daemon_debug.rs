@@ -3,33 +3,32 @@
 //! runtime/daemon.rs, already over the file budget, stays shrink-only.
 
 use super::daemon::{dispatch_agent, dispatch_channel, Ctx};
-use crate::paths::AgentsHome;
 use crate::protocol::{ErrorCode, Namespace, Request, Response, ResponsePayload};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-fn debug_path(home: &AgentsHome) -> PathBuf {
-    crate::state_layout::home_of(home.root(), "logs").join("debug.log")
+fn debug_path(state_root: &Path) -> PathBuf {
+    crate::state_layout::home_of(state_root, "logs").join("debug.log")
 }
 
 /// The daemon's startup line: names the log and records the start.
-pub fn startup(home: &AgentsHome) {
+pub fn startup(state_root: &Path) {
     crate::debug_log::note_startup(
-        &debug_path(home),
+        &debug_path(state_root),
         "fno-agent-daemon",
         &format!("start pid {}", std::process::id()),
     );
 }
 
 /// One line per served request: method, outcome and duration.
-pub fn request_note(home: &AgentsHome, req: &Request, started: Instant, response: &Response) {
+pub fn request_note(state_root: &Path, req: &Request, started: Instant, response: &Response) {
     let verdict = match &response.payload {
         ResponsePayload::Ok(_) => "ok",
         ResponsePayload::Err(_) => "err",
     };
     crate::debug_log::note(
-        &debug_path(home),
+        &debug_path(state_root),
         "fno-agent-daemon",
         &format!(
             "request {} {} {}ms",
