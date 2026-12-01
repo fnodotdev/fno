@@ -877,6 +877,16 @@ jobs:
         timeout-minutes: 10
         run: bash scripts/ci/check-no-internal-refs.sh
 
+      # A plugin user's project cannot resolve a repo-relative
+      # docs/architecture cite from a shipped skill. The self-test watches
+      # the gate fail first.
+      - name: Skill doc cites resolve for plugin users + self-test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-skill-docs-cites.sh --self-test
+          bash scripts/ci/check-skill-docs-cites.sh
+
       # The fno concept is "command", in identifiers, paths and prose alike:
       # the gate scans the whole tree. The self-test watches it fail first.
       - name: No "verb" wording anywhere in the tree

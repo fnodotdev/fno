@@ -42,9 +42,9 @@ ls {architecture_path}/
 
 | Doc Type | Path | Example |
 |----------|------|---------|
-| Architecture | `{config.docs.architecture_path}/{feature}.md` | `docs/architecture/chat-ux.md` |
-| Spec | `{config.docs.architecture_path}/specs/{feature}-spec.md` | `docs/architecture/specs/auth-spec.md` |
-| Runbook | `{config.docs.architecture_path}/operations/{op}-runbook.md` | `docs/architecture/operations/deploy-runbook.md` |
+| Architecture | `{config.docs.architecture_path}/{feature}.md` | `docs/architecture/{feature}.md` |
+| Spec | `{config.docs.architecture_path}/specs/{feature}-spec.md` | `docs/architecture/specs/{feature}-spec.md` |
+| Runbook | `{config.docs.architecture_path}/operations/{op}-runbook.md` | `docs/architecture/operations/{op}-runbook.md` |
 
 **No ADRs by default.** Write architecture docs with Mermaid diagrams, component tables, data flow descriptions. Only use ADR format if the user explicitly requests it.
 
