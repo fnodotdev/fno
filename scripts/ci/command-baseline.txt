@@ -141,6 +141,7 @@ fno-agent honesty-sweep
 fno-agent hook
 fno-agent host
 fno-agent intel
+fno-agent journal-text
 fno-agent judge
 fno-agent kill-check
 fno-agent lead-checkin
