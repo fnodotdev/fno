@@ -483,12 +483,21 @@ mod tests {
     /// Ported from the retired Python seam test: the optional survival
     /// signal's graph read is a read-only reader. A corrupt store reads
     /// empty with no stdout/stderr noise and no .bak left behind, where
-    /// the graph command's own reader copies a .bak and warns.
+    /// the graph command's own reader copies a .bak and warns. The same
+    /// fold reads the mux's `human_touch` from the agents journal pair,
+    /// which the state-root list alone never read: a row that exists only
+    /// there is found, a row mirrored into both journals folds once, and
+    /// a missing agents home joins no path, so the coverage array keeps
+    /// its two-entry shape wherever no agents journal exists (the parity
+    /// goldens replay that shape).
     #[test]
-    fn a_corrupt_store_reads_empty_without_noise_or_backup() {
+    fn a_corrupt_store_reads_empty_and_the_touch_feed_reaches_the_scoreboard() {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("scoreboard-readers-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("agents-home")).unwrap();
         let db = dir.join("graph.db");
         std::fs::write(&db, b"not sqlite").unwrap();
 
@@ -500,21 +509,7 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".bak"))
             .collect();
         assert!(bak.is_empty(), "read-only reader left a backup file");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    /// The mux queues `human_touch` onto the agents journal pair, which the
-    /// state-root list alone never read: the fold must find a row
-    /// that exists only there, and fold a row mirrored into both journals
-    /// once.
-    #[test]
-    fn the_touch_fold_reads_the_agents_journal_without_double_counting() {
-        let _env = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("scoreboard-touch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("agents-home")).unwrap();
         let ledger = dir.join("ledger.json");
         let row = serde_json::json!({
             "ts": "2026-12-01T12:00:00Z",
@@ -567,9 +562,6 @@ mod tests {
             "a row in both journals folds once: {events:?}"
         );
 
-        // A missing agents home lists no agents paths, so the coverage
-        // array keeps its two-entry shape wherever no agents journal
-        // exists (the parity goldens replay that shape).
         std::fs::remove_file(&agents_live).unwrap();
         std::fs::remove_file(&agents_ephemeral).unwrap();
         let paths = events_paths(&ledger);
