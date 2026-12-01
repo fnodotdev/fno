@@ -23,7 +23,11 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ## Preview releases (0.0.x)
 
-The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code, next at v0.0.17.
+The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code.
+
+## [0.0.17] - 2026-11-20
+
+The first 0.0.x stamp that carries its own notes: 80 pull requests since 0.0.16. The mux gains a settings page that edits config.toml through a searchable list. Backlog node ids turn sequential in two waves, and `fno doctor migrate ids` carries old links over. The fno home shrinks: class homes move outside the state root, and every growing store gains retention. fno-app gains the cmd-k palette, cmd-f find, resizable split panes, blocked-agent alerts and a universal macOS binary. A tailnet door lets a paired phone read the fleet. ([release notes](https://github.com/fnodotdev/fno/releases/tag/v0.0.17))
 
 ## [0.0.16] - 2026-11-16
 
