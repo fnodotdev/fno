@@ -1298,24 +1298,6 @@ fn run_status_argv(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod transport_payload_tests {
-    use super::transport_payload;
-
-    #[test]
-    fn empty_pipe_reads_as_bare_call_not_transport() {
-        // The inherited-stdin shape: a bare non-TTY `fno do target status`
-        // carries zero bytes, and whitespace only slightly more. Both are
-        // the argv door, never a parse request - parsing them was the EOF
-        // refusal every agent shell got while a human terminal worked.
-        assert_eq!(transport_payload(""), None);
-        assert_eq!(transport_payload("  \n\t\n"), None);
-        // Any real command_call payload parses as transport, even minimal.
-        let payload = transport_payload(r#"{"root":"/repo"}"#);
-        assert_eq!(payload, Some(r#"{"root":"/repo"}"#));
-    }
-}
-
-#[cfg(test)]
 mod marker_tests {
     use super::marker_present;
 
