@@ -13,9 +13,7 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
-use fno_agent::spawn::pane_origin::{
-    apply_pane_origin_default, caller_pane_id, seatable_caller_pane,
-};
+use fno_agent::spawn::pane_origin::{apply_pane_origin_default, seatable_caller_pane};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
