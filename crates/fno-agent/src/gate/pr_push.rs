@@ -543,13 +543,14 @@ pub(crate) fn dirty(git_bin: &str, cwd: &Path) -> bool {
 // ── the guarded push ────────────────────────────────────────────────────────
 
 /// One bounded git read for the remote compare. `ok=false` means git ran
-/// and reported failure, not that the read could not happen.
+/// and reported failure, not that the read could not happen. A read that
+/// could not happen (timeout, spawn failure) carries its real diagnostic,
+/// so a slow queue never reads as a broken compare.
 fn read_remote(git_bin: &str, cwd: &Path, args: &[&str]) -> (bool, String, String) {
-    run_labeled("pr-push", git_bin, args, cwd, READ_TIMEOUT).unwrap_or((
-        false,
-        String::new(),
-        "compare read failed".to_string(),
-    ))
+    match run_labeled("pr-push", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok(triple) => triple,
+        Err(diagnostic) => (false, String::new(), diagnostic),
+    }
 }
 
 /// The exit-4 refusal for a remote that cannot be compared; nothing pushed.
