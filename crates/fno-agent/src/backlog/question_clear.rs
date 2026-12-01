@@ -50,6 +50,15 @@ mod tests {
         })
     }
 
+    fn ask_with_session(qid: &str, asker: &str, session_id: &str) -> Value {
+        let mut ask = ask_from(qid, asker, "which lane?");
+        ask.get_mut("data")
+            .and_then(Value::as_object_mut)
+            .expect("ask_from builds a data object")
+            .insert("session_id".to_string(), json!(session_id));
+        ask
+    }
+
     fn decision(qid: &str, decision_id: &str, answer: &str) -> Value {
         json!({
             "ts": "2026-09-23T00:01:00Z",
@@ -493,6 +502,46 @@ mod tests {
         assert_eq!(
             rows(&req.journal_path, &["operator_question_closed"]).len(),
             1
+        );
+
+        // (c2) The same ask stores the asker's full session id, and the
+        // production closer carries only the eight-character handle: the
+        // asker still withdraws.
+        let full_session = "01a0cbdd-baed-4482-9135-37ba1cb0f0d2";
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-own-handle", None);
+        let ask = ask_with_session("q-own-handle", "01a0cbdd", full_session);
+        req.closed_by = Some("01a0cbdd".to_string());
+        req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
+        seed_question(&req, &ask);
+        let result = run_clear(&req);
+        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+        assert!(result.lines[0].contains("(withdrawn by asker: moot)"));
+
+        // (c3) A closer carrying the full session id withdraws too.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-own-session", None);
+        let ask = ask_with_session("q-own-session", "01a0cbdd", full_session);
+        req.closed_by = Some(full_session.to_string());
+        req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
+        seed_question(&req, &ask);
+        let result = run_clear(&req);
+        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+        assert!(result.lines[0].contains("(withdrawn by asker: moot)"));
+
+        // (c4) Another session's id still cannot withdraw the ask.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-own-other", None);
+        let ask = ask_with_session("q-own-other", "01a0cbdd", full_session);
+        req.closed_by = Some("99990000-0000-4000-8000-000000000009".to_string());
+        req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
+        seed_question(&req, &ask);
+        let result = run_clear(&req);
+        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
+        assert!(
+            result.lines[0].contains("Only the asker withdraws"),
+            "{:?}",
+            result.lines
         );
 
         // (d) A teamed session answers its own ask with --authority role.
@@ -1246,9 +1295,12 @@ fn denied_class(question_event: &Value) -> Option<String> {
 
 /// The asker's own question: the full session-id pair decides, the
 /// eight-character handle is the backstop (two same-window codex sessions
-/// can share it, identity.rs). The withdrawal gate and the self-answer
-/// receipt read the one matcher. Attendance is never a caller assertion:
-/// both sides come off the question row and the process, never off a flag.
+/// can share it, identity.rs). The ask stores the session id in full
+/// while a closer often carries only the handle, so the handle also
+/// matches as a prefix of the stored id. The withdrawal gate and the
+/// self-answer receipt read the one matcher. Attendance is never a
+/// caller assertion: both sides come off the question row and the
+/// process, never off a flag.
 fn is_own_ask(
     req: &ClearRequest,
     asker: &str,
@@ -1259,7 +1311,11 @@ fn is_own_ask(
         req.closed_by.as_deref().filter(|value| !value.is_empty()),
         asker_session,
     ) {
-        (Some(closer_id), Some(asker_id)) => closer_id == asker_id,
+        (Some(closer_id), Some(asker_id)) => {
+            closer_id == asker_id
+                || closer_id == asker
+                || (closer_id.len() == 8 && asker_id.starts_with(closer_id))
+        }
         _ => agent == Some(asker),
     }
 }
