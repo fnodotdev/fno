@@ -28,6 +28,14 @@ export PATH
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
+# Unlink, never trash-move. Every rm below sits on init's critical path
+# under `set -e`: a PATH wrapper that resolves rm to a trash tool either
+# relocates init's private state files into the user's Trash or refuses
+# the delete outright, and one non-zero rc kills the run before the
+# manifest write. Same two-rung spelling the disposable-deletes doctrine
+# sanctions; the lock-protocol deletes are criterion (a).
+_srm() { command -p rm "$@" 2>/dev/null || /bin/rm "$@"; }
+
 # HOME-as-repo guard (law D1564): a session whose cwd is $HOME outside
 # git has no checkout to bind, and the degraded fallbacks below would write
 # at the top level of the state root. Skip: no manifest is owed when the
@@ -73,7 +81,7 @@ fi
 
 # Consume both triggers so a single trigger fires at most once.
 unset TARGET_START
-rm -f "$STATE_DIR/.target-starting" "$REPO_ROOT/.fno/.target-starting" 2>/dev/null || true
+_srm -f "$STATE_DIR/.target-starting" "$REPO_ROOT/.fno/.target-starting" 2>/dev/null || true
 
 # ── Review-capability gate on the unwrapped path ────────────
 # `fno do target init` runs both review refusals in-process and says so with
@@ -586,19 +594,19 @@ _init_acquire_lock() {
   prov=$(_init_process_provenance $$)
   tmp="${INIT_LOCK_FILE}.tmp.$$"
   if ! printf '%s\n%s\n' "$$" "$prov" > "$tmp" 2>/dev/null; then
-    rm -f "$tmp" 2>/dev/null
+    _srm -f "$tmp" 2>/dev/null
     return 1
   fi
   if ln "$tmp" "$INIT_LOCK_FILE" 2>/dev/null; then
-    rm -f "$tmp" 2>/dev/null
+    _srm -f "$tmp" 2>/dev/null
     return 0
   fi
-  rm -f "$tmp" 2>/dev/null
+  _srm -f "$tmp" 2>/dev/null
   return 1
 }
 
 _init_release_lock() {
-  rm -f "$INIT_LOCK_FILE"
+  _srm -f "$INIT_LOCK_FILE"
 }
 
 if ! _init_acquire_lock; then
@@ -609,7 +617,7 @@ if ! _init_acquire_lock; then
     echo "target: If this is wrong, remove $INIT_LOCK_FILE and retry." >&2
     exit 75
   fi
-  rm -f "$INIT_LOCK_FILE"
+  _srm -f "$INIT_LOCK_FILE"
   if ! _init_acquire_lock; then
     echo "target: ERROR: cannot acquire init lock at $INIT_LOCK_FILE (lost reclaim race)" >&2
     exit 75
@@ -871,18 +879,18 @@ fi
 # ── Scratchpad scaffolding ────────────────────────────────────────────
 SCRATCHPAD_DIR="$STATE_DIR/scratchpad"
 if [[ ! -f "$STATE_FILE" ]] || ! is_valid_state_file; then
-  rm -rf "$SCRATCHPAD_DIR"
+  _srm -rf "$SCRATCHPAD_DIR"
   ensure_dir "$SCRATCHPAD_DIR/execution"
   ensure_dir "$SCRATCHPAD_DIR/research"
 fi
 
 # ── Sentinel cleanup ─────────────────────────────────────────────────
-rm -f "$STATE_DIR/.registered"
-rm -f "$STATE_DIR/.target-cancelled-final"
-rm -f "$STATE_DIR/.orphan-block-count"
+_srm -f "$STATE_DIR/.registered"
+_srm -f "$STATE_DIR/.target-cancelled-final"
+_srm -f "$STATE_DIR/.orphan-block-count"
 
 if [[ ! -f "$STATE_FILE" ]] || ! is_valid_state_file; then
-  rm -f "$STATE_DIR"/.phase-stall-* 2>/dev/null || true
+  _srm -f "$STATE_DIR"/.phase-stall-* 2>/dev/null || true
 fi
 
 # ── Corrupt state cleanup ────────────────────────────────────────────
@@ -904,7 +912,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
       echo "Recent completion sentinel (age: ${SENTINEL_AGE}s) - not reinitializing" >&2
       exit 0
     else
-      rm -f "$COMPLETED_SENTINEL"
+      _srm -f "$COMPLETED_SENTINEL"
     fi
   fi
 fi
@@ -936,9 +944,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
       _PP_WIPE="session_mismatch"
     fi
     if [[ -n "$_PP_WIPE" ]]; then
-      command -p rm -f "$PENDING_PLAN" 2>/dev/null \
-        || /bin/rm -f "$PENDING_PLAN" 2>/dev/null \
-        || rm -f "$PENDING_PLAN" 2>/dev/null || true
+      _srm -f "$PENDING_PLAN" 2>/dev/null || true
       if [[ ! -f "$PENDING_PLAN" ]]; then
         echo "target: init: removed stale .pending-plan.md ($_PP_WIPE)" >&2
       else
@@ -1297,7 +1303,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
   case "${TARGET_DELIVERABLES:-}" in
     "") ;;
     *[!0-9]* | 0 | 0[0-9]*)
-      rm -f "$local_temp"
+      _srm -f "$local_temp"
       echo "init-target-state: refusing TARGET_DELIVERABLES='${TARGET_DELIVERABLES}': expected a positive integer." >&2
       exit 1
       ;;
@@ -1676,7 +1682,7 @@ EOF
           # unchecked rm with a message asserting "No state file written" is the
           # trap the comment above describes, told backwards - the operator is
           # assured of a cleanup that did not occur.
-          rm -f "$STATE_FILE"
+          _srm -f "$STATE_FILE"
           if [[ -e "$STATE_FILE" ]]; then
             _RM_NOTE="WARNING: could not remove $STATE_FILE - it names a contained node with no claim, and the delivery unit's own init will SKIP its manifest write while this file exists; delete it by hand"
           else
@@ -1688,7 +1694,7 @@ EOF
         echo "target_claim_key: \"$_CLAIM_KEY\"" >> "$STATE_FILE"
         echo "target_claim_holder: \"$_CLAIM_HOLDER\"" >> "$STATE_FILE"
         echo "target_claim_ttl: \"$_CLAIM_TTL\"" >> "$STATE_FILE"
-        rm -f "$STATE_DIR/.claim-err"
+        _srm -f "$STATE_DIR/.claim-err"
         _NODE_OWNED=1
       else
         _acq_rc=$?
@@ -1767,7 +1773,7 @@ EOF
               echo "target_claim_key: \"$_CLAIM_KEY\"" >> "$STATE_FILE"
               echo "target_claim_holder: \"$_CLAIM_HOLDER\"" >> "$STATE_FILE"
               echo "target_claim_ttl: \"$_CLAIM_TTL\"" >> "$STATE_FILE"
-              rm -f "$STATE_DIR/.claim-err"
+              _srm -f "$STATE_DIR/.claim-err"
               _NODE_OWNED=1
             else
               echo "target_claim_blocked_reason: handoff_claim_wait_timeout" >> "$STATE_FILE"
