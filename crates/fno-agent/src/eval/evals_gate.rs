@@ -1681,7 +1681,7 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
     );
     let rows = read_rows(&p.history.to_string_lossy(), None, None);
     let (regressed, unstable): (Vec<String>, Vec<String>) =
-        compare_names(view, "regressions", &|_| true)
+        compare_names(&view, "regressions", &|_| true)
             .into_iter()
             .partition(|task| {
                 let (passes, grades) = main_stability(&rows, &previous, task);
