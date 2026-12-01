@@ -2693,7 +2693,8 @@ pub(crate) fn receipt_channel_wins(
 
 /// Whether `run` takes the release path for this install: the receipt channel
 /// wins over the cwd pin, or a release install has no source and no marker.
-/// An unknown channel never takes it, since `run` refuses that install.
+/// An unknown channel never takes it: `run` refuses a no-source install of that
+/// kind and keeps the source path for the rest.
 pub(crate) fn release_world(
     channel: &crate::release_install::InstallChannel,
     pin: Option<&Value>,
