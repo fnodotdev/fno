@@ -472,8 +472,39 @@ fn fork(req: &Request, parent: &Value, scope: &str, cwd: &Path) -> Receipt {
              ({command}). {id} stays open with its own PR and plan.",
             born.id
         ),
-        next: Some(format!("fno do target start {} --no-merge", born.id)),
+        next: Some(fork_remedy(&born.id, parent_granted(cwd, &id))),
     }
+}
+
+/// The remedy line for a forked child. `--no-merge` stays unless the parent
+/// run holds a resolved merge grant, so a granted lead is not handed a refusal.
+fn fork_remedy(child: &str, parent_granted: bool) -> String {
+    if parent_granted {
+        format!("fno do target start {child}")
+    } else {
+        format!("fno do target start {child} --no-merge")
+    }
+}
+
+/// Whether the parent run's manifest records a resolved grant. fork() cannot
+/// see the parent's flags, so it reads the parent's own manifest. A refused
+/// or `--no-merge` parent records `approved: false`. A missing, unbound or
+/// unreadable manifest reads as not granted, so a child never merges on a guess.
+fn parent_granted(cwd: &Path, parent: &str) -> bool {
+    let Some(dir) = crate::paths::space_dir_opt(cwd) else {
+        return false;
+    };
+    let path = dir.join("worktrees").join(parent).join("target-state.md");
+    std::fs::read_to_string(path).is_ok_and(|text| manifest_grants(&text, parent))
+}
+
+/// The grant a manifest records for `parent`: bound to that node, approved,
+/// and not an explicit `--no-merge` carrier.
+fn manifest_grants(text: &str, parent: &str) -> bool {
+    let field = |key: &str| super::birth::scan_md_field(text, key);
+    field("graph_node_id").as_deref() == Some(parent)
+        && field("auto_merge_approved").as_deref() == Some("true")
+        && field("auto_merge_source").as_deref() != Some("flag-no-merge")
 }
 
 impl Receipt {
@@ -704,5 +735,29 @@ mod tests {
         assert_eq!(r.exit_code(), 1);
         r.verdict = "adopt";
         assert_eq!(r.exit_code(), 0);
+    }
+
+    #[test]
+    fn fork_remedy_names_no_merge_only_without_a_parent_grant() {
+        assert_eq!(
+            fork_remedy("x-child", false),
+            "fno do target start x-child --no-merge"
+        );
+        assert_eq!(fork_remedy("x-child", true), "fno do target start x-child");
+    }
+
+    #[test]
+    fn manifest_grants_only_a_bound_approved_parent() {
+        let granted =
+            "graph_node_id: x-par\nauto_merge_approved: true\nauto_merge_source: config\n";
+        assert!(manifest_grants(granted, "x-par"));
+        // A refused or --no-merge parent records approved false and keeps the refusal.
+        let refused =
+            "graph_node_id: x-par\nauto_merge_approved: false\nauto_merge_source: flag-no-merge\n";
+        assert!(!manifest_grants(refused, "x-par"));
+        // A manifest bound to another node never grants this parent.
+        assert!(!manifest_grants(granted, "x-other"));
+        // No manifest fields at all reads as not granted.
+        assert!(!manifest_grants("", "x-par"));
     }
 }
