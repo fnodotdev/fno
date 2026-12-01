@@ -839,11 +839,12 @@ jobs:
         # vulnerability and no fixed upgrade exists. Drop the ignore when the
         # wormhole stack drops async-std.
         # RUSTSEC-2026-0620 (curve25519-dalek AVX-512 scalar-mult bug):
-        # 4.1.3 rides in through snow, spake2 and x25519-dalek. On 4.x the
-        # bad backend runs only on nightly with runtime AVX-512, and every
-        # release build uses the stable toolchain. No published snow,
-        # magic-wormhole or noise-rust-crypto accepts dalek 5. Drop the
-        # ignore when snow, spake2 and x25519-dalek reach dalek >=5.1.0.
+        # 4.1.3 rides in through spake2 0.4.0 and x25519-dalek 2.0.1. On
+        # 4.x the bad backend runs only on nightly with runtime AVX-512,
+        # and every release build uses the stable toolchain. snow 0.10.3
+        # takes dalek 5.1.0 beside the 4.1.3 those two still pin, so 4.x
+        # stays in the tree. Drop the ignore when spake2 and x25519-dalek
+        # reach dalek >=5.1.0 too.
         run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441 --ignore RUSTSEC-2026-0620
 
       - name: cargo audit (fno)
