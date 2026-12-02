@@ -158,10 +158,13 @@ pub fn classify_inbox_approvals(args: &[OsString]) -> Option<Vec<OsString>> {
 /// report's `--lead` scoping rides them), where Python answers a group it no
 /// longer mounts with its own usage refusal.
 pub fn classify_inbox_day(args: &[OsString]) -> Option<Vec<OsString>> {
-    if args.len() < 3 || args[0].to_str()? != "inbox" || args[1].to_str()? != "day" {
+    if args.len() < 3
+        || args.first().and_then(|a| a.to_str()) != Some("inbox")
+        || args.get(1).and_then(|a| a.to_str()) != Some("day")
+    {
         return None;
     }
-    let kind = args[2].to_str()?;
+    let kind = args.get(2).and_then(|a| a.to_str())?;
     if !matches!(kind, "start" | "end" | "away") {
         return None;
     }
@@ -172,7 +175,7 @@ pub fn classify_inbox_day(args: &[OsString]) -> Option<Vec<OsString>> {
         }
         argv.push(OsString::from("--commit"));
     } else {
-        argv.extend_from_slice(&args[3..]);
+        argv.extend(args.iter().skip(3).cloned());
     }
     Some(argv)
 }
