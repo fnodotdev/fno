@@ -62,10 +62,14 @@ pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
 /// The REST query for one PR number: pinned to the session node's repo row
 /// when one names the number (a docs twin reads its own repo, never the
 /// ambient same-number PR), else the ambient placeholder the gh read
-/// resolves at cwd.
+/// resolves at cwd. The pin rides the slug validator: the row url is stored
+/// data, and a slug outside the owner/repo vocabulary falls back to the
+/// ambient read rather than reaching the API path.
 fn pulls_query(pinned: Option<&str>, pr: &str) -> String {
     match pinned {
-        Some(slug) if !slug.trim().is_empty() => format!("repos/{slug}/pulls/{pr}"),
+        Some(slug) if crate::backlog::pr_link::is_repo_slug(slug) => {
+            format!("repos/{slug}/pulls/{pr}")
+        }
         _ => format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
     }
 }

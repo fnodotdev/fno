@@ -53,8 +53,9 @@ fn the_resolver_pins_the_read_and_scans_worktrees() {
         "message the Python side matches: {err}"
     );
     // The REST query pins to the session node's repo row: a docs twin's
-    // number reads its own repo, never the ambient same-number PR. Blank
-    // and missing pins keep the ambient placeholder gh resolves at cwd.
+    // number reads its own repo, never the ambient same-number PR. Blank,
+    // missing, and out-of-vocabulary pins keep the ambient placeholder gh
+    // resolves at cwd.
     use super::pulls_query;
     assert_eq!(
         pulls_query(Some("footnote-sh/fno-web"), "341"),
@@ -63,6 +64,10 @@ fn the_resolver_pins_the_read_and_scans_worktrees() {
     assert_eq!(pulls_query(None, "341"), "repos/{owner}/{repo}/pulls/341");
     assert_eq!(
         pulls_query(Some("  "), "341"),
+        "repos/{owner}/{repo}/pulls/341"
+    );
+    assert_eq!(
+        pulls_query(Some("../../x"), "341"),
         "repos/{owner}/{repo}/pulls/341"
     );
 }
