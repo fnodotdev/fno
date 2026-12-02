@@ -477,7 +477,7 @@ pub(crate) fn dispatch_with(
     // paint, and holding the name that long would queue every other
     // same-name operation behind it.
     drop(_lock);
-    let rendered = rendered_seed;
+    let rendered = &rendered_seed;
     if !rendered.trim().is_empty() {
         let ready_marker: &[u8] = if arm.ready_marker.is_empty() {
             DEFAULT_READY_MARKER.as_bytes()
