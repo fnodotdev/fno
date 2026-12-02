@@ -426,17 +426,15 @@ fn cut_test_tail(text: &str) -> &str {
             .lines()
             .filter(|l| !l.trim().is_empty())
             .collect();
-        let last = lines.last().copied().unwrap_or("");
-        let trimmed = last.trim();
-        let is_decl = trimmed.starts_with("mod ") && trimmed.ends_with(';');
-        // An empty tail is not a decl form either; guard the slice so the
-        // len-1 subtraction cannot underflow on it.
-        let attrs_only = !lines.is_empty()
-            && lines[..lines.len() - 1]
-                .iter()
-                .all(|l| l.trim_start().starts_with("#["));
-        if is_decl && attrs_only {
-            return code.trim_end_matches('\n');
+        // split_last keeps the attribute walk indexing-free; an empty tail
+        // (a source ending bare at the separator) is not a decl form either.
+        if let Some((last, attrs)) = lines.split_last() {
+            let trimmed = last.trim();
+            let is_decl = trimmed.starts_with("mod ") && trimmed.ends_with(';');
+            let attrs_only = attrs.iter().all(|l| l.trim_start().starts_with("#["));
+            if is_decl && attrs_only {
+                return code.trim_end_matches('\n');
+            }
         }
     }
     text.split_once("\n#[cfg(test)]")
