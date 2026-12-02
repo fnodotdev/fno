@@ -1213,7 +1213,10 @@ pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Resu
                 detail: e.to_string(),
             })?
             .iter()
-            .any(|node| node.get("id").and_then(Value::as_str) == Some(reference)),
+            .any(|node| {
+                serde_json::from_value::<NodeRef>(node.clone())
+                    .is_ok_and(|node| node.id == reference)
+            }),
         "law" => {
             crate::backlog::decision_index::read_store_rows_raw(&stores.graph, &stores.decisions)
                 .map_err(|e| RefError::Unreadable {
@@ -1224,11 +1227,12 @@ pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Resu
                 .0
                 .iter()
                 .any(|row| {
-                    row.get("_event_type").and_then(Value::as_str) == Some("operator_decision")
-                        && row
-                            .get("decision_id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| id.eq_ignore_ascii_case(reference))
+                    serde_json::from_value::<LawRow>(row.clone()).is_ok_and(|law| {
+                        law.event_type.as_deref() == Some("operator_decision")
+                            && law
+                                .decision_id
+                                .is_some_and(|id| id.eq_ignore_ascii_case(reference))
+                    })
                 })
         }
         "capture" => {
@@ -1246,6 +1250,20 @@ pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Resu
             reference: reference.to_string(),
         })
     }
+}
+
+/// The one field of a graph node row that a ref is checked against.
+#[derive(serde::Deserialize)]
+struct NodeRef {
+    id: String,
+}
+
+/// The fields of a decisions-store row that a law ref is checked against.
+#[derive(serde::Deserialize)]
+struct LawRow {
+    #[serde(rename = "_event_type")]
+    event_type: Option<String>,
+    decision_id: Option<String>,
 }
 
 /// Why an `--outcome` ref was refused. The `Display` text is what the
