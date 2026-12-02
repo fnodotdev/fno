@@ -1,10 +1,10 @@
 # Agents quickstart: spawn and message peers
 
-footnote can launch a worker agent on Claude, Codex, or Gemini and coordinate with it over a message bus. The two commands you start with are `spawn` (create a peer) and `ask` (message one that exists). This is the short version; the deep guides are linked at the end.
+footnote can launch a worker agent on Claude, Codex, OpenCode, or agy and coordinate with it over a message bus. The two commands you start with are `spawn` (create a peer) and `ask` (message one that exists). This is the short version. The deep guides are linked at the end.
 
 ## Prerequisites
 
-- The provider CLI you want (`claude`, `codex`, or `gemini`) on `$PATH` and signed in.
+- The provider CLI you want (`claude`, `codex`, `opencode`, or `agy`) on `$PATH` and signed in.
 - The `fno` CLI installed (the compiled `fno-agent` binary ships with it).
 
 ## Spawn a peer
@@ -13,7 +13,7 @@ footnote can launch a worker agent on Claude, Codex, or Gemini and coordinate wi
 fno agent spawn "find why tests/test_login.py is flaky" --name helper -H codex
 ```
 
-`spawn <name> "<initial message>" -H <harness>` creates a named, persistent peer and hands it the first message. A Claude peer runs as a `claude --bg` thread; a Codex or Gemini peer runs as a PTY-backed worker under the `fno-agent` daemon. You get back one JSON receipt line carrying the peer's `short_id`:
+`spawn <name> "<initial message>" -H <harness>` creates a named, persistent peer and hands it the first message. A Claude peer runs as a `claude --bg` thread. A Codex, OpenCode, or agy peer runs as a keeper-hosted worker under the `fno-agent` daemon. You get back one JSON receipt line carrying the peer's `short_id`:
 
 ```json
 {"name": "helper", "short_id": "7c5dcf5d", "provider": "codex", "status": "live"}

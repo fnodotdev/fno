@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::restore_gate::{set_restore_registry_rows, RestoreRegistryRowsGuard};
 use crate::server::portal_reach::row_answers_key;
 
 // ---- (x-8f9d) portals: the one thread pane becomes an addressable set --

@@ -103,7 +103,7 @@ pub enum ClientMsg {
         pane: u64,
         dir: BlockDir,
     },
-    /// (v135) Select the block named by `seq` (the whole command + output span)
+    /// (v136) Select the block named by `seq` (the whole command + output span)
     /// and bring it into view, as a click on its gutter. A `seq` the pane no
     /// longer retains replies with a `Notice`.
     BlockPick {

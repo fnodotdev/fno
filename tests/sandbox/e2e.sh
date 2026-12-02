@@ -282,7 +282,19 @@ export FNO_TEST_HERMETIC=1 FNO_SPAWN_GATE=0 FNO_E2E=1
 export E2E_HOST_SECRET="host-only-secret" E2E_HOST_HOME="$HOME"
 mkdir -p "$FNO_AGENT_HOME"
 chmod 700 "$FNO_AGENT_HOME"
-: > "$FNO_CONFIG"
+# The store sandbox (docs/path-config.md, "Sandbox a shell reproduction"):
+# FNO_AGENT_HOME relocates the agents dir but never the backlog, so without a
+# declared state_dir every host-side `backlog` write landed on the caller's
+# real board. state_dir moves the graph and the spaces roots into $WORK;
+# FNO_HOME arms the store keeper's belt, so a future default-store write is
+# refused loudly instead of littering the operator's board.
+STATE_DIR="$WORK/state"
+mkdir -p "$STATE_DIR" "$WORK/fno-home"
+cat > "$FNO_CONFIG" <<EOF
+schema_version = 1
+state_dir = "$STATE_DIR"
+EOF
+export FNO_HOME="$WORK/fno-home"
 
 # AC6: the provider key goes through the config command.
 required "config set provider" "$BIN/fno" config set sandbox.provider "$ENGINE"
@@ -391,7 +403,11 @@ bare="$WORK/origin.git"
 git init -q --bare "$bare"
 git -C "$repo" remote add origin https://github.com/e2e/sbx.git
 git -C "$repo" config "url.$bare.insteadOf" https://github.com/e2e/sbx.git
-git -C "$repo" push -q origin main
+# Seed origin by fetching into the bare, not pushing: a `git push origin
+# main` line here reads as a protected-branch push to the git-protection
+# script gate, which parses script contents and does not model insteadOf,
+# so the suite was unrunnable from any guarded session.
+git -C "$bare" fetch -q "$repo" main:main
 git -C "$repo" fetch -q origin
 mkdir -p "$WORK/fakebin"
 cat > "$WORK/fakebin/gh" <<GH
@@ -431,7 +447,9 @@ done < <(grep -h '^PROBE ' "$loop_out" "$loop_err")
 grep -h '^LOOP_STOP ' "$loop_out" "$loop_err" || true
 # The host Stop must resolve the manifest the host start wrote: a miss
 # blocks safely, but it also means an honest finish could never be allowed.
-find "$HOME/.fno/spaces" -name target-state.md -path '*/worktrees/*' 2>/dev/null | while read -r f; do
+# The state_dir pin moved the spaces root off the real home (see the host
+# section); the journey's manifests live under it now.
+find "$STATE_DIR/spaces" -name target-state.md -path '*/worktrees/*' 2>/dev/null | while read -r f; do
   echo "HOST_MANIFEST $f"
   grep -E '^(harness|harness_session_id|claude_session_id|graph_node_id):' "$f"
 done

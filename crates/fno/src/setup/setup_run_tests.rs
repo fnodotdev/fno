@@ -412,3 +412,85 @@ fn the_check_side_helpers_parse_and_refuse() {
         "daemon is not serving"
     );
 }
+/// The prereqs checks hold both arms without a machine: the cargo PATH scan
+/// passes a real bin dir and refuses a PATH without one, a probe folds pass
+/// to a skipped line and fail to a coded needs_human row whose fix and
+/// next_action name the one command, the step table carries prereqs as a
+/// Global report with the contributor-only cargo leg gone, and the three
+/// codes read back from CODES (row refuses an unregistered code).
+#[test]
+fn the_prereqs_checks_report_pass_and_fail() {
+    // cargo-bin-on-path: a PATH carrying cargo's bin dir passes; one
+    // without it, and an empty PATH, fail.
+    assert!(cargo_bin_on_path(std::ffi::OsStr::new(
+        "/usr/local/bin:/Users/me/.cargo/bin"
+    )));
+    assert!(!cargo_bin_on_path(std::ffi::OsStr::new(
+        "/usr/local/bin:/usr/bin"
+    )));
+    assert!(!cargo_bin_on_path(std::ffi::OsStr::new("")));
+    // The step table row: a Global report, and the contributor-only cargo
+    // leg moved into it (one home).
+    let step = STEPS
+        .iter()
+        .find(|s| s.id == "prereqs")
+        .expect("prereqs step");
+    assert_eq!(step.layer, Layer::Global);
+    assert_eq!(step.kind, Kind::Report);
+    assert!(
+        !STEPS.iter().any(|s| s.id == "cargo-bin-on-path"),
+        "the contributor-only cargo leg must not survive beside prereqs"
+    );
+    // The three codes are reportable; row refuses an unregistered code, so
+    // the failing fold below doubles as their admit arm. Each code's fix
+    // names its own one command, so the report's fix line stays per-check.
+    for (code, needle) in [
+        ("cargo_bin_off_path", ".cargo/bin"),
+        ("uv_missing", "astral.sh"),
+        ("skills_channel_missing", "npx skills add"),
+    ] {
+        let fix = CODES
+            .iter()
+            .find(|(c, _)| *c == code)
+            .expect("code in CODES")
+            .1;
+        assert!(
+            fix.contains(needle),
+            "{code}'s fix must name {needle}: {fix}"
+        );
+    }
+    // A passing probe rides skipped and lands no row or needs_human line.
+    let mut rep = Report::default();
+    fold_prereq(
+        &mut rep,
+        "uv",
+        PrereqProbe::Pass("uv 0.9.5".into()),
+        "uv_missing",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    );
+    assert_eq!(rep.skipped, vec!["uv: uv 0.9.5".to_string()]);
+    assert!(rep.rows.is_empty() && rep.needs_human.is_empty());
+    // A failing probe lands a coded needs_human row carrying the fix, the
+    // needs_human line, and next_action naming the one command.
+    fold_prereq(
+        &mut rep,
+        "uv",
+        PrereqProbe::Fail("uv: command not found".into()),
+        "uv_missing",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    );
+    assert_eq!(rep.skipped.len(), 1, "a fail changed no pass line");
+    let fail_row = rep.rows.first().expect("the failing probe lands one row");
+    assert_eq!(fail_row.code, "uv_missing");
+    assert_eq!(fail_row.list, "needs_human");
+    assert!(
+        fail_row.fix.contains("astral.sh"),
+        "the row's fix names the uv installer: {}",
+        fail_row.fix
+    );
+    assert_eq!(rep.needs_human.len(), 1);
+    assert_eq!(
+        next_action(&rep.rows, "fallback"),
+        "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    );
+}

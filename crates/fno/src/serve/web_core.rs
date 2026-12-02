@@ -95,12 +95,27 @@ pub(crate) fn live_bridge(session: &str) -> Result<LiveBridge, String> {
     })
 }
 
+/// A bridge page URL with the token in the fragment. A fragment never reaches
+/// the server, a proxy log or a `Referer`, and the page moves it into tab
+/// storage and out of the address bar on load.
+pub(crate) fn bridge_url(base: &str, path: &str, query: &str, token: &str) -> String {
+    let query = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{query}")
+    };
+    format!("{base}{path}{query}#t={token}")
+}
+
 /// Print the pasteable per-pane URL. Exit codes follow the mux commands'
 /// (0 printed, 1 no usable bridge).
 pub(crate) fn print_pane_url(command: &str, session: &str, pane: u64) -> i32 {
     match live_bridge(session) {
         Ok(b) => {
-            println!("{}/?t={}&pane={pane}", b.base, b.token);
+            println!(
+                "{}",
+                bridge_url(&b.base, "/", &format!("pane={pane}"), &b.token)
+            );
             0
         }
         Err(hint) => {

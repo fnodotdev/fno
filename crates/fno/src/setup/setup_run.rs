@@ -156,6 +156,18 @@ const CODES: &[(&str, &str)] = &[
         "daemon_start_failed",
         "run `fno-agent restart --if-down`, read its cause, then rerun `fno config setup run`",
     ),
+    (
+        "cargo_bin_off_path",
+        "add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc",
+    ),
+    (
+        "uv_missing",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    ),
+    (
+        "skills_channel_missing",
+        "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+    ),
 ];
 
 /// One problem a run or a dry-run hit: which list it sat on, a stable
@@ -321,6 +333,13 @@ pub const STEPS: &[Step] = &[
         effect: "run `gh auth login`; without it fno stays local-only (no PR, no review, no merge)",
     },
     Step {
+        id: "prereqs",
+        layer: Layer::Global,
+        kind: Kind::Report,
+        question: "Check the install prerequisites?",
+        effect: "reports cargo's bin dir on PATH, uv, and the npx skills channel; each fail names the one command that fixes it (gh rides the gh-auth step)",
+    },
+    Step {
         id: "github-app",
         layer: Layer::Global,
         kind: Kind::Human,
@@ -480,13 +499,6 @@ pub const STEPS: &[Step] = &[
         kind: Kind::Report,
         question: "Build the Rust crates?",
         effect: "run `cargo build --locked` at the checkout root; a release install never needs this",
-    },
-    Step {
-        id: "cargo-bin-on-path",
-        layer: Layer::Contributor,
-        kind: Kind::Report,
-        question: "Put ~/.cargo/bin on PATH?",
-        effect: "add ~/.cargo/bin to PATH so the built binaries resolve; setup names the line, never edits the rc",
     },
     Step {
         id: "join",
@@ -818,6 +830,76 @@ fn step_gh_auth(rep: &mut Report) {
             rep.needs_human.push(message);
         }
     }
+}
+
+/// True when a PATH entry is cargo's bin dir, so a `cargo install` build
+/// resolves. Pure over the PATH value.
+fn cargo_bin_on_path(path: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(path).any(|d| d.ends_with(".cargo/bin"))
+}
+
+/// One prereq probe's answer: the pass line's detail, or the failure's.
+/// A plain enum: the crate's string-keyed results are shrink-only (R6),
+/// and the pass/fail pair here is not an error path.
+enum PrereqProbe {
+    Pass(String),
+    Fail(String),
+}
+
+/// One prereq result folded into the report: a pass rides `skipped`, a
+/// failure lands as a coded row plus its needs_human line, so the report's
+/// next action names the one command that fixes it.
+fn fold_prereq(rep: &mut Report, label: &str, probe: PrereqProbe, code: &'static str, fix: &str) {
+    match probe {
+        PrereqProbe::Pass(detail) => rep.skipped.push(format!("{label}: {detail}")),
+        PrereqProbe::Fail(detail) => {
+            let message = format!("{label}: {detail} - fix: {fix}");
+            rep.rows.push(row("needs_human", code, message.clone()));
+            rep.needs_human.push(message);
+        }
+    }
+}
+
+/// The prereq probes the gh-auth step does not carry: cargo's bin dir on
+/// PATH, uv, and the npx skills channel. Each failure lands as a coded row
+/// whose fix is the one command that resolves it; a pass rides `skipped`.
+fn step_prereqs(rep: &mut Report) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let cargo = if cargo_bin_on_path(&path) {
+        PrereqProbe::Pass("~/.cargo/bin is on PATH".to_string())
+    } else {
+        PrereqProbe::Fail("~/.cargo/bin is off PATH".to_string())
+    };
+    fold_prereq(
+        rep,
+        "cargo-bin",
+        cargo,
+        "cargo_bin_off_path",
+        "add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc",
+    );
+    fold_prereq(
+        rep,
+        "uv",
+        match crate::setup_detect::bounded_output(&["uv", "--version"]) {
+            Ok(v) => PrereqProbe::Pass(format!("uv is present ({})", v.trim())),
+            Err(detail) => PrereqProbe::Fail(detail),
+        },
+        "uv_missing",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    );
+    fold_prereq(
+        rep,
+        "npx-skills",
+        match crate::setup_detect::bounded_output(&["npx", "--version"]) {
+            Ok(v) => PrereqProbe::Pass(format!(
+                "the npx skills channel is ready (npx {})",
+                v.trim()
+            )),
+            Err(detail) => PrereqProbe::Fail(detail),
+        },
+        "skills_channel_missing",
+        "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+    );
 }
 
 /// The proposal half of the harness-wiring step: what the auto-wire command
@@ -2350,6 +2432,21 @@ fn prerequisite_lines() -> Vec<String> {
         )),
         Err(_) => rows.push("missing: git - fix: `brew install git`".into()),
     }
+    if !cargo_bin_on_path(&std::env::var_os("PATH").unwrap_or_default()) {
+        rows.push(
+            "missing: ~/.cargo/bin on PATH - fix: add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc"
+                .into(),
+        );
+    }
+    if crate::setup_detect::bounded_output(&["uv", "--version"]).is_err() {
+        rows.push("missing: uv - fix: `curl -LsSf https://astral.sh/uv/install.sh | sh`".into());
+    }
+    if crate::setup_detect::bounded_output(&["npx", "--version"]).is_err() {
+        rows.push(
+            "missing: Node.js (npx) - fix: `brew install node`, then `npx skills add fnodotdev/fno --skill tdd`"
+                .into(),
+        );
+    }
     match crate::digest_overlay::fno_agent_bin_auto() {
         None => rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into()),
         Some(agents) => {
@@ -3074,6 +3171,7 @@ pub fn run(tail: &[OsString]) -> i32 {
                 step_web_bridge_agent(&exe, &mut rep, &mut loaded)
             }
             (Layer::Global, "gh-auth") => step_gh_auth(&mut rep),
+            (Layer::Global, "prereqs") => step_prereqs(&mut rep),
             (Layer::Global, "concurrency-band") => step_concurrency_band(&exe, &mut rep),
             (Layer::Global, "accounts") => rep
                 .skipped
@@ -3123,16 +3221,6 @@ pub fn run(tail: &[OsString]) -> i32 {
                 "crates-build: run `cargo build --locked` at {}",
                 root.display()
             )),
-            (Layer::Contributor, "cargo-bin-on-path") => {
-                let on = std::env::var_os("PATH").unwrap_or_default();
-                let hit = std::env::split_paths(&on).any(|d| d.ends_with(".cargo/bin"));
-                rep.skipped.push(if hit {
-                    "cargo-bin-on-path: ~/.cargo/bin is on PATH".into()
-                } else {
-                    "cargo-bin-on-path: add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc"
-                        .into()
-                });
-            }
             _ => rep.skipped.push(format!("{}: no runner", step.id)),
         }
         let outcome = step_outcome(step.id, &rep.done[done_len..], &rep.skipped[skipped_len..]);

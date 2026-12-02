@@ -28,6 +28,7 @@ gh-cache	transport door: gh cache read
 harness-roster	door: harness roster read
 hook	door: hook plumbing transport
 intel	door: fno doctor intel shells here through resolve_binary
+journal-text	shell-only typed events reader; the target init hook calls it, no operator surface
 lead-rundown	table door under review_doors::dispatch; org JSON reader
 lead-shape	door: the org shape shell invokes the binary directly
 lead-state	door: the org shape shell and escalate's client invoke the binary directly
@@ -75,6 +76,7 @@ resume-receipt	door: resume receipt transport
 review-level	table door under review_doors::dispatch
 review-policy	table door under review_doors::dispatch
 revival-check	door: revival gate read; starts nothing
+runbook-cli	family door: the runbook receipt leaf behind fno do runbook, hidden like plan-cli
 sandbox-probe	door: calls the probe in process and owns the exit-85 refusal
 scoreboard	door: scoreboard read
 select-read	door: passthroughs invoke the binary directly

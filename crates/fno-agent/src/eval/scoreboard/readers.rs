@@ -424,16 +424,39 @@ pub(crate) fn graph_db_path() -> PathBuf {
 }
 
 /// The state-root files the fold reads beside the ledger: the live journal
-/// and its ephemeral sibling (`events.jsonl` + `.ephemeral`).
+/// and its ephemeral sibling (`events.jsonl` + `.ephemeral`), plus the
+/// agents-home journal pair where the mux appends `human_touch`, listed
+/// only when the files exist.
 pub(crate) fn events_paths(ledger_path: &Path) -> Vec<PathBuf> {
     let parent = ledger_path
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    vec![
+    let mut paths = vec![
         parent.join("events.jsonl"), // events-discipline:allow: a read-only path lister, not a journal writer
         parent.join("events.jsonl.ephemeral"), // events-discipline:allow: same lister, the ephemeral sibling
-    ]
+    ];
+    // The mux queues `human_touch` onto the agents journal the mail lane
+    // shares (`~/.fno/agents/events.jsonl.ephemeral`), and no global mirror
+    // carries it, so the fold reads that pair instead of the mux writing a
+    // second row. The pair joins the list only when the files exist: a
+    // missing journal contributes no rows, and the coverage array keeps
+    // its frozen shape (the scoreboard parity goldens replay with no
+    // agents home under the pin). Signature dedup folds a row present in
+    // both journals once. `from_env_opt` answers None in an undeclared
+    // test process, so such a test lists no agents journal rather than
+    // resolving the operator's live one.
+    if let Some(home) = crate::paths::AgentsHome::from_env_opt() {
+        let agents = home.events_jsonl();
+        let ephemeral = agents.with_extension("jsonl.ephemeral");
+        for journal in [agents, ephemeral] {
+            // events-discipline:allow: a read-only path lister, not a journal writer
+            if journal.exists() {
+                paths.push(journal);
+            }
+        }
+    }
+    paths
 }
 
 /// `(event["data"] or {})` as a borrowed map.
@@ -454,29 +477,5 @@ pub(crate) fn datetime_max() -> DateTime<Local> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Ported from the retired Python seam test: the optional survival
-    /// signal's graph read is a read-only reader. A corrupt store reads
-    /// empty with no stdout/stderr noise and no .bak left behind, where
-    /// the graph command's own reader copies a .bak and warns.
-    #[test]
-    fn a_corrupt_store_reads_empty_without_noise_or_backup() {
-        let dir = std::env::temp_dir().join(format!("scoreboard-readers-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("graph.db");
-        std::fs::write(&db, b"not sqlite").unwrap();
-
-        let nodes = read_graph_nodes(&db);
-        assert!(nodes.is_empty());
-        let bak: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains(".bak"))
-            .collect();
-        assert!(bak.is_empty(), "read-only reader left a backup file");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "readers_tests.rs"]
+mod tests;

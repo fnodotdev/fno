@@ -370,13 +370,13 @@ scripts/ops/sandbox-leak-probe.sh
 # shim's session records, the seeded daemon roster and the trust store all
 # land inside the world and nothing writes into a real .claude dir.
 scripts/ops/mux-demo-snapshot.sh
-# read-count-hook.sh and retire-unread-pass.sh derive the project memory
-# dir under $CLAUDE_CONFIG_DIR (or $HOME/.claude) the same way
+# read-count-hook.sh and the retire-unread-pass leg (hook/front/session_start.rs)
+# derive the project memory dir under $CLAUDE_CONFIG_DIR (or $HOME/.claude) the same way
 # decision_reach.rs writes auto memory there: the memory dir is Claude
 # Code's own per-project store that the harness itself reads, not
 # footnote state. The sidecar and the .archived/ dir live inside it.
 scripts/memory/read-count-hook.sh
-scripts/memory/retire-unread-pass.sh
+crates/fno-agent/src/runtime/hook/front/session_start.rs
 # install-journey.sh builds CLAUDE_CONFIG_DIR under a throwaway run home and
 # reads the plugin cache there to prove the wiring; it writes no fno state
 # into any real .claude dir.
@@ -485,6 +485,7 @@ scripts/diagnostics/guard-corpus-sweep.py
 scripts/release/hookagg.py
 scripts/ensure-global-dir.sh
 scripts/lib/config.sh
+scripts/lib/workflow-ready.sh
 scripts/lib/worktree-lifecycle.sh
 scripts/lib/worktree-manager.sh
 scripts/lint/no-invalid-events.sh
@@ -494,6 +495,22 @@ scripts/setup/archive-worktree.sh
 scripts/setup/setup-worktree.sh
 scripts/setup/worktree-create-hook.sh
 scripts/worktree-lifecycle.sh
+# Package-size test motion: these cfg(test) siblings build synthetic Claude
+# home fixtures (paths their parents built inline before the move).
+crates/fno-agent/src/backlog/plans_path_tests.rs
+crates/fno-agent/src/backlog/dispatch_resolve_tests.rs
+crates/fno-agent/src/backlog/decision_reach_tests.rs
+crates/fno-agent/src/backlog/autobrief_tests.rs
+crates/fno-agent/src/eval/eval_part4_tests.rs
+crates/fno-agent/src/runtime/resume_reroute_tests.rs
+crates/fno-agent/src/runtime/mail_cli/reply_tests.rs
+crates/fno-agent/src/runtime/scratch_tests.rs
+crates/fno-agent/src/runtime/orphans_tests.rs
+crates/fno-agent/src/runtime/signed_out_tail_tests.rs
+crates/fno-agent/src/runtime/session_start_bytes_tests.rs
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs
+crates/fno-agent/src/spawn/project_sandbox_tests.rs
+crates/fno-agent/src/spawn/spawn_promote_tests.rs
 EOF
 )
 

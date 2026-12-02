@@ -57,9 +57,39 @@ pub(super) struct Band {
 pub(super) struct MachineTree {
     /// The `other machines` toggle.
     pub(super) on: bool,
+    /// The band filter: `Some(host)` paints that machine's band alone.
+    /// `None` paints every band. Persisted in mux-view.json.
+    pub(super) machine_filter: Option<String>,
     bands: Vec<Band>,
     inflight: bool,
     last_read: Option<Instant>,
+}
+
+/// One press of the machine filter key, as a pure function so the cycle is
+/// testable without a View: all bands -> each host in band order -> all.
+/// A filter naming a host the newest read no longer carries falls back to
+/// all, the same reset the paint takes.
+pub(super) fn next_machine_filter(current: Option<&str>, hosts: &[String]) -> Option<String> {
+    match current {
+        None => hosts.first().cloned(),
+        Some(current) => hosts
+            .iter()
+            .position(|h| h == current)
+            .and_then(|p| hosts.get(p + 1))
+            .cloned(),
+    }
+}
+
+/// The bands that paint under the filter: the chosen host's alone, or all.
+/// A filter naming a host absent from `bands` paints all (never an empty
+/// sideline); the read arm (`apply`) clears such a stale value.
+pub(super) fn filtered_bands<'a>(bands: &'a [Band], filter: Option<&str>) -> Vec<&'a Band> {
+    match filter {
+        Some(host) if bands.iter().any(|b| b.host == host) => {
+            bands.iter().filter(|b| b.host == host).collect()
+        }
+        _ => bands.iter().collect(),
+    }
 }
 
 impl MachineTree {
@@ -67,8 +97,40 @@ impl MachineTree {
         let name = crate::view_store::EXPERIMENTAL_OTHER_MACHINES;
         Self {
             on: crate::view_store::load_experimental(name),
+            machine_filter: crate::view_store::load_machine_filter(),
             ..Self::default()
         }
+    }
+
+    /// One press of `@`: cycle the band filter and persist it. Inert with
+    /// the layer off, and the notice says why rather than pretending.
+    pub(super) fn cycle(view: &mut View) {
+        if !view.machine_tree.on {
+            view.set_notice("machine filter needs the other machines layer on".into());
+            return;
+        }
+        // Before the first fleet read lands the cycle knows no hosts; a
+        // press here would read as "back to all" and overwrite the persisted
+        // filter, so it waits instead.
+        if view.machine_tree.bands.is_empty() {
+            view.set_notice("machines: the fleet read has not landed yet".into());
+            return;
+        }
+        let hosts: Vec<String> = view
+            .machine_tree
+            .bands
+            .iter()
+            .map(|b| b.host.clone())
+            .collect();
+        let next = next_machine_filter(view.machine_tree.machine_filter.as_deref(), &hosts);
+        view.machine_tree.machine_filter = next;
+        crate::view_store::save_machine_filter(view.machine_tree.machine_filter.as_deref());
+        let word = view
+            .machine_tree
+            .machine_filter
+            .clone()
+            .unwrap_or_else(|| "all".into());
+        view.set_notice(format!("machines: {word}"));
     }
 
     pub(super) fn destinations(&self) -> Vec<String> {
@@ -154,11 +216,15 @@ pub(super) fn portal_twin<'a>(view: &'a View, remote: &RemoteRow) -> Option<&'a 
 }
 
 /// Turning the toggle off drops the bands at once, so no remote row outlives it.
+/// The band filter goes with it, on disk as well as in memory.
 pub(super) fn set_on(view: &mut View, on: bool) {
     view.machine_tree = MachineTree {
         on,
         ..MachineTree::default()
     };
+    if !on {
+        crate::view_store::save_machine_filter(None);
+    }
 }
 
 /// The off-loop read, single-flight, only while the toggle is on.
@@ -197,6 +263,18 @@ pub(super) fn apply(view: &mut View, read: Result<Value, String>) {
                 })
             });
             view.machine_tree.bands = fold(&map);
+            // A filter naming a host the newest read no longer carries
+            // resets to all bands: a vanished machine never leaves an
+            // empty sideline (the paint takes the same fallback).
+            let stale = view
+                .machine_tree
+                .machine_filter
+                .as_deref()
+                .is_some_and(|host| !view.machine_tree.bands.iter().any(|b| b.host == host));
+            if stale {
+                view.machine_tree.machine_filter = None;
+                crate::view_store::save_machine_filter(None);
+            }
             if let Some(l) = view.launcher.as_mut() {
                 l.machines = view
                     .remote_hosts
@@ -330,6 +408,7 @@ fn remote_row(seat: &Value, host: &str, needs_input: bool) -> AgentRow {
     // machine's own mux reading, forwarded verbatim, so the one typed parse
     // happens here and every other crate stays schema-agnostic.
     AgentRow {
+        guest_of: Vec::new(),
         name: address.clone(),
         harness: text(seat, "harness"),
         route: text(seat, "route"),
@@ -465,7 +544,7 @@ impl View {
             .map(|seat| twin_label(&seat.row.name))
             .collect();
         let (mut out, mut depths) = (Vec::new(), Vec::new());
-        for band in &tree.bands {
+        for band in filtered_bands(&tree.bands, tree.machine_filter.as_deref()) {
             let (rows, band_depths, states): (Vec<_>, Vec<_>, Vec<_>) = if band.local {
                 let (rows, d) = self.local_rows_with_depths();
                 let (rows, d): (Vec<_>, Vec<_>) = rows
@@ -631,5 +710,45 @@ mod tests {
         assert!(!bands[0].fresh);
         assert_eq!(bands.len(), 3);
         assert!(!bands[1].fresh, "a stale beat reads offline on its band");
+    }
+
+    // The band filter: one press moves all -> each host in band order ->
+    // all, a filter naming a vanished host falls back to all, and only the
+    // chosen band paints.
+    #[test]
+    fn machine_filter_cycles_all_then_each_host_then_all() {
+        let hosts = vec!["mac2".to_string(), "u".to_string()];
+        assert_eq!(next_machine_filter(None, &hosts).as_deref(), Some("mac2"));
+        assert_eq!(
+            next_machine_filter(Some("mac2"), &hosts).as_deref(),
+            Some("u")
+        );
+        assert_eq!(
+            next_machine_filter(Some("u"), &hosts),
+            None,
+            "past the last host reads all"
+        );
+        assert_eq!(
+            next_machine_filter(Some("gone"), &hosts),
+            None,
+            "a vanished host reads all"
+        );
+        assert_eq!(
+            next_machine_filter(Some("u"), &[]),
+            None,
+            "no hosts at all (the pre-read window) reads all"
+        );
+    }
+
+    #[test]
+    fn machine_filter_paints_one_band_and_a_stale_one_paints_all() {
+        let bands = fold(&fleet());
+        assert_eq!(bands.len(), 2);
+        let one = filtered_bands(&bands, Some("u"));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one.first().map(|b| b.host.as_str()), Some("u"));
+        let all = filtered_bands(&bands, Some("gone"));
+        assert_eq!(all.len(), 2, "a filter naming no band paints all");
+        assert_eq!(filtered_bands(&bands, None).len(), 2);
     }
 }

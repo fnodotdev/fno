@@ -1,5 +1,8 @@
 //! Wire protocol + socket lifecycle for the fno mux.
 //!
+//! The `homes` module carries the one class-home resolver both binaries
+//! share (std-only, no feature).
+//!
 //! Length-prefixed (u32 big-endian) JSON messages over a Unix socket at
 //! `~/.fno/mux/<session>.sock`. The socket dir is 0700 - it accepts keystrokes
 //! into your shell, so it is a security boundary. The socket bind claims the
@@ -40,6 +43,10 @@ pub mod vt_text;
 /// `feed` feature so a plain wire client never links chrono.
 #[cfg(feature = "feed")]
 pub mod feed;
+
+/// The one class-home resolver (cache/data/state precedence + platform
+/// defaults) both binaries share. std-only, so it needs no feature.
+pub mod homes;
 
 /// `#[serde(default = ...)]` helper for a field whose omitted default is `true`
 /// rather than serde's `bool` default of `false` (`PaneSplit.no_focus`).
@@ -444,9 +451,12 @@ fn default_true() -> bool {
 /// (serde default); floor stays 58.
 /// v134: `Command::NewSquad.project` and `SquadMeta.project` (serde default),
 /// the explicit project id a workspace was made for; floor stays 58.
-/// v135: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
+/// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
+/// the row as a guest while `squad` stays the one canonical home, plus
+/// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
+/// v136: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
 /// the desktop app's clickable command-block gutter; floor stays 58.
-pub const PROTO_VERSION: u32 = 135;
+pub const PROTO_VERSION: u32 = 136;
 
 /// The oldest wire version this build can speak. Bumps that only add commands or
 /// `#[serde(default)]` fields move `PROTO_VERSION`; a change to an existing
@@ -1213,6 +1223,13 @@ pub struct AgentRow {
     #[serde(skip)]
     pub remote: Option<RemoteRow>,
     pub squad: Option<u64>,
+    /// (v135) The squads showing this row as a GUEST: a display
+    /// reference rendered in a second workspace's sideline while `squad`
+    /// stays the one canonical home. Membership never moves and a guest key
+    /// is never a reap key. Empty (the default) serializes nothing, so an
+    /// ungued row is byte-identical to today's wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guest_of: Vec<u64>,
     pub name: String,
     /// (v63) The harness axis, verbatim from the registry row
     /// (`claude`, `codex`, ...). `None` for a bare pane. The lane-color
@@ -2163,6 +2180,22 @@ pub enum Command {
         #[serde(default)]
         measure: bool,
     },
+    /// (v135) Show a sideline row as a GUEST in a second workspace:
+    /// a display reference rendered in that workspace's section while
+    /// `AgentRow.squad` stays the one canonical home. A guest key is never a
+    /// reap key (reaping is structural, from tab trees). `key` is the row's
+    /// `reach_key()`. Idempotent; a key matching more than one live row
+    /// stores nothing and answers with a notice.
+    GuestAgent {
+        key: String,
+        squad: u64,
+    },
+    /// (v135) Remove a guest display reference: the undo of
+    /// [`Command::GuestAgent`].
+    UnguestAgent {
+        key: String,
+        squad: u64,
+    },
     /// Rename a sideline row's LABEL. Grammar-checked server-side before any
     /// subprocess; unknown/external/ambiguous rows refuse. Live rows too.
     RenameAgent {
@@ -2674,14 +2707,14 @@ pub struct Frame {
     /// `history_lines`. `default` keeps an older server's frames decoding.
     #[serde(default)]
     pub history_lines: u32,
-    /// (v135) The command blocks that touch this viewport, oldest first, as
+    /// (v136) The command blocks that touch this viewport, oldest first, as
     /// viewport rows. A client paints its gutter from these and picks one by
     /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockSpan>,
 }
 
-/// One command block's rows inside a [`Frame`] (v135). `top` and `bottom` are
+/// One command block's rows inside a [`Frame`] (v136). `top` and `bottom` are
 /// inclusive viewport rows, clamped into `0..rows`. They come from grid anchors
 /// that drift under reflow, so a client treats them as a paint hint and names
 /// the block by `seq` when it picks one.
@@ -3527,7 +3560,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 135);
+        assert_eq!(PROTO_VERSION, 136);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the
@@ -3646,6 +3679,33 @@ mod tests {
                       "badge":null,"reason":null,"exited":false}"#;
         let row: AgentRow = serde_json::from_str(older).unwrap();
         assert_eq!(row.subline, None, "missing subline key => None");
+
+        // (v135) `guest_of` rides the same additive path: a pre-v135
+        // row (no key) decodes to an empty list; an empty list stays off the
+        // wire so an ungued row is byte-identical to the pre-135 shape; a
+        // guested row round-trips losslessly with `squad` still the home.
+        let pre135 = r#"{"squad":2,"name":"bg","pane_id":null,
+                      "badge":null,"reason":null,"exited":false}"#;
+        let ungueed: AgentRow = serde_json::from_str(pre135).unwrap();
+        assert!(
+            ungueed.guest_of.is_empty(),
+            "a row without guests decodes to an empty list"
+        );
+        assert!(
+            !serde_json::to_string(&ungueed)
+                .unwrap()
+                .contains("guest_of"),
+            "an empty guest list stays off the wire"
+        );
+        let guested_wire = r#"{"squad":2,"name":"bg","pane_id":null,
+                      "badge":null,"reason":null,"exited":false,
+                      "guest_of":[5,9]}"#;
+        let guested: AgentRow = serde_json::from_str(guested_wire).unwrap();
+        assert_eq!(guested.guest_of, vec![5, 9]);
+        assert_eq!(guested.squad, Some(2), "squad stays the canonical home");
+        let back: AgentRow =
+            serde_json::from_str(&serde_json::to_string(&guested).unwrap()).unwrap();
+        assert_eq!(back, guested, "guest_of round-trips losslessly");
     }
 
     #[test]

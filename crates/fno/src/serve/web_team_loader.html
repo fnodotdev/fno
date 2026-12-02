@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>rundown</title></head>
+<body style="margin:0;background:#0f1214;color:#e3e8e4">
+<p id="fno-team-note" style="font:14px system-ui,sans-serif;padding:16px">loading the rundown</p>
+<script>
+// The rundown is a private file, so this shell holds none of it. It fetches
+// the page with this tab's token and writes it in place; the address bar
+// never carries the token.
+(async () => {
+  const note = document.getElementById("fno-team-note");
+  const token = window.fnoToken ? window.fnoToken() : "";
+  if (!token) { note.textContent = "no token in this tab; open the URL the bridge printed"; return; }
+  const u = new URL(location.href);
+  u.hash = "";
+  u.searchParams.set("t", token);
+  let res;
+  try { res = await fetch(u.href, {cache: "no-store"}); } catch (e) { note.textContent = "the rundown is not reachable: " + e.message; return; }
+  if (res.status === 401) {
+    if (window.fnoTokenRejected) window.fnoTokenRejected();
+    note.textContent = "token rejected; open the URL the bridge printed";
+    return;
+  }
+  const body = await res.text();
+  if (!res.ok) { note.textContent = body || "the bridge answered " + res.status; return; }
+  document.open();
+  document.write(body);
+  document.close();
+})();
+</script>
+</body></html>
