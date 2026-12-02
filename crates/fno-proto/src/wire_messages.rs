@@ -103,7 +103,7 @@ pub enum ClientMsg {
         pane: u64,
         dir: BlockDir,
     },
-    /// (v136) Select the block named by `seq` (the whole command + output span)
+    /// (v137) Select the block named by `seq` (the whole command + output span)
     /// and bring it into view, as a click on its gutter. A `seq` the pane no
     /// longer retains replies with a `Notice`.
     BlockPick {
@@ -201,6 +201,8 @@ pub enum ClientMsg {
     /// `request_id`. Structured values only - the message rides stdin at
     /// the spawn door, never an argv element.
     AgentLaunch(crate::agent_launch::AgentLaunchRequest),
+    /// (v136) The composer's one-shot `!` run: start, keys, move to a tab.
+    ShellRun(crate::shell_run::ShellRunRequest),
     PaneInput(pane_input::PaneInputRequest),
     /// (v132) The desktop app's chat composer reports a live draft on the
     /// pane its session shows in. The draft rides app-local state and only
@@ -487,6 +489,8 @@ pub enum ServerMsg {
     /// terminal state per request; a duplicate submission is answered with
     /// the SAME attempt, never a second spawn.
     AgentLaunch(crate::agent_launch::AgentLaunchUpdate),
+    /// (v136) Where a one-shot `!` run stands, sent only to its client.
+    ShellRun(crate::shell_run::ShellRunUpdate),
     // -- v41 (layout-api) control-command replies --
     /// Answer to [`ControlCommand::TabLs`].
     TabList {
