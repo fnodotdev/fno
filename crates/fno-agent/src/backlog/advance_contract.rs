@@ -255,8 +255,8 @@ fn file_expiry_recovery(id: &str) {
     };
     let text = format!(
         "node-liveness: the reconcile-pending sentinel for {id} expired without firing \
-         (its stub manifest never appeared) and was re-armed. Clear it with: re-run \
-         `fno backlog advance` on its merged blocker."
+         (its stub manifest never appeared) and was re-armed. Clear it with: {}.",
+        crate::backlog::node_liveness::RECONCILE_RECOVERY_RUN
     );
     let _ = crate::fleet_task::file_once(
         &store,
@@ -264,7 +264,7 @@ fn file_expiry_recovery(id: &str) {
         id,
         "",
         &text,
-        Some("re-run `fno backlog advance` on its merged blocker"),
+        Some(crate::backlog::node_liveness::RECONCILE_RECOVERY_RUN),
         Some(id),
     );
 }
