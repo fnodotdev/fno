@@ -155,13 +155,6 @@ fn order_cursor(home: &AgentsHome, slug: &str, pr: u64) -> i64 {
         .unwrap_or(0)
 }
 
-/// Fold one repo's reads into its clocks and deliver every alarm that is due.
-/// `open` is the set of PRs the pass may read, or None when the listing was
-/// unreadable: only a clean listing drops the clock of a PR that left the
-/// set. `sights` carries the comment sight for each clock-worthy PR; a PR
-/// with no entry had no readable sight this pass and starts no new clock.
-/// `recipients` is the routed session list from [`route_recipients`],
-/// not every live lead.
 /// The comment sight holds a PR the way a body hold does: no clock starts
 /// and an existing one drops while the order stands. A consumed order over
 /// a released row is a withdrawal, and that PR clocks again; the row is
@@ -209,6 +202,13 @@ fn sight_step(
     false
 }
 
+/// Fold one repo's reads into its clocks and deliver every alarm that is due.
+/// `open` is the set of PRs the pass may read, or None when the listing was
+/// unreadable: only a clean listing drops the clock of a PR that left the
+/// set. `sights` carries the comment sight for each clock-worthy PR; a PR
+/// with no entry had no readable sight this pass and starts no new clock.
+/// `recipients` is the routed session list from [`route_recipients`],
+/// not every live lead.
 pub(crate) fn run_repo(
     home: &AgentsHome,
     now: i64,
@@ -229,6 +229,9 @@ pub(crate) fn run_repo(
             let _ = std::fs::remove_file(&path);
             continue;
         }
+        let Some(sight) = sights.get(&read.pr) else {
+            continue;
+        };
         if sight_step(
             home,
             slug,
