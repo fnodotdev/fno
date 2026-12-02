@@ -316,7 +316,7 @@ fn ack_refuses_a_node_law_or_capture_ref_that_names_nothing() {
         ("law", "d-0000"),
         ("capture", "fu-0000"),
     ] {
-        let err = check_ref(kind, reference, &stores).unwrap_err();
+        let err = check_ref(kind, reference, &stores).unwrap_err().to_string();
         assert!(err.contains(reference), "{err}");
     }
 }

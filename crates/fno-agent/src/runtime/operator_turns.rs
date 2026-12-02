@@ -1204,15 +1204,23 @@ impl RefStores {
 /// Refuse a `node`, `law` or `capture` ref that names no record, so the
 /// ack cannot dispose a turn against a ref nothing resolves. An `answer`
 /// ref is free text (what the person said) and always passes.
-pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Result<(), String> {
+pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Result<(), RefError> {
     let found = match kind {
         "node" => crate::backlog::read_entries(&stores.graph)
-            .map_err(|e| format!("cannot read the node graph to check {reference:?}: {e}"))?
+            .map_err(|e| RefError::Unreadable {
+                store: "node graph",
+                reference: reference.to_string(),
+                detail: e.to_string(),
+            })?
             .iter()
             .any(|node| node.get("id").and_then(Value::as_str) == Some(reference)),
         "law" => {
             crate::backlog::decision_index::read_store_rows_raw(&stores.graph, &stores.decisions)
-                .map_err(|e| format!("cannot read the law store to check {reference:?}: {e}"))?
+                .map_err(|e| RefError::Unreadable {
+                    store: "law store",
+                    reference: reference.to_string(),
+                    detail: e.to_string(),
+                })?
                 .0
                 .iter()
                 .any(|row| {
@@ -1233,10 +1241,25 @@ pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Resu
     if found {
         Ok(())
     } else {
-        Err(format!(
-            "no {kind} named {reference:?}: --outcome {kind}:<ref> must name an existing {kind}"
-        ))
+        Err(RefError::Missing {
+            kind: kind.to_string(),
+            reference: reference.to_string(),
+        })
     }
+}
+
+/// Why an `--outcome` ref was refused. The `Display` text is what the
+/// operator reads, so it names the missing ref.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RefError {
+    #[error("no {kind} named {reference:?}: --outcome {kind}:<ref> must name an existing {kind}")]
+    Missing { kind: String, reference: String },
+    #[error("cannot read the {store} to check {reference:?}: {detail}")]
+    Unreadable {
+        store: &'static str,
+        reference: String,
+        detail: String,
+    },
 }
 
 /// The write behind `fno inbox user ack`. The kinds are law, capture, node
@@ -1270,7 +1293,7 @@ pub fn ack_turn(
             "invalid --outcome {outcome:?}. Must be nothing or {legal}"
         ));
     };
-    check_ref(&kind, &ref_part, &RefStores::machine())?;
+    check_ref(&kind, &ref_part, &RefStores::machine()).map_err(|e| e.to_string())?;
     let row = json!({
         "turn_id": turn_id,
         "ts": chrono::Utc::now().to_rfc3339(),
