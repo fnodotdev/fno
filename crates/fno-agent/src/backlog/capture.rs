@@ -676,6 +676,12 @@ fn find_item<'a>(text: &'a str, fu_id: &str) -> Option<regex::Captures<'a>> {
     None
 }
 
+/// True when the inbox or archive markdown at `path` lists item `fu_id`.
+/// A missing file lists nothing.
+pub(crate) fn item_listed(path: &Path, fu_id: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| find_item(&text, fu_id).is_some())
+}
+
 /// Pure: return `text` with the line whose item id is `fu_id` replaced by
 /// `new_line`. The caller holds the inbox lock around the read and the write,
 /// so the check-then-write is atomic (no TOCTOU).
@@ -1506,7 +1512,7 @@ fn tidy_pass(
 /// The capture-tier inbox path: the canonical resolver the triage port
 /// already carries (config pin, parking-lot unification, vault/legacy
 /// fallbacks).
-fn inbox_path() -> PathBuf {
+pub(crate) fn inbox_path() -> PathBuf {
     super::triage::inbox_markdown_path().unwrap_or_else(|| {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))

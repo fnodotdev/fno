@@ -1184,6 +1184,61 @@ pub fn run_ack(args: &[String]) -> i32 {
     }
 }
 
+/// The stores a `node`, `law` or `capture` ref is checked against.
+pub struct RefStores {
+    pub graph: PathBuf,
+    pub decisions: PathBuf,
+    pub inbox: PathBuf,
+}
+
+impl RefStores {
+    fn machine() -> Self {
+        Self {
+            graph: crate::backlog::graph_get::default_graph_path(),
+            decisions: crate::backlog::decision_index::default_state_path("decisions.jsonl"),
+            inbox: crate::backlog::capture::inbox_path(),
+        }
+    }
+}
+
+/// Refuse a `node`, `law` or `capture` ref that names no record, so the
+/// ack cannot dispose a turn against a ref nothing resolves. An `answer`
+/// ref is free text (what the person said) and always passes.
+pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Result<(), String> {
+    let found = match kind {
+        "node" => crate::backlog::read_entries(&stores.graph)
+            .map_err(|e| format!("cannot read the node graph to check {reference:?}: {e}"))?
+            .iter()
+            .any(|node| node.get("id").and_then(Value::as_str) == Some(reference)),
+        "law" => {
+            crate::backlog::decision_index::read_store_rows_raw(&stores.graph, &stores.decisions)
+                .map_err(|e| format!("cannot read the law store to check {reference:?}: {e}"))?
+                .0
+                .iter()
+                .any(|row| {
+                    row.get("_event_type").and_then(Value::as_str) == Some("operator_decision")
+                        && row
+                            .get("decision_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.eq_ignore_ascii_case(reference))
+                })
+        }
+        "capture" => {
+            let archive = stores.inbox.with_file_name("inbox-archive.md");
+            crate::backlog::capture::item_listed(&stores.inbox, reference)
+                || crate::backlog::capture::item_listed(&archive, reference)
+        }
+        _ => true,
+    };
+    if found {
+        Ok(())
+    } else {
+        Err(format!(
+            "no {kind} named {reference:?}: --outcome {kind}:<ref> must name an existing {kind}"
+        ))
+    }
+}
+
 /// The write behind `fno inbox user ack`. The kinds are law, capture, node
 /// and answer; `nothing` stands alone. An answer ack also records one
 /// `user_ask_answered` row in the machine question index, which is what the
@@ -1215,6 +1270,7 @@ pub fn ack_turn(
             "invalid --outcome {outcome:?}. Must be nothing or {legal}"
         ));
     };
+    check_ref(&kind, &ref_part, &RefStores::machine())?;
     let row = json!({
         "turn_id": turn_id,
         "ts": chrono::Utc::now().to_rfc3339(),
