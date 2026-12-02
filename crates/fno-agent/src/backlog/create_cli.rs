@@ -636,7 +636,11 @@ pub(crate) fn mint_node_id(
     let prefix = super::settings::resolved_node_id_prefix()
         .map_err(|e| format!("node id mint refused: {e}"))?;
     if super::settings::node_id_sequential() {
-        return mint_sequential_node_id(existing, &prefix).map_err(|e| e.to_string());
+        // Sequential ids also join the pool, so the pool holds every id this
+        // binary minted whichever mode minted it.
+        let minted = mint_sequential_node_id(existing, &prefix).map_err(|e| e.to_string())?;
+        record_id_tombstone(&minted);
+        return Ok(minted);
     }
     let width = super::settings::node_id_hex_width();
     let archive_ids = archived_id_pool();
@@ -962,6 +966,25 @@ fn record_id_tombstone(id: &str) {
 
 fn record_id_tombstone_in(dir: &Path, id: &str) {
     let (home, _legacy) = id_tombstone_paths(dir);
+    let Some(parent) = home.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        eprintln!("fno-agent: id-tombstone dir missing for {id}");
+        return;
+    }
+    // The read-modify-write holds the pool's lock. Without it, two mints that
+    // each read the pool before either wrote drop one id on the second rename.
+    let _lock = match crate::graph_store::BoundedLock::acquire(
+        &home,
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    ) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("fno-agent: id-tombstone lock failed for {id}: {e}");
+            return;
+        }
+    };
     let mut ids = load_id_tombstones_in(dir);
     let inserted = ids.insert(id.to_string());
     if !inserted {
@@ -971,19 +994,15 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
         eprintln!("fno-agent: id-tombstone serialize failed for {id}");
         return;
     };
-    let Some(parent) = home.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        eprintln!("fno-agent: id-tombstone dir missing for {id}");
-        return;
-    }
-    // Write-then-rename so a crash mid-write never truncates the pool.
-    let tmp = PathBuf::from(format!("{}.tmp", home.display()));
+    // Write-then-rename so a crash mid-write never truncates the pool. The
+    // temp name carries the pid: a shared name lets two writers interleave
+    // bytes into one file before the rename.
+    let tmp = home.with_extension(format!("json.tmp.{}", std::process::id()));
     if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &home).is_ok() {
         return;
     }
-    let _ = std::fs::write(&home, &body);
+    std::fs::remove_file(&tmp).ok();
+    std::fs::write(&home, &body).ok();
 }
 
 /// Every id a plan frontmatter names in the configured plans dir:
