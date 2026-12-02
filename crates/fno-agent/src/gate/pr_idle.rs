@@ -196,7 +196,7 @@ fn sight_step(
         }
     }
     if !consumed || sight.row_live {
-        let _ = std::fs::remove_file(path);
+        std::fs::remove_file(path).ok();
         return true;
     }
     false
