@@ -512,6 +512,10 @@ fn retry_on_conflict<T>(
     loop {
         match attempt() {
             Err(StoreError::Conflict | StoreError::LockTimeout(..)) if tries < attempts => {
+                eprintln!(
+                    "pr bind: the graph moved under the write; retrying (try {} of {attempts})",
+                    tries + 1
+                );
                 std::thread::sleep(Duration::from_millis(50 * tries as u64));
                 tries += 1;
             }
