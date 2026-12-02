@@ -40,14 +40,16 @@ fn a_failed_send_leaves_a_measurable_event_row() {
     let row = rows
         .iter()
         .filter_map(|r| serde_json::from_str::<Value>(&r.line).ok())
-        .find(|l| l["type"] == "operator_notice_failed")
+        .find(|l| l.pointer("/type").and_then(|v| v.as_str()) == Some("operator_notice_failed"))
         .expect("the row names the event type");
     assert_eq!(
-        row["data"]["title"], "lead beat missed",
+        row.pointer("/data/title").and_then(|v| v.as_str()),
+        Some("lead beat missed"),
         "the row carries the notice title: {row}"
     );
     assert_eq!(
-        row["data"]["error"], "dispatch refused",
+        row.pointer("/data/error").and_then(|v| v.as_str()),
+        Some("dispatch refused"),
         "the row carries the refusal text: {row}"
     );
 }
