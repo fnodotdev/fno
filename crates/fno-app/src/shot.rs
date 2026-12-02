@@ -578,7 +578,7 @@ fn server_alpha(window_id: u32) -> Option<f64> {
 async fn capture_raised(
     cx: &mut gpui::AsyncApp,
     handle: &gpui::WindowHandle<crate::window::Root>,
-    w: *mut objc::runtime::Object,
+    w: *mut AnyObject,
     out: &std::path::Path,
 ) -> i32 {
     // SAFETY: setter on the window this process owns.
