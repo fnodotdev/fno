@@ -301,6 +301,40 @@ fn ac14_err_empty_answer_ref_refuses_and_writes_nothing() {
     );
 }
 
+/// An ack names a node, law or capture that exists. A ref that names none
+/// is refused, and the refusal names the missing ref.
+#[test]
+fn ack_refuses_a_node_law_or_capture_ref_that_names_nothing() {
+    let dir = tmp_dir("ref-missing");
+    let stores = RefStores {
+        graph: dir.join("graph.json"),
+        decisions: dir.join("decisions.jsonl"),
+        inbox: dir.join("inbox.md"),
+    };
+    for (kind, reference) in [
+        ("node", "x-0000"),
+        ("law", "d-0000"),
+        ("capture", "fu-0000"),
+    ] {
+        let err = check_ref(kind, reference, &stores).unwrap_err().to_string();
+        assert!(err.contains(reference), "{err}");
+    }
+}
+
+#[test]
+fn ack_accepts_a_capture_ref_the_inbox_lists() {
+    let dir = tmp_dir("ref-capture");
+    let inbox = dir.join("inbox.md");
+    std::fs::write(&inbox, "- [ ] fu-abc1 - tighten the ack\n").unwrap();
+    let stores = RefStores {
+        graph: dir.join("graph.json"),
+        decisions: dir.join("decisions.jsonl"),
+        inbox,
+    };
+    assert!(check_ref("capture", "fu-abc1", &stores).is_ok());
+    assert!(check_ref("capture", "fu-zzzz", &stores).is_err());
+}
+
 /// AC3-ERR: a bad `--since` date or `--top` count refuses with exit 2
 /// before any read.
 #[test]
