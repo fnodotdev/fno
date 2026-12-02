@@ -18,7 +18,12 @@ readme = "README.md"
 keywords = ["pty", "agent", "supervisor", "terminal", "cli"]
 categories = ["command-line-utilities", "development-tools", "asynchronous"]
 publish = true
-include = ["build.rs", "codegen/**", "src/**", "assets/**", "Cargo.toml", "README.md", "LICENSE*"]
+# exclude-only (include and exclude do not combine: cargo ignores exclude
+# when include is set). Test code ships no bytes: every excluded path is
+# reached only through #[cfg(test)] declarations (module-graph audited), so
+# the packaged non-test build never reads them. Inline test modules live in
+# sibling *_tests.rs files by the same rule (test motion, docs/rust-style.md).
+exclude = ["tests/**", "examples/**", "clippy.toml", "Cargo.lock", "src/**/*_tests.rs", "src/**/tests.rs", "src/**/tests/**"]
 
 [lib]
 name = "fno_agent"

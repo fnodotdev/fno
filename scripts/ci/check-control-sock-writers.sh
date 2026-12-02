@@ -26,6 +26,9 @@ scan() {
     local rel="${file#"$root"/}" allowed=0
     for a in "${ALLOWED[@]}"; do [[ "$rel" == "$a" ]] && allowed=1; done
     [[ $allowed -eq 1 ]] && continue
+    # Test siblings exercise the attach primitives by name; only production
+    # callers must route through the adapter.
+    [[ "$rel" == *_tests.rs ]] && continue
     local lines
     lines="$(grep -nE "$TOKENS" "$file" | grep -vE '^[0-9]+:[[:space:]]*//' || true)"
     [[ -n "$lines" ]] && hits+="$(printf '%s\n' "$lines" | sed "s|^|  $rel:|")"$'\n'
@@ -50,6 +53,9 @@ if [[ "${1:-}" == "--self-test" ]]; then
     echo "self-test: the canary caller must fail" >&2
     exit 1
   fi
+  rm "$tmp/crates/x/src/b.rs"
+  printf 'fn t() { let _ = attach_for_frames(V, r, &req); }\n' > "$tmp/crates/x/src/b_tests.rs"
+  scan "$tmp" >/dev/null || { echo "self-test: a test sibling must pass" >&2; exit 1; }
   echo "check-control-sock-writers: self-test ok"
   exit 0
 fi
