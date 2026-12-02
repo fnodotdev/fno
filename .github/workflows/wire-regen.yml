@@ -69,13 +69,16 @@ jobs:
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          if git diff --quiet; then
+          # Staged first: a new wire type emits a new .ts file, which neither
+          # `git diff` nor `commit -a` sees while it is untracked.
+          git add -A -- crates/fno-proto/schema crates/fno/Cargo.lock crates/fno-agent/Cargo.lock crates/fno-app/Cargo.lock crates/fno-proto/Cargo.lock
+          if git diff --cached --quiet; then
             echo "wire-derived files already match"
             exit 0
           fi
           git config user.name "fno-wire-regen"
           git config user.email "fno-wire-regen@users.noreply.github.com"
-          git commit -am "chore(proto): regenerate wire-derived files"
+          git commit -m "chore(proto): regenerate wire-derived files"
           # Plain push: a head that moved meanwhile refuses it, and the next
           # synchronize run regenerates against the new head.
           git push origin "HEAD:refs/heads/$HEAD_REF"
