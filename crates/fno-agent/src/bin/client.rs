@@ -13,9 +13,7 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
-use fno_agent::spawn::pane_origin::{
-    apply_pane_origin_default, caller_pane_id, seatable_caller_pane,
-};
+use fno_agent::spawn::pane_origin::{apply_pane_origin_default, seatable_caller_pane};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -853,9 +851,17 @@ fn run_client_spawn(
     if let Some(code) = relay_client_spawn(home, args, params, agent_name, substrate, lease) {
         return Some(code);
     }
+    // A relay checked for the host it picked. Every other lane is born here.
+    if substrate == "bg" {
+        if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
+        {
+            eprintln!("{refusal}");
+            return Some(2);
+        }
+    }
     // A DEFAULT never opens a view: a bare spawn is a paneless thread,
     // inside a mux or out. Only an explicit placement flag opens
-    // anything, and it opens through place_thread_portal_after_spawn.
+    // anything, and it opens through spawn_portal::place_after_birth.
     if substrate == "pane" {
         // 4a-G2: the `pane` substrate (the default) is mux-hosted, and
         // the pane spine answers every harness arm itself - the Python
@@ -891,8 +897,8 @@ fn run_client_spawn(
         // A placement failure never recolors the spawn verdict: the
         // receipt is the truth, the worker is live, and a nonzero here
         // reads as spawn failure to a retrying caller - a duplicate.
-        if let Err(detail) = place_thread_portal_after_spawn(params, agent_name) {
-            eprintln!("{detail}");
+        if let Some(line) = fno_agent::spawn_portal::place_after_birth(params, agent_name, None) {
+            eprintln!("{line}");
         }
     }
     Some(code)
@@ -931,8 +937,8 @@ fn admit_client_spawn(
     if substrate == "thread" {
         substrate = "bg".to_string();
     }
-    if let Err(message) = validate_spawn_placement(params, &substrate) {
-        eprintln!("{message}");
+    if let Err(refusal) = fno_agent::spawn_portal::admit(params, &substrate) {
+        eprintln!("{refusal}");
         return Err(2);
     }
     // Trust preflight: refuse an untrusted claude workspace before the
@@ -955,6 +961,7 @@ fn admit_client_spawn(
     if lease.promotion.is_none() {
         fno_agent::spawn_promote::raw_role_pair_gate(params)?;
     }
+
     Ok(substrate)
 }
 
@@ -1031,6 +1038,14 @@ fn relay_client_spawn(
         }
     };
     let t = target?;
+    if substrate == "bg" {
+        if let Err(refusal) =
+            fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
+        {
+            eprintln!("{refusal}");
+            return Some(2);
+        }
+    }
     let strip = if substrate == "pane" {
         fno_agent::spawn_place::PANE_STRIP
     } else {
@@ -1045,18 +1060,20 @@ fn relay_client_spawn(
         if was_pinned { "" } else { " (least-loaded)" }
     );
     let code = fno_agent::spawn_remote::run(&tail);
-    if code == 0 && substrate == "bg" {
-        if let Err(detail) = place_thread_portal_after_spawn(params, agent_name) {
-            eprintln!("{detail}");
-        }
-    }
-    // The receipt's last line names the host: a lead reading the
-    // tail sees where the spawn went without scrolling.
+    // The receipt's tail names the host, and the portal under it: a lead
+    // reading the tail sees where the spawn went without scrolling.
     eprintln!(
         "{}",
         fno_agent::spawn_place::receipt_line(&t.host, how, code)
     );
     fno_agent::spawn_promote::settle(lease.promotion.as_ref(), code, agent_name);
+    if code == 0 && substrate == "bg" {
+        if let Some(line) =
+            fno_agent::spawn_portal::place_after_birth(params, agent_name, Some(&t.host))
+        {
+            eprintln!("{line}");
+        }
+    }
     Some(code)
 }
 
@@ -1265,8 +1282,10 @@ impl DaemonReply<'_> {
         // portal places here, after the receipt, exactly as the
         // client-side lanes do.
         if let Some(place_params) = self.thread_portal_params {
-            if let Err(detail) = place_thread_portal_after_spawn(place_params, self.agent_name) {
-                eprintln!("{detail}");
+            if let Some(line) =
+                fno_agent::spawn_portal::place_after_birth(place_params, self.agent_name, None)
+            {
+                eprintln!("{line}");
             }
         }
         0
@@ -1364,72 +1383,6 @@ fn report_call_failure(command: &str, agent_name: &str, home: &AgentsHome, e: &C
     1
 }
 
-fn validate_spawn_placement(params: &Value, substrate: &str) -> Result<(), String> {
-    // R1: one typed read of the placement block at this boundary. A
-    // field of an unexpected JSON type lands on None, the same answer a
-    // misspelled or absent key gave the string-key reads this replaces.
-    #[derive(serde::Deserialize, Default)]
-    struct PlacementParams {
-        squad: Option<String>,
-        split: Option<String>,
-        at: Option<String>,
-        tab: Option<String>,
-        portal: Option<u8>,
-        portal_new: Option<bool>,
-    }
-    let p: PlacementParams = serde_json::from_value(params.clone()).unwrap_or_default();
-    let squad = p.squad.as_deref();
-    let split = p.split.as_deref();
-    let at = p.at.as_deref();
-    let tab = p.tab.as_deref();
-    let portal = p.portal;
-    let portal_new = p.portal_new == Some(true);
-
-    if squad.is_some_and(|name| name.trim().is_empty()) {
-        return Err("--workspace/-s needs a nonblank workspace name".into());
-    }
-    // A portal is the pane a thread hosts: the placement flags are
-    // legal for a thread WHEN --portal names it (an index, or `new` where
-    // the server picks the index), refused for a bare thread where they
-    // mean nothing. Mirrors Python's placement_refusal, the one contract
-    // both runtimes read; the portal's 0-255 range is enforced at the
-    // parse arm, so a bad index never reaches this check.
-    if (portal.is_some() || portal_new) && substrate != "bg" {
-        return Err(
-            "--portal applies only to the thread lane; a pane hosts its \
-             own geometry and headless hosts no session at all"
-                .into(),
-        );
-    }
-    if at.is_some() && substrate == "bg" {
-        return Err("--at needs --as pane (a thread has no calling pane)".into());
-    }
-    let placement_requested = squad.is_some() || split.is_some() || at.is_some() || tab.is_some();
-    if placement_requested && substrate == "bg" && portal.is_none() && !portal_new {
-        return Err("--workspace/-s, --split/-x, and --tab on the \
-             thread lane need --portal N|new: a thread hosts no pane until a portal \
-             opens one, so the placement has nothing to place"
-            .into());
-    }
-    if placement_requested && portal.is_none() && !portal_new && substrate != "pane" {
-        return Err(
-            "--workspace/-s, --split/-x, --at, and --tab apply only to the pane lane \
-             (thread/headless have no pane geometry)"
-                .into(),
-        );
-    }
-    if split.is_some_and(|direction| !matches!(direction, "left" | "right" | "up" | "down")) {
-        return Err(format!(
-            "--split/-x must be left, right, up, or down (got {:?})",
-            split.unwrap_or_default()
-        ));
-    }
-    if tab.is_some_and(|selector| selector.trim().is_empty()) {
-        return Err("--tab needs a nonblank selector or pane-group name".into());
-    }
-    Ok(())
-}
-
 fn effective_spawn_message(message: &str, substrate: &str) -> String {
     if substrate == "pane" {
         message.to_owned()
@@ -1452,113 +1405,6 @@ fn effective_spawn_message(message: &str, substrate: &str) -> String {
 /// - no resolvable / unknown provider: stderr usage error + exit 2.
 ///
 /// Returns `Some(exit_code)` when handled client-side, `None` to fall through.
-/// One-call portal placement on the Rust lanes, the twin of the
-/// Python `thread_portal.place_thread_portal`: a thread spawn with
-/// `--portal` ends with the portal open, through the same `fno mux thread`
-/// reach a manual second command would type. The worker is already live, so
-/// a placement failure is reported AFTER the spawn receipt and never
-/// un-spawns anyone; the exit code stays the spawn's, because a nonzero
-/// here reads as spawn failure to a retrying caller - a duplicate worker.
-fn place_thread_portal_after_spawn(params: &Value, name: &str) -> Result<(), String> {
-    // R1: the portal pick rides one typed read, the twin of the
-    // validator's placement struct.
-    #[derive(serde::Deserialize, Default)]
-    struct PortalParams {
-        portal: Option<u8>,
-        portal_new: Option<bool>,
-    }
-    let p: PortalParams = serde_json::from_value(params.clone()).unwrap_or_default();
-    let portal = p.portal;
-    let portal_new = p.portal_new == Some(true);
-    if portal.is_none() && !portal_new {
-        return Ok(());
-    }
-    // The word --portal named: an index, or `new` for the server-picked
-    // next free one. The literal forwards; this caller never computes an
-    // index from a render (portals.md's repoint race).
-    let portal_word = portal
-        .map(|p| p.to_string())
-        .unwrap_or_else(|| "new".into());
-    // `--from current` names the calling pane: resolve it HERE, where
-    // FNO_PANE still names the pane the spawn ran inside, and ride the
-    // plain `--at` anchor the server splits beside. The literal never
-    // forwards - the thread door has no calling pane to resolve it with.
-    let mut from_current = false;
-    if params.get("from").and_then(Value::as_str).map(str::trim) == Some("current") {
-        from_current = true;
-    }
-    let mut args = vec![
-        "mux".to_string(),
-        "thread".to_string(),
-        name.to_string(),
-        "--portal".to_string(),
-        portal_word.clone(),
-    ];
-    for (flag, key) in [
-        ("--workspace", "squad"),
-        ("--split", "split"),
-        ("--at", "at"),
-        ("--tab", "tab"),
-        ("--from", "from"),
-    ] {
-        if from_current && key == "from" {
-            continue;
-        }
-        if let Some(v) = params.get(key).and_then(|v| v.as_str()) {
-            if !v.is_empty() {
-                args.push(flag.to_string());
-                args.push(v.to_string());
-            }
-        }
-    }
-    if from_current {
-        let fno_pane = caller_pane_id();
-        match fno_pane {
-            Some(pane) => {
-                args.push("--at".to_string());
-                args.push(pane.to_string());
-            }
-            None => {
-                return Err(format!(
-                    "--from current needs a calling pane; run the spawn \
-                     inside a mux pane (FNO_PANE unset) or name the cell: \
-                     `--from portal N` / `--from <worker>`"
-                ));
-            }
-        }
-    }
-    let out = std::process::Command::new(fno_agent::scrape::fno_bin())
-        .args(&args)
-        .output()
-        .map_err(|e| {
-            format!(
-                "portal {portal_word} placement failed: {e} (the worker is live; \
-                 place it with 'fno mux thread {name} --portal {portal_word}')"
-            )
-        })?;
-    if !out.status.success() {
-        let raw = if out.stderr.is_empty() {
-            &out.stdout
-        } else {
-            &out.stderr
-        };
-        let detail = String::from_utf8_lossy(raw).trim().to_string();
-        let detail = if detail.is_empty() {
-            "no output".to_string()
-        } else {
-            detail
-        };
-        return Err(format!(
-            "portal {portal_word} placement failed: {detail} (the worker is live; \
-             place it with 'fno mux thread {name} --portal {portal_word}')"
-        ));
-    }
-    if !out.stdout.is_empty() {
-        print!("{}", String::from_utf8_lossy(&out.stdout));
-    }
-    Ok(())
-}
-
 fn maybe_run_spawn(
     home: &AgentsHome,
     params: &Value,
@@ -3735,7 +3581,7 @@ fn parse_axis_flag(
         // The portal placement trio, same spellings the mux
         // thread command uses. Parsed here so the default Rust runtime
         // accepts what the help advertises; the placement itself runs
-        // after the spawn receipt (place_thread_portal_after_spawn).
+        // after the spawn receipt (spawn_portal::place_after_birth).
         "--portal" => {
             let raw = str_arg(it, "--portal")?;
             match raw.as_str().and_then(|s| s.parse::<u8>().ok()) {
@@ -3794,8 +3640,8 @@ fn parse_seat_flag(
     match a {
         // The named cell a split halves (spawn only): `portal N`, a
         // worker name, or `current`. `current` stays literal here: the
-        // placement layer resolves it from FNO_PANE when the spawn ran
-        // inside a pane. Every other command's `--from` is promote's
+        // pane spine and the mux thread door each resolve it from FNO_PANE
+        // when the spawn ran inside a pane. Every other command's `--from` is promote's
         // resume pointer below.
         "--from" if command == "spawn" => {
             params.insert("from".into(), str_arg(it, "--from")?);
