@@ -404,6 +404,8 @@ const INTERNAL_TARGET: &[Node] = &[
     command("state-cli", &["state-cli"], "The state family's CLI."),
     command("stub-manifest", &["stub-manifest"], "The stub-manifest surface."),
     command("plan-cli", &["plan-cli"], "The plan document CLI."),
+    command("runbook-cli", &["runbook-cli"], "The runbook receipt door behind fno do runbook."),
+    command("journal-text", &["journal-text"], "The typed events reader the init hook calls."),
     command("executor-route", &["executor-route"], "Resolve a task's executor."),
     command("surface-check", &["surface-check"], "The plan surface check validate-plan.sh reads."),
     command("style-check", &["style-check"], "The house style check."),

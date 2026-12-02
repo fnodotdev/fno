@@ -151,8 +151,6 @@ tests/py/unit/test_product_qualification_manifest.py	1
 tests/py/unit/test_resolve_executor_emit.py	1
 tests/release/plugin-install-proof.sh	1
 tests/skills/test_term_workspace_contract.sh	1
-tests/smoke-megatron-e2e.sh	1
 tests/smoke-target-shim.sh	4
 tests/smoke/repro_wake_resume_go.sh	1
-tests/target-preflight/test-init-location-gate.sh	1
 tests/target/test_handoff_ledger_record.sh	1
