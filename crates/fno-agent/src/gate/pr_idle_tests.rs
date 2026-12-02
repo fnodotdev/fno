@@ -31,13 +31,25 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
         *phones.borrow_mut() += 1;
         true
     };
+    let sights: HashMap<u64, Sight> = reads
+        .iter()
+        .map(|read| {
+            (
+                read.pr,
+                Sight {
+                    order_id: None,
+                    row_live: false,
+                },
+            )
+        })
+        .collect();
     run_repo(
         home,
         now,
         "o/r",
         Some(open),
         reads,
-        &HashMap::new(),
+        &sights,
         &["lead-a".to_string()],
         &mut deliver,
         &mut phone,
