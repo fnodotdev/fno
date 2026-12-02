@@ -466,7 +466,7 @@ fn an_upsert_over_a_seeded_row_keeps_the_seed_and_substrate() {
 }
 
 #[test]
-fn an_upsert_over_a_seedless_row_stays_seedless() {
+fn a_refresh_wins_the_seed_when_the_birth_recorded_none() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("registry.json");
     let born = fixture_entry("2026-12-02T20:00:00Z");
@@ -477,7 +477,7 @@ fn an_upsert_over_a_seedless_row_stays_seedless() {
     let reg = crate::state::load_registry(&path).unwrap();
     assert_eq!(
         reg.entries.first().and_then(|r| r.spawn_payload.as_deref()),
-        None,
-        "the refresh mint owns the field when the birth recorded none"
+        Some("stale"),
+        "the carry preserves only a birth-recorded seed; a seedless birth keeps the refresh's own value"
     );
 }
