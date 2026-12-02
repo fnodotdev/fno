@@ -619,10 +619,13 @@ pub const DEFAULT_BLUEPRINT_FLOOR: &str = "high";
 pub const PREMISE_QUESTION_TAG: &str = "premise-question";
 
 /// The node tag that marks work only the user can perform - the founder
-/// records the take, the founder ships the form. Set with
+/// records the take, the founder ships the form, and a credential or
+/// secret only the user can mint or set gates the work (a PAT, an
+/// environment secret). Set with
 /// `fno backlog update <id> tags+=user-only`. The dispatch router refuses
-/// the node, so the lead check-in's blueprint reading offers it as no start,
-/// target-ready, plan-ready or pick line; the offer kept coming back because
+/// the node and the selection guard drops it, so the lead check-in's
+/// blueprint reading offers it as no start, target-ready, plan-ready or
+/// pick line and `next` never picks it; the offer kept coming back because
 /// nothing told the beat the task was the user's (lead-cf20 retro, w10
 /// 01:51:30).
 pub const USER_ONLY_TAG: &str = "user-only";
@@ -1306,6 +1309,14 @@ pub(crate) fn selection_guards(
 ) -> Option<String> {
     if let Some(hold) = dispatch_hold_verdict(entry, by_id) {
         return Some(hold.guard_reason);
+    }
+    // A user-only tag refuses here for the same reason the lifecycle table
+    // refuses it: the work is only the user's (a credential or secret gate
+    // included), so the pick, ready, the drain and the board carry no
+    // dispatchable shape for it. A missing or malformed tags array reads
+    // untagged, per this cascade's fail-open contract.
+    if has_user_only(entry) {
+        return Some("user-only".to_string());
     }
     // An --audience ask filed audience? on purpose: the who is undecided,
     // so the node holds from dispatch until an audience is set. Unset is
