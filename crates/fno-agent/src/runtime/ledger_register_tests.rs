@@ -318,6 +318,47 @@ fn pr_url_for_uses_the_loose_origin_regex_first() {
 }
 
 #[test]
+fn mirror_origin_stamps_the_mirror_slug_never_the_canonical_name() {
+    let https = "https://github.com/fnodotdev/fno-workshop.git";
+    let ssh = "git@github.com:fnodotdev/fno-workshop.git";
+    assert_eq!(
+        slug_from_remote(https),
+        Some("fnodotdev/fno-workshop".into())
+    );
+    assert_eq!(slug_from_remote(ssh), Some("fnodotdev/fno-workshop".into()));
+    // The ledger stamp builds the PR url from the checkout origin's slug, so
+    // reconcile reads that same url back on the repo the PR lives on.
+    let dir = TempDir::new().unwrap();
+    assert_eq!(
+        pr_url_for(dir.path(), Some(4800), https),
+        Some("https://github.com/fnodotdev/fno-workshop/pull/4800".to_string())
+    );
+    // The shared builders round-trip the mirror slug: what the bind step
+    // stamps, the readers parse back unchanged, with no canonical rewrite.
+    let built = crate::backlog::pr_link::pr_url_from_slug("fnodotdev/fno-workshop", 4800);
+    assert_eq!(
+        crate::backlog::pr_link::repo_slug_from_url(Some(&built)),
+        Some("fnodotdev/fno-workshop".to_string())
+    );
+    // The checkout resolver answers the origin remote before any gh-side
+    // resolution, so a mirror-origin checkout never resolves to another repo.
+    let repo = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .expect("git")
+    };
+    assert!(run(&["init", "-q"]).success());
+    assert!(run(&["remote", "add", "origin", https]).success());
+    assert_eq!(
+        crate::backlog::pr_link::resolve_current_repo_slug(repo.path().to_str()),
+        Some("fnodotdev/fno-workshop".to_string())
+    );
+}
+
+#[test]
 fn started_row_lands_and_terminal_supersedes_it() {
     let dir = TempDir::new().unwrap();
     let ledger = dir.path().join("ledger.json");
