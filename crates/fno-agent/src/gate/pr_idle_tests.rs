@@ -59,10 +59,12 @@ fn sighted_pass(
     phones: &RefCell<u32>,
 ) {
     let mut deliver = |argv: &[String], _: &str| {
-        if argv.len() >= 3 && argv[1] == "backlog" && argv[2] == "decide" {
+        if argv.get(1).map(String::as_str) == Some("backlog")
+            && argv.get(2).map(String::as_str) == Some("decide")
+        {
             decides.borrow_mut().push(argv.to_vec());
-        } else {
-            mails.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        } else if let (Some(from), Some(to)) = (argv.get(8), argv.get(9)) {
+            mails.borrow_mut().push((from.clone(), to.clone()));
         }
         (0, "accepted-new-turn".into(), String::new())
     };
@@ -324,8 +326,17 @@ fn a_comment_order_holds_the_alarm_until_its_row_releases() {
     {
         let decides = decides.borrow();
         assert_eq!(decides.len(), 1, "the hold records exactly once");
-        assert_eq!(decides[0][3], "pr-hold:o/r#7", "the hold names the PR");
-        assert!(decides[0][4].starts_with("do not merge this pull request"));
+        let call = decides.first().expect("one decide call");
+        assert_eq!(
+            call.get(3).map(String::as_str),
+            Some("pr-hold:o/r#7"),
+            "the hold names the PR"
+        );
+        assert!(
+            call.get(4)
+                .is_some_and(|s| s.starts_with("do not merge this pull request")),
+            "the decision carries the order words"
+        );
     }
     assert!(mails.borrow().is_empty(), "a comment-held PR sends no mail");
     assert_eq!(*phones.borrow(), 0, "a comment-held PR phones nobody");

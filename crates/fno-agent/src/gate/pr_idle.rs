@@ -162,6 +162,53 @@ fn order_cursor(home: &AgentsHome, slug: &str, pr: u64) -> i64 {
 /// with no entry had no readable sight this pass and starts no new clock.
 /// `recipients` is the routed session list from [`route_recipients`],
 /// not every live lead.
+/// The comment sight holds a PR the way a body hold does: no clock starts
+/// and an existing one drops while the order stands. A consumed order over
+/// a released row is a withdrawal, and that PR clocks again; the row is
+/// the withdrawal signal, never the comment text a stale thread keeps
+/// forever. A PR with no sight keeps what it has: no new clock starts, the
+/// same arm an unreadable status answer takes. Returns true when the pass
+/// must skip this PR: the sight holds it.
+fn sight_step(
+    home: &AgentsHome,
+    slug: &str,
+    read: &Read,
+    sight: &Sight,
+    path: &std::path::Path,
+    runner: crate::burn_watch::Runner<'_>,
+    first_error: &mut Option<String>,
+) -> bool {
+    let Some(order_id) = sight.order_id else {
+        // Fetched clean: the clock runs.
+        return false;
+    };
+    let mut cursor = order_cursor(home, slug, read.pr);
+    let consumed = order_id <= cursor;
+    if !consumed {
+        if !sight.row_live {
+            if let Some(e) = record_comment_hold(&mut *runner, slug, read.pr, order_id) {
+                first_error.get_or_insert(e);
+            }
+        }
+        cursor = order_id;
+        if let Err(e) = state::write_json_atomic(
+            &order_file(home, slug, read.pr),
+            &OrderCursor {
+                hold_comment_id: cursor,
+            },
+        )
+        .map_err(|e| e.to_string())
+        {
+            first_error.get_or_insert(e);
+        }
+    }
+    if !consumed || sight.row_live {
+        let _ = std::fs::remove_file(path);
+        return true;
+    }
+    false
+}
+
 pub(crate) fn run_repo(
     home: &AgentsHome,
     now: i64,
@@ -182,45 +229,16 @@ pub(crate) fn run_repo(
             let _ = std::fs::remove_file(&path);
             continue;
         }
-        // The comment sight holds the PR the way a body hold does: no clock
-        // starts and an existing one drops while the order stands. A
-        // consumed order over a released row is a withdrawal, and that PR
-        // clocks again below; the row is the withdrawal signal, never the
-        // comment text a stale thread keeps forever. A PR with no sight
-        // keeps what it has: no new clock starts, the same arm an
-        // unreadable status answer takes.
-        let Some(sight) = sights.get(&read.pr) else {
+        if sight_step(
+            home,
+            slug,
+            read,
+            sight,
+            &path,
+            &mut *runner,
+            &mut first_error,
+        ) {
             continue;
-        };
-        match sight.order_id {
-            // Fetched clean: the clock runs.
-            None => {}
-            Some(id) => {
-                let mut cursor = order_cursor(home, slug, read.pr);
-                let consumed = id <= cursor;
-                if !consumed {
-                    if !sight.row_live {
-                        if let Some(e) = record_comment_hold(&mut *runner, slug, read.pr, id) {
-                            first_error.get_or_insert(e);
-                        }
-                    }
-                    cursor = id;
-                    if let Err(e) = state::write_json_atomic(
-                        &order_file(home, slug, read.pr),
-                        &OrderCursor {
-                            hold_comment_id: cursor,
-                        },
-                    )
-                    .map_err(|e| e.to_string())
-                    {
-                        first_error.get_or_insert(e);
-                    }
-                }
-                if !consumed || sight.row_live {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                }
-            }
         }
         let mut seen: Seen = std::fs::read(&path)
             .ok()
