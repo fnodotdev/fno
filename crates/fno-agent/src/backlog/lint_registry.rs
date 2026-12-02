@@ -476,8 +476,15 @@ fn declared_row_names() -> Result<Vec<String>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let value: Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let Value::Array(rows) = value else {
-        return Err(format!("{}: registry is not a row array", path.display()));
+    // The door returns the document object with its rows under `agents`; a
+    // legacy file may still be a bare row array.
+    let rows = match value {
+        Value::Array(rows) => rows,
+        Value::Object(mut document) => match document.remove("agents") {
+            Some(Value::Array(rows)) => rows,
+            _ => return Err(format!("{}: no agents row array", path.display())),
+        },
+        _ => return Err(format!("{}: registry is not a row array", path.display())),
     };
     let mut names: Vec<String> = Vec::new();
     if let Some(Value::Object(map)) = rows.first() {
