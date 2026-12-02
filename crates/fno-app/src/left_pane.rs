@@ -2212,7 +2212,7 @@ mod tests {
         });
         let mut board = Board::default();
         let none = fno::backlog_model::Inputs::default();
-        board.record(Ok(fleet), Err("no questions".into()), &none, 1, &[]);
+        board.record(Ok(fleet), Err("no questions".into()), None, &none, 1, &[]);
         let rows = rows(
             &layout,
             &board,

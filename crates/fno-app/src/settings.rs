@@ -766,8 +766,8 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
     // The rows scroll under the panel's height: a line cut at the foot
     // says so until the list reaches its end.
     let more = state.page.is_none()
-        && state.scroll.max_offset().height > px(0.0)
-        && -state.scroll.offset().y + px(1.0) < state.scroll.max_offset().height;
+        && state.scroll.max_offset().y > px(0.0)
+        && -state.scroll.offset().y + px(1.0) < state.scroll.max_offset().y;
     let panel = div()
         .id("settings-panel")
         .flex()
