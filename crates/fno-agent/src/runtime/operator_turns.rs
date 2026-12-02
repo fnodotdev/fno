@@ -1023,7 +1023,16 @@ fn run_all_asks(
     }
     for row in &rows {
         let state = row.get("state").and_then(Value::as_str).unwrap_or("");
-        let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+        // The boards clear an id-echo name to their unnamed-session label;
+        // this audit line keeps the CLI's id fallback so the column never
+        // reads blank.
+        let name = match row.get("name").and_then(Value::as_str) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => {
+                let sid = row.get("session_id").and_then(Value::as_str).unwrap_or("");
+                sid.get(0..8).unwrap_or(sid).to_string()
+            }
+        };
         let typed = excerpt(row.get("typed_text").and_then(Value::as_str).unwrap_or(""));
         let reply = excerpt(
             row.get("reply_excerpt")
