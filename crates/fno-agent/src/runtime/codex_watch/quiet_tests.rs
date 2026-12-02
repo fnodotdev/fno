@@ -324,7 +324,13 @@ fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
         run(&home).unwrap();
     }
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
-    let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(
+        events.contains("quiet_worker_recovery"),
+        "the pass reached the recover arm: {events}"
+    );
     assert_eq!(
         events.matches("quiet_worker_error").count(),
         1,
