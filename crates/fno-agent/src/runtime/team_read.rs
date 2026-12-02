@@ -373,6 +373,7 @@ pub(crate) fn beat_ages_at(cwd: Option<&Path>) -> std::collections::BTreeMap<Str
             .and_then(|r| r.pointer("/ts"))
             .and_then(Value::as_str)
             .and_then(crate::tick_ledger::parse_rfc3339_unix)
+            .and_then(|t| i64::try_from(t).ok())
         {
             out.insert(team.scope.clone(), now - ts);
         }
