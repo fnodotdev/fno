@@ -27,13 +27,17 @@ if [[ -f "$_CBD_LIB_DIR/cargo-build-dir.sh" ]]; then
     # shellcheck source=/dev/null
     source "$_CBD_LIB_DIR/cargo-build-dir.sh"
 fi
+if [[ -f "$_CBD_LIB_DIR/git-common-dir.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$_CBD_LIB_DIR/git-common-dir.sh"
+fi
 
 INPUT=$(cat)
 WORKTREE_PATH=$(printf '%s' "$INPUT" | jq -r '.worktree_path // empty' 2>/dev/null || echo "")
 
 [[ -n "$WORKTREE_PATH" ]] || exit 0
 
-MAIN_REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's/\/.git$//')
+MAIN_REPO=$(fno_git_common_dir | sed 's/\/.git$//')
 
 log_event() {
     local action="$1" extra="${2:-}"

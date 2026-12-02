@@ -58,7 +58,19 @@ fi
 # Resolve repo name from the canonical checkout rather than hardcoding so
 # this script is portable to other repos via user-global wiring (see
 # .claude/rules/worktrees.md for the recipe).
-MAIN_REPO="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's|/\.git$||')"
+#
+# The one shared git-common-dir reader (see scripts/lib/git-common-dir.sh):
+# the flagged inline read broke on git under 2.31, which echoes the flag
+# back as stdout's first line. A missing lib degrades to the
+# not-in-a-repo exit below.
+_GCD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/git-common-dir.sh"
+if [[ -f "$_GCD_LIB" ]]; then
+    # shellcheck source=../lib/git-common-dir.sh
+    source "$_GCD_LIB"
+else
+    fno_git_common_dir() { :; }
+fi
+MAIN_REPO="$(fno_git_common_dir | sed 's|/\.git$||')"
 [ -n "$MAIN_REPO" ] || { echo "WorktreeCreate hook: not in a git repo" >&2; exit 1; }
 REPO_NAME="$(basename "$MAIN_REPO")"
 
