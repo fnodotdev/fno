@@ -469,22 +469,27 @@ fn live_field_coverage(
 /// leg read its dataclass `fields()`; the row keys are the same surface.
 /// The read goes through the registry door: once the table imports the
 /// registry, the path is a fence directory and a plain file read fails on it.
-fn declared_row_names() -> Result<Vec<String>, String> {
+fn declared_row_names() -> std::io::Result<Vec<String>> {
+    let invalid = |detail: String| std::io::Error::new(std::io::ErrorKind::InvalidData, detail);
     let home = AgentsHome::from_env();
     let path = home.registry_json();
-    let text = crate::runtime::registry_read::registry_text(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = crate::runtime::registry_read::registry_text(&path)?;
     let value: Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     // The door returns the document object with its rows under `agents`; a
     // legacy file may still be a bare row array.
     let rows = match value {
         Value::Array(rows) => rows,
         Value::Object(mut document) => match document.remove("agents") {
             Some(Value::Array(rows)) => rows,
-            _ => return Err(format!("{}: no agents row array", path.display())),
+            _ => return Err(invalid(format!("{}: no agents row array", path.display()))),
         },
-        _ => return Err(format!("{}: registry is not a row array", path.display())),
+        _ => {
+            return Err(invalid(format!(
+                "{}: registry is not a row array",
+                path.display()
+            )))
+        }
     };
     let mut names: Vec<String> = Vec::new();
     if let Some(Value::Object(map)) = rows.first() {
