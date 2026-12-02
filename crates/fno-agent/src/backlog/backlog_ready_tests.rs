@@ -60,6 +60,56 @@ fn a_user_only_tag_refuses_dispatch_before_the_declared_command() {
     assert!(effective_command(&clean).is_ok(), "untagged rows route");
 }
 
+/// The same tag holds the dispatch selection: a tagged ready row drops
+/// from the pick (next, ready, the drain and the board all read this
+/// cascade) with the tag as the reason, and an untagged sibling survives.
+#[test]
+fn a_user_only_tag_drops_the_pick_and_names_the_reason() {
+    let now = parse_iso_str("2026-12-02T00:00:00Z").expect("the fixed now parses");
+    let row = |id: &str, tags: serde_json::Value| {
+        serde_json::json!({
+            "id": id,
+            "status": "ready",
+            "difficulty": "medium",
+            "tags": tags,
+            "created_at": "2026-12-01T00:00:00Z",
+        })
+    };
+    let tagged = row("x-cred", json!(["user-only"]));
+    let plain = row("x-plain", json!([]));
+    let held = std::collections::BTreeMap::new();
+    assert_eq!(
+        selection_guards(&tagged, &std::collections::BTreeMap::new(), now, 21, &held),
+        Some("user-only".to_string()),
+        "the tag is the drop reason"
+    );
+    let entries = vec![tagged, plain];
+    let opts = ReadyOpts {
+        now_ms: now,
+        staleness_days: Some(21),
+        ..ReadyOpts::default()
+    };
+    let reply = select(&entries, &opts).expect("the selection answers");
+    let ids: Vec<&str> = reply
+        .rows
+        .iter()
+        .filter_map(|r| r.get("id"))
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["x-plain"],
+        "the tagged row never prints as a pick"
+    );
+    let drop = reply
+        .drops
+        .iter()
+        .find(|d| d.id == "x-cred")
+        .expect("the drop names the tagged row");
+    assert_eq!(drop.filter, "selection-guard", "{drop:?}");
+    assert_eq!(drop.reason, "user-only", "{drop:?}");
+}
+
 /// A plan doc whose frontmatter reads `status: draft` reads the design
 /// rung, so the lifecycle table routes the node to blueprint instead of
 /// refusing `plan rung "unreadable"` - the lead's re-plan door.
