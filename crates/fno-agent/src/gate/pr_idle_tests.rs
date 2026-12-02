@@ -381,8 +381,9 @@ fn a_comment_order_holds_the_alarm_until_its_row_releases() {
         &mails,
         &phones,
     );
-    assert!(
-        decides.borrow().is_empty(),
+    assert_eq!(
+        decides.borrow().len(),
+        1,
         "the stale order re-records nothing"
     );
     assert_eq!(mails.borrow().len(), 1, "the withdrawn PR alarms at 2h");
@@ -409,6 +410,11 @@ fn a_comment_order_holds_the_alarm_until_its_row_releases() {
         &mails,
         &phones,
     );
+    assert_eq!(
+        decides.borrow().len(),
+        2,
+        "the newer order re-records the hold"
+    );
     let cursor: OrderCursor =
         serde_json::from_slice(&std::fs::read(&order_file(&home, "o/r", 7)).unwrap()).unwrap();
     assert_eq!(cursor.hold_comment_id, 950, "the newer order is consumed");
@@ -417,7 +423,7 @@ fn a_comment_order_holds_the_alarm_until_its_row_releases() {
         "the clock drops on the new order"
     );
     assert!(
-        mails.borrow().is_empty() && *phones.borrow() == 0,
-        "the re-held PR sends nothing"
+        mails.borrow().len() == 1 && *phones.borrow() == 1,
+        "the re-held PR adds no alarm of its own"
     );
 }
