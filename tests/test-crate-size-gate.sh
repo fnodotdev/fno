@@ -7,7 +7,9 @@
 #   1. under the gate        -> exit 0, ok line names the crate
 #   2. over the gate         -> nonzero exit, refuse names crate AND size
 #   3. in the warn band      -> exit 0, warning line present (>=90%)
-#   4. .crate missing        -> nonzero exit, refuse names the expected path
+#   4. env build dir         -> CARGO_BUILD_BUILD_DIR layout found
+#   5. sharded cargo home    -> CARGO_HOME/build/<2-char>/<hash>/package/ found
+#   6. .crate missing        -> nonzero exit, refuse names every searched layout
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,11 +66,33 @@ else
   fail "warn band warns (rc=$RC): $OUT"
 fi
 
-# 4. missing .crate after a dry run: layout moved; refuse loud
+# 4. fno's env override: classic path absent, CARGO_BUILD_BUILD_DIR holds it
 rm -f "$CRATE_PATH"
-OUT="$(run_gate 2>&1)"; RC=$?
-if [ "$RC" -ne 0 ] && grep -q "refuse: no packaged .crate" <<<"$OUT"; then
-  pass "missing .crate refuses loud"
+mkdir -p "$TMP/bd/package"
+head -c 1048576 /dev/zero > "$TMP/bd/package/fno-mail-0.9.9-test.crate"
+OUT="$(CARGO_BUILD_BUILD_DIR="$TMP/bd" bash "$GATE" fno-mail "$CRATE_DIR" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q "ok: fno-mail 0.9.9-test" <<<"$OUT"; then
+  pass "CARGO_BUILD_BUILD_DIR layout found"
+else
+  fail "CARGO_BUILD_BUILD_DIR layout (rc=$RC): $OUT"
+fi
+
+# 5. the .cargo/config.toml layout: CARGO_HOME/build/<2-char>/<hash>/package/
+mkdir -p "$TMP/ch/build/be/ea1de9388c8dc1/package"
+head -c 9437184 /dev/zero > "$TMP/ch/build/be/ea1de9388c8dc1/package/fno-mail-0.9.9-test.crate"
+OUT="$(env -u CARGO_BUILD_BUILD_DIR CARGO_HOME="$TMP/ch" bash "$GATE" fno-mail "$CRATE_DIR" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q "::warning::fno-mail" <<<"$OUT"; then
+  pass "CARGO_HOME sharded build layout found (warn band)"
+else
+  fail "CARGO_HOME sharded layout (rc=$RC): $OUT"
+fi
+
+# 6. missing .crate in every layout: refuse loud, naming all searched roots
+rm -f "$TMP/ch/build/be/ea1de9388c8dc1/package/fno-mail-0.9.9-test.crate"
+OUT="$(env -u CARGO_BUILD_BUILD_DIR -u CARGO_HOME bash "$GATE" fno-mail "$CRATE_DIR" 2>&1)"; RC=$?
+if [ "$RC" -ne 0 ] && grep -q "refuse: no packaged .crate for fno-mail 0.9.9-test" <<<"$OUT" \
+  && grep -q "build/\*/\*/package" <<<"$OUT"; then
+  pass "missing .crate refuses loud, naming every searched layout"
 else
   fail "missing .crate refuses (rc=$RC): $OUT"
 fi

@@ -8,8 +8,16 @@
 # caught on the PR instead of stranding the change at release.
 #
 # Usage: check-crate-size.sh <crate-name> <crate-dir>
-#   <crate-dir> holds the manifest; cargo packages to
-#   <crate-dir>/target/package/<crate-name>-<version>.crate.
+#   <crate-dir> holds the manifest. The packaged .crate is searched in the
+#   layouts cargo actually writes:
+#     1. <crate-dir>/target/package/           (classic, no build-dir config)
+#     2. $CARGO_BUILD_BUILD_DIR/package/       (fno's own env override)
+#     3. $CARGO_HOME/build/*/*/package/        (this repo's .cargo/config.toml
+#        redirects the build dir outside the checkout:
+#        build-dir = "{cargo-cache-home}/build/{workspace-path-hash}",
+#        and cargo shards the hash into a two-char prefix dir). Several
+#        hashes can exist on a long-lived machine, so the newest match wins.
+#   A CI runner holds exactly one; a fresh checkout at a moved path holds none.
 set -euo pipefail
 
 # 9.5 MiB in bytes: half a MiB of headroom under the crates.io 10 MiB cap.
@@ -22,13 +30,30 @@ name="${1:?usage: check-crate-size.sh <crate-name> <crate-dir>}"
 dir="${2:?usage: check-crate-size.sh <crate-name> <crate-dir>}"
 
 ver="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "$dir/Cargo.toml")"
-crate_path="$dir/target/package/$name-$ver.crate"
 
 # The dry run already succeeded when this runs, so a missing .crate means the
-# packaging layout moved and the gate read nothing. Refuse loud rather than
-# pass a gate that verified nothing.
+# gate looked in every layout cargo writes and found nothing. Refuse loud
+# rather than pass a gate that verified nothing.
+crate_path="$dir/target/package/$name-$ver.crate"
+if [ ! -s "$crate_path" ] && [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
+  candidate="$CARGO_BUILD_BUILD_DIR/package/$name-$ver.crate"
+  [ -s "$candidate" ] && crate_path="$candidate"
+fi
 if [ ! -s "$crate_path" ]; then
-  echo "refuse: no packaged .crate at $crate_path; cargo publish --dry-run must leave it there" >&2
+  cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  found=""
+  for candidate in "$cargo_home"/build/*/*/package/"$name-$ver.crate"; do
+    [ -s "$candidate" ] || continue
+    if [ -z "$found" ] || [ "$candidate" -nt "$found" ]; then found="$candidate"; fi
+  done
+  [ -n "$found" ] && crate_path="$found"
+fi
+if [ ! -s "$crate_path" ]; then
+  echo "refuse: no packaged .crate for $name $ver in any cargo layout:" >&2
+  echo "  $dir/target/package/$name-$ver.crate" >&2
+  [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && echo "  $CARGO_BUILD_BUILD_DIR/package/$name-$ver.crate" >&2
+  echo "  ${CARGO_HOME:-$HOME/.cargo}/build/*/*/package/$name-$ver.crate" >&2
+  echo "  cargo publish --dry-run must leave the .crate in one of them" >&2
   exit 1
 fi
 
