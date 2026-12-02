@@ -251,3 +251,26 @@ fn a_user_action_node_without_a_runbook_path_refuses() {
     // A plain node without the marker: never gated.
     assert!(refuse_unrunbooked_user_node("internal refactor", Some("no marker"), none).is_ok());
 }
+
+#[test]
+fn concurrent_tombstone_records_keep_every_id() {
+    // Eight writers, ten ids each, on one state dir. Each write reads the
+    // pool, so an unlocked read-modify-write would drop ids on contention.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let writers: Vec<_> = (0..8)
+        .map(|t| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for i in 0..10 {
+                    record_id_tombstone_in(&root, &format!("x-{t:x}{i:03}"));
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let loaded = load_id_tombstones_in(dir.path());
+    assert_eq!(loaded.len(), 80, "every concurrent id survives: {loaded:?}");
+}
