@@ -1,12 +1,11 @@
 
 # Auto-Merge (Opt-In)
 
-Automatically merge a PR after external review passes. Off by default. Identical behavior across target and megawalk.
+Automatically merge a PR after external review passes. Off by default.
 
 ## One-Sentence Pitch Per Skill
 
 - **target** - merge a single feature branch after review, no manual step required
-- **megawalk** - walk-away multi-feature loop: each task ships and merges before the next begins
 
 ## Enable via Settings
 

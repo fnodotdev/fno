@@ -188,16 +188,23 @@ config:
 
 Codex's P1s land on the `GET /pulls/{N}/comments` review-comments endpoint, which `gh pr view --json comments` does NOT return (verified in practice: inline comments are invisible to the GraphQL read). Read 4 fetches that endpoint (`--paginate`, concatenated pages parsed as a JSON stream) on the promise/backstop path only - quiet fires do not pay the extra API call.
 
-- **A finding** is a root comment (`in_reply_to_id == null`) authored by a required bot whose body carries a blocking severity badge:
-  - codex: `![P1 Badge]` / `badge/P1-` -> P1 blocking; P2/P3 advisory
-  - gemini: `![critical]` / `![high]` / `*-priority.svg` -> critical|high blocking; medium|low advisory
-  - Unparseable severity -> advisory, never blocking (under-blocking is the only safe failure; the agent cannot edit a bot's comment and PR history is the post-hoc audit).
-- **Addressed** = the finding's thread has a non-bot reply AND (a commit landed after the finding's `created_at` OR a non-bot reply body contains `wontfix:`, case-insensitive). A commit alone never clears a P1 (anti-gaming); a bot's own reply is not an ack. Commit timestamps come from `gh pr view --json commits` (`committedDate`), fetched only when a blocking candidate exists.
+- **A finding** is a root comment (`in_reply_to_id == null`) from a reviewer the gate collects:
+  - an app bot in the required+optional union whose body carries a recognized badge - any level, not only blocking:
+  - codex: `![P1 Badge]` / `badge/P1-` -> P1, `![P2 Badge]` / `badge/P2-` -> P2, `![P3 Badge]` / `badge/P3-` -> P3
+  - gemini: `![critical]` / `![high]` / `![medium]` / `![low]` and the `*-priority.svg` forms -> critical|high|medium|low
+  - a human: a login that is none of the PR author, a `[bot]`-suffix login, a lane identity. Any root comment collects
+  - a configured lane identity (`review.peer_identity` / `review.bot_identity`) - any root comment collects
+  - Unparseable severity on a bot comment -> no finding (bot chatter never gates). A body with no badge from a human or lane identity is a `comment` finding and gates.
+- **Addressed** = the finding's thread has a non-bot reply AND one of the two clears:
+  - a commit landed after the finding's `created_at`
+  - a non-bot reply body contains `wontfix:`, case-insensitive
+
+  A commit alone never clears a P1 (anti-gaming). A bot's own reply is not an ack. Commit timestamps come from the REST commits endpoint (`committedDate`). The fetch runs only on a PR with a finding candidate.
 - **Block message** names the gap: `PR #N: chatgpt-codex-connector[bot] P1 at src/x.rs:42 unaddressed (reply in-thread or wontfix:)`.
 - **Fingerprint**: Read 4's newest comment timestamp folds into the fingerprint's 4th component, so a late inline finding (codex posts inline findings minutes after its review summary) advances the fingerprint - the session re-blocks rather than terminating `NoProgress`, and a fire that saw a clean PR before the finding arrived cannot have already terminated on stale data.
 - **Failure**: a Read 4 / commits-read failure fails closed exactly like Reads 1-3 - block with the read named (`pulls_comments` / `pr_commits`), retry next fire.
 
-The matching writer lives in `/fno:ship pr check`: it replies in-thread (`in_reply_to`) per blocking finding - fix replies name the commit, declines carry `wontfix:`. Without that writer the gate is unsatisfiable. A PR addressed with zero in-thread replies cannot pass this gate.
+The matching writer lives in `/fno:ship pr check`: it replies in-thread (`in_reply_to`) per finding - fix replies name the commit, declines carry `wontfix:`. Without that writer the gate is unsatisfiable. A PR addressed with zero in-thread replies cannot pass this gate.
 
 ### TerminationReason enum
 

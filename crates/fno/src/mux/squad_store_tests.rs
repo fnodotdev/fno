@@ -476,6 +476,7 @@ fn hostile_drops_rows() {
         version: STORE_VERSION,
         generations: Default::default(),
         squads: vec![StoredSquad {
+            guests: Vec::new(),
             project: None,
             thread_pins: Vec::new(),
             name: "w".into(),
@@ -685,6 +686,7 @@ fn load_repair_rows() {
         generations: Default::default(),
         squads: vec![
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: String::new(),
@@ -697,6 +699,7 @@ fn load_repair_rows() {
                 active_tab: None,
             },
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "oss".into(),
@@ -733,6 +736,7 @@ fn load_repair_rows() {
         generations: Default::default(),
         squads: vec![
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "oss".into(),
@@ -745,6 +749,7 @@ fn load_repair_rows() {
                 active_tab: None,
             },
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: String::new(),
@@ -775,6 +780,7 @@ fn load_repair_rows() {
         generations: Default::default(),
         squads: vec![
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "oss".into(),
@@ -787,6 +793,7 @@ fn load_repair_rows() {
                 active_tab: None,
             },
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "oss".into(),
@@ -1388,6 +1395,7 @@ fn collapse_rows() {
         next_pane_id: 0,
         squads: vec![
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "f[no]".into(),
@@ -1400,6 +1408,7 @@ fn collapse_rows() {
                 active_tab: None,
             },
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "fno".into(),
@@ -1445,6 +1454,7 @@ fn collapse_rows() {
         next_pane_id: 0,
         squads: vec![
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "one".into(),
@@ -1457,6 +1467,7 @@ fn collapse_rows() {
                 active_tab: None,
             },
             StoredSquad {
+                guests: Vec::new(),
                 project: None,
                 thread_pins: Vec::new(),
                 name: "two".into(),
@@ -1706,6 +1717,7 @@ fn prune_predicate_matrix() {
     let exists = |p: &str| p == "/alive";
 
     let squad = |name: &str, key: &str, origins: &[&str], members: &[&str]| StoredSquad {
+        guests: Vec::new(),
         project: None,
         thread_pins: Vec::new(),
         name: name.into(),
@@ -1910,6 +1922,7 @@ fn a_workspace_project_id_survives_a_topology_upsert() {
         key: String::new(),
         origins: vec!["/foot".into()],
         members: Vec::new(),
+        guests: Vec::new(),
         tab_trees: Vec::new(),
         active_tab: None,
         project: Some("foot".into()),
@@ -1949,4 +1962,29 @@ fn stamp_parser_matches_a_known_epoch() {
         parse_stamp_epoch("2024-02-29T00:00:00Z"),
         Some(1_709_164_800)
     );
+}
+
+#[test]
+fn shot_pin_squad_needs_every_origin_under_a_pin_dir() {
+    let squad = |origins: &[&str]| StoredSquad {
+        guests: Vec::new(),
+        project: None,
+        thread_pins: Vec::new(),
+        name: String::new(),
+        key: String::new(),
+        origins: origins.iter().map(|s| (*s).to_string()).collect(),
+        members: Vec::new(),
+        created_at: String::new(),
+        tab_specs: Vec::new(),
+        tab_trees: Vec::new(),
+        active_tab: None,
+    };
+    assert!(is_shot_pin_squad(&squad(&["/var/T/fno-shot-pin-47612"])));
+    assert!(is_shot_pin_squad(&squad(&["/var/T/fno-shot-pin-1/demo"])));
+    assert!(!is_shot_pin_squad(&squad(&[])));
+    assert!(!is_shot_pin_squad(&squad(&["/Users/bb16"])));
+    assert!(!is_shot_pin_squad(&squad(&[
+        "/var/T/fno-shot-pin-1",
+        "/tmp"
+    ])));
 }

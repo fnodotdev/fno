@@ -251,6 +251,73 @@ pub fn render_restart(
     }
 }
 
+/// `restart --hold <reason>`: place the hold marker FIRST, so no client or
+/// launchd relaunch can rebind while the daemon drains, then stop the daemon.
+/// A stop that fails leaves the hold in place and says so.
+pub async fn run_hold(reason: &str, json: bool) -> i32 {
+    let home = AgentsHome::from_env();
+    if reason.trim().is_empty() {
+        eprintln!("fno-agent restart: --hold needs a reason, so the refused caller can read why");
+        return 2;
+    }
+    if let Err(e) = crate::hold_marker::place_hold(&home, reason) {
+        eprintln!("fno-agent restart: cannot write the hold marker: {e}");
+        return 1;
+    }
+    use crate::client::DaemonStop;
+    let (stopped, code) = match crate::client::stop_daemon(&home).await {
+        Ok(DaemonStop::Exited { pid } | DaemonStop::Escalated { pid }) => (Some(pid), 0),
+        Ok(DaemonStop::WasDown) => (None, 0),
+        Err(e) => {
+            eprintln!("fno-agent restart: hold placed, but the stop failed: {e}");
+            (None, 1)
+        }
+    };
+    let line = match stopped {
+        Some(pid) => format!("held: daemon pid {pid} stopped; no start until --release"),
+        None if code == 0 => "held: no daemon was serving; no start until --release".to_string(),
+        None => "held: the daemon may still run; the marker blocks every restart of it".to_string(),
+    };
+    if json {
+        println!(
+            "{}",
+            json!({"held": true, "stopped_pid": stopped, "reason": reason})
+        );
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+    code
+}
+
+/// `restart --release`: lift the hold, then start a daemon.
+pub async fn run_release(json: bool) -> i32 {
+    let home = AgentsHome::from_env();
+    let lifted = match crate::hold_marker::release_hold(&home) {
+        Ok(prior) => prior,
+        Err(e) => {
+            eprintln!("fno-agent restart: cannot remove the hold marker: {e}");
+            return 1;
+        }
+    };
+    let started = crate::client::ensure_daemon(&home, &resolve_daemon_bin()).await;
+    let line = match (&lifted, &started) {
+        (Some(hold), Ok(())) => format!("released: hold ({}) lifted; daemon serving", hold.reason),
+        (None, Ok(())) => "no hold was set; daemon serving".to_string(),
+        (_, Err(e)) => format!("hold lifted, but the daemon did not start: {e}"),
+    };
+    if json {
+        println!(
+            "{}",
+            json!({"released": lifted.is_some(), "serving": started.is_ok()})
+        );
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+    i32::from(started.is_err())
+}
+
 /// Dispatch `fno-agent restart`: swap a (possibly stale) daemon for one built
 /// from the current binary. SIGTERM the running daemon (graceful drain; PTY
 /// workers survive), wait for the socket to clear, lazy-start fresh. With
@@ -268,6 +335,11 @@ pub async fn run_restart(
     mux: bool,
 ) -> i32 {
     let home = AgentsHome::from_env();
+    // The chain-only gates run from hooks: a held daemon is the operator's
+    // choice, so they stay quiet instead of failing every session start.
+    if (if_drifted || if_down) && crate::hold_marker::read_hold(&home).is_some() {
+        return 0;
+    }
     if gated_restart_declines(&home, if_drifted, if_down).await {
         return 0;
     }
@@ -638,168 +710,5 @@ pub async fn run_keepers_only(json: bool) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{down_gate, render_upgrade, restart_gate, verdict};
-    use crate::drift::{classify, DriftState, ExeFingerprint};
-    use std::path::PathBuf;
-
-    #[test]
-    fn every_unhealed_leg_fails_the_verdict() {
-        assert_eq!(verdict(0, false, false, false), (true, "ok"));
-        assert_eq!(
-            verdict(1, false, false, false),
-            (false, "FAILED"),
-            "a failed daemon leg"
-        );
-        assert_eq!(
-            verdict(0, true, false, false),
-            (false, "FAILED"),
-            "a failed mux leg"
-        );
-        assert_eq!(
-            verdict(0, false, true, false),
-            (false, "FAILED"),
-            "a spared store keeper"
-        );
-        assert_eq!(
-            verdict(0, false, false, true),
-            (false, "FAILED"),
-            "a failed codex upgrade leg"
-        );
-    }
-
-    /// The failure receipt reports incompleteness plus the daemon's own
-    /// cause. It never claims which build the daemon runs: a serving daemon
-    /// can fail the swap's status read (2026-11-06: "not running build
-    /// 80081dd" printed while the daemon served that exact build).
-    #[test]
-    fn failed_summary_names_incompleteness_and_cause_never_the_build_verdict() {
-        let line = super::failed_summary_line(
-            "80081dd4f79f",
-            "daemon answered agent.status with an error: handlers warming up",
-        );
-        assert!(line.contains("restart did not complete"), "{line}");
-        assert!(line.contains("build on disk 80081dd4f79f"), "{line}");
-        assert!(line.contains("handlers warming up"), "{line}");
-        assert!(
-            !line.contains("is not running build"),
-            "the old verdict lied about the running build: {line}"
-        );
-        let mux = super::skipped_legs_line(true);
-        let stale = super::skipped_legs_line(false);
-        assert!(mux.contains("the mux kill,"), "{mux}");
-        assert!(stale.contains("the stale-idle mux heal,"), "{stale}");
-        for line in [&mux, &stale] {
-            assert!(line.contains("the daemon leg failed first"), "{line}");
-            assert!(line.ends_with("did not run."), "{line}");
-        }
-    }
-
-    #[test]
-    fn render_restart_names_both_pids_and_the_forced_path() {
-        use super::render_restart;
-        use crate::client::{RestartError, RestartOutcome};
-        let ok = Ok(RestartOutcome {
-            old_pid: Some(100),
-            new_pid: 200,
-            forced: false,
-            note: None,
-        });
-        let (out, err, code) = render_restart(&ok);
-        assert_eq!(out.as_deref(), Some("restarted: pid 100 -> 200"));
-        assert!(err.is_none());
-        assert_eq!(code, 0);
-
-        let was_down = Ok(RestartOutcome {
-            old_pid: None,
-            new_pid: 200,
-            forced: false,
-            note: None,
-        });
-        let (out, err, code) = render_restart(&was_down);
-        assert!(out
-            .unwrap()
-            .starts_with("daemon was not running; started fresh"));
-        assert!(err.is_none());
-        assert_eq!(code, 0);
-
-        let failed: Result<RestartOutcome, RestartError> = Err(RestartError::SigkillFailed {
-            pid: 5,
-            reason: "EPERM".into(),
-        });
-        let (out, err, code) = render_restart(&failed);
-        assert!(out.is_none());
-        assert!(err.unwrap().contains("fno-agent:"));
-        assert_eq!(
-            code, 1,
-            "a failed restart is loud, never a silent restarted"
-        );
-    }
-
-    #[test]
-    fn render_upgrade_failed_claims_no_success() {
-        use crate::codex_daemon_upgrade::UpgradeOutcome;
-        let failed = UpgradeOutcome::Failed {
-            reason: "threads missing after the restart".into(),
-            threads: vec![],
-            missing_ids: vec!["thr-9".into()],
-        };
-        let (out, err, failed) = render_upgrade(&failed);
-        assert!(out.is_empty());
-        let first = err.first().map(String::as_str).unwrap_or("");
-        assert!(first.contains("FAILED"));
-        assert!(first.contains("thr-9"));
-        assert!(failed, "only a failed upgrade fails the command");
-    }
-
-    #[test]
-    fn gate_swaps_only_on_measured_drift() {
-        let fp = ExeFingerprint {
-            path: PathBuf::from("/x"),
-            mtime_nanos: 1,
-            size: 1,
-        };
-        let drifted = classify(
-            Some(&fp),
-            Some(&ExeFingerprint {
-                size: 2,
-                ..fp.clone()
-            }),
-        );
-        assert!(restart_gate(&drifted));
-        assert!(!restart_gate(&classify(Some(&fp), Some(&fp))));
-        assert!(!restart_gate(&classify(None, Some(&fp))));
-    }
-
-    /// The ensure contract: `--if-down` swaps only a measured-down daemon. A
-    /// serving daemon (fresh or drifted) is never bounced, and `Unknown` never
-    /// swaps on a guess - a wedged daemon belongs to the plain restart.
-    #[test]
-    fn down_gate_swaps_only_a_measured_down_daemon() {
-        let fp = ExeFingerprint {
-            path: PathBuf::from("/x"),
-            mtime_nanos: 1,
-            size: 1,
-        };
-        assert!(down_gate(&DriftState::DaemonDown));
-        assert!(!down_gate(&DriftState::Fresh));
-        assert!(!down_gate(&DriftState::Unknown));
-        assert!(!down_gate(&DriftState::Drifted {
-            running: fp.clone(),
-            on_disk: fp,
-        }));
-    }
-
-    /// AC4: the post-mux keeper pass launches only on a PROVEN kill - the
-    /// selector's summary naming a killed session. Report-only rows, a lost
-    /// summary, and a failed leg read as not-proven.
-    #[test]
-    fn post_mux_pass_needs_a_proven_kill() {
-        let killed = serde_json::json!({ "sessions": [ { "session": "main", "killed": true } ] });
-        let spared = serde_json::json!({ "sessions": [ { "session": "main", "killed": false } ] });
-        assert!(super::post_mux_kill(&Some(killed)));
-        assert!(!super::post_mux_kill(&Some(spared)));
-        assert!(!super::post_mux_kill(&None));
-        assert!(!super::post_mux_kill(&Some(serde_json::json!({}))));
-    }
-}
+#[path = "restart_run_tests.rs"]
+mod tests;

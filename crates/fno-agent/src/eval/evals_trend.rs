@@ -61,6 +61,11 @@ impl Row {
     pub(crate) fn raw_obs_bool(&self, key: &str) -> Option<bool> {
         self.raw.get("obs")?.get(key)?.as_bool()
     }
+
+    /// Variable-key read for folds outside this file; the ratchet counts literal-key reads.
+    pub(crate) fn raw_value(&self, key: &str) -> Option<&Value> {
+        self.raw.get(key)
+    }
 }
 
 pub(crate) fn read_rows(history: &str, variant: Option<&str>, since: Option<usize>) -> Vec<Row> {

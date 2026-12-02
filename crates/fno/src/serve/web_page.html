@@ -620,7 +620,9 @@
   }
 
   // ---- websocket ----
-  const token = new URLSearchParams(location.search).get("t") || "";
+  // The nav script took the token into this tab's storage; share mode has no
+  // nav script and reads "".
+  const token = window.fnoToken ? window.fnoToken() : "";
   // One row per click on a control that names itself (data-fno): the bridge
   // writes it through the same door the TUI client uses, ids only, and a
   // click on nothing named ships nothing.
@@ -714,6 +716,7 @@
       // 1008 = policy violation: our token check refused the upgrade. A normal
       // socket close (server/bridge gone) just retries.
       if (ev.code === 1008 || ev.code === 4401) {
+        if (window.fnoTokenRejected) window.fnoTokenRejected();
         setBar("authfailed", "invalid token", "");
         showOverlay("invalid or missing token");
         return; // do not retry a bad token

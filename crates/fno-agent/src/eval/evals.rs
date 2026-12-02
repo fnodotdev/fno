@@ -22,13 +22,14 @@ pub mod tests_mint;
 pub fn run(args: &[String]) -> i32 {
     let Some(sub) = args.first() else {
         eprintln!(
-            "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | events)"
+            "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | connector-gate | events)"
         );
         return 2;
     };
     let rest = &args[1..];
     match sub.as_str() {
         "trend" => crate::evals_trend::run_evals_trend(&trend_argv(rest, "trend")),
+        "report" if rest.iter().any(|a| a == "--dashboard") => crate::evals_dashboard::run(rest),
         "report" if rest.iter().any(|a| a == "--decay" || a == "--weekly") => {
             crate::evals_weekly::command(rest)
         }
@@ -43,6 +44,7 @@ pub fn run(args: &[String]) -> i32 {
         "candidates" => crate::evals_candidates::run(rest),
         "drafts" => crate::evals_drafts::run(rest),
         "gate-retry" => crate::evals_gate::retry(rest),
+        "connector-gate" => crate::connector_gate::run(rest),
         "events" => {
             if rest.first().is_some_and(|a| a == "--report") {
                 crate::usage_report::command(rest.get(1..).unwrap_or(&[]))
@@ -56,7 +58,7 @@ pub fn run(args: &[String]) -> i32 {
         // answers every spelling so the dispatch shape compiles first.
         _ => {
             eprintln!(
-                "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | events)"
+                "usage: fno-agent evals <command> [options] (run | trend | report | macro | export | qualify | graduate | grade | candidates | drafts | gate-retry | connector-gate | events)"
             );
             return 2;
         }
@@ -356,6 +358,10 @@ fn run_command(rest: &[String]) -> i32 {
         },
         None => None,
     };
+    // One evals run per machine: the slot covers selection, the orphan sweep
+    // and every worker thread, so a second run queues instead of stacking its
+    // fixture git steps on the first's.
+    let _machine_run_slot = crate::evals::runner::acquire_run_slot();
     let bank_dir = resolve_bank_dir(flag_lookup(rest, "--bank"));
     let tasks = match crate::evals::bank::discover_bank(&bank_dir) {
         Ok(tasks) => tasks,
@@ -891,52 +897,5 @@ fn py_compact(v: &serde_json::Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn the_verdict_mapping_keeps_the_refusal_texts_and_refuses_only_a_picked_cohort() {
-        use super::CohortVerdict;
-        let void = super::cohort_verdict(
-            &serde_json::json!({"ok": true, "bank_unchanged": false}),
-            Some(0),
-        );
-        let invalid = super::cohort_verdict(
-            &serde_json::json!({"error": "unknown cohort id: nope"}),
-            Some(0),
-        );
-        assert!(!super::gate_refuses(&void, false));
-        assert!(!super::gate_refuses(&invalid, false));
-        assert!(super::gate_refuses(&void, true));
-        assert!(super::gate_refuses(&invalid, true));
-        assert!(!super::gate_refuses(
-            &CohortVerdict::Fresh("validated".into()),
-            true
-        ));
-        let CohortVerdict::Void(text) = void else {
-            panic!("expected Void")
-        };
-        assert!(text.contains("the bank has changed since"));
-        let fresh = |unchanged: serde_json::Value| {
-            super::cohort_verdict(
-                &serde_json::json!({"ok": true, "bank_unchanged": unchanged}),
-                Some(0),
-            )
-        };
-        assert!(matches!(
-            fresh(serde_json::json!(true)),
-            CohortVerdict::Fresh(_)
-        ));
-        assert!(matches!(
-            fresh(serde_json::json!(null)),
-            CohortVerdict::Fresh(_)
-        ));
-        let CohortVerdict::Invalid(text) = invalid else {
-            panic!("expected Invalid")
-        };
-        assert!(text.contains("cohort split refused: unknown cohort id"));
-        let door_down = super::cohort_verdict(&serde_json::json!({}), Some(3));
-        let CohortVerdict::Invalid(text) = door_down else {
-            panic!("expected Invalid")
-        };
-        assert!(text.contains("native cohort door failed (3)"));
-    }
-}
+#[path = "evals_tests.rs"]
+mod tests;

@@ -456,13 +456,13 @@ The graph shows the focused node's family. Parent and contained edges form its l
 
 This screenshot uses seeded demo data. Its counts do not describe a live project.
 
-The details view shows the node's plan, parent, pull requests, sessions and comment thread. Each session row carries the command that adopts it.
+The details view shows the node's plan, parent and children, pull requests, sessions and comment thread. A session no roster row joins reads revive in the action column. The web panel carries the full adopt command.
 
-![The mux node details view: a node's fields, plan path, parent epic, pull request, two sessions with their adopt commands, and its comment thread](images/backlog-mux-details.png)
+![The mux node details view: an epic's fields, plan path, children, pull request, sessions and comment thread beside the kanban lanes](images/backlog-mux-details.png)
 
-The list view shows the same nodes as rows, grouped by project and column. The filter bar at the top narrows it, here to in-progress and ready nodes in two projects.
+The list view shows the same nodes as rows, grouped by project and column, with the selected node's details on the right. The filter bar at the top narrows it.
 
-![The mux backlog list view filtered to in-progress and ready nodes, with an epic's details and its children on the right](images/backlog-mux-list.png)
+![The mux backlog list view, with an epic's fields, children, pull request, sessions and comments in the details pane on the right](images/backlog-mux-list.png)
 
 Press prefix+V to cycle the left sideline between agents, backlog and org. The backlog view there is a short work queue in board order.
 
@@ -472,7 +472,7 @@ Press prefix+V to cycle the left sideline between agents, backlog and org. The b
 
 The daemon writes the board page to `pages/graph.html` in the [cache home](path-config.md#cache-and-logs-homes) with no setup. The page looks like this:
 
-![The HTML backlog page: a search bar and filters above kanban columns, with a node's fields, details, parent and sessions open in the side panel](images/backlog-html-page.png)
+![The HTML backlog page: search and filters above kanban columns, with a node's fields, details, parent, sessions and pull request in the side panel](images/backlog-html-page.png)
 
 When the graph changes, the daemon re-renders the page within about five minutes. The page is the web backlog page with its data embedded. Filters and search run in the browser. The file has no write controls.
 
@@ -514,7 +514,7 @@ Do not point a row at the state root, for example `~/.fno/graph.html`. The daemo
 
 ### Served on the web
 
-`fno mux serve --web` starts the web bridge on `127.0.0.1:8722`. It prints the URL with a token once. The page's backlog link opens `/backlog` through the same token. The board reads the store live, needs no render step, and never caches. Its graph button draws the selected node's family from the same model answer. Clicking a graph node opens its existing detail panel. On a loopback bind the page can also write. It runs the same backlog commands an agent runs. [guides/web-view.md](guides/web-view.md) covers the token, remote access, and the JSON routes.
+`fno mux serve --web` starts the web bridge on `127.0.0.1:8722`. It prints the URL with a token once. The page's backlog link opens `/backlog` through the same token. The board reads the store live, needs no render step, and never caches. Its graph button draws the selected node's family from the same model answer. Clicking a graph node opens its existing detail panel. On a loopback bind the page can also write. It runs the same backlog commands an agent runs. Writes run only from a browser on the machine that serves the board. A launch shows a confirm first and starts the node through `fno agent spawn --node`. A node with no stored `dispatch_command` runs the command its lifecycle derives, and `launch target` always runs target. [guides/web-view.md](guides/web-view.md) covers the token, remote access, and the JSON routes.
 
 For a board anyone can open, use `fno backlog publish` (also `fno backlog board publish`). It renders the public projection: open, public rows only, with titles gated for leaks. [Publish a public board](#publish-a-public-board) covers the targets and the schedule.
 

@@ -1,17 +1,36 @@
-//! PermissionRequest hook: allow a worker's EnterWorktree into its own
-//! claimed worktree.
+//! PermissionRequest hook: answer a worker's EnterWorktree ask.
 //!
 //! Claude Code asks before EnterWorktree moves the session to a path outside
 //! its own managed worktree dir in the repo ("permission-root relocation").
-//! The ask is a safety check the auto-mode classifier may not approve, and an
-//! allow rule is never read for it, so an auto-mode worker that launches from
+//! Only bypassPermissions skips that ask: no permission rule, allow rule or
+//! add-dir grant suppresses it, so an auto-mode worker that launches from
 //! the repo root stops at the prompt. A PermissionRequest hook is the one
-//! answer short of bypassPermissions. The claim, not the working directory,
-//! names the worktree: a sibling under the same base keeps its ask.
+//! programmatic answer short of bypassPermissions. The claim, not the
+//! working directory, names the worktree: a sibling under the same base
+//! keeps its ask.
+//!
+//! Three answers. Allow the session's own claimed worktree. Deny a target
+//! that does not exist: nobody can enter it, so the ask has no legitimate
+//! approval, and the deny message names the claimed worktree so a typo'd
+//! worker retries instead of parking at a prompt it cannot answer.
+//! Everything else prints `{}`, which leaves the prompt in place for the
+//! human.
+//!
+//! The claim has three sources, tried in order. A spawned worker's registry
+//! row names its node. A session that ran `fno do target init` holds a
+//! target manifest instead, whose `harness_session_id` names the session;
+//! an interactive session's enter is the case that used to prompt every
+//! time. The third source is the claims store: a live `node:<id>` claim
+//! whose holder names this session admits the entered
+//! `<base>/<folder>/<id>`. Init claims as `target-session:<harness session
+//! id>` on every run, so a redirected or respawned worker - whose registry
+//! row names a stale node and whose manifest id the owned-identity
+//! collision refused to `null` - still resolves its own tree, including one
+//! the record round-trip cannot yet verify. A sibling, an outside dir, or a
+//! session no source names keeps its ask.
 //!
 //! Paths are canonicalized before the compare, so a symlink cannot point the
-//! session elsewhere. Anything else prints `{}`, which leaves the prompt in
-//! place: this hook never denies.
+//! session elsewhere.
 //!
 //! Routine file work is not answered here. When `user.auto_approve_routine`
 //! is on, the spawn writes plain `permissions.allow` and `ask` rules into its
@@ -44,39 +63,170 @@ struct ToolInput {
 
 /// Entry: read one PermissionRequest payload, decide, print, always exit 0.
 pub fn run(_args: &[String]) -> i32 {
-    let payload: Payload = serde_json::from_str(super::read_stdin().trim()).unwrap_or_default();
+    let raw = super::read_stdin();
+    let payload: Payload = serde_json::from_str(raw.trim()).unwrap_or_default();
     let cwd = payload_cwd(&payload);
-    let own = own_worktree(&payload.session_id, &cwd);
-    let allowed = own.as_deref().is_some_and(|own| allows(&payload, own));
-    if let Some(decision) = row_decision(&payload, allowed) {
-        super::emit_guard_row(&cwd, GUARD, "EnterWorktree", decision);
-    }
-    if allowed {
-        let out = json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": {"behavior": "allow"}
+    let own = own_worktree(&payload.session_id, &cwd)
+        .or_else(|| claims_leg(&payload.session_id, &cwd, &payload.tool_input.path));
+    let own_ref = own.as_ref().map(|(p, s)| (p.as_path(), *s));
+    let Some((decision, reason)) = classify(&payload, own_ref) else {
+        return super::emit_allow();
+    };
+    let reason = row_reason(&payload, decision, reason);
+    super::emit_guard_row_reason(&cwd, GUARD, "EnterWorktree", decision, &reason);
+    match decision {
+        "allow" => {
+            let out = json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {"behavior": "allow"}
+                }
+            });
+            println!("{out}");
+            0
+        }
+        "deny" => {
+            // No prompt is left standing, so this leg skips the blocked
+            // report: the worker reads the message and can retry.
+            let out = json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {
+                        "behavior": "deny",
+                        "message": deny_message(&payload, own_ref.map(|(p, _)| p))
+                    }
+                }
+            });
+            println!("{out}");
+            0
+        }
+        _ => {
+            // The prompt stays up, so this leg reports it as blocked: the
+            // generic claude PermissionRequest report skips EnterWorktree.
+            let footnote = std::env::var("FNO_HARNESS_NAME").is_ok_and(|h| h == "footnote");
+            let whole = serde_json::from_str::<serde_json::Value>(raw.trim());
+            if let (false, "EnterWorktree", Ok(whole)) =
+                (footnote, payload.tool_name.as_str(), whole)
+            {
+                super::session_state::process("claude", "PermissionRequest", &whole);
             }
-        });
-        println!("{out}");
-        0
-    } else {
-        super::emit_allow()
+            super::emit_allow()
+        }
     }
 }
 
 const GUARD: &str = "worktree-relocation-allow";
 
-/// The worktree this session claims: `<base>/<repo>/<node>` for the node its
-/// registry row carries. No row, no node or no such folder means no claim.
-fn own_worktree(session: &str, cwd: &Path) -> Option<PathBuf> {
+/// The worktree this session claims, from the first source that resolves:
+/// the registry row a spawn wrote, then the target manifest init wrote for
+/// the session. The tag names the source on the allow row, so a later
+/// reader tells a spawn-lane allow from a manifest-lane one.
+fn own_worktree(session: &str, cwd: &Path) -> Option<(PathBuf, &'static str)> {
     if session.is_empty() {
         return None;
     }
+    registry_claim(session, cwd)
+        .map(|p| (p, "own_worktree"))
+        .or_else(|| manifest_claim(session, cwd).map(|p| (p, "own_manifest")))
+}
+
+/// The claims-store leg: the live `node:<id>` claim whose holder names this
+/// session admits the entered `<base>/<folder>/<id>`. The entered path names
+/// the node; the pid-probed claim only authorizes it. No record round-trip
+/// here on purpose: a killed `worktree add` leaves a dir no record can
+/// verify, and that construction site is exactly what a re-run worker must
+/// enter. A sibling, an outside dir, or another session's claim keeps its
+/// ask.
+fn claims_leg(session: &str, cwd: &Path, raw: &str) -> Option<(PathBuf, &'static str)> {
+    claims_leg_in(session, cwd, raw, None)
+}
+
+/// [`claims_leg`] with the claims root as a parameter, so the tests seed a
+/// private store instead of the ambient one.
+fn claims_leg_in(
+    session: &str,
+    cwd: &Path,
+    raw: &str,
+    root: Option<&Path>,
+) -> Option<(PathBuf, &'static str)> {
+    if session.is_empty() || raw.is_empty() {
+        return None;
+    }
+    let real = cwd.join(raw).canonicalize().ok()?;
+    let (candidate, node) = candidate_under(&bases(cwd), &real)?;
+    let key = format!("node:{node}");
+    let (state, record) = crate::claims::status(&key, root);
+    if !matches!(
+        state,
+        crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
+    ) {
+        return None;
+    }
+    let holder = record?.holder;
+    (holder == format!("target-session:{session}")).then_some((candidate, "own_claim"))
+}
+
+/// The ask row names the session and the target, so the next parked worker is
+/// one events query to diagnose instead of one transcript crawl. Allow and
+/// deny rows keep their bare tags: the deny already names the path in its
+/// worker-facing message, and the allow tags are the source diagnosis.
+fn row_reason(payload: &Payload, decision: &str, reason: &str) -> String {
+    if decision != "ask" {
+        return reason.to_string();
+    }
+    let target = path_call(payload).unwrap_or_default();
+    format!(
+        "{reason} session={} target={}",
+        payload.session_id.chars().take(12).collect::<String>(),
+        target.chars().take(120).collect::<String>()
+    )
+}
+
+/// The registry-row claim: `<base>/<repo>/<node>` for the node the spawn
+/// wrote. No row, no node or no such folder means no claim here.
+fn registry_claim(session: &str, cwd: &Path) -> Option<PathBuf> {
     let home = crate::paths::AgentsHome::from_env_opt()?;
     let registry = crate::state::load_registry(&home.registry_json()).ok()?;
     let node = claimed_node(&registry, session)?;
     own_worktree_in(&bases(cwd), &crate::paths::canonical_repo_root(cwd)?, &node)
+}
+
+/// The target-manifest claim: the spaces manifest whose
+/// `harness_session_id` names this session. Init wrote it, so the session
+/// id match is the binding; the record round-trip and the owner_cwd
+/// equality still decide the path, the same as the registry leg.
+fn manifest_claim(session: &str, cwd: &Path) -> Option<PathBuf> {
+    let dir = crate::paths::space_dir_opt(cwd)?.join("worktrees");
+    let bases = bases(cwd);
+    let repo = crate::paths::canonical_repo_root(cwd)?;
+    manifest_claim_in(session, &dir, &bases, &repo)
+}
+
+/// [`manifest_claim`] with the directories as parameters, so the tests
+/// exercise the predicate with no spaces root in the loop.
+fn manifest_claim_in(session: &str, dir: &Path, bases: &[PathBuf], repo: &Path) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(content) = std::fs::read_to_string(entry.path().join("target-state.md")) else {
+            continue;
+        };
+        if super::stop::first_raw_field(&content, &["harness_session_id"]).as_deref()
+            != Some(session)
+        {
+            continue;
+        }
+        let node = super::stop::first_raw_field(&content, &["graph_node_id"]);
+        let real = node
+            .filter(|node| node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .and_then(|node| own_worktree_in(bases, repo, &node));
+        if let Some(real) = real {
+            let owner = super::stop::first_raw_field(&content, &["owner_cwd"])
+                .and_then(|owner| PathBuf::from(owner).canonicalize().ok());
+            if owner.is_some_and(|owner| owner == real) {
+                return Some(real);
+            }
+        }
+    }
+    None
 }
 
 fn claimed_node(registry: &crate::state::Registry, session: &str) -> Option<String> {
@@ -167,14 +317,51 @@ fn path_call(payload: &Payload) -> Option<&str> {
         .then_some(payload.tool_input.path.as_str())
 }
 
-/// The guard row a path call leaves: `allow`, or `ask` when the prompt stays.
-/// Claude Code logs only a hook's decisions, so without the ask row a worker
-/// parked at the prompt looks the same as one whose hook never ran.
-fn row_decision(payload: &Payload, allowed: bool) -> Option<&'static str> {
-    if allowed {
-        return Some("allow");
+/// The decision a path call earns, with the reason the row carries: `allow`
+/// for the session's own claimed worktree, `deny` for a target that does not
+/// exist, `ask` with a reason for every prompt that stays. Claude Code logs
+/// only a hook's decisions, so without the row a parked worker looks the
+/// same as one whose hook never ran, and without the reason the residual
+/// asks cannot be classified after the fact.
+fn classify(
+    payload: &Payload,
+    own: Option<(&Path, &'static str)>,
+) -> Option<(&'static str, &'static str)> {
+    let raw = path_call(payload)?;
+    if let Some((own, source)) = own {
+        if allows(payload, own) {
+            return Some(("allow", source));
+        }
     }
-    path_call(payload).map(|_| "ask")
+    let reason = if payload_cwd(payload).join(raw).canonicalize().is_err() {
+        "nonexistent"
+    } else if own.is_none() {
+        "own_unresolved"
+    } else {
+        "not_own"
+    };
+    let decision = if reason == "nonexistent" {
+        "deny"
+    } else {
+        "ask"
+    };
+    Some((decision, reason))
+}
+
+/// Why the deny names, so a typo'd worker retries at the right path instead
+/// of parking: the claimed worktree when it resolves, the unresolved claim
+/// otherwise.
+fn deny_message(payload: &Payload, own: Option<&Path>) -> String {
+    let raw = path_call(payload).unwrap_or_default();
+    match own {
+        Some(own) => format!(
+            "EnterWorktree target {raw} does not exist; this session's claimed worktree is {}",
+            own.display()
+        ),
+        None => format!(
+            "EnterWorktree target {raw} does not exist, and no claimed worktree resolves for this session"
+        ),
+    }
 }
 
 /// Every base fno has written checkouts to: the configured (or default) base,
@@ -217,148 +404,5 @@ fn allows(payload: &Payload, own: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn call(cwd: &Path, path: &str) -> Payload {
-        serde_json::from_value(json!({
-            "hook_event_name": "PermissionRequest",
-            "cwd": cwd.to_string_lossy(),
-            "tool_name": "EnterWorktree",
-            "tool_input": {"path": path}
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn allows_only_the_workers_own_claimed_worktree() {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().join("worktrees");
-        let wt = base.join("repo").join("node");
-        let sibling = base.join("repo").join("other");
-        let outside = tmp.path().join("elsewhere");
-        for dir in [&wt, &sibling, &outside, &tmp.path().join("repo")] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let repo = tmp.path().join("repo");
-
-        assert!(allows(&call(&repo, &wt.to_string_lossy()), &wt));
-        // Relative paths resolve against the payload cwd.
-        assert!(allows(&call(&base, "repo/node"), &wt));
-        // A sibling under the same base, the base, an outside dir, a missing
-        // dir: the prompt stays.
-        assert!(!allows(&call(&repo, &sibling.to_string_lossy()), &wt));
-        assert!(!allows(&call(&repo, &base.to_string_lossy()), &wt));
-        assert!(!allows(&call(&repo, &outside.to_string_lossy()), &wt));
-        assert!(!allows(
-            &call(&repo, &base.join("gone").to_string_lossy()),
-            &wt
-        ));
-        // A `..` escape canonicalizes out of the worktree.
-        let escape = format!("{}/repo/node/../other", base.display());
-        assert!(!allows(&call(&repo, &escape), &wt));
-        // Another tool, or the create form with no path, never allows.
-        let mut other = call(&repo, &wt.to_string_lossy());
-        other.tool_name = "Bash".into();
-        assert!(!allows(&other, &wt));
-        let create: Payload = serde_json::from_value(
-            json!({"tool_name": "EnterWorktree", "tool_input": {"name": "x"}}),
-        )
-        .unwrap();
-        assert!(!allows(&create, &wt));
-
-        // Every path answer leaves a row, so a stalled worker tells a
-        // declined path (ask) from a hook that never answered (no row).
-        let inside = call(&repo, &wt.to_string_lossy());
-        let declined = call(&repo, &outside.to_string_lossy());
-        assert_eq!(row_decision(&inside, true), Some("allow"));
-        assert_eq!(row_decision(&declined, false), Some("ask"));
-        assert_eq!(row_decision(&other, false), None);
-        assert_eq!(row_decision(&create, false), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_under_the_base_pointing_out_is_not_the_claimed_worktree() {
-        let tmp = tempfile::tempdir().unwrap();
-        let wt = tmp.path().join("worktrees/repo/node");
-        let outside = tmp.path().join("elsewhere");
-        std::fs::create_dir_all(&wt).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        let link = tmp.path().join("worktrees/link");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert!(!allows(&call(tmp.path(), &link.to_string_lossy()), &wt));
-    }
-
-    /// One checkout under `base/<folder>/<node>` whose record sits in
-    /// `repo/.git/worktrees/<node>`, with the record's back-pointer set by
-    /// `back`.
-    fn checkout(base: &Path, repo: &Path, folder: &str, node: &str, back: bool) -> PathBuf {
-        let record = repo.join(".git/worktrees").join(node);
-        std::fs::create_dir_all(&record).unwrap();
-        let wt = base.join(folder).join(node);
-        std::fs::create_dir_all(&wt).unwrap();
-        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
-        if back {
-            let git = wt.canonicalize().unwrap().join(".git");
-            std::fs::write(record.join("gitdir"), format!("{}\n", git.display())).unwrap();
-        }
-        wt
-    }
-
-    #[test]
-    fn the_claim_names_the_worktree_by_the_repo_and_its_back_pointer() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("checkout");
-        let state = tmp.path().join("state");
-        let base = crate::paths_cli::legacy_worktrees_base(&state);
-        // The folder name differs from the repo's name on purpose.
-        let wt = checkout(&base, &repo, "renamed", "node", true);
-        // A planted folder names a real record, but the record does not name it.
-        let planted = base.join("renamed/planted");
-        std::fs::create_dir_all(&planted).unwrap();
-        std::fs::write(
-            planted.join(".git"),
-            format!("gitdir: {}\n", repo.join(".git/worktrees/node").display()),
-        )
-        .unwrap();
-        // A checkout of a different repo.
-        let foreign = base.join("renamed/foreign");
-        std::fs::create_dir_all(&foreign).unwrap();
-        std::fs::write(
-            foreign.join(".git"),
-            "gitdir: /elsewhere/.git/worktrees/foreign\n",
-        )
-        .unwrap();
-        let unrecorded = checkout(&base, &repo, "renamed", "unrecorded", false);
-        let configured = tmp.path().join("custom");
-        std::fs::create_dir_all(&configured).unwrap();
-        let all = bases_for(configured, &state);
-        assert_eq!(
-            own_worktree_in(&all, &repo, "node"),
-            Some(wt.canonicalize().unwrap())
-        );
-        // A spawn's cwd names a worktree only through the same record check.
-        let real = wt.canonicalize().unwrap();
-        assert_eq!(
-            candidate_under(&all, &real.join("src")),
-            Some((real.clone(), "node".to_string()))
-        );
-        assert_eq!(candidate_under(&all, tmp.path()), None);
-        assert!(names_this_node(None, "node") && names_this_node(Some(""), "node"));
-        assert!(names_this_node(Some("node"), "node"));
-        assert!(!names_this_node(Some("other"), "node"));
-        // The child's node comes from the spawn payload: a worker spawned into
-        // `node` gets its folder whatever the spawner's own env names.
-        assert_eq!(
-            verified_in(&all, &repo, &real, Some("node")),
-            Some(real.clone())
-        );
-        assert_eq!(verified_in(&all, &repo, &real, None), Some(real.clone()));
-        assert_eq!(verified_in(&all, &repo, &real, Some("other")), None);
-        assert_eq!(own_worktree_in(&all, &repo, "planted"), None);
-        assert_eq!(own_worktree_in(&all, &repo, "foreign"), None);
-        assert_eq!(own_worktree_in(&all, &repo, "unrecorded"), None);
-        assert!(unrecorded.exists());
-    }
-}
+#[path = "worktree_relocation_allow_tests.rs"]
+mod tests;

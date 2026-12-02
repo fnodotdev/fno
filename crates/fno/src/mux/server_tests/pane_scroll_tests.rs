@@ -4,6 +4,8 @@
 
 use super::*;
 
+use crate::server::pane_scroll::{wheel_gate, WHEEL_GATE_BUDGET, WHEEL_GATE_WINDOW};
+
 #[test]
 fn pane_scroll_moves_shared_offset_and_edges_anchor() {
     // The scroll-mode wire ops move the SAME shared offset the wheel drives,

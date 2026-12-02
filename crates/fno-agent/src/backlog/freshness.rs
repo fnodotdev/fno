@@ -354,15 +354,20 @@ fn resolve_main(repo: &Path) -> Option<String> {
     git_out(repo, &["rev-parse", "--verify", "origin/main^{commit}"])
 }
 
+/// `code_index.main_sha` from frontmatter, else from the `## Gate records`
+/// fence (the body form).
 fn frontmatter_main_sha(text: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()? != "---" {
         return None;
     }
+    let fm: Vec<&str> = lines.take_while(|l| *l != "---").collect();
+    let fence = crate::plan_doc::records::fence_text(text).unwrap_or_default();
+    main_sha_in(fm.into_iter()).or_else(|| main_sha_in(fence.lines()))
+}
+
+fn main_sha_in<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
     for line in lines {
-        if line == "---" {
-            break;
-        }
         // The key nests under `code_index:` in every real plan, so match the
         // trimmed line, not the raw indentation.
         if let Some(v) = line.trim().strip_prefix("main_sha:") {
@@ -700,153 +705,5 @@ pub fn run(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn git(dir: &Path, args: &[&str], env_date: Option<&str>) {
-        let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(dir).args(args);
-        if let Some(d) = env_date {
-            cmd.env("GIT_COMMITTER_DATE", d).env("GIT_AUTHOR_DATE", d);
-        }
-        let out = cmd.output().expect("git");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    }
-
-    fn init_repo(dir: &Path) {
-        git(dir, &["init", "-q"], None);
-        git(dir, &["config", "user.email", "t@example.com"], None);
-        git(dir, &["config", "user.name", "t"], None);
-    }
-
-    fn commit(dir: &Path, path: &str, body: &str, msg: &str, date: &str) {
-        let p = dir.join(path);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&p, body).unwrap();
-        git(dir, &["add", path], None);
-        git(dir, &["commit", "-q", "-m", msg], Some(date));
-    }
-
-    fn advance_main(dir: &Path) {
-        git(dir, &["branch", "-f", "origin/main", "HEAD"], None);
-    }
-
-    fn head_sha(dir: &Path) -> String {
-        git_out(dir, &["rev-parse", "HEAD"]).unwrap()
-    }
-
-    fn graph_with(dir: &Path, row: Value) -> PathBuf {
-        let graph = dir.join("graph.json");
-        crate::graph_store::seed_rows(&graph, &[row]).unwrap();
-        graph
-    }
-
-    #[test]
-    fn a_changed_cited_path_reads_drifted_and_records_the_event() {
-        let repo_dir = tempfile::tempdir().unwrap();
-        init_repo(repo_dir.path());
-        commit(
-            repo_dir.path(),
-            "src/a.rs",
-            "one\n",
-            "base",
-            "2026-09-01T00:00:00Z",
-        );
-        git(repo_dir.path(), &["branch", "origin/main"], None);
-        let plan_sha = head_sha(repo_dir.path());
-        let plan_path = repo_dir.path().join("plan.md");
-        std::fs::write(
-            &plan_path,
-            format!("---\ncode_index:\n  main_sha: {plan_sha}\n---\n\nedit `src/a.rs` now\n"),
-        )
-        .unwrap();
-        commit(
-            repo_dir.path(),
-            "src/a.rs",
-            "two\n",
-            "touch",
-            "2026-09-02T00:00:00Z",
-        );
-        advance_main(repo_dir.path());
-
-        let store = tempfile::tempdir().unwrap();
-        let graph = graph_with(
-            store.path(),
-            json!({"id": "x-1", "status": "ready", "created_at": "2026-09-01T00:00:00Z"}),
-        );
-        crate::paths::pin_test_claims_root(store.path());
-        let events = store.path().join("events.jsonl");
-        let code = run_report(
-            &graph,
-            repo_dir.path(),
-            "x-1",
-            Some(&plan_path),
-            true,
-            Some(&events),
-        );
-        assert_eq!(code, 0);
-        let report = freshness_report(&graph, repo_dir.path(), "x-1", Some(&plan_path)).unwrap();
-        assert_eq!(report["plan"]["verdict"], "drifted");
-        assert!(report["plan"]["evidence"]
-            .as_str()
-            .unwrap()
-            .contains("src/a.rs"));
-        let _ = crate::event_store::import_all(&events);
-        let rows =
-            crate::event_store::query_events(&events, &crate::event_store::EventQuery::default())
-                .unwrap_or_default();
-        let verdict_row = rows
-            .iter()
-            .find(|r| r.line.contains(EVENT_KIND))
-            .unwrap_or_else(|| panic!("no verdict event in {} rows", rows.len()));
-        assert!(
-            verdict_row.line.contains("\"node\":\"x-1\""),
-            "row: {}",
-            verdict_row.line
-        );
-        assert!(
-            verdict_row.line.contains("\"premise\":\""),
-            "row: {}",
-            verdict_row.line
-        );
-    }
-
-    #[test]
-    fn a_plan_without_a_main_sha_reads_unmeasured_and_exits_zero() {
-        let repo_dir = tempfile::tempdir().unwrap();
-        init_repo(repo_dir.path());
-        commit(
-            repo_dir.path(),
-            "src/a.rs",
-            "one\n",
-            "base",
-            "2026-09-01T00:00:00Z",
-        );
-        advance_main(repo_dir.path());
-        let plan_path = repo_dir.path().join("plan.md");
-        std::fs::write(&plan_path, "---\nstatus: ready\n---\n\nedit `src/a.rs`\n").unwrap();
-
-        let store = tempfile::tempdir().unwrap();
-        crate::paths::pin_test_claims_root(store.path());
-        let graph = graph_with(store.path(), json!({"id": "x-1", "status": "ready"}));
-        let report = freshness_report(&graph, repo_dir.path(), "x-1", Some(&plan_path)).unwrap();
-        assert!(report["plan"]["verdict"]
-            .as_str()
-            .unwrap()
-            .starts_with("unmeasured:"));
-        assert_eq!(
-            run_report(
-                &graph,
-                repo_dir.path(),
-                "x-1",
-                Some(&plan_path),
-                false,
-                None
-            ),
-            0
-        );
-    }
-}
+#[path = "freshness_tests.rs"]
+mod tests;

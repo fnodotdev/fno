@@ -56,6 +56,16 @@ pub(crate) fn dispatch_spawn_argv(
     argv
 }
 
+/// Which command a node dispatch runs: the node's lifecycle answer (mux
+/// prefix+g and card dispatch), or the one a board press named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatchKind {
+    Lifecycle,
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    Target,
+    Plan,
+}
+
 /// The launch argv for a PLAN spawn (the card menu's Plan entry): pure so a
 /// unit test can pin it, the same rule [`dispatch_spawn_argv`] follows. The
 /// door is the ONE launcher; the spawn is pinned to the architect sub-agent
@@ -487,229 +497,134 @@ pub(crate) fn decode_launch_outcome(exit_ok: bool, stdout: &str, stderr: &str) -
     }
 }
 
-/// Map a dispatch launch to the one-line client notice (change 3,
-/// step 4). Exit 0 with a pane receipt (a JSON line carrying `pane_id`)
-/// renders `dispatched <slug or id>`; the seed / pane_observation doubt text
-/// carries over verbatim. The door's family-2 refusal naming an
-/// already-being-worked reason renders `already dispatching <slug or id>`.
-/// Every other failure renders `grab work failed:` on the first stderr line
-/// (cut at 160 chars), never silent on an error.
-pub(crate) fn dispatch_notice(
+/// One node dispatch, read once: the typed outcome the web board answers
+/// with and the one-line notice the mux shows.
+#[derive(Debug)]
+pub(crate) struct DispatchReport {
+    /// Read by the web board; an app-only build reads the notice alone.
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    pub(crate) outcome: LaunchOutcome,
+    pub(crate) notice: String,
+}
+
+/// Decode a node dispatch with the launcher's decoder, so a thread receipt
+/// reads as launched exactly as a pane receipt does. The door's family-2
+/// refusal with an already-being-worked reason reads `already dispatching`,
+/// a benign no-op; every other refusal names the door's own line.
+pub(crate) fn dispatch_report(
     exit_ok: bool,
     stdout: &str,
     stderr: &str,
     node_id: &str,
     slug: &str,
-) -> String {
+) -> DispatchReport {
     let label = if slug.is_empty() { node_id } else { slug };
-    if exit_ok {
-        // The door prints the pane receipt (one JSON line on stdout) on
-        // success; the seed doubt reaches this caller exactly as before:
-        // `seed == submitted && observation != unreadable` is the verified
-        // launch, and every other answer renders the doubt. Two different
-        // things fail that check and the operator acts on them differently, so
-        // they are NOT rendered with one phrase. An unreadable pane means the
-        // seed WAS delivered (it rode in the harness argv) and nobody could see
-        // whether a pane is left to run it: re-probe or reap, never re-seed.
-        // "seed unverified" there would send a reader to re-submit a payload
-        // the pane may already be running, which is the duplicate this whole
-        // split exists to stop. BOTH fields, never the pane one alone: an
-        // unreadable pane says nothing about whether a seed was sent, so keying
-        // on it by itself tells an agy operator "seed delivered" for a
-        // pane-send spawn where nothing was ever typed - and then tells them
-        // not to re-seed the one pane that needs it. `submitted` is what makes
-        // "delivered" true.
-        // The dispatch path is pane-substrate: its success decode stays
-        // pane-receipt-only, exactly as before the shared helper existed.
-        let receipt = spawn_receipt(stdout).filter(|v| v.get("pane_id").is_some());
-        return match receipt {
-            Some(v) => {
-                let seed = v.get("seed").and_then(|s| s.as_str());
-                let pane = v.get("pane_observation").and_then(|p| p.as_str());
-                match (seed, pane) {
-                    (Some("submitted"), Some("unreadable")) if !label.is_empty() => {
-                        format!("dispatched {label}, seed delivered, pane unreadable")
-                    }
-                    (Some("submitted"), Some("unreadable")) => {
-                        "dispatched, seed delivered, pane unreadable".to_string()
-                    }
-                    (Some("submitted"), _) => {
-                        if label.is_empty() {
-                            "dispatched".to_string()
-                        } else {
-                            format!("dispatched {label}")
-                        }
-                    }
-                    _ => {
-                        if label.is_empty() {
-                            "dispatched, seed unverified".to_string()
-                        } else {
-                            format!("dispatched {label}, seed unverified")
-                        }
-                    }
-                }
-            }
-            // Exit 0 with no pane receipt: the launch cannot be confirmed.
-            None => "grab work failed: fno agent spawn exited 0 with no pane receipt".to_string(),
-        };
-    }
-    // The door's family-2 guard refused. The already-being-worked reasons are
-    // a benign no-op (same-node race loser or an in-flight node), not a
-    // failure; every other refusal or failure renders its first stderr line.
-    if let Some(line) = stderr
-        .lines()
-        .find(|l| l.contains("node dispatch refused:"))
-    {
-        let reason = line
-            .rsplit("reason=")
-            .next()
-            .unwrap_or("")
-            .split(|c: char| c == ';' || c.is_whitespace())
-            .next()
-            .unwrap_or("")
-            .to_string();
-        if matches!(
-            reason.as_str(),
-            "already-claimed" | "reservation-held" | "live-claim" | "unproven-claim" | "worker-row"
-        ) {
-            return if label.is_empty() {
-                "already dispatching".to_string()
-            } else {
-                format!("already dispatching {label}")
-            };
-        }
-    }
-    let detail = refusal_detail(stderr, stdout);
-    if detail.is_empty() {
-        "grab work: dispatch failed".to_string()
+    let who = if label.is_empty() {
+        String::new()
     } else {
-        format!("grab work failed: {detail}")
-    }
+        format!(" {label}")
+    };
+    let outcome = decode_launch_outcome(exit_ok, stdout, stderr);
+    let notice = match &outcome {
+        // An unreadable pane after a submitted seed earns its own phrase:
+        // the seed rode in the argv, so "unverified" would send the reader
+        // to re-seed a pane that may already be running it.
+        LaunchOutcome::Launched { seed_delivered, .. } => {
+            let unreadable = spawn_receipt(stdout)
+                .and_then(|v| v.get("pane_observation").cloned())
+                .is_some_and(|p| p == "unreadable");
+            match (seed_delivered, unreadable) {
+                (Some(true), true) => format!("dispatched{who}, seed delivered, pane unreadable"),
+                (Some(true), false) => format!("dispatched{who}"),
+                _ => format!("dispatched{who}, seed unverified"),
+            }
+        }
+        LaunchOutcome::Unknown(why) => {
+            format!("launch unknown{who}: {why}; check sessions before retrying")
+        }
+        LaunchOutcome::Refused(_) if already_worked(stderr) => {
+            format!("already dispatching{who}")
+        }
+        LaunchOutcome::Refused(detail) => format!("grab work failed: {detail}"),
+    };
+    DispatchReport { outcome, notice }
+}
+
+/// True when the door's family-2 guard refused because the node is already
+/// being worked: a same-node race loser or an in-flight node.
+fn already_worked(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .filter_map(|l| l.split("node dispatch refused:").nth(1))
+        .filter_map(|l| l.rsplit("reason=").next())
+        .filter_map(|r| r.split(|c: char| c == ';' || c.is_whitespace()).next())
+        .any(|r| {
+            matches!(
+                r,
+                "already-claimed"
+                    | "reservation-held"
+                    | "live-claim"
+                    | "unproven-claim"
+                    | "worker-row"
+            )
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// One decoder reads every node dispatch: a pane and a thread receipt
+    /// both launch, a recovery or receipt-less exit 0 is unknown, and a
+    /// refusal keeps the door's own line.
     #[test]
-    fn dispatch_notice_maps_the_launch_outcomes() {
-        // Exit 0 with a pane receipt: the friendly slug shows; the pane itself
-        // is the real feedback.
-        assert_eq!(
-            dispatch_notice(
-                true,
-                r#"{"outcome":"launched","node":"x-1","slug":"feat","pane_id":7,"seed":"submitted"}"#,
-                "",
-                "x-1",
-                "feat"
-            ),
-            "dispatched feat"
-        );
-        // The seed doubt is read straight off the door's receipt; the old
-        // porcelain computed seed_verified from these same two fields, so an
-        // absent seed reads unverified, exactly as it did before.
-        assert_eq!(
-            dispatch_notice(
-                true,
-                r#"{"outcome":"launched","pane_id":7,"seed":"unattempted"}"#,
-                "",
-                "x-1",
-                "feat"
-            ),
-            "dispatched feat, seed unverified"
-        );
-        assert_eq!(
-            dispatch_notice(true, r#"{"pane_id":7}"#, "", "x-1", "feat"),
-            "dispatched feat, seed unverified"
-        );
-        assert_eq!(
-            dispatch_notice(true, r#"{"pane_id":7,"seed":"unattempted"}"#, "", "", ""),
-            "dispatched, seed unverified"
-        );
-        // An unreadable pane is the OTHER way to fail that check, and it earns
-        // its own phrase: the seed rode in the argv, so it was delivered, and
-        // telling an operator it is unverified sends them to re-seed a pane that
-        // may already be running it.
-        assert_eq!(
-            dispatch_notice(
-                true,
-                r#"{"outcome":"launched","pane_id":7,"seed":"submitted","pane_observation":"unreadable"}"#,
-                "",
-                "x-1",
-                "feat"
-            ),
-            "dispatched feat, seed delivered, pane unreadable"
-        );
-        // A pane that WAS observed keeps the original phrase: the doubt there is
-        // about the seed, which is what the words say.
-        assert_eq!(
-            dispatch_notice(
-                true,
-                r#"{"outcome":"launched","pane_id":7,"seed":"unattempted","pane_observation":"blank"}"#,
-                "",
-                "x-1",
-                "feat"
-            ),
-            "dispatched feat, seed unverified"
-        );
-        // No slug -> fall back to the node id.
-        assert_eq!(
-            dispatch_notice(true, r#"{"pane_id":7,"seed":"submitted"}"#, "", "x-1", ""),
-            "dispatched x-1"
-        );
-        // The door refused with an already-being-worked reason: a benign
-        // no-op, not a failure (AC4-ERR).
-        assert_eq!(
-            dispatch_notice(
-                false,
-                "",
-                "node dispatch refused: node=x-1 verdict=already-running reason=live-claim",
-                "x-1",
-                "feat"
-            ),
-            "already dispatching feat"
-        );
-        for reason in [
-            "already-claimed",
-            "reservation-held",
-            "unproven-claim",
-            "worker-row",
-        ] {
-            let stderr = format!("node dispatch refused: node=x-1 verdict=refused reason={reason}");
+    fn board_launch_outcomes() {
+        let long = format!("e{}", "x".repeat(200));
+        let busy = "node dispatch refused: node=x-1 verdict=refused reason=";
+        let cases: Vec<(bool, &str, String, &str, &str)> = vec![
+            (true, r#"{"pane_id":7,"seed":"submitted"}"#, String::new(), "launched", "dispatched feat"),
+            (true, r#"{"pane_id":7,"seed":"unattempted"}"#, String::new(), "launched", "dispatched feat, seed unverified"),
+            (true, r#"{"pane_id":7}"#, String::new(), "launched", "dispatched feat, seed unverified"),
+            (true, r#"{"pane_id":7,"seed":"submitted","pane_observation":"unreadable"}"#, String::new(), "launched", "dispatched feat, seed delivered, pane unreadable"),
+            (true, r#"{"pane_id":7,"seed":"unattempted","pane_observation":"blank"}"#, String::new(), "launched", "dispatched feat, seed unverified"),
+            (true, "note\n{\"name\": \"w-1\", \"short_id\": \"ab12cd34\", \"status\": \"live\", \"seed\": \"submitted\"}", String::new(), "launched", "dispatched feat"),
+            (true, r#"{"name":"w-1","short_id":"ab12cd34","status":"recovery_required"}"#, String::new(), "unknown", "launch unknown feat: spawn reported recovery_required: the child may exist; check sessions before retrying"),
+            (true, "", String::new(), "unknown", "launch unknown feat: spawn exited 0 with no readable receipt; check sessions before retrying"),
+            (false, "", format!("{busy}live-claim"), "refused", "already dispatching feat"),
+            (false, "", format!("{busy}worker-row"), "refused", "already dispatching feat"),
+            (false, "", "node dispatch refused: node=x-1 verdict=error reason=corrupted".into(), "refused", "grab work failed: node dispatch refused: node=x-1 verdict=error reason=corrupted"),
+            (false, "", "boom".into(), "refused", "grab work failed: boom"),
+            (false, "", String::new(), "refused", "grab work failed: spawn failed"),
+        ];
+        for (exit_ok, out, err, state, notice) in cases {
+            let report = dispatch_report(exit_ok, out, &err, "x-1", "feat");
+            let got = match report.outcome {
+                LaunchOutcome::Launched { .. } => "launched",
+                LaunchOutcome::Refused(_) => "refused",
+                LaunchOutcome::Unknown(_) => "unknown",
+            };
             assert_eq!(
-                dispatch_notice(false, "", &stderr, "x-1", ""),
-                "already dispatching x-1"
+                (got, report.notice.as_str()),
+                (state, notice),
+                "{out} {err}"
             );
         }
-        // A refusal with an UNMAPPED reason fails loudly, never silently
-        // reads as a benign no-op.
+        // No slug falls back to the id; with neither, the notice is the bare word.
         assert_eq!(
-            dispatch_notice(
-                false,
-                "",
-                "node dispatch refused: node=x-1 verdict=error reason=corrupted",
-                "x-1",
-                "feat"
-            ),
-            "grab work failed: node dispatch refused: node=x-1 verdict=error reason=corrupted"
+            dispatch_report(true, r#"{"pane_id":7,"seed":"submitted"}"#, "", "x-1", "").notice,
+            "dispatched x-1"
         );
-        // Any other failure renders the first stderr line, cut at 160 chars.
-        let long = format!("e{}", "x".repeat(200));
-        let notice = dispatch_notice(false, "", &long, "x-1", "feat");
-        assert_eq!(notice.chars().count(), 18 + 160);
         assert_eq!(
-            dispatch_notice(false, "", "boom", "x-1", "feat"),
-            "grab work failed: boom"
+            dispatch_report(true, r#"{"pane_id":7,"seed":"submitted"}"#, "", "", "").notice,
+            "dispatched"
         );
-        // No stderr and no stdout: a visible generic, never silence.
+        // A long refusal is cut at 160 chars after the prefix.
         assert_eq!(
-            dispatch_notice(false, "", "", "x-1", "feat"),
-            "grab work: dispatch failed"
-        );
-        // Empty output on the spawn leg at exit 0 reads as a failed launch.
-        assert_eq!(
-            dispatch_notice(true, "", "", "x-1", "feat"),
-            "grab work failed: fno agent spawn exited 0 with no pane receipt"
+            dispatch_report(false, "", &long, "x-1", "")
+                .notice
+                .chars()
+                .count(),
+            18 + 160
         );
     }
 
@@ -729,26 +644,27 @@ mod tests {
             "spawn-gate: refused on provider_cap (provider_cap, exit 78): provider=zai, cap=10, count=10"
         );
         assert_eq!(
-            dispatch_notice(false, "", gate_stderr, "x-1", "feat"),
+            dispatch_report(false, "", gate_stderr, "x-1", "feat").notice,
             "grab work failed: spawn-gate: refused on provider_cap (provider_cap, exit 78): provider=zai, cap=10, count=10"
         );
         // The gate admitted; the real error line follows the note.
         assert_eq!(
-            dispatch_notice(
+            dispatch_report(
                 false,
                 "",
                 "spawn-gate note: ram readings: available 35.9GB (floor 2.0GB), \
                  swap 85.5% (cap 90%), swap-in not sampled (under cap)\nError: pane launch failed",
                 "x-1",
                 "feat"
-            ),
+            )
+            .notice,
             "grab work failed: Error: pane launch failed"
         );
         // No verdict marker: the door's LAST line is the verdict (the door
         // prints preamble notes first and its fatal answer last), so an
         // informational preamble line never reads as the refusal.
         assert_eq!(
-            dispatch_notice(
+            dispatch_report(
                 false,
                 "",
                 "fno agent spawn: applied slot=operator-pin-override (a typed \
@@ -757,7 +673,8 @@ mod tests {
                  has no mux session to spawn into",
                 "x-1",
                 "feat"
-            ),
+            )
+            .notice,
             "grab work failed: fno agent spawn: --mux-session is pane-only; \
              substrate 'bg' has no mux session to spawn into"
         );

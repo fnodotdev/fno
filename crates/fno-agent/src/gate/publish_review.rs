@@ -137,6 +137,9 @@ pub struct Answer {
     pub review_decision: Option<String>,
     pub stderr: Option<String>,
     pub receipt: String,
+    /// The posted review's `html_url`, parsed from the bot POST response.
+    /// None on every skip and failure.
+    pub review_url: Option<String>,
 }
 
 fn receipt(status: &str, reason: &str) -> String {
@@ -163,6 +166,7 @@ impl Answer {
             event: None,
             review_decision: None,
             stderr: None,
+            review_url: None,
         }
     }
 
@@ -183,6 +187,7 @@ impl Answer {
             "reason": self.reason,
             "event": self.event,
             "review_decision": self.review_decision,
+            "review_url": self.review_url,
             "stderr": self.stderr,
             "receipt": self.receipt,
             "exit": self.exit(),
@@ -502,6 +507,10 @@ pub struct RoundAnswer {
     /// never blocking the review post above. None when there was nothing to
     /// anchor (zero findings, or the review post itself never landed).
     pub inline_posted: Option<usize>,
+    /// The posted review's `html_url`, parsed from the POST response. The
+    /// link the reviewed-at surface reads from the journal row this gate
+    /// appends on a landed round; None on every skip and failure.
+    pub review_url: Option<String>,
 }
 
 impl RoundAnswer {
@@ -518,6 +527,7 @@ impl RoundAnswer {
             reason: reason.into(),
             findings: Vec::new(),
             inline_posted: None,
+            review_url: None,
         }
     }
 
@@ -529,6 +539,7 @@ impl RoundAnswer {
             "reason": self.reason,
             "findings": self.findings,
             "inline_posted": self.inline_posted,
+            "review_url": self.review_url,
             "receipt": round_receipt(self.status, &self.reason),
         })
     }
@@ -771,6 +782,17 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     if !out.ok {
         return failed_round_answer(&out, "POST review", &reviewed_head, &pr_head, findings);
     }
+    // The response JSON carries the new review's `html_url`. The link is the
+    // deliverable (the reviewed-at line reads it from the journal row this
+    // gate appends below), so a body without it is a lost link, not a lost
+    // review - the POST already landed.
+    let review_url: Option<String> = serde_json::from_str::<Value>(out.stdout.trim())
+        .ok()
+        .and_then(|v| {
+            v.pointer("/html_url")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
     let status = if reviewed_head == pr_head {
         "posted"
     } else {
@@ -798,7 +820,46 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
     )
     .with_findings(findings);
     answer.inline_posted = inline_posted;
+    answer.review_url = review_url;
+    journal_round_review(
+        journals,
+        &branch,
+        &reviewed_head,
+        &pr_head,
+        number,
+        answer.review_url.as_deref(),
+    );
     answer
+}
+
+/// The posted round's link row, appended to the same events journal the
+/// attestation rows live in. `review_summary` reads it back to link the
+/// reviewed-at line; a lost row costs the link, never the review.
+fn journal_round_review(
+    journals: &[PathBuf],
+    branch: &str,
+    reviewed_head: &str,
+    pr_head: &str,
+    number: u64,
+    review_url: Option<&str>,
+) {
+    let Some(url) = review_url else {
+        return;
+    };
+    let row = json!({
+        "branch": branch,
+        "head_sha": reviewed_head,
+        "pr_head": pr_head,
+        "pr_number": number,
+        "review_url": url,
+        "source": "publish_round",
+    });
+    for path in journals {
+        let journal = crate::loop_runtime::Journal::new_raw(path.clone(), path.clone());
+        if let Err(error) = journal.append("review_posted", row.clone()) {
+            eprintln!("publish-review: review_posted row lost: {error}");
+        }
+    }
 }
 
 impl RoundAnswer {
@@ -1037,6 +1098,13 @@ pub fn publish(payload: &Value, gh: &dyn Gh, env: &dyn Fn(&str) -> Option<String
         a.stderr = Some(out.stderr.trim().to_string());
         return answer_with_event(a, event);
     }
+    let bot_review_url: Option<String> = serde_json::from_str::<Value>(out.stdout.trim())
+        .ok()
+        .and_then(|v| {
+            v.pointer("/html_url")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
 
     // 7. Read back what GitHub actually recorded. Load-bearing, not
     //    decoration: the readback is the only honest answer to "did it land
@@ -1079,6 +1147,7 @@ pub fn publish(payload: &Value, gh: &dyn Gh, env: &dyn Fn(&str) -> Option<String
         event: Some(event),
         stderr: None,
         receipt: String::new(),
+        review_url: bot_review_url,
         reason: format!("posted {event} as {identity} on #{number} (reviewDecision={decision})"),
     };
     a.receipt = receipt("posted", &a.reason);
@@ -1222,404 +1291,5 @@ The alias will be removed in a future release.\n"
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Scripted gh: pops one GhOut per call and records the argv so tests can
-    /// assert both answers and the exact commands (no POST may fire on a
-    /// refusal path - the call log proves the absence).
-    struct GhFake {
-        answers: std::sync::Mutex<Vec<GhOut>>,
-        calls: std::sync::Mutex<Vec<Vec<String>>>,
-    }
-
-    impl GhFake {
-        fn new(answers: Vec<GhOut>) -> Self {
-            GhFake {
-                answers: std::sync::Mutex::new(answers),
-                calls: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-
-        fn calls(&self) -> Vec<Vec<String>> {
-            self.calls.lock().unwrap().clone()
-        }
-
-        fn gh_env(token: &str) -> String {
-            format!("gh-token:{token}")
-        }
-    }
-
-    impl Gh for GhFake {
-        fn run(&self, args: &[String], token: Option<&str>, _cwd: &Path) -> GhOut {
-            self.calls.lock().unwrap().push(args.to_vec());
-            // Fail closed on an exhausted script: an unexpected call reads as
-            // a failing gh, never an index panic.
-            let mut answers = self.answers.lock().unwrap();
-            let mut out = if answers.is_empty() {
-                GhOut {
-                    ok: false,
-                    code: 1,
-                    stdout: String::new(),
-                    stderr: "gh-fake: unexpected call".to_string(),
-                }
-            } else {
-                answers.remove(0)
-            };
-            drop(answers);
-            if let Some(t) = token {
-                // Prove the token rode the child env, not the caller's.
-                out.stdout = format!("{}\n{}", GhFake::gh_env(t), out.stdout);
-            }
-            out
-        }
-    }
-
-    fn view_answer() -> GhOut {
-        GhOut {
-            ok: true,
-            code: 0,
-            stdout: r#"{"number": 931, "author": {"login": "bllshttng"}, "headRefOid": "abc123", "url": "https://github.com/fnodotdev/fno/pull/931"}"#.to_string(),
-            stderr: String::new(),
-        }
-    }
-
-    fn post_ok() -> GhOut {
-        GhOut {
-            ok: true,
-            code: 0,
-            stdout: r#"{"id": 1}"#.to_string(),
-            stderr: String::new(),
-        }
-    }
-
-    fn readback(decision: &str) -> GhOut {
-        GhOut {
-            ok: true,
-            code: 0,
-            stdout: format!("{decision}\n"),
-            stderr: String::new(),
-        }
-    }
-
-    fn write_config(dir: &Path, identity: &str, token_env: &str) {
-        let dir = dir.join(".fno");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("config.toml"),
-            format!("[review]\nbot_identity = \"{identity}\"\nbot_token_env = \"{token_env}\"\n"),
-        )
-        .unwrap();
-    }
-
-    /// Config paths derive from `cwd`; each test gets its own temp dir so the
-    /// suite runs in parallel. HOME is not consulted: the project layer
-    /// carries both keys.
-    fn temp_repo(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("fno-publish-review-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn scan_rows() {
-        let dir = temp_repo("scan");
-        let journal = dir.join("events.jsonl");
-        std::fs::write(
-            &journal,
-            concat!(
-                "{\"type\":\"review_attestation\",\"ts\":\"2026-09-11T10:00:00Z\",\"data\":{\"head_sha\":\"abc\",\"verdict\":\"fail\",\"reviewer\":\"r1\"}}\n",
-                "{\"type\":\"other\",\"ts\":\"2026-09-11T11:00:00Z\",\"data\":{\"head_sha\":\"abc\"}}\n",
-                "not json\n",
-                "{\"type\":\"review_attestation\",\"ts\":\"2026-09-11T12:00:00Z\",\"data\":{\"head_sha\":\"other\",\"verdict\":\"pass\"}}\n",
-                "{\"type\":\"review_attestation\",\"ts\":\"2026-09-11T13:00:00Z\",\"data\":{\"head_sha\":\"abc\",\"verdict\":\"pass\",\"reviewer\":\"r2\"}}\n",
-            ),
-        )
-        .unwrap();
-        let hit = newest_head_attestation(&[journal.clone()], "abc").unwrap();
-        assert_eq!(hit.get("verdict").and_then(Value::as_str), Some("pass"));
-        assert_eq!(hit.get("reviewer").and_then(Value::as_str), Some("r2"));
-        assert!(newest_head_attestation(&[journal], "nope").is_none());
-        assert!(newest_head_attestation(&[dir.join("absent.jsonl")], "abc").is_none());
-
-        // A temp-dir cwd carries no project config; the test also assumes the
-        // running environment's global config layer names no bot keys (true
-        // on CI and on any machine that has not configured the lane).
-        let dir = temp_repo("unconfigured");
-        let fake = GhFake::new(vec![]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| None,
-        );
-        assert_eq!(answer.status, "skipped");
-        assert!(answer.reason.contains("bot_identity"));
-        // The config check sits BEFORE any gh call: the fake never ran.
-        assert!(fake.calls().is_empty());
-
-        let dir = temp_repo("no-token");
-        write_config(&dir, "fno-review-bot", "FNO_PUBLISH_REVIEW_TEST_UNSET");
-        let fake = GhFake::new(vec![]);
-        // Hermetic: the token lookup is injected, so an unset name is a None
-        // without touching the process env.
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| None,
-        );
-        assert_eq!(answer.status, "skipped");
-        assert!(answer.reason.contains("FNO_PUBLISH_REVIEW_TEST_UNSET"));
-        assert!(fake.calls().is_empty());
-
-        let dir = temp_repo("posted");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![view_answer(), post_ok(), readback("APPROVED")]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "local_attestation", "cwd": dir.to_string_lossy(),
-                    "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "posted");
-        assert_eq!(answer.review_decision.as_deref(), Some("APPROVED"));
-        assert_eq!(
-            answer.receipt,
-            "bot-review: posted APPROVE as fno-review-bot on #931 (reviewDecision=APPROVED)"
-        );
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 3);
-        assert!(calls[1].iter().any(|a| a.contains("event=APPROVE")));
-        assert!(calls[1].iter().any(|a| a.contains("commit_id=abc123")));
-        assert!(calls[2].contains(&".reviewDecision".to_string()));
-
-        let dir = temp_repo("fail");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![
-            view_answer(),
-            post_ok(),
-            readback("CHANGES_REQUESTED"),
-        ]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "fail",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "posted");
-        assert_eq!(answer.event, Some("REQUEST_CHANGES"));
-        assert_eq!(answer.review_decision.as_deref(), Some("CHANGES_REQUESTED"));
-        assert!(answer
-            .receipt
-            .ends_with("(reviewDecision=CHANGES_REQUESTED)"));
-
-        // The POST receipt is not a positive marker: a verdict nobody can
-        // read back must read as failed, never as a clean posted with an
-        // empty decision. This is the exact "token GitHub silently demoted"
-        // shape - the POST lands, the approval does not exist.
-        let dir = temp_repo("unreadable-readback");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![view_answer(), post_ok(), readback("")]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "failed");
-        assert_eq!(answer.review_decision, None);
-        assert!(answer.reason.contains("readback was unreadable"));
-        assert!(answer.reason.contains("re-run fno do pr publish-review"));
-        assert_eq!(answer.exit(), 1);
-
-        // A real linked worktree: keys live ONLY in the canonical checkout's
-        // project config; a publish running from the worktree must still see
-        // them, or the lane reads unconfigured where all the work happens.
-        let base = temp_repo("wt-base");
-        write_config(&base, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let setups: &[&[&str]] = &[
-            &["init", "-q", "-b", "main"],
-            &["config", "user.email", "t@t"],
-            &["config", "user.name", "t"],
-        ];
-        for args in setups {
-            let status = std::process::Command::new("git")
-                .args(*args)
-                .current_dir(&base)
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-        std::fs::write(base.join("f.txt"), "x").unwrap();
-        let commits: &[&[&str]] = &[&["add", "f.txt"], &["commit", "-qm", "x"]];
-        for args in commits {
-            let status = std::process::Command::new("git")
-                .args(*args)
-                .current_dir(&base)
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-        let wt = temp_repo("wt-linked");
-        let out = std::process::Command::new("git")
-            .args(["-C", base.to_str().unwrap(), "worktree", "add", "-q"])
-            .arg(&wt)
-            .status()
-            .unwrap();
-        assert!(out.success());
-        let fake = GhFake::new(vec![]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": wt.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| None,
-        );
-        // The canonical leg answered: the env-var name came through the
-        // config chain, and the missing token then skipped before any gh call.
-        assert_eq!(answer.status, "skipped");
-        assert!(answer.reason.contains("GH_REVIEW_BOT_TOKEN unset or empty"));
-        assert!(fake.calls().is_empty());
-        let _ = std::fs::remove_dir_all(&wt);
-    }
-
-    #[test]
-    fn refuse_rows() {
-        let dir = temp_repo("collision");
-        write_config(&dir, "bllshttng", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![view_answer()]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "refused");
-        assert!(answer.reason.contains("is the PR author"));
-        assert_eq!(fake.calls().len(), 1);
-
-        let dir = temp_repo("stale");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![view_answer()]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "deadbeef", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "refused");
-        assert!(answer.reason.contains("stale pin"));
-        assert!(answer.reason.contains("attested deadbeef"));
-        assert!(answer.reason.contains("PR head is abc123"));
-        assert_eq!(fake.calls().len(), 1);
-
-        let dir = temp_repo("bad-verdict");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![view_answer()]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "comment",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "refused");
-        assert!(answer.reason.contains("unmappable verdict"));
-        assert_eq!(fake.calls().len(), 1);
-
-        let dir = temp_repo("dry");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![view_answer()]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": true}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "skipped");
-        assert_eq!(answer.event, Some("APPROVE"));
-        assert!(answer.reason.starts_with("dry-run: would post APPROVE"));
-        assert_eq!(answer.exit(), 0);
-        assert_eq!(fake.calls().len(), 1);
-
-        let dir = temp_repo("post-fail");
-        write_config(&dir, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-        let fake = GhFake::new(vec![
-            view_answer(),
-            GhOut {
-                ok: false,
-                code: 1,
-                stdout: String::new(),
-                stderr: "HTTP 403: Not Allowed".to_string(),
-            },
-        ]);
-        let answer = publish(
-            &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
-            &fake,
-            &|_| Some("tok-123".to_string()),
-        );
-        assert_eq!(answer.status, "failed");
-        assert_eq!(answer.stderr.as_deref(), Some("HTTP 403: Not Allowed"));
-        assert_eq!(answer.exit(), 1);
-
-        let posted = Answer::done(
-            "posted",
-            "posted APPROVE as b on #1 (reviewDecision=APPROVED)",
-        );
-        assert_eq!(posted.exit(), 0);
-        let dry = Answer::done("skipped", "dry-run: would post APPROVE as b");
-        assert_eq!(dry.exit(), 0);
-        let no_att = Answer::done(
-            "skipped",
-            "no review attestation for HEAD or its branch; pass --verdict explicitly",
-        );
-        assert_eq!(no_att.exit(), 2);
-        let refused = Answer::done("refused", "bot identity b is the PR author");
-        assert_eq!(refused.exit(), 1);
-    }
-
-    /// The idempotency scan fails closed: a reviews-list read that errors
-    /// (403 rate limit, truncated paginate) answers failed and fires no POST.
-    /// The fall-through used to re-post the identical round on every stop.
-    #[test]
-    fn failed_list_read_posts_nothing() {
-        let dir = temp_repo("round-list-fail");
-        let journal = dir.join("events.jsonl");
-        std::fs::write(
-            &journal,
-            "{\"type\":\"review_attestation\",\"ts\":\"2026-11-07T10:00:00Z\",\"data\":{\"reviewer\":\"code-review\",\"head_sha\":\"head1\",\"verdict\":\"pass\",\"branch\":\"feat/x\",\"findings\":[]}}\n",
-        )
-        .unwrap();
-        let view = GhOut {
-            ok: true,
-            code: 0,
-            stdout: r#"{"number": 931, "headRefOid": "head1", "headRefName": "feat/x", "url": "https://github.com/o/r/pull/931"}"#.to_string(),
-            stderr: String::new(),
-        };
-        let fake = GhFake::new(vec![
-            view,
-            GhOut {
-                ok: false,
-                code: 1,
-                stdout: String::new(),
-                stderr: "HTTP 403: API rate limit exceeded".to_string(),
-            },
-        ]);
-        let answer = publish_round(
-            &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
-            &fake,
-            &[journal],
-        );
-        assert_eq!(answer.status, "failed");
-        assert!(answer.reason.contains("list reviews failed"));
-        assert!(answer.reason.contains("HTTP 403"));
-        // Two calls ran (view + list) and neither is a POST: the call log
-        // proves the absence.
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 2);
-        assert!(calls.iter().all(|c| !c.contains(&"-X".to_string())));
-    }
-}
+#[path = "publish_review_tests.rs"]
+mod tests;

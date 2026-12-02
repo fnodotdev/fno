@@ -1722,11 +1722,11 @@ fn open_create_is_modal_over_keyboard_overlays() {
 fn chrome_hit_rows() {
     let view = two_pane_view(); // active squad 1 "footnote", tabs 0 & 1, +.
                                 // (x-cd67 US1) The strip is scoped to the content area (origin
-                                // panel_w=28): " footnote "=36..45, " 1 "=46..48, "[ 2 ]"=49..53,
-                                // " + "=54..56.
+                                // panel_w=28): " footnote "=36..45, " 1 "=46..48, " ✕"=49..50,
+                                // "[ 2 ]"=51..55, " ✕"=56..57, " + "=58..60.
     assert_eq!(cmds(view.chrome_hit(0, 47)), vec![Command::SelectTab(0)]);
-    assert_eq!(cmds(view.chrome_hit(0, 50)), vec![Command::SelectTab(1)]);
-    assert_eq!(cmds(view.chrome_hit(0, 55)), vec![Command::NewTab]);
+    assert_eq!(cmds(view.chrome_hit(0, 52)), vec![Command::SelectTab(1)]);
+    assert_eq!(cmds(view.chrome_hit(0, 58)), vec![Command::NewTab]);
     // The squad-name label is inert.
     assert!(view.chrome_hit(0, 41).is_none());
 
@@ -12184,12 +12184,12 @@ fn tab_strip_condenses_instead_of_overflowing_a_narrow_terminal() {
             window.iter().any(|s| matches!(s.hit, Some(TabHit::NewTab))),
             "the + must survive condensation at {cols} cols"
         );
-        // Every painted span still hit-tests, so condensing never leaves a
-        // decorative stub the operator cannot click.
+        // Every painted span still hit-tests; condensing never leaves an
+        // unclickable stub. The pinned Squad spans are inert by design.
         for span in &window {
             if span.text.chars().count() > 0 {
                 assert!(
-                    span.hit.is_some() || std::ptr::eq(span, &window[0]),
+                    span.hit.is_some() || span.role == SpanRole::Squad,
                     "a painted span lost its click target at {cols} cols"
                 );
             }

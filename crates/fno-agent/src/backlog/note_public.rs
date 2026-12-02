@@ -86,7 +86,13 @@ fn parse_public(tail: &[String]) -> Result<PublicArgs, String> {
                 out.node = Some(other.to_string());
             }
             other if out.text.is_none() => out.text = Some(other.to_string()),
-            other => return Err(format!("unexpected argument {other}")),
+            other => {
+                let node = out.node.as_deref().unwrap_or_default();
+                return Err(format!(
+                    "unexpected argument {other}: the first word `{node}` is read as the node id and note takes no subcommand,\
+                     and the text is one quoted argument. The form is: fno backlog note <id> TEXT"
+                ));
+            }
         }
     }
     Ok(out)
@@ -673,43 +679,5 @@ pub fn run(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn free(_: &str) -> Option<String> {
-        None
-    }
-
-    fn no_lead(_: &str) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    #[test]
-    fn the_author_is_named_and_never_mailed() {
-        let rows = vec![
-            json!({"name": "me", "status": "busy", "harness_session_id": "sess-1"}),
-            json!({"name": "peer", "status": "busy", "node": "x-1", "harness_session_id": "sess-2"}),
-        ];
-        let entry = json!({"id": "x-1", "session_id": "sess-1"});
-        let found = note_readers(&entry, None, &rows, &free, &no_lead, Some("sess-1"));
-        assert_eq!(
-            found.author_bound.as_deref(),
-            Some("session bound to x-1 (graph session_id)")
-        );
-        assert_eq!(found.recipients.len(), 1);
-        assert_eq!(found.recipients[0].0, "peer");
-    }
-
-    #[test]
-    fn the_role_walk_stops_at_the_first_scope_with_a_live_role() {
-        let entry = json!({"id": "x-1", "parent": "x-e", "project": "fno"});
-        let leads = |scope: &str| match scope {
-            "x-e" => Ok(vec!["epic-lead".to_string()]),
-            _ => Ok(vec!["project-lead".to_string()]),
-        };
-        let found = note_readers(&entry, None, &[], &free, &leads, None);
-        let names: Vec<&str> = found.recipients.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["epic-lead"]);
-    }
-}
+#[path = "note_public_tests.rs"]
+mod tests;
