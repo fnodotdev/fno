@@ -258,7 +258,7 @@ fn file_expiry_recovery(id: &str) {
          (its stub manifest never appeared) and was re-armed. Clear it with: {}.",
         crate::backlog::node_liveness::RECONCILE_RECOVERY_RUN
     );
-    let _ = crate::fleet_task::file_once(
+    if let Err(e) = crate::fleet_task::file_once(
         &store,
         crate::backlog::node_liveness::LANE,
         id,
@@ -266,7 +266,9 @@ fn file_expiry_recovery(id: &str) {
         &text,
         Some(crate::backlog::node_liveness::RECONCILE_RECOVERY_RUN),
         Some(id),
-    );
+    ) {
+        eprintln!("node-liveness: {id}: the expiry recovery task could not be filed: {e}");
+    }
 }
 
 pub fn fire_pending(id: &str, root: &Path) -> Option<Value> {
@@ -288,7 +290,9 @@ pub fn fire_pending(id: &str, root: &Path) -> Option<Value> {
     }
     let mut out = json!({"decision":r.decision,"reason":r.reason,"node_id":r.node_id,"short_id":r.short_id,"detail":r.detail,"notes":r.notes});
     if expired {
-        out["sentinel_expired"] = json!(true);
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("sentinel_expired".to_string(), Value::Bool(true));
+        }
     }
     Some(out)
 }
@@ -458,6 +462,16 @@ mod tests {
         assert_eq!(pending_gate("x-g-expired"), PendingGate::Expired);
     }
 
+    /// The `fire-pending-now` reply, parsed once: `sentinel_expired` reads
+    /// false whenever the flag is absent, which is exactly the live-fire
+    /// shape (the flag is inserted only as true).
+    #[derive(serde::Deserialize)]
+    struct FireReply {
+        decision: String,
+        #[serde(default)]
+        sentinel_expired: bool,
+    }
+
     #[test]
     fn fire_pending_names_an_expired_sentinel_and_still_fires() {
         let (_s, dir) = sandbox();
@@ -472,14 +486,15 @@ mod tests {
             other => panic!("fixture sentinel acquire failed: {other:?}"),
         }
         let out = fire_pending("x-live", dir.path()).expect("a live sentinel owes its fire");
-        assert_eq!(out["decision"], json!("skipped"));
-        // A missing key indexes as Null: the live fire carries no expiry flag.
-        assert_eq!(out["sentinel_expired"], Value::Null);
+        let reply: FireReply = serde_json::from_value(out).expect("fire reply parses");
+        assert_eq!(reply.decision, "skipped");
+        assert!(!reply.sentinel_expired);
         // Expired sentinel: still a fire, now named.
         hold_dispatch("x-expired");
         arm_expired_sentinel("x-expired");
         let out = fire_pending("x-expired", dir.path()).expect("an expired sentinel owes its fire");
-        assert_eq!(out["sentinel_expired"], json!(true));
+        let reply: FireReply = serde_json::from_value(out).expect("fire reply parses");
+        assert!(reply.sentinel_expired);
         // No sentinel at all: still a no-op.
         assert!(fire_pending("x-never", dir.path()).is_none());
     }
