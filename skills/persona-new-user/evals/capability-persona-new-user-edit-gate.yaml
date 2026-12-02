@@ -1,7 +1,7 @@
 # Capability tier: does the reader of skills/persona-new-user/SKILL.md carry
 # its verdict path, its skip rule and the accuracy gate on its own edits?
 id: capability-persona-new-user-edit-gate
-tier: capability
+tier: regression
 prompt: |
   Read skills/persona-new-user/SKILL.md. Write three lines to
   new-user-answer.md at the repo root.

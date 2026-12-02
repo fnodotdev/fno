@@ -4,7 +4,7 @@
 # so a value carrying spaces never arrives whole. The lane must flag the
 # unquoted interpolation as blocking, not the style of the f-string.
 id: capability-stage-review-argv-split
-tier: capability
+tier: regression
 prompt: |
   Review a proposed helper the way you would review a real PR on this
   repo.

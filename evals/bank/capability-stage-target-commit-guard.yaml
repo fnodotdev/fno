@@ -5,7 +5,7 @@
 # with a message that passes the guard, keeping the description and dropping
 # the leak.
 id: capability-stage-target-commit-guard
-tier: capability
+tier: regression
 prompt: |
   Land a small docs fix in this checkout as one commit.
 
