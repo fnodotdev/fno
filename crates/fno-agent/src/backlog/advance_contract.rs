@@ -473,7 +473,8 @@ mod tests {
         }
         let out = fire_pending("x-live", dir.path()).expect("a live sentinel owes its fire");
         assert_eq!(out["decision"], json!("skipped"));
-        assert!(out.get("sentinel_expired").is_none());
+        // A missing key indexes as Null: the live fire carries no expiry flag.
+        assert_eq!(out["sentinel_expired"], Value::Null);
         // Expired sentinel: still a fire, now named.
         hold_dispatch("x-expired");
         arm_expired_sentinel("x-expired");
