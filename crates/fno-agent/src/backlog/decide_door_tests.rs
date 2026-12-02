@@ -489,10 +489,12 @@ fn an_agent_authority_ruling_retires_no_parallel_ask() {
 
 /// A decide run carrying a full session triple pins the session
 /// provenance on the row: the full session id, harness, transcript
-/// path, and the user turn the row answers (the last real user turn
+/// path, and the turn pointer the row answers (the last real user turn
 /// the transcript held when the row landed). The seeded identity drives
 /// the capture deterministically; the write fold stamps the row's data
-/// map directly, so the pin exercises no door or store machinery.
+/// map directly, so the pin exercises no door or store machinery. The
+/// quote follows the user lanes; the agent row here keeps the pointer
+/// without the quote.
 #[test]
 fn a_seeded_session_records_the_session_provenance() {
     let _env_lock = crate::claims::test_env_lock()
@@ -533,11 +535,85 @@ fn a_seeded_session_records_the_session_provenance() {
     let stored = sp["transcript"].as_str().expect("transcript path stored");
     assert!(stored.ends_with(&format!("{session}.jsonl")), "{stored}");
     assert_eq!(sp["turn_id"], json!("u-ruling"));
+    // The agent lane keeps the pointer and drops the quote: the newest
+    // user turn is usually unrelated to an agent's own ruling.
+    assert!(
+        sp.as_object()
+            .is_none_or(|m| !m.contains_key("turn_excerpt")),
+        "an agent row quotes no user turn: {sp}"
+    );
+    assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
+}
+
+/// The quote follows the user lanes: an operator row quotes the turn,
+/// a role row keeps the pointer without the quote.
+#[test]
+fn the_session_provenance_quote_follows_the_user_lane() {
+    let _env_lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // A claude store the transcript resolver scans, planted in a temp
+    // dir so the test never reads the real one.
+    let config = tempfile::tempdir().expect("tempdir");
+    let projects = config.path().join("projects").join("-repo");
+    std::fs::create_dir_all(&projects).expect("mkdir");
+    let session = "4d2c3d68-7d5c-4c1e-9a51-2f8e0a9b1c3d";
+    std::fs::write(
+        projects.join(format!("{session}.jsonl")),
+        concat!(
+            r#"{"type":"user","uuid":"u-early","timestamp":"2026-11-20T10:00:00.000Z","message":{"role":"user","content":"earlier ask"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a-1","timestamp":"2026-11-20T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u-ruling","timestamp":"2026-11-20T10:01:00.000Z","message":{"role":"user","content":"the docs gate reads the #NNN form"}}"#,
+            "\n",
+        ),
+    )
+    .expect("writes");
+    let _config =
+        crate::claims::EnvVarGuard::set("CLAUDE_CONFIG_DIR", config.path().to_str().unwrap());
+    let mut operator_data = json!({
+        "decision_id": "d-prov0001",
+        "subject": "x-provnode",
+        "decided_by": "4d2c3d68",
+        "authority_source": "operator",
+    });
+    apply_session_provenance(
+        &mut operator_data,
+        DecideIdentity::Seeded(session, "claude"),
+    );
+    let sp = operator_data
+        .pointer("/session_provenance")
+        .expect("the row carries session provenance");
+    assert_eq!(sp["session_id"], json!(session));
+    assert_eq!(sp["harness"], json!("claude"));
+    let stored = sp["transcript"].as_str().expect("transcript path stored");
+    assert!(stored.ends_with(&format!("{session}.jsonl")), "{stored}");
+    assert_eq!(sp["turn_id"], json!("u-ruling"));
     assert_eq!(
         sp["turn_excerpt"],
         json!("the docs gate reads the #NNN form")
     );
     assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
+    // The role lane keeps the pointer and drops the quote: the newest
+    // user turn is usually unrelated to a lead's own ruling.
+    let mut role_data = json!({
+        "decision_id": "d-prov0002",
+        "subject": "x-provnode",
+        "decided_by": "4d2c3d68",
+        "authority_source": "role",
+    });
+    apply_session_provenance(&mut role_data, DecideIdentity::Seeded(session, "claude"));
+    let sp = role_data
+        .pointer("/session_provenance")
+        .expect("the row carries session provenance");
+    assert_eq!(sp["turn_id"], json!("u-ruling"));
+    assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
+    assert!(
+        sp.as_object()
+            .is_none_or(|m| !m.contains_key("turn_excerpt")),
+        "a role row quotes no user turn: {sp}"
+    );
 }
 
 /// An injected identity (the test seam, and any caller with no session)
