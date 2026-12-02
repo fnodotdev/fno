@@ -625,7 +625,7 @@ enum HandoffError {
 /// delivery journals once instead of re-deciding Help every tick; the
 /// caller's error arm does the journaling.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn escalate_handoff(
+fn escalate_handoff(
     dir: &Path,
     state_path: &Path,
     sid: &str,
