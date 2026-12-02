@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::backlog::pr_link::slug_from_remote;
 use crate::org_board::NODE_ID_BODY;
 
 /// Python truthiness over a JSON value, for `or`-chains and truthy guards
@@ -278,25 +279,6 @@ fn registry_axes(state: &Map<String, Value>) -> Map<String, Value> {
         return axes;
     }
     Map::new()
-}
-
-/// `owner/repo` from a git remote URL, or None for a non-GitHub remote: strip
-/// scheme and credentials, anchor on the host, and require exactly two path
-/// segments (the ported `_slug_from_remote`).
-pub(crate) fn slug_from_remote(raw: &str) -> Option<String> {
-    let scheme = regex::Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*://").expect("static regex");
-    let creds = regex::Regex::new(r"^[^/@]*@").expect("static regex");
-    let host = regex::Regex::new(r"(?i)^github\.com(?::\d+)?[:/](.+)$").expect("static regex");
-    let s = scheme.replace(raw.trim(), "");
-    let s = creds.replace(&s, "");
-    let path = host.captures(&s)?[1].to_string();
-    let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 2 || parts.iter().any(|p| p.is_empty()) {
-        return None;
-    }
-    Some(format!("{}/{}", parts[0], parts[1]))
 }
 
 /// Read pr_number from the ship handoff artifact the target skill writes at
