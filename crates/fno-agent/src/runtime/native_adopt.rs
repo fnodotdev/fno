@@ -103,10 +103,12 @@ pub(crate) fn prepare_mint(
     if native && retired_session(home, harness, session_id, record) {
         return None;
     }
-    // A hand session gets a row only once it joined fno (its first fno skill
-    // or command), unless `agents.auto_register_sessions` opts every session in.
+    // A hand session gets a row only when its join cause is a law trigger
+    // (user law D2402: a /fno: skill other than using-fno, a prompt naming
+    // one, /fno:fno-me, or spawn birth), unless `agents.auto_register_sessions`
+    // opts every session in.
     if !native
-        && !crate::join_marker::is_joined(home.root(), harness, session_id)
+        && crate::join_marker::adoption_trigger(home.root(), harness, session_id).is_none()
         && !auto_register_sessions(report_cwd)
     {
         return None;
@@ -290,10 +292,10 @@ pub(crate) fn bind_fork_child(
         e.session_id = Some(child.to_string());
     }
     e.short_id = crate::client_commands::derived_short_id(child);
-    if pid.is_some() {
-        e.pid = pid;
-        e.pid_start_time = None;
-    }
+    // The parent's pid names the process this row replaces: a child with no
+    // known pid leaves none rather than a dead one.
+    e.pid = pid;
+    e.pid_start_time = None;
     Some(i)
 }
 
@@ -308,60 +310,5 @@ fn auto_register_sessions(report_cwd: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PARENT: &str = "3feca5b6-585e-479f-a88c-cb83bce0444e";
-    const CHILD: &str = "8789fe29-0e28-4d8e-aa00-8171920ce205";
-
-    /// A claude bg worker resumed while still held comes back as a fork: the
-    /// argv claude 2.1.309 writes names the parent, the fork takes the
-    /// parent's row, and the parent never mints a second one.
-    #[test]
-    fn a_forked_native_row_keeps_one_row() {
-        let argv = |line: String| {
-            line.split_whitespace()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        let forked = argv(format!(
-            "/u/claude/versions/2.1.309 --session-id {CHILD} --fork-session --resume {PARENT}"
-        ));
-        assert_eq!(fork_parent_in_argv(&forked, CHILD).as_deref(), Some(PARENT));
-        let plain = argv(format!("claude --resume {PARENT}"));
-        assert_eq!(fork_parent_in_argv(&plain, PARENT), None);
-
-        let mut worker =
-            RegistryEntry::new(Some(PARENT.to_string()), Lineage::unproven("test fixture"));
-        worker.name = "fno-books-eval5".into();
-        worker.harness = Some("claude".into());
-        worker.node = Some("fb-e47c".into());
-        worker.short_id = "3feca5b6".into();
-        worker.claude_session_uuid = Some(PARENT.into());
-        let mut entries = vec![worker];
-
-        assert_eq!(
-            bind_fork_child(&mut entries, PARENT, CHILD, Some(1600)),
-            Some(0)
-        );
-        assert_eq!(entries.len(), 1);
-        let row = &entries[0];
-        assert_eq!(row.name, "fno-books-eval5");
-        assert_eq!(row.node.as_deref(), Some("fb-e47c"));
-        assert_eq!(row.harness_session_id.as_deref(), Some(CHILD));
-        assert_eq!(row.claude_session_uuid.as_deref(), Some(CHILD));
-        assert_eq!(row.short_id, "8789fe29");
-        assert_eq!(row.pid, Some(1600));
-        assert_eq!(row.predecessor_session_ids, vec![PARENT.to_string()]);
-        assert!(crate::session_report::find_row(&entries, "claude", CHILD, None).is_some());
-        assert!(crate::session_report::find_row(&entries, "claude", PARENT, None).is_none());
-        assert!(superseded(&entries, PARENT));
-        assert!(!superseded(&entries, CHILD));
-
-        // A fork of a session no row holds binds nothing: the caller mints.
-        assert_eq!(
-            bind_fork_child(&mut entries, "unheld-parent", "c-2", None),
-            None
-        );
-    }
-}
+#[path = "native_adopt_tests.rs"]
+mod tests;

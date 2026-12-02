@@ -3,6 +3,7 @@
 //! `ts` column is `created_at` now (user ruling 2026-09-23). The flattened
 //! rows keep `ts`, the event envelope key every reader parses.
 
+use super::decision_index::de;
 use super::schema_v4::{iso, norm_sql, stamps, touch, updated, NOW};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
@@ -10,6 +11,10 @@ use std::path::Path;
 
 pub(crate) const DECISION_EVENT: &str = "operator_decision";
 const RETRACTION_EVENT: &str = "decision_retracted";
+/// A law's reach amended in place: one small event, the law keeps its id and
+/// text, and readers apply the newest amendment. No
+/// superseded twin row ever appears.
+pub const SCOPE_AMEND_EVENT: &str = "decision_scope_amended";
 
 pub fn ddl() -> String {
     format!(
@@ -360,7 +365,10 @@ pub(crate) fn insert_event(connection: &Connection, event: &Value) -> Result<Str
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| "event has no type".to_string())?;
-    if event_type != DECISION_EVENT && event_type != RETRACTION_EVENT {
+    if event_type != DECISION_EVENT
+        && event_type != RETRACTION_EVENT
+        && event_type != SCOPE_AMEND_EVENT
+    {
         return Err(format!("unsupported event type {event_type:?}"));
     }
     let data = event
@@ -369,7 +377,7 @@ pub(crate) fn insert_event(connection: &Connection, event: &Value) -> Result<Str
         .ok_or_else(|| "event data is not an object".to_string())?;
     let event_id = match event_type {
         DECISION_EVENT => data
-            .get("decision_id")
+            .get(de::DECISION_ID)
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| "operator_decision has no decision_id".to_string())?,
@@ -378,6 +386,11 @@ pub(crate) fn insert_event(connection: &Connection, event: &Value) -> Result<Str
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| "decision_retracted has no retraction_id".to_string())?,
+        SCOPE_AMEND_EVENT => data
+            .get(de::AMENDMENT_ID)
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "decision_scope_amended has no amendment_id".to_string())?,
         _ => unreachable!(),
     };
     // An event with no ts takes the row's own write time. DO NOTHING names
@@ -553,132 +566,5 @@ pub(crate) fn set_data(conn: &Connection, rowid: i64, data: &str) -> rusqlite::R
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    fn event(id: &str) -> Value {
-        serde_json::json!({
-            "ts": "2026-09-16T00:00:01Z",
-            "type": DECISION_EVENT,
-            "source": "target",
-            "data": {
-                "decision_id": id,
-                "decision": "store decisions in graph.db",
-                "subject": "x-node",
-            },
-        })
-    }
-
-    #[test]
-    fn decisions_import_rejects_an_orphan_node_reference() {
-        let temp = TempDir::new().unwrap();
-        let graph = temp.path().join("graph.json");
-        let mut connection = crate::backlog::open(&graph).unwrap();
-        connection
-            .execute(
-                "DELETE FROM graph_meta WHERE key = 'decisions_imported'",
-                [],
-            )
-            .unwrap();
-        let node = crate::backlog::model::Node::from_json(&serde_json::json!({
-            "id": "x-node",
-            "slug": "node",
-            "title": "Node",
-            "type": "feature",
-            "status": "ready",
-            "priority": "p2"
-        }))
-        .unwrap();
-        crate::backlog::nodes::save(&connection, &node).unwrap();
-        connection
-            .execute_batch("PRAGMA foreign_keys = OFF;")
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO node_decisions (node_id, event_id, seq)
-                 VALUES ('x-node', 'd-missing', 0)",
-                [],
-            )
-            .unwrap();
-        connection
-            .execute_batch("PRAGMA foreign_keys = ON;")
-            .unwrap();
-        std::fs::write(
-            temp.path().join("decisions.jsonl"),
-            serde_json::to_string(&event("d-present")).unwrap() + "\n",
-        )
-        .unwrap();
-
-        let error = import_if_needed(&mut connection, &graph).unwrap_err();
-
-        assert!(error.contains("x-node"));
-        assert!(error.contains("d-missing"));
-        assert!(crate::backlog::meta(&connection, "decisions_imported")
-            .unwrap()
-            .is_none());
-    }
-
-    fn answered(id: &str, question_id: &str) -> Value {
-        serde_json::json!({
-            "ts": "2026-11-08T01:38:44Z",
-            "type": DECISION_EVENT,
-            "source": "target",
-            "data": {
-                "decision_id": id,
-                "decision": "Approve the paint as shown.",
-                "question_id": question_id,
-            },
-        })
-    }
-
-    fn decision_id_of(found: (String, Option<String>, String)) -> String {
-        serde_json::from_str::<Value>(&found.2)
-            .unwrap()
-            .get("decision_id")
-            .and_then(Value::as_str)
-            .unwrap()
-            .to_string()
-    }
-
-    #[test]
-    fn live_answer_reads_one_ruling_across_bare_and_copy_ids() {
-        let temp = TempDir::new().unwrap();
-        let connection = crate::backlog::open(&temp.path().join("graph.json")).unwrap();
-        // The answering board showed the copy id, so the ruling carries it;
-        // the origin reads by the bare id the question was asked with.
-        record(&connection, &answered("d-copy1", "q-70b0e591@mac2")).unwrap();
-        let bare = live_answer(&connection, "q-70b0e591")
-            .unwrap()
-            .expect("the bare id finds the copy's ruling");
-        assert_eq!(decision_id_of(bare), "d-copy1");
-        // The reverse: the ruling carries the bare id and a copy holder reads.
-        record(&connection, &answered("d-bare1", "q-8ac1d002")).unwrap();
-        let copy = live_answer(&connection, "q-8ac1d002@mac2")
-            .unwrap()
-            .expect("the copy id finds the bare ruling");
-        assert_eq!(decision_id_of(copy), "d-bare1");
-        // A different question never joins.
-        assert!(live_answer(&connection, "q-0e591000").unwrap().is_none());
-    }
-
-    #[test]
-    fn live_answer_keeps_same_named_fixed_id_lanes_apart() {
-        let temp = TempDir::new().unwrap();
-        let connection = crate::backlog::open(&temp.path().join("graph.json")).unwrap();
-        // Two machines may ask the same named lane; the suffix keeps them
-        // different questions, so the bare form joins neither.
-        record(
-            &connection,
-            &answered("d-fixed", "provider-cap:paint@hosta"),
-        )
-        .unwrap();
-        assert!(live_answer(&connection, "provider-cap:paint")
-            .unwrap()
-            .is_none());
-        let exact = live_answer(&connection, "provider-cap:paint@hosta")
-            .unwrap()
-            .expect("the exact fixed id reads its own ruling");
-        assert_eq!(decision_id_of(exact), "d-fixed");
-    }
-}
+#[path = "decisions_tests.rs"]
+mod tests;

@@ -256,7 +256,6 @@ exit 1"#,
         data["head_sha"], "",
         "failed PR read must not use local HEAD"
     );
-    assert_ne!(data["head_sha"], HEAD);
     // Exit-4 stdout additionally carries the stdout-only quota diagnostic
     // (null here: the stub cannot answer `api rate_limit` either); the
     // persisted row keeps the bare schema, so compare with the keys stripped.

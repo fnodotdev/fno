@@ -75,6 +75,7 @@ pub const GATE_EVENT_TYPES: &[&str] = &["review_attestation", "review_coverage"]
 pub const TELEMETRY_EVENT_TYPES: &[&str] = &[
     "codex_thread_inside_leg",
     "control_plane_tick",
+    "daemon_memory_step",
     "gh_probe",
     "guard_decision",
     "inside_leg_report",
@@ -2111,6 +2112,101 @@ pub fn newest_of_type(
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(EventStoreError::sql(e)),
     }
+}
+
+/// The count of committed, accepted rows of one type set for one session, or
+/// 0 when the store is absent. The stop fire's history total reads this
+/// instead of materializing every row of the type: the `events_session_id`
+/// index answers it, so the cost stays flat however long the journal grows.
+/// A row whose line carried no parseable session_id stores NULL and never
+/// matches - the same rows a line scan naming the session would skip.
+pub fn count_session_rows(
+    journal: &Path,
+    types: &[&str],
+    session_id: &str,
+) -> Result<u64, EventStoreError> {
+    let store = store_path(journal);
+    if !store.is_file() {
+        return Ok(0);
+    }
+    let conn = open_read(&store)?;
+    let (sql, args) = session_row_sql("SELECT COUNT(*) FROM events", types, session_id, None);
+    let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+    conn.query_row(&sql, refs.as_slice(), |r| r.get::<_, i64>(0))
+        .map(|n| n.max(0) as u64)
+        .map_err(|e| EventStoreError::sql(e))
+}
+
+/// The newest `limit` committed, accepted lines of one type set for one
+/// session, oldest first, or an empty vec when the store is absent. The stop
+/// fire's streak walks them newest first; the bounded newest window is what
+/// keeps that read O(this session's fires), never O(the journal). Older rows
+/// can only matter once the walk crosses 2x `limit` consecutive same-fingerprint
+/// observations, which every backstop bound fires long before.
+pub fn newest_session_lines(
+    journal: &Path,
+    types: &[&str],
+    session_id: &str,
+    limit: u32,
+) -> Result<Vec<String>, EventStoreError> {
+    let store = store_path(journal);
+    if !store.is_file() {
+        return Ok(Vec::new());
+    }
+    let conn = open_read(&store)?;
+    let (sql, args) = session_row_sql(
+        "SELECT line FROM events",
+        types,
+        session_id,
+        Some(format!(" ORDER BY seq DESC LIMIT {limit}")),
+    );
+    let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| EventStoreError::sql_named(sql.as_str(), e))?;
+    let rows = stmt
+        .query_map(refs.as_slice(), |r| r.get::<_, String>(0))
+        .map_err(|e| EventStoreError::sql(e))?;
+    let mut out: Vec<String> = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| EventStoreError::sql(e))?;
+    out.reverse();
+    Ok(out)
+}
+
+/// The WHERE half both session reads share: `type IN (...) AND session_id = ?
+/// AND reject_reason IS NULL`, in commit order unless `tail_order` carries a
+/// newer-window order for the seq-picker subquery.
+fn session_row_sql(
+    select_from: &str,
+    types: &[&str],
+    session_id: &str,
+    tail_order: Option<String>,
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+    let expanded =
+        query_types_with_aliases(&types.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+    let mut placeholders: Vec<String> = Vec::new();
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    for t in &expanded {
+        args.push(Box::new(t.clone()));
+        placeholders.push("?".to_string());
+    }
+    args.push(Box::new(session_id.to_string()));
+    // An empty type set filters by session alone; `type IN ()` is a syntax
+    // error, not an empty match.
+    let type_clause = if placeholders.is_empty() {
+        String::new()
+    } else {
+        format!("type IN ({}) AND ", placeholders.join(", "))
+    };
+    let where_sql = format!(" WHERE {type_clause}session_id = ? AND reject_reason IS NULL",);
+    let sql = match tail_order {
+        Some(order) => format!(
+            "{select_from} WHERE seq IN (SELECT seq FROM events{where_sql}{order}) ORDER BY seq"
+        ),
+        None => format!("{select_from}{where_sql}"),
+    };
+    (sql, args)
 }
 
 /// The newest committed seq, or 0 for an empty store: the high-water mark an

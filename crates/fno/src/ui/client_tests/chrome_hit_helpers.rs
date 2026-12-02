@@ -25,6 +25,7 @@ pub(super) fn chrome_hit_label(hit: &Option<ChromeHit>) -> &'static str {
         Some(ChromeHit::OpenSidelineMenu { .. }) => "OpenSidelineMenu",
         Some(ChromeHit::CycleDensity) => "CycleDensity",
         Some(ChromeHit::OpenFeedDetail(_)) => "OpenFeedDetail",
+        Some(ChromeHit::Feed(_)) => "Feed",
         Some(ChromeHit::OpenQuestionDetail(_)) => "OpenQuestionDetail",
         Some(ChromeHit::Bell(_)) => "Bell",
         Some(ChromeHit::OpenNode(_)) => "OpenNode",
@@ -34,5 +35,6 @@ pub(super) fn chrome_hit_label(hit: &Option<ChromeHit>) -> &'static str {
         Some(ChromeHit::TopRow(_)) => "TopRow",
         Some(ChromeHit::NeedInput) => "NeedInput",
         Some(ChromeHit::AddRemoteHost) => "AddRemoteHost",
+        Some(ChromeHit::TabClose(_)) => "TabClose",
     }
 }

@@ -1,4 +1,4 @@
-//! Unified loop runtime primitive for target, megawalk, and megatron drivers.
+//! Unified loop runtime primitive for the target driver.
 //!
 //! This module is the generic "walk a queue of units, dispatch sessions,
 //! handle termination" engine. Drivers differ only in their Queue and
@@ -39,7 +39,7 @@
 //! budget deliberately (alongside loopcheck.rs).
 
 use crate::interrupt_classify::{
-    classify_interrupted, read_transcript, resume_paragraph, InterruptedCallOutcome,
+    classify_interrupted, read_transcript_tail, resume_paragraph, InterruptedCallOutcome,
     TranscriptDiscovery,
 };
 use crate::loopcheck::TerminationReason;
@@ -1082,7 +1082,7 @@ fn classify_dispatch(
     ) else {
         return InterruptedCallOutcome::Unresolved;
     };
-    match read_transcript(&path) {
+    match read_transcript_tail(&path, crate::interrupt_classify::TAIL_WINDOW_BYTES) {
         Ok(entries) => classify_interrupted(&entries),
         Err(_) => InterruptedCallOutcome::Unresolved,
     }

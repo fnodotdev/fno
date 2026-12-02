@@ -31,6 +31,7 @@ docs/architecture/blast-radius-router.md	contribute	contributor	keep	-	0	design 
 docs/architecture/claim-commands-do-provenance.md	contribute	contributor	keep	-	1	design note for contributors
 docs/architecture/claude-mail-pane.md	fleet	guide	move	guides/claude-mail-pane.md	0	open delivered mail in Claude Code
 docs/architecture/cloud-substrate.md	fleet	concept	keep	-	1	remote claude workers
+docs/architecture/code-scanning-rulings.md	contribute	contributor	keep	-	0	how code-scanning alerts are ruled and closed; the scoped-seat procedure
 docs/architecture/codex-thread-driver.md	contribute	contributor	keep	-	5	design note for contributors
 docs/architecture/codex-thread-sandbox-posture.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/company-boundaries.md	contribute	contributor	keep	-	3	design note for contributors
@@ -101,7 +102,6 @@ docs/architecture/mail-reply-routing.md	contribute	contributor	keep	-	1	design n
 docs/architecture/managed-claude-slot-cutover.md	fleet	guide	move	guides/managed-claude-slot.md	1	arm or diagnose slot changes
 docs/architecture/megaspec.md	contribute	contributor	retire	-	0	describes a megaspec skill; skills/ has none
 docs/architecture/megawalk-migration.md	daily-driver	guide	merge	guides/megawalk-walker.md	0	removed-command table for a deleted skill; the walker guide is the redirect
-docs/architecture/megawalk-pipeline.md	contribute	contributor	retire	-	1	design of the walker that guides/megawalk-walker.md says is deleted
 docs/architecture/memory-auto-distillation.md	contribute	contributor	keep	-	0	marks itself historical; kept for why the memory pass replaced it
 docs/architecture/memory-system.md	contribute	contributor	keep	-	3	design note for contributors
 docs/architecture/merge-triggered-auto-continue.md	contribute	contributor	keep	-	0	design note for contributors

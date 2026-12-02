@@ -336,51 +336,5 @@ pub fn receipt_lines(resolution: &Resolution, node_id: &str, entries: &[Value]) 
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn epic(id: &str, title: &str, domain: &str, status: &str) -> Value {
-        json!({"id": id, "title": title, "type": "epic", "status": status, "domain": domain})
-    }
-
-    #[test]
-    fn linked_receipt_names_score_and_undo() {
-        let epic_row = epic(
-            "x-e0aa0001",
-            "Deployment pipeline hardening",
-            "code",
-            "ready",
-        );
-        let node = json!({"id": "ab-new", "title": "Deployment pipeline hardening phase two",
-                          "type": "feature", "domain": "code"});
-        let entries = vec![epic_row, node.clone()];
-        let r = resolve(&node, &entries, None);
-        assert_eq!(r.kind, "linked");
-        let lines = receipt_lines(&r, "ab-new", &entries);
-        assert_eq!(
-            lines[0],
-            "rollup: auto-linked ab-new -> x-e0aa0001 \"Deployment pipeline hardening\" (score 0.70); undo: fno backlog update ab-new parent=null"
-        );
-    }
-
-    #[test]
-    fn exempt_when_parent_set_or_bulk_or_no_epics() {
-        let parented =
-            json!({"id": "ab-x", "title": "T", "type": "feature", "parent": "x-epic0001"});
-        let r = resolve(&parented, &[epic("x-epic0001", "E", "code", "ready")], None);
-        assert_eq!(r.kind, "exempt");
-        assert_eq!(r.reason, "parent already set");
-
-        let bulk = json!({"id": "ab-y", "title": "T", "type": "roadmap"});
-        let r = resolve(&bulk, &[epic("x-epic0001", "E", "code", "ready")], None);
-        assert_eq!(r.kind, "exempt");
-
-        // No live epic in the graph: exempt with the named reason.
-        let done = epic("x-old", "Old mission", "code", "done");
-        let node = json!({"id": "ab-z", "title": "T", "type": "feature"});
-        let r = resolve(&node, &[done], None);
-        assert_eq!(r.kind, "exempt");
-        assert_eq!(r.reason, "no epics in graph");
-    }
-}
+#[path = "autolink_tests.rs"]
+mod tests;

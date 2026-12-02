@@ -1554,33 +1554,9 @@ fn batch_ship_closeable(rest: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_domain_guard_refuses_paths_and_traversal() {
-        assert!(safe_domain("code").is_ok());
-        assert!(safe_domain("a/b").is_err());
-        assert!(safe_domain("..").is_err());
-        assert!(safe_domain("").is_err());
-    }
-}
+#[path = "batch_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod door_tests {
-    use super::*;
-
-    #[test]
-    fn join_is_idempotent_and_the_ceiling_refuses() {
-        let dir = tempfile::TempDir::new().unwrap();
-        open_batch("code", "feature/a", "/tmp/wt-a", 2, dir.path()).unwrap();
-        let once = join_batch("code", "x-node0001", "s", dir.path()).unwrap();
-        let twice = join_batch("code", "x-node0001", "s", dir.path()).unwrap();
-        assert_eq!(member_ids(&once).len(), 1);
-        assert_eq!(member_ids(&twice).len(), 1, "idempotent re-join");
-        join_batch("code", "x-node0002", "s", dir.path()).unwrap();
-        let (message, code) = join_batch("code", "x-node0003", "s", dir.path()).unwrap_err();
-        assert_eq!(code, 4, "the full exit");
-        assert!(message.contains("is full"), "{message}");
-    }
-}
+#[path = "door_tests.rs"]
+mod door_tests;

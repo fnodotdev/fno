@@ -234,6 +234,28 @@ fn check_live_hold() {
     let fx = fixture("repo");
     seed_hold(&fx, 3_600_000);
     assert_case(&fx, "check live hold", &["check", "41"], &[]);
+    // The held-lane refusal branch of the same contract: a second session's
+    // acquire refuses at exit 4 with the branch named, never the silent
+    // exit-0 no-op that read as success to the hook's discarded stderr.
+    let head = repo_head(&fx.repo);
+    let (rc, out, err) = run(
+        &fx,
+        &[
+            "acquire",
+            "--branch",
+            "feat/a",
+            "--head",
+            &head,
+            "--holder",
+            "review-session:s2",
+        ],
+        &[],
+    );
+    assert_eq!(rc, 4, "a held lane must refuse, not no-op: {out}{err}");
+    assert!(
+        err.contains("not registered on feat/a"),
+        "the refusal must name the branch: {err}"
+    );
 }
 
 #[test]
@@ -392,6 +414,67 @@ fn acquire_cap_refusal() {
 }
 
 // ── metadata: structural compare over the volatile fields ───────────────────
+
+/// The PR-number acquire path records the GitHub-ANSWERED head in the hold's
+/// metadata, not the (absent) --head flag: the cross-repo emit's join filters
+/// on metadata.head_sha, and an empty row there refuses every join. The
+/// metadata read is normalize()d, so the sha asserts through the <SHA40>
+/// placeholder - a hit there still proves a real 40-hex sha sat in the slot.
+///
+/// The same hold contract pins its refusal branches (exit 4, reason on
+/// stderr): a failed PR read, and a PR whose state is not OPEN. The hook,
+/// the one automated consumer, discards this command's stderr and reads only
+/// the cap-refusal prefix from stdout, so a 0 on these paths read as success
+/// to the reviewing session - the hold silently never existed and the
+/// emitter saw no flags. The flags assertion rides the same metadata read:
+/// the attestation emitter resolves .metadata.flags and nothing else, so an
+/// acquire that drops the flags strands every --verify-fixes carve-out.
+#[test]
+fn pr_acquire_records_resolved_head() {
+    let fx = fixture("repo");
+    let (rc, out, err) = run(
+        &fx,
+        &[
+            "acquire",
+            "41",
+            "--holder",
+            "review-session:s1",
+            "--flags-json",
+            r#"["--verify-fixes"]"#,
+        ],
+        &[],
+    );
+    assert_eq!(rc, 0, "pr acquire failed: {out}{err}");
+    let (_rc, meta_line, _e) = run(&fx, &["metadata", "--branch", "feat/a"], &[]);
+    assert!(
+        meta_line.contains(r#""head_sha":"<SHA40>""#),
+        "hold metadata carries the resolved head; got: {meta_line}"
+    );
+    assert!(
+        meta_line.contains(r#""flags":["--verify-fixes"]"#),
+        "hold metadata carries the flags the emitter reads; got: {meta_line}"
+    );
+    let (rc, out, err) = run(
+        &fx,
+        &["acquire", "41", "--holder", "review-session:s1"],
+        &[("FGH_MODE", "fail".into())],
+    );
+    assert_eq!(rc, 4, "a failed PR read must refuse, not no-op: {out}{err}");
+    assert!(
+        err.contains("not registered on PR 41: the PR read failed"),
+        "the refusal must name the read failure: {err}"
+    );
+    let (rc, out, err) = run(
+        &fx,
+        &["acquire", "41", "--holder", "review-session:s1"],
+        &[("FGH_MODE", "closed".into())],
+    );
+    assert_eq!(rc, 4, "a closed PR must refuse, not no-op: {out}{err}");
+    assert!(
+        err.contains("not registered on PR 41: CLOSED"),
+        "the refusal must name the state: {err}"
+    );
+}
 
 // ── the stdin JSON door (no argv) ────────────────────────────────────────────
 

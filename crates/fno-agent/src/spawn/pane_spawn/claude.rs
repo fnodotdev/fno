@@ -294,6 +294,36 @@ fn inject_route_model_argv(
     out
 }
 
+/// Happy discards `--settings`. A settings file that carries only permission
+/// rules has no route to lose, so the happy lane drops it and says so.
+fn drop_rules_only_settings(argv: Vec<String>) -> Vec<String> {
+    let Some(at) = argv.iter().position(|tok| tok == "--settings") else {
+        return argv;
+    };
+    let rules_only = argv
+        .get(at + 1)
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|doc| {
+            // The writer always emits `env`, so an empty one is no route.
+            doc.as_object().map(|obj| {
+                obj.iter().all(|(key, value)| match key.as_str() {
+                    "permissions" | "theme" => true,
+                    "env" => value.as_object().is_some_and(|env| env.is_empty()),
+                    _ => false,
+                })
+            })
+        })
+        .unwrap_or(false);
+    if !rules_only {
+        return argv;
+    }
+    eprintln!("fno: skipping the auto-approve rules for the happy lane, which discards --settings");
+    let mut out = argv;
+    out.drain(at..=at + 1);
+    out
+}
+
 /// The happy wrap (`happy_pane_argv` port): refuse the two flags happy eats,
 /// demand the binary, then carry the argv on `happy` with the route's
 /// non-secret keys as `--claude-env` pairs. The secrets (ANTHROPIC_API_KEY,
@@ -303,6 +333,7 @@ fn happy_wrap(
     argv: Vec<String>,
     route_env: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, PaneRefusal> {
+    let argv = drop_rules_only_settings(argv);
     if argv
         .iter()
         .any(|tok| tok == "--settings" || tok.starts_with("--settings="))
@@ -403,6 +434,7 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     Ok(ArmPlan {
         wrapped,
         held_seed: None,
+        delivered_seed: (!seed.is_empty()).then(|| seed.clone()),
         preassigned_id: uuid,
     })
 }
@@ -461,3 +493,11 @@ impl PaneArm for ClaudeArm {
         bind_claude(ctx, pane, plan)
     }
 }
+
+#[cfg(test)]
+#[path = "happy_rules_tests.rs"]
+mod happy_rules_tests;
+
+#[cfg(test)]
+#[path = "delivered_seed_tests.rs"]
+mod delivered_seed_tests;

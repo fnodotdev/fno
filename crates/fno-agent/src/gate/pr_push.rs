@@ -51,6 +51,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::gate::preflight_line::{timeout_line, PREFLIGHT_READ};
+
 /// A `gh` read. Generous next to the stop gate's 30s because a paginated
 /// check-runs read on a busy PR is slower than a single rollup read.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -541,13 +543,14 @@ pub(crate) fn dirty(git_bin: &str, cwd: &Path) -> bool {
 // ── the guarded push ────────────────────────────────────────────────────────
 
 /// One bounded git read for the remote compare. `ok=false` means git ran
-/// and reported failure, not that the read could not happen.
+/// and reported failure, not that the read could not happen. A read that
+/// could not happen (timeout, spawn failure) carries its real diagnostic,
+/// so a slow queue never reads as a broken compare.
 fn read_remote(git_bin: &str, cwd: &Path, args: &[&str]) -> (bool, String, String) {
-    run_labeled("pr-push", git_bin, args, cwd, READ_TIMEOUT).unwrap_or((
-        false,
-        String::new(),
-        "compare read failed".to_string(),
-    ))
+    match run_labeled("pr-push", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok(triple) => triple,
+        Err(diagnostic) => (false, String::new(), diagnostic),
+    }
 }
 
 /// The exit-4 refusal for a remote that cannot be compared; nothing pushed.
@@ -671,6 +674,10 @@ pub(crate) struct PushCtx {
     /// The origin branch the push lands on, from [`push_target`]. `None`
     /// resolves it at push time (heal's caller).
     pub remote_branch: Option<String>,
+    /// A commit to push in place of local HEAD: a sandbox's exported head.
+    /// Set only with `remote_branch`. The push then runs with hooks off and
+    /// sets no upstream, because the host branch never moves.
+    pub source: Option<String>,
 }
 
 /// What a push decision ended as. `ci` names why the push went out:
@@ -722,15 +729,10 @@ fn log_records(log: &str) -> impl Iterator<Item = (&str, &str)> {
 /// the command derives it from `@{u}`). Empty `head` skips the read: a branch
 /// with no upstream has nothing in flight anywhere.
 pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
-    let branch = run_labeled(
-        "pr-push",
-        &ctx.git_bin,
-        &["rev-parse", "--abbrev-ref", "HEAD"],
-        &ctx.cwd,
-        READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.trim().to_string())
-    .unwrap_or_default();
+    let branch = match push_branch(ctx) {
+        Ok(b) => b,
+        Err(outcome) => return outcome,
+    };
     if PROTECTED.contains(&branch.as_str()) {
         return PushOutcome::PushFailed(format!(
             "refusing to push the protected branch '{branch}'"
@@ -781,17 +783,63 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
             Err((_, msg)) => return PushOutcome::PushFailed(msg),
         },
     };
+    if let Err(outcome) = push_once(ctx, &target) {
+        return outcome;
+    }
+    stamp_push(ctx);
+    PushOutcome::Pushed {
+        sha: pushed_sha(ctx),
+        ci,
+        remote_branch: target,
+    }
+}
+
+/// The local branch a push names: the bound remote branch for a bound
+/// source, else HEAD's own name.
+fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
+    match (&ctx.source, &ctx.remote_branch) {
+        (Some(_), Some(target)) => Ok(target.clone()),
+        (Some(_), None) => Err(PushOutcome::PushFailed(
+            "a bound source needs a bound remote branch; nothing pushed".into(),
+        )),
+        _ => Ok(run_labeled(
+            "pr-push",
+            &ctx.git_bin,
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+            &ctx.cwd,
+            READ_TIMEOUT,
+        )
+        .map(|(_, out, _)| out.trim().to_string())
+        .unwrap_or_default()),
+    }
+}
+
+/// One push of HEAD, or of the bound source, to `target`.
+fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
     // Push exactly once, to the resolved remote branch, upstream or not.
     // A bare `git push` cannot be used here: push.default=simple refuses
     // when the branch's upstream name differs from its own name (a branch
     // born off origin/main carries exactly that tracking), and the create
     // path has no upstream at all. `--set-upstream origin HEAD:<target>`
     // covers both and pins correct tracking on the first push.
-    let refspec = format!("HEAD:{target}");
+    let refspec = match &ctx.source {
+        Some(sha) => format!("{sha}:refs/heads/{target}"),
+        None => format!("HEAD:{target}"),
+    };
     // The lease flag rides after the positionals: git's option parser
     // accepts it there, and the `push --set-upstream origin HEAD:<target>`
     // prefix stays byte-identical for `a_first_push_sets_the_upstream`.
-    let mut push_args: Vec<&str> = vec!["push", "--set-upstream", "origin", refspec.as_str()];
+    let mut push_args: Vec<&str> = if ctx.source.is_some() {
+        vec![
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "origin",
+            refspec.as_str(),
+        ]
+    } else {
+        vec!["push", "--set-upstream", "origin", refspec.as_str()]
+    };
     let lease_flag;
     if let Some(sha) = &ctx.lease {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
@@ -800,12 +848,18 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
     let (ok, _, err) =
         crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, READ_TIMEOUT)
             .unwrap_or_else(|error| (false, String::new(), error));
-    if !ok {
-        return PushOutcome::PushFailed(err);
+    if ok {
+        Ok(())
+    } else {
+        Err(PushOutcome::PushFailed(err))
     }
-    stamp_push(ctx);
-    PushOutcome::Pushed {
-        sha: run_labeled(
+}
+
+/// The short sha the push sent.
+fn pushed_sha(ctx: &PushCtx) -> String {
+    match &ctx.source {
+        Some(sha) => sha.chars().take(12).collect(),
+        None => run_labeled(
             "pr-push",
             &ctx.git_bin,
             &["rev-parse", "--short", "HEAD"],
@@ -814,8 +868,6 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
         )
         .map(|(_, out, _)| out.trim().to_string())
         .unwrap_or_default(),
-        ci,
-        remote_branch: target,
     }
 }
 
@@ -1494,6 +1546,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             force: false,
             lease: None,
             remote_branch: None,
+            source: None,
         };
         return match in_flight(&ctx, probe_branch, &head) {
             Ok(Some(flight)) => print_in_flight(
@@ -1628,12 +1681,34 @@ pub fn run_push(argv: &[String]) -> i32 {
         crate::test_delta::max_net_new(&cwd),
     ) {
         match gate {
-            crate::test_delta::ShrinkGate::OverCap(msg) => {
+            crate::test_delta::ShrinkGate::OverCap(msg)
+            | crate::test_delta::ShrinkGate::Table(msg) => {
                 eprintln!("pr-push: refusing: {msg}");
                 return 3;
             }
             crate::test_delta::ShrinkGate::Diff(msg) => {
                 eprintln!("pr-push: could not read the test delta ({msg}); nothing pushed");
+                return 4;
+            }
+        }
+    }
+
+    // (5d) The scoped test-delta gate, the same `--scopes
+    // docs/test-audit/scopes.tsv` table the guards workflow reads in CI.
+    // Scope G3 caps net additions at 0 over plan/lead/review/pr_/eval
+    // paths, so a branch that adds such a test passes the unscoped cap and
+    // dies only in CI without this. A malformed table refuses too: a cap
+    // that cannot be read is never read as no cap, and CI would refuse the
+    // same branch one full round later.
+    if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
+        match gate {
+            crate::test_delta::ShrinkGate::OverCap(msg)
+            | crate::test_delta::ShrinkGate::Table(msg) => {
+                eprintln!("pr-push: refusing: {msg}");
+                return 3;
+            }
+            crate::test_delta::ShrinkGate::Diff(msg) => {
+                eprintln!("pr-push: could not read the scope delta ({msg}); nothing pushed");
                 return 4;
             }
         }
@@ -1797,6 +1872,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         force: a.force,
         lease,
         remote_branch: Some(target.clone()),
+        source: None,
     };
 
     // (7) Read the in-flight state before preflight: a doomed push must not
@@ -1828,17 +1904,42 @@ pub fn run_push(argv: &[String]) -> i32 {
             Some(runner) => {
                 let runner_str = runner.to_string_lossy().into_owned();
                 let script = runner_str.as_str();
-                let (ok, _, err) =
-                    run_labeled("pr-push-preflight", script, &[], &cwd, PREFLIGHT_TIMEOUT)
-                        .unwrap_or((false, String::new(), "preflight spawn failed".to_string()));
-                if ok {
-                    (PreflightMode::Full, true)
-                } else {
-                    eprintln!("pr-push: preflight is red; nothing pushed");
-                    if !err.is_empty() {
-                        eprint!("{err}");
+                let read = crate::loopcheck::bounded_read(
+                    script.as_ref(),
+                    &[],
+                    &cwd,
+                    PREFLIGHT_READ,
+                    PREFLIGHT_TIMEOUT,
+                );
+                match read {
+                    Ok(out) => {
+                        let err = String::from_utf8_lossy(&out.stderr_tail).into_owned();
+                        if out.status.success() {
+                            (PreflightMode::Full, true)
+                        } else {
+                            eprintln!("pr-push: preflight is red; nothing pushed");
+                            if !err.is_empty() {
+                                eprint!("{err}");
+                            }
+                            (PreflightMode::Full, false)
+                        }
                     }
-                    (PreflightMode::Full, false)
+                    Err(err) => {
+                        // A kill at the bound is a slow queue, not a broken
+                        // environment. Name the leg and the escape hatch, so
+                        // a timeout never renders as spawn-failed again.
+                        if let Some(bound) = err.timeout_bound() {
+                            eprintln!("{}", timeout_line(bound));
+                        } else {
+                            eprintln!("pr-push: preflight could not run; nothing pushed");
+                        }
+                        eprintln!(
+                            "{}",
+                            crate::loopcheck::bounded_read_diagnostic(PREFLIGHT_READ, &err)
+                                .replacen("loop-check: ", "", 1)
+                        );
+                        (PreflightMode::Full, false)
+                    }
                 }
             }
             None => (PreflightMode::Absent, true),
@@ -1894,259 +1995,5 @@ pub fn run_push(argv: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::write_exec_stub as write_exec;
-    use std::process::Command;
-
-    #[test]
-    fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
-        let git = write_exec(dir.path(), "git", body);
-        let ctx = PushCtx {
-            git_bin: git.to_string_lossy().into_owned(),
-            gh_bin: "gh".to_string(),
-            fno_bin: "fno".to_string(),
-            cwd: dir.path().to_path_buf(),
-            stamps_dir: dir.path().to_path_buf(),
-            force: true,
-            lease: None,
-            remote_branch: None,
-        };
-        let failed = match guarded_push(&ctx, "") {
-            PushOutcome::PushFailed(msg) => msg,
-            PushOutcome::Pushed { .. } => panic!("a protected branch pushed"),
-            PushOutcome::InFlight { .. } => panic!("in-flight before the guard"),
-            PushOutcome::Unreadable(msg) => panic!("unreadable: {msg}"),
-        };
-        assert!(failed.contains("protected branch 'main'"), "{failed}");
-        let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
-        assert!(!log.contains(" push"), "no git push ran: {log}");
-    }
-
-    /// A fake gh: green rust-ci check runs, an empty status read, a failed
-    /// cli-ci run with no check-run link, and a jobs read answering zero.
-    /// A `fail-runs` flag file makes the runs listing exit non-zero.
-    fn stub_gh(dir: &std::path::Path) -> PathBuf {
-        write_exec(
-            dir,
-            "gh",
-            r#"#!/bin/sh
-D="$(dirname "$0")"
-for a in "$@"; do case "$a" in
-  */check-runs/*/annotations)
-    if [ -f "$D/fail-timeout-annotations" ]; then
-      echo "gh: annotation read failed" >&2
-      exit 1
-    fi
-    echo '[{"annotation_level":"failure","message":"The job has exceeded the maximum execution time of 35m0s"}]'
-    exit 0 ;;
-  */check-runs)
-    if [ -f "$D/timeout-run" ]; then
-      echo '{"check_runs":[{"id":123,"name":"stress","status":"completed","conclusion":"cancelled","output":{"annotations_count":1},"started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:40:00Z","html_url":"https://github.com/o/r/actions/runs/123/job/456","check_suite":{"id":88}}]}'
-      exit 0
-    fi
-    if [ -f "$D/cancel-run" ]; then
-      echo '{"check_runs":[{"id":124,"name":"cancelled","status":"completed","conclusion":"cancelled","output":{"annotations_count":0},"started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:10:00Z","html_url":"https://github.com/o/r/actions/runs/124/job/457","check_suite":{"id":89}}]}'
-      exit 0
-    fi
-    if [ -f "$D/hold-red" ]; then
-      echo '{"check_runs":[{"id":310,"name":"channel (fno-sh-fresh)","status":"completed","conclusion":"failure","output":{"annotations_count":0},"started_at":"2026-11-08T10:00:00Z","completed_at":"2026-11-08T10:05:00Z","html_url":"https://github.com/o/r/actions/runs/310/job/3","check_suite":{"id":21}},{"id":311,"name":"rust-ci","status":"in_progress","conclusion":null,"started_at":"2026-11-08T10:01:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/311/job/4","check_suite":{"id":22}}]}'
-      exit 0
-    fi
-    if [ -f "$D/new-run" ]; then
-      echo '{"check_runs":[{"id":201,"name":"node-closure","status":"completed","conclusion":"failure","output":{"annotations_count":0},"started_at":"2026-10-27T20:32:33Z","completed_at":"2026-10-27T20:35:23Z","html_url":"https://github.com/o/r/actions/runs/301/job/1","check_suite":{"id":11}},{"id":202,"name":"node-closure","status":"in_progress","conclusion":null,"started_at":"2026-10-27T20:37:16Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/302/job/2","check_suite":{"id":12}}]}'
-      exit 0
-    fi
-    echo '{"check_runs":[{"name":"rust-ci","status":"completed","conclusion":"success","started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:05:00Z","html_url":"https://github.com/o/r/actions/runs/35344488345/job/99","check_suite":{"id":7}}]}'
-    exit 0 ;;
-  */status)
-    if [ -f "$D/fail-status" ]; then
-      echo "gh: status read failed" >&2
-      exit 1
-    fi
-    if [ -f "$D/gate-red" ]; then
-      echo '{"statuses":[{"context":"evals/gate","state":"failure","target_url":"","created_at":"2026-11-08T10:00:00Z","updated_at":"2026-11-08T10:00:00Z"}]}'
-      exit 0
-    fi
-    if [ -f "$D/local-pending" ]; then
-      echo '{"statuses":[{"context":"evals/gate","state":"pending","target_url":"","created_at":"2026-11-04T10:00:00Z","updated_at":"2026-11-04T10:00:00Z"}]}'
-      exit 0
-    fi
-    echo '{"statuses":[]}'
-    exit 0 ;;
-  *actions/runs?head_sha=*)
-    if [ -f "$D/fail-runs" ]; then
-      echo "gh: runs read failed" >&2
-      exit 1
-    fi
-    if [ -f "$D/hold-red" ]; then
-      echo '{"total_count":2,"workflow_runs":[{"id":310,"name":"channel","check_suite_id":21,"path":".github/workflows/install-channel.yml","status":"completed","conclusion":"failure","created_at":"2026-11-08T10:00:00Z","run_started_at":"2026-11-08T10:00:00Z"},{"id":311,"name":"rust-ci","check_suite_id":22,"path":".github/workflows/rust-ci.yml","status":"in_progress","conclusion":null,"created_at":"2026-11-08T10:01:00Z","run_started_at":"2026-11-08T10:01:00Z"}]}'
-      exit 0
-    fi
-    if [ -f "$D/new-run" ]; then
-      echo '{"total_count":2,"workflow_runs":[{"id":301,"name":"guards","check_suite_id":11,"path":".github/workflows/guards.yml","status":"completed","conclusion":"failure","created_at":"2026-10-27T20:25:56Z","run_started_at":"2026-10-27T20:25:56Z"},{"id":302,"name":"guards","check_suite_id":12,"path":".github/workflows/guards.yml","status":"in_progress","conclusion":null,"created_at":"2026-10-27T20:37:15Z","run_started_at":"2026-10-27T20:37:15Z"}]}'
-      exit 0
-    fi
-    echo '{"total_count":1,"workflow_runs":[{"id":35366958901,"path":".github/workflows/cli-ci.yml","status":"completed","conclusion":"failure","created_at":"2026-09-19T07:00:00Z","html_url":"https://github.com/o/r/actions/runs/35366958901"}]}'
-    exit 0 ;;
-  *jobs?per_page=1)
-    echo '{"total_count":0}'
-    exit 0 ;;
-esac; done
-echo '{"check_runs":[]}'
-exit 1
-"#,
-        )
-    }
-
-    fn flight_ctx(gh: &Path, dir: &std::path::Path) -> PushCtx {
-        PushCtx {
-            git_bin: "git".to_string(),
-            gh_bin: gh.to_string_lossy().into_owned(),
-            fno_bin: "fno".to_string(),
-            cwd: dir.to_path_buf(),
-            stamps_dir: dir.to_path_buf(),
-            force: false,
-            lease: None,
-            remote_branch: None,
-        }
-    }
-
-    /// A red evals/gate status beside a live run is an eval fact, never a CI
-    /// red: the gate row arms no red-cancel, so a push leaves the live run
-    /// in flight (PR 4691: five healthy runs cancelled over an evals infra
-    /// error that named no cohort).
-    #[test]
-    fn an_evals_gate_red_arms_no_push_cancel() {
-        let dir = tempfile::tempdir().unwrap();
-        let gh = stub_gh(dir.path());
-        std::fs::write(dir.path().join("gate-red"), b"").unwrap();
-        std::fs::write(dir.path().join("new-run"), b"").unwrap();
-        let flight = in_flight(&flight_ctx(&gh, dir.path()), "feature/x", "abc123")
-            .unwrap()
-            .expect("a live run is in flight");
-        assert!(!flight.red, "the evals gate red armed a cancel: {flight:?}");
-        assert_eq!(flight.runs, vec![302]);
-    }
-
-    /// A work repo off a pushed bare origin: base commit on main carrying
-    /// one test, then the feature branch. `base_body`/`feat_body` write
-    /// lib.rs at each commit so one fixture serves refuse and allow.
-    fn push_repo(dir: &std::path::Path, base_body: &str, feat_body: &str) -> (String, String) {
-        let origin = dir.join("origin.git");
-        let work = dir.join("work");
-        std::fs::create_dir(&origin).unwrap();
-        let o = Command::new("git")
-            .args(["init", "-q", "--bare", "-b", "main"])
-            .current_dir(&origin)
-            .output()
-            .unwrap();
-        assert!(o.status.success());
-        std::fs::create_dir(&work).unwrap();
-        // Empty core.hooksPath keeps the fixture hermetic: a developer's
-        // global pre-push hook (protected branches) would otherwise refuse
-        // the fixture's push of main to the throwaway local origin.
-        let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .args(["-c", "core.hooksPath="])
-                .args(args)
-                .current_dir(&work)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "test@example.com"]);
-        git(&["config", "user.name", "test"]);
-        git(&["remote", "add", "origin", origin.to_str().unwrap()]);
-        std::fs::write(work.join("lib.rs"), base_body).unwrap();
-        // Real repos ignore .fno/: the wiring rows drop a config.toml into
-        // the work repo after this commit and the tree must stay clean.
-        std::fs::write(work.join(".gitignore"), ".fno/\n").unwrap();
-        git(&["add", "lib.rs", ".gitignore"]);
-        git(&["commit", "-q", "-m", "base"]);
-        git(&["push", "-q", "origin", "main"]);
-        git(&["checkout", "-q", "-b", "feature/cap"]);
-        std::fs::write(work.join("lib.rs"), feat_body).unwrap();
-        git(&["add", "lib.rs"]);
-        git(&["commit", "-q", "-m", "feat: exercise the cap"]);
-        (
-            origin.to_str().unwrap().to_string(),
-            work.to_str().unwrap().to_string(),
-        )
-    }
-
-    #[test]
-    fn the_shrink_gate_enforces_the_configured_cap_and_an_unset_knob_allows_net_new_tests() {
-        // Unit rows: the OverCap message names the table and the knob, an
-        // unset cap reads as no gate at all, and a Diff failure is its own
-        // variant.
-        let dir = tempfile::tempdir().unwrap();
-        let (_origin, work) = push_repo(
-            dir.path(),
-            "#[test]\nfn kept_case() {}\n",
-            "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
-        );
-        let work_path = std::path::Path::new(&work);
-        let err =
-            match crate::test_delta::shrink_only_gate("git", work_path, "origin/main", Some(0)) {
-                Err(crate::test_delta::ShrinkGate::OverCap(msg)) => msg,
-                other => panic!("expected an over-cap refusal: {other:?}"),
-            };
-        assert!(err.contains("net +1 test declarations"), "{err}");
-        assert!(err.contains("| Rust | 1 | 0 | 1 |"), "{err}");
-        assert!(err.contains("max_net_new"), "{err}");
-        // The cap knob's contract: with it unset, the same net +1 head is no
-        // refusal, and the knob reads None from this config-less repo.
-        assert_eq!(
-            crate::test_delta::shrink_only_gate("git", work_path, "origin/main", None),
-            Ok(())
-        );
-        assert_eq!(crate::test_delta::max_net_new(work_path), None);
-
-        // Wiring rows: the command refuses the +1 head only when the work repo
-        // sets the knob, pushes that same head when the knob is absent, and
-        // pushes the flat head either way. The flat body keeps the base test
-        // and adds a non-test edit, so the delta is genuinely flat.
-        for (feat_body, config_body, expected) in [
-            (
-                "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
-                Some("[test]\nmax_net_new = 0\n"),
-                3,
-            ),
-            (
-                "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
-                None,
-                0,
-            ),
-            (
-                "#[test]\nfn kept_case() {}\n\nfn helper() {}\n",
-                Some("[test]\nmax_net_new = 0\n"),
-                0,
-            ),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let (_origin, work) = push_repo(dir.path(), "#[test]\nfn kept_case() {}\n", feat_body);
-            if let Some(config_body) = config_body {
-                let config_dir = std::path::Path::new(&work).join(".fno");
-                std::fs::create_dir_all(&config_dir).unwrap();
-                std::fs::write(config_dir.join("config.toml"), config_body).unwrap();
-            }
-            let argv = [
-                "--cwd",
-                work.as_str(),
-                "--no-preflight",
-                "--stamps-dir",
-                dir.path().join("stamps").to_str().unwrap(),
-            ]
-            .map(str::to_string);
-            assert_eq!(run_push(&argv), expected);
-        }
-    }
-}
+#[path = "pr_push_tests.rs"]
+mod tests;

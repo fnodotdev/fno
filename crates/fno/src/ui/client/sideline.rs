@@ -956,7 +956,7 @@ impl View {
                     },
                     0,
                 )),
-                DisplayRow::Agent(a) if density == Density::Slim => {
+                DisplayRow::Agent(a) | DisplayRow::Guest(a) if density == Density::Slim => {
                     // Small mode (q-334c5e9d option 1): one line per live
                     // agent - the animated glyph, then the slug, clipped to
                     // the 16-column rail. Exited rows never reach here:
@@ -1022,9 +1022,11 @@ impl View {
                         cell.flags &= !cell_flags::BOLD;
                     }
                 }
-                if matches!(drow, DisplayRow::Agent(_)) && density == Density::Slim {
+                if matches!(drow, DisplayRow::Agent(_) | DisplayRow::Guest(_))
+                    && density == Density::Slim
+                {
                     // The slim rail's agent lines wear the lattice color.
-                    if let DisplayRow::Agent(a) = drow {
+                    if let DisplayRow::Agent(a) | DisplayRow::Guest(a) = drow {
                         let fg = lattice_style(
                             agent_lattice_state(a),
                             self.theme.needs_you,
@@ -1284,10 +1286,15 @@ impl View {
             | DisplayRow::IdleFold { .. } => {
                 (vec![rt_cell(String::new(), Color::Default, 0, false); 5], 0)
             }
-            DisplayRow::Agent(a) => {
+            DisplayRow::Agent(a) | DisplayRow::Guest(a) => {
                 let lat = agent_lattice_state(a);
                 let style = lattice_style(lat, self.theme.needs_you, self.theme.ok);
                 let mut flags = style.flags;
+                // A guest reads dim so the two renderings of one row never
+                // compete for attention: the canonical row is the loud one.
+                if matches!(drow, DisplayRow::Guest(_)) {
+                    flags |= cell_flags::DIM;
+                }
                 if a.external && lat != LatticeState::Blocked {
                     flags |= cell_flags::DIM;
                 }
@@ -1332,6 +1339,11 @@ impl View {
                     format!("{mark} ")
                 };
                 let mut suffix = String::new();
+                // (v135) The guest marker names why the row is dim:
+                // the canonical row lives in another workspace.
+                if matches!(drow, DisplayRow::Guest(_)) {
+                    suffix.push_str(" guest");
+                }
                 if a.dnd {
                     // A machine-armed hold reads as its own state; a
                     // lead seeing [DND] thinks it armed the hold and invents
@@ -1601,7 +1613,7 @@ impl View {
             == 7
         {
             let (ctx, up) = match drow {
-                DisplayRow::Agent(a) => (
+                DisplayRow::Agent(a) | DisplayRow::Guest(a) => (
                     row_meter::ctx_cell(a.context_used_pct),
                     row_meter::up_cell(a.started_at, now),
                 ),
@@ -1631,19 +1643,23 @@ impl View {
         while let Some(row) = rows_iter.next() {
             let depth = depths_peek.next().unwrap_or(0);
             match row {
-                DisplayRow::Agent(a) => {
-                    out_rows.extend([
-                        DisplayRow::Agent(a),
-                        DisplayRow::CardDetail(a),
-                        DisplayRow::CardMetrics(a),
-                    ]);
+                DisplayRow::Agent(a) | DisplayRow::Guest(a) => {
+                    let lead = if matches!(row, DisplayRow::Guest(_)) {
+                        DisplayRow::Guest(a)
+                    } else {
+                        DisplayRow::Agent(a)
+                    };
+                    out_rows.extend([lead, DisplayRow::CardDetail(a), DisplayRow::CardMetrics(a)]);
                     out_depths.extend([0, 0, 0]);
                     // The dashed rule rides between adjacent cards (the
                     // operator's 2026-10-04 spacing mockup): no rule before a
                     // header, a blank, or the section's end.
                     // Grouped by lead, a blank row follows the rule where a lead's
                     // group ends, so the cards need no indent to show where it stops.
-                    if matches!(rows_iter.peek(), Some(DisplayRow::Agent(_))) {
+                    if matches!(
+                        rows_iter.peek(),
+                        Some(DisplayRow::Agent(_) | DisplayRow::Guest(_))
+                    ) {
                         out_rows.push(DisplayRow::CardRule);
                         out_depths.push(0);
                         if self.group_by_lead && depths_peek.peek() == Some(&0) {

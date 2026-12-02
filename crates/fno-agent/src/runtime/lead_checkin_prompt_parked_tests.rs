@@ -1,0 +1,79 @@
+use super::*;
+
+fn bundled(agent: &str) -> Manifest {
+    Manifest::parse(crate::manifest::bundled_manifest(agent).expect("bundled")).expect("parses")
+}
+
+#[test]
+fn a_blocked_manifest_verdict_classifies_parked_and_anything_else_does_not() {
+    let claude = bundled("claude");
+    // Permission prompt: parked, with the pinned answer key and remedy line.
+    let screen =
+        "Do you want to proceed?\n  ❯ 1. Yes\n  2. No, and tell Claude what to do differently";
+    let row = classify_pane("wake-a9770da3", "claude", 42, &claude, screen).expect("parked");
+    assert_eq!(row.holder, "wake-a9770da3");
+    assert_eq!(row.pane_id, 42);
+    assert_eq!(row.rule_id, "permission_prompt");
+    assert_eq!(row.answer_key.as_deref(), Some("1"));
+    let line = row.line();
+    assert!(
+        line.starts_with("WAITING ON APPROVAL: wake-a9770da3 (claude) pane 42"),
+        "{line}"
+    );
+    assert!(!line.contains("mux pane send"), "{line}");
+    assert!(line.contains("a person answers in the pane"), "{line}");
+    // Codex approval: parked the same way (different rule, same state).
+    let codex = bundled("codex");
+    let screen = "Would you like to run the following command?\n\
+            $ touch /tmp/x\n\
+            \u{203a} 1. Yes, proceed (y)\n\
+              2. No, and tell Codex what to do differently (esc)\n\
+            Press enter to confirm or esc to cancel";
+    let row = classify_pane("t-xd55-cx", "codex", 7, &codex, screen).expect("parked");
+    assert_eq!(row.rule_id, "approval_prompt");
+    assert_eq!(row.answer_key.as_deref(), Some("1"));
+    // Codex 1.x reworded the trust modal ("Folder access / Trust this
+    // folder?" over "› 1. Trust and continue"); the pane still parks
+    // under trust_prompt with the pinned digit.
+    let screen = "Folder access\n\
+            /tmp\n\
+            Trust this folder?\n\
+            \n\
+            \u{203a} 1. Trust and continue\n\
+              2. Back to Agent Command Center";
+    let row = classify_pane("t-trust-cx", "codex", 9, &codex, screen).expect("parked");
+    assert_eq!(row.rule_id, "trust_prompt");
+    assert_eq!(row.answer_key.as_deref(), Some("1"));
+    assert!(
+        row.line().contains("the daemon answers this itself"),
+        "{}",
+        row.line()
+    );
+    // The old wording still classifies: the question arm keeps both
+    // spellings.
+    let screen = "Do you trust the files in this folder?\n\
+            \u{203a} 1. Yes, continue\n\
+              2. No, quit";
+    let row = classify_pane("t-trust-old", "codex", 11, &codex, screen).expect("parked");
+    assert_eq!(row.rule_id, "trust_prompt");
+    assert_eq!(row.answer_key.as_deref(), Some("1"));
+    // Working and idle panes never classify.
+    assert!(classify_pane(
+        "w",
+        "claude",
+        1,
+        &claude,
+        "✳ Working… (esc to interrupt)\n❯ "
+    )
+    .is_none());
+    assert!(classify_pane("w", "codex", 1, &codex, "reply\n❯ ").is_none());
+    // An arrow-only menu is parked but focus-only: no numbered menu, no key.
+    let screen = "Select an option\n  enter to select  ·  esc to cancel\n  ❯ option one";
+    let row = classify_pane("w", "claude", 3, &claude, screen).expect("parked (blocked form)");
+    assert!(row.answer_key.is_none());
+    assert!(
+        row.line().contains("focus or attach to answer"),
+        "{}",
+        row.line()
+    );
+}

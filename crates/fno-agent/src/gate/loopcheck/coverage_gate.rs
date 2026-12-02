@@ -74,14 +74,18 @@ refuses rather than trust a count it cannot re-derive";
 const BLOCKING_SENTENCE_TAIL: &str = "; a blocking finding is cleared by \
 fixing it and letting the next review cover the fix delta";
 
-/// The refusal sentence for the person gate (review.human = always): names
-/// the config, the missing evidence, and the remedy, and states that the
-/// round cap does not discharge it. The cap's waiver covers the round
-/// obligation alone; a person is owed whatever the budget says.
-const HUMAN_APPROVAL_SENTENCE: &str = "review.human = always requires a \
-person's GitHub approval of this head; none found - ask a person to approve \
-the PR on GitHub (the review-round cap does not discharge this gate; the \
-lever is config.review.human)";
+/// The refusal sentence for the person gate (config.review.human = ui or
+/// always): names the config, the missing evidence, and both remedies, the
+/// in-UI command and the GitHub page, and states that the round cap does not
+/// discharge it. The cap's waiver covers the round obligation alone; a
+/// person is owed whatever the budget says. Value-neutral: ui and always
+/// read the same sentence, because the satisfier (a fresh non-author
+/// APPROVED review) is identical for both.
+const HUMAN_APPROVAL_SENTENCE: &str = "the person gate (config.review.human) \
+requires a person's GitHub approval of this head and none is in; a person can \
+approve from the terminal with `fno mux app approve <pr>` or on the PR's \
+GitHub page (the review-round cap does not discharge this gate; the lever is \
+config.review.human)";
 
 const TRUNCATED_KEY: &str = "(truncated remainder)";
 
@@ -572,7 +576,7 @@ config.review)",
         "{prefix}{reviewed} reviewed (no head-pinned pass attestation - run \
 the review command at HEAD{hint_segment} - close every finding, commit and push \
 first, then attest at the final head with `bash \
-skills/review/scripts/emit-attestation.sh <reviewer>`)"
+skills/review/scripts/emit-attestation.sh <reviewer>`; {EMIT_SHAPE})"
     )
 }
 
@@ -1277,69 +1281,9 @@ pub(crate) mod publish;
 pub(crate) mod waive;
 
 #[cfg(test)]
-mod posture_refusal_tests {
-    use super::*;
-
-    #[test]
-    fn absent_posture_refuses_on_a_recomputed_row() {
-        let row = json!({"coverage": "covered"});
-        assert_eq!(
-            posture_refusal(&row, true).unwrap(),
-            "review posture unknown: a fresh coverage recompute resolved no \
-review.posture, so the ladder cannot answer what review the rung demands. \
-Remedy: refresh the fno-agent binary (`fno doctor update`) and re-run the \
-merge"
-        );
-    }
-}
+#[path = "posture_refusal_tests.rs"]
+mod posture_refusal_tests;
 
 #[cfg(test)]
-mod findings_open_tests {
-    use super::*;
-
-    #[test]
-    fn the_findings_open_word_alone_keeps_a_row_uncovered() {
-        let row = serde_json::json!({"coverage": "covered", "review_state": "findings_open"});
-        assert_eq!(
-            covered_conjuncts(&row, "", false, false),
-            (false, "uncovered")
-        );
-        // The person gate rides this declaration (G3 is shrink-only): with
-        // review.human = always the row conjunct reads the owed word from
-        // the same verdicts the coverage row already classifies, fail-closed
-        // on authorship, and a stale approval never satisfies.
-        let covered_row = |verdicts: Value| {
-            serde_json::json!({
-                "coverage": "covered",
-                "review_state": "reviewed",
-                "head_sha": "h1",
-                "verdicts": verdicts,
-            })
-        };
-        let verdict = |author: bool, verdict_word: &str| {
-            serde_json::json!({
-                "name": "bob",
-                "verdict": verdict_word,
-                "human_approval": true,
-                "author_approval": author,
-            })
-        };
-        let row = covered_row(json!([]));
-        assert_eq!(
-            covered_conjuncts(&row, "h1", false, true),
-            (false, "human_approval_owed")
-        );
-        let row = covered_row(json!([verdict(false, "reviewed")]));
-        assert_eq!(covered_conjuncts(&row, "h1", false, true), (true, ""));
-        let row = covered_row(json!([verdict(true, "reviewed")]));
-        assert_eq!(
-            covered_conjuncts(&row, "h1", false, true),
-            (false, "human_approval_owed")
-        );
-        let row = covered_row(json!([verdict(false, "stale")]));
-        assert_eq!(
-            covered_conjuncts(&row, "h1", false, true),
-            (false, "human_approval_owed")
-        );
-    }
-}
+#[path = "findings_open_tests.rs"]
+mod findings_open_tests;

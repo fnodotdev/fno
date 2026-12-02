@@ -379,8 +379,7 @@ gh api "repos/$OWNER/$REPO/pulls/$PR_NUMBER/comments" \
 - **Failure surfaced, never swallowed:** if a reply POST fails, report it and
   do NOT count the finding as addressed - the loop will keep blocking on it,
   and silently claiming success would strand the session.
-- **Scope:** only BLOCKING findings gate the loop. Medium/low/P2/P3 findings
-  do not require an in-thread reply (though one never hurts).
+- **Scope:** findings of any severity gate the loop. A P2/medium reply is owed like a P1's. An answer to a human reviewer's or a configured lane identity's inline comment is owed the same way.
 - **Local findings:** the review lane's findings live on real PR comment threads, so they use the same in-thread reply path as any reviewer; never invent a thread for one.
 - **Historical marker idempotency:** for every fixed or declined finding carrying a legacy `<!-- fno-sigma-disposition id=$STABLE_ID head=$PR_HEAD -->` marker, include that marker beside its disposition in the consolidated response; later checks consume the durable marker and exclude that stable id instead of implementing it again.
 - The reply must be in-thread (`in_reply_to`), not a new top-level comment:
@@ -497,22 +496,24 @@ For each candidate that passes the bar, call `write-memory-entry.sh`:
 ```bash
 SESSION_ID=$(grep -E "^[[:space:]]*session_id:" "$STATE_DIR/target-state.md" 2>/dev/null \
     | tail -1 | sed -e 's/^[[:space:]]*session_id:[[:space:]]*//' -e 's/[[:space:]]*$//')
-# Memory dir uses Claude's slash-encoded full-path scheme (e.g.
-# /Users/foo/code/me/fno -> -Users-foo-code-me-fno). MUST match
+# Memory dir uses Claude's path-encoding scheme: EVERY non-alphanumeric
+# byte becomes '-', dots included (e.g. /Users/foo/.fno/w ->
+# -Users-foo--fno-w; a slash-only sed keeps the dot and misses the dir).
+# MUST match
 # the pre-promise pass recipe so both checkpoints land entries in the same
 # directory. Using basename here would write to ~/.claude/projects/<dir>/memory/
 # which is NOT where Claude reads MEMORY.md from.
 # Resolve the CANONICAL repo root, NOT the worktree: from a conductor worktree
-# `git rev-parse --show-toplevel` returns the worktree path, which slash-encodes
+# `git rev-parse --show-toplevel` returns the worktree path, which encodes
 # to a different dir and splits memory in two. The common git-dir's parent is
 # always the main worktree, so both checkpoints land in one place.
 _CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
-MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | sed 's|/|-|g')/memory"
+MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | LC_ALL=C tr -c '[:alnum:]' '-')/memory"
 
 # Evidence pointer: "<session id>:<transcript offset>" (same recipe as the
 # pre-promise pass). The writer refuses a candidate without it, and
 # use-tracked retirement reads the pointer.
-TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | sed 's|/|-|g')/${SESSION_ID}.jsonl"
+TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | LC_ALL=C tr -c '[:alnum:]' '-')/${SESSION_ID}.jsonl"
 EVIDENCE="${SESSION_ID}:$(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0)"
 
 CANDIDATE='<JSON for this candidate>'

@@ -2860,7 +2860,14 @@ refusing to assume no review is running"
         head: &str,
     ) -> Option<Result<Option<String>, String>> {
         let _step = step_timer::step("merge_queue");
-        if facts.base_ref != crate::merge_queue::QUEUE_BASE || !crate::merge_queue::enabled(cwd) {
+        if facts.base_ref != crate::merge_queue::QUEUE_BASE {
+            return None;
+        }
+        // GitHub's queue (auto on a capable repo, or provider=github) and
+        // queue-less repos fall through to the arm path below, whose
+        // `gh pr merge --auto` is GitHub's own queue entry. Only fno's own
+        // queue intercepts here.
+        if crate::merge_queue::queue_kind(cwd) != Some(crate::merge_queue::QueueKind::Fno) {
             return None;
         }
         let node = pr_bound_entry(cwd, facts.number);
@@ -3713,6 +3720,12 @@ fn covered_head_from_text(content: &str, pr: u64, pr_head: &str) -> Option<Strin
             continue;
         }
         if val.pointer("/data/coverage").and_then(Value::as_str) != Some("covered") {
+            continue;
+        }
+        // a row stamped with a min_reviewers shortfall never clears
+        // the merge gate even though its verdict reads covered - the floor
+        // tightened the gate, not the count.
+        if val.pointer("/data/min_reviewers_shortfall").is_some() {
             continue;
         }
         if val

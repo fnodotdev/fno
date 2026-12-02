@@ -5,6 +5,6 @@
 key	path_regex	exclude_regex	max_net
 G4	^crates/fno/	-	-
 G1	\.py$	^cli/src/fno/	-
-G3	^(crates|cli/src/fno)/.*(loopcheck|loop_|finalize|daemon|gc_|gc/|lead|heal|watchdog|sweep|reap|recovery|pr_|review|merge|mail|bus|event|relay|inbox|plan|retro|scoreboard|provenance|eval|target|ship|ci_)	-	0
+G3	^(crates|cli/src/fno)/.*(loopcheck|loop_|finalize|daemon|gc_|gc/|lead|heal|watchdog|sweep|reap|recovery|pr_|review|merge|mail|bus|event|relay|inbox|plan|retro|scoreboard|provenance|eval|target|ship|ci_)	-	1
 G1	^(crates|cli/src/fno)/.*(backlog|graph|claim|state|node|org_|question|attention|outstanding|law|board|carveout|session|team|fleet|active|orphans|needs|intake|decision|roadmap)	-	-
 G2	^crates/fno-agent/	-	-

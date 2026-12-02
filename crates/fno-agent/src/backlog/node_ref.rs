@@ -115,7 +115,8 @@ pub fn has_node_id_prefix(s: &str) -> bool {
     if is_wellformed_node_id(s) {
         return true;
     }
-    s.starts_with(settings::node_id_prefix().as_str()) || s.starts_with("ab-")
+    let configured = settings::node_id_prefix();
+    s.starts_with(&format!("{configured}-")) || s.starts_with("ab-")
 }
 
 /// The claim-store key a node reference reads under: a bare well-formed id
@@ -170,6 +171,9 @@ pub fn resolve_tiers<'a>(entries: &'a [Value], query: &str) -> Option<&'a Value>
             .iter()
             .find(|e| e.get("id").and_then(Value::as_str) == Some(id.as_str()))
         {
+            if let Some(line) = number_only_notice(query, &id) {
+                eprintln!("{line}");
+            }
             return Some(hit);
         }
     }
@@ -186,11 +190,10 @@ pub fn resolve_tiers<'a>(entries: &'a [Value], query: &str) -> Option<&'a Value>
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
     if bare_hex {
-        let mut prefixes = vec![settings::node_id_prefix()];
-        prefixes.push("ab-".to_string());
+        let mut prefixes = vec![settings::node_id_prefix(), "ab".to_string()];
         prefixes.dedup();
         for p in &prefixes {
-            let cand = format!("{p}{query}");
+            let cand = format!("{p}-{query}");
             if let Some(hit) = entries
                 .iter()
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(cand.as_str()))
@@ -229,7 +232,7 @@ pub struct ResolutionIndex<'a> {
 
 impl<'a> ResolutionIndex<'a> {
     pub fn new(entries: &'a [Value]) -> Self {
-        let pref = settings::node_id_prefix();
+        let pref_dash = format!("{}-", settings::node_id_prefix());
         let mut index = ResolutionIndex {
             by_id: std::collections::HashMap::new(),
             by_alias: std::collections::HashMap::new(),
@@ -240,7 +243,7 @@ impl<'a> ResolutionIndex<'a> {
         for e in entries {
             if let Some(id) = e.get("id").and_then(Value::as_str) {
                 index.by_id.entry(id).or_insert(e);
-                if let Some(body) = id.strip_prefix(pref.as_str()) {
+                if let Some(body) = id.strip_prefix(pref_dash.as_str()) {
                     if is_bare_hex(body) {
                         index.hex_pref.entry(body).or_insert(e);
                     }
@@ -439,6 +442,9 @@ pub fn find_node_index(entries: &[Value], node_id: &str) -> Option<usize> {
             .iter()
             .position(|e| crate::backlog::row_facts::RowFacts::id_of(e) == Some(id.as_str()))
         {
+            if let Some(line) = number_only_notice(node_id, &id) {
+                eprintln!("{line}");
+            }
             return Some(hit);
         }
     }
@@ -451,6 +457,22 @@ pub fn find_node_index(entries: &[Value], node_id: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The stderr line for a token that is both a display number and the shape of
+/// an all-digit hash id (`pre-2844`: four to eight decimal digits), served by the
+/// number tier alone. It names both readings so a typo of a hash id is seen
+/// before a write lands on the node the number names. `None` for any other
+/// token.
+pub(crate) fn number_only_notice(token: &str, served_id: &str) -> Option<String> {
+    let digits = token.split_once('-').map_or("", |(_, d)| d);
+    let hash_width = (4..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    (hash_width && token != served_id).then(|| {
+        format!(
+            "note: no node has id '{token}'; '{token}' is the display number of {served_id}, \
+             so that node was used. If you meant a hash id, retype it."
+        )
+    })
 }
 
 /// The token gate the write doors apply: the id grammar, or a display
@@ -745,140 +767,5 @@ pub fn release_contained(entries: &mut [Value], node_id: &str) -> Result<(), Str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_node_created_after_the_ruling_is_never_its_subject() {
-        let node = json!({"id": "x-aaaa", "created_at": "2026-10-12T16:10:19+00:00"});
-        assert!(created_after(&node, Some("2026-08-25T00:00:00Z")));
-        assert!(!created_after(&node, Some("2026-11-01T00:00:00Z")));
-        assert!(!created_after(&node, None));
-        assert!(!created_after(&node, Some("not a time")));
-    }
-
-    #[test]
-    fn resolvers_refuse_a_flag_shaped_token_before_the_graph() {
-        // A leaked flag (`claim acquire got id --strict`) must never reach the
-        // lookup tiers, exact or aliased.
-        let entries = vec![json!({"id": "x-aaaa", "slug": "a"})];
-        assert!(resolve_tiers(&entries, "x-aaaa").is_some());
-        assert!(resolve_tiers(&entries, "--strict").is_none());
-        assert!(resolve_tiers(&entries, "-strict").is_none());
-        assert!(find_node(&entries, "--strict").is_none());
-        assert!(find_node(&entries, "-x-aaaa").is_none());
-        // The dash-shaped alias of a real id is a flag leak too, not a spelling.
-        assert!(resolve_tiers(&entries, "-aaaa").is_none());
-    }
-
-    #[test]
-    fn find_node_prefers_the_exact_id_over_a_number_shaped_token() {
-        // The exact tier outranks the display-number tier whatever the
-        // machine's number table holds, so an all-digit id stays itself.
-        let entries = vec![json!({"id": "x-15"}), json!({"id": "x-bbbb"})];
-        assert!(find_node(&entries, "x-15").is_some());
-        assert!(find_node_index(&entries, "x-15").is_some());
-        // The gate admits the number shape beside the id grammar.
-        assert!(names_node_token("x-15"));
-        assert!(names_node_token("x-bbbb"));
-        assert!(!names_node_token("--flag"));
-    }
-
-    #[test]
-    fn a_display_number_miss_names_both_forms_and_other_tokens_stay_plain() {
-        let miss = display_miss_suffix("x-7777");
-        assert!(miss.contains("display number"));
-        assert!(miss.contains("x-7777"));
-        assert!(miss.contains("prefix-hex"));
-        // Hex-shaped and word tokens keep the caller's plain line.
-        assert_eq!(display_miss_suffix("x-dddd"), "");
-        assert_eq!(display_miss_suffix("slack-slug"), "");
-        assert_eq!(display_miss_suffix("--flag"), "");
-    }
-
-    #[test]
-    fn find_node_unique_prefix_resolves_and_ambiguous_refuses() {
-        let entries = vec![
-            json!({"id": "ab-1a2b3c4d"}),
-            json!({"id": "ab-1234abcd"}),
-            json!({"id": "x-bbbb2222"}),
-        ];
-        assert!(find_node(&entries, "ab-1a2b3c4d").is_some());
-        // Both stored ids carry the bare `ab-` family prefix, so the fuzzy
-        // tier names two candidates and reads as a miss.
-        assert!(find_node(&entries, "ab-").is_none());
-        assert!(find_node(&entries, "x-bbbb2222").is_some());
-        assert!(find_node(&entries, "x-missing").is_none());
-    }
-
-    #[test]
-    fn blocker_validation_refuses_unknown_self_and_cycle() {
-        let entries = vec![
-            json!({"id": "x-aaaa1111"}),
-            json!({"id": "x-bbbb2222", "blocked_by": ["x-aaaa1111"]}),
-        ];
-        assert!(validate_blockers(&["x-11118888".into()], &entries, "x-aaaa1111").is_err());
-        assert!(validate_blockers(&["x-aaaa1111".into()], &entries, "x-aaaa1111").is_err());
-        // x-bbbb2222 transitively depends on x-aaaa1111.
-        assert!(validate_blockers(&["x-bbbb2222".into()], &entries, "x-aaaa1111").is_err());
-        assert!(validate_blockers(&["x-bbbb2222".into()], &entries, "x-dddd4444").is_ok());
-    }
-
-    #[test]
-    fn resolution_index_answers_what_resolve_tiers_answers() {
-        // Fixtures covering every tier and every precedence the scan order
-        // decides: an id that is also another row's alias, a shared alias, a
-        // duplicate id, a mixed-case slug the folded query can never reach.
-        // Both legs consult the same machine number table at the same tier,
-        // so number-shaped queries compare equal whatever it holds.
-        let entries = vec![
-            json!({"id": "x-abcd1234", "slug": "exact-hit"}),
-            json!({"id": "x-dddd", "aliases": ["retired-one"], "slug": "slug-case"}),
-            json!({"id": "x-eeee", "aliases": ["x-dddd", "twin"]}),
-            json!({"id": "x-ffff", "aliases": ["twin"]}),
-            json!({"id": "ab-9999", "slug": "MixedCase"}),
-            json!({"id": "x-dup"}),
-            json!({"id": "x-dup"}),
-            json!({"id": "x-15", "aliases": ["x-16"]}),
-        ];
-        let index = ResolutionIndex::new(&entries);
-        let queries = [
-            "x-abcd1234",  // exact id
-            "exact-hit",   // slug tier, exact case
-            "EXACT-HIT",   // slug tier, folded query
-            "retired-one", // alias tier
-            "x-dddd",      // id tier outranks another row's alias on the word
-            "twin",        // shared alias: first row wins
-            "x-dup",       // duplicate id: first row wins
-            "abcd1234",    // bare hex under the configured prefix
-            "beef",        // bare hex, short body
-            "9999",        // bare hex under the legacy `ab-`
-            "X-EEEE",      // uppercase never reaches the hex or dash tiers
-            "xeeee",       // dash variant of a real id
-            "x-16",        // alias outranks the number tier
-            "x-15",        // an id that reads like a number still names itself
-            "slug-case",
-            "SLUG-CASE",
-            "MixedCase", // a slug `to_lowercase` would change never answers
-            "mixedcase",
-            "zzzz",      // hex-shaped, no entry
-            "x-missing", // plain miss
-            "-x-eeee",   // dash-leading: leaked flag
-            "--strict",
-            "",
-        ];
-        for q in queries {
-            let scanned =
-                resolve_tiers(&entries, q).and_then(|e| e.get("id").and_then(Value::as_str));
-            let indexed = index.resolve_id(q);
-            assert_eq!(scanned, indexed.as_deref(), "query {q:?}");
-        }
-        // Dash-leading refuses on both paths before any lookup.
-        assert_eq!(resolve_tiers(&entries, "-x"), None);
-        assert_eq!(index.resolve("-x"), None);
-        // An empty index (the soft read's degrade) answers None.
-        let empty = ResolutionIndex::new(&[]);
-        assert_eq!(empty.resolve("x-abcd1234"), None);
-    }
-}
+#[path = "node_ref_tests.rs"]
+mod tests;

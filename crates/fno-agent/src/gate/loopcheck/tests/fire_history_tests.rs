@@ -117,4 +117,39 @@ fn wake_grace_restarts_the_streak_once_per_wake() {
     )
     .unwrap();
     assert!(!woke_since_last_fire(&other_journal, sid));
+
+    // Same journal, two sessions: the session-scoped reads answer from the
+    // store's session_id column, so the other session's rows are invisible
+    // to every read and its wake grants no grace even here. The
+    // read_session_fires total counts only this session's fires, and every
+    // newest_first line names this session.
+    emit_to_both_checked(
+        &journal,
+        &journal,
+        "loop_check",
+        judged_loop_check_row("f-run-2"),
+    )
+    .unwrap();
+    emit_to_both_checked(
+        &journal,
+        &journal,
+        "wake",
+        serde_json::json!({ "session_id": "f-run-2" }),
+    )
+    .unwrap();
+    assert!(
+        !woke_since_last_fire(&journal, sid),
+        "a foreign session's wake in the same journal grants no grace"
+    );
+    let fires = read_session_fires(&journal, sid).expect("session fires readable");
+    assert!(fires.total >= 2, "own fires counted: {}", fires.total);
+    assert!(
+        fires.newest_first.iter().all(|line| line.contains(sid)),
+        "every fire-history line is this session's"
+    );
+    let other_fires = read_session_fires(&journal, "f-run-2").expect("session fires readable");
+    assert!(
+        other_fires.total >= 1,
+        "the other session's own total counts its rows"
+    );
 }

@@ -53,6 +53,8 @@ fn write_lane_settings(
         alias,
         None,
         cwd,
+        payload.pointer("/node").and_then(Value::as_str),
+        payload.pointer("/role").and_then(Value::as_str),
     )
 }
 
@@ -122,14 +124,22 @@ fn exec_lane(payload: &Value) -> Result<i32, String> {
     // the first `backgrounded \u{b7} <head> \u{b7} <name>` line names the session the
     // launch produced, and the launcher stamps it onto the pending record so
     // the claim binds by the launched session id, never by cwd or recency.
+    let mut head = None;
     if let Some(stdout) = child.stdout.take() {
         let mut out = std::io::stdout();
-        forward_scan(stdout, &mut out, &name, &home_for_dispatch().root());
+        head = forward_scan(stdout, &mut out, &name, &home_for_dispatch().root());
     }
     let status = child
         .wait()
         .map_err(|error| format!("wait {}: {error}", program))?;
-    Ok(status.code().unwrap_or(1))
+    let code = status.code().unwrap_or(1);
+    if code == 0 && head.is_none() {
+        return Err(format!(
+            "{program} exited 0 but printed no `backgrounded` line, so no harness session started for {name}; \
+             the pending record holds the lane until its window lapses"
+        ));
+    }
+    Ok(code)
 }
 
 /// The home the dispatch paths share. One binding so the spawn tail reads
@@ -263,9 +273,8 @@ fn forward_scan<R: std::io::Read, W: std::io::Write>(
                 if short.is_none() {
                     let text = String::from_utf8_lossy(&line);
                     if let Ok(found) = crate::claude_ask::parse_short_id(&text) {
-                        if crate::launch_record::amend_launch_short_id(root, name, &found) {
-                            short = Some(found);
-                        }
+                        crate::launch_record::amend_launch_short_id(root, name, &found);
+                        short = Some(found);
                     }
                 }
             }
@@ -276,224 +285,5 @@ fn forward_scan<R: std::io::Read, W: std::io::Write>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The env-mutating tests take the crate's claims lock (one env suite at
-    /// a time) and snapshot the world pins: a sibling test's FNO_CONFIG would
-    /// otherwise name this test's config read mid-flight, and this test's
-    /// pins would leak into the sibling. FNO_STATE_DIR pins too, or the
-    /// settings write lands in the runner's real state root.
-    struct EnvPin {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    }
-
-    impl EnvPin {
-        fn take(dir: &Path) -> Self {
-            let lock = crate::claims::test_env_lock()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let saved: Vec<(&'static str, Option<std::ffi::OsString>)> = vec![
-                ("FNO_AGENT_HOME", std::env::var_os("FNO_AGENT_HOME")),
-                ("FNO_CONFIG", std::env::var_os("FNO_CONFIG")),
-                (
-                    "FNO_GLOBAL_SETTINGS_PATH",
-                    std::env::var_os("FNO_GLOBAL_SETTINGS_PATH"),
-                ),
-                ("FNO_STATE_DIR", std::env::var_os("FNO_STATE_DIR")),
-                ("FNO_AGENT_SELF", std::env::var_os("FNO_AGENT_SELF")),
-                ("FNO_AGENT_HARNESS", std::env::var_os("FNO_AGENT_HARNESS")),
-                ("FNO_HARNESS_NAME", std::env::var_os("FNO_HARNESS_NAME")),
-                (
-                    "FNO_HARNESS_SESSION_ID",
-                    std::env::var_os("FNO_HARNESS_SESSION_ID"),
-                ),
-                (
-                    "FNO_NODE_CLAIM_HOLDER",
-                    std::env::var_os("FNO_NODE_CLAIM_HOLDER"),
-                ),
-            ];
-            std::env::remove_var("FNO_CONFIG");
-            std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
-            std::env::set_var("FNO_STATE_DIR", dir.join("state"));
-            Self { _lock: lock, saved }
-        }
-    }
-
-    impl Drop for EnvPin {
-        fn drop(&mut self) {
-            for (key, value) in &self.saved {
-                match value {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
-    /// A `.fno/config.toml` carrying the one row the tests' provider/model
-    /// axes resolve: its `launch` keeps the tests off the real claude.
-    fn stage_row(dir: &Path) {
-        stage_row_with(dir, "exit 0");
-    }
-
-    fn stage_row_with(dir: &Path, exit: &str) {
-        std::fs::create_dir_all(dir.join(".fno")).unwrap();
-        std::fs::write(
-            dir.join(".fno/config.toml"),
-            format!(
-                "[[routing.models]]\nname = \"t-lane\"\nharness = \"claude\"\nmodel = \"tm-1\"\nroute = \"zai/tm-1\"\nlaunch = [\"sh\", \"-c\", \"{exit}\", \"{{name}}\", \"{{payload}}\"]\n"
-            ),
-        )
-        .unwrap();
-    }
-
-    /// The door's full path: the record lands pending (with the provider, so
-    /// the gate counts it), the fill runs, and the child's exit code comes
-    /// back. The lane resolves from a staged config row, so the test never
-    /// touches real claude.
-    #[test]
-    fn execs_the_native_line_and_writes_the_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let _env = EnvPin::take(dir.path());
-        std::env::set_var("FNO_AGENT_HOME", dir.path().join("agents-home"));
-        stage_row(dir.path());
-        let out = exec_lane(&serde_json::json!({
-            "harness": "claude", "name": "w1",
-            "payload": "/fno:target x-aaaa",
-            "launcher_session": "lead-1", "launcher_harness": "claude",
-            "provider": "zai", "model": "tm-1", "node": "x-aaaa", "cwd": dir.path(),
-        }))
-        .unwrap();
-        assert_eq!(out, 0);
-        let home = crate::paths::AgentsHome::at(dir.path().join("agents-home"));
-        let pending =
-            crate::launch_record::pending_for_provider(home.root(), "zai", crate::claims::now_ms());
-        assert_eq!(pending, vec!["w1".to_string()], "the record holds the lane");
-    }
-
-    /// A record with no parent proves nothing: the door refuses before the
-    /// record and before the exec.
-    #[test]
-    fn refuses_a_record_with_no_parent() {
-        let dir = tempfile::tempdir().unwrap();
-        let _env = EnvPin::take(dir.path());
-        std::env::set_var("FNO_AGENT_HOME", dir.path().join("agents-home"));
-        let error = exec_lane(&serde_json::json!({
-            "harness": "claude", "name": "w1",
-            "payload": "/fno:target x-aaaa",
-        }))
-        .unwrap_err();
-        assert!(error.contains("launcher_session"), "{error}");
-        let home = crate::paths::AgentsHome::at(dir.path().join("agents-home"));
-        assert!(crate::launch_record::pending_for_provider(
-            home.root(),
-            "zai",
-            crate::claims::now_ms()
-        )
-        .is_empty());
-    }
-
-    /// The child's own failure surfaces as its exit code: the launch may
-    /// have happened, so the record stays and the window lapses it. The lane
-    /// resolves from a staged failing row; the child's exit still wins.
-    #[test]
-    fn a_failing_child_returns_its_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let _env = EnvPin::take(dir.path());
-        std::env::set_var("FNO_AGENT_HOME", dir.path().join("agents-home"));
-        stage_row_with(dir.path(), "exit 3");
-        let out = exec_lane(&serde_json::json!({
-            "harness": "claude", "name": "w2",
-            "payload": "/x",
-            "launcher_session": "lead-1",
-            "provider": "zai", "model": "tm-1", "cwd": dir.path(),
-        }))
-        .unwrap();
-        assert_eq!(out, 3);
-    }
-
-    /// The native lane carries the worker identity into the actual child but
-    /// keeps the dispatch handover proof available for target init.
-    #[test]
-    fn native_child_gets_session_identity_and_handover_holder() {
-        let dir = tempfile::tempdir().unwrap();
-        let _env = EnvPin::take(dir.path());
-        let capture = dir.path().join("child-env");
-        std::env::set_var("FNO_AGENT_HOME", dir.path().join("agents-home"));
-        std::env::set_var("FNO_NODE_CLAIM_HOLDER", "handover-w1");
-        std::env::remove_var("FNO_AGENT_SELF");
-        std::env::remove_var("FNO_AGENT_HARNESS");
-        std::env::remove_var("FNO_HARNESS_NAME");
-        stage_row_with(dir.path(), &format!("env > {}", capture.display()));
-
-        exec_lane(&serde_json::json!({
-            "harness": "claude", "name": "w1",
-            "payload": "/fno:target x-aaaa",
-            "launcher_session": "lead-1", "provider": "zai", "model": "tm-1",
-            "node": "x-aaaa", "cwd": dir.path(),
-        }))
-        .unwrap();
-
-        let child_env = std::fs::read_to_string(capture).unwrap();
-        assert!(child_env.lines().any(|line| line == "FNO_AGENT_SELF=w1"));
-        assert!(child_env
-            .lines()
-            .any(|line| line == "FNO_AGENT_HARNESS=claude"));
-        assert!(child_env
-            .lines()
-            .any(|line| line == "FNO_HARNESS_NAME=claude"));
-        assert!(child_env
-            .lines()
-            .any(|line| line == "FNO_NODE_CLAIM_HOLDER=handover-w1"));
-    }
-
-    /// The streamed scan: a `backgrounded` line amends the pending record
-    /// with the head it names; the forward stays byte-faithful; a stream
-    /// with no head line leaves every record untouched.
-    #[test]
-    fn the_streamed_scan_amends_the_record_with_the_launched_head() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().to_string_lossy().into_owned();
-        crate::launch_record::write_record(
-            dir.path(),
-            crate::launch_record::Launch {
-                harness: "claude".into(),
-                resume: None,
-                name: Some("w-scan".into()),
-                node: None,
-                slot: None,
-                provider: None,
-                cwd: cwd.clone(),
-            },
-            "lead-1",
-            Some("claude"),
-            &cwd,
-            1_000_000,
-        )
-        .unwrap();
-        let stream = "noise first\n\
-                      backgrounded \u{b7} 2ee23622 \u{b7} w-scan\n\
-                      tail\n";
-        let mut sink: Vec<u8> = Vec::new();
-        let got = forward_scan(stream.as_bytes(), &mut sink, "w-scan", dir.path());
-        assert_eq!(got.as_deref(), Some("2ee23622"));
-        assert_eq!(sink, stream.as_bytes());
-        let pending = dir.path().join("launches").join("pending");
-        let path = std::fs::read_dir(&pending)
-            .unwrap()
-            .flatten()
-            .next()
-            .unwrap()
-            .path();
-        let record: crate::launch_record::Record =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(record.launch_short_id.as_deref(), Some("2ee23622"));
-        // A stream with no backgrounded line amends nothing.
-        let mut sink: Vec<u8> = Vec::new();
-        let got = forward_scan("plain output\n".as_bytes(), &mut sink, "w-scan", dir.path());
-        assert_eq!(got, None);
-        assert_eq!(sink, "plain output\n".as_bytes());
-    }
-}
+#[path = "launch_exec_tests.rs"]
+mod tests;
