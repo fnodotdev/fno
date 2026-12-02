@@ -214,13 +214,24 @@ fn check_vault_internal_link() -> Vec<String> {
     vault_internal_problems(&merged_from(&paths), real_dir)
 }
 
+#[derive(serde::Deserialize, Default)]
+struct VaultConfig {
+    #[serde(default)]
+    obsidian: ObsidianConfig,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ObsidianConfig {
+    #[serde(default)]
+    vault: String,
+}
+
 /// `internal/` as a real directory, when one vault is named in config.
 pub(crate) fn vault_internal_problems(data: &Value, internal_is_real_dir: bool) -> Vec<String> {
-    let vault = data
-        .get("obsidian")
-        .and_then(|o| o.get("vault"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let vault = serde_json::from_value::<VaultConfig>(data.clone())
+        .unwrap_or_default()
+        .obsidian
+        .vault;
     if vault.is_empty() || !internal_is_real_dir {
         return Vec::new();
     }

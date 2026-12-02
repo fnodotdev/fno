@@ -6,7 +6,7 @@ fn a_real_internal_folder_warns_only_when_a_vault_is_named() {
     let named = json!({"obsidian": {"vault": "c3po"}});
     let problems = checks::vault_internal_problems(&named, true);
     assert_eq!(problems.len(), 1);
-    assert!(problems[0].contains("c3po"));
+    assert!(problems.iter().any(|p| p.contains("c3po")));
     // A symlink (or no folder) is the healthy shape: silent.
     assert!(checks::vault_internal_problems(&named, false).is_empty());
     // No vault named: nothing to miss, so silent.
