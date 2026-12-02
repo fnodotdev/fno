@@ -95,3 +95,14 @@ fn fold_refuses_a_kind_outside_start_and_end() {
         "{error}"
     );
 }
+
+#[test]
+fn the_away_payload_carries_the_lead_name() {
+    let input = DayInputs {
+        kind: "away".to_string(),
+        lead: Some("rebecca".to_string()),
+        ..DayInputs::default()
+    };
+    let payload = fold_day(&input).unwrap();
+    assert_eq!(payload.pointer("/away/lead"), Some(&json!("rebecca")));
+}

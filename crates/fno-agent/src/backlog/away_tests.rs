@@ -35,3 +35,72 @@ fn report_keeps_window_rows_and_the_exact_ask() {
         Some(&json!("run fno do pr merge 9"))
     );
 }
+
+#[test]
+fn lead_territory_scopes_by_project_and_epic_descendants() {
+    let projects = HashMap::from([("f".to_string(), "fnh".to_string())]);
+    let entries = vec![
+        json!({"id":"x-epic","children":["x-child1","x-child2"]}),
+        json!({"id":"x-child1","project":"fno","children":["x-grand"]}),
+        json!({"id":"x-grand","project":"fno"}),
+        json!({"id":"x-out","project":"fno"}),
+        json!({"id":"x-p","project":"fnh"}),
+    ];
+    let territory = lead_territory("gus", "x-epic", &projects, &entries).unwrap();
+    assert!(territory.holds_row(&entries[0]));
+    assert!(territory.holds_row(&entries[1]));
+    assert!(territory.holds_row(&entries[2]));
+    assert!(!territory.holds_row(&entries[3]));
+    assert!(!territory.holds_row(&entries[4]));
+}
+
+#[test]
+fn scope_away_inputs_keeps_member_rows_and_passes_unresolvable_refs() {
+    let projects = HashMap::new();
+    let mut entries = vec![
+        json!({"id":"x-1","project":"fnh","children":[]}),
+        json!({"id":"x-2","project":"fno"}),
+    ];
+    let mut asks = vec![
+        Question {
+            id: "q-in".into(),
+            node: Some("x-1".into()),
+            ..Question::default()
+        },
+        Question {
+            id: "q-out".into(),
+            node: Some("x-2".into()),
+            ..Question::default()
+        },
+        Question {
+            id: "q-none".into(),
+            node: None,
+            ..Question::default()
+        },
+    ];
+    let mut decisions =
+        "{\"subject\":\"x-1\"}\n{\"subject\":\"x-2\"}\n{\"subject\":\"release:crate-restart\"}"
+            .to_string();
+    let territory = lead_territory("l", "fnh", &projects, &entries).unwrap();
+    scope_away_inputs(&mut entries, &mut asks, &mut decisions, &territory);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], json!("x-1"));
+    assert_eq!(asks.len(), 2);
+    assert_eq!(asks[1].id, "q-none");
+    assert_eq!(decisions.lines().count(), 2);
+    assert!(decisions.contains("release:crate-restart"));
+}
+
+#[test]
+fn render_names_the_lead_in_the_header_and_stays_byte_identical_without() {
+    let with = render(&json!({"lead":"rebecca","window":{"from":"F","to":"T"},"away":{}}));
+    assert!(with.starts_with("# Away report for rebecca: F to T"));
+    let without = render(&json!({"window":{"from":"F","to":"T"},"away":{}}));
+    assert!(without.starts_with("# Away report: F to T"));
+}
+
+#[test]
+fn lead_territory_refuses_an_empty_scope() {
+    let error = lead_territory("l", "", &HashMap::new(), &[]).unwrap_err();
+    assert!(error.contains("empty territory"));
+}

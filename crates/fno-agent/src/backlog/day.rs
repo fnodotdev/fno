@@ -31,6 +31,9 @@ pub struct DayInputs {
     pub since: Option<String>,
     /// Open operator questions, read once by the IO layer for the away report.
     pub asks: Vec<super::outstanding::Question>,
+    /// `--lead <name>` for the away report: the resolved lead's display name,
+    /// stamped into the report header and used to scope the fold inputs.
+    pub lead: Option<String>,
 }
 
 fn parse_ts(raw: &str) -> Option<DateTime<FixedOffset>> {
@@ -410,13 +413,17 @@ pub fn fold_day(inputs: &DayInputs) -> Result<Value, String> {
     }
     let id = boundary_id(&inputs.kind, now);
     let away = (inputs.kind == "away").then(|| {
-        super::away::fold_away(
+        let mut report = super::away::fold_away(
             &inputs.graph_entries,
             &inputs.decisions_raw,
             &inputs.asks,
             from,
             now,
-        )
+        );
+        if let Some(name) = &inputs.lead {
+            report["lead"] = json!(name);
+        }
+        report
     });
     Ok(json!({
         "away": away,
@@ -609,6 +616,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
     let mut event_paths = Vec::new();
     let mut commit = false;
     let mut since = None;
+    let mut lead: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -630,6 +638,10 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
             }
             "--since" if i + 1 < rest.len() => {
                 since = rest.get(i + 1).cloned();
+                i += 2;
+            }
+            "--lead" if i + 1 < rest.len() => {
+                lead = Some(rest[i + 1].clone());
                 i += 2;
             }
             "--commit" => {
@@ -677,8 +689,8 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         }
     };
     let decisions_path = state_dir.join("decisions.jsonl");
-    let decisions_raw = crate::event_store::journal_text(&decisions_path, &[]);
-    let graph_entries = crate::graph_store::read_rows_where(
+    let mut decisions_raw = crate::event_store::journal_text(&decisions_path, &[]);
+    let mut graph_entries = crate::graph_store::read_rows_where(
         &graph_path(home),
         &crate::backlog::RowQuery {
             fields: Some(
@@ -732,7 +744,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
             Err(_) => (None, "unreadable".to_string()),
         }
     };
-    let asks = if kind == "away" {
+    let mut asks = if kind == "away" {
         match super::outstanding::read_open_questions(&questions_path) {
             Ok(asks) => asks,
             Err(error) => {
@@ -742,6 +754,63 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         }
     } else {
         Vec::new()
+    };
+    // The away report scopes to one lead's territory when --lead names a
+    // registry lead: resolve, filter the fold inputs before the pure fold,
+    // and stamp the lead name for the header. Refusals are exit 2.
+    let lead = match lead.as_deref() {
+        Some(name) if kind == "away" => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let projects = crate::org_board::project_map(&cwd).unwrap_or_default();
+            let registry = match crate::state::load_registry(&home.registry_json()) {
+                Ok(registry) => registry,
+                Err(error) => {
+                    eprintln!("fno-agent day: registry unreadable: {error}");
+                    return 2;
+                }
+            };
+            let territory_name;
+            match crate::agent_ref::resolve(
+                &registry.entries,
+                crate::agent_ref::Key::Name(name),
+                |_| true,
+            ) {
+                crate::agent_ref::Join::One(entry) => {
+                    let scope = entry.role_scope.as_deref().unwrap_or("");
+                    let territory =
+                        super::away::lead_territory(name, scope, &projects, &graph_entries);
+                    match territory {
+                        Ok(territory) => {
+                            super::away::scope_away_inputs(
+                                &mut graph_entries,
+                                &mut asks,
+                                &mut decisions_raw,
+                                &territory,
+                            );
+                            territory_name = entry.name.clone();
+                        }
+                        Err(error) => {
+                            eprintln!("{error}");
+                            return 2;
+                        }
+                    }
+                }
+                crate::agent_ref::Join::None => {
+                    eprintln!("fno-agent day: no lead named '{name}' in the registry");
+                    return 2;
+                }
+                crate::agent_ref::Join::Ambiguous => {
+                    eprintln!("fno-agent day: '{name}' matches more than one registry row; name it exactly");
+                    return 2;
+                }
+            }
+            Some(territory_name)
+        }
+        Some(name) => {
+            eprintln!("fno-agent day: --lead names no boundary kind (start|end)");
+            return 2;
+        }
+        _ => None,
     };
     let input = DayInputs {
         kind,
@@ -753,14 +822,6 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         graph_path: crate::backlog::database_path(&graph_path(home))
             .display()
             .to_string(),
-        event_journals: journals,
-        journal_states,
-        checkin_scan,
-        checkin_state,
-        questions_state,
-        questions_path: questions_path.display().to_string(),
-        since,
-        asks,
     };
     match fold_day(&input) {
         Ok(payload) => {
