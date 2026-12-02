@@ -61,6 +61,10 @@
 #               The arm is gated on dispatch evidence: a live review hold held
 #               by THIS session on the target branch at the target head. A
 #               session that did not dispatch the review cannot record it.
+#               A session with no caller manifest has no session id to join
+#               with and is refused the same way; that close runs the
+#               ordinary form from the paired worktree instead (an UNJOINED
+#               origin still counts for coverage).
 set -euo pipefail
 
 usage() {
@@ -350,7 +354,7 @@ if [[ -n "$repo_root_target" ]]; then
   # dispatched here. Without it a session that never reviewed the paired PR
   # could mint its coverage evidence from any checkout.
   if [[ -z "$harness_session_id" || "$harness_session_id" == "null" ]]; then
-    echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted" >&2
+    echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted. Remedy: run the ordinary form from the paired worktree instead, one plain command, no --repo-root (an UNJOINED origin still counts for coverage)" >&2
     exit 1
   fi
   # The hold may register in EITHER repo's space: the sanctioned dispatch
