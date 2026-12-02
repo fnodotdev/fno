@@ -15900,3 +15900,5 @@ crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	
 crates/fno-agent/src/spawn/route_slot_tests.rs	clippy::indexing_slicing	s["view_records"][0]["decision"] =
 crates/fno-agent/src/spawn/spawn_axes_tests.rs	clippy::indexing_slicing	assert!(out["messages"][0].as_str().unwrap().starts_with(
 crates/fno-agent/src/spawn/spawn_axes_tests.rs	clippy::indexing_slicing	out["suppressed"][0][3],
+crates/fno-agent/src/gate/review_invocation_owner.rs	clippy::indexing_slicing	assert_eq!(json["pr_number"], serde_json::json!(123));
+crates/fno-agent/tests/table_ownership.rs	clippy::indexing_slicing	&& (1..=index.min(3)).any(|back| lines[index - back].trim() == "#[cfg(test)]")
