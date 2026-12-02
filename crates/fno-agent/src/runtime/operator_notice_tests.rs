@@ -27,14 +27,28 @@ fn a_failed_send_leaves_a_measurable_event_row() {
     let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = temp_path("fail-event");
     write_notice_failure(&path, "lead beat missed", "dispatch refused");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        text.contains("\"operator_notice_failed\""),
-        "the row names the event type: {text}"
+    // The emitter commits into the SQLite store the journal path names; the
+    // jsonl file itself stays empty, so the row reads back through the store.
+    let rows = crate::event_store::query_events(
+        &path,
+        &crate::event_store::EventQuery {
+            include_rejected: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    let row = rows
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(&r.line).ok())
+        .find(|l| l["type"] == "operator_notice_failed")
+        .expect("the row names the event type");
+    assert_eq!(
+        row["data"]["title"], "lead beat missed",
+        "the row carries the notice title: {row}"
     );
-    assert!(
-        text.contains("lead beat missed"),
-        "the row carries the notice title: {text}"
+    assert_eq!(
+        row["data"]["error"], "dispatch refused",
+        "the row carries the refusal text: {row}"
     );
 }
 

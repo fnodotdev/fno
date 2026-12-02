@@ -5410,6 +5410,20 @@ event_types:
           description: "Optional. The verb (or URL) that shows the durable state, e.g. `fno inbox outstanding`."
     consumers: [status_sinks, operator]
 
+  - name: operator_notice_failed
+    description: "A send on the operator-notice dispatch failed (the toast refused, the dispatch binary was missing, or the dispatch exited non-zero). The durable queue still holds the content; this row is the audit trail that one leg died, so a dead dispatch is a measurable event instead of an eprintln on a daemon nobody reads."
+    sources: [python, daemon, rust, test]
+    data:
+      required: [title, error]
+      properties:
+        title:
+          type: string
+          description: "The headline the notice would have carried."
+        error:
+          type: string
+          description: "The refusal or exit-failure text from the failed send."
+    consumers: [operator]
+
   - name: decision_retracted
     retention: durable
     description: "An append-only retraction of one decision. The original operator_decision remains unchanged and readers fold the newest valid event into its lifecycle."
