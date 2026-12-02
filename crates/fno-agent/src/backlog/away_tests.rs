@@ -38,7 +38,7 @@ fn report_keeps_window_rows_and_the_exact_ask() {
 
 #[test]
 fn lead_territory_scopes_by_project_and_epic_descendants() {
-    let projects = HashMap::from([("f".to_string(), "fnh".to_string())]);
+    let members = HashSet::from(["x-epic".to_string(), "fnh".to_string()]);
     let entries = vec![
         json!({"id":"x-epic","children":["x-child1","x-child2"]}),
         json!({"id":"x-child1","project":"fno","children":["x-grand"]}),
@@ -46,17 +46,17 @@ fn lead_territory_scopes_by_project_and_epic_descendants() {
         json!({"id":"x-out","project":"fno"}),
         json!({"id":"x-p","project":"fnh"}),
     ];
-    let territory = lead_territory("gus", "x-epic", &projects, &entries).unwrap();
+    let territory = lead_territory(&members, &entries);
     assert!(territory.holds_row(&entries[0]));
     assert!(territory.holds_row(&entries[1]));
     assert!(territory.holds_row(&entries[2]));
     assert!(!territory.holds_row(&entries[3]));
-    assert!(!territory.holds_row(&entries[4]));
+    assert!(territory.holds_row(&entries[4]));
 }
 
 #[test]
 fn scope_away_inputs_keeps_member_rows_and_passes_unresolvable_refs() {
-    let projects = HashMap::new();
+    let members = HashSet::from(["fnh".to_string()]);
     let mut entries = vec![
         json!({"id":"x-1","project":"fnh","children":[]}),
         json!({"id":"x-2","project":"fno"}),
@@ -81,7 +81,7 @@ fn scope_away_inputs_keeps_member_rows_and_passes_unresolvable_refs() {
     let mut decisions =
         "{\"subject\":\"x-1\"}\n{\"subject\":\"x-2\"}\n{\"subject\":\"release:crate-restart\"}"
             .to_string();
-    let territory = lead_territory("l", "fnh", &projects, &entries).unwrap();
+    let territory = lead_territory(&members, &entries);
     scope_away_inputs(&mut entries, &mut asks, &mut decisions, &territory);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["id"], json!("x-1"));
@@ -100,7 +100,8 @@ fn render_names_the_lead_in_the_header_and_stays_byte_identical_without() {
 }
 
 #[test]
-fn lead_territory_refuses_an_empty_scope() {
-    let error = lead_territory("l", "", &HashMap::new(), &[]).unwrap_err();
-    assert!(error.contains("empty territory"));
+fn lead_territory_of_no_members_holds_nothing() {
+    let territory = lead_territory(&HashSet::new(), &[]);
+    assert!(!territory.holds_row(&json!({"id":"x-1","project":"fnh"})));
+    assert!(territory.holds_ref(&HashMap::new(), Some("x-1")));
 }

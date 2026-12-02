@@ -777,24 +777,22 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
                 |_| true,
             ) {
                 crate::agent_ref::Join::One(entry) => {
-                    let scope = entry.role_scope.as_deref().unwrap_or("");
-                    let territory =
-                        super::away::lead_territory(name, scope, &projects, &graph_entries);
-                    match territory {
-                        Ok(territory) => {
-                            super::away::scope_away_inputs(
-                                &mut graph_entries,
-                                &mut asks,
-                                &mut decisions_raw,
-                                &territory,
-                            );
-                            territory_name = entry.name.clone();
-                        }
-                        Err(error) => {
-                            eprintln!("{error}");
-                            return 2;
-                        }
+                    let members = crate::loop_lead::canonical_members(
+                        entry.role_scope.as_deref().unwrap_or(""),
+                        &projects,
+                    );
+                    if members.is_empty() {
+                        eprintln!("fno-agent day: lead '{name}' carries an empty territory (role_scope is unset or blank)");
+                        return 2;
                     }
+                    let territory = super::away::lead_territory(&members, &graph_entries);
+                    super::away::scope_away_inputs(
+                        &mut graph_entries,
+                        &mut asks,
+                        &mut decisions_raw,
+                        &territory,
+                    );
+                    territory_name = entry.name.clone();
                 }
                 crate::agent_ref::Join::None => {
                     eprintln!("fno-agent day: no lead named '{name}' in the registry");
@@ -823,6 +821,15 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         graph_path: crate::backlog::database_path(&graph_path(home))
             .display()
             .to_string(),
+        event_journals: journals,
+        journal_states,
+        checkin_scan,
+        checkin_state,
+        questions_state,
+        questions_path: questions_path.display().to_string(),
+        since,
+        asks,
+        lead,
     };
     match fold_day(&input) {
         Ok(payload) => {

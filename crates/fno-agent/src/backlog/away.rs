@@ -116,29 +116,23 @@ impl Territory {
     /// An ask or ruling is in-territory when its node/subject resolves to a
     /// member-or-descendant id, or to a row whose project is a member
     /// project. Unresolvable references stay visible (conservative).
-    fn holds_ref(&self, id_project: &HashMap<&str, &str>, node: Option<&str>) -> bool {
+    fn holds_ref(&self, id_project: &HashMap<String, String>, node: Option<&str>) -> bool {
         match node {
             None => true,
             Some(node) if self.ids.contains(node) => true,
             Some(node) => match id_project.get(node) {
-                Some(project) => self.projects.contains(project),
+                Some(project) => self.projects.contains(project.as_str()),
                 None => true,
             },
         }
     }
 }
 
-/// Resolve one lead's territory from its stored `role_scope`.
-pub(crate) fn lead_territory(
-    name: &str,
-    scope: &str,
-    projects: &HashMap<String, String>,
-    entries: &[Value],
-) -> Result<Territory, String> {
-    let members = crate::loop_lead::canonical_members(scope, projects);
-    if members.is_empty() {
-        return Err(format!("fno-agent day: lead '{name}' carries an empty territory (role_scope is unset or blank)"));
-    }
+/// Expand one stored team scope's member set to a territory: members that
+/// name a row are epic territories (descendants join through `children`,
+/// cycle-safe); the rest are project names, alias-normalized already by
+/// `canonical_members`.
+pub(crate) fn lead_territory(members: &HashSet<String>, entries: &[Value]) -> Territory {
     let ids_by_id: HashMap<&str, &Value> = entries
         .iter()
         .filter_map(|entry| text(entry, "id").map(|id| (id, entry)))
@@ -148,7 +142,7 @@ pub(crate) fn lead_territory(
         ids: HashSet::new(),
     };
     let mut queue: Vec<&str> = Vec::new();
-    for member in &members {
+    for member in members {
         if ids_by_id.contains_key(member.as_str()) {
             queue.push(member.as_str());
         } else {
@@ -160,7 +154,7 @@ pub(crate) fn lead_territory(
             continue;
         }
         if let Some(entry) = ids_by_id.get(id) {
-            let kids = entry.get("children").and_then(Value::as_array);
+            let kids = entry.pointer("/children").and_then(Value::as_array);
             for kid in kids.into_iter().flatten() {
                 let kid_id = kid.as_str().or_else(|| text(kid, "id"));
                 if let Some(kid_id) = kid_id {
@@ -169,7 +163,7 @@ pub(crate) fn lead_territory(
             }
         }
     }
-    Ok(territory)
+    territory
 }
 
 /// Keep only the rows, asks and rulings inside `territory`; unresolvable
@@ -181,12 +175,12 @@ pub(crate) fn scope_away_inputs(
     decisions_raw: &mut String,
     territory: &Territory,
 ) {
-    let id_project: HashMap<&str, &str> = entries
+    let id_project: HashMap<String, String> = entries
         .iter()
         .filter_map(|entry| {
             let id = text(entry, "id")?;
             let project = text(entry, "project")?;
-            Some((id, project))
+            Some((id.to_string(), project.to_string()))
         })
         .collect();
     // The id map is read BEFORE the retain: an ask whose node maps to a row
@@ -202,11 +196,8 @@ pub(crate) fn scope_away_inputs(
             let Ok(row) = serde_json::from_str::<Value>(line.trim()) else {
                 return true;
             };
-            let subject = text(&row, "subject").or_else(|| {
-                row.get("data")
-                    .and_then(|d| d.get("subject"))
-                    .and_then(Value::as_str)
-            });
+            let subject = text(&row, "subject")
+                .or_else(|| row.pointer("/data/subject").and_then(Value::as_str));
             match subject {
                 Some(subject) => territory.holds_ref(&id_project, Some(subject)),
                 None => true,
