@@ -370,7 +370,7 @@ pub(crate) fn beat_ages_at(cwd: Option<&Path>) -> std::collections::BTreeMap<Str
         if let Some(ts) = beat
             .as_ref()
             .and_then(|b| b.row.as_ref())
-            .and_then(|r| r.get("ts"))
+            .and_then(|r| r.pointer("/ts"))
             .and_then(Value::as_str)
             .and_then(crate::tick_ledger::parse_rfc3339_unix)
         {
@@ -720,10 +720,10 @@ fn fmt_row(e: &Value) -> String {
     } else {
         String::new()
     };
-    let status_cell = if truthy(e.get("stale")) {
+    let status_cell = if truthy(e.pointer("/stale")) {
         "stale".to_string()
     } else {
-        py_str(e.get("status"))
+        py_str(e.pointer("/status"))
     };
     format!(
         "{:<16} {:<5} {:<20} {:<16} {:<14} {:<20} {:<4} {:<8}{reason}",
