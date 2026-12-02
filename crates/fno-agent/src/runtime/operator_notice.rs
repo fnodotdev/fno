@@ -54,11 +54,19 @@ pub fn notify_operator(title: &str, body: &str, pointer: Option<&str>) -> bool {
         );
         if !err.is_empty() {
             eprintln!("fno-agent: operator notice: {err}");
-            record_notice_failure(&title, &err);
+            write_notice_failure(
+                &crate::paths::AgentsHome::from_env().events_jsonl(),
+                &title,
+                &err,
+            );
         } else if code != 0 {
             let reason = format!("exit {code}");
             eprintln!("fno-agent: operator notice: {reason}");
-            record_notice_failure(&title, &reason);
+            write_notice_failure(
+                &crate::paths::AgentsHome::from_env().events_jsonl(),
+                &title,
+                &reason,
+            );
         }
         let _ = code;
     });
@@ -78,29 +86,21 @@ pub fn notify_operator_confirmed(title: &str, body: &str, pointer: Option<&str>)
     let (code, err) = crate::notify_dispatch::send_notification(title, body, pointer.unwrap_or(""));
     if !err.is_empty() {
         eprintln!("fno-agent: operator notice: {err}");
-        record_notice_failure(title, &err);
+        write_notice_failure(
+            &crate::paths::AgentsHome::from_env().events_jsonl(),
+            title,
+            &err,
+        );
     } else if code != 0 {
         let reason = format!("exit {code}");
         eprintln!("fno-agent: operator notice: {reason}");
-        record_notice_failure(title, &reason);
+        write_notice_failure(
+            &crate::paths::AgentsHome::from_env().events_jsonl(),
+            title,
+            &reason,
+        );
     }
     code == 0
-}
-
-/// The failure row a dead send leaves behind: a final-lapse notice that
-/// dies at the dispatch left only an eprintln nobody reads, which is how
-/// alice's 2026-11-27 lapse went unreported. The send's own cfg!(test)
-/// refusal gates this too, so a test without `FNO_BIN` leaves no event
-/// rows behind.
-pub(crate) fn record_notice_failure(title: &str, err: &str) {
-    if cfg!(test) && std::env::var_os("FNO_BIN").is_none() {
-        return;
-    }
-    write_notice_failure(
-        &crate::paths::AgentsHome::from_env().events_jsonl(),
-        title,
-        err,
-    );
 }
 
 /// The event writer, split from the path resolution so a test drives a
