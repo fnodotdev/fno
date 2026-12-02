@@ -422,7 +422,7 @@ pub(crate) fn dispatch_with(
         }
     };
     let rendered_seed = crate::provider::render_command_seed(message, harness);
-    let seed = (!rendered_seed.trim().is_empty()).then_some(rendered_seed);
+    let seed = (!rendered_seed.trim().is_empty()).then(|| rendered_seed.clone());
     let mut entry = build_keeper_thread_entry(
         name,
         harness,
