@@ -64,7 +64,10 @@ pub(super) fn unattested_reviewers_reason(
                 }
             };
             if r.name == SAME_MODEL_LOCAL_PEER_SENTINEL {
-                return format!("peer{} -> configure a cross-model peer or routed model", state);
+                return format!(
+                    "peer{} -> configure a cross-model peer or routed model",
+                    state
+                );
             }
             if r.name == LOCAL_PEER_REVIEWER {
                 return format!("peer{} -> run `/fno:review peer --attest`", state);
@@ -93,7 +96,8 @@ pub(super) fn unattested_reviewers_reason(
                     // inside their own invocation.
                     let emit_step = if r.name == "code-review" {
                         format!(
-                            ", if the confirmed clean review did not emit, recover with `bash skills/review/scripts/emit-attestation.sh {}`",
+                            ", if the confirmed clean review did not emit, recover with `bash \
+                             skills/review/scripts/emit-attestation.sh {}` ({EMIT_SHAPE})",
                             r.name
                         )
                     } else {

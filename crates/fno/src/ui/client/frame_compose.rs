@@ -277,7 +277,7 @@ impl View {
             // (mutually exclusive modes).
             let drows = self.display_rows();
             let agent = drows.get(peek.cursor).and_then(|r| match r {
-                DisplayRow::Agent(a) => Some(*a),
+                DisplayRow::Agent(a) | DisplayRow::Guest(a) => Some(*a),
                 _ => None,
             });
             let now_secs = std::time::SystemTime::now()
@@ -497,7 +497,7 @@ impl View {
     pub(super) fn peek_overlay_layout(&self, _rows: usize, peek: &PeekView) -> OverlayLayout {
         let drows = self.display_rows();
         let agent = drows.get(peek.cursor).and_then(|r| match r {
-            DisplayRow::Agent(a) => Some(*a),
+            DisplayRow::Agent(a) | DisplayRow::Guest(a) => Some(*a),
             _ => None,
         });
         let now_secs = std::time::SystemTime::now()

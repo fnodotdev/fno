@@ -145,7 +145,7 @@ fi
 
 ### 2b. Run the lane
 
-Load [single-lane.md](references/single-lane.md) and execute it in full, in this context, with the resolved level, flags, and target. The lane runs inline as ordinary tool calls: mechanical checks, finder angles, dedup, three-state verify, cite-or-drop, carry-forward, then the classified emit. It dispatches ZERO review subagents and fires no native review command. The panel that used to run here is retired, and the six specialist hunter agents remain individually invocable by their own names. The lane checks changed prose and PR-body figures against the Claims section of `fno:verify-footnotes`.
+Load [single-lane.md](references/single-lane.md) and execute it in full, in this context, with the resolved level, flags, and target. The lane runs inline as ordinary tool calls: mechanical checks, finder angles, dedup, three-state verify, cite-or-drop, carry-forward, then the classified emit. Its finders run as one `/fno:panel` workflow on a granted claude session (`finders: workflow`). Everywhere else they run inline (`finders: inline`). It fires no native review command. The panel that used to run here is retired, and the six specialist hunter agents remain individually invocable by their own names. The lane checks changed prose and PR-body figures against the Claims section of `fno:verify-footnotes`.
 
 ### 2f. Run the lane fresh (`--fresh`)
 
@@ -206,7 +206,7 @@ The event is pinned to the current HEAD; if a new commit lands afterward, the de
   - Codex triggers on a `Stop` payload with a readable structured completion. Both hooks require an object-valued findings array equal to `[]`.
   - Either hook's clean pass is refused at emit unless this session ran `fno do review read` at that head. Run it before the native review, or a clean pass will not attest.
   - The Codex attester runs before `target-stop-hook.sh`. No second step is needed.
-  - If the lane is unavailable or a clean review's hook failed, recover with `skills/review/scripts/emit-attestation.sh code-review`. Confirm the attestation before promising.
+  - If the lane is unavailable or a clean review's hook failed, recover with `skills/review/scripts/emit-attestation.sh code-review`. Run it as one plain command, never inside a `cd`, `&&`, or `echo` wrapper, and `--repo-root` names another checkout. Confirm the attestation before promising.
   - Never use recovery to attest over findings.
   - A separate session can emit the same label. Its origin is `other_session`, not `self_attested`. See the attestation-origin section in the review-lanes architecture doc.
   - User decision bars spawning a reviewer session. It costs a lane and adds only another session ID. Run the lane inline instead.
@@ -265,4 +265,4 @@ A probe is an *observation* - one that mutates the repo races the session's own 
 
 ## Multi-CLI
 
-Claude-Code primary. All modes need `fno` and `gh`/`git`. Peer mode additionally needs the `fno agent` daemon for the `codex`/`gemini` one-shot lane. Research mode needs the Task/Agent tool to dispatch its roster. `--fresh` needs one subagent dispatch ([fresh.md](references/fresh.md) records the not-reviewed fallback). If a dependency is missing, the mode fails loud and reports it - it never fakes a review.
+Claude-Code primary. All modes need `fno` and `gh`/`git`. Peer mode additionally needs the `fno agent` daemon for the `codex`/`gemini` one-shot lane. Research mode needs the Workflow tool (with a grant) or the Task/Agent tool to dispatch its roster. `--fresh` needs one subagent dispatch ([fresh.md](references/fresh.md) records the not-reviewed fallback). If a dependency is missing, the mode fails loud and reports it - it never fakes a review.

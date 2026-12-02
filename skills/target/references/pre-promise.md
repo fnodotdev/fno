@@ -182,8 +182,11 @@ None of this bars a REAL, source-verified fact. Examples: a bug fixed at a cited
 For each candidate, construct a JSON object and call the writer:
 
 ```bash
-# Memory dir uses Claude's slash-encoded full-path scheme so the same
-# recipe works for any project, not just this one. MUST match the
+# Memory dir uses Claude's path-encoding scheme so the same recipe works
+# for any project, not just this one. Claude encodes EVERY non-alphanumeric
+# byte as '-', dots included: a worktree path /x/.fno/w keys to -x--fno-w,
+# so a slash-only sed misses the dir. The encoder below is the verified tr
+# recipe from scripts/memory/read-count-hook.sh. MUST match the
 # post-merge pass recipe in skills/ship/references/check.md so both checkpoints
 # land entries in the same directory.
 # Resolve the CANONICAL repo root, NOT the worktree: from a conductor worktree
@@ -191,7 +194,7 @@ For each candidate, construct a JSON object and call the writer:
 # to a different ~/.claude/projects/<dir> and splits memory across two dirs. The
 # common git-dir's parent is always the main worktree, so memory lands in one place.
 _CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
-MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | sed 's|/|-|g')/memory"
+MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | LC_ALL=C tr -c '[:alnum:]' '-')/memory"
 SESSION_ID=$(grep -E '^[[:space:]]*session_id:' .fno/target-state.md 2>/dev/null \
   | head -1 | sed 's/.*session_id:[[:space:]]*//' | tr -d '"')
 
@@ -202,7 +205,7 @@ SESSION_ID=$(grep -E '^[[:space:]]*session_id:' .fno/target-state.md 2>/dev/null
 # transcript's line count at write time - an honest "as of this line"
 # pointer. Swap in the justifying turn's line number when you know it.
 # The writer refuses a candidate without it.
-TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | sed 's|/|-|g')/${SESSION_ID}.jsonl"
+TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | LC_ALL=C tr -c '[:alnum:]' '-')/${SESSION_ID}.jsonl"
 EVIDENCE="${SESSION_ID}:$(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0)"
 
 CANDIDATE=$(jq -n \

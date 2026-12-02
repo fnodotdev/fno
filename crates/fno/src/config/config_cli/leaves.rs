@@ -142,7 +142,7 @@ pub fn state_dir_value() -> PathBuf {
 /// `paths.data_dir`'s class home: the `FNO_DATA_HOME` pin, else the merged
 /// `paths.data_dir` key, else the platform default (`$XDG_DATA_HOME/fno`
 /// when set on the XDG platforms, else `~/.local/share/fno`). Resolved
-/// through `fno_homes`, the one class-home resolver both binaries share;
+/// through `fno_proto::homes`, the one class-home resolver both binaries share;
 /// the install payload and other binaries own this home.
 pub fn data_dir_value() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -150,11 +150,11 @@ pub fn data_dir_value() -> PathBuf {
     let configured = super::raw_get(&raw, "paths.data_dir")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    fno_homes::class_home(
+    fno_proto::homes::class_home(
         &cwd,
         "FNO_DATA_HOME",
         configured.as_deref(),
-        fno_homes::ClassHome::Data,
+        fno_proto::homes::ClassHome::Data,
     )
 }
 

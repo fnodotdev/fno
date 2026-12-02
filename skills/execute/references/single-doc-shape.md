@@ -1,6 +1,6 @@
 # Single-Doc Plan Detection and Dispatch
 
-Reference for how `/execute waves` reads plans. Architectural overview: `docs/architecture/lean-blueprint.md`.
+Reference for how `/execute waves` reads plans. Architectural overview: [lean-blueprint.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/lean-blueprint.md).
 
 A plan is always a single `.md` file (G1 blocks authoring new folder plans; G3 removed folder-plan *reading* entirely). There is no shape detection step anymore - callers pass a file path directly.
 

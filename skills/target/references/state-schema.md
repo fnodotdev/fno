@@ -1,6 +1,6 @@
 # State Schema Reference (Immutable Manifest)
 
-> **Updated 2026-06-05 :** `target-state.md` is now a write-once session manifest. Fields like `status`, `current_phase`, `iteration`, `blocked_reason`, `provenance_nonce`, and all `completion_gates` booleans no longer exist. See docs/architecture/control-plane-loop.md for the full post-wedge architecture.
+> **Updated 2026-06-05 :** `target-state.md` is now a write-once session manifest. Fields like `status`, `current_phase`, `iteration`, `blocked_reason`, `provenance_nonce`, and all `completion_gates` booleans no longer exist. See [control-plane-loop.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/control-plane-loop.md) for the full post-wedge architecture.
 
 ## Write-once rule
 

@@ -304,3 +304,5 @@ worktree-init-lock.sh
 # the append are the entry points, so a wrapper would be a third path around
 # `fno doctor event rows`. Pure sourcing library; no CLI of its own.
 store-bin.sh
+# Reads Claude Code settings permissions only; bundled into the review skill.
+workflow-ready.sh

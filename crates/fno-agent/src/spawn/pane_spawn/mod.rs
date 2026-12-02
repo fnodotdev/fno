@@ -1256,12 +1256,22 @@ pub fn write_pane_row(
     let stamp: std::collections::BTreeMap<String, String> =
         crate::accounts::launch::pane_stamp().into_iter().collect();
     let launch_account = stamp.get(crate::state::LAUNCH_ACCOUNT_ENV_KEY).cloned();
+    // The route's model rides the row so consult lane resolution can match it
+    // against the declared rows; a row without a model never resolves a lane.
+    let requested = ctx
+        .route
+        .as_deref()
+        .and_then(|route| requested_model(route, &ctx.cwd));
     let entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
-        provider: None,
-        model: None,
-        model_basis: None,
+        // An opencode pane runs on the vendor its `--model` names, the lane
+        // `agents.provider_limits` counts; other harnesses stamp at adopt.
+        provider: (ctx.provider == "opencode")
+            .then(|| opencode_pane_vendor(&ctx.passthrough))
+            .flatten(),
+        model: requested.clone(),
+        model_basis: requested.map(|_| "requested".to_string()),
         effort: None,
         requested_model: None,
         requested_provider: None,
@@ -1298,6 +1308,37 @@ pub fn write_pane_row(
         )
     };
     write_pane_row_txn(home, name, entry, replacing)
+}
+
+/// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
+fn opencode_pane_vendor(passthrough: &[String]) -> Option<String> {
+    let model = crate::claude_adopt::opencode_model_flag(passthrough)
+        .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL);
+    crate::claude_adopt::opencode_model_vendor(model)
+}
+
+/// The declared-lane row's one field [`requested_model`] reads, parsed once
+/// at the boundary: the fold guarantees the key, empty when unnamed.
+#[derive(serde::Deserialize)]
+struct DeclaredLaneModel {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// The model a `--route` names, without credential reads (the model half of
+/// `route_vendor`): the pair form's model, else a declared lane's model.
+/// `None` for an absent route, a `--role` resolution, or an unknown name:
+/// the row stays model-less and consult lane resolution answers from what
+/// the config declares.
+fn requested_model(route: &str, cwd: &Path) -> Option<String> {
+    if let Some((_provider, model)) = crate::spawn_route::parse_target(route) {
+        return Some(model);
+    }
+    let row = crate::spawn_route::lane_row(route, cwd)?;
+    serde_json::from_value::<DeclaredLaneModel>(row)
+        .ok()
+        .and_then(|declared| declared.model)
+        .filter(|model| !model.is_empty())
 }
 
 /// Python's pid-start units note and the three-leg fallback, split out of
@@ -1584,3 +1625,7 @@ impl PaneReceipt {
         format!("{{{}}}", body.join(", "))
     }
 }
+
+#[cfg(test)]
+#[path = "requested_model_tests.rs"]
+mod requested_model_tests;

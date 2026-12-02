@@ -67,7 +67,7 @@ pub(crate) fn hung_commands(rows: &[(u32, u64, String)], now_unix: u64) -> Vec<F
 
 fn hung_command(pid: u32, age_s: u64, args: &str, now_unix: u64) -> Option<Finding> {
     let progress = is_evals_run(args)
-        .then(|| evals_run_log_fresh(now_unix))
+        .then(|| evals_run_log_fresh(now_unix, args))
         .flatten();
     hung_command_core(pid, age_s, args, now_unix, progress)
 }
@@ -92,18 +92,47 @@ fn is_evals_run(args: &str) -> bool {
         && subcommand.contains(&"run")
 }
 
-/// The gate redirects a run's output to `<history>/evals-gate/main.log`, so
-/// that file's mtime is the run's progress signal. `None` says the file gave
-/// no signal (absent or unreadable): the caller falls back to the age rule.
-fn evals_run_log_fresh(now_unix: u64) -> Option<bool> {
+/// An evals run's progress signal is its own log's mtime: the gate's run
+/// writes `<history>/evals-gate/main.log`, the arm's scheduled run tees
+/// `<history>/evals-run/main.log`. `None` says the shape's log gave no
+/// signal (absent or unreadable): the caller falls back to the age rule.
+fn evals_run_log_fresh(now_unix: u64, args: &str) -> Option<bool> {
     let history = crate::evals::history_path();
-    let log = history.parent()?.join("evals-gate").join("main.log");
-    let modified = std::fs::metadata(&log).ok()?.modified().ok()?;
-    let mtime = modified
+    let parent = history.parent()?;
+    evals_run_log_fresh_at(now_unix, parent, args)
+}
+
+/// The parameterized seam `evals_run_log_fresh` resolves: the gate's run
+/// shapes carry --cohort gate-* and write the gate log; the arm's scheduled
+/// run tees its own beside it. A shape matching neither reads the run log,
+/// so an unknown shape still errs toward flagging, never toward silence.
+fn evals_run_log_fresh_at(now_unix: u64, hist_parent: &Path, args: &str) -> Option<bool> {
+    let dir = if is_gate_shape(args) {
+        "evals-gate"
+    } else {
+        "evals-run"
+    };
+    log_fresh(now_unix, &hist_parent.join(dir).join("main.log"))
+}
+
+/// A gate run's shape: the gate passes --cohort gate-<date>-<hash> on every
+/// launch, and exec carries the flag through the fno-agent rewrite.
+fn is_gate_shape(args: &str) -> bool {
+    args.split_whitespace().any(|t| t.starts_with("--cohort"))
+}
+
+/// Fresh = the log moved inside the window. Unreadable is no signal (None):
+/// the caller falls back to the age rule.
+fn log_fresh(now_unix: u64, log: &Path) -> Option<bool> {
+    let modified = match std::fs::metadata(log).ok().map(|m| m.modified()) {
+        Some(Ok(m)) => m,
+        _ => return None,
+    };
+    let aged = modified
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    Some(now_unix.saturating_sub(mtime) <= EVALS_PROGRESS_WINDOW_S)
+    Some(now_unix.saturating_sub(aged) <= EVALS_PROGRESS_WINDOW_S)
 }
 
 fn hung_command_core(
@@ -504,175 +533,5 @@ fn cut(text: &str, cap: usize) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::claims::{encode_key, hostname, machine_id, now_ms, SCHEMA_VERSION};
-    use crate::pid::Pid;
-    use tempfile::TempDir;
-
-    fn dead_pid() -> u32 {
-        let mut candidate = 999_999u32;
-        while Pid::new(candidate).is_some_and(|p| p.probe()) {
-            candidate += 1;
-        }
-        candidate
-    }
-
-    fn flight_rec(
-        key: &str,
-        holder: &str,
-        pid: Option<i32>,
-        acquired_s_ago: i64,
-    ) -> crate::claims::ClaimRecord {
-        crate::claims::ClaimRecord {
-            schema_version: SCHEMA_VERSION,
-            key: key.into(),
-            holder: holder.into(),
-            acquired_at: now_ms() - acquired_s_ago * 1000,
-            pid,
-            host: hostname(),
-            pid_unavailable: false,
-            expires_at: None,
-            reason: None,
-            harness: None,
-            session_id: None,
-            pid_provenance: None,
-            machine_id: Some(machine_id()),
-            metadata: Default::default(),
-        }
-    }
-
-    fn write_rec(dir: &Path, rec: &crate::claims::ClaimRecord) {
-        crate::claim_store::seed_at_path(&dir.join(format!("{}.lock", encode_key(&rec.key))), rec);
-    }
-
-    // AC2-HP: the measured hung advance is a finding.
-    #[test]
-    fn hung_advance_is_a_finding() {
-        let now = 1_800_000_000u64;
-        let rows = vec![(
-            66_853u32,
-            12_540u64,
-            "/x/fno backlog advance --loose --project fno --source ab --json".to_string(),
-        )];
-        let findings = hung_commands(&rows, now);
-        assert_eq!(findings.len(), 1);
-        let f = &findings[0];
-        assert_eq!(f.kind, "hung_command");
-        assert_eq!(f.key, format!("hung:66853@{}", now - 12_540));
-        assert!(
-            f.line
-                .starts_with("hung command pid 66853 3h29m /x/fno backlog advance"),
-            "{}",
-            f.line
-        );
-        assert!(f.line.ends_with("(over 1800s)"), "{}", f.line);
-    }
-
-    // The daily baseline runs over an hour by design: output progress, not
-    // age, decides an evals run. A fresh main.log clears it; a stale one
-    // names the stall; no signal falls back to the age floor.
-    #[test]
-    fn an_evals_run_reads_by_progress_before_age() {
-        let args = "fno-agent evals run --tag golden --repeat 3 --workers 2";
-        let fresh = hung_command_core(49755, 6230, args, 1_800_000_000, Some(true));
-        assert!(
-            fresh.is_none(),
-            "a moving log is progress, not a hang: {:?}",
-            fresh.map(|f| f.line)
-        );
-        let stale = hung_command_core(49755, 6230, args, 1_800_000_000, Some(false))
-            .expect("a stale log is a finding");
-        assert!(
-            stale.line.contains("main.log stale over 900s"),
-            "{}",
-            stale.line
-        );
-        assert!(stale.line.contains("1h43m"), "{}", stale.line);
-        let silent = hung_command_core(49755, 6230, args, 1_800_000_000, None)
-            .expect("no signal falls back to age");
-        assert!(silent.line.contains("(over 1800s)"), "{}", silent.line);
-        // Under the floor there is no reading at all, whatever the log says.
-        assert!(hung_command_core(49755, 600, args, 1_800_000_000, Some(false)).is_none());
-    }
-
-    #[test]
-    fn bad_ps_is_an_error_not_an_empty_list() {
-        // A ps whose exit is non-zero is Err; this stub never runs, so the
-        // error kind is the spawn failure itself. The swap to a nonexistent
-        // dir rides the shared PATH guard: a concurrent git-spawning test
-        // must never inherit it.
-        let _path = crate::path_test_guard();
-        let prev = std::env::var_os("PATH");
-        std::env::set_var("PATH", "/nonexistent-for-stuck-work");
-        let result = ps_rows();
-        match prev {
-            Some(v) => std::env::set_var("PATH", v),
-            None => std::env::remove_var("PATH"),
-        }
-        assert!(result.is_err(), "a failed ps is Err");
-    }
-
-    // The line carries the release command, and the release it names clears it.
-    #[test]
-    fn dead_holder_line_carries_a_release_command_that_releases() {
-        let td = TempDir::new().unwrap();
-        let claims_dir = td.path().join(".fno/claims");
-        write_rec(
-            &claims_dir,
-            &flight_rec(
-                "flight:k",
-                "single-flight:9:ab",
-                Some(dead_pid() as i32),
-                600,
-            ),
-        );
-        let findings = dead_holders(std::slice::from_ref(&claims_dir)).unwrap();
-        assert_eq!(findings.len(), 1);
-        let f = &findings[0];
-        let command = format!(
-            "; repair: FNO_CLAIMS_ROOT={} fno agent claim release flight:k --holder single-flight:9:ab heal=auto",
-            td.path().display()
-        );
-        assert!(f.line.ends_with(&command), "{}", f.line);
-        assert_eq!(f.root.as_deref(), Some(td.path()));
-        assert_eq!(f.claim_key.as_deref(), Some("flight:k"));
-        assert_eq!(f.holder.as_deref(), Some("single-flight:9:ab"));
-        crate::claims::release("flight:k", "single-flight:9:ab", f.root.as_deref(), None).unwrap();
-        assert!(dead_holders(&[claims_dir]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn dead_sink_finding_from_health_file_and_missing_file_is_silent() {
-        use crate::attention_http::{SinkHealth, SinkHealthRow};
-        use std::collections::BTreeMap;
-        let td = TempDir::new().unwrap();
-        let path = crate::attention_http::sink_health_path(td.path());
-        assert!(dead_sinks_from_health(&path).is_empty());
-        let mut map: SinkHealth = BTreeMap::new();
-        map.insert(
-            "phone".into(),
-            SinkHealthRow {
-                url: "https://ntfy.example:8443".into(),
-                last_ok_at: None,
-                first_fail_at: Some(1793985830),
-                last_fail_at: Some(1793985831),
-                fail_streak: 5,
-                last_status: None,
-                last_error: Some("curl exited 6: Could not resolve host".into()),
-            },
-        );
-        std::fs::write(&path, serde_json::to_string(&map).unwrap()).unwrap();
-        let findings = dead_sinks_from_health(&path);
-        assert_eq!(findings.len(), 1);
-        let f = &findings[0];
-        assert_eq!(f.kind, "dead_sink");
-        assert_eq!(f.key, "dead_sink:phone@1793985830");
-        assert!(
-            f.line
-                .contains("attention sink phone dead since 1793985830: 5 posts failed"),
-            "{}",
-            f.line
-        );
-    }
-}
+#[path = "stuck_work_tests.rs"]
+mod tests;

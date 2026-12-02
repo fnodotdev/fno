@@ -141,6 +141,7 @@ fno-agent help
 fno-agent honesty-sweep
 fno-agent hook
 fno-agent intel
+fno-agent journal-text
 fno-agent judge
 fno-agent kill-check
 fno-agent launch-workdir

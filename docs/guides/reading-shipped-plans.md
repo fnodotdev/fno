@@ -123,5 +123,3 @@ landed and can be ignored or manually stamped if you want consistent metadata.
 
 - `docs/architecture/plan-completion-stamp.md` - how stamps work internally
   (parser, atomic writes, idempotency, invocation points)
-- `docs/architecture/megawalk-pipeline.md` - how graduated plans interact
-  with the feature graph and roadmap lifecycle

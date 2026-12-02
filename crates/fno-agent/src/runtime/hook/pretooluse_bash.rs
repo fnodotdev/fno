@@ -362,63 +362,9 @@ fn refuse_floor_setter(cmd: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod floor_setter_tests {
-    use super::refuse_floor_setter;
-
-    #[test]
-    fn hook_refuses_a_floor_tool_call_and_passes_the_rest() {
-        assert!(refuse_floor_setter("fno agent spawn --floor 8").is_some());
-        assert!(refuse_floor_setter("fno agent spawn --floor=8 w1 hi").is_some());
-        assert!(refuse_floor_setter("fno agent spawn w1 hi --floor 2").is_some());
-        // Past the fence the flag is the harness's, and other lines never
-        // refuse.
-        assert!(refuse_floor_setter("fno agent spawn -- --floor 3").is_none());
-        assert!(refuse_floor_setter("fno agent spawn w1 hi").is_none());
-        assert!(refuse_floor_setter("fno agent admit status").is_none());
-        assert!(refuse_floor_setter("git status").is_none());
-        // A quoted payload string is payload, never the setter.
-        assert!(refuse_floor_setter("fno agent spawn w1 \"use --floor N\"").is_none());
-        assert!(refuse_floor_setter("fno agent spawn w1 \"say \\\"hi\\\" --floor x\"").is_none());
-    }
-}
+#[path = "floor_setter_tests.rs"]
+mod floor_setter_tests;
 
 #[cfg(test)]
-mod native_launch_tests {
-    use super::gated;
-    use crate::launch_record::parse_command;
-
-    /// Law D1521: a revival re-seats a row that already held a seat, so the
-    /// gate never sees it. The rule is `gated`: a launch that carries a
-    /// resume id is not gated, a fresh launch is. The resume of a RUNNING
-    /// session is refused earlier, by claude_bg_refusal, which launch_record
-    /// tests already pin. `claude respawn <job>` and `claude respawn --all`,
-    /// the other revival form, parse as no launch at all, so they never
-    /// reach the gate either. The full gate stays integration-tested in CI,
-    /// which runs on a machine whose real CPU answers the axis.
-    #[test]
-    fn a_revival_launch_is_never_gated_a_fresh_launch_is() {
-        let fresh = parse_command("claude --bg --name w1 \"go\"", "/repo");
-        assert!(
-            !fresh.is_empty(),
-            "premise: a fresh line parses as a launch"
-        );
-        assert!(fresh.iter().all(gated), "a fresh launch is gated");
-
-        let revival = parse_command(
-            "claude --bg --name Linnea --resume 8bb54c80-a111-4a1b-839a-14ee77c0f52d \"Lead Linnea: revival\"",
-            "/repo",
-        );
-        assert_eq!(revival.len(), 1, "premise: the revival line parses once");
-        assert!(
-            revival.iter().all(|l| !gated(l)),
-            "a revival is never gated"
-        );
-
-        for line in ["claude respawn t-linnea", "claude respawn --all"] {
-            assert!(
-                parse_command(line, "/repo").is_empty(),
-                "{line} parses as no launch, so the gate never sees it"
-            );
-        }
-    }
-}
+#[path = "native_launch_tests.rs"]
+mod native_launch_tests;

@@ -2986,6 +2986,12 @@
           "title": "Max Rounds",
           "type": "integer"
         },
+        "min_reviewers": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Min Reviewers",
+          "type": "integer"
+        },
         "nonblocking_categories": {
           "anyOf": [
             {

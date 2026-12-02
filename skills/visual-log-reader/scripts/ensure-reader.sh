@@ -21,7 +21,10 @@
 set -euo pipefail
 
 READER_NAME="visual-log-reader"
-SPAWN_LINE="fno agent spawn --as thread --name ${READER_NAME} \"/fno:visual-log-reader\""
+# The reader reads the pages under the account that owns them (D3385), pinned
+# per-spawn: on 2026-11-28 18:42Z a flip of the machine's active account
+# re-scoped the live reader mid-beat and every page read refused.
+SPAWN_LINE="fno agent spawn --as thread --name ${READER_NAME} --account makers \"/fno:visual-log-reader\""
 RESUME_LINE="fno agent session resume ${READER_NAME}"
 FRESH_SECONDS=1200
 
@@ -105,7 +108,7 @@ fi
 # spawn mode: check first, fire the thread spawn only on an absent row.
 OUT="$(do_check)" && { echo "$OUT"; echo "already present; nothing to spawn"; exit 0; }
 if grep -q "absent" <<< "$OUT"; then
-    fno agent spawn --as thread --name "$READER_NAME" "/fno:visual-log-reader"
+    fno agent spawn --as thread --name "$READER_NAME" --account makers "/fno:visual-log-reader"
     echo "spawned visual-log-reader; re-check in a few minutes for the first beat"
     exit 0
 fi

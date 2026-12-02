@@ -1320,6 +1320,10 @@
      "default": 2
     },
     {
+     "name": "min_reviewers",
+     "default": 1
+    },
+    {
      "name": "carry_interdiff_lines",
      "default": 100
     },
@@ -3681,6 +3685,7 @@
   "review.github_approval_satisfies",
   "review.human",
   "review.max_rounds",
+ "review.min_reviewers",
   "review.carry_interdiff_lines",
   "review.invocation_ttl_minutes",
   "review.nonblocking_categories",
@@ -3973,6 +3978,7 @@
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
   "main_repair.auto_revert",
-  "main_repair.revert_after_minutes"
+  "main_repair.revert_after_minutes",
+  "debug"
  ]
 }

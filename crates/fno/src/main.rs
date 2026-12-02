@@ -536,7 +536,7 @@ enum Role {
     BoardRender(Vec<String>),
     /// `fno --help [--all]`: the root menu.
     RootHelp(bool),
-    /// `fno --version`: `fno <crate version>`.
+    /// `fno --version`: the same rev line `fno version` prints.
     RootVersion,
     /// A group menu (`fno config`, `fno do --help`, ...), already rendered.
     GroupHelp(String),
@@ -2005,6 +2005,21 @@ fn main() {
     fno::legacy_env::adopt();
     fno::chokepoint_events::install();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno::debug_log::enabled() {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
+        fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
+    }
     // Under the sandbox pin no store exists to open: the loop's commands
     // forward as typed ops and the rest refuse, before any door runs.
     if let Some(code) = fno::sandbox_door::run(&args) {
@@ -2200,7 +2215,9 @@ fn run_root_role(role: Role, args: &[OsString]) -> ControlFlow<(), Role> {
             fno::cli_usage::exit(0);
         }
         Role::RootVersion => {
-            println!("fno {}", env!("CARGO_PKG_VERSION"));
+            // Parity with `fno version` and `fno-agent --version`: the bare
+            // flag answers the same rev-carrying line.
+            fno::version::print_version(false);
             fno::cli_usage::exit(0);
         }
         Role::GroupHelp(menu) => {

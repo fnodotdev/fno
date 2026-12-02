@@ -235,6 +235,10 @@ struct StoreFile {
     /// The sideline agents view's group-by axis. Default absent = workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_group: Option<serde_json::Value>,
+    /// The machine band filter's chosen host, while the `other machines`
+    /// layer paints. Default absent = all bands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine_filter: Option<serde_json::Value>,
     /// The card's `node · PR` header row. Default absent = true (shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     card_head: Option<serde_json::Value>,
@@ -1036,6 +1040,22 @@ pub fn save_group_by_lead(on: bool) {
     });
 }
 
+pub fn load_machine_filter() -> Option<String> {
+    #[cfg(test)]
+    if TEST_PATH.with(|c| c.borrow().is_none()) {
+        return None;
+    }
+    read_raw()
+        .machine_filter
+        .and_then(|v| serde_json::from_value(v).ok())
+}
+
+pub fn save_machine_filter(host: Option<&str>) {
+    mutate(|file| {
+        file.machine_filter = host.map(|h| serde_json::Value::from(h));
+    });
+}
+
 pub fn load_manual_order() -> Vec<String> {
     #[cfg(test)]
     if TEST_PATH.with(|c| c.borrow().is_none()) {
@@ -1223,6 +1243,18 @@ mod tests {
         save_experimental("pane_share", false);
         assert!(load_experimental("org_board"));
         assert!(!load_experimental("pane_share"));
+    }
+
+    // The machine band filter: absent reads all bands, a host round-trips,
+    // and clearing reads all again.
+    #[test]
+    fn machine_filter_absent_reads_none_and_a_host_round_trips() {
+        let _s = Scratch::new("machine-filter");
+        assert_eq!(load_machine_filter(), None, "absent reads all bands");
+        save_machine_filter(Some("u"));
+        assert_eq!(load_machine_filter().as_deref(), Some("u"));
+        save_machine_filter(None);
+        assert_eq!(load_machine_filter(), None);
     }
 
     #[test]

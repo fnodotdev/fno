@@ -284,6 +284,7 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
                             github_approval_satisfies: false,
                             coverage: Coverage::Unknown,
                             verdicts: Vec::new(),
+                            min_reviewers_shortfall: None,
                         },
                         "",
                         &inputs.repo_slug,
@@ -470,7 +471,7 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
                         Freshness::Stale
                     }
                 };
-                let rescued = classify_coverage(
+                let mut rescued = classify_coverage(
                     &[],
                     &[],
                     &journal,
@@ -481,6 +482,10 @@ pub(super) fn decide_review_coverage(args: &[String]) -> (i32, String) {
                     "",
                     &head_sha,
                 );
+                // The rescued row rides the same floor stamp as a normal
+                // classification, or a journal-rescued covered row could
+                // clear the merge gate while the loop gate holds.
+                super::review_count::apply_min_reviewers_floor(&mut rescued, &cwd, None);
                 let data = coverage_event_data(
                     pr_num,
                     &rescued,
