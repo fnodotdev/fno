@@ -45,7 +45,7 @@ After a main merge, every open PR with older CI is stale. A stale PR can prove i
 ## The decision, in order
 
 1. Read the PR facts once and reject a terminal PR or an outside pull request.
-2. Check merge consent. A per-run refusal, the live merge switch and the scoped head-grant rules retain their authority.
+2. Check merge consent. A per-run refusal, the live merge switch and the scoped head-grant rules retain their authority. The refusal binds only the session that wrote its manifest.
 3. Bind the PR to its node. An unknown binding does not manufacture consent.
 4. Respect a red main, with the existing declared-repair exception.
 5. Respect dispatch holds, per-PR holds, freezes and explicit rules.
@@ -61,6 +61,18 @@ After a main merge, every open PR with older CI is stale. A stale PR can prove i
 `fno do pr status` uses the same preview decision. Its CI verdict remains separate from `ready`: pending or unknown CI never becomes a false green. The warning list is present beside both allowed and blocked outcomes. These process demotions need no setting.
 
 The raw merge hook and operator hold-check use the native dispatch-hold reader. Missing looks, review coverage and registered reviews warn without disarming GitHub's queue. An explicit user decline still vetoes and disarms only its named head. An open look question with screens that names the PR in its title holds the merge until the user answers it. The raw hook retains its separate merge-consent and lineage checks. It no longer requires a completed external-review artifact as a permission factor.
+
+## Whose refusal binds
+
+A per-run refusal belongs to the session whose manifest carries it. Every door reads it that way. `fno do pr status` hands the owner no posture. The fold in `authority_refusal` then scopes the refusal through `merge_grant::bound_posture_for_caller`.
+
+`fno do pr merge` reads the manifest of the PR worktree itself. `manifest_posture` scopes that read through the same comparison, `merge_grant::refusal_binds`. The two doors then agree for one caller and one head.
+
+A worker that ran `--no-merge` cannot merge its own PR. Its lead merges that PR on live config, with no grant row and no manifest rewrite. A successor session after a handover reads as the lead does. The stamp of the old session does not bind it.
+
+A spawn brief that says who merges makes the worker pass that flag, because the worker must not merge. A `flag-no-merge` stamp on a lead-merged PR is then the common shape, and the stamp is true.
+
+An unattributed manifest names no session. Init writes `harness_session_id: null` for a session it cannot prove. Such a refusal cannot be scoped, so it binds every caller and fails closed. The durable-grant lane merges for a parked worker. It keeps the refusal through its node-keyed fold, which no session scopes. Against an attributed refusal, a caller with no session id reads as no session, and the refusal does not bind it.
 
 ## The head-scoped user merge grant
 
@@ -201,10 +213,12 @@ A PR green on its own can still break main. On 2026-10-26 PR 3958 was green at 1
 ```toml
 [merge_queue]
 enabled = true
+provider = "auto"   # auto | github | fno | off, default auto
+gate_workflow = "merge-queue-gate.yml"
 max_batch = 6   # default 6, the CI tier width
 ```
 
-GitHub's own merge queue serves only organization-owned repos, so fno runs its own. With the knob on, the effect (next section) does not merge a PR whose base is `main`. Every gate before it still decides: review coverage, holds, the freeze, red main and the head pin. The effect writes one `merge_queue_entry` row for the cleared head and answers `armed`. A head the queue already ejected answers `held`, with the reason.
+`provider` decides who lands the batches. When the repo can have one, `auto` (the default, so a repo needs no setting beyond `enabled`) picks GitHub's own queue: a public repo owned by an organization (a free org is enough), or a private repo under an Enterprise Cloud org. It also asks that some workflow in the repo listens on `merge_group`, so the required checks run on queue batches. Everything else - a personal-account repo, a private repo without Enterprise Cloud, a repo with no merge_group listener - runs fno's own queue. `github` forces GitHub's queue. `fno` forces fno's. `off` disables queueing while `enabled` stays true. With `github`, `gh pr merge --auto` is the enqueue primitive: the arm path already arms it, and the fno arm skips the repo, so only one queue runs. Enabling GitHub's queue itself is a repo-admin ruleset change (a `merge_queue` rule with parameters like `grouping_strategy`; the legacy branch-protection PUT body has no merge-queue field). Setup prints the path and the operator runs it. `gate_workflow` names the file fno's own queue dispatches per batch. `fno config setup run` writes that file on repos without GitHub's queue, and the CI tier recognizes the configured name.es. `auto` (the default, so a repo needs no setting beyond `enabled`) picks GitHub's own queue when the repo can have one: a public repo owned by an organization (a free org is enough), or a private repo under an Enterprise Cloud org, and some workflow in the repo listens on `merge_group` so the required checks run on queue batches. Everything else - a personal-account repo, a private repo without Enterprise Cloud, a repo with no merge_group listener - runs fno's own queue. `github` forces GitHub's queue, `fno` forces fno's, and `off` disables queueing while `enabled` stays true. With `github`, `gh pr merge --auto` is the enqueue primitive: the arm path already arms it, and the fno arm skips the repo, so only one queue runs. Enabling GitHub's queue itself is a repo-admin ruleset change (a `merge_queue` rule with parameters like `grouping_strategy`; the legacy branch-protection PUT body has no merge-queue field), so setup prints the path and the operator runs it. `gate_workflow` names the file fno's own queue dispatches per batch; `fno config setup run` writes that file on repos without GitHub's queue, and the CI tier recognizes the configured name. With the knob on, the effect (next section) does not merge a PR whose base is `main`. Every gate before it still decides: review coverage, holds, the freeze, red main and the head pin. The effect writes one `merge_queue_entry` row for the cleared head and answers `armed`. A head the queue already ejected answers `held`, with the reason.
 
 The `merge_queue` daemon arm reads the entries every 2 minutes. It takes up to `max_batch` of them in queue order: a `main-repair` entry first and alone, then node priority, then age. It creates the ref `fno-merge-queue/main/<batch>` at main's tip, adds one merge commit per PR through the REST merges API, and dispatches `merge-queue-gate.yml` on that ref. The gate runs the `guards` jobs once for the whole batch, then posts `stacked-base-guard` on the batch commit. The ruleset requires that context, so main can move only to a commit the gate passed. On green the arm moves `main` to the batch commit with a non-force ref update. GitHub marks each PR merged, because its head is now on main.
 
@@ -259,3 +273,7 @@ The merge owner (`authorized_merge::run`, via `crates/fno-agent/src/gate/merge_p
 When reconcile closes a node whose PR merged with no fno record anywhere, it writes `merged_outside_fno` with `merged_at` and `merge_sha`. No record means the user in the GitHub UI or another machine. The Rust close also stamps `closed_by: {session, actor_kind}` on the node row, and the daemon close adds `path: reconcile`. The close sweep and the detached finalize run with no ambient session. Their launcher stamps `FNO_ACTOR_KIND=sweep` on the child, so their rows read `sweep`, not `user`.
 
 GitHub alone cannot tell a fleet merge from a user merge while both share one token. The query that answers the node's own record is `jq 'select(.type=="decision_span" and .data.pr==N)' <repo>/.fno/events.jsonl`. A GitHub App identity for fleet merges is the standing question that will make GitHub itself show the difference.
+
+## A PR waits on its node's open blockers
+
+A PR whose bound node carries an open `blocked_by` entry does not merge. The `blocked_by` probe reads the nodes the PR binds to, then the status of each blocker. An open blocker holds the PR as `blocked_by` in `fno do pr status` and in every merge door. When the blocker closes (done, or superseded and verified), the hold lifts. It needs no decision row, no question and no operator release. A blocker the graph no longer holds reads closed. An unreadable graph holds. Use a `pr-hold` row only for a judgment hold, such as a user look.

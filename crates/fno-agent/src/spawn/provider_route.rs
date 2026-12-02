@@ -235,27 +235,70 @@ impl RawRecord {
     }
 }
 
-/// The built-in vendor presets from the canonical reach TOML: every
-/// `[vendor.*]` with `builtin = true`, its `anthropic` table read as
-/// `base_url` / `api_key_env` / `api_key_file`.
+/// The canonical reach TOML's vendor rows, parsed once.
+#[derive(serde::Deserialize)]
+struct ReachFile {
+    #[serde(default)]
+    vendor: BTreeMap<String, ReachVendor>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReachVendor {
+    #[serde(default)]
+    builtin: bool,
+    anthropic: Option<toml::Table>,
+    openai: Option<toml::Table>,
+    haiku_model: Option<String>,
+}
+
+fn reach_file() -> &'static ReachFile {
+    static REACH: OnceLock<ReachFile> = OnceLock::new();
+    REACH.get_or_init(|| {
+        toml::from_str(include_str!("../model_reach.toml")).expect("model_reach.toml parses")
+    })
+}
+
+/// One vendor's `protocol` endpoint table in the canonical reach TOML
+/// (`base_url`, `key_env`, `key_file`), and whether the vendor is builtin.
+pub(crate) fn reach_endpoint(vendor: &str, protocol: &str) -> Option<(&'static toml::Table, bool)> {
+    let row = reach_file().vendor.get(vendor)?;
+    let endpoint = match protocol {
+        "anthropic" => row.anthropic.as_ref(),
+        "openai" => row.openai.as_ref(),
+        _ => None,
+    }?;
+    Some((endpoint, row.builtin))
+}
+
+/// The built-in vendor presets: every reach preset with `builtin = true`.
+/// They route with no config record.
 fn builtin_providers() -> &'static BTreeMap<String, RawRecord> {
     static BUILTIN: OnceLock<BTreeMap<String, RawRecord>> = OnceLock::new();
     BUILTIN.get_or_init(|| {
-        let parsed: toml::Table =
-            toml::from_str(include_str!("../model_reach.toml")).expect("model_reach.toml parses");
+        reach_presets()
+            .iter()
+            .filter(|(_, (_, builtin))| *builtin)
+            .map(|(name, (raw, _))| (name.clone(), raw.clone()))
+            .collect()
+    })
+}
+
+/// The preset a config record of the same name overlays. A non-builtin
+/// vendor's preset fills only the fields its record leaves unset; the
+/// record itself stays the consent to bill it.
+fn record_base(name: &str) -> Option<RawRecord> {
+    reach_presets().get(name).map(|(raw, _)| raw.clone())
+}
+
+/// Every `[vendor.*]` in the canonical reach TOML with an `anthropic`
+/// table, read as `base_url` / `api_key_env` / `api_key_file`, and its
+/// builtin bit.
+fn reach_presets() -> &'static BTreeMap<String, (RawRecord, bool)> {
+    static PRESETS: OnceLock<BTreeMap<String, (RawRecord, bool)>> = OnceLock::new();
+    PRESETS.get_or_init(|| {
         let mut out = BTreeMap::new();
-        let Some(vendor) = parsed.get("vendor").and_then(toml::Value::as_table) else {
-            return out;
-        };
-        for (name, table) in vendor {
-            if !table
-                .get("builtin")
-                .and_then(toml::Value::as_bool)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(endpoint) = table.get("anthropic").and_then(toml::Value::as_table) else {
+        for (name, row) in &reach_file().vendor {
+            let Some(endpoint) = row.anthropic.as_ref() else {
                 continue;
             };
             let mut raw = RawRecord::from(endpoint);
@@ -279,12 +322,8 @@ fn builtin_providers() -> &'static BTreeMap<String, RawRecord> {
                     .map(str::to_string);
             }
             raw.protocol = Some("anthropic".to_string());
-            raw.haiku_model = table
-                .get("haiku_model")
-                .and_then(toml::Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string);
-            out.insert(name.clone(), raw);
+            raw.haiku_model = row.haiku_model.clone().filter(|v| !v.is_empty());
+            out.insert(name.clone(), (raw, row.builtin));
         }
         out
     })
@@ -303,7 +342,10 @@ pub fn providers(cwd: &Path) -> BTreeMap<String, ProviderRecord> {
             let Some(record) = value.as_table() else {
                 continue;
             };
-            let base = out.remove(name).unwrap_or_default();
+            let base = out
+                .remove(name)
+                .or_else(|| record_base(name))
+                .unwrap_or_default();
             out.insert(name.clone(), base.overlay(RawRecord::from(record)));
         }
     }
@@ -332,7 +374,10 @@ fn record_from_block(block: &toml::Table, name: &str) -> Option<ProviderRecord> 
     let raw = match (builtin_providers().get(name).cloned(), overlay) {
         (None, None) => return None,
         (Some(preset), None) => preset,
-        (preset, Some(overlay)) => preset.unwrap_or_default().overlay(overlay),
+        (preset, Some(overlay)) => preset
+            .or_else(|| record_base(name))
+            .unwrap_or_default()
+            .overlay(overlay),
     };
     Some(raw.fold_tiers())
 }
@@ -482,8 +527,15 @@ pub fn claude_route(
 }
 
 /// The model pin every claude route carries: each model key names the
-/// model, and a `[1m]` model widens the auto-compact window to match.
+/// model, and a `[1m]` model widens the auto-compact window to match. A
+/// bare tier alias answers an empty pin: the settings env reaches the API
+/// verbatim and "opus" is not a model id there, while the argv pin is what
+/// the CLI resolves natively - on the native lane and behind a record whose
+/// endpoint is Anthropic's own alike.
 fn model_pin_env(model: &str) -> BTreeMap<String, String> {
+    if crate::model_env_scrub::TIER_ALIASES.contains(&model.to_ascii_lowercase().as_str()) {
+        return BTreeMap::new();
+    }
     let mut env: BTreeMap<String, String> = MODEL_ENV_KEYS
         .iter()
         .map(|k| (k.to_string(), model.to_string()))
@@ -524,7 +576,9 @@ pub fn claude_route_with(
     let record = match record_for(block, cwd, provider) {
         Some(record) => record,
         // Anthropic is a claude worker's own lane: no record, no endpoint and
-        // no key override, only the model pin `-H claude --model` sets.
+        // no key override, only the model pin `-H claude --model` sets. A
+        // bare tier alias rides nothing here (model_pin_env answers empty for
+        // one); the argv pin carries it.
         None if provider.eq_ignore_ascii_case("anthropic") && !model.is_empty() => {
             return ClaudeRoute::Routed {
                 env: model_pin_env(model),
@@ -659,80 +713,8 @@ pub fn key_source(record: &ProviderRecord, env_get: &dyn Fn(&str) -> Option<Stri
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn caller_pinned_block_overlays_the_builtin_preset() {
-        let block: toml::Table = toml::from_str(
-            "[providers.zai]\n\
-             base_url = \"https://project.example/anthropic\"\n\
-             api_key_env = \"PROJECT_ZAI_KEY\"\n",
-        )
-        .expect("block parses");
-        let record = record_from_block(&block, "zai").expect("zai resolves");
-        assert_eq!(record.protocol, Protocol::Anthropic);
-        assert_eq!(
-            record.base_url.as_deref(),
-            Some("https://project.example/anthropic")
-        );
-        assert_eq!(record.api_key_env.as_deref(), Some("PROJECT_ZAI_KEY"));
-        // The preset's cheap background tier survives a partial override.
-        assert_eq!(
-            record
-                .tier_models
-                .get(&TierAlias::Haiku)
-                .map(String::as_str),
-            Some("glm-4.7")
-        );
-    }
-
-    #[test]
-    fn block_extra_env_replaces_the_stack_read() {
-        let block: toml::Table =
-            toml::from_str("[extra_env]\nCLAUDE_CODE_TIMEOUT = \"600\"\n").expect("block parses");
-        let env_get = |_key: &str| Some("zk-secret".to_string());
-        match claude_route_with(
-            Some(&block),
-            Path::new("/nonexistent-fno-cwd"),
-            "zai",
-            "glm-5.3",
-            &RouteCtx::Peer("zai".to_string()),
-            &env_get,
-        ) {
-            ClaudeRoute::Routed { env, .. } => assert_eq!(
-                env.get("CLAUDE_CODE_TIMEOUT").map(String::as_str),
-                Some("600")
-            ),
-            ClaudeRoute::Skipped { notices } => {
-                panic!("zai with a key routes: {notices:?}")
-            }
-        }
-    }
-
-    #[test]
-    fn anthropic_with_no_record_runs_the_native_lane() {
-        let block = toml::Table::new();
-        match claude_route_with(
-            Some(&block),
-            Path::new("/nonexistent-fno-cwd"),
-            "anthropic",
-            "claude-opus-5-5",
-            &RouteCtx::Peer("anthropic".to_string()),
-            &|_key: &str| None,
-        ) {
-            ClaudeRoute::Routed { env, notices, .. } => {
-                assert!(notices.is_empty(), "{notices:?}");
-                assert!(!env.contains_key("ANTHROPIC_BASE_URL"), "{env:?}");
-                assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"), "{env:?}");
-                for k in MODEL_ENV_KEYS {
-                    assert_eq!(env.get(k).map(String::as_str), Some("claude-opus-5-5"));
-                }
-            }
-            ClaudeRoute::Skipped { notices } => panic!("anthropic is native: {notices:?}"),
-        }
-    }
-}
+#[path = "provider_route_tests.rs"]
+mod tests;
 
 /// The merged registry as the spawn-overlay `providers` answer: one record
 /// object per name, the key column naming its source and never the value.

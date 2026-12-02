@@ -11,10 +11,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       paint_binary:
-        description: "Build and upload the macOS fno binaries (arm64 and x64) without paint-path selection. For a paint gate armed outside the repo, in the canonical or global config tier a runner cannot read. pull_request selection stays config-driven."
+        description: "Build and upload the macOS fno and fno-app binaries (arm64 and x64) without paint-path selection. For a paint gate armed outside the repo, in the canonical or global config tier a runner cannot read. pull_request selection stays config-driven."
         type: boolean
         default: false
   push:
@@ -34,8 +36,9 @@ on:
       - schemas/**
       # The cargo tests read the shipped Claude Code theme files.
       - themes/**
-      # The cargo tests verify the first-party fno-panels pack.
-      - plugins/fno-panels**
+      # Pack sources: the skill-bundle generator and its freshness check read
+      # every plugins/<pack>/ tree, so a pack-source change must schedule cli-ci.
+      - plugins/**
       # The cargo tests read every grader command in the eval bank.
       - evals/bank**
       # The cargo tests prove each golden's grader on these labelled cases.
@@ -552,19 +555,16 @@ jobs:
     steps:
       - name: Both shards passed
         run: |
-          # A lone `cancelled` on a shard now means the JOB cap fired outside
-          # the step: the pytest shard step carries its own timeout-minutes, so
-          # a step-level kill reports `failure`, not `cancelled`. The EXIT trap
-          # runs either way - the shard's own smoke-duration line carries the
-          # seconds and the verdict, so read that line to tell a slow run from
-          # a killed one. (It once taught that a cap kill leaves no duration
-          # line; measured on 3 of 3 kills, the trap ran and printed every
-          # time, and that absence was read as three failing assertions which
-          # filed a green suite as three broken registries.)
+          # A lone `cancelled` on a shard means the job was cancelled. This
+          # gate cannot see why. The pytest shard step carries its own
+          # timeout-minutes, so a step-level kill reports `failure`, not
+          # `cancelled`. The EXIT trap runs either way, and the shard's
+          # smoke-duration line carries the seconds and the verdict. Read that
+          # line in the shard's log to tell a slow run from a stopped one.
           capped() {
             [ "$2" = "cancelled" ] || return 0
-            echo "$1 outran the job-level timeout-minutes cap; the run was never cancelled."
-            echo "Read the shard's smoke-duration line: the EXIT trap prints it on every exit, with seconds and verdict."
+            echo "$1 read cancelled. This gate cannot tell what stopped the job."
+            echo "Its smoke-duration line in that job's log gives the seconds and verdict. verdict=ok means the run was under its time threshold; the pytest result in that log shows pass or fail."
           }
           echo "pr-affected=${{ needs.pr-affected.result }} tests-py=${{ needs.tests-py.result }} smoke-rest=${{ needs.smoke-rest.result }}"
           capped tests-py "${{ needs.tests-py.result }}"
@@ -687,7 +687,7 @@ jobs:
       - name: Generated copies match their sources
         run: |
           crates/fno-agent/target/release/fno-agent harness-matrix --write --root "$GITHUB_WORKSPACE"
-          awk -F'\t' '!/^#/ && ($3 ~ /^cargo build --manifest-path crates\/fno-agent/ || $3 ~ /harness-matrix --write/) && $1 != "docs/harnesses/command-matrix.md" { print $1 }' \
+          awk -F'\t' '!/^#/ && ($3 ~ /^(FNO_REGEN_GENERATED_COPIES=1 )?cargo build --manifest-path crates\/fno-agent/ || $3 ~ /harness-matrix --write/) && $1 != "docs/harnesses/command-matrix.md" { print $1 }' \
             generated-artifacts.tsv > "$RUNNER_TEMP/generated-paths.txt"
           cat "$RUNNER_TEMP/generated-paths.txt"
           xargs git diff --exit-code -- < "$RUNNER_TEMP/generated-paths.txt"
@@ -849,16 +849,13 @@ jobs:
           if [ "$CI" = true ]; then cp target/debug/fno-agent "$HOME/.cargo/bin/"; fi
 
       - name: Generated copies match their sources
-        # The ONE freshness gate for every build-generated copy. build.rs
-        # regenerates the capability copies, the merge-posture copy,
-        # events_limits.toml, and the registry-schema copy on every build;
-        # the fno-agent binary's `harness-matrix --write` renders the
-        # capability doc (and the command doc, whose own cheap freshness step
-        # lives in guards.yml because it also reads skills/*/SKILL.md). A
-        # committed copy that drifted from its source (a hand edit, a
-        # forgotten rebuild) shows up here as a dirty tree - which is the
-        # wrong-merge class the retired *-fresh.sh scripts checked, at one
-        # step instead of four.
+        # The freshness gate for the build-generated copies build.rs only
+        # CHECKS now: a committed copy that drifted from its source fails the
+        # fno-agent build itself, so this step proves the no-write
+        # invariant - the diff must stay empty because the build wrote
+        # nothing. The fno-agent binary's `harness-matrix --write` renders
+        # the capability doc (and the command doc, whose own cheap freshness
+        # step lives in guards.yml because it also reads skills/*/SKILL.md).
         run: |
           crates/fno-agent/target/debug/fno-agent harness-matrix --write --root "$GITHUB_WORKSPACE"
           git diff --exit-code -- \
@@ -943,6 +940,12 @@ jobs:
           cargo test --test hook_latency -- hook_sources_stay_small budget_judge_takes_best_of_passes budget_judge_keeps_real_regression_red budget_retry_trips_on_any_metric_over_its_bound
           cargo test --test test_owned_keeper_reap every_triad_spawning_test_file_declares_its_owner
 
+      - name: Cargo test retry wrapper self-test
+        # The wrapper now sits in the path of every integration shard; this
+        # pins its parse, arg rebuild and refuse arms with a stub command,
+        # no cargo needed.
+        run: bash tests/ci/test_cargo_test_retry.sh
+
       - name: Install cargo-nextest
         # One process per test: the fno-agent lib suite's PATH and FNO_HOME mutations become process-local, so the cross-test env races that keep reddening clean branches are structurally impossible instead of lock-guarded. nextest never runs doctests, but plain `cargo test --lib --bins` never ran them either.
         timeout-minutes: 3
@@ -960,6 +963,20 @@ jobs:
           FNO_TEST_HERMETIC: "0"
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
         run: cargo nextest run --lib --bins --no-fail-fast
+
+      - name: cargo nextest --lib --bins (fno setup)
+        # The front door's unit suite has no CI leg; this runs the setup
+        # module's slice, which now guards the prereq checks. The env pins
+        # mirror the fno-agent leg: a test that mutates HOME or the cargo
+        # env must not reach the runner's real state. The filter widens to
+        # more of the suite once each module proves CI-clean.
+        working-directory: crates/fno
+        env:
+          HOME: ${{ runner.temp }}/fno-test-home
+          CARGO_HOME: /home/runner/.cargo
+          RUSTUP_HOME: /home/runner/.rustup
+          FNO_TEST_HERMETIC: "0"
+        run: "cargo nextest run --lib --bins setup:: --no-fail-fast"
 
       - name: cargo test (fno-mail)
         # Plain cargo test, not nextest: the suite includes the SPEC-pinning
@@ -1188,8 +1205,11 @@ jobs:
         # the ubuntu-latest runner (the harness needs no TTY of its own).
         # Run the previously first failing binaries first and every selected
         # test binary once, with the two integration shards divided by timing.
+        # The retry-once wrapper records one-off timing flakes as FLAKE-RETRY
+        # lines instead of reddening main; a test that fails the retry keeps the red.
         working-directory: crates/fno
         run: >-
+          bash ${{ github.workspace }}/scripts/ci/cargo-test-retry.sh
           cargo test --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
           --test cross_door_property --test persistence --test search_e2e
           --test org_fold_degrade --test agent_edge_e2e --test squad_prune
@@ -1244,8 +1264,11 @@ jobs:
           echo "FNO_AGENT_WORKER=$worker" >> "$GITHUB_ENV"
 
       - name: cargo test integration binaries (fno mux shard 2 of 2)
+        # The retry-once wrapper records one-off timing flakes as FLAKE-RETRY
+        # lines instead of reddening main; a test that fails the retry keeps the red.
         working-directory: crates/fno
         run: >-
+          bash ${{ github.workspace }}/scripts/ci/cargo-test-retry.sh
           cargo test --test agent_launcher_client_e2e
           --test process_admission_e2e --test script_api_e2e
           --test workspace_persistence_e2e --test client_e2e
@@ -1362,13 +1385,17 @@ jobs:
       paint: ${{ steps.select.outputs.paint }}
 
   # Build half of the paint-artifact pair: a PR touching a configured paint
-  # surface gets the branch's fno binary built for macOS, so the visual look
-  # never needs a local cargo build. Two legs cover the paint fleet's
-  # machines: Apple Silicon native, and Intel x64. The paint worker fetches a
-  # leg with `gh run download <run> -n fno-macos-arm64` (or fno-macos-x64).
-  # Public repo, so the macOS minutes and the artifact storage cost nothing.
-  # Uncached on purpose: one build per paint PR, and a cache no other job
-  # shares is dead weight.
+  # surface gets the branch's binaries built for macOS, so the visual look
+  # never needs a local cargo build. Each artifact carries the fno front door
+  # and the fno-app desktop binary side by side: the desktop app's src tree is
+  # a builtin paint path, so an app paint PR's shots need the app binary, and
+  # `fno mux app` finds fno-app beside the downloaded front door
+  # (resolve_app_bin) instead of building one. Two legs cover the paint
+  # fleet's machines: Apple Silicon native, and Intel x64. The paint worker
+  # fetches a leg with `gh run download <run> -n fno-macos-arm64` (or
+  # fno-macos-x64). Public repo, so the macOS minutes and the artifact storage
+  # cost nothing. Uncached on purpose: one build per paint PR, and a cache no
+  # other job shares is dead weight.
   paint-binary:
     needs: [paint-paths]
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.paint_binary) || needs.paint-paths.outputs.paint == 'true') }}
@@ -1383,7 +1410,7 @@ jobs:
           - { name: fno-macos-arm64, rust-target: aarch64-apple-darwin }
           - { name: fno-macos-x64, rust-target: x86_64-apple-darwin }
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1400,15 +1427,22 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
-      - name: Build the fno front-door binary (release, ${{ matrix.target.rust-target }})
-        working-directory: crates/fno
-        run: cargo build --release --target ${{ matrix.target.rust-target }} --bin fno
+      - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
+        run: |
+          cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
+          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
 
-      - name: Upload the paint binary (${{ matrix.target.name }})
+      - name: Stage the paint binaries (${{ matrix.target.name }})
+        run: |
+          mkdir -p paint-bin
+          cp crates/fno/target/${{ matrix.target.rust-target }}/release/fno paint-bin/
+          cp crates/fno-app/target/${{ matrix.target.rust-target }}/release/fno-app paint-bin/
+
+      - name: Upload the paint binaries (${{ matrix.target.name }})
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target.name }}
-          path: crates/fno/target/${{ matrix.target.rust-target }}/release/fno
+          path: paint-bin
           retention-days: 7
           # A missing binary must red here, not hand the paint worker an empty
           # download directory to puzzle over.

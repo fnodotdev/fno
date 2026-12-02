@@ -35,6 +35,8 @@
     "live_status_basis",
     "observed_model",
     "log_path",
+    "transcript_path",
+    "sandbox_transcript",
     "role",
     "role_level",
     "role_scope",
@@ -98,6 +100,9 @@
       "mail_unread",
       "mail_held",
       "mail_held_since",
+      "dnd",
+      "held_conversation",
+      "dnd_until",
       "harness_title",
       "liveness",
       "liveness_basis",
@@ -125,6 +130,9 @@
     "session_output_tokens": "The output-token class of `session_tokens`, summed the same way. Null before the first measurement; never a fabricated zero.",
     "session_cache_read_tokens": "The cache-read-token class of `session_tokens`, summed the same way. Null before the first measurement; never a fabricated zero.",
     "session_cache_write_tokens": "The cache-write-token class of `session_tokens`, summed the same way. Null before the first measurement; never a fabricated zero.",
+    "dnd": "True only when the session is genuinely in do-not-disturb: a live record the user set in the fno-mail hold store, or the mail-only `bus-only` capability. A nonzero `mail_held` (the harness busy queue) is not DND. Read from the same store the sideline `[DND]` mark reads, once per list call.",
+    "held_conversation": "True while the machine-armed conversation hold is live (the user is talking to the session). Its own state, never `dnd`.",
+    "dnd_until": "The end of the live hold as an RFC 3339 UTC stamp. Null for `bus-only` (never ends) and for a session with no live hold.",
     "pr": "The primary PR of the row's `node`, read once per list call from the backlog graph. Null when `pr_basis` names why.",
     "pr_basis": "Why `pr` reads the way it does: `node` (read off the node), `no-node` (the row works no node), `no-pr` (the node has no PR, or the graph does not hold the node), `graph-unreadable` (the graph read failed; the list still renders)."
   },
@@ -185,8 +193,8 @@
       "stop",
       "tool_calls",
       "tool_errors",
-      "transcript_path",
-      "turn_policy_source"
+      "turn_policy_source",
+      "watch"
     ]
   },
   "known_gaps": {},

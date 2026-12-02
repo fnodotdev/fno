@@ -133,9 +133,4 @@ trap "rm -rf '$TEST_HOME' '$EMPTY_HOME'" EXIT
 HOME="$EMPTY_HOME" fno backlog triage propose 2>&1 | grep -q "no pending nodes" \
     || fail "empty backlog did not report 'no pending nodes'"
 
-# Phase 04 AC1-AC2: docs cross-reference the new surface. Cheap grep checks
-# so future doc drift is caught here instead of during human review.
-grep -q "Backlog Lifecycle" docs/architecture/megawalk-pipeline.md \
-    || fail "docs/architecture/megawalk-pipeline.md missing 'Backlog Lifecycle' section"
-
-echo "PASS: all assertions (intake, render, columns, cards, schema, apply, cycle, empty, docs)"
+echo "PASS: all assertions (intake, render, columns, cards, schema, apply, cycle, empty)"

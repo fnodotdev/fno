@@ -1058,6 +1058,7 @@ pub(super) fn seed_stream_row(home: &AgentsHome, name: &str, short_id: &str) {
 
 #[test]
 fn list_row_key_set_matches_shared_contract() {
+    assert_dnd_follows_the_hold_store();
     const CONTRACT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/agents-list-row.json"
@@ -1466,4 +1467,80 @@ fn handle_report_stores_on_matching_row() {
         "one inside_leg_report per state change: {events:?}"
     );
     std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// The list row says DND only for a live user hold or the mail-only
+/// capability. A machine-armed conversation hold is its own key, and a
+/// nonzero `mail_held` queue count alone reads as neither.
+fn assert_dnd_follows_the_hold_store() {
+    use fno_mail::hold::{Hold, SetBy};
+    const SID: &str = "e6f78b98-e594-47ed-ad81-84f8a78b8bb7";
+    let list = |home: &AgentsHome| {
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+        let req = Request::new(1, "agent.list", json!({}));
+        let response =
+            list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));
+        let result = response.result().unwrap();
+        let key = |k: &str| {
+            result
+                .pointer(&format!("/agents/0/{k}"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        (key("dnd"), key("held_conversation"), key("dnd_until"))
+    };
+    let put = |set_by: SetBy| {
+        let hold = Hold::new(
+            fno_mail::session::SessionId::parse(SID).unwrap(),
+            chrono::Duration::minutes(30),
+            false,
+            chrono::Utc::now(),
+            chrono::Duration::hours(8),
+            set_by,
+            "test",
+        );
+        crate::mail_hold::hold_store().put(&hold).unwrap();
+    };
+    crate::mail_hold::tests::with_hold_env(|_dir| {
+        let home = short_home("dndrow");
+        seed_stream_row(&home, "worker-dnd", "abc12345");
+        state::update_registry(&home.registry_json(), |r| {
+            for e in r.entries.iter_mut() {
+                e.harness_session_id = Some(SID.into());
+                e.mail_held = Some(2);
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            list(&home),
+            (json!(false), json!(false), Value::Null),
+            "a queue count is not DND"
+        );
+        put(SetBy::User);
+        let (dnd, conversation, until) = list(&home);
+        assert_eq!((dnd, conversation), (json!(true), json!(false)));
+        assert!(
+            until.as_str().is_some_and(|s| s.ends_with('Z')),
+            "until: {until}"
+        );
+        put(SetBy::Conversation);
+        let (dnd, conversation, until) = list(&home);
+        assert_eq!((dnd, conversation), (json!(false), json!(true)));
+        assert!(until.is_string());
+        crate::mail_hold::hold_store()
+            .clear(&fno_mail::session::SessionId::parse(SID).unwrap())
+            .unwrap();
+        state::update_registry(&home.registry_json(), |r| {
+            for e in r.entries.iter_mut() {
+                e.delivery_policy = Some("bus-only".into());
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            list(&home),
+            (json!(true), json!(false), Value::Null),
+            "bus-only never ends"
+        );
+        std::fs::remove_dir_all(home.root()).ok();
+    });
 }

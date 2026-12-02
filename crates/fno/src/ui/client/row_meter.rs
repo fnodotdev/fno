@@ -131,7 +131,9 @@ impl View {
     pub(super) fn table_rows_with_depths(&self) -> (Vec<DisplayRow<'_>>, Vec<usize>) {
         let (rows, depths) = self.tree_rows_with_depths();
         let (mut rows, mut depths) = self.sort_agent_runs(rows, depths);
-        let has_agent = rows.iter().any(|row| matches!(row, DisplayRow::Agent(_)));
+        let has_agent = rows
+            .iter()
+            .any(|row| matches!(row, DisplayRow::Agent(_) | DisplayRow::Guest(_)));
         // The card layout's head is the `node · PR` caption: it answers the
         // persisted toggle (prefix+Y). The list head names the sort columns
         // and stays unconditional.

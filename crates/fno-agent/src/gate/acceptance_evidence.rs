@@ -208,13 +208,35 @@ fn parse_done_probes(content: &str) -> ProbeDecl {
 /// gate) share one parser so the two gates cannot drift on what counts as a
 /// declared probe list. Anything else declared under `key` is `Unparseable`.
 fn parse_probes_for(content: &str, key: &str) -> ProbeDecl {
+    let front = scan_probes(content, key);
+    if !crate::plan_doc::records::GATE_KEYS.contains(&key) {
+        return front.unwrap_or(ProbeDecl::None);
+    }
+    // The body form: the same line scan over the `## Gate records` fence, so
+    // every fail-closed arm holds there too. A defective fence, or the key in
+    // both places, is a declaration nobody can read: it fails closed.
+    match crate::plan_doc::records::body_records(content) {
+        Err(_) => ProbeDecl::Unparseable,
+        Ok(Some(map)) if map.contains_key(key) => {
+            if front.is_some() {
+                return ProbeDecl::Unparseable;
+            }
+            let fence = crate::plan_doc::records::fence_text(content).unwrap_or_default();
+            scan_probes(&format!("---\n{fence}\n---\n"), key).unwrap_or(ProbeDecl::Unparseable)
+        }
+        Ok(_) => front.unwrap_or(ProbeDecl::None),
+    }
+}
+
+/// The line scan over one `---` block: `None` when `key` is not declared.
+fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
     let content = content.trim_start();
     if !content.starts_with("---") {
-        return ProbeDecl::None;
+        return None;
     }
     let after_first = &content[3..];
     let Some(end) = after_first.find("\n---") else {
-        return ProbeDecl::None;
+        return None;
     };
 
     let key_prefix = format!("{key}:");
@@ -230,24 +252,24 @@ fn parse_probes_for(content: &str, key: &str) -> ProbeDecl {
             declared = true;
             let rest = rest.trim();
             if rest == "[]" {
-                return ProbeDecl::None;
+                return Some(ProbeDecl::None);
             }
             if let Some(inner) = rest.strip_prefix('[') {
                 // strip_suffix, not trim_end_matches: the latter eats EVERY
                 // trailing ']' (mangling a command that ends in one) and would
                 // silently accept an unterminated list.
                 let Some(inner) = inner.strip_suffix(']') else {
-                    return ProbeDecl::Unparseable;
+                    return Some(ProbeDecl::Unparseable);
                 };
                 let items = split_inline_list(inner);
                 // An empty result means a multi-line inline list (items live on
                 // following lines) - unrecoverable here, so refuse rather than
                 // report the declaration as absent.
-                return if items.is_empty() {
+                return Some(if items.is_empty() {
                     ProbeDecl::Unparseable
                 } else {
                     ProbeDecl::Probes(items)
-                };
+                });
             }
             // A plain scalar (`close_probes: cmd`) is ONE probe. The plan
             // schema advertises `str | list`, so refusing the scalar here made
@@ -256,14 +278,14 @@ fn parse_probes_for(content: &str, key: &str) -> ProbeDecl {
             // the value on the following lines and is still unreadable here.
             if !rest.is_empty() {
                 if rest.starts_with('|') || rest.starts_with('>') {
-                    return ProbeDecl::Unparseable;
+                    return Some(ProbeDecl::Unparseable);
                 }
                 let item = unquote_scalar(rest);
-                return if item.is_empty() {
+                return Some(if item.is_empty() {
                     ProbeDecl::Unparseable
                 } else {
                     ProbeDecl::Probes(vec![item])
-                };
+                });
             }
             in_block = true;
             continue;
@@ -283,9 +305,9 @@ fn parse_probes_for(content: &str, key: &str) -> ProbeDecl {
     }
 
     match (declared, out.is_empty()) {
-        (false, _) => ProbeDecl::None,
-        (true, true) => ProbeDecl::Unparseable,
-        (true, false) => ProbeDecl::Probes(out),
+        (false, _) => None,
+        (true, true) => Some(ProbeDecl::Unparseable),
+        (true, false) => Some(ProbeDecl::Probes(out)),
     }
 }
 
@@ -307,6 +329,63 @@ fn keep_last_on_char_boundary(s: &mut String, cap: usize) -> Option<usize> {
         .unwrap_or(s.len());
     s.drain(..cut);
     Some(total)
+}
+
+/// The first words a probe can start with that read host state or the
+/// network with a host credential.
+const HOST_PROBE_WORDS: [&str; 5] = ["gh", "fno", "fno-agent", "curl", "ssh"];
+
+/// One probe for a sandbox-origin decision. The host checkout holds none of
+/// the sandbox's work, so the probe runs inside the container, never here.
+/// A probe that needs host state blocks with its name: run inside, it has no
+/// credential, and run here, it would read the host checkout.
+fn run_probe_inside(
+    cmd: &str,
+    origin: &crate::sandbox::Origin,
+    timeout: std::time::Duration,
+) -> ProbeOutcome {
+    let first = cmd.split_whitespace().next().unwrap_or_default();
+    if HOST_PROBE_WORDS.contains(&first) {
+        return ProbeOutcome::Blocked {
+            kind: "sandbox",
+            why: format!(
+                "`{first}` reads host state, which a sandboxed run cannot answer; \
+                 the lead or an outside reviewer checks it"
+            ),
+        };
+    }
+    let engine = match crate::sandbox::engine::Provider::parse(&origin.provider)
+        .ok_or_else(|| format!("unknown provider {}", origin.provider))
+        .and_then(|p| p.engine().map_err(|e| e.0))
+    {
+        Ok(e) => e.on(origin.host),
+        Err(why) => {
+            return ProbeOutcome::Blocked {
+                kind: "sandbox",
+                why,
+            }
+        }
+    };
+    let script = format!("set -o pipefail 2>/dev/null; {cmd}");
+    match engine.exec_raw(
+        &origin.id,
+        &["bash", "-c", &script],
+        timeout.as_secs().max(1),
+    ) {
+        Ok(out) if out.status.success() && !out.stdout.is_empty() => ProbeOutcome::Pass {
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        },
+        Ok(out) if out.status.success() => ProbeOutcome::Skip,
+        Ok(out) => ProbeOutcome::Fail {
+            code: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        },
+        Err(e) => ProbeOutcome::Blocked {
+            kind: "sandbox",
+            why: format!("the probe could not run inside sandbox {}: {e}", origin.id),
+        },
+    }
 }
 
 /// Run one probe under a native timeout.
@@ -688,7 +767,10 @@ pub(crate) fn evaluate_done_probes(
         .map(|c| ("project", c))
         .chain(plan_probes.iter().map(|c| ("plan", c)))
     {
-        let outcome = run_probe(cmd, cwd, timeout);
+        let outcome = match crate::sandbox::origin() {
+            Some(origin) => run_probe_inside(cmd, origin, timeout),
+            None => run_probe(cmd, cwd, timeout),
+        };
         // Keyed by the BARE command: cli/src/fno/scoreboard/fold.py joins this
         // map back to the plan's frontmatter by exact command string, so the
         // source label belongs in the failure reason - which is what the
@@ -1272,289 +1354,9 @@ fn probe_run_payload(
     )
 }
 #[cfg(test)]
-mod done_probe_tests {
-    use super::*;
-    use std::time::Duration;
-    // Config-root parsing and the gh-quota classifier stayed with the session
-    // side in loopcheck; these tests cover them through the same facade.
-    use crate::loopcheck::{coverage_adapter, is_graphql_read};
-
-    fn fm(body: &str) -> String {
-        format!("---\ntitle: t\n{body}\n---\n\n# doc\n")
-    }
-
-    fn probes_of(doc: &str) -> Vec<String> {
-        match parse_done_probes(doc) {
-            ProbeDecl::Probes(p) => p,
-            other => panic!("expected probes, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parses_block_list() {
-        let doc = fm("done_probes:\n  - \"fno agent mail list --since 24h | grep -q groom\"\n  - 'echo ok'\nstatus: ready");
-        assert_eq!(
-            probes_of(&doc),
-            vec![
-                "fno agent mail list --since 24h | grep -q groom".to_string(),
-                "echo ok".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_inline_list_keeping_commas_inside_commands() {
-        let doc = fm(r#"done_probes: ["gh api x --jq '.a,.b'", "echo ok"]"#);
-        assert_eq!(
-            probes_of(&doc),
-            vec!["gh api x --jq '.a,.b'".to_string(), "echo ok".to_string()],
-            "a comma inside a quoted command must not split it into two probes"
-        );
-    }
-
-    #[test]
-    fn absent_field_and_explicit_empty_list_are_both_no_gate() {
-        assert_eq!(parse_done_probes(&fm("done_probes: []")), ProbeDecl::None);
-        assert_eq!(parse_done_probes(&fm("status: ready")), ProbeDecl::None);
-        assert_eq!(parse_done_probes("no frontmatter here"), ProbeDecl::None);
-    }
-
-    #[test]
-    fn a_declaration_this_parser_cannot_read_is_never_no_gate() {
-        // The vacuous-pass shape: the field is there, so the plan MEANT to gate.
-        // Reporting None here would silently drop the gate entirely.
-        let multiline_inline = fm("done_probes: [\n  \"echo a\",\n  \"echo b\"\n]");
-        assert_eq!(parse_done_probes(&multiline_inline), ProbeDecl::Unparseable);
-        assert_eq!(
-            parse_done_probes(&fm("done_probes:\nstatus: ready")),
-            ProbeDecl::Unparseable,
-            "a declared-but-empty block must refuse, not pass"
-        );
-    }
-
-    #[test]
-    fn probe_run_pipefail_closes_the_tail_trap() {
-        // `failing | tail -5` reads exit 0 through the tail's status; the
-        // pipefail preamble must surface the real failure.
-        let tmp = tempfile::tempdir().unwrap();
-        let outcome = run_probe(
-            "echo buried | grep -q nothing && echo found; exit 3 | tail -1",
-            tmp.path(),
-            Duration::from_secs(10),
-        );
-        assert_eq!(
-            outcome.verdict(),
-            "FAIL",
-            "the trap must read FAIL, not PASS"
-        );
-    }
-
-    /// `probe-run` exit contract: 0 passes, 1 fails a probe, 2 is undeterminable
-    /// (unparseable / unreadable). stdout is always JSON.
-    #[test]
-    fn probe_run_exit_contract() {
-        let tmp = tempfile::tempdir().unwrap();
-        let passing = tmp.path().join("pass.md");
-        std::fs::write(&passing, fm("close_probes:\n  - \"echo probe-passed\"")).unwrap();
-        let failing = tmp.path().join("fail.md");
-        std::fs::write(&failing, fm("close_probes:\n  - \"exit 7\"")).unwrap();
-        let bad = tmp.path().join("bad.md");
-        std::fs::write(&bad, fm("close_probes: [unterminated")).unwrap();
-
-        let (code, json) = decide_probe_run(&[
-            "--plan".into(),
-            passing.to_string_lossy().into(),
-            "--key".into(),
-            "close_probes".into(),
-            "--cwd".into(),
-            tmp.path().to_string_lossy().into(),
-            "--json".into(),
-        ]);
-        assert_eq!(code, 0);
-        assert_eq!(
-            serde_json::from_str::<Value>(&json).unwrap()["passed"],
-            true
-        );
-
-        let (code, json) = decide_probe_run(&[
-            "--plan".into(),
-            failing.to_string_lossy().into(),
-            "--key".into(),
-            "close_probes".into(),
-            "--cwd".into(),
-            tmp.path().to_string_lossy().into(),
-        ]);
-        assert_eq!(code, 1);
-        let body = serde_json::from_str::<Value>(&json).unwrap();
-        assert_eq!(body["passed"], false);
-        assert!(body["reason"].as_str().unwrap().contains("exited 7"));
-
-        // Unparseable declaration: undeterminable, fail closed.
-        let (code, _) = decide_probe_run(&[
-            "--plan".into(),
-            bad.to_string_lossy().into(),
-            "--key".into(),
-            "close_probes".into(),
-        ]);
-        assert_eq!(code, 2);
-
-        // Unreadable plan: undeterminable, fail closed.
-        let (code, _) = decide_probe_run(&[
-            "--plan".into(),
-            tmp.path().join("nope.md").to_string_lossy().into(),
-            "--key".into(),
-            "close_probes".into(),
-        ]);
-        assert_eq!(code, 2);
-    }
-
-    #[test]
-    fn hanging_probe_is_killed_within_the_timeout_budget() {
-        let tmp = tempfile::tempdir().unwrap();
-        let start = std::time::Instant::now();
-        let outcome = run_probe("sleep 30", tmp.path(), Duration::from_millis(200));
-        assert_eq!(outcome.render(), "timeout");
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "run_probe must return on its own timeout, not wait out the child"
-        );
-    }
-
-    #[test]
-    fn a_code_plan_without_probes_holds_done_and_a_docs_plan_does_not() {
-        let tmp = tempfile::tempdir().unwrap();
-        let events = tmp.path().join("events.jsonl");
-        let plan = tmp.path().join("plan.md");
-        let eval = |p: &Path| {
-            evaluate_done_probes(
-                p.to_str(),
-                None,
-                tmp.path(),
-                &events,
-                "s1",
-                Duration::from_secs(10),
-            )
-        };
-        std::fs::write(&plan, fm("domain: code\nstatus: ready")).unwrap();
-        match eval(&plan) {
-            ProbeGate::Fail { reason, .. } => assert!(reason.contains("done_probes missing")),
-            other => panic!("code plan without probes must hold done, got {other:?}"),
-        }
-        std::fs::write(&plan, fm("domain: docs\nstatus: ready")).unwrap();
-        assert!(matches!(eval(&plan), ProbeGate::Absent));
-    }
-
-    // AC3-INV (a plan declaring `done_probes: []` cannot silence the project's
-    // gate) is covered end to end by
-    // done_probes_ac3_inv_a_plan_cannot_silence_the_project_gate in
-    // tests/loop_check.rs, which drives the real settings merge rather than a
-    // hand-built probe list. A unit-level twin would assert strictly less.
-
-    #[test]
-    fn quota_promised_done_check_uses_the_fixed_coverage_adapter() {
-        assert_eq!(coverage_adapter("fno-gh-loopcheck"), "fno-gh-coverage");
-        assert_eq!(
-            coverage_adapter("/tmp/bin/fno-gh-loopcheck"),
-            "/tmp/bin/fno-gh-coverage"
-        );
-        assert_eq!(coverage_adapter("/tmp/fake-gh"), "/tmp/fake-gh");
-    }
-
-    #[test]
-    fn quota_rest_failures_do_not_claim_graphql_exhaustion() {
-        // pr_reviews and pr_commits ride REST transports now (the coverage
-        // pages, the commits endpoint): their failures classify core.
-        assert!(!is_graphql_read("pr_reviews"));
-        assert!(!is_graphql_read("pr_reviews_parse"));
-        assert!(!is_graphql_read("pr_commits"));
-        assert!(!is_graphql_read("pr_commits_parse"));
-        assert!(!is_graphql_read("pr_info_rest"));
-        assert!(!is_graphql_read("pr_status_rest"));
-        assert!(!is_graphql_read("pr_status_rest_parse"));
-        // The shapes that can still spend the graphql bucket keep the entry.
-        assert!(is_graphql_read("pr_view"));
-        assert!(is_graphql_read("pr_checks"));
-    }
-}
+#[path = "done_probe_tests.rs"]
+mod done_probe_tests;
 
 #[cfg(test)]
-mod acceptance_evidence_tests {
-    // bindings parse fail-closed, validate structurally, and evaluate
-    // to criterion-level coverage in the probe-run payload and the session
-    // gate's event map.
-    use super::*;
-    use std::time::Duration;
-
-    fn fm(body: &str) -> String {
-        format!("---\ntitle: t\n{body}\n---\n\n# doc\n")
-    }
-
-    fn decl_of(doc: &str) -> EvidenceDecl {
-        parse_acceptance_evidence(doc)
-    }
-
-    #[test]
-    fn a_binding_block_parses_to_bound_criteria() {
-        let doc = fm(
-            "acceptance_evidence:\n  required: true\n  bindings:\n    AC1-HP: done_probes[0]\n    AC2-HP: close_probes[0]",
-        );
-        match decl_of(&doc) {
-            EvidenceDecl::Evidence { required, bindings } => {
-                assert!(required);
-                assert_eq!(bindings.len(), 2);
-                assert_eq!(bindings[0].ac, "AC1-HP");
-                assert_eq!(bindings[0].key, "done_probes");
-                assert_eq!(bindings[0].index, 0);
-                assert_eq!(bindings[1].key, "close_probes");
-                assert_eq!(bindings[1].index, 0);
-            }
-            other => panic!("expected Evidence, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn session_gate_refuses_a_required_plan_with_no_done_binding() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plan = tmp.path().join("plan.md");
-        std::fs::write(&plan, fm("acceptance_evidence:\n  required: true")).unwrap();
-        let events = tmp.path().join("events.jsonl");
-        match evaluate_done_probes(
-            plan.to_str(),
-            None,
-            tmp.path(),
-            &events,
-            "s1",
-            Duration::from_secs(10),
-        ) {
-            ProbeGate::Fail { reason, .. } => assert!(reason.contains("unarmed"), "{reason}"),
-            other => panic!("unarmed required must refuse, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn session_gate_passes_with_coverage_when_a_bound_probe_satisfies() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plan = tmp.path().join("plan.md");
-        std::fs::write(
-            &plan,
-            fm("done_probes:\n  - \"echo runs-marker\"\nacceptance_evidence:\n  required: true\n  bindings:\n    AC1-HP: done_probes[0]"),
-        )
-        .unwrap();
-        let events = tmp.path().join("events.jsonl");
-        match evaluate_done_probes(
-            plan.to_str(),
-            None,
-            tmp.path(),
-            &events,
-            "s1",
-            Duration::from_secs(10),
-        ) {
-            ProbeGate::Pass(results) => {
-                let rows = results["_acceptance_coverage"].as_array().unwrap();
-                assert_eq!(rows[0]["status"], "satisfied");
-                assert_eq!(rows[0]["ac"], "AC1-HP");
-            }
-            other => panic!("a satisfied required binding must pass, got {other:?}"),
-        }
-    }
-}
+#[path = "acceptance_evidence_tests.rs"]
+mod acceptance_evidence_tests;

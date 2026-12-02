@@ -19,14 +19,10 @@ fn ids(bp: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn target(id: &str) -> String {
-    format!("fno agent spawn \"/fno:target {id}\"")
-}
-
 /// Every node id the beat still names as startable, in offer order, with
-/// the command that starts it: a blueprint start, then target-ready, then
-/// plan-ready, then a batch's contain command. An idle child offers nothing:
-/// its owner is usually the lead's own epic.
+/// the command that starts it: a blueprint start, then an adjacent offer,
+/// then target-ready, then plan-ready, then a batch's contain command. An
+/// idle child offers nothing: its owner is usually the lead's own epic.
 fn offers(bp: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     // Seat entries are typed on read (the blueprint's own SeatScope shape):
@@ -49,11 +45,25 @@ fn offers(bp: &Value) -> Vec<(String, String)> {
         ));
     }
     for id in ids(bp, "starts") {
-        out.push((id.clone(), format!("start /fno:blueprint subagent {id}")));
+        out.push((
+            id.clone(),
+            crate::lead_checkin_blueprint::start_command("/blueprint", &id, true),
+        ));
+    }
+    for o in bp["offers"].as_array().into_iter().flatten() {
+        if let (Some(command), Some(id)) = (o["command"].as_str(), o["id"].as_str()) {
+            out.push((
+                id.to_string(),
+                crate::lead_checkin_blueprint::start_command(command, id, true),
+            ));
+        }
     }
     for key in ["target_ready", "plan_ready"] {
         for id in ids(bp, key) {
-            out.push((id.clone(), target(&id)));
+            out.push((
+                id.clone(),
+                crate::lead_checkin_blueprint::start_command("/target", &id, false),
+            ));
         }
     }
     for g in bp["batch"].as_array().into_iter().flatten() {
@@ -74,8 +84,25 @@ pub(crate) fn annotate(
     bp: Option<&Value>,
     previous: Option<&Value>,
     pick: Option<&str>,
+    blueprint_error: Option<&str>,
 ) {
     let Some(bp) = bp else {
+        // A failed blueprint reading measured nothing, but the pick line
+        // must still print: a silent drop read as "nothing to start" and
+        // the lead started no work (measured 2026-11-28). The beat never
+        // decides, so the line names the failure and offers nothing. With
+        // no blueprint reading at all (a drained beat) no key claims it,
+        // as before.
+        let Some(error) = blueprint_error else {
+            return;
+        };
+        data.insert("pick_offered".into(), Value::Null);
+        data.insert("pick_node".into(), Value::Null);
+        data.insert("pick".into(), json!(pick));
+        data.insert(
+            PICK_LINE.into(),
+            json!(format!("pick: blueprint reader failed ({error})")),
+        );
         return;
     };
     let now = offers(bp);
@@ -123,64 +150,5 @@ pub(crate) fn lines(data: &Map<String, Value>) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bp(target_ready: &[&str]) -> Value {
-        json!({"starts": [], "target_ready": target_ready, "plan_ready": [], "skips": []})
-    }
-
-    fn at<'a>(data: &'a Map<String, Value>, key: &str) -> &'a Value {
-        data.get(key).unwrap_or(&Value::Null)
-    }
-
-    /// A seat entry offers its scope's seat command, before any start line:
-    /// seating precedes building in the pick order.
-    fn a_seat_entry_offers_the_seat_command_first() {
-        let bp = json!({
-            "seat_leads": [{"scope": "x-eSeat", "children": ["x-seat1"]}],
-            "starts": ["x-1"],
-            "target_ready": [],
-            "plan_ready": [],
-            "skips": [],
-        });
-        let mut data = Map::new();
-        annotate(&mut data, Some(&bp), None, None);
-        assert_eq!(
-            *at(&data, "pick_offered"),
-            "fno agent spawn --as thread --promote x-eSeat \"/fno:lead\""
-        );
-        assert_eq!(*at(&data, "pick_node"), "x-eSeat");
-    }
-
-    #[test]
-    fn an_offer_is_reactive_until_taken_or_answered() {
-        let mut data = Map::new();
-        annotate(&mut data, Some(&bp(&["x-aaaa"])), None, None);
-        assert_eq!(
-            *at(&data, "pick_offered"),
-            "fno agent spawn \"/fno:target x-aaaa\""
-        );
-        assert!(!data.contains_key("reactive"));
-
-        let prior = json!({"pick_offered": "c", "pick_node": "x-aaaa"});
-        let mut open = Map::new();
-        annotate(&mut open, Some(&bp(&["x-aaaa"])), Some(&prior), None);
-        assert_eq!(*at(&open, "reactive"), true);
-        assert!(lines(&open).concat().contains("went untaken"));
-
-        let mut gone = Map::new();
-        annotate(&mut gone, Some(&bp(&["x-bbbb"])), Some(&prior), None);
-        assert_eq!(*at(&gone, "reactive"), false);
-        let mut answered = Map::new();
-        annotate(
-            &mut answered,
-            Some(&bp(&["x-aaaa"])),
-            Some(&prior),
-            Some("planned it"),
-        );
-        assert_eq!(*at(&answered, "reactive"), false);
-        assert_eq!(*at(&answered, "pick"), "planned it");
-        a_seat_entry_offers_the_seat_command_first();
-    }
-}
+#[path = "lead_checkin_pick_tests.rs"]
+mod tests;

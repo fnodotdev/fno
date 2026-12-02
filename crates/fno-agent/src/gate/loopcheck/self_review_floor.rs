@@ -13,9 +13,25 @@ use super::*;
 /// `refusal_line` in `loopcheck/coverage_gate.rs` carries the sentence for the
 /// merge guard. Two gates refuse the same uncovered head, so they must not
 /// teach two different remedies.
-pub(super) const REVIEW_ORDER: &str = "close every finding, commit and push first, then \
-     review and attest at the final head (`bash skills/review/scripts/emit-attestation.sh \
-     <reviewer>` is recovery if a confirmed clean native review hook failed)";
+///
+/// The shape clause rides every emitter mention, because the bare command is
+/// the only shape the spawn settings can allow: the rule reads
+/// `Bash(bash */emit-attestation.sh code-review*)` (ruling D3750), a compound
+/// `cd`/`&&`/`;` wrapper carries segments no allow rule covers, and a wrapped
+/// emit lands before the auto-mode classifier, which blocks it - the
+/// 2026-12-01 compound emit refusal. The wrapper is never needed, so the
+/// messages teach the bare form instead of widening the grant.
+pub(crate) const EMIT_SHAPE: &str = "run it as one plain command: no `cd`/`&&`/`;` \
+     wrapper, and `--repo-root` names another checkout";
+
+pub(super) fn review_order() -> String {
+    format!(
+        "close every finding, commit and push first, then review and attest \
+         at the final head (`bash skills/review/scripts/emit-attestation.sh \
+         <reviewer>` is recovery if a confirmed clean native review hook \
+         failed; {EMIT_SHAPE})"
+    )
+}
 
 /// The non-interactive invocation that satisfies each local reviewer. A block
 /// message that names a reviewer without naming how to run it is only half a
