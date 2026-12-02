@@ -37,7 +37,7 @@ pub const GRACE_MS: i64 = 30 * 60 * 1000;
 pub const RECOVERY_BOUND_MS: i64 = 120 * 60 * 1000;
 /// The reader refuses a verdict older than this.
 pub const STALE_S: i64 = 900;
-const LANE: &str = "node-liveness";
+pub(crate) const LANE: &str = "node-liveness";
 const FILE: &str = "node-liveness.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
