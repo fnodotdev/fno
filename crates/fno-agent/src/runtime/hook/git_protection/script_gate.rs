@@ -268,8 +268,7 @@ fn visit(
             Runner::Text(text, label) => {
                 let inner = parse_script_text(command, &label, &text)?;
                 out.segments.extend(inner.iter().cloned());
-                out.origins
-                    .extend(std::iter::repeat_n(label.clone(), inner.len()));
+                out.origins.extend(std::iter::repeat_n(label, inner.len()));
                 if !inner.is_empty() {
                     let child_cwd = walk.cwd.clone().unwrap_or_else(|| ctx.cwd.clone());
                     visit(&text, &inner, ctx, &child_cwd, depth + 1, out)?;

@@ -430,13 +430,14 @@ pub(super) fn is_dash_c(tok: &str) -> bool {
 /// A shell runner option token, counted as the tokens it spans. `-o name`,
 /// `-O shopt` and their `+` forms take the next token as a value, also
 /// inside a cluster (`-euo pipefail`); so do `--rcfile` and `--init-file`.
-/// None when `tok` is not an option. Read as a bare flag, an option value
-/// would pass for the script path.
+/// A bare `-` (read the script from stdin) spans one token. None when `tok`
+/// is not an option. Read as a bare flag, an option value would pass for
+/// the script path.
 pub(super) fn runner_option_width(tok: &str) -> Option<usize> {
     if tok == "--rcfile" || tok == "--init-file" {
         return Some(2);
     }
-    if tok.starts_with("--") {
+    if tok == "-" || tok.starts_with("--") {
         return Some(1);
     }
     let flags = tok.strip_prefix('-').or_else(|| tok.strip_prefix('+'))?;

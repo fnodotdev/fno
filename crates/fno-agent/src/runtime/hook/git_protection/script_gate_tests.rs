@@ -77,6 +77,8 @@ fn a_push_fed_to_a_bare_runner_by_heredoc_is_refused() {
         "bash <<'EOF'\ngit push origin main\nEOF",
         "sh <<EOF\ngit push origin main\nEOF",
         "bash -s <<'EOF'\ngit push origin main\nEOF",
+        // A bare `-` ends the options and reads stdin; it is no script path.
+        "bash - <<'EOF'\ngit push origin main\nEOF",
         "bash <<<'git push origin main'",
     ] {
         let refusal = judge_with(&bash(cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
