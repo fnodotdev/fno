@@ -9,6 +9,7 @@ mod boxdraw;
 mod chat;
 mod control;
 mod find;
+mod first_run;
 mod goto;
 mod grid;
 mod hq;
@@ -29,6 +30,7 @@ mod skills;
 mod start;
 mod tabs;
 mod ui;
+mod update;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -69,8 +71,13 @@ pub struct ShotOptions {
     /// Hold the composited window up for a foreign capturer instead of
     /// capturing. Diagnostic; the shot door never sets it.
     pub hold: bool,
-    /// The mux session to attach (the demo world names its own).
+    /// The mux session to attach. Required: the demo world names its own,
+    /// and a shot never falls back to the user's default session.
     pub session: Option<String>,
+    /// The caller built the world the session runs in and tears it down
+    /// after, so the shot may drive it. Any other shot attaches as an
+    /// observer and adds no workspace and no row.
+    pub own_world: bool,
     /// A claude session id, or `newest`: what --shot-mode chat renders.
     pub chat: Option<String>,
     /// The terminal font family.
@@ -97,12 +104,45 @@ pub struct ShotOptions {
     /// mouse event before the capture: the proof frame for real
     /// interaction on the running demo window.
     pub tap: Option<(f64, f64)>,
+    /// The overlay the frame opens through its real code path.
+    pub ui: Option<UiShot>,
     /// Text the frame's composer holds.
     pub draft: Option<String>,
     /// Harness the start composer shows picked.
     pub harness: Option<String>,
+    /// The first-run state the frame paints.
+    pub first_run: Option<FirstRunShot>,
     /// The Settings panel state the frame paints.
     pub settings: Option<SettingsShot>,
+    /// The update card the frame paints.
+    pub update: Option<UpdateShot>,
+}
+
+/// The --shot-update values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UpdateShot {
+    /// A staged build is ready: the Restart card.
+    Ready,
+    /// The first launch of a new build: the release notes card.
+    Notes,
+}
+
+/// The `--shot-ui` states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UiShot {
+    RowMenu,
+    RowMenuNode,
+    TabRename,
+    Scrolled,
+}
+
+/// The --shot-first-run values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FirstRunShot {
+    /// The empty start view on a first launch: splash mark and key card.
+    KeyCard,
+    /// No mux server answers: the offer to start one.
+    NoServer,
 }
 
 /// The --shot-settings values.
@@ -244,7 +284,6 @@ fn widened_path(path: &str, home: &str) -> String {
 }
 
 /// Run the app (or the headless probe) and return the process exit code.
-/// Run the app (or the headless probe) and return the process exit code.
 pub fn run(opts: Options) -> i32 {
     if let Some(shot) = opts.shot {
         let out = shot.out;
@@ -257,6 +296,7 @@ pub fn run(opts: Options) -> i32 {
             mode,
             find: shot.find,
             session: opts.session,
+            own_world: shot.own_world,
             chat: opts.chat,
             // A shot pins its own face: the shot path reads no config,
             // so the flag (or the default) decides and a run is repeatable.
@@ -265,10 +305,13 @@ pub fn run(opts: Options) -> i32 {
             empty_chat: shot.empty_chat,
             cmd: shot.cmd,
             tap: shot.tap,
+            ui: shot.ui,
             sheet: shot.sheet,
             draft: shot.draft,
             harness: shot.harness,
+            first_run: shot.first_run,
             settings: shot.settings,
+            update: shot.update,
         });
     }
     if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {

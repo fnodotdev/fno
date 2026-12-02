@@ -114,15 +114,24 @@ pub fn mesh_env_pairs(
             .unwrap_or_else(|| "50".to_string());
         pairs.push(format!("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP={cap}"));
     }
-    // The caller's route/account overlay, appended after the claude extras
-    // the way Python's composed block appends after them (mux_spawn.py:1242):
-    // env(1) is left-to-right last-wins, so the overlay wins over anything an
-    // inherited assignment would say.
-    pairs.extend(overlay.iter().map(|(k, v)| format!("{k}={v}")));
     let mut unset: Vec<String> = AMBIENT_IDENTITY_ENV
         .iter()
         .flat_map(|name| ["-u".to_string(), name.to_string()])
         .collect();
+    // The caller's route/account overlay, appended after the claude extras
+    // the way Python's composed block appends after them (mux_spawn.py:1242):
+    // env(1) is left-to-right last-wins, so the overlay wins over anything an
+    // inherited assignment would say. An empty value is the overlay saying
+    // "clear this variable" (the accounts::pick::env_lines convention): it
+    // rides the unset list, because `KEY=` would SET an empty var, and claude
+    // reads any SET CLAUDE_CONFIG_DIR as the hashed keychain slot.
+    for (key, value) in overlay {
+        if value.is_empty() {
+            unset.extend(["-u".to_string(), key.clone()]);
+        } else {
+            pairs.push(format!("{key}={value}"));
+        }
+    }
     unset.extend([
         "-u".to_string(),
         crate::spawn_route::ROUTE_PROVIDER_ENV.to_string(),
@@ -265,20 +274,8 @@ pub fn is_command_seed(seed: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_wrapper_unset_carries_the_terminal_host_keys() {
-        let (unset, _) = mesh_env_pairs("w", "claude", None, &[], &[]);
-        for key in crate::claims::TERMINAL_HOST_ENV_KEYS {
-            assert!(
-                unset.windows(2).any(|w| w[0] == "-u" && w[1] == key),
-                "-u {key} must ride every pane wrapper, got {unset:?}"
-            );
-        }
-    }
-}
+#[path = "env_wrap_tests.rs"]
+mod tests;
 
 /// `normalize_command`'s slash-surface leg (harness_map.py:537): the
 /// plugin-namespace prefix swap only, never re-tokenized. `codex-skill`

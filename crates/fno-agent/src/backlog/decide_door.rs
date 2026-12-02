@@ -8,8 +8,8 @@ use serde_json::{json, Map, Value};
 
 use crate::decision_trace::{actor_kind_from_authority, emit_span_to, new_span_id, Trace};
 use crate::law_match::{
-    all_decision_rows, attended_terminal, evidence_repo_root, is_retraction_row, mint_decision_id,
-    now_iso, project_events_journal, text_cap, UNATTRIBUTED_CALLER, WAIVER_SUBJECT_PREFIX,
+    all_decision_rows, attended_terminal, evidence_repo_root, is_retraction_row, now_iso,
+    project_events_journal, text_cap, UNATTRIBUTED_CALLER, WAIVER_SUBJECT_PREFIX,
 };
 
 // ---------------------------------------------------------------------------
@@ -303,7 +303,9 @@ The alias will be removed in a future release."
             "--scope" | "--audience" => door.audience = Some(take(&mut i)?),
             "--why" => door.why = Some(take(&mut i)?),
             "--job" => door.job.push(take(&mut i)?),
-            "--keep" => door.keep.push(take(&mut i)?),
+            "--keep" => door
+                .keep
+                .extend(crate::law_reach::split_ids(&take(&mut i)?)),
             "--decided-by" => door.decided_by = Some(take(&mut i)?),
             "--authority" => door.authority = Some(take(&mut i)?),
             "--graduation" => door.graduation = Some(take(&mut i)?),
@@ -901,6 +903,17 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
     if let (None, Some(t)) = (&door.supersedes, overturns) {
         if t.starts_with("d-") {
             door.supersedes = Some(t.to_string());
+        } else if crate::numbers::is_label_key(t) {
+            // The supersession gate compares keys, and an older row's key is
+            // still its hash. A number no decision holds links nothing.
+            door.supersedes = crate::numbers::resolve('d', t).filter(|id| {
+                !id.starts_with("q-")
+                    && (!crate::numbers::is_label_key(id)
+                        || all_decision_rows().map_or(true, |(rows, _)| {
+                            rows.iter()
+                                .any(|r| decision_row_str(r, "decision_id") == *id)
+                        }))
+            });
         }
     }
     // Supersession: an unknown target refuses before any write (a transposed
@@ -942,7 +955,7 @@ decision index. Run `fno backlog decide-reindex` before retrying."
             return decide_authority_refusal(&provenance.decided_by);
         }
     }
-    if let Some(message) = crate::law_reach::door_near_refusal(
+    if let Some(message) = crate::law_reach::decide_near_refusal(
         &subject,
         &decision,
         "global",
@@ -1055,9 +1068,7 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     }
     // Mint and envelope. A key appears only when its value is set; the text
     // caps mirror the Python builder (2000 chars).
-    let decision_id = mint_decision_id();
     let mut data = json!({
-        "decision_id": decision_id,
         "decision": text_cap(&decision, 2000),
         "graduation": graduation,
     });
@@ -1096,6 +1107,20 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         .map(str::trim)
         .filter(|q| !q.is_empty())
         .map(|q| crate::numbers::resolve_with_pull('q', q).unwrap_or_else(|| q.to_string()));
+    let minted = match &question_hash {
+        Some(q) => crate::numbers::mint::answer_key(&crate::graph_get::default_graph_path(), q),
+        None => crate::numbers::mint::mint_key(),
+    };
+    let decision_id = match minted {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("decide: failed to record: {error}");
+            return 1;
+        }
+    };
+    if let (Some(map), Some(id)) = (data.as_object_mut(), &decision_id) {
+        map.insert("decision_id".into(), json!(id));
+    }
     if let Some(q) = &question_hash {
         data["question_id"] = json!(q);
     }
@@ -1203,7 +1228,7 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     if door.answers_ask.is_some() || overturns.is_some() || question_hash.is_some() {
         data["trace"] = serde_json::to_value(&Trace {
             trace_id: subject.clone(),
-            span_id: decision_id.clone(),
+            span_id: decision_id.clone().unwrap_or_default(),
             parent_span_id: route_span_id
                 .or_else(|| overturns.map(str::to_string))
                 .or_else(|| question_hash.clone()),
@@ -1225,6 +1250,28 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     // precede the parent the trace names.
     let ts = now_iso();
     let envelope = json!({"ts": ts, "type": "operator_decision", "source": "target", "data": data});
+    let Some(decision_id) = decision_id else {
+        let after = crate::numbers::mint::After::Decide {
+            question: question_hash.clone(),
+        };
+        let code = crate::law_match::queue_ruling(envelope, journal.clone(), false, after);
+        if code == 0 {
+            if let Some((trace, attrs)) = pending_correction {
+                if let Err(e) = emit_span_to(&journal, "correction", &trace, &attrs) {
+                    eprintln!("decide: correction span skipped: {e}");
+                }
+            }
+            // A hold disarms an armed merge now, not at the drain.
+            if let Some(line) = crate::pr_admission::after_queue(
+                &subject,
+                &decision,
+                provenance.authority_source.as_deref(),
+            ) {
+                eprintln!("{line}");
+            }
+        }
+        return code;
+    };
     // Durability first: the project journal. A failed write here records
     // nothing anywhere (the Python generic handler's exit 1).
     if let Err(e) = crate::event_store::append_envelope(&journal, &envelope.to_string(), None) {
@@ -1305,42 +1352,61 @@ Do NOT re-run decide; that records it twice.",
             );
         }
     }
-    crate::law_reach::mail_near_leads(&decision_id, &subject, &decision);
+    after_decide(
+        &journal,
+        &decision_id,
+        &subject,
+        &decision,
+        Some(&provenance.decided_by),
+        provenance.authority_source.as_deref(),
+        question_hash.as_deref(),
+    );
+    println!("{}", crate::numbers::display(&decision_id));
+    0
+}
+
+/// The work that follows a recorded ruling, at the door or at the drain.
+pub(crate) fn after_decide(
+    journal: &std::path::Path,
+    decision_id: &str,
+    subject: &str,
+    decision: &str,
+    decided_by: Option<&str>,
+    authority: Option<&str>,
+    question: Option<&str>,
+) {
+    crate::law_reach::mail_near_leads(decision_id, subject, decision);
     // The ruling closes the question it names, in the same write: the
     // check-in that prints the answer command reads the close, not the
     // decision. The close is bookkeeping on a durable ruling, so a
     // failed write reports and never fails the record.
-    if let Some(qid) = &question_hash {
+    if let Some(qid) = question {
         let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
         match crate::question_clear::close_with_recorded_answer(
-            &journal,
+            journal,
             &index,
             qid,
-            &decision,
-            Some(&provenance.decided_by),
+            decision,
+            decided_by,
             crate::question_intake::QUESTION_CAP,
         ) {
-            Ok(crate::question_clear::AnsweredClose::Closed) => {
-                eprintln!(
-                    "decide: closed question {} (decision {})",
-                    crate::numbers::display(qid),
-                    crate::numbers::display(&decision_id)
-                )
-            }
+            Ok(crate::question_clear::AnsweredClose::Closed) => eprintln!(
+                "decide: closed question {} (decision {})",
+                crate::numbers::display(qid),
+                crate::numbers::display(decision_id)
+            ),
             Ok(crate::question_clear::AnsweredClose::AlreadyClosed) => {}
             Ok(crate::question_clear::AnsweredClose::Unknown) => eprintln!(
                 "decide: question {} is not a question id this machine knows; nothing to close",
                 crate::numbers::display(qid)
             ),
-            Ok(crate::question_clear::AnsweredClose::Peer(host)) => {
-                eprintln!(
-                    "decide: question {} was asked on {host}; close it there",
-                    crate::numbers::display(qid)
-                )
-            }
+            Ok(crate::question_clear::AnsweredClose::Peer(host)) => eprintln!(
+                "decide: question {} was asked on {host}; close it there",
+                crate::numbers::display(qid)
+            ),
             Err(e) => eprintln!(
                 "decide: recorded {}, but the question close for --question-id {} did not land ({e}); finish it with: fno inbox outstanding clear {}",
-                crate::numbers::display(&decision_id),
+                crate::numbers::display(decision_id),
                 crate::numbers::display(qid),
                 crate::numbers::display(qid)
             ),
@@ -1353,23 +1419,11 @@ Do NOT re-run decide; that records it twice.",
     // commands, so they retire nothing. Peer-origin copies close through
     // their own machine's door. The close is bookkeeping on a durable
     // ruling; a failed write reports and never fails the record.
-    if let Err(errors) = supersede_parallel_asks(
-        &subject,
-        &decision_id,
-        provenance.authority_source.as_deref(),
-        question_hash.as_deref(),
-    ) {
+    if let Err(errors) = supersede_parallel_asks(subject, decision_id, authority, question) {
         for error in errors {
             eprintln!("decide: {error}");
         }
     }
-    // The receipt mints the decision's number in step with the record, so
-    // the printed id is the short one from the first read. Any failure
-    // keeps the hash: the daemon beat mints the same key as a no-op.
-    let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-    let _ = crate::numbers::mint_now(&graph, &decision_id);
-    println!("{}", crate::numbers::display(&decision_id));
-    0
 }
 
 /// The decide door's agent-lane refusal: the exact law-door-advice paragraph
@@ -1708,574 +1762,5 @@ pub(crate) fn supersede_parallel_asks(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::law_match::scope_tests::DoorEnv;
-
-    #[test]
-    fn attended_decide_with_no_stated_authority_records_law() {
-        let lane = |by, auth, origin| attended_provenance(by, auth, origin).authority_source;
-        assert_eq!(lane(None, None, None).as_deref(), Some("operator"));
-        assert_eq!(
-            lane(None, None, Some("operator")).as_deref(),
-            Some("operator")
-        );
-        assert_eq!(lane(None, Some("role"), None).as_deref(), Some("role"));
-        assert_eq!(lane(Some("robin"), None, None), None);
-        assert_eq!(lane(None, None, Some("scheduler")), None);
-        let p = attended_provenance(None, None, None);
-        let row = json!({
-            "subject": "fb-b44f",
-            "decided_by": p.decided_by,
-            "authority_source": p.authority_source,
-            "ts": now_iso(),
-        });
-        assert!(crate::decision_index::is_law(&row), "{row}");
-    }
-
-    // -------------------------------------------------------------------
-    // The decide door: injected-identity unit tests (the parity goldens
-    // pin the identity-independent CLI answers; these pin the lanes).
-    // -------------------------------------------------------------------
-
-    /// A parsed decide argv.
-    fn decide_argv(parts: &[&str]) -> DecideDoor {
-        let mut argv: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
-        if !argv.iter().any(|a| a == "--audience") {
-            argv.extend(["--audience".to_string(), "internal".to_string()]);
-        }
-        parse_decide_door(&argv).expect("parses")
-    }
-
-    /// Save one node into the env's graph so a subject can resolve.
-    fn save_node(graph: &std::path::Path, id: &str, slug: &str) {
-        let mut connection = crate::backlog::open(graph).expect("opens");
-        let node = crate::backlog::model::Node::from_json(&serde_json::json!({
-            "id": id,
-            "slug": slug,
-            "title": "Node",
-            "type": "feature",
-            "status": "ready",
-            "priority": "p2",
-        }))
-        .expect("node json");
-        crate::backlog::nodes::save(&mut connection, &node).expect("saves");
-    }
-
-    #[test]
-    fn decide_agent_supersede_of_a_law_row_refuses_and_records_nothing() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        // Seed an operator law row through the same stores the door writes.
-        let envelope = serde_json::json!({
-            "ts": now_iso(),
-            "type": "operator_decision",
-            "source": "target",
-            "data": {
-                "decision_id": "d-0aa0aa0a",
-                "decision": "The operator owns durable policy.",
-                "subject": "file-budget",
-                "authority_source": "operator",
-                "graduation": {"kind": "guidance"},
-            },
-        });
-        let line = envelope.to_string();
-        crate::event_store::append_envelope(&decisions_jsonl_path(), &line, None).expect("index");
-        crate::backlog::api::decision_record(
-            &crate::backlog::api::Store::new(&crate::graph_get::default_graph_path()),
-            envelope,
-        )
-        .expect("db");
-        let before = all_decision_rows().expect("reads").0.len();
-        let code = decide_door_write(
-            decide_argv(&["x-n1", "Override", "--supersedes", "d-0aa0aa0a"]),
-            DecideIdentity::Forced(Some("cl-test1")),
-        );
-        assert_eq!(code, 3);
-        let after = all_decision_rows().expect("reads").0.len();
-        assert_eq!(after, before, "nothing recorded on a refused write");
-    }
-
-    #[test]
-    fn decide_bad_authority_and_graduation_refuse_before_any_write() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        assert_eq!(
-            decide_door_write(
-                decide_argv(&["x-n1", "do it", "--authority", "lead"]),
-                DecideIdentity::Forced(None),
-            ),
-            2
-        );
-        assert_eq!(
-            decide_door_write(
-                decide_argv(&["x-n1", "do it", "--graduation", "banana"]),
-                DecideIdentity::Forced(None),
-            ),
-            2
-        );
-        assert!(all_decision_rows().is_err(), "no store was ever created");
-    }
-
-    #[test]
-    fn decide_coord_lane_stamps_the_node_closure_key() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        save_node(
-            &crate::graph_get::default_graph_path(),
-            "x-node1",
-            "node-one",
-        );
-        let code = decide_door_write(
-            decide_argv(&[
-                "x-node1",
-                "Ship it",
-                "--authority",
-                "agent",
-                "--why",
-                "ship it",
-            ]),
-            DecideIdentity::Forced(Some("cl-test2")),
-        );
-        assert_eq!(code, 0);
-        let (rows, _) = all_decision_rows().expect("reads");
-        let first = rows.last().expect("a row landed");
-        assert_eq!(first["expiry_ref"]["kind"], json!("node"));
-        assert_eq!(first["expiry_ref"]["node_id"], json!("x-node1"));
-        // AC8: answering the ask in place rides a route span; the row's
-        // trace parent names that span. --answers-ask carries the ask's
-        // scope and why when the ask is recorded; this ask is unrecorded,
-        // so the why states its own.
-        let code = decide_door_write(
-            decide_argv(&[
-                "x-node1",
-                "Answer the ask in place",
-                "--answers-ask",
-                "s-1",
-                "--class",
-                "none",
-                "--why",
-                "answer the ask",
-            ]),
-            DecideIdentity::Forced(Some("cl-test2")),
-        );
-        assert_eq!(code, 0);
-        // The route span lands and the row's trace parent names it.
-        let journal = project_events_journal();
-        let spans = crate::event_store::query_events(
-            &journal,
-            &crate::event_store::EventQuery::of_types(&["decision_span"]),
-        )
-        .unwrap_or_default();
-        assert_eq!(spans.len(), 1, "one route span");
-        let route = serde_json::from_str::<serde_json::Value>(&spans[0].line).unwrap();
-        assert_eq!(route["data"]["span_kind"], "route");
-        assert_eq!(route["data"]["route"], "self");
-        assert_eq!(route["data"]["class"], "none");
-        let parent = route["data"]["trace"]["span_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let (rows, _) = all_decision_rows().expect("reads");
-        let row = rows.last().expect("a row landed");
-        assert_eq!(row["trace"]["parent_span_id"], json!(parent));
-        // The route rides ahead of the row: ts order folds the parent first.
-        assert!(
-            route["ts"].as_str().unwrap() <= row["ts"].as_str().unwrap(),
-            "route precedes the row in ts order"
-        );
-    }
-
-    #[test]
-    fn decide_correction_span_attrs_carry_the_overturns_join_key() {
-        // The operator lane owns corrections and is unreachable under the
-        // door's test identities (an agent claiming operator refuses, an
-        // unattributed caller refuses), so the test drives the constructor
-        // the write path calls.
-        let (trace, attrs) = pending_correction_span(
-            "x-node5",
-            "s-r1",
-            Some("cl-test5".to_string()),
-            Some("operator"),
-        );
-        assert_eq!(attrs["overturns"], json!("s-r1"));
-        assert_eq!(trace.parent_span_id.as_deref(), Some("s-r1"));
-        assert_eq!(trace.actor_kind, "user");
-        assert!(trace.span_id.starts_with("s-"));
-    }
-
-    #[test]
-    fn decide_records_person_beside_the_session() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        save_node(
-            &crate::graph_get::default_graph_path(),
-            "x-node4",
-            "node-four",
-        );
-        let code = decide_door_write(
-            decide_argv(&[
-                "x-node4",
-                "Ship it",
-                "--authority",
-                "agent",
-                "--why",
-                "ship it",
-            ]),
-            DecideIdentity::Forced(Some("cl-test4")),
-        );
-        assert_eq!(code, 0);
-        let (rows, _) = all_decision_rows().expect("reads");
-        let row = rows.last().expect("a row landed");
-        // The person rides beside decided_by; it never replaces the caller.
-        assert_eq!(row["person"], json!(crate::identity::person()));
-        assert_ne!(row["decided_by"], row["person"], "{row}");
-        let machine_id = crate::claims::machine_id();
-        if !machine_id.is_empty() {
-            assert_eq!(row["machine_id"], json!(machine_id));
-        }
-    }
-
-    #[test]
-    fn decide_with_question_id_closes_the_question_it_names() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        save_node(&crate::graph_get::default_graph_path(), "x-nodeq", "node-q");
-        let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-        let ask = json!({
-            "ts": now_iso(),
-            "type": "operator_question",
-            "source": "target",
-            "data": {
-                "question_id": "q-closeaa1",
-                "question": "which lane?",
-                "asker": "robin",
-                "node": "x-nodeq",
-            },
-        });
-        crate::event_store::append_envelope(&index, &ask.to_string(), None).expect("ask");
-
-        let argv = [
-            "x-nodeq",
-            "Ship it",
-            "--authority",
-            "agent",
-            "--question-id",
-            "q-closeaa1",
-            "--why",
-            "ship it",
-        ];
-        let code = decide_door_write(decide_argv(&argv), DecideIdentity::Forced(Some("cl-testq")));
-        assert_eq!(code, 0);
-        let closes = crate::event_store::journal_text(&index, &["operator_question_closed"]);
-        assert!(closes.contains("q-closeaa1"), "{closes}");
-        // A rerun writes no second close: the first close is the close.
-        let code = decide_door_write(decide_argv(&argv), DecideIdentity::Forced(Some("cl-testq")));
-        assert_eq!(code, 0);
-        let closes = crate::event_store::journal_text(&index, &["operator_question_closed"]);
-        assert_eq!(closes.lines().count(), 1, "{closes}");
-        // The number the user sees resolves the same close: the door never
-        // asks for the hex, and the decision records the hash it names.
-        let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-        crate::numbers::sweep(&graph, None, vec!["q-closeaa1".to_string()], "h").expect("mint");
-        // One record, one number: the question mints a D number now, and the
-        // typed token is that number whatever letter a caller reaches for.
-        let qnum = crate::numbers::label("q-closeaa1").expect("numbered");
-        let argv = [
-            "x-nodeq",
-            "Ship it",
-            "--authority",
-            "agent",
-            "--question-id",
-            qnum.as_str(),
-            "--why",
-            "ship it",
-        ];
-        let code = decide_door_write(decide_argv(&argv), DecideIdentity::Forced(Some("cl-testq")));
-        assert_eq!(code, 0);
-        let (rows, _) = crate::law_match::all_decision_rows().expect("rows");
-        let last = rows.last().expect("decision row");
-        assert_eq!(
-            last.get("question_id").and_then(Value::as_str),
-            Some("q-closeaa1")
-        );
-        // The receipt mints the decision's D number in step with the record,
-        // so the printed id is the short one from the first read.
-        let did = last
-            .get("decision_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        // The receipt label rides the record: the answer decision reads as
-        // its question's number, never a second mint of its own.
-        let qlabel = crate::numbers::label("q-closeaa1").expect("numbered");
-        assert_eq!(
-            crate::numbers::label(did).as_deref(),
-            Some(qlabel.as_str()),
-            "{did}"
-        );
-        // Already closed: the numbered rerun adds no second close.
-        let closes = crate::event_store::journal_text(&index, &["operator_question_closed"]);
-        assert_eq!(closes.lines().count(), 1, "{closes}");
-    }
-
-    #[test]
-    fn decide_on_a_peer_copy_names_the_origin_machine_and_writes_no_close() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        save_node(&crate::graph_get::default_graph_path(), "x-nodep", "node-p");
-        let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-        let ask = json!({
-            "ts": now_iso(),
-            "type": "operator_question",
-            "source": "daemon",
-            "data": {
-                "question_id": "q-feedbe22@otherbox",
-                "question": "which lane?",
-                "asker": "robin",
-                "origin_question_id": "q-feedbe22",
-                "origin_machine": "otherbox",
-            },
-        });
-        crate::event_store::append_envelope(&index, &ask.to_string(), None).expect("ask");
-        let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-        crate::numbers::sweep(&graph, None, vec!["q-feedbe22".to_string()], "h").expect("mint");
-        let qnum = crate::numbers::label("q-feedbe22").expect("numbered");
-
-        let argv = [
-            "x-nodep",
-            "Ship it",
-            "--authority",
-            "agent",
-            "--question-id",
-            qnum.as_str(),
-            "--why",
-            "ship it",
-        ];
-        let code = decide_door_write(decide_argv(&argv), DecideIdentity::Forced(Some("cl-peerq")));
-        assert_eq!(code, 0);
-        // The decision records the RESOLVED bare id: the number named the
-        // copy's original, never the raw token. The copy itself keeps its
-        // answer for the origin machine; the close path reports the peer.
-        let (rows, _) = crate::law_match::all_decision_rows().expect("rows");
-        let last = rows.last().expect("decision row");
-        assert_eq!(
-            last.get("question_id").and_then(Value::as_str),
-            Some("q-feedbe22")
-        );
-        let closes = crate::event_store::journal_text(&index, &["operator_question_closed"]);
-        assert!(
-            !closes.contains("q-feedbe22"),
-            "a peer copy closed locally: {closes}"
-        );
-    }
-
-    #[test]
-    fn decide_role_lane_needs_a_live_team() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        let role = || decide_argv(&["x-n1", "Approved: PR 7", "--authority", "role"]);
-        // A worker with no team cannot mint the lead's lane.
-        assert_eq!(
-            decide_door_write(role(), DecideIdentity::Forced(Some("cl-role1"))),
-            3
-        );
-        // Nor can a caller with no identity and no terminal.
-        assert_eq!(decide_door_write(role(), DecideIdentity::Forced(None)), 3);
-        let (rows, _) = all_decision_rows().unwrap_or((Vec::new(), 0));
-        assert!(rows.is_empty(), "nothing recorded");
-    }
-
-    #[test]
-    fn role_scope_covers_only_the_callers_territory() {
-        let team = crate::territory::Team {
-            scope: "e-1".to_string(),
-            level: 2,
-            holder: "lead-a".to_string(),
-            holder_session: Some("s-lead".to_string()),
-        };
-        let entries = vec![
-            json!({"id": "e-1", "type": "epic", "project": "alpha", "status": "in_progress"}),
-            json!({"id": "e-1a", "slug": "inside", "parent": "e-1", "project": "alpha", "status": "ready"}),
-            json!({"id": "e-outs", "project": "beta", "status": "ready"}),
-        ];
-        let projects = Err("no projects".to_string());
-        let mine = [team];
-        assert!(role_covers_subject(&mine, "e-1a", &entries, &projects));
-        assert!(role_covers_subject(&mine, "inside", &entries, &projects));
-        assert!(!role_covers_subject(&mine, "e-outs", &entries, &projects));
-        assert!(role_covers_subject(
-            &mine,
-            "release-cadence",
-            &entries,
-            &projects
-        ));
-        assert!(!role_covers_subject(
-            &[],
-            "release-cadence",
-            &entries,
-            &projects
-        ));
-    }
-
-    /// One open question row in the test home's questions index.
-    fn seed_ask(index: &std::path::Path, qid: &str, subject: &str, asker: &str) {
-        crate::provider_cap::append_questions_row(
-            index,
-            &serde_json::json!({
-                "ts": "2026-11-12T01:00:00Z",
-                "type": "operator_question",
-                "source": "test",
-                "data": {
-                    "question_id": qid,
-                    "question": "which home?",
-                    "asker": asker,
-                    "session_id": format!("sess-{asker}"),
-                    "subject": subject,
-                    "node": "x-node1",
-                },
-            }),
-        )
-        .expect("seeds");
-    }
-
-    #[test]
-    fn a_lead_ruling_supersedes_the_parallel_ask_on_its_subject() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        let _agents = crate::claims::EnvVarGuard::set(
-            crate::paths::HOME_ENV,
-            env.0.path().join("agents").to_str().unwrap(),
-        );
-        let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-        seed_ask(&index, "q-1a2b3c4d", "crate-home", "atticus");
-        seed_ask(&index, "q-2b3c4d5e", "other-subject", "atticus");
-
-        supersede_parallel_asks("crate-home", "d-1a2b3c4d", Some("role"), None)
-            .expect("the fold runs");
-
-        let (asked, closed) = crate::question_intake::question_rows(&index);
-        assert!(closed.contains("q-1a2b3c4d"), "the parallel ask closed");
-        assert!(asked.contains_key("q-1a2b3c4d"));
-        assert!(
-            !closed.contains("q-2b3c4d5e"),
-            "a different subject never closes"
-        );
-        let close_row = crate::event_store::journal_text(&index, &["operator_question_closed"])
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|row| crate::question_intake::str_field(row, "question_id") == Some("q-1a2b3c4d"))
-            .expect("a close row landed");
-        assert!(
-            crate::question_intake::str_field(&close_row, "reason")
-                .unwrap_or_default()
-                .contains("rules this subject"),
-            "{close_row}"
-        );
-        assert_eq!(
-            crate::question_intake::str_field(&close_row, "answer"),
-            Some("")
-        );
-    }
-
-    #[test]
-    fn an_agent_authority_ruling_retires_no_parallel_ask() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        let _agents = crate::claims::EnvVarGuard::set(
-            crate::paths::HOME_ENV,
-            env.0.path().join("agents").to_str().unwrap(),
-        );
-        let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-        seed_ask(&index, "q-3c4d5e6f", "crate-home", "atticus");
-
-        supersede_parallel_asks("crate-home", "d-2b3c4d5e", Some("agent"), None)
-            .expect("the fold runs");
-
-        let (_, closed) = crate::question_intake::question_rows(&index);
-        assert!(
-            !closed.contains("q-3c4d5e6f"),
-            "a coordination note never retires the user's ask"
-        );
-    }
-
-    /// A decide run carrying a full session triple pins the session
-    /// provenance on the row: the full session id, harness, transcript
-    /// path, and the user turn the row answers (the last real user turn
-    /// the transcript held when the row landed). The seeded identity drives
-    /// the capture deterministically; the write fold stamps the row's data
-    /// map directly, so the pin exercises no door or store machinery.
-    #[test]
-    fn a_seeded_session_records_the_session_provenance() {
-        let _env_lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // A claude store the transcript resolver scans, planted in a temp
-        // dir so the test never reads the real one.
-        let config = tempfile::tempdir().expect("tempdir");
-        let projects = config.path().join("projects").join("-repo");
-        std::fs::create_dir_all(&projects).expect("mkdir");
-        let session = "4d2c3d68-7d5c-4c1e-9a51-2f8e0a9b1c3d";
-        std::fs::write(
-            projects.join(format!("{session}.jsonl")),
-            concat!(
-                r#"{"type":"user","uuid":"u-early","timestamp":"2026-11-20T10:00:00.000Z","message":{"role":"user","content":"earlier ask"}}"#,
-                "\n",
-                r#"{"type":"assistant","uuid":"a-1","timestamp":"2026-11-20T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
-                "\n",
-                r#"{"type":"user","uuid":"u-ruling","timestamp":"2026-11-20T10:01:00.000Z","message":{"role":"user","content":"the docs gate reads the #NNN form"}}"#,
-                "\n",
-            ),
-        )
-        .expect("writes");
-        let _config =
-            crate::claims::EnvVarGuard::set("CLAUDE_CONFIG_DIR", config.path().to_str().unwrap());
-        let mut data = json!({
-            "decision_id": "d-prov0001",
-            "subject": "x-provnode",
-            "decided_by": "4d2c3d68",
-            "authority_source": "agent",
-        });
-        apply_session_provenance(&mut data, DecideIdentity::Seeded(session, "claude"));
-        let sp = data
-            .pointer("/session_provenance")
-            .expect("the row carries session provenance");
-        assert_eq!(sp["session_id"], json!(session));
-        assert_eq!(sp["harness"], json!("claude"));
-        let stored = sp["transcript"].as_str().expect("transcript path stored");
-        assert!(stored.ends_with(&format!("{session}.jsonl")), "{stored}");
-        assert_eq!(sp["turn_id"], json!("u-ruling"));
-        assert_eq!(
-            sp["turn_excerpt"],
-            json!("the docs gate reads the #NNN form")
-        );
-        assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
-    }
-
-    /// An injected identity (the test seam, and any caller with no session)
-    /// records no session provenance: the row reads with the decided_by
-    /// prefix exactly as rows before the field always did.
-    #[test]
-    fn an_injected_identity_records_no_session_provenance() {
-        let env = DoorEnv::new();
-        crate::paths::pin_test_claims_root(env.0.path());
-        let argv = [
-            "x-provold",
-            "Record the ruling",
-            "--authority",
-            "agent",
-            "--why",
-            "provenance test",
-        ];
-        let code = decide_door_write(decide_argv(&argv), DecideIdentity::Forced(Some("cl-prov1")));
-        assert_eq!(code, 0);
-        let (rows, _) = crate::law_match::all_decision_rows().expect("rows");
-        let row = rows
-            .iter()
-            .find(|r| decision_row_str(r, "subject") == "x-provold")
-            .expect("the row landed");
-        assert!(
-            row.pointer("/session_provenance").is_none(),
-            "an injected identity pins no session: {row}"
-        );
-    }
-}
+#[path = "decide_door_tests.rs"]
+mod tests;

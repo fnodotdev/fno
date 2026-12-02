@@ -192,6 +192,11 @@ pub(super) struct PrInfo {
     /// `required_bots: []`). Recorded in loop_check events so the skip is
     /// observable, not silently absent (AC3-UI).
     pub(super) review_skipped: bool,
+    /// The person gate (review.human = always) is owed and no fresh
+    /// non-author approval is at the head: the block reason names it, so a
+    /// session blocked on the gate reads the person sentence instead of the
+    /// generic config lecture. False on every default/early-return shape.
+    pub(super) human_approval_owed: bool,
     /// Configured `config.review.reviewers` with no head-pinned attestation.
     /// The sole failing term whenever the login gate is vacuous, and the reason
     /// the block message can name real local work instead of an absent bot.
@@ -303,7 +308,7 @@ pub(super) fn manifest_node_pr_target(
     // fail-opens to the ambient origin's branch-resolved read: the session's
     // own repo. A first-class docs session's row carries no such note, so
     // its pin is untouched.
-    rows.retain(|(_, _, _, _, note)| !note.is_some_and(|n| n.trim().eq_ignore_ascii_case("docs")));
+    rows.retain(|(_, _, _, _, note)| !crate::backlog::merge_evidence::note_is_docs(*note));
     // Newest first, then a stable pass that lifts non-terminal rows above
     // stamped ones. The stamps ride the writers' own spelling, which is
     // lowercase today but GitHub-adjacent prose elsewhere, so the compare is
@@ -519,6 +524,18 @@ pub(super) fn live_fixes_pr(
     pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string())
 }
 
+/// The person-gate satisfier over the in-hand coverage verdicts
+/// (review.human = always): a fresh non-author human approval. Mirrors the
+/// classify contract it reads: `verdict == Reviewed` already encodes
+/// freshness at the head, and the author's own approval (or an unreadable PR
+/// author, which asserts the same) never satisfies.
+fn human_approval_at_head(coverage: &CoverageReport, human_required: bool) -> bool {
+    !human_required
+        || coverage.verdicts.iter().any(|v| {
+            v.human_approval && !v.author_approval && v.verdict == CoverageVerdict::Reviewed
+        })
+}
+
 /// The newest open or merged search hit, other than the closed PR, whose
 /// `Fixes` line names the node. A merely mentioned node never binds.
 pub(super) fn pick_live_fixes_pr(found: &Value, node_id: &str, closed: i64) -> Option<i64> {
@@ -566,6 +583,12 @@ pub(super) fn read_pr_info(
     pr_selector: Option<&str>,
     prefetched_pr_json: Option<Value>,
     github_approval_satisfies: bool,
+    // config.review.human = always: a person's GitHub approval is owed at the
+    // head. Keeps the external review read on (the human axis populates only
+    // from review objects, so a skipped read would hold the gate forever with
+    // no named cause) and ANDs the satisfier into the loop's reviewed
+    // conjunct, so DonePRGreen cannot fire while pr status reads not ready.
+    human_required: bool,
     max_rounds: i64,
     // The resolved `review.carry_interdiff_lines` (law d-608344c1): how many
     // interdiff lines a rebase or fix may add and still carry an attestation.
@@ -873,7 +896,7 @@ pub(super) fn read_pr_info(
     // (fixes a fail-open the sigma review caught). `reviewers` is empty for
     // every pre- config, so `reviewers_all_attested` is vacuously true
     // there and this changes nothing for them.
-    let login_gate_active = !required_bots.is_empty() || optional_lane_configured;
+    let login_gate_active = !required_bots.is_empty() || optional_lane_configured || human_required;
     let login_skipped = no_external || !login_gate_active;
     // One scan feeds both the gate and its explanation, so the two cannot
     // disagree the way the decision and the message did on PR #618.
@@ -942,6 +965,11 @@ pub(super) fn read_pr_info(
                 github_approval_satisfies,
             );
             demote_unmeasured_coverage(&mut coverage.coverage, &resolver);
+            // stamp the reviewer-count floor right after
+            // classification so the report, its event, and the merge gate
+            // read one verdict - on the initial classify AND the
+            // budget-refresh re-classify below.
+            super::review_count::apply_min_reviewers_floor(&mut coverage, cwd, Some(tiling));
             // Locked Decision 1: the pass condition is disposition-complete.
             // Non-terminal blocking findings withhold `reviewed` here exactly as
             // the Python merge gate refuses on them - below the cap only.
@@ -1032,7 +1060,9 @@ pub(super) fn read_pr_info(
         }
         (
             "none".to_string(),
-            reviewers_ok && !blockers_withhold(&blockers, tiling.rounds_exhausted),
+            reviewers_ok
+                && human_approval_at_head(&coverage, human_required)
+                && !blockers_withhold(&blockers, tiling.rounds_exhausted),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -1125,6 +1155,18 @@ pub(super) fn read_pr_info(
                 findings_bots.push(b.clone());
             }
         }
+        // The lane identities whose review output always gates:
+        // a peer or bot-mirror login configured under review.* posts its
+        // findings on real PR threads, so its root comments collect with a
+        // `comment` severity when no badge parses.
+        let lane_identities: Vec<String> = ["peer_identity", "bot_identity"]
+            .iter()
+            .filter_map(|key| {
+                crate::agents_config::config_value_deep(cwd, &["review", key])
+                    .and_then(|v| v.as_str().map(str::to_string))
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
 
         // Read 4: inline review comments (NEW in step 2). Codex's P1s land on
         // the /pulls/N/comments REST endpoint, which `gh pr view --json
@@ -1163,12 +1205,29 @@ pub(super) fn read_pr_info(
         }
 
         // Commit timestamps feed the commit-after arm of "addressed". Only
-        // fetched when a blocking candidate could exist (cheap pre-scan).
-        let has_blocking_candidate = inline_comments.iter().any(|c| {
-            c.get("in_reply_to_id").and_then(|v| v.as_i64()).is_none()
-                && blocking_severity(c.get("body").and_then(|v| v.as_str()).unwrap_or("")).is_some()
+        // fetched when a finding candidate could exist (cheap pre-scan) -
+        // a badge finding from the bot union, a lane identity, or a human
+        // reviewer (widening; the bots-only blocking scan could miss
+        // a human finding's commit arm entirely).
+        let has_finding_candidate = inline_comments.iter().any(|c| {
+            if c.get("in_reply_to_id").and_then(|v| v.as_i64()).is_some() {
+                return false;
+            }
+            let login = c
+                .pointer("/user/login")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let body = c.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            finding_severity(body).is_some()
+                || is_lane_identity(login, &lane_identities)
+                || is_human_reviewer(
+                    login,
+                    &findings_bots,
+                    pr_author.as_deref(),
+                    &lane_identities,
+                )
         });
-        let commit_dates: Vec<String> = if has_blocking_candidate {
+        let commit_dates: Vec<String> = if has_finding_candidate {
             // Commit timestamps ride the REST commits endpoint, Read 4's
             // shape, not `pr view --json commits`: the gh shape is a
             // GraphQL read, and a drained GraphQL bucket must not park a
@@ -1220,6 +1279,8 @@ pub(super) fn read_pr_info(
             &commit_dates,
             &findings_bots,
             external_reviewers,
+            pr_author.as_deref(),
+            &lane_identities,
         );
 
         // Read 4's newest comment timestamp joins the activity timestamp so
@@ -1300,18 +1361,21 @@ pub(super) fn read_pr_info(
         );
         demote_unmeasured_coverage(&mut coverage.coverage, &resolver);
         mark_owed_verdicts(&mut coverage, required_bots);
+        super::review_count::apply_min_reviewers_floor(&mut coverage, cwd, Some(&tiling));
         let local_recovery = local_recovery_from_refusal(
             &info.reviewer_refused,
             &info.missing_bots,
             &info.stale_bots,
             &coverage,
         );
-        // Locked Decision 1, same conjunct as the solo lane arm: the pass
-        // condition is disposition-complete, withheld below the cap only.
+        // Locked Decision 1, same conjunct as the skip arm's shared satisfier
+        // (`human_approval_at_head`): the pass condition is
+        // disposition-complete, withheld below the cap only.
         let blockers = disposition_blockers(&events_text, &head_branch, head_sha);
         let reviewed = (info.all_required_passed() || local_recovery || tiling.rounds_exhausted)
             && unaddressed.is_empty()
             && reviewers_ok
+            && human_approval_at_head(&coverage, human_required)
             && !blockers_withhold(&blockers, tiling.rounds_exhausted);
         (
             activity_ts,
@@ -1398,6 +1462,7 @@ pub(super) fn read_pr_info(
     } else {
         None
     };
+    let human_approval_owed = !human_approval_at_head(&coverage, human_required);
     Ok(PrInfo {
         range_tiling: tiling,
         state,
@@ -1427,6 +1492,7 @@ pub(super) fn read_pr_info(
         malformed_attestations,
         posture: posture_v,
         coverage,
+        human_approval_owed,
     })
 }
 

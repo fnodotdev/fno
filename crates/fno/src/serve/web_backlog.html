@@ -102,6 +102,9 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .actrow button:disabled { opacity: .45; cursor: default; }
 .actnote { color: var(--yellow); font-size: 11px; min-height: 14px; overflow-wrap: anywhere; }
 .actnote:empty { display: none; }
+dialog.confirm { background: var(--mantle); color: var(--text); border: 1px solid var(--surface1); border-radius: 0; padding: 12px 16px; max-width: min(560px, calc(100vw - 32px)); }
+dialog.confirm::backdrop { background: rgba(0, 0, 0, .5); }
+dialog.confirm .actrow span:last-child { overflow-wrap: anywhere; }
 .pre { margin: 4px 0 0; padding: 6px 8px; background: var(--base); border: 1px solid var(--surface0); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; max-height: 260px; overflow-y: auto; }
 .links { display: flex; flex-direction: column; align-items: stretch; gap: 3px; }
 .linkbtn { font-size: 11px; text-align: left; cursor: pointer; background: var(--base); color: var(--text); border: 1px solid var(--surface0); border-radius: 0; padding: 3px 8px; overflow-wrap: anywhere; }
@@ -672,7 +675,19 @@ function looksNodeId(s) {
   if (i < 1) return false;
   const head = s.slice(0, i), tail = s.slice(i + 1);
   if (!/^[a-z][a-z0-9]{0,7}$/.test(head)) return false;
-  return /^[0-9a-f]{4,8}$/.test(tail);
+  if (/^[0-9a-f]{4,8}$/.test(tail)) return true;
+  // A sequential board reads its own prefix's digit tails; hex boards
+  // keep refusing them (idFacts below carries the mode).
+  return idSeq.seq && head === idSeq.prefix && /^[1-9][0-9]{0,6}$/.test(tail);
+}
+// The board's id mode: sequential boards mint <prefix>-<n> ids, and the
+// grammar reads them only there. Snapshot boards carry the facts inline;
+// served boards read them from the same model fetch that brings the
+// search keys. Hex is the default on any absence.
+const idSeq = { seq: false, prefix: "" };
+function setIdSeq(sequential, prefix) {
+  idSeq.seq = sequential === true;
+  idSeq.prefix = String(prefix || "").replace(/-$/, "");
 }
 function isUuid(s) {
   const parts = s.split("-");
@@ -909,7 +924,9 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   const nav = document.querySelector("nav.fno-nav");
   const base = nav && nav.dataset.base ? nav.dataset.base : "/";
   const initial = new URLSearchParams(location.search);
-  const t = initial.get("t") || "";
+  // The nav script took the token into this tab's storage. A board-render
+  // snapshot has no nav script and reads "".
+  const t = window.fnoToken ? window.fnoToken() : "";
   // The snapshot payload, when the page was written by `fno board-render`:
   // the page then runs entirely from the embedded data, no fetch, no poll,
   // no write controls. A malformed payload says so instead of a blank page.
@@ -1006,6 +1023,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   // The grammar's key table: embedded in a snapshot, fetched once (keys=1)
   // from the model route when served.
   let searchKeys = null;
+  if (SNAPSHOT) setIdSeq(snap.id_sequential, snap.id_prefix);
   if (SNAPSHOT) searchKeys = snap.search_keys || null;
   if (!SNAPSHOT && !searchKeys) {
     const p = new URLSearchParams();
@@ -1018,6 +1036,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       })
       .then((j) => {
         if (!j || !j.search_keys) throw new Error("the answer has no search keys");
+        setIdSeq(j.id_sequential, j.id_prefix);
         searchKeys = j.search_keys;
         reparse();
         drawSearchError();
@@ -1161,7 +1180,6 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   function syncUrl() {
     if (SNAPSHOT) return;
     const p = filterParams(new URLSearchParams());
-    if (t) p.set("t", t);
     if (openId) p.set("node", openId);
     history.replaceState(null, "", location.pathname + "?" + p.toString());
     savePrefs();
@@ -1952,6 +1970,9 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       const v = JSON.parse(text);
       ok = resp.ok && v.ok !== false;
       notice = v.notice || text;
+      // A launch names its result; an unknown one is never retried here.
+      const said = { launched: "Started", refused: "Refused", unknown: "Unknown, not retried" }[v.state];
+      if (said) notice = said + ": " + notice + (v.name ? " (session " + v.name + ")" : "");
     } catch { /* quiet-ok: a plain-text answer is the notice as it stands */ }
     lastAct = { id: body.id, text: (resp.ok ? "" : resp.status + ": ") + notice };
     showActLine(lastAct.text);
@@ -1967,6 +1988,48 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     const line = document.getElementById("actnote");
     if (!line) return;
     line.textContent = text;
+  }
+  // A launch starts nothing until the person reads what will run and where.
+  // Cancel holds focus and Escape cancels; one confirm sends one POST. Text
+  // loses control and bidi override characters, so a title cannot disguise
+  // the command.
+  const plainText = (s) => String(s == null ? "unknown" : s)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  function confirmLaunch(kind, view) {
+    const card = view.card || {};
+    const dlg = document.createElement("dialog");
+    dlg.className = "confirm";
+    const h = document.createElement("h3");
+    h.textContent = "Start a session?";
+    dlg.appendChild(h);
+    for (const [k, v] of [["title", card.title], ["id", card.id], ["origin", view.origin],
+      ["project", card.project], ["folder", view.cwd], ["command", "/fno:" + kind + " " + card.id],
+      ["machine", document.body.dataset.machine]]) {
+      const row = document.createElement("div");
+      row.className = "actrow";
+      const l = document.createElement("span");
+      l.className = "albl";
+      l.textContent = k;
+      const val = document.createElement("span");
+      val.textContent = plainText(v);
+      row.append(l, val);
+      dlg.appendChild(row);
+    }
+    const cancel = document.createElement("button");
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => dlg.close());
+    const go = document.createElement("button");
+    go.textContent = "Start";
+    go.dataset.fno = "launch_confirm";
+    go.addEventListener("click", () => { dlg.close(); act({ act: kind, id: card.id }); }, { once: true });
+    const row = document.createElement("div");
+    row.className = "actrow";
+    row.append(cancel, go);
+    dlg.appendChild(row);
+    dlg.addEventListener("close", () => dlg.remove());
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    cancel.focus();
   }
   // Open a node: fetch its answer and draw the panel. A non-200 or a failed
   // read names the status and the response text; the panel never goes blank.
@@ -2138,7 +2201,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       b.textContent = kind === "blueprint" ? "blueprint" : "launch target";
       b.setAttribute("data-act", "1");
       b.dataset.fno = "launch";
-      b.addEventListener("click", () => act({ act: kind, id: card.id }));
+      b.addEventListener("click", () => confirmLaunch(kind, view));
       if (busy) {
         b.disabled = true;
         blabel.title = "already being worked; open its session instead";
@@ -2289,9 +2352,10 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       sline.appendChild(sid);
       if (os.pane != null && !SNAPSHOT) {
         const live = document.createElement("a");
-        live.href = base + "?t=" + encodeURIComponent(t) + "&pane=" + encodeURIComponent(os.pane);
+        live.href = base + "?pane=" + encodeURIComponent(os.pane);
         live.target = "_blank";
         live.rel = "noopener";
+        if (window.fnoOpen) window.fnoOpen(live);
         live.textContent = "Open live";
         sline.appendChild(live);
       } else if (os.command) {
@@ -2340,6 +2404,12 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       panelBody.appendChild(pg);
     }
     if (canWrite) renderActs(view);
+    else if (!SNAPSHOT && document.body.dataset.writeOff) {
+      const off = document.createElement("div");
+      off.className = "actwhy";
+      off.textContent = "acts are off here: " + document.body.dataset.writeOff;
+      panelBody.appendChild(off);
+    }
     if (view.details !== null && view.details !== undefined) {
       const dg = document.createElement("div");
       dg.className = "pgroup";
@@ -2599,7 +2669,8 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     }
     if (resp.status === 401) {
       stopPoll();
-      showNoteLine("token rejected; open the URL the bridge printed");
+      if (window.fnoTokenRejected) window.fnoTokenRejected();
+      showNoteLine((t ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed");
       return;
     }
     if (resp.status === 400) {

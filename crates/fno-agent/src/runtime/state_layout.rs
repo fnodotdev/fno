@@ -6,9 +6,11 @@
 //!
 //! `place` is read-old-as-fallback: a migrated root reads the new path, an
 //! unmigrated root keeps reading the legacy one, a fresh install gets the
-//! new path. Nothing here ever deletes data: the only deletion is an empty
-//! legacy lock file after its data file moved and a non-blocking flock
-//! succeeds, and every conflict parks into `backups/state-root-migration/`.
+//! new path. Nothing here ever deletes data: the lawful deletions are an
+//! emptied lock after its data moved, an emptied shell, and a page the
+//! daemon rebuilds. Every conflict parks into `backups/state-root-migration/`.
+//! A dry run writes nothing. An apply records each step in its stamp's
+//! `manifest.json`, and a reverse holds (`state_layout_undo`).
 //! The `sqlite` kind moves through a backup-API protocol in a later wave;
 //! until that lands the migrate pass reports those rows pending.
 //!
@@ -20,6 +22,14 @@
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use crate::state_layout_move::{ensure_dir_like, move_path, occupied};
+use crate::state_layout_undo::{Action, Holds};
+
+pub use crate::state_layout_home::{cache_dir, home_of, logs_dir};
+
+/// The step record an apply writes into its stamp.
+pub(crate) const MANIFEST_NAME: &str = "manifest.json";
 
 /// The shipped layout table, vendored beside this module: a `cargo package`
 /// tarball carries only crate-root files, so the repo's `docs/` copy cannot
@@ -39,6 +49,7 @@ pub enum Kind {
     Lock,
     Park,
     Dir,
+    Keep,
 }
 
 impl Kind {
@@ -53,6 +64,7 @@ impl Kind {
             "lock" => Self::Lock,
             "park" => Self::Park,
             "dir" => Self::Dir,
+            "keep" => Self::Keep,
             _ => return None,
         })
     }
@@ -123,7 +135,7 @@ pub fn parse_table(tsv: &str) -> Result<Vec<Row>, String> {
 
 /// The shipped rows, parsed once. A malformed shipped table panics loud
 /// rather than resolving guessed paths; the unit tests keep that unreachable.
-pub fn rows() -> &'static [Row] {
+fn all_rows() -> &'static [Row] {
     static ROWS: OnceLock<&'static [Row]> = OnceLock::new();
     *ROWS.get_or_init(|| {
         let parsed = parse_table(LAYOUT_TSV).unwrap_or_else(|e| panic!("{e}"));
@@ -131,57 +143,42 @@ pub fn rows() -> &'static [Row] {
     })
 }
 
+/// The rows the resolvers and the mover read. A keep row names a top-level
+/// entry that stays where it is, so neither ever sees one.
+pub fn rows() -> &'static [Row] {
+    static MOVING: OnceLock<&'static [Row]> = OnceLock::new();
+    *MOVING.get_or_init(|| {
+        let moving: Vec<Row> = all_rows()
+            .iter()
+            .filter(|r| r.kind != Kind::Keep)
+            .cloned()
+            .collect();
+        Box::leak(moving.into_boxed_slice())
+    })
+}
+
+/// Whether `name` may sit at the top level of a state root: a keep row
+/// carries it, by name or by glob. This is the one closed set.
+pub fn is_kept(name: &str) -> bool {
+    all_rows()
+        .iter()
+        .filter(|r| r.kind == Kind::Keep)
+        .any(|r| crate::state_root_drift::glob_match(&r.legacy, name))
+}
+
+/// Whether any row carries `name` at the top level: kept, or owed a move or
+/// a park. A name this answers false for is one fno never declared.
+pub fn is_carried(name: &str) -> bool {
+    is_kept(name)
+        || rows().iter().any(|r| {
+            crate::state_root_drift::glob_match(&r.legacy, name)
+                || r.new.split('/').next() == Some(name)
+        })
+}
+
 pub fn find(legacy_name: &str) -> Option<&'static Row> {
     rows().iter().find(|r| r.legacy == legacy_name)
 }
-
-/// The ruled top-level categories (d-c74fda50, 2026-10-16) plus `backups`,
-/// the park base every stamp lands under. A row naming any other first
-/// segment mints a top-level folder in every state root; the closed-set
-/// test refuses it.
-pub const APPROVED_TOP_LEVEL: &[&str] = &[
-    "agents", "backups", "cache", "db", "install", "logs", "mux", "spaces", "state",
-];
-
-/// The folders a `dir` row may carry: the ruled fold set. `sessions` is
-/// absent (it parks; it does not fold) and `worktrees` is absent (the ruled
-/// relocation changes the allocation default to `spaces/worktrees` only;
-/// live checkouts never move). A new name here is a new top-level folder on every machine.
-pub const FOLD_CANDIDATES: &[&str] = &[
-    "announce-cursors",
-    "attention",
-    "attest",
-    "backups",
-    "bin",
-    "bus",
-    "build-marks",
-    "cargo-build",
-    "chats",
-    "claim-aux",
-    "context-cache",
-    "corrections",
-    "fleet",
-    "flight",
-    "handoffs",
-    "history",
-    "latches",
-    "locks",
-    "mail-escalations",
-    "mail-hold",
-    "migrations",
-    "notice-route",
-    "operator-capture",
-    "pages",
-    "plugin-stage",
-    "postmortems",
-    "push-stamps",
-    "reclaim",
-    "retro-pending",
-    "review-invocations",
-    "route-settings",
-    "saved-sessions",
-    "validity-decks",
-];
 
 /// Fold candidates whose children can be held by an open flock. The mover
 /// will not fold one while a regular-file child's lock is held; the row
@@ -198,15 +195,36 @@ const LOCK_BEARING_FOLDERS: &[&str] = &[
 
 /// Fold candidates that drain instead of folding. A live reader may retain a
 /// child's absolute path, so the mover never renames it. New writes use the
-/// row's destination; cargo-build residue and plugin-stage swap debris have
-/// safe park rules, while live entries stay until their owner drains them.
-const DRAIN_ONLY_FOLDERS: &[&str] = &["cargo-build", "plugin-stage", "route-settings"];
+/// row's destination; cargo-build residue, plugin-stage swap debris and a
+/// route-settings file no writer has touched past the age limit have safe
+/// park rules, while live entries stay until their owner drains them. A
+/// `screens` shot stays until no question row names it.
+const DRAIN_ONLY_FOLDERS: &[&str] = &["cargo-build", "plugin-stage", "route-settings", "screens"];
 pub(crate) const LEGACY_DRAIN_AGE_SECS: u64 = 3 * 24 * 60 * 60;
 
 /// Fold candidates that hold message or journal lines. A clashing child never
 /// parks here: it merges (`state_layout_merge`), and a destination that does
 /// not exist yet takes the whole folder in one rename.
 const MERGE_FOLDERS: &[&str] = &["bus", "chats", "history"];
+
+/// Children a fold leaves at the legacy path, with the holder a pending
+/// reading names. The sealed eval worker's Claude login is a Keychain item
+/// whose service name hashes the config folder's path, so a moved folder
+/// reads a different item and the login is lost.
+const PINNED_CHILDREN: &[(&str, &str, &str)] = &[(
+    "evals",
+    "claude-config",
+    "the sealed eval login is keyed by evals/claude-config's path",
+)];
+
+/// True while the setup wizard's lock names a live process: the wizard
+/// holds its report and answers paths open for the whole run.
+fn wizard_lock_live(sidecar: &Path) -> bool {
+    std::fs::read_to_string(sidecar.join("wizard-lock"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .is_some_and(crate::evals_arm::pid_alive)
+}
 
 /// The anchor's file name. Frozen: the lock, its queue, the keeper socket and
 /// the note journal all derive from it, so an older binary and a newer one
@@ -226,14 +244,16 @@ fn db_twin(p: &Path) -> PathBuf {
 }
 
 /// Where `legacy_name` lives under `root`: the new path when it exists, else
-/// the legacy path when it exists, else the new path (fresh install). The
+/// the legacy path when it exists, else the new path (fresh install). A
+/// `cache/` or `logs/` destination also reads its spelling inside the root.
+/// The
 /// `anchor` kind probes the `.db` twin instead of the virtual json. A name
 /// the table does not carry resolves to `root/<name>` unchanged.
 pub fn place(root: &Path, legacy_name: &str) -> PathBuf {
     let Some(row) = find(legacy_name) else {
         return root.join(legacy_name);
     };
-    let new = root.join(&row.new);
+    let new = home_of(root, &row.new);
     let legacy = root.join(&row.legacy);
     match row.kind {
         Kind::Anchor => {
@@ -246,8 +266,9 @@ pub fn place(root: &Path, legacy_name: &str) -> PathBuf {
             }
         }
         _ => {
-            if new.exists() {
-                new
+            let found = crate::state_layout_home::read_home(root, &row.new);
+            if found.exists() {
+                found
             } else if legacy.exists() {
                 legacy
             } else {
@@ -257,16 +278,23 @@ pub fn place(root: &Path, legacy_name: &str) -> PathBuf {
     }
 }
 
-/// The home of a page named by its pre-fold spelling right under `root`
-/// (`<root>/graph.html` -> `<root>/cache/pages/graph.html`), else `None`.
-/// A render target that still names the old spelling writes the home
-/// instead, so no writer re-creates a file the migration must clear.
+/// Where a writer puts `legacy_name`: its home, always. A writer that took
+/// [`place`]'s fallback would refresh the legacy copy on every write.
+pub fn place_new(root: &Path, legacy_name: &str) -> PathBuf {
+    find(legacy_name).map_or_else(|| root.join(legacy_name), |row| home_of(root, &row.new))
+}
+
+/// The home of a page named by a legacy spelling: right under `root`
+/// (`<root>/graph.html`) or in the root's own cache folder
+/// (`<root>/cache/pages/graph.html`). A render target that still names one
+/// writes the home instead, so no writer re-creates a file the migration
+/// must clear, and no config needs an edit.
 pub fn page_home(root: &Path, path: &Path) -> Option<PathBuf> {
-    if path.parent()? != root {
-        return None;
-    }
-    let row = find(path.file_name()?.to_str()?)?;
-    (row.kind == Kind::Page && row.new != row.legacy).then(|| root.join(&row.new))
+    let name = path.strip_prefix(root).ok()?.to_str()?;
+    let row = rows().iter().find(|row| {
+        row.kind == Kind::Page && row.new != row.legacy && (name == row.legacy || name == row.new)
+    })?;
+    Some(home_of(root, &row.new))
 }
 
 /// Where a ruled folder lives after its fold: the `dir` row's destination,
@@ -278,7 +306,7 @@ pub fn place_dir(root: &Path, name: &str) -> Option<PathBuf> {
     if row.kind != Kind::Dir {
         return None;
     }
-    Some(root.join(&row.new))
+    Some(home_of(root, &row.new))
 }
 
 /// The one-level-down read: `file` at the new dir when it exists, else at
@@ -294,13 +322,33 @@ pub fn place_in(root: &Path, name: &str, file: &str) -> PathBuf {
     }
     if let Some(row) = find(name) {
         if row.kind == Kind::Dir && row.legacy != row.new {
-            let legacy_file = root.join(&row.legacy).join(file);
-            if legacy_file.exists() {
-                return legacy_file;
+            for dir in [&row.new, &row.legacy] {
+                let older = root.join(dir).join(file);
+                if older.exists() {
+                    return older;
+                }
             }
         }
     }
     new_file
+}
+
+/// The write path of a cache file that is read and rewritten in place (a
+/// cursor file): the home, seeded once from a legacy copy.
+pub(crate) fn adopt(root: &Path, name: &str, file: &str) -> PathBuf {
+    let home = place_dir(root, name)
+        .unwrap_or_else(|| root.join(name))
+        .join(file);
+    let found = place_in(root, name, file);
+    if found != home {
+        let seeded = std::fs::read_to_string(&found)
+            .map_err(|e| e.to_string())
+            .and_then(|text| crate::rundown::write_atomic(&home, &text));
+        if let Err(e) = seeded {
+            eprintln!("state-root: {} starts empty ({e})", home.display());
+        }
+    }
+    home
 }
 
 /// The folder read for listers (cursors, latches, tickets): the children of
@@ -310,7 +358,11 @@ pub fn list_dir_children(root: &Path, name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let new_dir = place_dir(root, name).unwrap_or_else(|| root.join(name));
     let mut seen: Vec<String> = Vec::new();
-    for dir in [Some(new_dir), legacy_dir_of(root, name)] {
+    let inside = find(name)
+        .filter(|row| row.kind == Kind::Dir)
+        .map(|row| root.join(&row.new))
+        .filter(|dir| *dir != new_dir);
+    for dir in [Some(new_dir), inside, legacy_dir_of(root, name)] {
         let Some(dir) = dir else { continue };
         let Ok(children) = std::fs::read_dir(&dir) else {
             continue;
@@ -351,6 +403,8 @@ pub enum Status {
     Parked,
     Deleted,
     Absent,
+    /// A reverse put it back and recorded a hold. A forward pass leaves it.
+    Held,
     Pending(String),
     Refused(String),
 }
@@ -363,6 +417,7 @@ impl Status {
             Status::Parked => "parked",
             Status::Deleted => "deleted",
             Status::Absent => "absent",
+            Status::Held => "held",
             Status::Pending(_) => "pending",
             Status::Refused(_) => "refused",
         }
@@ -415,358 +470,142 @@ impl Receipt {
 
     pub fn summary(&self) -> String {
         format!(
-            "{} moved, {} merged, {} parked, {} deleted, {} pending, {} refused, {} absent",
+            "{} moved, {} merged, {} parked, {} deleted, {} pending, {} refused, {} held, {} absent",
             self.count_matching(|s| matches!(s, Status::Moved)),
             self.count_matching(|s| matches!(s, Status::Merged)),
             self.count_matching(|s| matches!(s, Status::Parked)),
             self.count_matching(|s| matches!(s, Status::Deleted)),
             self.pending_count(),
             self.refused_count(),
+            self.count_matching(|s| matches!(s, Status::Held)),
             self.count_matching(|s| matches!(s, Status::Absent)),
         )
+    }
+
+    /// The reclaim note: the counts, then which entries wait and why. A
+    /// count alone cannot say which folder sat refused for a month.
+    pub fn note(&self) -> String {
+        const SHOWN: usize = 12;
+        let mut note = self.summary();
+        for word in ["pending", "refused", "held"] {
+            let named: Vec<String> = self
+                .entries
+                .iter()
+                .filter(|e| e.status.word() == word)
+                .map(|e| match e.status.detail() {
+                    Some(why) => format!("{} ({why})", e.legacy),
+                    None => e.legacy.clone(),
+                })
+                .collect();
+            if named.is_empty() {
+                continue;
+            }
+            let shown: Vec<&str> = named.iter().take(SHOWN).map(String::as_str).collect();
+            let shown = shown.join(", ");
+            note.push_str(&format!("; {word}: {shown}"));
+            if named.len() > SHOWN {
+                note.push_str(&format!(", and {} more", named.len() - SHOWN));
+            }
+        }
+        note
+    }
+
+    fn extend(&mut self, lane: &str, found: Vec<(String, Status)>) {
+        self.entries
+            .extend(found.into_iter().map(|(name, status)| Entry {
+                legacy: format!("{name} ({lane})"),
+                status,
+            }));
+    }
+}
+
+fn holds_unreadable(error: &crate::state_layout_move::MoveError) -> Entry {
+    Entry {
+        legacy: "layout-hold.json".to_string(),
+        status: Status::Refused(format!("unreadable, so nothing moves: {error}")),
     }
 }
 
 /// One migration pass over the whole table against one state root.
-/// Dry run (default) reports every owed row `pending`; `apply` moves,
-/// merges, parks and deletes per kind. Idempotent: a second apply over a
-/// migrated root reports moved/absent and parks nothing new.
+/// Dry run (default) reports every owed row `pending` and writes nothing;
+/// `apply` moves, merges, parks and deletes per kind. A held name stays.
+/// Idempotent: a second apply over a migrated root moves nothing and writes
+/// no stamp. The class homes resolve through `fno_proto::homes`, the same leg the
+/// front door reads, so no pre-check holds the pass back on a setting one
+/// binary would answer differently.
 pub fn migrate(root: &Path, apply: bool) -> Receipt {
-    let stamp = utc_stamp();
+    let _pass = if apply {
+        crate::state_layout_undo::lock_root(root)
+    } else {
+        None
+    };
     let mut receipt = Receipt::default();
+    let holds = match Holds::load(root) {
+        Ok(holds) => holds,
+        Err(e) => {
+            receipt.entries.push(holds_unreadable(&e));
+            return receipt;
+        }
+    };
+    let stamp = fresh_stamp(root);
     // The sqlite family's deferred verify: stamps parked on earlier passes
     // get their parked copies compared against their recorded counts here.
-    for (name, status) in crate::state_layout_sqlite::verify_sweep(root, &stamp) {
-        receipt.entries.push(Entry {
-            legacy: format!("{name} (verify)"),
-            status,
-        });
-    }
+    receipt.extend(
+        "verify",
+        crate::state_layout_sqlite::verify_sweep(root, &stamp, apply),
+    );
     // A stale writer's reappeared legacy event-family store imports into the
     // published store, then parks. Dry runs skip it.
-    for (name, status) in crate::state_layout_sqlite::straggler_import(root, &stamp, apply) {
-        receipt.entries.push(Entry {
-            legacy: format!("{name} (straggler)"),
-            status,
-        });
-    }
+    receipt.extend(
+        "straggler",
+        crate::state_layout_sqlite::straggler_import(root, &stamp, apply, &holds),
+    );
     // The retired root journal family: a reappeared `events.jsonl*` imports
     // once and parks whole, and the receipt row carries `repeat: true`.
-    for (name, status) in crate::state_layout_sqlite::journal_retire(root, &stamp, apply) {
-        receipt.entries.push(Entry {
-            legacy: format!("{name} (journal)"),
-            status,
-        });
-    }
+    receipt.extend(
+        "journal",
+        crate::state_layout_sqlite::journal_retire(root, &stamp, apply, &holds),
+    );
     // The ledger history imports once into the store: a pass ahead of the
     // carrier's deployment refuses by name, an imported root is silent.
-    for (name, status) in crate::run_import::ledger_history_import(root, &stamp, apply) {
-        receipt.entries.push(Entry {
-            legacy: format!("{name} (run-history)"),
-            status,
-        });
-    }
-    for entry in migrate_rows(root, rows(), apply, &stamp) {
-        receipt.entries.push(entry);
-    }
-    for entry in park_nested_duplicates(root, apply, &stamp) {
-        receipt.entries.push(entry);
-    }
-    for (name, status) in migrate_cache_class(root, &stamp, apply) {
-        receipt.entries.push(Entry {
-            legacy: format!("{name} (cache-class)"),
-            status,
-        });
-    }
-    for (name, status) in move_logs_class(root, &stamp, apply) {
-        receipt.entries.push(Entry {
-            legacy: format!("{name} (logs-class)"),
-            status,
-        });
-    }
+    receipt.extend(
+        "run-history",
+        crate::run_import::ledger_history_import(root, &stamp, apply),
+    );
     receipt
-}
-
-/// The quiet window a cache child must sit inside before the class move
-/// may rename it: a live cargo build under `cache/cargo-build` holds
-/// absolute paths into the tree, and a parent rename re-points the names a
-/// later artifact write resolves. Six hours, the same shape the build-dir
-/// lanes use for their fresh window.
-const CACHE_CLASS_QUIET_SECS: u64 = 6 * 3600;
-
-/// Move every child of `<state_root>/cache` to the OS cache dir, once:
-/// rename on the same volume, copy-plus-delete across devices, a child the
-/// destination already holds parks under the stamp's backup dir. A child
-/// touched inside the quiet window is refused this pass and picked up by
-/// the next one; the stamp under `state/` lands only when the folder
-/// drained, so a crashed pass retries. Dry runs report `would-move`
-/// pendings and write nothing.
-
-/// What the pass books for one cache child, beside its receipt status.
-enum CacheBook {
-    Moved,
-    Parked,
-    Held,
-    None,
-}
-
-/// One cache child's move: the conflict park, the file rename, the
-/// quiet-window hold, and the whole-dir move. Returns the receipt status
-/// plus the counter the caller books. A dry run answers a pending status
-/// and touches nothing.
-fn move_cache_child(
-    name: &str,
-    from: &Path,
-    dest: &Path,
-    park_base: &Path,
-    cache_dir: &Path,
-    apply: bool,
-) -> (Status, CacheBook) {
-    if dest.exists() {
-        // The destination holds different content: park the legacy copy
-        // rather than clobber it, the layout mover's conflict rule.
-        let park = park_base.join(format!("cache-{name}"));
-        if apply {
-            if std::fs::create_dir_all(park.parent().unwrap_or(park.as_path())).is_ok()
-                && std::fs::rename(from, &park).is_ok()
-            {
-                return (Status::Parked, CacheBook::Parked);
-            }
-            return (
-                Status::Refused("park-rename-failed".to_string()),
-                CacheBook::None,
-            );
-        }
-        return (
-            Status::Pending(format!("would park into {}", park.display())),
-            CacheBook::None,
-        );
-    }
-    if !from.is_dir() {
-        // Small files (a stamp, a lock) carry no live writer.
-        if apply {
-            if std::fs::create_dir_all(cache_dir).is_ok() && std::fs::rename(from, dest).is_ok() {
-                return (Status::Moved, CacheBook::Moved);
-            }
-            return (
-                Status::Refused("file-rename-failed".to_string()),
-                CacheBook::None,
-            );
-        }
-        return (
-            Status::Pending("would move (file)".to_string()),
-            CacheBook::None,
-        );
-    }
-    // Depth 4 reaches a live build's deps dir; depth 2 read only the
-    // profile and hash levels and renamed trees under running builds.
-    let quiet = newest_mtime_within(from, 4)
-        .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
-        .map(|age| age.as_secs())
-        .unwrap_or(u64::MAX);
-    if quiet < CACHE_CLASS_QUIET_SECS {
-        return (
-            Status::Refused(format!("quiet {}s < {}s", quiet, CACHE_CLASS_QUIET_SECS)),
-            CacheBook::Held,
-        );
-    }
-    if apply {
-        if std::fs::create_dir_all(cache_dir).is_ok() && move_dir(from, dest) {
-            return (Status::Moved, CacheBook::Moved);
-        }
-        return (Status::Refused("move-failed".to_string()), CacheBook::None);
-    }
-    (Status::Pending("would move".to_string()), CacheBook::None)
-}
-
-fn migrate_cache_class(root: &Path, stamp: &str, apply: bool) -> Vec<(String, Status)> {
-    let mut out = Vec::new();
-    let marker = root.join("state/cache-home-migration.json");
-    if marker.exists() {
-        return out;
-    }
-    let source = root.join("cache");
-    let Ok(children) = std::fs::read_dir(&source) else {
-        // Nothing to move (fresh root, or the folder never existed): the
-        // class is already outside, so stamp the migration done.
-        if apply {
-            let _ = std::fs::create_dir_all(marker.parent().unwrap_or(root));
-            let _ = std::fs::write(
-                &marker,
-                format!("{{\"migrated_at\": \"{stamp}\", \"moved\": 0, \"parked\": 0}}\n"),
-            );
-        }
-        return out;
-    };
-    let cache_dir = crate::paths_cli::cache_home(
-        &std::env::current_dir().unwrap_or_else(|_| root.to_path_buf()),
+        .entries
+        .extend(migrate_rows(root, rows(), apply, &stamp));
+    receipt
+        .entries
+        .extend(park_nested_duplicates(root, apply, &stamp, &holds));
+    receipt.extend(
+        "cache-class",
+        crate::state_layout_class::cache_pass(root, &stamp, apply, &holds),
     );
-    let park_base = root
-        .join("backups")
-        .join("state-root-migration")
-        .join(stamp);
-    let mut moved = 0usize;
-    let mut parked = 0usize;
-    let mut held = 0usize;
-    for child in children.flatten() {
-        let name = child.file_name().to_string_lossy().into_owned();
-        let from = child.path();
-        let dest = cache_dir.join(&name);
-        let (status, booked) = move_cache_child(&name, &from, &dest, &park_base, &cache_dir, apply);
-        match booked {
-            CacheBook::Moved => moved += 1,
-            CacheBook::Parked => parked += 1,
-            CacheBook::Held => held += 1,
-            CacheBook::None => {}
-        }
-        out.push((name, status));
-    }
-    if apply && held == 0 {
-        let _ = std::fs::create_dir_all(marker.parent().unwrap_or(root));
-        let _ = std::fs::write(
-            &marker,
-            format!("{{\"migrated_at\": \"{stamp}\", \"moved\": {moved}, \"parked\": {parked}}}\n"),
-        );
-    }
-    out
-}
-
-/// The logs family: `<state>/logs` moves whole to `state_home()/logs`,
-/// then the legacy spelling becomes a symlink to the new home. The append
-/// fds holding launchd log rows keep writing the renamed inode, and the
-/// writers that spell `<state>/logs` directly keep working through the
-/// link, so no call site rewires. Idempotent on the symlink itself; the
-/// stamp file records the home for `doctor disk`. A destination that
-/// already holds content parks the legacy copy under the stamp's backup
-/// dir, the same conflict rule the cache children follow.
-fn move_logs_class(root: &Path, stamp: &str, apply: bool) -> Vec<(String, Status)> {
-    let mut out = Vec::new();
-    let source = root.join("logs");
-    let Ok(meta) = std::fs::symlink_metadata(&source) else {
-        return out;
-    };
-    if meta.file_type().is_symlink() {
-        return out;
-    }
-    let label = String::from("logs");
-    let dest_root = crate::paths_cli::state_home(
-        &std::env::current_dir().unwrap_or_else(|_| root.to_path_buf()),
+    receipt.extend(
+        "logs-class",
+        crate::state_layout_class::logs_pass(root, &stamp, apply, &holds),
     );
-    let dest = dest_root.join("logs");
-    if !apply {
-        out.push((
-            label,
-            Status::Pending("would move to the state home".to_string()),
-        ));
-        return out;
-    }
-    if std::fs::create_dir_all(&dest_root).is_err() {
-        out.push((
-            label,
-            Status::Refused("state-home-create-failed".to_string()),
-        ));
-        return out;
-    }
-    if dest.exists() {
-        let park = root
-            .join("backups")
-            .join("state-root-migration")
-            .join(stamp)
-            .join("logs");
-        if std::fs::create_dir_all(&park).is_ok() && move_dir(&source, &park) {
-            out.push((
-                label.clone(),
-                Status::Refused(format!(
-                    "destination held content; parked into {}",
-                    park.display()
-                )),
-            ));
-        } else {
-            out.push((label, Status::Refused("logs-park-failed".to_string())));
-            return out;
-        }
-    } else if !move_dir(&source, &dest) {
-        out.push((label, Status::Refused("logs-move-failed".to_string())));
-        return out;
-    } else {
-        out.push((label.clone(), Status::Moved));
-    }
-    // The legacy spelling keeps resolving for unrewired writers.
-    if std::os::unix::fs::symlink(&dest, &source).is_ok() {
-        let marker = root.join("state/logs-home-migration.json");
-        let _ = std::fs::create_dir_all(marker.parent().unwrap_or(root));
-        let _ = std::fs::write(
-            &marker,
-            format!(
-                "{{\"migrated_at\": \"{stamp}\", \"logs_home\": \"{}\"}}\n",
-                dest.display()
-            ),
-        );
-    } else {
-        out.push((label, Status::Refused("logs-symlink-failed".to_string())));
-    }
-    out
-}
-
-/// Newest mtime within `depth` levels of `dir`.
-fn newest_mtime_within(dir: &Path, depth: u32) -> Option<std::time::SystemTime> {
-    let meta = std::fs::symlink_metadata(dir).ok()?;
-    let mut acc = meta.modified().ok();
-    if depth > 0 {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if let Some(t) = newest_mtime_within(&entry.path(), depth - 1) {
-                    acc = match acc {
-                        Some(cur) if cur >= t => Some(cur),
-                        _ => Some(t),
-                    };
-                }
-            }
-        }
-    }
-    acc
-}
-
-/// Rename `from` to `dest`; across devices, copy the tree then remove the
-/// source. Returns false when either leg fails.
-fn move_dir(from: &Path, dest: &Path) -> bool {
-    if std::fs::rename(from, dest).is_ok() {
-        return true;
-    }
-    if copy_dir(from, dest) {
-        return std::fs::remove_dir_all(from).is_ok();
-    }
-    false
-}
-
-fn copy_dir(from: &Path, dest: &Path) -> bool {
-    if std::fs::create_dir_all(dest).is_err() {
-        return false;
-    }
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let target = dest.join(entry.file_name());
-        let path = entry.path();
-        let ok = if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            copy_dir(&path, &target)
-        } else {
-            std::fs::copy(&path, &target).is_ok()
-        };
-        if !ok {
-            return false;
-        }
-    }
-    true
+    receipt
 }
 
 /// The per-row pass over any table: the shipped rows for `migrate`, a
 /// synthetic table for the tests. Glob and plain park rows need the state
 /// root's own child scan; everything else dispatches on kind.
 fn migrate_rows(root: &Path, table: &[Row], apply: bool, stamp: &str) -> Vec<Entry> {
+    let holds = match Holds::load(root) {
+        Ok(holds) => holds,
+        Err(e) => return vec![holds_unreadable(&e)],
+    };
     let mut out = Vec::new();
     for row in table {
+        if row_held(root, row, &holds) {
+            out.push(Entry {
+                legacy: row.legacy.to_string(),
+                status: Status::Held,
+            });
+            continue;
+        }
         match row.kind {
             // Glob rows: every root entry the pattern matches parks.
             Kind::Park if row.legacy.contains('*') => {
@@ -786,7 +625,9 @@ fn migrate_rows(root: &Path, table: &[Row], apply: bool, stamp: &str) -> Vec<Ent
                     continue;
                 }
                 for name in names {
-                    let status = if apply {
+                    let status = if holds.holds(&name) {
+                        Status::Held
+                    } else if apply {
                         park_entry(root, &stamp, &name)
                     } else {
                         Status::Pending("park (dry run)".to_string())
@@ -822,6 +663,16 @@ fn migrate_rows(root: &Path, table: &[Row], apply: bool, stamp: &str) -> Vec<Ent
     out
 }
 
+/// A held row, or a lock or sidecar whose store is held, with work at the
+/// legacy path.
+fn row_held(root: &Path, row: &Row, holds: &Holds) -> bool {
+    let base = [".lock", "-wal", "-shm"]
+        .iter()
+        .find_map(|suffix| row.legacy.strip_suffix(suffix));
+    let held = holds.holds(&row.legacy) || base.is_some_and(|base| holds.holds(base));
+    held && occupied(&root.join(&row.legacy))
+}
+
 fn migrate_entry(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
     if row.kind == Kind::Lock {
         return migrate_lock(root, row, apply, stamp);
@@ -830,7 +681,7 @@ fn migrate_entry(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
         return migrate_dir(root, row, apply, stamp);
     }
     let legacy = root.join(&row.legacy);
-    let new = root.join(&row.new);
+    let new = home_of(root, &row.new);
     let legacy_exists = legacy.exists();
     let new_exists = new.exists();
     if !legacy_exists && !new_exists {
@@ -861,14 +712,11 @@ fn migrate_entry(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
         Kind::Marker if legacy_exists && new_exists => park_file(root, stamp, &legacy),
         // A page is a render the daemon rebuilds, so the stale copy goes.
         // Parking it filled the backups pile with one page per pass.
-        Kind::Page if legacy_exists && new_exists => drop_page(&legacy),
+        Kind::Page if legacy_exists && new_exists => drop_page(root, stamp, &legacy),
         Kind::Overwrite if legacy_exists && new_exists => {
             let legacy_newer = mtime_of(&legacy) > mtime_of(&new);
             if legacy_newer {
-                if std::fs::rename(&legacy, &new).is_err() {
-                    return Status::Refused("rename over new failed".to_string());
-                }
-                Status::Moved
+                replace_older(root, stamp, &legacy, &new)
             } else {
                 park_file(root, stamp, &legacy)
             }
@@ -877,12 +725,15 @@ fn migrate_entry(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
         // append merge must copy bytes, never re-open through the old name.
         Kind::Append if legacy_exists && new_exists => match append_merge(&legacy, &new) {
             Ok(()) => match park_file(root, stamp, &legacy) {
-                Status::Parked => Status::Merged,
+                Status::Parked => {
+                    crate::state_layout_undo::record(root, stamp, Action::Merged, &legacy, &new);
+                    Status::Merged
+                }
                 other => other,
             },
             Err(e) => Status::Refused(format!("merge failed: {e}")),
         },
-        _ => match move_entry(&legacy, &new) {
+        _ => match crate::state_layout_undo::carry(root, stamp, &legacy, &new) {
             Ok(()) => Status::Moved,
             Err(e) => Status::Refused(format!("refused: {e}")),
         },
@@ -937,7 +788,7 @@ fn migrate_lock(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
             if rc != 0 {
                 return Status::Pending("lock held".to_string());
             }
-            match std::fs::remove_file(&legacy) {
+            match crate::state_layout_undo::remove_file(root, stamp, &legacy) {
                 Ok(()) => Status::Deleted,
                 Err(e) => Status::Refused(format!("refused: {e}")),
             }
@@ -959,8 +810,8 @@ fn migrate_dir(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
     if row.owner == Owner::Mux {
         return Status::Pending("owner mux (the mux server folds it at its start)".to_string());
     }
-    let legacy = root.join(&row.legacy);
-    let new = root.join(&row.new);
+    let legacy = home_of(root, &row.legacy);
+    let new = home_of(root, &row.new);
     if !legacy.exists() {
         return if new.exists() {
             Status::Moved
@@ -972,7 +823,10 @@ fn migrate_dir(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
     // row still names must stay put until its prune. Only the emptied shell
     // goes.
     if DRAIN_ONLY_FOLDERS.contains(&row.legacy.as_str()) {
-        if matches!(row.legacy.as_str(), "cargo-build" | "plugin-stage") {
+        if matches!(
+            row.legacy.as_str(),
+            "cargo-build" | "plugin-stage" | "route-settings"
+        ) {
             let remaining = drain_legacy_children(root, &legacy, stamp, apply);
             if !remaining.is_empty() {
                 return Status::Pending(format!(
@@ -997,7 +851,7 @@ fn migrate_dir(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
         if !emptied {
             return Status::Pending("drains: recorded paths stay until pruned".to_string());
         }
-        return match std::fs::remove_dir(&legacy) {
+        return match crate::state_layout_undo::remove_shell(root, stamp, &legacy) {
             Ok(()) => Status::Moved,
             Err(e) => Status::Refused(format!("refused: {e}")),
         };
@@ -1017,8 +871,11 @@ fn migrate_dir(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
     // every claim-aux child is a dir, so the lock probe never sees a ticket.
     // The fold waits until every child dir is empty; the next daemon-start
     // pass retries.
-    if row.legacy == "claim-aux" && !lane_dirs_empty(&legacy) {
+    if name == "claim-aux" && !lane_dirs_empty(&legacy) {
         return Status::Pending("a waiter holds a ticket".to_string());
+    }
+    if name == "sidecar" && wizard_lock_live(&legacy) {
+        return Status::Pending("wizard-lock names a live setup run".to_string());
     }
     // The probe fds stay open through the fold: a lock another writer takes
     // between the probe and a rename cannot split a child from its holder.
@@ -1035,20 +892,12 @@ fn migrate_dir(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
     // row for this pass with place() still answering the legacy dir. Only
     // the destination's parent is created first; the rename carries every
     // child in one step.
-    if row.legacy == "claim-aux" || row.legacy == "locks" || merges {
-        if row.legacy == "claim-aux" && !lane_dirs_empty(&legacy) {
+    if name == "claim-aux" || name == "locks" || merges {
+        if name == "claim-aux" && !lane_dirs_empty(&legacy) {
             return Status::Pending("a waiter holds a ticket".to_string());
         }
         if !new.exists() {
-            match new.parent() {
-                Some(parent) => {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        return Status::Refused(format!("refused: {e}"));
-                    }
-                }
-                None => return Status::Refused("refused: no destination parent".to_string()),
-            }
-            return match std::fs::rename(&legacy, &new) {
+            return match crate::state_layout_undo::carry(root, stamp, &legacy, &new) {
                 Ok(()) => Status::Moved,
                 Err(e) => Status::Refused(format!("refused: {e}")),
             };
@@ -1066,38 +915,54 @@ fn migrate_dir(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
             };
         }
     }
-    if let Err(e) = std::fs::create_dir_all(&new) {
+    fold_dir_children(root, row, stamp, &legacy, &new)
+}
+
+/// The per-child fold. A clash parks, but a cache clash first waits until
+/// the legacy copy's writer has been quiet.
+fn fold_dir_children(root: &Path, row: &Row, stamp: &str, legacy: &Path, new: &Path) -> Status {
+    if let Err(e) = ensure_dir_like(legacy, new) {
         return Status::Refused(format!("refused: {e}"));
     }
-    let mut moved_any = false;
-    if let Ok(children) = std::fs::read_dir(&legacy) {
-        for child in children.flatten() {
-            let target = new.join(child.file_name());
-            if target.exists() {
-                let status = if is_page_home(root, &target) {
-                    drop_page(&child.path())
-                } else {
-                    park_file(root, stamp, &child.path())
-                };
-                if matches!(status, Status::Parked | Status::Deleted) {
-                    moved_any = true;
-                }
-            } else if std::fs::rename(child.path(), &target).is_ok() {
-                moved_any = true;
+    let children = match std::fs::read_dir(legacy) {
+        Ok(children) => children,
+        Err(e) => return Status::Refused(format!("refused: {e}")),
+    };
+    let cache = row.new.starts_with("cache/") && crate::state_layout_home::is_default_root(root);
+    let (mut moved, mut waiting, mut refused) = (false, None, None);
+    for child in children.flatten() {
+        let from = child.path();
+        let target = new.join(child.file_name());
+        let pinned = PINNED_CHILDREN
+            .iter()
+            .find(|(folder, kid, _)| row.legacy == *folder && child.file_name() == *kid);
+        let status = if let Some((_, _, holder)) = pinned {
+            Status::Pending((*holder).to_string())
+        } else if !occupied(&target) {
+            match crate::state_layout_undo::carry(root, stamp, &from, &target) {
+                Ok(()) => Status::Moved,
+                Err(e) => Status::Refused(format!("refused: {e}")),
             }
+        } else if is_page_home(root, &target) {
+            drop_page(root, stamp, &from)
+        } else if let Some(wait) = cache
+            .then(|| crate::state_layout_class::waits_for_quiet(&from))
+            .flatten()
+        {
+            wait
+        } else {
+            park_file(root, stamp, &from)
+        };
+        match status {
+            Status::Pending(_) => waiting = Some(status),
+            Status::Refused(_) => refused = Some(status),
+            _ => moved = true,
         }
     }
-    let emptied = std::fs::read_dir(&legacy)
-        .map(|mut d| d.next().is_none())
-        .unwrap_or(false);
-    if emptied {
-        std::fs::remove_dir(&legacy).ok();
-    }
-    if moved_any {
-        Status::Moved
-    } else {
-        Status::Absent
-    }
+    crate::state_layout_undo::remove_if_empty(root, stamp, legacy);
+    refused
+        .or(waiting)
+        .unwrap_or(if moved { Status::Moved } else { Status::Absent })
 }
 
 /// Whether `path` is the home a page row names.
@@ -1105,12 +970,12 @@ fn is_page_home(root: &Path, path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .and_then(find)
-        .is_some_and(|row| row.kind == Kind::Page && root.join(&row.new) == path)
+        .is_some_and(|row| row.kind == Kind::Page && home_of(root, &row.new) == path)
 }
 
 /// Remove a stale page copy whose home already holds a render.
-fn drop_page(legacy: &Path) -> Status {
-    match std::fs::remove_file(legacy) {
+fn drop_page(root: &Path, stamp: &str, legacy: &Path) -> Status {
+    match crate::state_layout_undo::remove_file(root, stamp, legacy) {
         Ok(()) => Status::Deleted,
         Err(e) => Status::Refused(format!("refused: {e}")),
     }
@@ -1177,13 +1042,15 @@ fn lane_dirs_empty(dir: &Path) -> bool {
 /// migration writes that folder live (its receipt path derives from the
 /// agents home's parent), so folding it into `migrations/` fights the
 /// writer and re-fills every pass.
-fn park_nested_duplicates(root: &Path, apply: bool, stamp: &str) -> Vec<Entry> {
+fn park_nested_duplicates(root: &Path, apply: bool, stamp: &str, holds: &Holds) -> Vec<Entry> {
     let mut out = Vec::new();
     let backups = root.join("backups");
     if backups.is_dir() {
         for name in glob_matches(&backups, "graph.db.*") {
             let path = backups.join(&name);
-            let status = if apply {
+            let status = if holds.holds(&format!("backups/{name}")) {
+                Status::Held
+            } else if apply {
                 park_file(root, stamp, &path)
             } else {
                 Status::Pending("park backups rotation (dry run)".to_string())
@@ -1197,11 +1064,24 @@ fn park_nested_duplicates(root: &Path, apply: bool, stamp: &str) -> Vec<Entry> {
     out
 }
 
-fn move_entry(legacy: &Path, new: &Path) -> std::io::Result<()> {
-    if let Some(parent) = new.parent() {
-        std::fs::create_dir_all(parent)?;
+/// The legacy copy is newer: the older one keeps a name in the stamp, then
+/// the rename replaces it, so readers never see the path empty.
+fn replace_older(root: &Path, stamp: &str, legacy: &Path, new: &Path) -> Status {
+    let dir = backup_dir(root, stamp);
+    let Some(name) = new.file_name() else {
+        return Status::Refused("refused: no file name".to_string());
+    };
+    let parked = park_target(&dir, name);
+    let replaced = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::hard_link(new, &parked))
+        .and_then(|()| std::fs::rename(legacy, new));
+    if let Err(e) = replaced {
+        // Either copy of the older bytes is whole; the extra name is harmless.
+        return Status::Refused(format!("rename over new failed: {e}"));
     }
-    std::fs::rename(legacy, new)
+    crate::state_layout_undo::record(root, stamp, Action::Parked, new, &parked);
+    crate::state_layout_undo::record(root, stamp, Action::Moved, legacy, new);
+    Status::Moved
 }
 
 /// Legacy bytes then new bytes, through a tmp file in the new folder, fsync,
@@ -1249,6 +1129,15 @@ fn drain_legacy_children(root: &Path, legacy: &Path, stamp: &str, apply: bool) -
         let park_reason = match folder {
             "cargo-build" => match quiet_untagged_tree(&path, now) {
                 Ok(true) => Some("untagged cargo residue quiet past the age limit"),
+                Ok(false) => None,
+                Err(reason) => {
+                    eprintln!("state-root drain: kept {} ({reason})", path.display());
+                    remaining.push(name);
+                    continue;
+                }
+            },
+            "route-settings" if path.is_file() => match quiet_tree(&path, now) {
+                Ok(true) => Some("route-settings file quiet past the age limit"),
                 Ok(false) => None,
                 Err(reason) => {
                     eprintln!("state-root drain: kept {} ({reason})", path.display());
@@ -1348,7 +1237,7 @@ fn quiet_tree(path: &Path, now: std::time::SystemTime) -> Result<bool, &'static 
 }
 
 /// The run's backup folder: `backups/state-root-migration/<utc stamp>/`.
-fn backup_dir(root: &Path, stamp: &str) -> PathBuf {
+pub(crate) fn backup_dir(root: &Path, stamp: &str) -> PathBuf {
     root.join("backups")
         .join("state-root-migration")
         .join(stamp)
@@ -1370,28 +1259,35 @@ pub(crate) fn park_file_at(root: &Path, stamp: &str, legacy: &Path) -> Result<Pa
     let Some(name) = legacy.file_name() else {
         return Err("refused: no file name".to_string());
     };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return Err(format!("refused: {e}"));
+    let target = park_target(&dir, name);
+    match move_path(legacy, &target) {
+        Ok(()) => {
+            crate::state_layout_undo::record(root, stamp, Action::Parked, legacy, &target);
+            Ok(target)
+        }
+        Err(e) => {
+            // A failed park leaves no empty stamp behind.
+            std::fs::remove_dir(&dir).ok();
+            Err(format!("refused: {e}"))
+        }
     }
+}
+
+/// A free name in the stamp. The manifest's own name is never free.
+fn park_target(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
     let mut target = dir.join(name);
     let mut n = 0;
-    while target.exists() {
+    while occupied(&target) || target == dir.join(MANIFEST_NAME) {
         n += 1;
         let mut os = name.to_os_string();
         os.push(format!(".{n}"));
         target = dir.join(os);
     }
-    std::fs::rename(legacy, &target)
-        .map(|()| target)
-        .map_err(|e| {
-            // A failed park leaves no empty stamp behind.
-            std::fs::remove_dir(&dir).ok();
-            format!("refused: {e}")
-        })
+    target
 }
 
 /// [`park_file_at`] as a [`Status`], for callers that only report the fold.
-fn park_file(root: &Path, stamp: &str, legacy: &Path) -> Status {
+pub(crate) fn park_file(root: &Path, stamp: &str, legacy: &Path) -> Status {
     match park_file_at(root, stamp, legacy) {
         Ok(_) => Status::Parked,
         Err(e) => Status::Refused(e),
@@ -1422,6 +1318,18 @@ fn glob_matches(root: &Path, pattern: &str) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// A stamp no earlier pass used: a reverse by stamp must name one pass.
+fn fresh_stamp(root: &Path) -> String {
+    let base = utc_stamp();
+    let mut stamp = base.clone();
+    let mut n = 1;
+    while backup_dir(root, &stamp).exists() {
+        n += 1;
+        stamp = format!("{base}-{n}");
+    }
+    stamp
 }
 
 fn utc_stamp() -> String {
@@ -1468,59 +1376,133 @@ pub fn run_at_daemon_start(home: &crate::paths::AgentsHome) {
     }
 }
 
-/// The fold run backwards for the named folders: each `dir` row's ends swap
-/// and the same mover (merge lane included) carries the folder home. Names
-/// the table does not carry as a moved `dir` row are an error, so a typo
-/// never reads as a clean rollback.
+/// The rollback. A stamp restores what that pass recorded. A folder name
+/// swaps its `dir` row's ends and the same mover (merge lane included)
+/// carries it home. Both record a hold. A name that is neither is an error,
+/// so a typo never reads as a clean rollback.
 fn migrate_reverse(root: &Path, names: &[String], apply: bool) -> Result<Receipt, String> {
-    let stamp = utc_stamp();
-    let mut receipt = Receipt::default();
+    let _pass = if apply {
+        crate::state_layout_undo::lock_root(root)
+    } else {
+        None
+    };
+    let mut folders = Vec::new();
+    let mut stamps = Vec::new();
     for name in names {
+        if crate::state_layout_undo::is_stamp(root, name) {
+            stamps.push(name);
+            continue;
+        }
         let row = find(name)
             .filter(|r| r.kind == Kind::Dir && r.legacy != r.new)
-            .ok_or_else(|| format!("no moved dir row named {name}"))?;
-        let swapped = Row {
-            legacy: row.new.clone(),
-            new: row.legacy.clone(),
-            ..row.clone()
-        };
-        let status = migrate_dir(root, &swapped, apply, &stamp);
-        if let Some(parent) = root.join(&swapped.legacy).parent() {
-            if parent != root && parent.parent() != Some(root) {
-                std::fs::remove_dir(parent).ok();
-            }
-        }
+            .ok_or_else(|| format!("no stamp with a manifest and no moved dir row named {name}"))?;
+        folders.push(row);
+    }
+    let mut receipt = Receipt::default();
+    for from_stamp in stamps {
+        let stamp = fresh_stamp(root);
+        let part = crate::state_layout_undo::reverse_stamp(root, from_stamp, &stamp, apply)
+            .map_err(|e| e.to_string())?;
+        receipt.entries.extend(part.entries);
+    }
+    for row in folders {
+        let stamp = fresh_stamp(root);
         receipt.entries.push(Entry {
-            legacy: swapped.legacy,
-            status,
+            legacy: row.new.clone(),
+            status: reverse_folder(root, row, &stamp, apply),
         });
     }
     Ok(receipt)
 }
 
-/// `fno-agent state migrate [--apply] [--reverse <name>...] [--json|-J]`:
-/// dry run by default. Resolves the state root the way every other
-/// state-root reader does.
-pub fn run_migrate_cli(args: &[String]) -> i32 {
-    let mut apply = false;
-    let mut reverse: Option<Vec<String>> = None;
-    let json = crate::json_output::requested(args);
-    for arg in args {
-        match arg.as_str() {
-            "--apply" => apply = true,
-            "--reverse" => reverse = Some(Vec::new()),
-            other if crate::json_output::is_flag(other) => {}
-            other if reverse.is_some() && !other.starts_with('-') => {
-                if let Some(names) = reverse.as_mut() {
-                    names.push(other.to_string());
-                }
-            }
-            other => {
-                eprintln!("fno-agent state migrate: unknown arg: {other}");
-                return 2;
+/// One folder home, held before it moves.
+fn reverse_folder(root: &Path, row: &Row, stamp: &str, apply: bool) -> Status {
+    let swapped = Row {
+        legacy: row.new.clone(),
+        new: row.legacy.clone(),
+        ..row.clone()
+    };
+    let now = home_of(root, &row.new);
+    let home = root.join(&row.legacy);
+    if !MERGE_FOLDERS.contains(&row.legacy.as_str()) {
+        for child in std::fs::read_dir(&now).into_iter().flatten().flatten() {
+            let back = home.join(child.file_name());
+            if occupied(&back) {
+                let clash = crate::state_layout_move::MoveError::Occupied {
+                    from: child.path(),
+                    to: back,
+                };
+                return Status::Refused(format!("a reverse never overwrites: {clash}"));
             }
         }
     }
+    if !apply {
+        return migrate_dir(root, &swapped, false, stamp);
+    }
+    let held = Holds::load(root).and_then(|mut holds| {
+        let added = holds.add(root, [row.legacy.clone()])?;
+        Ok((holds, added))
+    });
+    let (mut holds, added) = match held {
+        Ok(held) => held,
+        Err(e) => return Status::Refused(format!("the hold was not recorded: {e}")),
+    };
+    let status = migrate_dir(root, &swapped, true, stamp);
+    if matches!(status, Status::Pending(_)) && !added.is_empty() {
+        if let Err(e) = holds.drop_names(root, &added) {
+            return Status::Refused(format!("nothing moved and the hold stays: {e}"));
+        }
+        return status;
+    }
+    if let Some(parent) = now.parent() {
+        if parent.starts_with(root) && parent != root && parent.parent() != Some(root) {
+            crate::state_layout_undo::remove_if_empty(root, stamp, parent);
+        }
+    }
+    status
+}
+
+/// What one `state migrate` call asks for.
+enum Ask {
+    Forward,
+    Release(Vec<String>),
+    Reverse(Vec<String>),
+}
+
+fn parse_ask(args: &[String]) -> Result<(bool, Ask), &'static str> {
+    let (mut apply, mut reverse) = (false, false);
+    let mut names = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--apply" => apply = true,
+            "--reverse" => reverse = true,
+            other if crate::json_output::is_flag(other) => {}
+            other if other.starts_with('-') => return Err("unknown flag"),
+            other => names.push(other.to_string()),
+        }
+    }
+    let ask = match (reverse, names.is_empty()) {
+        (true, true) => return Err("--reverse needs at least one folder name or stamp"),
+        (true, false) => Ask::Reverse(names),
+        (false, true) => Ask::Forward,
+        (false, false) if apply => Ask::Release(names),
+        (false, false) => return Err("a name clears a hold, and that needs --apply"),
+    };
+    Ok((apply, ask))
+}
+
+/// `fno-agent state migrate [--apply [<held name>...]] [--reverse
+/// <name|stamp>...] [--json|-J]`: dry run by default, and a dry run writes
+/// nothing. A name after `--apply` clears that hold. Resolves the state root
+/// the way every other state-root reader does.
+pub fn run_migrate_cli(args: &[String]) -> i32 {
+    let (apply, ask) = match parse_ask(args) {
+        Ok(asked) => asked,
+        Err(why) => {
+            eprintln!("fno-agent state migrate: {why}: {}", args.join(" "));
+            return 2;
+        }
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let root = crate::agents_config::state_dir(&cwd).unwrap_or_else(|| {
         let home = std::env::var_os("HOME")
@@ -1528,20 +1510,32 @@ pub fn run_migrate_cli(args: &[String]) -> i32 {
             .unwrap_or_default();
         home.join(".fno")
     });
-    let receipt = match &reverse {
-        Some(names) if names.is_empty() => {
-            eprintln!("fno-agent state migrate: --reverse needs at least one folder name");
-            return 2;
-        }
-        Some(names) => match migrate_reverse(&root, names, apply) {
-            Ok(r) => r,
+    let receipt = match ask {
+        Ask::Forward => migrate(&root, apply),
+        Ask::Release(names) => match crate::state_layout_undo::release(&root, &names) {
+            Ok(()) => migrate(&root, apply),
             Err(e) => {
                 eprintln!("fno-agent state migrate: {e}");
                 return 2;
             }
         },
-        None => migrate(&root, apply),
+        Ask::Reverse(names) => match migrate_reverse(&root, &names, apply) {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                eprintln!("fno-agent state migrate: {e}");
+                return 2;
+            }
+        },
     };
+    print_receipt(&root, &receipt, apply, crate::json_output::requested(args));
+    if receipt.refused_count() > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn print_receipt(root: &Path, receipt: &Receipt, apply: bool, json: bool) {
     if json {
         let entries: Vec<String> = receipt
             .entries
@@ -1565,27 +1559,19 @@ pub fn run_migrate_cli(args: &[String]) -> i32 {
             receipt.pending_count(),
             entries.join(",")
         );
-    } else {
-        for e in &receipt.entries {
-            match e.status.detail() {
-                Some(d) => println!("  {}: {} ({})", e.status.word(), e.legacy, d),
-                None if matches!(e.status, Status::Pending(_)) => {
-                    println!("  pending: {}", e.legacy)
-                }
-                None => println!("  {}: {}", e.status.word(), e.legacy),
-            }
+        return;
+    }
+    for e in &receipt.entries {
+        match e.status.detail() {
+            Some(d) => println!("  {}: {} ({})", e.status.word(), e.legacy, d),
+            None => println!("  {}: {}", e.status.word(), e.legacy),
         }
-        println!(
-            "state migrate ({}): {}",
-            if apply { "applied" } else { "dry run" },
-            receipt.summary()
-        );
     }
-    if receipt.refused_count() > 0 {
-        1
-    } else {
-        0
-    }
+    println!(
+        "state migrate ({}): {}",
+        if apply { "applied" } else { "dry run" },
+        receipt.summary()
+    );
 }
 
 fn json_escape(s: &str) -> String {
@@ -1604,859 +1590,5 @@ fn json_escape(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    fn tmp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "fno-state-layout-{tag}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn clean(root: &Path) {
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    // The closed set of top-level destinations a table row may name. The
-    // ruled categories (d-c74fda50) plus the park base. A new
-    // name is a new top-level folder on every machine: it needs the review
-    // a new root row gets.
-    #[test]
-    fn top_level_set_is_closed() {
-        let rows = parse_table(LAYOUT_TSV).expect("shipped table must parse");
-        for row in &rows {
-            if row.kind == Kind::Park {
-                assert_eq!(row.new, "-", "park row {} has no destination", row.legacy);
-                continue;
-            }
-            let first = row.new.split('/').next().unwrap_or(&row.new);
-            if row.kind == Kind::Dir {
-                assert!(
-                    FOLD_CANDIDATES.contains(&row.legacy.as_str()),
-                    "dir row for {} is not a ruled fold candidate; widening FOLD_CANDIDATES mints a top-level folder on every machine",
-                    row.legacy
-                );
-                assert!(
-                    first == row.legacy.as_str() || APPROVED_TOP_LEVEL.contains(&first),
-                    "dir row {} lands at unruled top level {first}; fold destinations are the ruled categories",
-                    row.legacy
-                );
-                continue;
-            }
-            assert!(
-                row.new.contains('/'),
-                "file row {} must land in a subfolder",
-                row.legacy
-            );
-            assert!(
-                APPROVED_TOP_LEVEL.contains(&first),
-                "row {} names top-level {first} outside the ruled categories",
-                row.legacy
-            );
-        }
-        for name in FOLD_CANDIDATES {
-            let row =
-                find(name).unwrap_or_else(|| panic!("fold candidate {name} has no table row"));
-            assert_eq!(row.kind, Kind::Dir, "{name} must carry a dir row");
-        }
-    }
-
-    #[test]
-    fn dir_row_folds_children_parks_the_clash_and_reads_both() {
-        let root = tmp_root("dirfold");
-        std::fs::create_dir_all(root.join("flight")).unwrap();
-        std::fs::write(root.join("flight").join("a.json"), b"A").unwrap();
-        std::fs::create_dir_all(root.join("state").join("flight")).unwrap();
-        std::fs::write(root.join("state").join("flight").join("a.json"), b"NEW").unwrap();
-        std::fs::write(root.join("state").join("flight").join("b.json"), b"B").unwrap();
-        let rows = parse_table("flight\tstate/flight\tdir\tdaemon\n").unwrap();
-        let dry = migrate_rows(&root, &rows, false, "test");
-        assert!(
-            dry.iter().all(|e| e.status.is_pending()),
-            "a dry run of a retargeted dir row is pending"
-        );
-        assert!(
-            root.join("flight").join("a.json").exists(),
-            "a dry run moves nothing"
-        );
-        let receipt = migrate_rows(&root, &rows, true, "test");
-        assert!(
-            receipt.iter().all(|e| matches!(e.status, Status::Moved)),
-            "the fold happened: {receipt:?}"
-        );
-        assert!(
-            !root.join("flight").exists(),
-            "the emptied legacy folder is removed"
-        );
-        assert_eq!(
-            std::fs::read(root.join("state").join("flight").join("a.json")).unwrap(),
-            b"NEW",
-            "the new side wins the clash"
-        );
-        let parked = std::fs::read_dir(root.join("backups").join("state-root-migration"))
-            .map(|d| d.count())
-            .unwrap_or(0);
-        assert!(parked >= 1, "the clashing legacy child parked");
-        assert_eq!(
-            std::fs::read(root.join("state").join("flight").join("b.json")).unwrap(),
-            b"B"
-        );
-        // Readers follow the SHIPPED row: flight now folds under state/, so
-        // place_dir answers the destination always, while the legacy dir
-        // above still holds files. The synthetic fold must not leak into the
-        // reader.
-        assert_eq!(
-            place_dir(&root, "flight"),
-            Some(root.join("state").join("flight"))
-        );
-        clean(&root);
-
-        // The pre-fold read: the file resolves through the legacy dir until
-        // the mover folds it, and the merge-list read sees it too.
-        let root = tmp_root("dirlegacy");
-        std::fs::create_dir_all(root.join("flight")).unwrap();
-        std::fs::write(root.join("flight").join("c.json"), b"C").unwrap();
-        let rows = parse_table("flight\tstate/flight\tdir\tdaemon\n").unwrap();
-        let _ = migrate_rows(&root, &rows, false, "test");
-        assert_eq!(
-            place_in(&root, "flight", "c.json"),
-            root.join("flight").join("c.json")
-        );
-        let listed = list_dir_children(&root, "flight");
-        assert_eq!(listed.len(), 1, "the list read sees the legacy child");
-        clean(&root);
-    }
-
-    #[test]
-    fn cargo_and_plugin_stage_drains_preserve_live_payload_and_park_stale_residue() {
-        fn age_tree(path: &Path, old: std::time::SystemTime) {
-            if let Ok(file) = std::fs::File::options().read(true).open(path) {
-                let _ = file.set_times(std::fs::FileTimes::new().set_modified(old));
-            }
-            if let Ok(entries) = std::fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    age_tree(&entry.path(), old);
-                }
-            }
-        }
-
-        let rows = parse_table(
-            "cargo-build\tcache/cargo-build\tdir\tdaemon\nplugin-stage\tinstall/plugin-stage\tdir\tdaemon\n",
-        )
-        .unwrap();
-        let live = tmp_root("drain-live");
-        let tagged = live.join("cargo-build/00/hash");
-        std::fs::create_dir_all(&tagged).unwrap();
-        std::fs::write(tagged.join("CACHEDIR.TAG"), b"Signature: cache\n").unwrap();
-        let stage_file = live.join("plugin-stage/fno/hooks/stop.sh");
-        std::fs::create_dir_all(stage_file.parent().unwrap()).unwrap();
-        std::fs::write(&stage_file, b"live hook\n").unwrap();
-
-        let receipt = migrate_rows(&live, &rows, true, "live");
-        for name in ["cargo-build", "plugin-stage"] {
-            let row = receipt.iter().find(|entry| entry.legacy == name).unwrap();
-            assert!(
-                matches!(row.status, Status::Pending(ref reason) if reason.starts_with("drains:")),
-                "{name} must wait for its recorded path to drain: {row:?}"
-            );
-            assert!(live.join(name).exists(), "{name} must stay at its old path");
-        }
-        assert!(tagged.join("CACHEDIR.TAG").is_file());
-        assert!(stage_file.is_file());
-        clean(&live);
-
-        let residue = tmp_root("drain-residue");
-        let old_cargo = residue.join("cargo-build/fc/build/output");
-        std::fs::create_dir_all(old_cargo.parent().unwrap()).unwrap();
-        std::fs::write(&old_cargo, b"old untagged residue\n").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(4 * 24 * 60 * 60);
-        age_tree(&residue.join("cargo-build"), old);
-        for name in [".fno.new-old", ".fno.old-old"] {
-            let marker = residue.join("plugin-stage").join(name).join("marker");
-            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-            std::fs::write(marker, b"stale swap residue\n").unwrap();
-        }
-        age_tree(&residue.join("plugin-stage"), old);
-
-        let receipt = migrate_rows(&residue, &rows, true, "test");
-        for name in ["cargo-build", "plugin-stage"] {
-            let row = receipt.iter().find(|entry| entry.legacy == name).unwrap();
-            assert!(matches!(row.status, Status::Moved), "{row:?}");
-            assert!(
-                !residue.join(name).exists(),
-                "empty {name} shell is removed"
-            );
-        }
-        let parked = residue.join("backups/state-root-migration/test");
-        assert!(parked.join("fc").join("build/output").is_file());
-        assert!(parked.join(".fno.new-old/marker").is_file());
-        assert!(parked.join(".fno.old-old/marker").is_file());
-        clean(&residue);
-    }
-
-    #[test]
-    fn dir_row_waits_for_a_held_child_lock() {
-        let root = tmp_root("dirlock");
-        std::fs::create_dir_all(root.join("locks")).unwrap();
-        let lock_file = root.join("locks").join("plan-abc.lock");
-        std::fs::write(&lock_file, b"").unwrap();
-        let rows = parse_table("locks\tstate/locks\tdir\tdaemon\n").unwrap();
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .open(&lock_file)
-            .unwrap();
-        let rc = unsafe {
-            libc::flock(
-                std::os::unix::io::AsRawFd::as_raw_fd(&held),
-                libc::LOCK_EX | libc::LOCK_NB,
-            )
-        };
-        assert_eq!(rc, 0, "test setup holds the lock");
-        let receipt = migrate_rows(&root, &rows, true, "test");
-        assert!(
-            receipt
-                .iter()
-                .any(|e| matches!(e.status, Status::Pending(_))),
-            "a held child lock keeps the row pending: {receipt:?}"
-        );
-        assert!(
-            root.join("locks").join("plan-abc.lock").exists(),
-            "nothing moved past a held lock"
-        );
-        use std::os::unix::fs::MetadataExt;
-        let before = std::fs::metadata(root.join("locks")).unwrap();
-        drop(held);
-        let receipt = migrate_rows(&root, &rows, true, "test");
-        assert!(
-            receipt.iter().any(|e| matches!(e.status, Status::Moved)),
-            "the fold runs once the lock releases: {receipt:?}"
-        );
-        assert!(!root.join("locks").exists(), "the emptied folder left");
-        let moved = root.join("state").join("locks");
-        let after = std::fs::metadata(&moved).expect("state/locks exists after the fold");
-        assert!(
-            after.dev() == before.dev() && after.ino() == before.ino(),
-            "the fold is one whole-dir rename, not per-child moves: {before:?} -> {after:?}"
-        );
-        assert!(
-            root.join("state")
-                .join("locks")
-                .join("plan-abc.lock")
-                .exists(),
-            "the child landed at the new path"
-        );
-        clean(&root);
-    }
-
-    #[test]
-    fn the_root_event_journal_imports_then_parks_with_a_receipt() {
-        let root = tmp_root("journal-retire");
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prior_home = std::env::var_os("FNO_AGENT_HOME");
-        std::env::set_var("FNO_AGENT_HOME", root.join("agents"));
-        let root = std::fs::canonicalize(&root).unwrap();
-        let ts = chrono::Utc::now().to_rfc3339();
-        std::fs::write(
-            root.join("events.jsonl"),
-            format!(
-                "{{\"ts\":\"{ts}\",\"type\":\"retire_probe\",\"source\":\"daemon\",\"data\":{{\"marker\":\"live\"}}}}\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("events.jsonl.1"),
-            format!(
-                "{{\"ts\":\"{ts}\",\"type\":\"retire_probe\",\"source\":\"daemon\",\"data\":{{\"marker\":\"rotated\"}}}}\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(root.join("events.jsonl.lock"), b"").unwrap();
-
-        let receipt = migrate(&root, true);
-        let journal_entries: Vec<_> = receipt
-            .entries
-            .iter()
-            .filter(|e| e.legacy.contains("(journal)"))
-            .collect();
-        assert_eq!(journal_entries.len(), 2, "{receipt:?}");
-        assert!(
-            journal_entries
-                .iter()
-                .all(|e| matches!(e.status, Status::Merged)),
-            "{receipt:?}"
-        );
-        let journal = root.join("events.jsonl");
-        let rows = crate::event_store::query_events(
-            &journal,
-            &crate::event_store::EventQuery::of_types(&["retire_probe"]),
-        )
-        .unwrap();
-        assert_eq!(rows.len(), 2, "both seeded rows committed");
-        assert!(
-            !journal.exists() && !root.join("events.jsonl.1").exists(),
-            "the family left the root"
-        );
-        assert!(
-            !root.join("events.jsonl.lock").exists(),
-            "the lock parked beside the family"
-        );
-        let mut stamps = std::fs::read_dir(root.join("backups").join("state-root-migration"))
-            .unwrap()
-            .flatten();
-        let stamp_dir = stamps.next().expect("one parked stamp folder").path();
-        assert!(
-            stamp_dir.join("events.jsonl").exists() && stamp_dir.join("events.jsonl.1").exists(),
-            "the parked copies survive"
-        );
-        let receipts = crate::event_store::query_events(
-            &journal,
-            &crate::event_store::EventQuery::of_types(&["legacy_journal_retired"]),
-        )
-        .unwrap();
-        assert_eq!(receipts.len(), 1, "one receipt row");
-        assert!(
-            serde_json::from_str::<serde_json::Value>(&receipts[0].line)
-                .unwrap()
-                .pointer("/data/repeat")
-                == Some(&serde_json::Value::Bool(false)),
-            "the first retire reads repeat false"
-        );
-
-        // A recreated file is a repeat: the new bytes ingest, the file parks
-        // again, and the receipt says so. A root with no family file reports
-        // no journal entry at all.
-        std::fs::write(
-            &journal,
-            format!(
-                "{{\"ts\":\"{ts}\",\"type\":\"retire_probe\",\"source\":\"daemon\",\"data\":{{\"marker\":\"again\"}}}}\n"
-            ),
-        )
-        .unwrap();
-        let receipt = migrate(&root, true);
-        assert!(
-            receipt
-                .entries
-                .iter()
-                .any(|e| e.legacy.contains("(journal)")),
-            "{receipt:?}"
-        );
-        let receipts = crate::event_store::query_events(
-            &journal,
-            &crate::event_store::EventQuery::of_types(&["legacy_journal_retired"]),
-        )
-        .unwrap();
-        assert_eq!(receipts.len(), 2, "the repeat retires once more");
-        assert!(
-            serde_json::from_str::<serde_json::Value>(&receipts[1].line)
-                .unwrap()
-                .pointer("/data/repeat")
-                == Some(&serde_json::Value::Bool(true)),
-            "the recreated file retires as a repeat"
-        );
-        let quiet = migrate(&root, true);
-        assert!(
-            !quiet.entries.iter().any(|e| e.legacy.contains("(journal)")),
-            "a root with no family file reports no journal entry"
-        );
-        match prior_home {
-            Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
-            None => std::env::remove_var("FNO_AGENT_HOME"),
-        }
-        clean(&root);
-    }
-
-    #[test]
-    fn overwrite_newer_mtime_wins() {
-        // New is newer: legacy parks, new bytes stay.
-        let root = tmp_root("ow-new");
-        std::fs::create_dir_all(root.join("state")).unwrap();
-        std::fs::write(root.join("notify-signals.json"), b"legacy").unwrap();
-        let new_path = root.join("state").join("notify-signals.json");
-        std::fs::write(&new_path, b"new").unwrap();
-        let newer = std::time::SystemTime::now() + std::time::Duration::from_secs(90);
-        set_mtime(&new_path, newer);
-        let receipt = migrate(&root, true);
-        assert_eq!(std::fs::read(&new_path).unwrap(), b"new");
-        assert!(!root.join("notify-signals.json").exists());
-        let found = receipt
-            .entries
-            .iter()
-            .find(|e| e.legacy == "notify-signals.json")
-            .unwrap();
-        assert!(matches!(found.status, Status::Parked));
-        clean(&root);
-        // Legacy is newer: its bytes land on the new path.
-        let root = tmp_root("ow-legacy");
-        std::fs::create_dir_all(root.join("state")).unwrap();
-        std::fs::write(root.join("notify-signals.json"), b"legacy").unwrap();
-        let new_path = root.join("state").join("notify-signals.json");
-        std::fs::write(&new_path, b"new").unwrap();
-        let newer = std::time::SystemTime::now() + std::time::Duration::from_secs(90);
-        set_mtime(root.join("notify-signals.json").as_path(), newer);
-        let _ = migrate(&root, true);
-        assert_eq!(std::fs::read(&new_path).unwrap(), b"legacy");
-        clean(&root);
-        // The sqlite kind rides the same move rules through the backup-API
-        // protocol (state_layout_sqlite). Branch: committed rows still in
-        // the -wal land in the published copy and the trio parks.
-        let root = tmp_root("ow-sq-wal");
-        let legacy = root.join("graph.db");
-        let conn = rusqlite::Connection::open(&legacy).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE layout_nodes (id TEXT PRIMARY KEY, title TEXT);
-             INSERT INTO layout_nodes VALUES ('x-1','one');",
-        )
-        .unwrap();
-        let row = parse_table("graph.db\tdb/graph.db\tsqlite\tdaemon\n")
-            .unwrap()
-            .remove(0);
-        let status = crate::state_layout_sqlite::migrate_sqlite_row(&root, &row, true, "ow-wal");
-        assert!(matches!(status, Status::Moved), "{status:?}");
-        let new_db = root.join("db").join("graph.db");
-        let c = rusqlite::Connection::open(&new_db).unwrap();
-        let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM layout_nodes", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1, "the committed row moved");
-        assert!(!legacy.exists(), "the legacy file parked");
-        assert!(root
-            .join("backups")
-            .join("state-root-migration")
-            .join("ow-wal")
-            .join("graph.db")
-            .exists());
-        drop(c);
-        clean(&root);
-        // Branch: a writer holding BEGIN IMMEDIATE past the busy timeout
-        // parks the row, leaves the trio untouched, and clears the fence.
-        let root = tmp_root("ow-sq-busy");
-        let legacy = root.join("graph.db");
-        let conn = rusqlite::Connection::open(&legacy).unwrap();
-        conn.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (1);")
-            .unwrap();
-        conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
-        let status = crate::state_layout_sqlite::migrate_sqlite_row(&root, &row, true, "ow-busy");
-        assert!(
-            matches!(status, Status::Pending(_)),
-            "expected pending, got {status:?}"
-        );
-        assert!(legacy.exists(), "the legacy trio is untouched");
-        assert!(!crate::state_layout_sqlite::fence_path(&root).exists());
-        conn.execute_batch("ROLLBACK;").unwrap();
-        drop(conn);
-        clean(&root);
-        // Branch: rows on both sides refuse and keep both copies.
-        let root = tmp_root("ow-sq-both");
-        let legacy = root.join("graph.db");
-        let conn = rusqlite::Connection::open(&legacy).unwrap();
-        conn.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (1);")
-            .unwrap();
-        drop(conn);
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        let new_db = root.join("db").join("graph.db");
-        let conn = rusqlite::Connection::open(&new_db).unwrap();
-        conn.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (2);")
-            .unwrap();
-        drop(conn);
-        let status = crate::state_layout_sqlite::migrate_sqlite_row(&root, &row, true, "ow-both");
-        assert!(matches!(status, Status::Refused(_)), "{status:?}");
-        assert!(legacy.exists() && new_db.exists(), "both copies stay");
-        clean(&root);
-        // Branch: an empty new copy is a fresh-create race; it parks and the
-        // legacy rows win.
-        let root = tmp_root("ow-sq-empty");
-        let legacy = root.join("graph.db");
-        let conn = rusqlite::Connection::open(&legacy).unwrap();
-        conn.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (1);")
-            .unwrap();
-        drop(conn);
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        let new_db = root.join("db").join("graph.db");
-        rusqlite::Connection::open(&new_db)
-            .unwrap()
-            .execute_batch("CREATE TABLE z (a);")
-            .unwrap();
-        let status = crate::state_layout_sqlite::migrate_sqlite_row(&root, &row, true, "ow-empty");
-        assert!(matches!(status, Status::Moved), "{status:?}");
-        let c = rusqlite::Connection::open(&new_db).unwrap();
-        let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1, "the legacy rows won");
-        drop(c);
-        // Branch: the deferred verify compares a parked copy against its
-        // park-time counts once the record ages past the delay. Same root:
-        // the ow-empty stamp's record is still in place.
-        let record = root
-            .join("backups")
-            .join("state-root-migration")
-            .join("ow-empty")
-            .join("verify.tsv");
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&record)
-            .unwrap();
-        f.set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)),
-        )
-        .unwrap();
-        drop(f);
-        let swept = crate::state_layout_sqlite::verify_sweep(&root, "ow-later");
-        assert_eq!(swept.len(), 1, "{swept:?}");
-        assert!(matches!(swept[0].1, Status::Moved), "{swept:?}");
-        // Branch: a reappeared legacy event-family store imports by
-        // event_id into the published store, then parks.
-        let published = root.join("db").join("events.db");
-        let mut c = rusqlite::Connection::open(&published).unwrap();
-        crate::event_store::ensure_schema(&mut c, &published).unwrap();
-        c.execute(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'e-1', x'01', 0, 'x', 't', '{}'), (2, 'destination-only', x'03', 0, 'x', 't', '{}')",
-            [],
-        )
-        .unwrap();
-        drop(c);
-        let straggler = root.join("events.db");
-        let mut c = rusqlite::Connection::open(&straggler).unwrap();
-        crate::event_store::ensure_schema(&mut c, &straggler).unwrap();
-        c.execute_batch(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'e-1', x'01', 0, 'x', 't', '{}'), (2, 'e-2', x'02', 0, 'x', 't', '{}');",
-        )
-        .unwrap();
-        drop(c);
-        let receipt = migrate(&root, true);
-        let merged: Vec<_> = receipt
-            .entries
-            .iter()
-            .filter(|e| e.legacy.contains("straggler"))
-            .collect();
-        assert_eq!(merged.len(), 1, "{merged:?}");
-        assert!(matches!(merged[0].status, Status::Merged), "{merged:?}");
-        let c = rusqlite::Connection::open(&published).unwrap();
-        let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(
-            n, 3,
-            "distinct event identities survive sequence collisions"
-        );
-        let source_rows: i64 = c
-            .query_row(
-                "SELECT COUNT(*) FROM events WHERE event_id = 'e-2'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(source_rows, 1, "the colliding source event survives once");
-        assert!(!straggler.exists(), "the straggler parked");
-        let mut source = rusqlite::Connection::open(&straggler).unwrap();
-        crate::event_store::ensure_schema(&mut source, &straggler).unwrap();
-        source.execute_batch(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'distinct-conflict', x'03', 0, 'x', 't', '{}');",
-        ).unwrap();
-        drop(source);
-        let refused = migrate(&root, true);
-        assert!(
-            refused
-                .entries
-                .iter()
-                .any(|e| e.legacy.contains("straggler") && matches!(e.status, Status::Refused(_))),
-            "{refused:?}"
-        );
-        assert!(
-            straggler.exists(),
-            "a distinct event is retained on an integrity conflict"
-        );
-        clean(&root);
-        // Branch: a zero-length straggler beside a published store parks
-        // without a schema write and reads Parked.
-        let root = tmp_root("ow-straggler-empty");
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        let published = root.join("db").join("events.db");
-        let mut c = rusqlite::Connection::open(&published).unwrap();
-        crate::event_store::ensure_schema(&mut c, &published).unwrap();
-        c.execute(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'e-1', x'01', 0, 'x', 't', '{}')",
-            [],
-        )
-        .unwrap();
-        drop(c);
-        std::fs::write(root.join("events.db"), b"").unwrap();
-        let receipt = migrate(&root, true);
-        let parked: Vec<_> = receipt
-            .entries
-            .iter()
-            .filter(|e| e.legacy.contains("straggler"))
-            .collect();
-        assert_eq!(parked.len(), 1, "{parked:?}");
-        assert!(matches!(parked[0].status, Status::Parked), "{parked:?}");
-        assert!(
-            !root.join("events.db").exists(),
-            "the empty straggler left the root"
-        );
-        let parked_copy = std::fs::read_dir(root.join("backups").join("state-root-migration"))
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path().join("events.db"))
-            .find(|p| p.exists())
-            .expect("the empty straggler parked in a stamp folder");
-        assert_eq!(
-            std::fs::metadata(&parked_copy).unwrap().len(),
-            0,
-            "the parked copy is still zero length"
-        );
-        clean(&root);
-        // Branch: a zero-length straggler with a live -wal is not parked
-        // blind. The guard routes it down the import path, so the entry
-        // reads Merged (the import's park), never the blind Parked. Whether
-        // the WAL's frames replay is the import's contract, pinned by the
-        // ow-straggler-order branch; the verdict here is the routing.
-        let root = tmp_root("ow-straggler-wal");
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        let published = root.join("db").join("events.db");
-        let mut c = rusqlite::Connection::open(&published).unwrap();
-        crate::event_store::ensure_schema(&mut c, &published).unwrap();
-        drop(c);
-        let full = root.join("events-full.db");
-        let mut conn = rusqlite::Connection::open(&full).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA wal_autocheckpoint=0;",
-        )
-        .unwrap();
-        crate::event_store::ensure_schema(&mut conn, &full).unwrap();
-        conn.execute(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'e-9', x'09', 0, 'x', 't', '{}')",
-            [],
-        )
-        .unwrap();
-        std::fs::copy(root.join("events-full.db-wal"), root.join("events.db-wal")).unwrap();
-        drop(conn);
-        std::fs::write(root.join("events.db"), b"").unwrap();
-        let receipt = migrate(&root, true);
-        let wal_row = receipt
-            .entries
-            .iter()
-            .find(|e| e.legacy.contains("straggler"))
-            .expect("the straggler row reads");
-        assert!(
-            matches!(wal_row.status, Status::Merged),
-            "a -wal-bearing straggler routes through the import, not the blind park: {wal_row:?}"
-        );
-        assert!(
-            !root.join("events.db").exists(),
-            "the import path left the root clean"
-        );
-        clean(&root);
-        // Branch: a published store whose columns came out of ALTER in
-        // another order still imports: the compare is set-wise now.
-        let root = tmp_root("ow-straggler-order");
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        let published = root.join("db").join("events.db");
-        let c = rusqlite::Connection::open(&published).unwrap();
-        c.execute_batch(
-            "CREATE TABLE events (\
-                 seq INTEGER PRIMARY KEY, \
-                 event_id TEXT UNIQUE NOT NULL, \
-                 row_hash BLOB UNIQUE NOT NULL, \
-                 ts_ms INTEGER NOT NULL, \
-                 type TEXT NOT NULL, \
-                 source TEXT NOT NULL, \
-                 scope TEXT, \
-                 retention_class TEXT NOT NULL DEFAULT 'durable', \
-                 session_id TEXT, \
-                 node_id TEXT, \
-                 pr_number INTEGER, \
-                 head_sha TEXT, \
-                 repo TEXT, \
-                 reject_reason TEXT, \
-                 line TEXT NOT NULL, \
-                 caused_by TEXT);",
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'dst-1', x'01', 0, 'x', 't', '{}')",
-            [],
-        )
-        .unwrap();
-        drop(c);
-        let straggler = root.join("events.db");
-        let mut c = rusqlite::Connection::open(&straggler).unwrap();
-        crate::event_store::ensure_schema(&mut c, &straggler).unwrap();
-        c.execute(
-            "INSERT INTO events (seq, event_id, row_hash, ts_ms, type, source, line) VALUES (1, 'src-1', x'02', 0, 'x', 't', '{}')",
-            [],
-        )
-        .unwrap();
-        drop(c);
-        let receipt = migrate(&root, true);
-        let merged: Vec<_> = receipt
-            .entries
-            .iter()
-            .filter(|e| e.legacy.contains("straggler"))
-            .collect();
-        assert_eq!(merged.len(), 1, "{merged:?}");
-        assert!(matches!(merged[0].status, Status::Merged), "{merged:?}");
-        let c = rusqlite::Connection::open(&published).unwrap();
-        let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 2, "the straggler row landed beside the published one");
-        drop(c);
-        assert!(!straggler.exists(), "the imported straggler parked");
-        clean(&root);
-        // Branch: a zero-length legacy beside a populated published graph
-        // parks as .empty-legacy and reads Parked, not refused.
-        let root = tmp_root("ow-empty-legacy");
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        let new_db = root.join("db").join("graph.db");
-        let c = rusqlite::Connection::open(&new_db).unwrap();
-        c.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (1);")
-            .unwrap();
-        drop(c);
-        let legacy = root.join("graph.db");
-        std::fs::write(&legacy, b"").unwrap();
-        std::fs::write(root.join("graph.db-shm"), b"").unwrap();
-        let row = parse_table("graph.db\tdb/graph.db\tsqlite\tdaemon\n")
-            .unwrap()
-            .remove(0);
-        let status =
-            crate::state_layout_sqlite::migrate_sqlite_row(&root, &row, true, "ow-empty-legacy");
-        assert!(matches!(status, Status::Parked), "{status:?}");
-        let c = rusqlite::Connection::open(&new_db).unwrap();
-        let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1, "the published rows are untouched");
-        drop(c);
-        assert!(!legacy.exists(), "the empty legacy left the root");
-        assert!(
-            root.join("backups")
-                .join("state-root-migration")
-                .join("ow-empty-legacy")
-                .join("graph.db.empty-legacy")
-                .exists(),
-            "the empty legacy parked under its suffix"
-        );
-        assert!(
-            root.join("backups")
-                .join("state-root-migration")
-                .join("ow-empty-legacy")
-                .join("graph.db.empty-legacy-shm")
-                .exists(),
-            "the zero-length sidecar parked beside the main file"
-        );
-        clean(&root);
-    }
-
-    fn set_mtime(p: &Path, t: std::time::SystemTime) {
-        let f = std::fs::File::options().write(true).open(p).unwrap();
-        f.set_modified(t).unwrap();
-    }
-
-    #[test]
-    fn refused_when_rename_fails() {
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        let root = tmp_root("refuse");
-        std::fs::write(root.join("installed-rev"), b"abc\n").unwrap();
-        let restore = std::fs::metadata(&root).unwrap().permissions();
-        let mut locked = restore.clone();
-        use std::os::unix::fs::PermissionsExt;
-        locked.set_mode(0o500);
-        std::fs::set_permissions(&root, locked).unwrap();
-        let receipt = migrate(&root, true);
-        std::fs::set_permissions(&root, restore).unwrap();
-        let found = receipt
-            .entries
-            .iter()
-            .find(|e| e.legacy == "installed-rev")
-            .unwrap();
-        assert!(
-            matches!(found.status, Status::Refused(ref d) if d.contains("refused:")),
-            "{:?}",
-            found.status
-        );
-        assert!(root.join("installed-rev").exists(), "legacy untouched");
-        clean(&root);
-    }
-    fn lines(p: &Path) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_to_string(p)
-            .unwrap()
-            .lines()
-            .map(str::to_string)
-            .collect();
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn reverse_carries_a_folded_folder_home_and_refuses_an_unknown_name() {
-        let root = tmp_root("reverse");
-        std::fs::create_dir_all(root.join("db/mail/bus")).unwrap();
-        std::fs::write(root.join("db/mail/bus/messages.jsonl"), "a\n").unwrap();
-        let out = migrate_reverse(&root, &["bus".to_string()], true).unwrap();
-        assert!(!out.entries[0].status.is_pending());
-        assert_eq!(lines(&root.join("bus/messages.jsonl")), ["a"]);
-        assert!(!root.join("db/mail").exists());
-        assert!(migrate_reverse(&root, &["nope".to_string()], true).is_err());
-        clean(&root);
-    }
-
-    #[test]
-    fn vendored_table_matches_the_repo_copy() {
-        let repo = include_str!("../../../../docs/state-root-layout.tsv");
-        assert_eq!(
-            LAYOUT_TSV, repo,
-            "the vendored layout table drifted from docs/state-root-layout.tsv;              edit the repo copy and copy it into both crates"
-        );
-    }
-
-    #[test]
-    fn logs_class_moves_to_the_state_home_and_leaves_a_link() {
-        let _guard = crate::claims::test_env_lock();
-        let root = tmp_root("logs-class");
-        let home = tmp_root("logs-class-home");
-        std::fs::create_dir_all(root.join("logs")).unwrap();
-        std::fs::write(root.join("logs/launchd.out"), "rows\n").unwrap();
-        std::env::set_var("FNO_STATE_HOME", &home);
-        let receipt = migrate(&root, true);
-        std::env::remove_var("FNO_STATE_HOME");
-        let entry = receipt
-            .entries
-            .iter()
-            .find(|e| e.legacy == "logs (logs-class)")
-            .expect("logs entry in the receipt");
-        assert!(matches!(entry.status, Status::Moved), "{:?}", entry.status);
-        assert_eq!(
-            std::fs::read_to_string(home.join("logs/launchd.out")).unwrap(),
-            "rows\n"
-        );
-        let meta = std::fs::symlink_metadata(root.join("logs")).unwrap();
-        assert!(meta.file_type().is_symlink(), "legacy spelling is a link");
-        // A writer spelling the legacy path keeps resolving through the link.
-        assert_eq!(
-            std::fs::read_to_string(root.join("logs/launchd.out")).unwrap(),
-            "rows\n"
-        );
-        assert!(root.join("state/logs-home-migration.json").exists());
-        // A second pass is a no-op: the symlink is the idempotence gate.
-        let again = migrate(&root, true);
-        assert!(again
-            .entries
-            .iter()
-            .all(|e| e.legacy != "logs (logs-class)"));
-        clean(&root);
-        clean(&home);
-    }
-}
+#[path = "state_layout_tests.rs"]
+mod tests;

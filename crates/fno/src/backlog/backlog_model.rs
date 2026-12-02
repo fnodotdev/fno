@@ -161,7 +161,7 @@ impl Query {
                         crate::search_query::Surface::Node,
                         crate::search_query::now_secs(),
                     )
-                    .map_err(QueryError::Search)?;
+                    .map_err(|e| QueryError::Search(e.to_string()))?;
                     q.sort = parsed.sort;
                     q.q = val.map(str::to_string);
                 }
@@ -451,6 +451,11 @@ pub struct Board {
     /// The page's key table, served once when the request asks `keys=1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_keys: Option<serde_json::Value>,
+    /// The board's id mode for the page's client-side grammar: a
+    /// sequential board mints `<prefix>-<n>` and the grammar reads them
+    /// only there. The same facts the snapshot embeds.
+    pub id_sequential: bool,
+    pub id_prefix: String,
 }
 
 /// One graph session row joined to the roster.
@@ -867,6 +872,8 @@ pub fn board(inp: &Inputs, q: &Query) -> Board {
                 e
             },
             search_keys: None,
+            id_sequential: crate::backlog::id_mode::facts().sequential,
+            id_prefix: crate::backlog::id_mode::facts().prefix.clone(),
         };
     }
     let order = order_of(inp);
@@ -1024,6 +1031,8 @@ pub fn board(inp: &Inputs, q: &Query) -> Board {
         graph,
         errors: inp.errors.clone(),
         search_keys: None,
+        id_sequential: crate::backlog::id_mode::facts().sequential,
+        id_prefix: crate::backlog::id_mode::facts().prefix.clone(),
     }
 }
 
@@ -2158,7 +2167,7 @@ pub fn read_search_sources(inp: &mut Inputs, want_questions: bool) {
                     .ok_or_else(|| "the registry rows did not parse".to_string())
             });
         match read {
-            Ok(rows) => inp.sessions = crate::search_query::SessionDirectory::from_registry(&rows),
+            Ok(rows) => inp.sessions = crate::search_query::session_directory(&rows),
             Err(e) => {
                 if !inp.errors.iter().any(|e| e.contains("names unavailable")) {
                     inp.errors.push(format!("names unavailable: {e}"));

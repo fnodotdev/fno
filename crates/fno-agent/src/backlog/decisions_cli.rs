@@ -47,6 +47,9 @@ const REGISTERED_TEST_PROBES: &[(&str, &str)] = &[(
 /// command classified.
 fn looks_like_decision_id(token: &str) -> bool {
     let token = token.trim();
+    if crate::numbers::is_label_key(token) {
+        return true;
+    }
     let Some(rest) = token.strip_prefix("d-") else {
         return false;
     };
@@ -771,7 +774,10 @@ pub(crate) fn list_core_over(
             let hash = crate::numbers::resolve('d', s)?;
             looks_like_decision_id(&hash).then_some(hash)
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+        // The mint stores label keys with an uppercase D; the row side of the
+        // comparison below lowercases, so the key side must too.
+        .to_lowercase();
 
     let numbers = crate::numbers::labels();
     let mut out: Vec<Value> = Vec::new();
@@ -837,7 +843,13 @@ pub(crate) fn list_core_over(
                     }
                     expiry_lc
                 }
-                (_, None) if lane_derived == "agent" || lane_derived == "unattributed" => {
+                // A row that names an audience is scoped by it; with no
+                // derivable closure key and no stated expiry it is a standing
+                // ruling, so it reads live like the user-lane rows below.
+                (_, None)
+                    if (lane_derived == "agent" || lane_derived == "unattributed")
+                        && rows_str(&row, "audience").is_empty() =>
+                {
                     "unscoped".to_string()
                 }
                 (_, None) => {
@@ -1901,6 +1913,24 @@ fn provenance_lines(row: &Value) -> Vec<String> {
     lines
 }
 
+/// The open question whose id is the queried token, or the registry key the
+/// token resolves to: a D-number can name an unruled ask through the number
+/// table (D3634 -> q-0d70e47b), and that record lives in the open-question
+/// index, not the decisions family. `None` keeps the door's plain refusal.
+fn open_question_holding(
+    token: &str,
+    resolved: Option<String>,
+    open: &[crate::outstanding::Question],
+) -> Option<crate::outstanding::Question> {
+    let token = token.to_lowercase();
+    open.iter()
+        .find(|q| {
+            let id = q.id.to_lowercase();
+            id == token || resolved.as_deref() == Some(id.as_str())
+        })
+        .cloned()
+}
+
 fn render_human(
     payload: &Value,
     standing_law: Option<&Value>,
@@ -2011,15 +2041,56 @@ fn render_human(
                 near[0].0,
             );
         } else if subject.is_some_and(|s| looks_like_decision_id(s)) {
-            eprintln!(
-                "{LABEL}: '{subject_label}' is shaped like a decision id, and no \
-                 decision on this machine carries it{hint}. It is not indexed \
-                 as a subject either. Browse the store with: fno backlog decisions",
-                subject_label = payload
-                    .get("subject")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            );
+            let subject_label = payload
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // An unreadable index degrades to the plain refusal, and the
+            // reason rides the text: a miss that names nothing must say why
+            // it could not look (the law split's fail-open posture).
+            let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+            let open = subject
+                .map(|_| crate::outstanding::read_open_questions(&index))
+                .unwrap_or_else(|| Ok(Vec::new()));
+            let holder = subject.and_then(|s| {
+                let resolved = crate::numbers::resolve('d', s);
+                open.as_ref()
+                    .ok()
+                    .and_then(|questions| open_question_holding(s, resolved, questions))
+            });
+            let index_error = open.err();
+            if let Some(q) = holder {
+                let host_tail = q
+                    .host
+                    .as_deref()
+                    .map(|host| format!(" (asked on {host})"))
+                    .unwrap_or_default();
+                let node_tail = q
+                    .node
+                    .as_deref()
+                    .map(|node| format!(" on node {node}"))
+                    .unwrap_or_default();
+                eprintln!(
+                    "{LABEL}: '{subject_label}' carries no decision row: the number's \
+                     record is a live outstanding question{host_tail}, asked {ts} by \
+                     {asker}{node_tail}: \"{text}\". Read or answer it with: \
+                     fno inbox outstanding",
+                    ts = q.ts,
+                    asker = q.asker.as_deref().unwrap_or("(unknown asker)"),
+                    node_tail = node_tail,
+                    text = q.question,
+                );
+            } else {
+                let degraded = index_error
+                    .map(|e| format!(" (open-question index unreadable: {e})"))
+                    .unwrap_or_default();
+                eprintln!(
+                    "{LABEL}: '{subject_label}' is shaped like a decision id, and no \
+                     decision on this machine carries it{hint}{degraded}. It is not \
+                     indexed as a subject either. Browse the store with: \
+                     fno backlog decisions",
+                );
+            }
         } else {
             // A subject that names a graph node carries authority this store
             // structurally cannot hold: a lead's ruling or an operator note
@@ -2271,6 +2342,46 @@ mod tests {
         )
     }
 
+    fn open_question(id: &str) -> crate::outstanding::Question {
+        crate::outstanding::Question {
+            id: id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn question_holding_matches_the_queried_token() {
+        let open = vec![
+            open_question("D3682"),
+            open_question("q-0d70e47b"),
+            open_question("D3680"),
+        ];
+        // The token itself is a live question id.
+        let hit = open_question_holding("D3682", None, &open).unwrap();
+        assert_eq!(hit.id, "D3682");
+        // A D-number whose registry key is another question's id.
+        let hit = open_question_holding("D3634", Some("q-0d70e47b".into()), &open).unwrap();
+        assert_eq!(hit.id, "q-0d70e47b");
+    }
+
+    #[test]
+    fn question_holding_keeps_the_plain_refusal_on_a_miss() {
+        let open = vec![open_question("D3682")];
+        // A number no record holds anywhere.
+        assert!(open_question_holding("D999999", None, &open).is_none());
+        // A registry key that resolves to a decision row, not a question.
+        assert!(open_question_holding("D3467", Some("d-0d828a3e".into()), &open).is_none());
+        // The empty index reads as a miss, not a hit.
+        assert!(open_question_holding("D3682", Some("D3682".into()), &[]).is_none());
+    }
+
+    #[test]
+    fn question_holding_matches_case_insensitively() {
+        let open = vec![open_question("D3682")];
+        let hit = open_question_holding("d3682", None, &open).unwrap();
+        assert_eq!(hit.id, "D3682");
+    }
+
     /// Store rows over a JSONL-only fixture: the graph half is absent, the
     /// legacy shape `read_store_rows` serves from the file alone.
     fn rows_from_jsonl(text: &str) -> (Vec<Value>, usize) {
@@ -2473,6 +2584,129 @@ mod tests {
         }
         drop(lock);
         assert_eq!(lifecycle_of(&out, "d-bbbb0002"), "unknown");
+    }
+
+    #[test]
+    fn an_audience_bearing_topic_ruling_reads_live() {
+        let text = [
+            envelope(
+                "d-gggg0007",
+                "2026-09-22T00:00:00Z",
+                "role",
+                "release:test-topic",
+                ",\"audience\":\"internal\"",
+            ),
+            envelope(
+                "d-hhhh0008",
+                "2026-09-22T00:00:00Z",
+                "role",
+                "release:test-topic",
+                "",
+            ),
+        ]
+        .join("\n");
+        let (rows, damaged) = rows_from_jsonl(&text);
+        assert_eq!(damaged, 0);
+        // Some(empty): the derivation never consults the ambient machine
+        // graph, so a topic subject derives no closure key for either row.
+        let entries: Option<Vec<Value>> = Some(Vec::new());
+        let out = list_core_over(
+            &rows,
+            0,
+            GraphEntries {
+                graph: entries.as_deref(),
+                unread: None,
+            },
+            None,
+            None,
+            None,
+            true,
+        );
+        // The D3665 shape: role authority on a topic subject with a named
+        // audience is a standing ruling, so it reads live, not unscoped.
+        assert_eq!(lane_of(&out, "d-gggg0007"), "agent");
+        assert_eq!(lifecycle_of(&out, "d-gggg0007"), "live");
+        // The same shape with no named audience stays unscoped.
+        assert_eq!(lane_of(&out, "d-hhhh0008"), "agent");
+        assert_eq!(lifecycle_of(&out, "d-hhhh0008"), "unscoped");
+    }
+
+    #[test]
+    fn the_number_query_matches_label_keys_in_any_case() {
+        let lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = TempDir::new().unwrap();
+        let db_dir = dir.path().join("db");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        {
+            // The store the listing resolves numbers through: under
+            // FNO_STATE_DIR the anchor walks to db/, so seed the db twin.
+            let conn = rusqlite::Connection::open(db_dir.join("graph.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS fno_numbers (\
+                 kind TEXT NOT NULL, num INTEGER NOT NULL, key TEXT NOT NULL, \
+                 store TEXT NOT NULL, host TEXT NOT NULL, created_at INTEGER NOT NULL, \
+                 PRIMARY KEY (store, kind, num), UNIQUE (store, key));",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO fno_numbers (kind, num, key, store, host, created_at) \
+                 VALUES ('d', 3665, 'D3665', 'local', 'test', 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let saved_home = std::env::var_os("FNO_HOME");
+        std::env::set_var("FNO_HOME", dir.path());
+        let saved_state = std::env::var_os("FNO_STATE_DIR");
+        std::env::set_var("FNO_STATE_DIR", dir.path());
+        let text = [
+            envelope("D3665", "2026-09-22T00:00:00Z", "role", "release:topic", ""),
+            envelope(
+                "d-1a2b3c4d",
+                "2026-09-23T00:00:00Z",
+                "operator",
+                "topic-hash",
+                "",
+            ),
+        ]
+        .join("\n");
+        let (rows, damaged) = rows_from_jsonl(&text);
+        assert_eq!(damaged, 0);
+        let entries: Option<Vec<Value>> = Some(Vec::new());
+        let kept = |subject: &str| -> Vec<String> {
+            let out = list_core_over(
+                &rows,
+                0,
+                GraphEntries {
+                    graph: entries.as_deref(),
+                    unread: None,
+                },
+                Some(subject),
+                None,
+                None,
+                true,
+            );
+            out.rows.iter().map(|r| id_of(r).to_string()).collect()
+        };
+        let kept_upper = kept("D3665");
+        let kept_lower = kept("d3665");
+        match saved_home {
+            Some(v) => std::env::set_var("FNO_HOME", v),
+            None => std::env::remove_var("FNO_HOME"),
+        }
+        match saved_state {
+            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+            None => std::env::remove_var("FNO_STATE_DIR"),
+        }
+        drop(lock);
+        // The mint stores the label key uppercase; the query matches it in
+        // either case, and the unheld number keeps nothing.
+        assert!(kept_upper.iter().any(|id| id == "D3665"), "{kept_upper:?}");
+        assert!(kept_lower.iter().any(|id| id == "D3665"), "{kept_lower:?}");
+        assert!(!kept_upper.iter().any(|id| id == "d-1a2b3c4d"));
+        assert!(kept("D9999").is_empty());
     }
 
     #[test]

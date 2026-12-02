@@ -322,6 +322,38 @@ event_types:
         stderr_tail: { type: string }
     consumers: [operator]
 
+  - name: remote_control_drop
+    retention: durable
+    description: "The Remote Control bridge connection of a watched claude process (wss to the bridge gateway) is gone while the process still runs, journaled by the daemon's remote_control_watch arm with the machine load at that moment, so drops-vs-load correlation is measurable against fno doctor footprint samples."
+    sources: [daemon]
+    data:
+      required: [pid, proc_start_us, command, load_1m, load_5m, load_15m, cores]
+      properties:
+        pid: { type: integer, description: "The watched claude process id" }
+        proc_start_us: { type: integer, description: "The process start-time token, so a reused pid never inherits the row" }
+        command: { type: string, description: "The process command line, capped at 120 characters" }
+        load_1m: { type: [number, "null"], description: "getloadavg 1-minute at the moment of the drop; null when unreadable" }
+        load_5m: { type: [number, "null"], description: "getloadavg 5-minute at the moment of the drop; null when unreadable" }
+        load_15m: { type: [number, "null"], description: "getloadavg 15-minute at the moment of the drop; null when unreadable" }
+        cores: { type: [number, "null"], description: "Available parallelism; null when unreadable" }
+    consumers: [operator]
+
+  - name: remote_control_regained
+    retention: durable
+    description: "The bridge connection of a watched claude process returned after a journaled drop, closing the drop window. Fires only after an observed drop, never on a session's first sighting."
+    sources: [daemon]
+    data:
+      required: [pid, proc_start_us, command, load_1m, load_5m, load_15m, cores]
+      properties:
+        pid: { type: integer, description: "The watched claude process id" }
+        proc_start_us: { type: integer, description: "The process start-time token, so a reused pid never inherits the row" }
+        command: { type: string, description: "The process command line, capped at 120 characters" }
+        load_1m: { type: [number, "null"], description: "getloadavg 1-minute at the moment of the regain; null when unreadable" }
+        load_5m: { type: [number, "null"], description: "getloadavg 5-minute at the moment of the regain; null when unreadable" }
+        load_15m: { type: [number, "null"], description: "getloadavg 15-minute at the moment of the regain; null when unreadable" }
+        cores: { type: [number, "null"], description: "Available parallelism; null when unreadable" }
+    consumers: [operator]
+
   - name: event_migration_landed
     retention: durable
     description: "A worktree-local journal segment landed in the canonical journal. Its deterministic migration id survives GC rewrites so crash recovery cannot replay the segment after later appends."
@@ -524,6 +556,10 @@ event_types:
           type: string
           enum: [fresh, shared, unknown]
           description: "Positive evidence about the reviewer's execution context: fresh means a harness-recorded forked review context, shared means a same-context review tool result, and unknown means no positive context marker. Measures context independence, never who invoked the verb, and is not gating."
+        stamp_provenance:
+          type: string
+          enum: [typed, derived]
+          description: "How the reviewer_context stamp was made (D2344 ruling 3). typed: the calling lane passed the positional - a claim by the dispatching session, never producer evidence. The emitter defaults to it, so every run without --stamp-provenance derived is typed. derived: the producer read harness records itself (the native code-review hook's fork/in-session derivation) and stamped from them, the stronger evidence. OPTIONAL: rows before this field predate it."
         execution_context:
           type: string
           enum: [inline, fork]
@@ -594,6 +630,33 @@ event_types:
               reason:
                 type: string
     consumers: [fno-agent loop-check]
+
+  - name: review_posted
+    retention: gate
+    description: "A posted review round landed on GitHub and its `html_url` was parsed from the POST response. publish_review appends one row per landed round beside the review_attestation rows, and review_summary::newest_review_url reads it back so the ship body's reviewed-at line links the review it just posted. A lost row costs the link, never the review: the append is best-effort by design."
+    sources: [loop]
+    data:
+      required: [branch, head_sha, review_url]
+      properties:
+        branch:
+          type: string
+          description: "The PR's headRefName at post time; newest_review_url joins on it."
+        head_sha:
+          type: string
+          description: "The reviewed head the round covered; the join requires an exact match so a moved head never inherits a stale link."
+        pr_head:
+          type: string
+          description: "The PR head the round posted against (differs from head_sha on a stale-posted round)."
+        pr_number:
+          type: integer
+          description: "The PR the round posted to."
+        review_url:
+          type: string
+          description: "The GitHub `html_url` of the posted review, verbatim from the POST response."
+        source:
+          type: string
+          description: "The producing leg: publish_round or the bot identity POST."
+    consumers: [fno-agent review-summary]
 
   - name: review_invocation
     retention: durable
@@ -1143,7 +1206,7 @@ event_types:
 
   - name: transcript_record
     retention: ephemeral
-    description: "One raw transcript line pushed over the daemon socket by a session's turn hook, for a session whose transcript file the host-side readers cannot read (a sandboxed worker). Stored through the judged event store; readers read stored records first and fall back to the file."
+    description: "Retired: one raw transcript line a sandboxed turn hook once pushed over the daemon socket. No writer remains; the sandbox host now writes one transcript file per sandbox. The type stays so stored rows still parse until they expire."
     sources: [hook]
     data:
       required: [session_id, line]
@@ -1439,7 +1502,7 @@ event_types:
     consumers: [operator]
 
   - name: page_relief_done
-    description: "The daemon's freed-page return arm ran malloc_zone_pressure_relief: resident size the kernel reported before and after, and how many malloc zones the pass relieved. Fires at most once a minute and only above the 160 MB resident threshold, so a quiet daemon never emits it."
+    description: "Retired: the daemon's freed-page return arm ran malloc_zone_pressure_relief and recorded resident size before and after. No writer remains; 35,029 passes never cut resident size, because the nano zone's freed pages are not free ranges. The type stays so stored rows still parse until they expire."
     sources: [daemon]
     data:
       required: [rss_kb_before, rss_kb_after, zones]
@@ -1453,6 +1516,36 @@ event_types:
         zones:
           type: integer
           description: "Malloc zones the pass relieved."
+    consumers: [operator]
+
+  - name: daemon_memory_step
+    retention: telemetry
+    description: "The daemon's own phys_footprint or lifetime peak rose by 64 MiB or more between two 5 s fleet ticks. first_fired names the arm whose first fire landed in the tick before, during the one-arm-per-tick warm-up; null on the first reading means startup work before any arm. over names the first field past the daemon memory bound (footprint 512 MiB, peak 1 GiB, rss 1.5 GiB) and is absent while all are within it."
+    sources: [daemon]
+    data:
+      required: [footprint_mb_before, footprint_mb, peak_mb_before, peak_mb, rss_mb, first_fired]
+      properties:
+        footprint_mb_before:
+          type: integer
+          description: "phys_footprint at the previous tick, in MiB."
+        footprint_mb:
+          type: integer
+          description: "phys_footprint now, in MiB."
+        peak_mb_before:
+          type: integer
+          description: "Lifetime peak phys_footprint at the previous tick, in MiB."
+        peak_mb:
+          type: integer
+          description: "Lifetime peak phys_footprint now, in MiB."
+        rss_mb:
+          type: integer
+          description: "Resident size now, in MiB (what ps -o rss reads)."
+        first_fired:
+          type: [string, "null"]
+          description: "The fleet arm whose first fire landed in the previous tick, or null."
+        over:
+          type: object
+          description: "The first field past the bound: field, value_mb, limit_mb."
     consumers: [operator]
 
   - name: backlog_done_forced
@@ -3103,7 +3196,7 @@ event_types:
           type: string
 
   - name: agent_prompt_answered
-    description: "`fno agent mail ask <sid> --answer <choice>` typed the answer key into a parked claude thread's permission dialog through its control socket."
+    description: "`fno agent mail ask <sid> --answer <choice>` typed the answer into a parked thread's permission dialog (control socket or host socket); a grant admits only the user at their terminal."
     sources: [agents]
     data:
       required: [name, answer, short_id]
@@ -3114,6 +3207,9 @@ event_types:
           type: string
         short_id:
           type: string
+        caller:
+          type: string
+          description: "The answering side: the worker row name, `user` on the positive human proof, else `unknown`."
 
   - name: agent_followup_failed
     description: "An fno-agent followup ask failed at a named stage."
@@ -6853,6 +6949,19 @@ event_types:
           description: "True when the pane write landed; a false value retries after the interval floor."
         reason:
           type: string
+
+  - name: mux_dir_unset
+    description: "The in-process mux pane client found FNO_MUX_DIR unset, so a pane send or read answered nothing. The fno front door exports the variable where it launches the daemon; this row marks a daemon started some other way. Emitted once per process."
+    sources: [daemon]
+    data:
+      required: [env]
+      properties:
+        env:
+          type: string
+          description: "The variable the client needed."
+        effect:
+          type: string
+          description: "What stays dark until the launcher exports it."
 
   - name: shell_writers_sweep
     description: "The daemon's hourly legacy shell-writer rendezvous sweep: entries older than a day under any events.jsonl.shell-writers.d are unlinked and an emptied directory is dropped. The rendezvous is residue of the retired shell append path; no current writer creates entries. Emitted for every run including a zero-count one, so a quiet run is never mistaken for a sweep that did not run."

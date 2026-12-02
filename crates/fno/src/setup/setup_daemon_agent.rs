@@ -36,6 +36,19 @@ pub(crate) fn install() -> DaemonAgentReceipt {
     let daemon_bin = resolve_daemon_binary();
     let agents_dir = launch_agents_dir();
     let agents_home = fno_agents_home();
+    if cfg!(target_os = "macos") && !daemon_bin.is_empty() {
+        // The logs dir must exist before launchd's first write; launchd does
+        // not create missing StandardOutPath parents.
+        let logs = crate::state_layout::home_of(&home().join(".fno"), "logs");
+        if let Err(e) = std::fs::create_dir_all(&logs) {
+            return DaemonAgentReceipt {
+                status: "failed".to_string(),
+                detail: format!("create {}: {e}", logs.display()),
+                plist: None,
+                label: None,
+            };
+        }
+    }
     install_into(&agents_dir, &daemon_bin, &agents_home)
 }
 
@@ -74,17 +87,6 @@ pub(crate) fn install_into(
                 label: None,
             };
         }
-    }
-    // The logs dir must exist before launchd's first write; launchd does
-    // not create missing StandardOutPath parents.
-    let logs = home().join(".fno").join("logs");
-    if let Err(e) = std::fs::create_dir_all(&logs) {
-        return DaemonAgentReceipt {
-            status: "failed".to_string(),
-            detail: format!("create {}: {e}", logs.display()),
-            plist: None,
-            label: None,
-        };
     }
     match write_if_changed(&plist_path, &rendered) {
         Ok(false) => {
@@ -216,7 +218,7 @@ fn xml_escape(value: &str) -> String {
 /// Render the daemon LaunchAgent plist. No filesystem writes.
 fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     let home = home();
-    let logs = home.join(".fno").join("logs");
+    let logs = crate::state_layout::home_of(&home.join(".fno"), "logs");
     let esc = xml_escape;
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -252,6 +254,8 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     <string>{home}</string>
     <key>FNO_AGENT_HOME</key>
     <string>{agents_home}</string>
+    <key>FNO_MUX_DIR</key>
+    <string>{mux_dir}</string>
   </dict>
 
   <key>RunAtLoad</key>
@@ -280,6 +284,7 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
         file = DAEMON_PLIST_FILENAME,
         daemon_bin = esc(daemon_bin),
         agents_home = esc(agents_home),
+        mux_dir = esc(&crate::proto::mux_dir().display().to_string()),
         path = esc(&launchd_path(daemon_bin)),
         home = esc(&home.display().to_string()),
         log_out = esc(&logs.join("daemon-agent.out.log").display().to_string()),
@@ -435,6 +440,7 @@ mod tests {
         // binary's own resolution.
         assert!(rendered.contains("<string>--home</string>"));
         assert!(rendered.contains("<key>FNO_AGENT_HOME</key>"));
+        assert!(rendered.contains("<key>FNO_MUX_DIR</key>"));
         assert!(rendered.contains("/Users/u/.fno/agents"));
     }
 

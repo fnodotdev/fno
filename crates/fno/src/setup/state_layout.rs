@@ -1,10 +1,17 @@
-//! The `fno` crate's copy of the state-root layout resolver: the same table
+//! The `fno` crate's leg of the state-root layout resolver: the same table
 //! (`docs/state-root-layout.tsv`, read at build time) and the same `place`
 //! semantics as `fno-agent/src/runtime/state_layout.rs` - the dual-implementation
-//! inventory pattern. No migration lives here; the daemon crate owns it.
+//! inventory pattern. No migration lives here; the daemon crate owns it. The
+//! class homes (cache, logs) are not a copy: both binaries resolve them
+//! through `fno_proto::homes`, the one resolver.
+//!
+//! A destination that starts with `cache/` or `logs/` names a class home on
+//! the default root ([`home_of`]); every other root keeps both inside itself.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use fno_proto::homes::ClassHome;
 
 pub const LAYOUT_TSV: &str = include_str!("../state-root-layout.tsv");
 
@@ -19,6 +26,7 @@ pub enum Kind {
     Lock,
     Park,
     Dir,
+    Keep,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,6 +96,7 @@ impl Kind {
             "lock" => Self::Lock,
             "park" => Self::Park,
             "dir" => Self::Dir,
+            "keep" => Self::Keep,
             _ => return None,
         })
     }
@@ -108,13 +117,74 @@ impl Owner {
 pub fn rows() -> &'static [Row] {
     static ROWS: OnceLock<&'static [Row]> = OnceLock::new();
     *ROWS.get_or_init(|| {
-        let parsed = parse_table(LAYOUT_TSV).unwrap_or_else(|e| panic!("{e}"));
+        let mut parsed = parse_table(LAYOUT_TSV).unwrap_or_else(|e| panic!("{e}"));
+        // A keep row names an entry that stays put; no resolver reads one.
+        parsed.retain(|r| r.kind != Kind::Keep);
         Box::leak(parsed.into_boxed_slice())
     })
 }
 
 pub fn find(legacy_name: &str) -> Option<&'static Row> {
     rows().iter().find(|r| r.legacy == legacy_name)
+}
+
+/// Whether `root` is this HOME's default state root.
+fn is_default_root(root: &Path) -> bool {
+    let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let default = PathBuf::from(home).join(".fno");
+    root == default
+        || matches!((root.canonicalize(), default.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// A root-relative table destination as a path. Only a class name reads the
+/// environment or config, through `fno_proto::homes`, the one resolver both
+/// binaries share.
+pub fn home_of(root: &Path, rel: &str) -> PathBuf {
+    let (head, rest) = rel.split_once('/').unwrap_or((rel, ""));
+    if !matches!(head, "cache" | "logs") || !is_default_root(root) {
+        return root.join(rel);
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let base = match head {
+        "cache" => fno_proto::homes::class_home(
+            &cwd,
+            "FNO_CACHE_HOME",
+            crate::digest_overlay::config_str_any_format(&cwd, "paths", "cache_dir").as_deref(),
+            ClassHome::Cache,
+        ),
+        _ => fno_proto::homes::class_home(
+            &cwd,
+            "FNO_STATE_HOME",
+            crate::digest_overlay::config_str_any_format(&cwd, "paths", "state_dir_local")
+                .as_deref(),
+            ClassHome::State,
+        )
+        .join("logs"),
+    };
+    if rest.is_empty() {
+        base
+    } else {
+        base.join(rest)
+    }
+}
+
+/// The read ladder for a root-relative name: its home when that exists, else
+/// the spelling inside the root, else the home.
+pub fn read_home(root: &Path, rel: &str) -> PathBuf {
+    let home = home_of(root, rel);
+    let inside = root.join(rel);
+    if !home.exists() && inside.exists() {
+        inside
+    } else {
+        home
+    }
+}
+
+/// Where a writer puts `legacy_name`: its home, always.
+pub fn place_new(root: &Path, legacy_name: &str) -> PathBuf {
+    find(legacy_name).map_or_else(|| root.join(legacy_name), |row| home_of(root, &row.new))
 }
 
 /// The graph store's anchor under `root`, through the layout ladder. The name
@@ -137,7 +207,7 @@ pub fn place(root: &Path, legacy_name: &str) -> PathBuf {
     let Some(row) = find(legacy_name) else {
         return root.join(legacy_name);
     };
-    let new = root.join(&row.new);
+    let new = home_of(root, &row.new);
     let legacy = root.join(&row.legacy);
     match row.kind {
         Kind::Anchor => {
@@ -150,8 +220,9 @@ pub fn place(root: &Path, legacy_name: &str) -> PathBuf {
             }
         }
         _ => {
-            if new.exists() {
-                new
+            let found = read_home(root, &row.new);
+            if found.exists() {
+                found
             } else if legacy.exists() {
                 legacy
             } else {
@@ -170,7 +241,7 @@ pub fn place_dir(root: &Path, name: &str) -> Option<PathBuf> {
     if row.kind != Kind::Dir {
         return None;
     }
-    Some(root.join(&row.new))
+    Some(home_of(root, &row.new))
 }
 
 /// The one-level-down read: `file` at the new dir when it exists, else at
@@ -186,9 +257,11 @@ pub fn place_in(root: &Path, name: &str, file: &str) -> PathBuf {
     }
     if let Some(row) = find(name) {
         if row.kind == Kind::Dir && row.legacy != row.new {
-            let legacy_file = root.join(&row.legacy).join(file);
-            if legacy_file.exists() {
-                return legacy_file;
+            for dir in [&row.new, &row.legacy] {
+                let older = root.join(dir).join(file);
+                if older.exists() {
+                    return older;
+                }
             }
         }
     }
@@ -202,7 +275,11 @@ pub fn list_dir_children(root: &Path, name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let new_dir = place_dir(root, name).unwrap_or_else(|| root.join(name));
     let mut seen: Vec<String> = Vec::new();
-    for dir in [Some(new_dir), legacy_dir_of(root, name)] {
+    let inside = find(name)
+        .filter(|row| row.kind == Kind::Dir)
+        .map(|row| root.join(&row.new))
+        .filter(|dir| *dir != new_dir);
+    for dir in [Some(new_dir), inside, legacy_dir_of(root, name)] {
         let Some(dir) = dir else { continue };
         let Ok(children) = std::fs::read_dir(&dir) else {
             continue;
@@ -255,7 +332,7 @@ pub fn migrate_mux_sidecars_at(root: &Path) -> usize {
             Kind::Overwrite => {
                 if new.exists() {
                     if mtime_of(&legacy) > mtime_of(&new) {
-                        move_mux(&legacy, &new)
+                        keep_older(root, &stamp, &new) && move_mux(&legacy, &new)
                     } else {
                         park_mux(root, &stamp, &legacy)
                     }
@@ -324,6 +401,18 @@ fn park_mux(root: &Path, stamp: &str, legacy: &Path) -> bool {
         Some(name) => std::fs::rename(legacy, dir.join(name)).is_ok(),
         None => false,
     }
+}
+
+/// A second name in the stamp for the copy a newer legacy file replaces.
+fn keep_older(root: &Path, stamp: &str, new: &Path) -> bool {
+    let dir = root
+        .join("backups")
+        .join("state-root-migration")
+        .join(stamp);
+    let Some(name) = new.file_name() else {
+        return false;
+    };
+    std::fs::create_dir_all(&dir).is_ok() && std::fs::hard_link(new, dir.join(name)).is_ok()
 }
 
 fn mtime_of(p: &Path) -> std::time::SystemTime {
@@ -445,6 +534,38 @@ mod tests {
         );
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&fresh).ok();
+    }
+
+    /// The class-home read answers a legacy `settings.yaml` pin through the
+    /// format-agnostic reader, closing the gap the copied resolver carried.
+    #[test]
+    fn home_of_reads_a_yaml_pin() {
+        let _lock = crate::model_catalog::state_env_lock();
+        let base = std::env::temp_dir().join(format!("fno-yaml-home-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let home = base.join("home");
+        let root = home.join(".fno");
+        std::fs::create_dir_all(&root).unwrap();
+        let cache = base.join("yaml-cache");
+        let yaml = base.join("settings.yaml");
+        std::fs::write(&yaml, format!("paths:\n  cache_dir: {}\n", cache.display())).unwrap();
+        let saved: Vec<(&'static str, Option<std::ffi::OsString>)> =
+            ["HOME", "FNO_CONFIG", "FNO_CACHE_HOME"]
+                .map(|k| (k, std::env::var_os(k)))
+                .into_iter()
+                .collect();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("FNO_CONFIG", &yaml);
+        std::env::remove_var("FNO_CACHE_HOME");
+        let got = home_of(&root, "cache/pages");
+        for (key, value) in &saved {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        std::fs::remove_dir_all(&base).ok();
+        assert_eq!(got, cache.join("pages"));
     }
 
     fn touch_mtime(p: &Path, t: std::time::SystemTime) {

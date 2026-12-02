@@ -945,13 +945,21 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
         if handover_row_pid_is_ours(&entries, worker, ambient_pid) {
             return true;
         }
-        // The session-id proof: proven identity lands in session_id, an
-        // ambient-only creator is demoted to dispatched_by_session metadata.
-        // Either way a window naming THIS session was minted for it: the
-        // respawned worker whose earlier process still holds the window
-        // (measured live 2026-10-30).
-        if handover_session_id_matches(rec, own_sid.as_deref()) {
+        // The session-id proof: a beneficiary stamp naming THIS session
+        // adopts, the respawned worker whose earlier process still holds
+        // the window (measured live 2026-10-30).
+        if handover_beneficiary_is(rec, own_sid.as_deref()) {
             return true;
+        }
+        // A fresh window stores no minter metadata, and its session_id is
+        // whoever wrote it, so either id joins the launch record it names:
+        // the launcher writes it before the child exists, and only the
+        // child itself claims it, so a spawner's own id never answers
+        // there for this worker's name.
+        for sid in [own_sid.as_deref(), env_sid.as_deref()] {
+            if handover_launch_record_names_session(&home.root(), worker, rec, sid) {
+                return true;
+            }
         }
         // A launch window that outlived its launcher: the pid probe proves
         // the spawner gone (basis pid-absent) while the TTL grace still
@@ -973,25 +981,58 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
     matches!(own_pid, Some(p) if rec.pid == Some(p as i32)) && same_machine
 }
 
-/// The claim's recorded creating session (`session_id`, demoted to
-/// `dispatched_by_session` metadata) against this session's own id, the
-/// same fold `same_session_id` applies: exact for `ses_` ids, ASCII-case
-/// folded otherwise.
-fn handover_session_id_matches(rec: &crate::claims::ClaimRecord, own_sid: Option<&str>) -> bool {
+/// True when the window carries a beneficiary stamp naming `own_sid`: a
+/// session_id distinct from the `dispatched_by_session` minter, the pair
+/// the birth transfer and the init rebind write. Every writer of that
+/// metadata stores the minter, and a window with no metadata records
+/// whoever minted it, so neither shape proves a beneficiary here; the
+/// launch-record join decides those.
+fn handover_beneficiary_is(rec: &crate::claims::ClaimRecord, own_sid: Option<&str>) -> bool {
+    fn trimmed(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let (Some(recorded), Some(minter), Some(own)) = (
+        trimmed(rec.session_id.as_deref()),
+        trimmed(rec.dispatched_by_session()),
+        trimmed(own_sid),
+    ) else {
+        return false;
+    };
+    !crate::claims::same_session_id(recorded, minter)
+        && crate::claims::same_session_id(recorded, own)
+}
+
+/// The env-stamped id against the launch record the id names. The env id
+/// is inheritable (a child carries its spawner's copy) and a fresh window
+/// stores no minter metadata, so the window's recorded session counts as
+/// the beneficiary stamp only when the launch record claims the same id
+/// for a child answering to the worker's name: the launcher writes the
+/// record before the child exists, and the child session claims it, so a
+/// spawner's own id reads `launcher_session` there, never `child_session`.
+fn handover_launch_record_names_session(
+    root: &Path,
+    worker: &str,
+    rec: &crate::claims::ClaimRecord,
+    env_sid: Option<&str>,
+) -> bool {
     let recorded = rec
         .session_id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            rec.dispatched_by_session()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let (Some(recorded), Some(own)) = (recorded, own_sid) else {
+        .filter(|s| !s.is_empty());
+    let own = env_sid.map(str::trim).filter(|s| !s.is_empty());
+    let (Some(recorded), Some(own)) = (recorded, own) else {
         return false;
     };
-    crate::claims::same_session_id(recorded, own)
+    if !crate::claims::same_session_id(recorded, own) {
+        return false;
+    }
+    crate::spawn::launch_record::claimed_edge(root, own).is_some_and(|r| {
+        r.child_session
+            .as_deref()
+            .is_some_and(|c| crate::claims::same_session_id(c, own))
+            && r.launch.name.as_deref() == Some(worker)
+    })
 }
 
 /// True when the registry rows carry a row answering to `worker` whose session
@@ -2593,156 +2634,9 @@ fn init_from_worktree(
 }
 
 #[cfg(test)]
-mod start_progress_tests {
-    use super::*;
-
-    #[test]
-    fn last_progress_line_reads_last_marker_missing_file_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("progress.txt");
-        std::fs::write(&path, "begin: a\n\nbegin: b\n").unwrap();
-        assert_eq!(last_progress_line(&path), Some("begin: b".to_string()));
-        let missing = dir.path().join("absent.txt");
-        assert_eq!(last_progress_line(&missing), None);
-    }
-
-    #[test]
-    fn a_handover_row_joins_by_name_and_own_session() {
-        let named = RegistryEntry {
-            name: "t-w".into(),
-            harness_session_id: Some("sid-1".into()),
-            ..Default::default()
-        };
-        let other = RegistryEntry {
-            name: "lead-x".into(),
-            harness_session_id: Some("sid-2".into()),
-            ..Default::default()
-        };
-        let entries = vec![named, other];
-        assert!(handover_row_is_ours(&entries, "t-w", Some("sid-1")));
-        assert!(!handover_row_is_ours(&entries, "t-w", Some("sid-2")));
-        assert!(!handover_row_is_ours(&entries, "t-w", None));
-        assert!(!handover_row_is_ours(&entries, "absent", Some("sid-1")));
-        // A store adopt names its row after the bare session handle and the
-        // dispatch name rides the title: the label arm answers to it, and a
-        // foreign session under the same title still refuses.
-        let adopted = RegistryEntry {
-            name: "43763bf2".into(),
-            harness_title: Some("t-w".into()),
-            harness_session_id: Some("sid-1".into()),
-            ..Default::default()
-        };
-        assert!(handover_row_is_ours(&[adopted], "t-w", Some("sid-1")));
-        let foreign = RegistryEntry {
-            name: "9fcfd332".into(),
-            harness_title: Some("t-w".into()),
-            harness_session_id: Some("sid-2".into()),
-            ..Default::default()
-        };
-        assert!(!handover_row_is_ours(&[foreign], "t-w", Some("sid-1")));
-        // An old label kept as an alias resolves the same way.
-        let renamed = RegistryEntry {
-            name: "renamed-w".into(),
-            aliases: vec!["t-w".into()],
-            harness_session_id: Some("sid-1".into()),
-            ..Default::default()
-        };
-        assert!(handover_row_is_ours(&[renamed], "t-w", Some("sid-1")));
-        // A worker whose session id does not resolve joins by its own pid.
-        let pinned = RegistryEntry {
-            name: "t-w".into(),
-            pid: Some(8709),
-            ..Default::default()
-        };
-        assert!(handover_row_pid_is_ours(
-            &[pinned.clone()],
-            "t-w",
-            Some(8709)
-        ));
-        assert!(!handover_row_pid_is_ours(&[pinned.clone()], "t-w", Some(1)));
-        assert!(!handover_row_pid_is_ours(&[pinned.clone()], "t-w", None));
-        assert!(!handover_row_pid_is_ours(&[pinned], "absent", Some(8709)));
-    }
-
-    #[test]
-    fn parent_check_reads_the_graph_row_parent_field() {
-        let row = json!({"id": "x-child1", "parent": "x-parent0"});
-        assert!(row_names_requester_as_child("x-parent0", Some(&row)));
-        assert!(!row_names_requester_as_child("x-other2", Some(&row)));
-        assert!(!row_names_requester_as_child("x-parent0", None));
-        let orphan = json!({"id": "x-child1"});
-        assert!(!row_names_requester_as_child("x-parent0", Some(&orphan)));
-    }
-
-    #[test]
-    fn child_rebind_swaps_node_lines_and_keeps_everything_else() {
-        let manifest = "---\nfno_id: f\ninput: \"x-parent0\"\nplan_path: \"/plans/p.md\"\ncreated_at: '2026-10-28T00:00:00Z'\n---\n# Target Session State\n\ntarget_claim_key: \"node:x-parent0\"\ntarget_claim_holder: \"target-session:s-old\"\ntarget_claim_ttl: \"2h\"\ngraph_node_id: x-parent0\n";
-        let out = rebind_manifest_content_for_child(manifest, "x-child1", "target-session:s-new");
-        assert!(out.contains("input: \"x-child1\""), "{out}");
-        assert!(out.contains("plan_path: \"\""), "{out}");
-        assert!(out.contains("graph_node_id: x-child1"), "{out}");
-        assert!(out.contains("target_claim_key: \"node:x-child1\""), "{out}");
-        assert!(
-            out.contains("target_claim_holder: \"target-session:s-new\""),
-            "{out}"
-        );
-        assert!(
-            !out.contains("target_claim_ttl:"),
-            "the dropped ttl falls back to the gate default: {out}"
-        );
-        assert!(out.contains("fno_id: f"), "{out}");
-        assert!(out.contains("created_at"), "{out}");
-        assert!(
-            !out.contains("/plans/p.md"),
-            "the parent plan binding must drop: {out}"
-        );
-        assert!(!out.contains("x-parent0"), "{out}");
-    }
-}
+#[path = "start_progress_tests.rs"]
+mod start_progress_tests;
 
 #[cfg(test)]
-mod adopt_rung_tests {
-    use super::*;
-
-    /// Serializes the env-rung tests: the rungs read process-global state.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn record(holder: &str) -> crate::claims::ClaimRecord {
-        crate::claims::ClaimRecord {
-            schema_version: 1,
-            key: "node:adopt-rung".into(),
-            holder: holder.into(),
-            acquired_at: 0,
-            pid: None,
-            host: String::new(),
-            pid_unavailable: false,
-            expires_at: None,
-            reason: None,
-            harness: None,
-            session_id: None,
-            pid_provenance: None,
-            machine_id: None,
-            metadata: Default::default(),
-        }
-    }
-
-    #[test]
-    fn a_foreign_carrier_misses_and_a_foreign_live_pid_stays_refused() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for var in [
-            "FNO_NODE_CLAIM_HOLDER",
-            "FNO_WORKER_NAME",
-            "TARGET_SESSION_ID",
-            "CODEX_THREAD_ID",
-        ] {
-            std::env::remove_var(var);
-        }
-        // A carrier naming a DIFFERENT holder decides nothing; a foreign
-        // live pid refuses.
-        let mut rec = record("target-session:s-elsewhere");
-        rec.pid = Some(999_999_999);
-        std::env::set_var("FNO_NODE_CLAIM_HOLDER", "spawn-handover:t-other-w");
-        assert!(!claim_names_current_session(&rec.holder, &rec));
-        std::env::remove_var("FNO_NODE_CLAIM_HOLDER");
-    }
-}
+#[path = "adopt_rung_tests.rs"]
+mod adopt_rung_tests;

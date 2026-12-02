@@ -781,24 +781,53 @@ fn resolve_depends_on(
 /// scoped to `prefixes` when given. `_PLAN_NODE_RE` is a suffix match on the
 /// filename, and a `#fragment` on the path never participates.
 fn plan_filename_node_id(path: &str, prefixes: &[String]) -> Option<String> {
+    plan_filename_node_id_in(
+        path,
+        prefixes,
+        super::node_ref::sequential_prefix().as_deref(),
+    )
+}
+
+/// `plan_filename_node_id` under an explicit mode: `Some("t")` reads a
+/// `-t-15.md` basename, `None` is hex. The seam the tests drive. The hex
+/// reader runs first (renamed rows keep hex ids in a sequential project);
+/// the sequential arm only reads the configured prefix.
+fn plan_filename_node_id_in(
+    path: &str,
+    prefixes: &[String],
+    seq_prefix: Option<&str>,
+) -> Option<String> {
     use regex::Regex;
     use std::sync::OnceLock;
     static PLAN_NODE_RE: OnceLock<Regex> = OnceLock::new();
     let plan_node_re = PLAN_NODE_RE.get_or_init(|| {
         Regex::new(r"-(?P<prefix>[a-z][a-z0-9]{0,7})-(?P<hex>[0-9a-f]{4,8})\.md$").unwrap()
     });
+    static PLAN_NODE_SEQ_RE: OnceLock<Regex> = OnceLock::new();
+    let plan_node_seq_re = PLAN_NODE_SEQ_RE.get_or_init(|| {
+        Regex::new(r"-(?P<prefix>[a-z][a-z0-9]{0,7})-(?P<num>[1-9][0-9]{0,6})\.md$")
+            .expect("static regex")
+    });
     let base = path.split('#').next().unwrap_or(path);
     let name = Path::new(base).file_name()?.to_string_lossy();
-    let caps = plan_node_re.captures(&name)?;
-    let prefix = caps.name("prefix")?.as_str().to_string();
+    let hex_caps = plan_node_re.captures(&name);
+    // The sequential reader runs once: prefix gate, allowlist gate, then
+    // the id - one captures pass, no unwrap on the match.
+    let seq_caps = plan_node_seq_re.captures(&name);
+    if let (Some(seq), Some(seq_caps)) = (seq_prefix, seq_caps) {
+        let prefix = seq_caps["prefix"].to_string();
+        if seq == prefix
+            && (prefixes.is_empty() || prefixes.iter().any(|p| p.trim_end_matches('-') == prefix))
+        {
+            return Some(format!("{}-{}", prefix, &seq_caps["num"]));
+        }
+    }
+    let caps = hex_caps?;
+    let prefix = caps["prefix"].to_string();
     if !prefixes.is_empty() && !prefixes.iter().any(|p| p.trim_end_matches('-') == prefix) {
         return None;
     }
-    Some(format!(
-        "{}-{}",
-        caps.name("prefix")?.as_str(),
-        caps.name("hex")?.as_str()
-    ))
+    Some(format!("{}-{}", prefix, &caps["hex"]))
 }
 
 /// Refuse identity disagreement across filename, frontmatter, and CLI claim.
@@ -1280,6 +1309,13 @@ fn build_intake_node(spec: &IntakeSpec, entries: &[Value]) -> Result<Value, Stri
                 .map(flexible_display)
                 .filter(|s| !s.is_empty())
                 .collect()
+        })
+        // The body form keeps `sources` in the `## Gate records` fence.
+        .or_else(|| {
+            let text = std::fs::read_to_string(&spec.plan_path).ok()?;
+            crate::plan_doc::records::body_list(&text, "sources")
+                .ok()
+                .flatten()
         })
         .unwrap_or_default();
     let evidence = if plan_sources.is_empty() {
@@ -2882,115 +2918,5 @@ fn multi_post_steps(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn title_ladder_prefers_frontmatter_then_h1_then_slug() {
-        let dir = std::env::temp_dir().join("intake_rs_tests");
-        let _ = std::fs::create_dir_all(&dir);
-        let p = dir.join("01-remove-the-wheel.md");
-        std::fs::write(
-            &p,
-            "---\ntitle: Doc Title\n---\n\n# Heading Title\n\nbody\n",
-        )
-        .unwrap();
-        assert_eq!(derive_title(&p, None), "Doc Title");
-        std::fs::write(&p, "---\n---\n\n# Heading Title\n\nbody\n").unwrap();
-        assert_eq!(derive_title(&p, None), "Heading Title");
-        std::fs::write(&p, "body only\n").unwrap();
-        assert_eq!(derive_title(&p, None), "Remove The Wheel");
-        assert_eq!(derive_title(&p, Some("Override")), "Override");
-        let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    fn collect_depends_prefers_blocked_by_and_names_the_legacy_key() {
-        let dir = std::env::temp_dir().join("intake_rs_tests2");
-        let _ = std::fs::create_dir_all(&dir);
-        let p = dir.join("both-keys.md");
-        std::fs::write(
-            &p,
-            "---\nblocked_by:\n  - ab-33333333\ndepends_on:\n  - ab-44444444\n---\n",
-        )
-        .unwrap();
-        let (values, plan_dir) = collect_frontmatter_depends(&p.display().to_string());
-        assert_eq!(values, vec!["ab-33333333".to_string()]);
-        assert_eq!(plan_dir, PathBuf::from(&dir));
-        let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    #[allow(clippy::indexing_slicing)]
-    fn intake_vision_fit_paths() {
-        // AC4 both paths through one injected-spawn harness: a visioned
-        // parent grades mission_fit, a node with no vision home skips with
-        // no spawn at all.
-        let dir = tempfile::tempdir().unwrap();
-        let vision = dir.path().join("vision.md");
-        std::fs::write(&vision, "ship the idea-to-PR toolchain").unwrap();
-        let entries = vec![
-            serde_json::json!({
-                "id": "e-vi",
-                "slug": "slug-e-vi",
-                "title": "the visioned epic",
-                "vision_path": "vision.md",
-                "parent": Value::Null,
-            }),
-            serde_json::json!({
-                "id": "x-vi",
-                "slug": "slug-x-vi",
-                "title": "the visioned child",
-                "type": "feature",
-                "parent": "e-vi",
-            }),
-            serde_json::json!({
-                "id": "x-vo",
-                "slug": "slug-x-vo",
-                "title": "the orphan child",
-                "type": "feature",
-                "parent": Value::Null,
-            }),
-        ];
-        let seen = std::cell::Cell::new(0u32);
-        let spawn = |_: &str, _: &str, _: &Path, _: u64, _: &crate::reader_route::ReaderRoute| {
-            seen.set(seen.get() + 1);
-            Ok((0, "VERDICT: pass".to_string(), String::new()))
-        };
-        let lenses = (
-            String::new(),
-            crate::blueprint_judge::JUDGE_DIMENSIONS
-                .iter()
-                .map(|d| (d.to_string(), "grade it".to_string()))
-                .collect(),
-        );
-
-        // Happy path: the visioned child grades through the filter.
-        let row = crate::blueprint_judge::vision_fit_row(
-            "the child text",
-            Some("x-vi"),
-            &entries,
-            dir.path(),
-            &lenses,
-            &spawn,
-            600,
-        );
-        let row = row.expect("visioned child grades");
-        assert_eq!(row["dimension"], "mission_fit");
-        assert_eq!(row["verdict"], "pass");
-        assert_eq!(seen.get(), 1, "exactly one spawn for the graded node");
-
-        // Skip path: the orphan node finds no vision source, no spawn.
-        let row = crate::blueprint_judge::vision_fit_row(
-            "the orphan text",
-            Some("x-vo"),
-            &entries,
-            dir.path(),
-            &lenses,
-            &spawn,
-            600,
-        );
-        assert!(row.is_none());
-        assert_eq!(seen.get(), 1, "the skip path spawns nothing");
-    }
-}
+#[path = "intake_tests.rs"]
+mod tests;

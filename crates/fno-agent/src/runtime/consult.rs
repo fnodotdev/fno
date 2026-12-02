@@ -141,23 +141,110 @@ fn config_lanes(cwd: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn session_lane(deps: &Deps, harness: &str, session: &str) -> Option<String> {
-    if let Some(lane) = deps.lane.clone() {
-        return Some(lane);
+/// What lane resolution concluded for a session. The refusal line names the
+/// cause; the gate admits only [`LaneResolution::Admitted`].
+#[derive(Debug, PartialEq, Eq)]
+enum LaneResolution {
+    /// The seam override, an exact harness+model declared match, or the
+    /// unambiguous single-harness fallback for a model-less row.
+    Admitted(String),
+    /// No registry row resolves for the session.
+    NoRow,
+    /// The registry itself could not be read (store error or a row that
+    /// failed validation); whether the row exists is unknown, and the
+    /// refusal must not claim it absent. The cause rides so the line
+    /// names what actually failed.
+    Unreadable(String),
+    /// A row resolved, but no declared routing row matches it: the model
+    /// missed every declared row of its harness, or the row carries no
+    /// model and more than one declared row names its harness.
+    NoLane { model: String },
+}
+
+impl LaneResolution {
+    fn lane(&self) -> Option<&str> {
+        match self {
+            LaneResolution::Admitted(lane) => Some(lane),
+            LaneResolution::NoRow
+            | LaneResolution::Unreadable(_)
+            | LaneResolution::NoLane { .. } => None,
+        }
     }
-    let rows = crate::client_commands::load_registry_entries(&deps.registry).ok()?;
-    let row = crate::whoami::find_by_session(&rows, session, harness)?;
+}
+
+fn session_lane(deps: &Deps, harness: &str, session: &str) -> LaneResolution {
+    if let Some(lane) = deps.lane.clone() {
+        return LaneResolution::Admitted(lane);
+    }
+    let rows = match crate::client_commands::load_registry_entries(&deps.registry) {
+        Ok(rows) => rows,
+        Err(cause) => return LaneResolution::Unreadable(cause),
+    };
+    let Some(row) = crate::whoami::find_by_session(&rows, session, harness) else {
+        return LaneResolution::NoRow;
+    };
     let model = row
         .get("model")
         .and_then(Value::as_str)
         .or_else(|| row.get("model_name").and_then(Value::as_str))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_string();
     let declared = crate::route_gather::declared_rows(&deps.cwd);
-    declared.as_object()?.iter().find_map(|(name, decl)| {
-        (decl.get("harness").and_then(Value::as_str) == Some(harness)
-            && decl.get("model").and_then(Value::as_str) == Some(model))
-        .then(|| name.clone())
-    })
+    let Some(declared) = declared.as_object() else {
+        return LaneResolution::NoLane { model };
+    };
+    let mut exact: Option<String> = None;
+    let mut harness_lanes: Vec<&str> = Vec::new();
+    for (name, decl) in declared {
+        if decl.get("harness").and_then(Value::as_str) != Some(harness) {
+            continue;
+        }
+        harness_lanes.push(name);
+        if decl.get("model").and_then(Value::as_str) == Some(model.as_str()) {
+            exact.get_or_insert(name.clone());
+        }
+    }
+    if let Some(lane) = exact {
+        return LaneResolution::Admitted(lane);
+    }
+    // A dispatch-spawned row stamps no model: admit it through a declared
+    // harness row only when one row names the harness, so the lane stays
+    // unambiguous.
+    if model.is_empty() {
+        if let [lane] = harness_lanes.as_slice() {
+            return LaneResolution::Admitted(lane.to_string());
+        }
+    }
+    LaneResolution::NoLane { model }
+}
+
+/// The one refusal line for a lane-gated consult: the empty-lanes text stays
+/// verbatim (the off-by-default posture reads on it), an admitted-but-unlisted
+/// lane names itself, and an unresolved session names its cause instead of
+/// claiming the lanes are empty.
+fn lane_refusal_line(
+    lanes_empty: bool,
+    resolved: &LaneResolution,
+    harness: &str,
+    session: &str,
+) -> String {
+    if lanes_empty {
+        return "consult: agents.consult.lanes is empty; the action is off".to_string();
+    }
+    match resolved {
+        LaneResolution::Admitted(lane) => {
+            format!("consult: lane {lane} is not in agents.consult.lanes")
+        }
+        LaneResolution::NoRow => {
+            format!("consult: session {session} has no {harness} registry row; no lane to check")
+        }
+        LaneResolution::Unreadable(cause) => {
+            format!("consult: the agent registry could not be read ({cause}); no lane to check")
+        }
+        LaneResolution::NoLane { model } => {
+            format!("consult: no declared lane resolves for harness {harness} model {model:?}")
+        }
+    }
 }
 
 // ── chunk: ask ──
@@ -197,20 +284,16 @@ fn ask(deps: &Deps, harness: &str, session: &str, ask: &Ask) -> i32 {
         return EXIT_CAP;
     }
     let lanes = config_lanes(&deps.cwd);
-    let lane = session_lane(deps, harness, session);
+    let resolved = session_lane(deps, harness, session);
     let allowed = !lanes.is_empty()
-        && lane
-            .as_deref()
+        && resolved
+            .lane()
             .is_some_and(|l| lanes.iter().any(|a| a == l));
     if !allowed {
-        match lane {
-            Some(l) if !lanes.is_empty() => {
-                eprintln!("consult: lane {l} is not in agents.consult.lanes");
-            }
-            _ => {
-                eprintln!("consult: agents.consult.lanes is empty; the action is off");
-            }
-        }
+        eprintln!(
+            "{}",
+            lane_refusal_line(lanes.is_empty(), &resolved, harness, session)
+        );
         return EXIT_LANE_REFUSED;
     }
     // ── chunk: transcript ──
@@ -797,223 +880,5 @@ fn parse_since(text: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    #[test]
-    // The slice drops the two leader tokens the builder always emits, so
-    // argv[2..] is in bounds by construction.
-    #[allow(clippy::indexing_slicing)]
-    fn the_consult_spawn_line_respects_the_positional_boundary() {
-        let argv = consult_spawn_argv(
-            "consult me",
-            Path::new("/tmp"),
-            &ReaderRoute::pinned("claude", "m"),
-        )
-        .expect("the packaged claude row measures a tool-bearing form");
-        let prompt_at = argv
-            .iter()
-            .position(|a| a == "consult me")
-            .expect("prompt rides");
-        assert_eq!(
-            argv.get(prompt_at + 1),
-            Some(&"--".to_string()),
-            "the prompt sits directly before the fence: {argv:?}"
-        );
-        assert_eq!(
-            crate::spawn_bare::boundary_rewrite(&argv[2..]),
-            crate::spawn_bare::Boundary::Keep,
-            "the seam must admit the consult's own line (law d-3244): {argv:?}"
-        );
-    }
-
-    fn deps<'a>(
-        dir: &Path,
-        spawner: &'a (dyn Fn(&[String], u64) -> Result<(i32, String, String), String> + Sync),
-    ) -> Deps<'a> {
-        Deps {
-            journal: dir.join("events.jsonl"),
-            registry: dir.join("registry.json"),
-            graph: None,
-            transcript: None,
-            lane: None,
-            cwd: dir.to_path_buf(),
-            spawner,
-        }
-    }
-
-    fn ask_run<'a>(d: &Deps<'a>, session: &str, question: &str, dry: bool) -> i32 {
-        ask(
-            d,
-            "claude",
-            session,
-            &Ask {
-                question,
-                node: None,
-                json: false,
-                dry_run: dry,
-            },
-        )
-    }
-
-    fn envelope(out: &str) -> String {
-        json!({
-            "result": out,
-            "usage": {"input_tokens": 11, "output_tokens": 7},
-            "total_cost_usd": 0.02
-        })
-        .to_string()
-    }
-
-    fn calls(journal: &Path) -> Vec<Value> {
-        crate::event_store::query_events(
-            journal,
-            &EventQuery {
-                types: vec!["consult_call".into()],
-                ..EventQuery::default()
-            },
-        )
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|r| serde_json::from_str::<Value>(r.line.trim()).ok())
-        .collect()
-    }
-
-    fn silent_ok(a: &[String], _t: u64) -> Result<(i32, String, String), String> {
-        let _ = a;
-        Ok((0, envelope("ok"), String::new()))
-    }
-
-    /// The allowed-lane Deps: a temp config naming `lane-x`, the lane seam
-    /// set to match, and the spawner handed in as a `dyn` reference.
-    fn allowed_deps<'a>(
-        spawner: &'a (dyn Fn(&[String], u64) -> Result<(i32, String, String), String> + Sync),
-        transcript: Option<PathBuf>,
-    ) -> (tempfile::TempDir, Deps<'a>) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
-        std::fs::write(
-            dir.path().join(".fno/config.toml"),
-            "[agents.consult]\nlanes = [\"lane-x\"]\n",
-        )
-        .unwrap();
-        let mut d = deps(dir.path(), spawner);
-        d.lane = Some("lane-x".into());
-        d.transcript = transcript;
-        (dir, d)
-    }
-
-    fn bare_ok(a: &[String], _t: u64) -> Result<(i32, String, String), String> {
-        let _ = a;
-        Ok((0, "{\"result\":\"bare\"}".to_string(), String::new()))
-    }
-
-    #[test]
-    fn the_cap_refuses_and_spawns_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
-        std::fs::write(
-            dir.path().join(".fno/config.toml"),
-            "[agents.consult]\nlanes = [\"lane-x\"]\n",
-        )
-        .unwrap();
-        let calls_n = Arc::new(AtomicUsize::new(0));
-        let counter = calls_n.clone();
-        let spawner = move |_: &[String], _: u64| -> Result<(i32, String, String), String> {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Ok((0, envelope("ok"), String::new()))
-        };
-        let mut d = deps(dir.path(), &spawner);
-        d.lane = Some("lane-x".into());
-        let emitter = crate::events::EventEmitter::new(&d.journal, "consult");
-        for _ in 0..2 {
-            let mut m = Map::new();
-            m.insert("session_id".into(), json!("sess-cap"));
-            m.insert("harness".into(), json!("claude"));
-            m.insert("model".into(), json!("opus"));
-            m.insert("question_chars".into(), json!(3));
-            m.insert("context_bytes".into(), json!(400_000));
-            m.insert("input_tokens".into(), json!(1));
-            m.insert("output_tokens".into(), json!(1));
-            m.insert("cost_usd".into(), json!(0.01));
-            m.insert("exit".into(), json!(0));
-            emitter.emit_fields("consult_call", m).unwrap();
-        }
-        let code = ask_run(&d, "sess-cap", "why", false);
-        assert_eq!(code, EXIT_CAP);
-        assert_eq!(calls_n.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn a_call_records_its_envelope_usage_or_unknown() {
-        let (dir, d) = allowed_deps(&silent_ok, None);
-        let transcript = dir.path().join("t.jsonl");
-        std::fs::write(
-            &transcript,
-            json!({"type": "user", "message": {"content": "fix the drawer"}}).to_string(),
-        )
-        .unwrap();
-        let mut d2 = d;
-        d2.transcript = Some(transcript);
-        let code = ask_run(&d2, "sess-use", "why", false);
-        assert_eq!(code, 0);
-        let rows = calls(&d2.journal);
-        assert_eq!(rows.len(), 1);
-        let data = &rows[0]["data"];
-        assert_eq!(data["input_tokens"], json!(11));
-        assert_eq!(data["output_tokens"], json!(7));
-        assert_eq!(data["cost_usd"], json!(0.02));
-        assert_eq!(data["question_chars"], json!(3));
-        // A bare envelope records unknown, never 0.
-        let (dir2, mut d3) = allowed_deps(&bare_ok, None);
-        let transcript2 = dir2.path().join("t.jsonl");
-        std::fs::write(
-            &transcript2,
-            json!({"type": "user", "message": {"content": "q"}}).to_string(),
-        )
-        .unwrap();
-        d3.transcript = Some(transcript2);
-        let code = ask_run(&d3, "sess-bare", "why", false);
-        assert_eq!(code, 0);
-        let rows = calls(&d3.journal);
-        assert_eq!(rows.len(), 1);
-        let data = &rows[0]["data"];
-        assert_eq!(data["input_tokens"], json!("unknown"));
-        assert_eq!(data["output_tokens"], json!("unknown"));
-        assert_eq!(data["cost_usd"], json!("unknown"));
-    }
-
-    #[test]
-    fn report_with_no_events_prints_two_zero_arms_and_exits_0() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = deps(dir.path(), &silent_ok);
-        let code = run_report_with(&["--json".to_string()], &d);
-        assert_eq!(code, 0);
-        let report = report_json(&d, None);
-        assert_eq!(report["arms"]["consult"]["stuck_nodes"], json!(0));
-        assert_eq!(report["arms"]["baseline"]["stuck_nodes"], json!(0));
-        assert_eq!(report["arms"]["consult"]["green_without_rescue"], json!(0));
-        assert_eq!(report["arms"]["baseline"]["mean_cost_usd"], Value::Null);
-    }
-
-    #[test]
-    fn an_unresolvable_transcript_refuses_with_exit_4() {
-        let (_dir, d) = allowed_deps(&silent_ok, None);
-        let code = ask_run(&d, "sess-z1", "why", false);
-        // The lane gate passes (lane-x allowed), so the refusal is the
-        // transcript resolver's own: zcode has no transcript layout.
-        assert_eq!(code, EXIT_NO_TRANSCRIPT);
-        assert!(calls(&d.journal).is_empty());
-    }
-
-    #[test]
-    fn dry_run_prints_the_cap_and_spawns_nothing() {
-        let (_dir, d) = allowed_deps(&silent_ok, None);
-        let code = ask_run(&d, "sess-dry", "probe", true);
-        assert_eq!(code, 0);
-        assert_eq!(calls(&d.journal).is_empty(), true);
-    }
-}
+#[path = "consult_tests.rs"]
+mod tests;

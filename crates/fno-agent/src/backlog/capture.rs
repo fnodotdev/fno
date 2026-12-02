@@ -16,6 +16,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const MAX_WHY_LEN: usize = 120;
 const SOFT_CEILING: usize = 100;
@@ -32,16 +33,60 @@ const PRIORITY_SUFFIX_RE: &str = r"\s*\((p[0-3])\)\s*$";
 /// Mechanical scan trigger language (the deterministic half; the LLM judges).
 const SCAN_RE: &str = r"(?i)deferred|skipped|won't fix now|wont fix now|follow-up|followup|\bp2\b|\bp3\b|ship.{0,3}later|\bTODO\b";
 
-/// Managed shortcode line. The wheel carried a negative lookahead so the
-/// liberal node arm never steals a MALFORMED sibling (e.g. a 7-hex cv-);
-/// this crate pins regex 1.x, which rejects lookarounds, so the guard is the
-/// post-match cv shape check in `managed_shortcode_match`.
-const MANAGED_SHORTCODE_RE: &str = r#"^- \[([ x\-])\]\s+(fu-[a-z0-9][a-z0-9-]*|cv-[0-9a-f]{8}|[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8})\s+(?:\u{2014}|-)\s+(.*?)\s*$"#;
+/// The managed-shortcode pattern under the board's id mode: the hex node
+/// arm, plus the sequential arm (`t-[1-9][0-9]{0,6}`) when the board
+/// config says so. One build per process - the tidy path parses whole
+/// documents line by line, and the mode read is a config walk.
+fn managed_shortcode_pattern() -> &'static str {
+    static PATTERN: OnceLock<String> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| managed_shortcode_pattern_for(seq_arm().as_deref()))
+        .as_str()
+}
+
+/// The board's sequential arm as a regex fragment, or the hex-only arm
+/// when the config reads hex. The seam between the config read and the
+/// pure pattern builders.
+fn seq_arm() -> Option<String> {
+    super::node_ref::sequential_id_pattern()
+}
+
+/// The pure pattern builders, `seq` = `Some("t")` in sequential mode.
+fn managed_shortcode_pattern_for(seq: Option<&str>) -> String {
+    let node_arm = match seq {
+        Some(p) => format!(
+            r"[a-z][a-z0-9]{{0,7}}-?[0-9a-f]{{4,8}}|{}",
+            super::node_ref::sequential_id_pattern_for(p)
+        ),
+        None => r"[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8}".to_string(),
+    };
+    format!(
+        r#"^- \[([ x\-])\]\s+(fu-[a-z0-9][a-z0-9-]*|cv-[0-9a-f]{{8}}|{node_arm})\s+(?:\u{{2014}}|-)\s+(.*?)\s*$"#
+    )
+}
 const CHECKBOX_LINE_RE: &str = r#"^- \[([ x\-])\]\s+(.*?)\s*$"#;
 const ANY_PRIORITY_RE: &str = r"\((p[0-3])\)";
 const SECTION_HEADING_RE: &str = r"^#{2,6}\s+(.*\S)\s*$";
 const POST_MERGE_MARKER_RE: &str = r"^<!--\s*(post-merge:\S+?)\s*-->\s*$";
-const NODE_ID_RE: &str = r"->\s*([a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8})";
+/// The node-link pattern under the board's id mode: the `-> <id>` capture
+/// beside the managed shortcode, same sequential arm.
+fn node_link_pattern() -> &'static str {
+    static PATTERN: OnceLock<String> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| node_link_pattern_for(seq_arm().as_deref()))
+        .as_str()
+}
+
+/// The pure builder, `seq` = `Some("t")` in sequential mode.
+fn node_link_pattern_for(seq: Option<&str>) -> String {
+    match seq {
+        Some(p) => format!(
+            r"->\s*([a-z][a-z0-9]{{0,7}}-?[0-9a-f]{{4,8}}|{})",
+            super::node_ref::sequential_id_pattern_for(p)
+        ),
+        None => r"->\s*([a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8})".to_string(),
+    }
+}
 const MEMORY_SLUG_RE: &str = r"^\s*\[\[.*\]\]\s*$";
 const JC_DATE_RE: &str = r"\u{1F4C5}\s*(\d{4}-\d{2}-\d{2})";
 const WHERE_SUBLINE_RE: &str = r"^\s+where:\s*(.*\S)\s*$";
@@ -207,7 +252,16 @@ fn split_priority_lenient(rest: &str) -> (String, Option<String>) {
 /// pins regex 1.x, which rejects lookarounds, so the same rejection is the
 /// explicit cv shape check here.
 fn managed_shortcode_match(line: &str) -> Option<(String, String, String)> {
-    let re = compile(MANAGED_SHORTCODE_RE);
+    let re = compile(managed_shortcode_pattern());
+    managed_shortcode_match_with(line, &re)
+}
+
+/// The cv guard beside the match: the wheel's negative lookahead that kept
+/// the liberal node arm from stealing a MALFORMED sibling (a 7-hex cv-).
+/// This crate pins regex 1.x, which rejects lookarounds, so the rejection
+/// is the explicit post-match shape check, over whatever regex the caller
+/// compiled - the production pattern or a test's injected one.
+fn managed_shortcode_match_with(line: &str, re: &Regex) -> Option<(String, String, String)> {
     let m = re.captures(line)?;
     let token = m[2].to_string();
     if token.starts_with("cv-") {
@@ -622,6 +676,12 @@ fn find_item<'a>(text: &'a str, fu_id: &str) -> Option<regex::Captures<'a>> {
     None
 }
 
+/// True when the inbox or archive markdown at `path` lists item `fu_id`.
+/// A missing file lists nothing.
+pub(crate) fn item_listed(path: &Path, fu_id: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| find_item(&text, fu_id).is_some())
+}
+
 /// Pure: return `text` with the line whose item id is `fu_id` replaced by
 /// `new_line`. The caller holds the inbox lock around the read and the write,
 /// so the check-then-write is atomic (no TOCTOU).
@@ -941,7 +1001,7 @@ fn promote_item(
             return Err(CaptureError::validation(format!("unknown fu-id: {fu_id}")));
         };
         if &m[1] == "x" {
-            let node_re = compile(NODE_ID_RE);
+            let node_re = compile(node_link_pattern());
             let node_id = node_re.captures(&m[0]).map(|nm| nm[1].to_string());
             return Ok(json!({
                 "id": fu_id,
@@ -1227,8 +1287,8 @@ fn process_body(
     body: &[String],
     complete_ids: &std::collections::BTreeSet<String>,
 ) -> (Vec<String>, Vec<String>, usize, Vec<Vec<String>>) {
-    let managed_re = compile(MANAGED_SHORTCODE_RE);
-    let node_re = compile(NODE_ID_RE);
+    let managed_re = compile(managed_shortcode_pattern());
+    let node_re = compile(node_link_pattern());
     let mut kept: Vec<String> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     let mut ejected = 0usize;
@@ -1452,7 +1512,7 @@ fn tidy_pass(
 /// The capture-tier inbox path: the canonical resolver the triage port
 /// already carries (config pin, parking-lot unification, vault/legacy
 /// fallbacks).
-fn inbox_path() -> PathBuf {
+pub(crate) fn inbox_path() -> PathBuf {
     super::triage::inbox_markdown_path().unwrap_or_else(|| {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
@@ -2194,79 +2254,5 @@ fn cmd_tidy(rest: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod capture_tests {
-    use super::*;
-
-    #[test]
-    fn add_mints_once_then_dedups_on_title_and_where() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let inbox = dir.path().join("inbox.md");
-        let first = add_item(
-            &inbox,
-            "Ship the thing",
-            "PR #12",
-            "because",
-            Some("cli/"),
-            "p1",
-        )
-        .expect("first add");
-        assert_eq!(first.get("deduped"), Some(&Value::Bool(false)));
-        let minted = first
-            .get("id")
-            .and_then(Value::as_str)
-            .expect("minted id")
-            .to_string();
-        assert_eq!(minted.len(), 9);
-        let second = add_item(
-            &inbox,
-            "SHIP  THE   thing",
-            "PR #13",
-            "duplicate attempt",
-            Some("cli/"),
-            "p2",
-        )
-        .expect("second add");
-        assert_eq!(second.get("deduped"), Some(&Value::Bool(true)));
-        assert_eq!(
-            second.get("id").and_then(Value::as_str),
-            Some(minted.as_str())
-        );
-        let text = std::fs::read_to_string(&inbox).expect("read inbox");
-        assert!(text.contains(&minted), "the minted id landed on a line");
-        assert!(!text.contains("duplicate attempt"), "dedup must not append");
-    }
-
-    #[test]
-    fn dismiss_strikes_preserves_and_archives() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let inbox = dir.path().join("inbox.md");
-        let item = add_item(&inbox, "Temp item", "src", "why", None, "p2").expect("add");
-        let fu_id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .expect("id")
-            .to_string();
-        let again = dismiss_item(&inbox, &fu_id, "not worth it").expect("dismiss");
-        assert_eq!(
-            again.get("status"),
-            Some(&Value::String("dismissed".into()))
-        );
-        let text = std::fs::read_to_string(&inbox).expect("read");
-        assert!(
-            text.contains("(dismissed: not worth it)"),
-            "the reason is preserved on the line"
-        );
-        let twice = dismiss_item(&inbox, &fu_id, "other").expect("second dismiss");
-        assert_eq!(
-            twice.get("status"),
-            Some(&Value::String("already_dismissed".into()))
-        );
-        let result = archive_struck(&inbox).expect("archive");
-        assert_eq!(result.get("archived"), Some(&Value::from(1)));
-        let kept = std::fs::read_to_string(&inbox).expect("kept");
-        assert!(!kept.contains(&fu_id));
-        let archive =
-            std::fs::read_to_string(dir.path().join("inbox-archive.md")).expect("archive file");
-        assert!(archive.contains(&fu_id));
-    }
-}
+#[path = "capture_tests.rs"]
+mod capture_tests;

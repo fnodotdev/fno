@@ -772,11 +772,13 @@ fn finish(data: Option<Value>, note: &str, pin: &str) -> Value {
 // ---------------------------------------------------------------------------
 
 /// Whether review is required for this PR: a configured lane, OR the
-/// self-review floor for a code payload on a stock install. Fail-closed.
-/// `head` keys the payload memo. None accepts a memo kept for any head.
+/// person gate (review.human = always owes an approval whatever else is
+/// configured), OR the self-review floor for a code payload on a stock
+/// install. Fail-closed. `head` keys the payload memo. None accepts a memo
+/// kept for any head.
 pub(crate) fn review_lane(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
     let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
-    if inputs.lane_configured || inputs.code_review_configured {
+    if inputs.lane_configured || inputs.code_review_configured || inputs.human_required {
         return true;
     }
     let floor_applies = crate::loopcheck::self_review_floor_applies(
@@ -795,7 +797,7 @@ pub(crate) fn lane_answer(cwd: &Path, code_payload: bool) -> bool {
         return review_lane(cwd, 0, None);
     }
     let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
-    if inputs.lane_configured || inputs.code_review_configured {
+    if inputs.lane_configured || inputs.code_review_configured || inputs.human_required {
         return true;
     }
     let floor_applies = crate::loopcheck::self_review_floor_applies(
@@ -1232,225 +1234,16 @@ fn bound_manifest_reading(matched_path: &str) -> Value {
 }
 
 #[cfg(test)]
-mod shape_review_coverage_tests {
-    use super::*;
-
-    /// The row shape the producer writes: one reviewed verdict whose
-    /// freshness and chain membership the shaper re-derives from.
-    fn row(
-        freshness: &str,
-        reviewed_sha: &str,
-        tiling: Option<(bool, Vec<&str>)>,
-        spent: Option<bool>,
-    ) -> Value {
-        let mut data = json!({
-            "pr": 1,
-            "coverage": "covered",
-            "reviewed_count": 1,
-            "head_sha": reviewed_sha,
-            "verdicts": [{
-                "producer": "local_attestation",
-                "name": "code-review",
-                "verdict": "reviewed",
-                "reviewed_sha": reviewed_sha,
-                "freshness": freshness,
-                "scope": "attested_branch",
-            }],
-        });
-        if let Some((tiled, chain)) = tiling {
-            data["range_tiling"] = json!({
-                "tiled": tiled,
-                "gaps": if tiled { json!([]) } else { json!(["c1..c3"]) },
-                "dropped": [],
-                "chain_heads": chain,
-            });
-        }
-        if let Some(spent) = spent {
-            data["rounds_exhausted"] = json!(spent);
-        }
-        data
-    }
-
-    #[test]
-    fn stale_verdict_inside_the_tiled_chain_stays_covered() {
-        let shaped = shape_review_coverage(
-            &row("stale", "c3", Some((true, vec!["c3"])), None),
-            None,
-            false,
-        );
-        assert_eq!(shaped["coverage"], "covered");
-        assert_eq!(shaped["review_state"], "reviewed");
-        assert_eq!(shaped["reviewed_count"], 1);
-    }
-
-    #[test]
-    fn stale_verdict_without_tiling_reads_uncovered() {
-        let shaped = shape_review_coverage(&row("stale", "c3", None, None), None, false);
-        assert_eq!(shaped["coverage"], "uncovered");
-        assert_eq!(shaped["review_state"], "unreviewed");
-    }
-
-    #[test]
-    fn verdict_outside_the_chain_is_not_rescued() {
-        let shaped = shape_review_coverage(
-            &row("stale", "c3", Some((true, vec!["c9"])), None),
-            None,
-            false,
-        );
-        assert_eq!(shaped["coverage"], "uncovered");
-    }
-
-    #[test]
-    fn every_golden_table_row_derives_its_expected_word() {
-        let table: Value = serde_json::from_str(include_str!(
-            "../../../../../tests/py/config/review_state_table.json"
-        ))
-        .unwrap();
-        for row in table["rows"].as_array().unwrap() {
-            let spent = row["rounds_exhausted"] == true;
-            let data = json!({
-                "coverage": if spent { "covered" } else { "uncovered" },
-                "verdicts": row["verdicts"],
-                "rounds_exhausted": spent,
-                "fail_at_head": row["fail_at_head"],
-            });
-            let shaped = shape_review_coverage(&data, None, false);
-            // No verdict and no fail: the stored row fails closed, the one
-            // place this leg stays silent where the report answers.
-            let silent = row["verdicts"] == json!([]) && row["fail_at_head"] != true;
-            let expected = if silent {
-                &Value::Null
-            } else {
-                &row["expected_state"]
-            };
-            assert_eq!(shaped["review_state"], *expected, "{}", row["name"]);
-        }
-    }
-}
+#[path = "shape_review_coverage_tests.rs"]
+mod shape_review_coverage_tests;
 
 #[cfg(test)]
-mod overtaken_ts_tests {
-    use super::*;
-
-    #[test]
-    fn parsed_timestamps_compare_by_instant_not_string() {
-        // Both sides parseable: the instant wins, so 09:00 on the 2nd
-        // sorts after 23:00 on the 1st even though the string sorts first.
-        let base = crate::event_store::parse_rfc3339_ms("2026-10-01T23:00:00Z");
-        assert!(ts_after(
-            "2026-10-02T09:00:00Z",
-            "2026-10-01T23:00:00Z",
-            base
-        ));
-        assert!(!ts_after(
-            "2026-10-01T10:00:00Z",
-            "2026-10-01T23:00:00Z",
-            base
-        ));
-    }
-}
+#[path = "overtaken_ts_tests.rs"]
+mod overtaken_ts_tests;
 
 /// The worktree probe's ancestor rule, on a real git repo: an ancestor
 /// worktree reads clear with `behind_pr_head`, an ahead worktree still
 /// mismatches, and a missing PR head object is a probe failure.
 #[cfg(test)]
-mod worktree_probe_tests {
-    use super::*;
-    use std::process::Command;
-
-    fn run_git(dir: &Path, args: &[&str]) {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    /// A repo whose `feat` branch carries base -> pr-commit, plus a linked
-    /// worktree on branch `wt-branch`. `at` places the worktree: `ancestor`
-    /// checks it out at the base commit, `ahead` lets it commit one past the
-    /// PR head. Returns the tempdir, the worktree branch, and the PR head sha.
-    fn fixture(at: &str) -> (tempfile::TempDir, String, String) {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        run_git(&repo, &["init", "-q", "-b", "main"]);
-        run_git(&repo, &["config", "user.email", "t@t"]);
-        run_git(&repo, &["config", "user.name", "t"]);
-        std::fs::write(repo.join("f.txt"), "one\n").unwrap();
-        run_git(&repo, &["add", "f.txt"]);
-        run_git(&repo, &["commit", "-q", "-m", "base"]);
-        run_git(&repo, &["checkout", "-q", "-b", "feat"]);
-        std::fs::write(repo.join("f.txt"), "two\n").unwrap();
-        run_git(&repo, &["commit", "-q", "-a", "-m", "pr commit"]);
-        let pr_head = {
-            let out = Command::new("git")
-                .args(["rev-parse", "feat"])
-                .current_dir(&repo)
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-        if at == "ahead" {
-            run_git(
-                &repo,
-                &["worktree", "add", "-q", "-b", "wt-branch", "wt", "feat"],
-            );
-            std::fs::write(repo.join("wt/f.txt"), "three\n").unwrap();
-            run_git(&repo, &["-C", "wt", "add", "-A"]);
-            run_git(
-                &repo,
-                &["-C", "wt", "commit", "-q", "-m", "unpushed commit"],
-            );
-        } else {
-            run_git(
-                &repo,
-                &["worktree", "add", "-q", "-b", "wt-branch", "wt", "main"],
-            );
-        }
-        (temp, "wt-branch".to_string(), pr_head)
-    }
-
-    /// The claims read inside review_activity must not see the machine's
-    /// global claims root, so the hold leg answers Free hermetically.
-    fn with_hermetic_claims<T>(f: impl FnOnce() -> T) -> T {
-        let saved = std::env::var_os("FNO_CLAIMS_ROOT");
-        let temp = tempfile::tempdir().unwrap();
-        std::env::set_var("FNO_CLAIMS_ROOT", temp.path());
-        let out = f();
-        match saved {
-            Some(v) => std::env::set_var("FNO_CLAIMS_ROOT", v),
-            None => std::env::remove_var("FNO_CLAIMS_ROOT"),
-        }
-        out
-    }
-
-    #[test]
-    fn an_ahead_worktree_still_mismatches_and_a_missing_object_fails_closed() {
-        let (temp, branch, pr_head) = fixture("ahead");
-        with_hermetic_claims(|| {
-            let repo = temp.path().join("repo");
-            // The worktree holds one commit the PR head lacks: still a mismatch.
-            let reading = review_activity(repo.as_path(), &branch, &pr_head);
-            assert_eq!(reading["blocker"], WORKTREE_HEAD_MISMATCH, "{}", reading);
-            // A PR head the local repo has never seen is a probe failure, never a pass.
-            let reading = review_activity(
-                repo.as_path(),
-                &branch,
-                "0123456789abcdef0123456789abcdef01234567",
-            );
-            assert_eq!(
-                reading.get("blocker"),
-                Some(&serde_json::json!(WORKTREE_PROBE_FAILED)),
-                "{}",
-                reading
-            );
-        });
-    }
-}
+#[path = "worktree_probe_tests.rs"]
+mod worktree_probe_tests;

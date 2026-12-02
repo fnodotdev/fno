@@ -264,9 +264,12 @@ pub fn repo_alias_map(cwd: Option<&Path>) -> BTreeMap<String, String> {
     let Some(root) = crate::gh_cache::rows_root(base) else {
         return map;
     };
-    let Ok(rows) = std::fs::read_dir(root.join("rename")) else {
-        return map;
-    };
+    // The pre-move folder reads first, so a row in the home wins a clash.
+    let rows = crate::state_layout_home::cache_read_dirs(&root.join("rename"))
+        .into_iter()
+        .rev()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten();
     for row in rows.flatten() {
         let Some(stem) = row
             .path()
@@ -304,6 +307,13 @@ pub fn repo_alias_map(cwd: Option<&Path>) -> BTreeMap<String, String> {
 pub fn canonical_repo_slug(slug: &str, aliases: &BTreeMap<String, String>) -> String {
     let lower = slug.trim().to_lowercase();
     aliases.get(&lower).cloned().unwrap_or(lower)
+}
+
+/// [`canonical_repo_slug`] with the alias map read from `cwd`'s config and
+/// cache rows: the one-line form a reader resolving one stored slug wants.
+/// A caller resolving many slugs reads [`repo_alias_map`] once instead.
+pub fn canonical_repo(cwd: &Path, slug: &str) -> String {
+    canonical_repo_slug(slug, &repo_alias_map(Some(cwd)))
 }
 
 /// Do two `owner/repo` slugs name the same repo once rename aliases apply?
@@ -429,19 +439,5 @@ pub fn stamp_ship_on_link(graph: &Path, node_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alias_map_and_comparison_treat_old_and_new_as_one_repo() {
-        let mut aliases = BTreeMap::new();
-        aliases.insert("bllshttng/fno".to_string(), "fnodotdev/fno".to_string());
-        assert!(same_repo_slug("bllshttng/fno", "fnodotdev/fno", &aliases));
-        assert!(same_repo_slug("Bllshttng/FNO", "fnodotdev/fno", &aliases));
-        assert!(!same_repo_slug(
-            "fnodotdev/fno",
-            "bllshttng/other",
-            &aliases
-        ));
-    }
-}
+#[path = "pr_link_tests.rs"]
+mod tests;

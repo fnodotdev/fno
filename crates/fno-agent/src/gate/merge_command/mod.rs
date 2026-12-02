@@ -410,7 +410,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
 
     // Posture: which auto-merge posture to hand the owner. The durable-grant
     // arm replaces the manifest for a parked worker; everything else rides
-    // the manifest fields as written.
+    // the manifest fields as written, scoped to the caller by `manifest_posture`.
     let approved_field = manifest_field(&repo, "auto_merge_approved").unwrap_or_default();
     let mut posture_source = manifest_field(&repo, "auto_merge_source")
         .unwrap_or_default()
@@ -443,13 +443,15 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         // switch and the floor.
         posture_approved = Some(true);
         posture_source = "durable-grant".to_string();
-    } else if approved_field.is_empty() {
-        // No manifest, or a manifest predating the field: the live config
-        // decides on its own. A manual merge outside a target session is
-        // legitimate.
-        posture_approved = None;
     } else {
-        posture_approved = Some(approved_true(&approved_field));
+        let (approved, source) = manifest_posture(
+            &approved_field,
+            &posture_source,
+            manifest_field(&repo, "harness_session_id").as_deref(),
+            &crate::claims::ambient_session_candidates(),
+        );
+        posture_approved = approved;
+        posture_source = source;
     }
 
     // (2) gh must be installed.
@@ -985,6 +987,32 @@ fn approved_true(value: &str) -> bool {
     matches!(value.trim().to_lowercase().as_str(), "true" | "yes" | "1")
 }
 
+/// The posture `fno do pr merge` hands the owner from the manifest it read.
+/// A refusal binds only the session that wrote it, the rule the owner's own
+/// fold applies to a status read (`merge_grant::refusal_binds`). Another
+/// session's `--no-merge` is that session's dispatch brief, so it hands no
+/// posture and the caller's own gates decide: a lead merges the green PR of a
+/// worker that ran with the flag. A permit reaches the owner for every caller.
+/// A refusal on an unattributed manifest binds every caller.
+fn manifest_posture(
+    approved_field: &str,
+    source: &str,
+    manifest_session: Option<&str>,
+    caller_sessions: &[String],
+) -> (Option<bool>, String) {
+    // No manifest, or a manifest predating the field: the live config
+    // decides on its own. A manual merge outside a target session is
+    // legitimate.
+    if approved_field.is_empty() {
+        return (None, String::new());
+    }
+    let approved = approved_true(approved_field);
+    if !approved && !crate::merge_grant::refusal_binds(manifest_session, caller_sessions) {
+        return (None, String::new());
+    }
+    (Some(approved), source.to_string())
+}
+
 fn manifest_field(repo: &Path, field: &str) -> Option<String> {
     let path = crate::state_path::resolve("target-state", repo)?;
     let content = fs::read_to_string(path).ok()?;
@@ -1415,84 +1443,17 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
 }
 
 #[cfg(test)]
-mod hop_client_bin_tests {
-    use super::{hop_client_bin, is_daemon_exe};
-
-    fn touch(path: &std::path::Path) {
-        std::fs::write(path, b"").expect("test sibling writes");
-    }
-
-    #[test]
-    fn a_daemon_caller_hops_to_its_client_sibling() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let daemon = dir.path().join("fno-agent-daemon");
-        touch(&daemon);
-        let client = dir.path().join("fno-agent");
-        touch(&client);
-        assert_eq!(hop_client_bin(&daemon), Some(client));
-        assert!(is_daemon_exe(&daemon));
-    }
-
-    #[test]
-    fn a_daemon_caller_without_the_client_sibling_hops_nowhere() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let daemon = dir.path().join("fno-agent-daemon");
-        touch(&daemon);
-        assert_eq!(hop_client_bin(&daemon), None);
-    }
-}
+#[path = "hop_client_bin_tests.rs"]
+mod hop_client_bin_tests;
 
 #[cfg(test)]
-mod warning_receipt_tests {
-    use super::*;
-
-    #[test]
-    fn a_merge_warning_reaches_cli_streams_without_changing_the_result() {
-        let mut flow = FlowResult::new();
-        let receipt = json!({"outcome":"merged", "detail":"abc123", "warnings":[
-            {"code":"docs_line_missing", "detail":"doc evidence"}
-        ]});
-        assert_eq!(emit_authorized_outcome(&mut flow, 7, &receipt, "merge"), 0);
-        assert_eq!(
-            flow.receipt.as_ref().unwrap().get("outcome").unwrap(),
-            "merged"
-        );
-        assert_eq!(
-            flow.receipt.as_ref().unwrap().get("warnings"),
-            receipt.get("warnings")
-        );
-        let stdout: Value = flow
-            .lines
-            .iter()
-            .filter(|(err, _)| !err)
-            .find_map(|(_, line)| serde_json::from_str(line).ok())
-            .expect("actual stdout JSON");
-        assert_eq!(stdout.get("warnings"), receipt.get("warnings"));
-        assert_eq!(stdout.get("outcome").unwrap(), "merged");
-        assert!(flow
-            .lines
-            .iter()
-            .any(|(err, line)| *err && line == "warn: docs_line_missing: doc evidence\n"));
-    }
-}
+#[path = "warning_receipt_tests.rs"]
+mod warning_receipt_tests;
 
 #[cfg(test)]
-mod merge_door_build_tests {
-    use super::*;
+#[path = "merge_door_build_tests.rs"]
+mod merge_door_build_tests;
 
-    #[test]
-    fn every_receipt_names_the_bytes_that_ran_the_merge() {
-        let mut flow = FlowResult::new();
-        emit(&mut flow, 284, "merged", "a819d7de9e", "merge", false, None);
-        let build = &flow.receipt.as_ref().expect("receipt")["merge_door_build"];
-        assert_eq!(build["git_rev"].as_str(), Some(env!("FNO_AGENT_GIT_REV")));
-        assert_eq!(
-            build["crates_rev"].as_str(),
-            Some(env!("FNO_AGENT_CRATES_REV"))
-        );
-        assert_eq!(
-            build["dirty"].as_bool(),
-            Some(env!("FNO_AGENT_GIT_DIRTY") == "1")
-        );
-    }
-}
+#[cfg(test)]
+#[path = "manifest_posture_tests.rs"]
+mod manifest_posture_tests;

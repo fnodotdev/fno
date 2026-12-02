@@ -50,12 +50,12 @@ class Fno < Formula
   end
 
   def install
-    # The release tarball carries the four binaries at its root (no wrapper
-    # dir), so brew's extraction lands them at buildpath. libexec holds them;
-    # the keg bin symlinks from there. The fno-agent* symlinks are the
-    # load-bearing step (Locked Decision 4): the CLI invokes the binaries by
-    # name on PATH. The `fno` symlink is the advertised front door: the Rust
-    # mux that owns `fno` on PATH.
+    # The release tarball carries the four core binaries at its root (no
+    # wrapper dir), so brew's extraction lands them at buildpath. libexec
+    # holds them; the keg bin symlinks from there. The
+    # fno-agent* symlinks are the load-bearing step (Locked Decision 4): the
+    # CLI invokes the binaries by name on PATH. The `fno` symlink is the
+    # advertised front door: the Rust mux that owns `fno` on PATH.
     libexec.install "fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"
     bin.install_symlink libexec/"fno"
     bin.install_symlink libexec/"fno-agent"

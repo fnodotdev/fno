@@ -17,7 +17,7 @@ use crate::client_commands::py_repr_str;
 use crate::state::RegistryEntry;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const TERMINAL_ROW: [&str; 4] = ["exited", "orphaned", "failed", "permanent_dead"];
 const TERMINAL_PLAN: [&str; 2] = ["done", "superseded"];
@@ -372,6 +372,8 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
         .flat_map(|row| split_scope(row.role_scope.as_deref()))
         .collect();
     let by_id = graph_index_at(cwd, &epic_ids);
+    let past_by_scope =
+        past_leads_by_scope(&crate::paths::AgentsHome::from_env().team_names_json());
     let mut roles: Vec<Value> = Vec::new();
     let mut held: Vec<String> = Vec::new();
     for row in &live {
@@ -399,6 +401,10 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
         entry.insert("agree".into(), json!(agree));
         entry.insert("reason".into(), json!(reason));
         entry.extend(manifest_limb(scope, row));
+        let past = scope
+            .and_then(|s| past_by_scope.get(crate::territory::canonical_scope(s).as_str()))
+            .map(|list| filter_current_holder(list, &row.name));
+        entry.insert("past_leads".into(), past.unwrap_or_default().into());
         roles.push(Value::Object(entry));
         if let Some(s) = scope.filter(|s| !s.trim().is_empty()) {
             held.push(s.to_string());
@@ -426,6 +432,50 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
         },
         "roles": roles,
     })
+}
+
+/// Per-scope past leads from the fleet name history: every `bound` row
+/// except the current holder's own, oldest first, the session id beside
+/// each term. An unreadable history degrades to an empty map - the view
+/// already answers unknowns separately, and a team whose ledger cannot be
+/// read still charts its live team.
+fn past_leads_by_scope(store: &Path) -> HashMap<String, Vec<Value>> {
+    let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+    let Ok(entries) = crate::team_names::history_all(store) else {
+        return out;
+    };
+    let mut seen: std::collections::BTreeSet<(String, String)> = Default::default();
+    for e in entries {
+        if e.kind != "bound" {
+            continue;
+        }
+        let key = (e.name.clone(), e.ts.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        out.entry(e.scope.clone()).or_default().push(json!({
+            "name": e.name,
+            "session": e.session.clone().unwrap_or_default(),
+            "ts": e.ts,
+        }));
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| a["ts"].as_str().cmp(&b["ts"].as_str()));
+    }
+    out
+}
+
+/// Drop the current holder's own bound row: the ledger records every bind,
+/// so the holder's own entry is itself, not a predecessor.
+fn filter_current_holder(list: &[Value], holder_name: &str) -> Vec<Value> {
+    list.iter()
+        .filter(|e| {
+            !e["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(holder_name))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The scope fold over `payload`, read in this process.
@@ -604,15 +654,30 @@ fn fmt_row(e: &Value) -> String {
         String::new()
     };
     format!(
-        "{:<16} {:<5} {:<20} {:<16} {:<14} {:<4} {:<8}{reason}",
+        "{:<16} {:<5} {:<20} {:<16} {:<14} {:<20} {:<4} {:<8}{reason}",
         py_str(e.get("scope")),
         py_str(e.get("level")),
         py_str(e.get("holder")),
         py_str(e.get("grantor")),
         py_str(e.get("status")),
+        past_cell(e),
         agree,
         py_str(e.get("role_source")),
     )
+}
+
+/// The PAST cell: the scope's predecessors, oldest first, as names. The
+/// session ids ride the JSON (`past_leads`), not the fixed-width table.
+fn past_cell(e: &Value) -> String {
+    e["past_leads"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| entry["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 /// Python `json.dumps(v, indent=2, sort_keys=True)`.
@@ -721,8 +786,8 @@ pub fn render_team_with(
         return "team: no live roles".to_string();
     }
     let mut lines = vec![format!(
-        "{:<16} {:<5} {:<20} {:<16} {:<14} AGREE SOURCE",
-        "SCOPE", "LEVEL", "HOLDER", "GRANTOR", "STATUS"
+        "{:<16} {:<5} {:<20} {:<16} {:<14} {:<20} AGREE SOURCE",
+        "SCOPE", "LEVEL", "HOLDER", "GRANTOR", "STATUS", "PAST"
     )];
     lines.extend(roles.iter().map(fmt_row));
     for c in team["conflicts"].as_array().into_iter().flatten() {
@@ -775,57 +840,5 @@ pub fn render_team_with(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_epic_rung_needs_a_readable_graph() {
-        assert_eq!(
-            agreement(Some(2), Some("x-a"), None),
-            (None, Some("graph unreadable".to_string()))
-        );
-        let mut by_id = HashMap::new();
-        by_id.insert("x-a".to_string(), json!({"type": "epic", "status": "done"}));
-        assert_eq!(
-            agreement(Some(2), Some("x-a"), Some(&by_id)).1.unwrap(),
-            "'x-a' status is 'done' (terminal)"
-        );
-    }
-
-    #[test]
-    fn team_read_scoped_graph_rows() {
-        let _env_lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        struct RestoreStateDir(Option<std::ffi::OsString>);
-        impl Drop for RestoreStateDir {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("FNO_STATE_DIR", value),
-                    None => std::env::remove_var("FNO_STATE_DIR"),
-                }
-            }
-        }
-        let root = tempfile::tempdir().unwrap();
-        let _restore = RestoreStateDir(std::env::var_os("FNO_STATE_DIR"));
-        std::env::set_var("FNO_STATE_DIR", root.path());
-        let graph = crate::backlog::settings::graph_path_at(Some(root.path()));
-        crate::graph_store::seed_rows(
-            &graph,
-            &[
-                json!({"id":"x-epic", "type":"epic", "status":"ready"}),
-                json!({"id":"x-feature", "type":"feature", "status":"ready"}),
-            ],
-        )
-        .unwrap();
-
-        let rows =
-            graph_index_at(Some(root.path()), &["x-epic".to_string()]).expect("graph is readable");
-
-        assert_eq!(rows.len(), 1);
-        assert!(rows.contains_key("x-epic"));
-        assert!(graph_index_at(Some(root.path()), &[])
-            .expect("empty scope still reads the graph")
-            .is_empty());
-    }
-}
+#[path = "team_read_tests.rs"]
+mod tests;

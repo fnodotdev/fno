@@ -43,6 +43,8 @@ At startup, before serving, the server scans `<state-root>/mux/panes/*.sock`. Se
 - A socket with no live listener is unlinked and named in the server log. That is the stale-socket contract.
 - `fno mux pane keeper list` also reports leftover sockets whose child is gone (`stale: true`). It answers with the server dead, so a done-probe can grep `keeper_pid` from its JSON.
 
+The host-wide pane truth read is `fno mux pane ls --all`. It asks every session's server for its pane table, and a session whose server did not answer falls back to its keeper sockets. A pane whose server answered wins over its keeper row, so one pane is one row. Its `state` word reads `live`, `keeper` (server dead, keeper holds the child), `stale` (keeper socket, child gone), or `unqueryable` (no answer, no keeper row).
+
 Re-adoption is not respawn. The proof below pins the SAME child pid across the server's death.
 
 **After a restart.** The adoption handshake runs under one 3 s wall-clock deadline. Both roads share it. The fresh-launch road retries a not-yet-bound socket for that long. The adopt road treats a refused connect on an existing socket file as final, unlinking it at once instead of waiting. A stale socket from a power loss costs nothing. A wedged keeper costs at most 3 s, and the failure names the socket. When a keeper dies mid-handshake anyway, the spawn road's failure message names the exit status (`keeper exited: signal 9`). The log never shows a bare `Invalid argument` again.

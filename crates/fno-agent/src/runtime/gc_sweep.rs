@@ -895,6 +895,76 @@ pub(crate) fn gh_pr_is_open(pr: u64, cwd: &str) -> Option<bool> {
     crate::additional_prs::gh_pr_state(&path, cwd).map(|state| state == PrState::Open)
 }
 
+/// Workers that read distinct PRs at once. Each read is a `gh api` call
+/// bounded at 30s, so a serial pass over a dozen held rows ran for minutes.
+const PR_PREFETCH_WORKERS: usize = 16;
+
+/// The `(cwd, pr)` pairs the open-PR keep can ask about: the PR of every
+/// unmerged node a row's session drives, minus keys the graph read staged.
+fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(String, u64)> {
+    let mut keys: std::collections::BTreeSet<(String, u64)> = std::collections::BTreeSet::new();
+    for e in rows {
+        let sid = e
+            .harness_session_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let Some(nodes) = graph.do_nodes.get(&sid) else {
+            continue;
+        };
+        for node in nodes {
+            let Some(pr) = graph.pr_number.get(node).copied().flatten() else {
+                continue;
+            };
+            let merged = graph
+                .pr_state
+                .get(node)
+                .and_then(|(merge_status, _, _)| merge_status.as_deref())
+                == Some("merged");
+            let key = (e.cwd.clone(), pr);
+            if !merged && !graph.pr_reads.contains_key(&key) {
+                keys.insert(key);
+            }
+        }
+    }
+    keys.into_iter().collect()
+}
+
+/// Read every `(cwd, pr)` the open-PR keep will ask about before pass 1, in
+/// parallel, and seed the pass cache with the answers. The keys are the PRs
+/// of unmerged nodes a staged row's session drives, so a row that never
+/// reaches the keep pays no read. A key the graph read already staged is
+/// skipped. A miss later in the pass still resolves lazily.
+fn prefetch_open_pr_reads(
+    graph: &GraphRead,
+    rows: &[&state::RegistryEntry],
+    cache: &std::cell::RefCell<HashMap<(String, u64), Option<bool>>>,
+) {
+    let keys = prefetch_keys(graph, rows);
+    if keys.len() < 2 {
+        return;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
+        std::sync::Mutex::new(Vec::with_capacity(keys.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((cwd, pr)) = keys.get(i) else { break };
+                let answer = gh_pr_is_open(*pr, cwd);
+                if let Ok(mut out) = answers.lock() {
+                    out.push(((cwd.clone(), *pr), answer));
+                }
+            });
+        }
+    });
+    if let Ok(done) = answers.into_inner() {
+        cache.borrow_mut().extend(done);
+    }
+}
+
 /// Every open do row sitting on a settled node. Every clause is a positive
 /// marker: `status == "done"`; the merge question settled one of two ways -
 /// `merge_status == "merged"`, a field written only when a caller resolved
@@ -1814,6 +1884,14 @@ pub(crate) fn run_with_release(
     // wins; a miss resolves through gh. The cache lives for the whole sweep,
     // keyed by cwd and PR, so two rows driving one PR pay one read.
     let pr_cache: std::cell::RefCell<HashMap<(String, u64), Option<bool>>> = Default::default();
+    if let Some(graph) = graph.as_ref() {
+        let quiet: Vec<&state::RegistryEntry> = age_entries
+            .iter()
+            .copied()
+            .filter(|e| matches!(ages.get(&row_handle(e)).copied().flatten(), Some(a) if a > grace_secs))
+            .collect();
+        prefetch_open_pr_reads(graph, &quiet, &pr_cache);
+    }
     let mut pr_read_adapter = |pr: u64, cwd: &str| -> Option<bool> {
         let key = (cwd.to_string(), pr);
         if let Some(graph) = graph.as_ref() {
@@ -3856,7 +3934,7 @@ pub fn reap_state_files(
             agents_root: root.to_path_buf(),
             agents_dir: root.join("agents"),
             state_root: root.to_path_buf(),
-            pr_status_dir: root.join("cache/pr-status"),
+            pr_status_dir: crate::state_layout::home_of(root, "cache/pr-status"),
         },
         config,
         apply,
@@ -3965,290 +4043,5 @@ pub(crate) fn default_ledger_path() -> std::path::PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn worker_finished_reads_three_witnesses() {
-        let grace = 900i64;
-        let mut e = state::RegistryEntry::default();
-        // Witness 1: a transcript older than the grace window.
-        assert!(worker_finished(&e, Some(901), grace, None));
-        // Witness 2: a held pid that answers ESRCH.
-        e.pid = Some(2_000_000_000);
-        assert!(worker_finished(&e, Some(10), grace, None));
-        // Witness 3: a terminal state on the roster outranks a fresh
-        // transcript.
-        assert!(worker_finished(
-            &e,
-            Some(5),
-            grace,
-            Some("row p present, state done")
-        ));
-        // Nothing decisive: not finished, liveness alone never vetoes a
-        // retirement but never proves one either.
-        e.pid = None;
-        assert!(!worker_finished(&e, Some(20), grace, None));
-        // An unresolved transcript is not a quiet one.
-        assert!(!worker_finished(&e, None, grace, None));
-        // Witness 3's producer decides fno-first: an fno-Live row holds
-        // against a vendor `done` and names the disagreement as drift; an
-        // fno-Finished row retires on fno's word alone, no roster read
-        // needed; an Unknown row still takes the vendor's positive witness,
-        // and an unread roster proves nothing on its own.
-        let mut held = state::RegistryEntry::default();
-        held.harness = Some("claude".into());
-        held.harness_session_id = Some("9a1b2c3d-0000-0000-0000-000000000000".into());
-        held.pid = Some(std::process::id());
-        let listed = crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
-            crate::claude_roster::ClaudeAgentRow::new("9a1b2c3d", Some("done")),
-        ]);
-        let (death, drift) = crate::daemon::roster_death::row_death_and_drift(&held, &listed);
-        assert!(death.is_none());
-        assert!(drift.is_some_and(|d| d.contains("done")));
-        held.status = crate::AgentStatus::Exited;
-        let (death, drift) = crate::daemon::roster_death::row_death_and_drift(&held, &listed);
-        assert!(death.is_some());
-        assert!(drift.is_none());
-        held.status = crate::AgentStatus::Idle;
-        held.pid = None;
-        assert!(crate::daemon::row_death_reason(&held, &listed).is_some());
-        assert!(crate::daemon::row_death_reason(
-            &held,
-            &crate::claude_roster::ClaudeAgentsSnapshot::unknown("timed out")
-        )
-        .is_none());
-    }
-
-    fn stale_state_home(tag: &str) -> (std::path::PathBuf, AgentsHome) {
-        let base = std::env::temp_dir().join(format!(
-            "fno-expire-stale-state-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let home = AgentsHome::at(base.join("agents"));
-        home.ensure_root().unwrap();
-        (base, home)
-    }
-
-    fn age_file(path: &std::path::Path, days: u64) {
-        let modified = std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(days * 86_400))
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn expire_stale_state_keeps_and_names_entries_whose_age_cannot_be_read() {
-        use std::os::unix::fs::symlink;
-
-        let (base, home) = stale_state_home("unknown-age");
-        let expired = base.join("claims/.expired");
-        std::fs::create_dir_all(&expired).unwrap();
-        let broken = expired.join("broken-claim");
-        symlink(expired.join("missing-target"), &broken).unwrap();
-
-        let summary = reap_state_files(
-            &home,
-            crate::agents_config::StateReapConfig::default(),
-            true,
-        );
-
-        assert!(broken.symlink_metadata().is_ok());
-        assert_eq!(summary.expired_claims.kept.len(), 1);
-        assert_eq!(
-            summary.expired_claims.kept[0].path,
-            "claims/.expired/broken-claim"
-        );
-        assert!(summary.expired_claims.kept[0]
-            .reason
-            .contains("metadata failed"));
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn expire_stale_locks_deletes_only_unheld_old_zero_byte_files() {
-        let (base, home) = stale_state_home("locks");
-        let plan_dir = base.join("locks");
-        let agent_dir = base.join("agents/locks");
-        let cache_dir = base.join("cache/pr-status");
-        for dir in [&plan_dir, &agent_dir, &cache_dir] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let old = plan_dir.join("plan-old.lock");
-        let held = agent_dir.join("held.lock");
-        let nonzero = cache_dir.join("nonzero.lock");
-        std::fs::write(&old, b"").unwrap();
-        std::fs::write(&held, b"").unwrap();
-        std::fs::write(&nonzero, b"holder").unwrap();
-        for path in [&old, &held, &nonzero] {
-            age_file(path, 8);
-        }
-        let held_file = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&held)
-            .unwrap();
-        held_file.try_lock().unwrap();
-
-        let summary = reap_state_files(
-            &home,
-            crate::agents_config::StateReapConfig::default(),
-            true,
-        );
-
-        assert!(!old.exists());
-        assert!(held.exists());
-        assert!(nonzero.exists());
-        assert!(summary
-            .plan_locks
-            .deleted_entries
-            .iter()
-            .any(|entry| entry.path == "locks/plan-old.lock"));
-        assert!(summary
-            .agent_locks
-            .kept
-            .iter()
-            .any(|entry| entry.path == "agents/locks/held.lock" && entry.reason.contains("held")));
-        assert!(summary
-            .pr_status_cache
-            .kept
-            .iter()
-            .any(|entry| entry.path == "cache/pr-status/nonzero.lock"
-                && entry.reason.contains("nonzero")));
-        held_file.unlock().unwrap();
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    // The cross-check runs even when the reverse join answers: a name
-    // resolving a DIFFERENT node than sessions[] holds the row, it does not
-    // retire on the join's answer alone.
-    #[test]
-    fn a_name_contradicting_the_session_join_holds_the_row() {
-        use std::collections::HashMap;
-        let mut e = crate::state::RegistryEntry::new(
-            Some("sid-77".into()),
-            crate::state::Lineage::unproven("test row"),
-        );
-        e.name = "target-N2".into();
-        e.origin = Some("spawn".into());
-        let graph = GraphRead {
-            index: HashMap::from([(
-                crate::graph_store::work_state_key("sid-77"),
-                vec![("N1".to_string(), "review".to_string())],
-            )]),
-            statuses: HashMap::from([
-                ("N1".to_string(), "done".to_string()),
-                ("N2".to_string(), "open".to_string()),
-            ]),
-            pr_state: HashMap::from([("N1".to_string(), (Some("merged".into()), 0, 0))]),
-            ..Default::default()
-        };
-        let verdict = provenance_verdict(&e, "sid-77", &graph, None, None);
-        assert_eq!(
-            verdict.hold,
-            Some(ProvenanceHold::NodeConflict {
-                // Both witnesses ride the hold: the first source's
-                // answer names itself beside the dissenting one.
-                a: "sessions N1".into(),
-                b: "name N2".into()
-            }),
-            "the contradicting witness holds the row"
-        );
-        assert!(
-            matches!(verdict.work, WorkState::NoProvenance),
-            "a conflict leaves no work verdict to retire on"
-        );
-    }
-
-    /// The AllDone confirm's GitHub read: a done node with a recorded PR,
-    /// no recorded merge outcome, and this session's own do row on it.
-    fn all_done_row_with_pr() -> (state::RegistryEntry, GraphRead) {
-        let mut e = state::RegistryEntry::default();
-        e.name = "worker".into();
-        e.cwd = "/repo/wt".into();
-        let graph = GraphRead {
-            index: HashMap::from([(
-                "sess-1".to_string(),
-                vec![("N1".to_string(), "done".to_string())],
-            )]),
-            work_index: HashMap::from([(
-                "sess-1".to_string(),
-                vec![("N1".to_string(), "done".to_string())],
-            )]),
-            statuses: HashMap::from([("N1".to_string(), "done".to_string())]),
-            pr_state: HashMap::from([("N1".to_string(), (None, 0, 0))]),
-            pr_number: HashMap::from([("N1".to_string(), Some(1943))]),
-            do_nodes: HashMap::from([(
-                "sess-1".to_string(),
-                std::collections::HashSet::from(["N1".to_string()]),
-            )]),
-            ..Default::default()
-        };
-        (e, graph)
-    }
-
-    /// The staged-reader seam the sweep builds: answers come from
-    /// `pr_reads`; a miss would fall through to gh (never in these tests).
-    fn staged_reader(graph: &GraphRead) -> impl FnMut(u64, &str) -> Option<bool> + '_ {
-        |pr: u64, cwd: &str| {
-            graph
-                .pr_reads
-                .get(&(cwd.to_string(), pr))
-                .copied()
-                .flatten()
-        }
-    }
-
-    #[test]
-    fn all_done_unreadable_pr_answer_is_not_evidence() {
-        let (e, mut graph) = all_done_row_with_pr();
-        graph.pr_reads.insert(("/repo/wt".to_string(), 1943), None);
-        let mut read = staged_reader(&graph);
-        let verdict = provenance_verdict(&e, "sess-1", &graph, None, Some(&mut read));
-        assert_eq!(
-            verdict.hold, None,
-            "a failed read is not evidence: the transcript-only gates decide"
-        );
-        assert_eq!(
-            verdict.merge_note,
-            vec!["N1:unread".to_string()],
-            "the unread answer rides the retire basis as the mark"
-        );
-    }
-
-    /// The production row shape for a node that finished without a PR: the
-    /// graph writes the fields as explicit nulls, never as absent keys.
-    fn one_done_no_pr_entry(id: &str) -> Value {
-        serde_json::json!({
-            "id": id, "title": "No PR by design", "slug": id, "type": "feature",
-            "status": "done", "priority": "p2", "pr_number": null, "merge_status": null,
-            "created_at": "2026-10-13T00:00:00+00:00",
-            "completed_at": "2026-10-13T02:00:00+00:00",
-            "sessions": [{"phase": "execute", "harness": "claude", "session_id": "s-nopr",
-                          "started_at": "2026-10-13T01:00:00+00:00"}]
-        })
-    }
-
-    /// A recorded PR URL with a null `pr_number` is still a recorded PR: the
-    /// stamp pass reads that url, and an open or unreadable answer leaves
-    /// the merge unrecorded, so the row holds.
-    #[test]
-    fn done_node_with_pr_url_only_holds() {
-        let mut entry = one_done_no_pr_entry("x-url");
-        entry["pr_url"] = serde_json::json!("https://github.com/owner/repo/pull/4242");
-        assert!(
-            stale_open_do_rows(&[entry]).is_empty(),
-            "a recorded url keeps the merge question open"
-        );
-    }
-}
+#[path = "gc_sweep_tests.rs"]
+mod tests;

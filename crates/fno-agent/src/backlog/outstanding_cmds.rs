@@ -471,6 +471,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
         cap: crate::question_intake::QUESTION_CAP,
         provenance,
         closed_by: crate::outstanding::session_id(&cwd),
+        closed_via_succession: None,
         caller: None,
         home: Some(home.clone()),
         journal_path: crate::paths::events_path(&cwd),
@@ -1292,8 +1293,8 @@ fn run_ask(args: &[String]) -> i32 {
     while index < args.len() {
         match args[index].as_str() {
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding ask [QUESTION] [--audience internal|customers|customer:<persona>] [--why s] [--question-file <path>|-|template] [--ask <action>] [--option <choice>]... [--blocks <node>]... [--node <id>] [--subject <subject>] [--challenges <decision-id>] [--image <path>]...");
-                println!("  ask files at one stage: --audience (the record's audience when no --node carries it) and --why are required at the ask itself; there is no later scoping stage.");
+                println!("usage: fno inbox outstanding ask [QUESTION] [--scope internal|customers|customer:<persona>] [--why s] [--question-file <path>|-|template] [--ask <action>] [--option <choice>]... [--blocks <node>]... [--node <id>] [--subject <subject>] [--challenges <decision-id>] [--image <path>]...");
+                println!("  ask files at one stage: --scope (alias --audience; the record's audience when no --node carries it) and --why are required at the ask itself; there is no later scoping stage.");
                 return 0;
             }
             "--question-file" => match args.get(index + 1) {
@@ -1356,13 +1357,13 @@ fn run_ask(args: &[String]) -> i32 {
                     return 2;
                 }
             },
-            "--audience" => match args.get(index + 1) {
+            "--scope" | "--audience" => match args.get(index + 1) {
                 Some(value) => {
                     audience = Some(value.clone());
                     index += 1;
                 }
                 None => {
-                    eprintln!("outstanding: --audience needs a value");
+                    eprintln!("outstanding: --scope needs a value");
                     return 2;
                 }
             },
@@ -1774,6 +1775,10 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
             );
             println!("{}", crate::question_ladder::push_line(qid, &payload));
         }
+    } else if !template {
+        // A queued ask has no id to wake or notify with; stdout says so in
+        // the number's place.
+        println!("{}", crate::numbers::mint::QUEUED);
     }
     (0, answer.qid)
 }

@@ -14,9 +14,11 @@
 use crate::harness::Harness;
 use serde_json::{json, Value};
 
-/// The NOT LANDED exit: the local send wrote its durable copy for a recipient that is not live, and could not confirm the live inject. The copy exists,
-/// so the receiver's mail owns the body and a retry would duplicate it -
-/// the daemon's pull arm reads this exit as delivered for that reason.
+/// The NOT LANDED exit: the local send wrote its durable copy but did not
+/// confirm a live inject - either the recipient is not live, or its live leg
+/// refused outright (the failed-live-leg arm). The copy exists, so the
+/// receiver's mail owns the body and a retry would duplicate it - the
+/// daemon's pull arm reads this exit as delivered for that reason.
 pub(crate) const NOT_LANDED_EXIT: i32 = 14;
 
 /// The live-lane failure reasons: the recipient WAS live and reachable but
@@ -227,6 +229,18 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
     )
 }
 
+/// The honest verdict for a `live-drain` owner whose live leg refused
+/// outright: nothing was injected, nothing wakes this recipient, and the
+/// durable copy sits unclaimed. The held line above reads "queued"; this one
+/// must not - an unconfirmed inject may land past the confirm window, a
+/// refusal never will. Names the recovery ladder including the resend.
+pub(crate) fn failed_live_leg(msg_id: &str, target: &str, reason: Option<&str>) -> String {
+    let why = reason.unwrap_or("no reason recorded");
+    format!(
+        "{msg_id} FAILED on the live leg ({why}) - nothing was injected and nothing will wake this recipient; the durable copy sits unclaimed\n  recover, in this order:\n    fno agent session peek {target}          # confirm nothing landed\n    fno agent session attach {target}        # drive it yourself (claude)\n    fno agent mail admin withdraw {msg_id} # retract the durable copy FIRST\n    fno agent mail send {target} '<body>'  # then re-send"
+    )
+}
+
 const PROJECT_ARM: &str = concat!(
     "mail: project inbox ",
     "{TARGET}",
@@ -250,24 +264,28 @@ const LIVE_ARM: &str = concat!(
     "{TARGET}",
     " not confirmed (",
     "{REASON}",
-    "); queued durably as recovery only - the recipient was live and reachable, so the message may still land past the confirm window or sit until the recipient drains its inbox\n  live delivery NOT confirmed - do not wait for a reply, recover:\n    fno agent peek ",
+    "); queued durably as recovery only - the recipient was live and reachable, so the message may still land past the confirm window or sit until the recipient drains its inbox\n  live delivery NOT confirmed - do not wait for a reply, recover:\n    fno agent session peek ",
     "{TARGET}",
-    "     # did it land? a busy peer may have queued it\n    fno agent resume ",
+    "     # did it land? a busy peer may have queued it\n    fno agent session resume ",
     "{TARGET}",
-    "   # wakes it (claude) or resumes it (other harnesses), then re-send\n    fno agent attach ",
+    "   # wakes it (claude) or resumes it (other harnesses)\n    fno agent session attach ",
     "{TARGET}",
-    "   # drive it yourself (claude)\n    fno agent mail withdraw <id>      # none of the above? retract it",
+    "   # drive it yourself (claude)\n    fno agent mail admin withdraw <id> # retract the queued copy FIRST\n    fno agent mail send ",
+    "{TARGET}",
+    " '<message>'  # then re-send\n  a withdraw that refuses because the recipient already claimed\n  the message is telling you it LANDED. Stop there: re-sending on\n  top of that is the double delivery this ladder exists to avoid.",
 );
 
 const PLAIN_ARM: &str = concat!(
     "{HEAD}",
-    "  live delivery NOT confirmed - do not wait for a reply, recover:\n    fno agent peek ",
+    "  live delivery NOT confirmed - do not wait for a reply, recover:\n    fno agent session peek ",
     "{TARGET}",
-    "     # did it land? a busy peer may have queued it\n    fno agent resume ",
+    "     # did it land? a busy peer may have queued it\n    fno agent session resume ",
     "{TARGET}",
-    "   # wakes it (claude) or resumes it (other harnesses), then re-send\n    fno agent attach ",
+    "   # wakes it (claude) or resumes it (other harnesses)\n    fno agent session attach ",
     "{TARGET}",
-    "   # drive it yourself (claude)\n    fno agent mail withdraw <id>      # none of the above? retract it",
+    "   # drive it yourself (claude)\n    fno agent mail admin withdraw <id> # retract the queued copy FIRST\n    fno agent mail send ",
+    "{TARGET}",
+    " '<message>'  # then re-send\n  a withdraw that refuses because the recipient already claimed\n  the message is telling you it LANDED. Stop there: re-sending on\n  top of that is the double delivery this ladder exists to avoid.",
 );
 
 pub(crate) fn warn_deferred(
@@ -458,46 +476,8 @@ pub(crate) fn escalate_debounce(dir: &std::path::Path, pair: &str, window: u64) 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn not_landed_claude_arm_names_the_pane_doors_and_attaches() {
-        let text = not_landed(
-            "fmail-1",
-            None,
-            "t-worker",
-            Some("claude"),
-            Some("c9e49739"),
-        );
-        assert!(text.contains("fully interactive"));
-        assert!(text.contains("fno mux pane ls"));
-        assert!(text.contains("fno mux pane read <pane>"));
-        assert!(text.contains("fno mux pane send <pane> --raw --submit"));
-        assert!(text.contains("fno agent attach t-worker"));
-        assert!(text.contains("fno agent peek t-worker --grep fmail-1"));
-    }
-
-    #[test]
-    fn debounce_claims_then_debounces_then_refreshes_a_stale_marker() {
-        let dir = std::env::temp_dir().join(format!("fno-dbg-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(escalate_debounce(&dir, "p1", 300), "claim");
-        assert_eq!(escalate_debounce(&dir, "p1", 300), "debounced");
-        // A stale marker refreshes so the next window runs from now.
-        let marker = dir.join("p1");
-        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
-        let file = std::fs::File::options().write(true).open(&marker).unwrap();
-        file.set_times(std::fs::FileTimes::new().set_modified(old))
-            .unwrap();
-        drop(file);
-        assert_eq!(escalate_debounce(&dir, "p1", 300), "claim");
-        assert_eq!(escalate_debounce(&dir, "p1", 300), "debounced");
-        // A different pair never shares the window.
-        assert_eq!(escalate_debounce(&dir, "p2", 300), "claim");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "mail_receipt_tests.rs"]
+mod tests;
 
 /// A `kind: state` bus row recording that message `of` reached `state`.
 pub fn state_row(of: &str, state: &fno_mail::state::DeliveryState, from: &str, to: &str) -> Value {

@@ -6,8 +6,8 @@
 # and prove:
 #
 #   1. `sh scripts/install/fno.sh` installs and reports success,
-#   2. the four binaries land in ~/.fno/install/bin and are linked into the
-#      PATH dir,
+#   2. the four core binaries land in ~/.fno/install/bin and are linked into
+#      the PATH dir,
 #   3. `fno --version`, `fno mux ls` and `fno-agent --version` answer,
 #   4. no uv and no Python CLI is involved,
 #   5. a tampered .sha256 refuses, names both digests, and installs nothing,

@@ -567,8 +567,48 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
+/// Whether every failed row is the ci-required aggregate itself: the row is
+/// keyed by its workflow file, not the job display name.
+fn hold_only_red(latest: &[Value]) -> bool {
+    let failed: Vec<crate::pr_status::de::RowTail> = latest
+        .iter()
+        .map(crate::lenient_de::parse::<crate::pr_status::de::RowTail>)
+        .filter(|row| row.bucket.as_deref() == Some("fail"))
+        .collect();
+    !failed.is_empty()
+        && failed.iter().all(|row| {
+            row.workflow
+                .as_deref()
+                .unwrap_or("")
+                .ends_with("/ci-required.yml")
+        })
+}
+
+/// Whether the pull request carries the `pr-hold` label, the same read the
+/// ci-required job itself makes. A failed or unreadable read answers false,
+/// so the cancel keeps running: an unreadable label state must not disable
+/// the fail-fast cancel.
+fn pr_hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
+    let raw = crate::pr_push::gh_api(
+        gh_bin,
+        cwd,
+        &format!("repos/{{owner}}/{{repo}}/issues/{pr}/labels"),
+        &[],
+    );
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(_) => return false,
+    };
+    let labels: Vec<crate::pr_status::de::LabelTail> =
+        serde_json::from_str(&raw).unwrap_or_default();
+    labels.iter().any(|l| l.name.as_deref() == Some("pr-hold"))
+}
+
 /// Cancel the Actions runs still testing a red `head`, one line per run;
-/// None when the live rows show the red belongs to an earlier attempt.
+/// None when the live rows show the red belongs to an earlier attempt, or
+/// when the red is the pr-hold label speaking through the ci-required
+/// aggregate with no real failing row beside it - a red no commit on this
+/// branch heals, so the wait keeps polling until the hold releases.
 /// A failed read or cancel is printed, never hidden. The cancel lands one
 /// `ci_wait_cancel` row naming its cause: the failing checks, the head,
 /// the PR, and each run's result.
@@ -616,6 +656,17 @@ pub(crate) fn cancel_in_flight(
     // in-flight read lives in `cancellable_rows`.
     let rows = crate::pr_status::cancellable_rows(rows);
     let latest = crate::check_supersession::latest_per_name(&Value::Array(rows));
+    // The hold-only shape: the aggregate is red because the pr-hold label
+    // is live, and no row beside it failed. The red is the hold itself, the
+    // same class as an outside hold's red one filter up, so cancel nothing
+    // and keep polling until the hold releases; the reruns a cancel bought
+    // would red again on the same label. A real failing row beside the
+    // hold, or a label read that answers empty, cancels as today.
+    if hold_only_red(latest.as_array().map(Vec::as_slice).unwrap_or(&[]))
+        && pr_hold_label_live(gh_bin, cwd, pr)
+    {
+        return None;
+    }
     // An unreadable runs listing proves nothing stale: the law's cancel runs.
     let listing: Vec<Value> = crate::pr_push::gh_api_pages_conditional(
         gh_bin,
@@ -722,317 +773,5 @@ fn review_count<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Optio
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::cell::Cell;
-
-    fn staged_poll<'a>(
-        ticks: Vec<(i32, Value)>,
-    ) -> impl FnMut() -> (i32, Value, Vec<String>, usize) + 'a {
-        let mut it = ticks.into_iter();
-        move || {
-            let (code, payload) = it.next().unwrap_or((2, json!({"verdict": "pending"})));
-            (code, payload, Vec::new(), 1)
-        }
-    }
-
-    #[test]
-    fn a_conflicting_pr_exits_five_with_the_rebase_receipt() {
-        let payloads = vec![(
-            2,
-            json!({
-                "verdict": "pending",
-                "settled": false,
-                "mergeable": "CONFLICTING",
-                "pr_state": "OPEN",
-                "head": "abcdef1234567890",
-            }),
-        )];
-        let (code, _stdout, stderr) = wait_status(
-            9,
-            "settled",
-            None,
-            1800.0,
-            60.0,
-            staged_poll(payloads),
-            |_| Some(Vec::new()),
-            |_| {},
-            || 0.0,
-        );
-        assert_eq!(code, 5, "the rebase receipt exit");
-        assert!(stderr.contains("is CONFLICTING at abcdef12"), "{stderr}");
-        assert!(stderr.contains("Integrate the base"), "{stderr}");
-    }
-
-    #[test]
-    fn a_red_verdict_cancels_the_head_runs_and_wakes_at_once() {
-        for until in ["settled", "red"] {
-            let t = Cell::new(0.0);
-            let heads = std::cell::RefCell::new(Vec::new());
-            let payloads: Vec<(i32, Value)> = (0..100)
-                .map(|_| {
-                    (
-                        1,
-                        json!({"verdict": "red", "settled": false, "head": "abcdef1234"}),
-                    )
-                })
-                .collect();
-            let (code, stdout, stderr) = wait_status(
-                9,
-                until,
-                None,
-                1800.0,
-                10.0,
-                staged_poll(payloads),
-                |p| {
-                    heads.borrow_mut().push(p["head"].clone());
-                    Some(vec![
-                        "wait: red at abcdef12; cancel of run 7 FAILED: 403".into()
-                    ])
-                },
-                |s| t.set(t.get() + s),
-                || t.get(),
-            );
-            assert_eq!(code, 1, "{until}: the red verdict's code");
-            assert!(stdout.contains("\"verdict\":\"red\""), "{stdout}");
-            assert_eq!(t.get(), 0.0, "{until}: the first red tick wakes");
-            assert_eq!(*heads.borrow(), vec![json!("abcdef1234")]);
-            assert!(stderr.contains("cancel of run 7 FAILED: 403"), "{stderr}");
-        }
-    }
-
-    #[test]
-    fn red_is_stale_reads_each_failure_against_its_runs_attempt_start() {
-        let fail = |run: u64, done: &str| {
-            json!({
-                "bucket": "fail",
-                "link": format!("https://github.com/o/r/actions/runs/{run}/job/1"),
-                "completedAt": done,
-            })
-        };
-        let runs = vec![
-            json!({"id": 7, "status": "completed", "run_started_at": "2026-10-22T17:13:00Z"}),
-            json!({"id": 8, "status": "completed", "run_started_at": "2026-10-22T16:00:00Z"}),
-        ];
-        let mut queued = runs.clone();
-        queued[0]["status"] = json!("queued");
-        let pending =
-            json!({"bucket": "pending", "link": "https://github.com/o/r/actions/runs/7/job/2"});
-        assert!(
-            red_is_stale(&[fail(7, "2026-10-22T16:59:00Z"), pending.clone()], &runs),
-            "run 7 restarted after its job failed: the old attempt's red"
-        );
-        assert!(
-            !red_is_stale(&[fail(8, "2026-10-22T16:30:00Z"), pending.clone()], &runs),
-            "a failure inside the current attempt is live: the law's cancel runs"
-        );
-        assert!(
-            !red_is_stale(
-                &[
-                    fail(7, "2026-10-22T16:59:00Z"),
-                    fail(8, "2026-10-22T16:30:00Z")
-                ],
-                &runs
-            ),
-            "one live failure keeps the head red"
-        );
-        assert!(
-            !red_is_stale(&[fail(7, "2026-10-22T16:59:00Z")], &runs),
-            "nothing in flight: the old failure is final, as after a partial rerun"
-        );
-        assert!(
-            red_is_stale(&[fail(7, "2026-10-22T16:59:00Z")], &queued),
-            "a queued rerun with no job row yet is in flight"
-        );
-        assert!(
-            !red_is_stale(&[fail(7, ""), pending.clone()], &runs),
-            "no completion time is never stale"
-        );
-        assert!(
-            !red_is_stale(&[fail(9, "2026-10-22T16:59:00Z"), pending.clone()], &runs),
-            "an unlisted run is never stale"
-        );
-        assert!(
-            red_is_stale(&[json!({"bucket": "cancel"}), pending.clone()], &runs),
-            "a red made only of cancelled checks is no verdict: nothing cancels"
-        );
-        assert!(
-            red_is_stale(&[json!({"bucket": "pass"})], &runs),
-            "no live failure: the red was a cached row's"
-        );
-        let ghost_runs = vec![
-            json!({"id": 7, "status": "completed", "run_started_at": "2026-10-22T17:13:00Z"}),
-            json!({"id": 8, "status": "completed", "conclusion": "cancelled", "run_started_at": "2026-10-22T16:00:00Z"}),
-        ];
-        assert!(
-            red_is_stale(
-                &[fail(8, "2026-10-22T16:30:00Z"), pending.clone()],
-                &ghost_runs
-            ),
-            "a fail row of a run that concluded cancelled is a ghost: the rerun is not cancelled"
-        );
-        assert!(
-            red_is_stale(&[fail(8, "2026-10-22T16:30:00Z")], &ghost_runs),
-            "a ghost-only red reads pending, never red-cancel"
-        );
-        assert!(
-            !red_is_stale(
-                &[
-                    fail(8, "2026-10-22T16:30:00Z"),
-                    fail(7, "2026-10-22T17:20:00Z"),
-                    pending.clone()
-                ],
-                &ghost_runs
-            ),
-            "a live failure beside a ghost still cancels"
-        );
-    }
-
-    /// The pinned wait: armed on the sha just pushed. A live read at any
-    /// other head is exit 6 at once, naming the mismatch; a merged PR can
-    /// never answer settled for the named commit again.
-    #[test]
-    fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
-        let t = Cell::new(0.0);
-        let payloads = vec![
-            (2, json!({"verdict": "pending", "settled": false})),
-            (
-                0,
-                json!({
-                    "verdict": "green",
-                    "settled": true,
-                    "head": "37deafc2abcdef",
-                    "pr_state": "OPEN",
-                    "ready": true,
-                    "ready_blockers": [],
-                }),
-            ),
-        ];
-        let (code, stdout, stderr) = wait_status(
-            9,
-            "settled",
-            Some("aaaaaaaa1234aaaaaaaa1234aaaaaaaa1234"),
-            1800.0,
-            10.0,
-            staged_poll(payloads),
-            |_| Some(Vec::new()),
-            |s| t.set(t.get() + s),
-            || t.get(),
-        );
-        assert_eq!(code, 6, "the pinned mismatch exit");
-        assert!(stdout.contains("\"head_mismatch\""), "{stdout}");
-        assert!(stdout.contains("\"settled\":false"), "{stdout}");
-        assert!(
-            stderr.contains("head_mismatch: PR head is 37deafc2abcd"),
-            "{stderr}"
-        );
-        assert!(stderr.contains("expected aaaaaaaa1234"), "{stderr}");
-    }
-
-    /// A fake gh: one live failing check (node-closure completed after its
-    /// run started), one run in flight, and a cancel POST answering ok.
-    fn cancel_stub_gh(dir: &std::path::Path) -> std::path::PathBuf {
-        crate::write_exec_stub(
-            dir,
-            "gh",
-            r#"#!/bin/sh
-for a in "$@"; do case "$a" in
-  *check-runs*)
-    echo '{"check_runs":[
-      {"id":201,"name":"node-closure","status":"completed","conclusion":"failure","started_at":"2026-11-01T03:00:00Z","completed_at":"2026-11-01T03:05:00Z","html_url":"https://github.com/o/r/actions/runs/301/job/1","check_suite":{"id":11}},
-      {"id":202,"name":"rust-ci","status":"in_progress","conclusion":null,"started_at":"2026-11-01T03:06:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/302/job/2","check_suite":{"id":12}}]}'
-    exit 0 ;;
-  *head_sha=*)
-    echo '{"total_count":2,"workflow_runs":[{"id":301,"name":"cli-ci","status":"completed","conclusion":"failure","created_at":"2026-11-01T03:00:00Z","run_started_at":"2026-11-01T03:00:00Z"},{"id":302,"name":"rust-ci","status":"in_progress","conclusion":null,"created_at":"2026-11-01T03:06:00Z","run_started_at":"2026-11-01T03:06:00Z"}]}'
-    exit 0 ;;
-  *commits/*/status*)
-    echo '{"statuses":[]}'
-    exit 0 ;;
-  *cancel*)
-    exit 0 ;;
-esac; done
-echo '{}'
-exit 1
-"#,
-        )
-    }
-
-    /// A journaled cancel: one `ci_wait_cancel` row names the PR, the head,
-    /// the failing checks that caused it, and each run's result. The stderr
-    /// lines reach one session; the journal is the record the rest of the
-    /// fleet reads.
-    #[test]
-    fn a_cancel_journals_a_row_that_names_its_cause() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // The env value IS the agents root; the journal lands at its parent.
-        let agents = home.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        let _home =
-            crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, agents.to_str().unwrap());
-        let gh = cancel_stub_gh(dir.path());
-        let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
-        assert!(
-            lines.iter().all(|l| l.contains("cancelled run 302")),
-            "{lines:?}"
-        );
-        // The store lands the row: read it back through the sanctioned
-        // reader instead of the flat file the store replaces.
-        let journal = home.path().join("events.jsonl");
-        let query =
-            crate::event_store::EventQuery::of_types(&["ci_wait_cancel", "ci_cancel_intent"]);
-        let text = crate::event_store::journal_text_checked(&journal, &query).unwrap();
-        let rows: Vec<Value> = text
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
-        // Every cancel POST is preceded by a row naming who asked.
-        let intent = rows
-            .iter()
-            .find(|r| r["type"] == "ci_cancel_intent")
-            .expect("the intent row landed");
-        assert_eq!(intent["data"]["run"], 302);
-        assert_eq!(intent["data"]["actor"], "ci_wait");
-        assert!(intent["data"]["pid"].is_u64(), "{intent}");
-        let row = rows
-            .iter()
-            .find(|r| r["type"] == "ci_wait_cancel")
-            .expect("the cancel row landed");
-        assert_eq!(row["data"]["pr"], 4254);
-        assert_eq!(row["data"]["head"], "abc123");
-        assert_eq!(row["data"]["cause"], json!(["node-closure"]));
-        assert_eq!(row["data"]["runs"], json!([{"run": 302, "ok": true}]));
-        // The resolver answers None in a bare test process; the row still
-        // carries the field.
-        assert!(
-            row["data"].get("session_id").is_some(),
-            "the row carries the session field: {row}"
-        );
-    }
-
-    #[test]
-    fn a_bare_wait_in_a_checkout_with_no_pr_refuses_instead_of_polling_pr_zero() {
-        // PR 0 404s on every tick; the old loop burned its whole timeout on
-        // the same error. The bare spelling now resolves the branch's PR once
-        // up front, and a checkout that names no PR refuses with the explicit
-        // spelling before the first tick.
-        let dir = std::env::temp_dir().join(format!("fno-pr-wait-bare-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let payload = json!({
-            "cwd": dir.to_string_lossy(),
-            "pr": 0,
-            "until": "settled",
-            "timeout": "2s",
-            "interval": "1s",
-        });
-        let (code, stdout, stderr) = run_wait(&payload);
-        assert_eq!(code, 2);
-        assert!(stdout.is_empty());
-        assert!(stderr.contains("fno do pr wait <number>"), "{stderr}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "wait_tests.rs"]
+mod tests;

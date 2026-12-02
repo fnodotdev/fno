@@ -23,7 +23,11 @@ pub(crate) fn open_pr_term(open: Option<usize>, cap: u32) -> Option<String> {
 
 /// Only a seat that starts new delivery work counts: its seed is the target
 /// command and its node has no PR yet.
-fn is_new_target_seat(input: &GateInput, node_has_pr: impl Fn(&str) -> bool) -> bool {
+fn is_new_target_seat(
+    input: &GateInput,
+    node: Option<&str>,
+    node_has_pr: impl Fn(&str) -> bool,
+) -> bool {
     // The `execute` phase also holds fix, tdd and do seats; only the target
     // command opens new delivery work.
     let command = input
@@ -35,12 +39,12 @@ fn is_new_target_seat(input: &GateInput, node_has_pr: impl Fn(&str) -> bool) -> 
     if command != Some("target") {
         return false;
     }
-    !input.node.as_deref().is_some_and(node_has_pr)
+    !node.is_some_and(node_has_pr)
 }
 
-fn node_has_pr(node: &str) -> bool {
+fn node_has_pr_at(graph: &Path, node: &str) -> bool {
     let rows = crate::graph_store::read_rows_where(
-        &crate::graph_get::default_graph_path(),
+        graph,
         &crate::backlog::RowQuery {
             filter: crate::backlog::api::NodeFilter {
                 id_in: Some([node.to_string()].into_iter().collect()),
@@ -54,6 +58,10 @@ fn node_has_pr(node: &str) -> bool {
         let set = |key: &str| row.get(key).is_some_and(|v| !v.is_null() && v != "");
         set("pr_number") || set("pr_url")
     })
+}
+
+fn node_has_pr(node: &str) -> bool {
+    node_has_pr_at(&crate::graph_get::default_graph_path(), node)
 }
 
 /// The open PR count plus each open PR's head branch.
@@ -71,11 +79,12 @@ impl OpenPrs {
         }
     }
 
-    /// Branches are `feature/<node>-<slug>`; the trailing dash keeps `x-1`
-    /// from matching `x-1d`.
+    /// Any open head naming the node id segment carries it: `feat/x-1-slug`,
+    /// `feature/x-1-slug` and `bugfix/x-1-slug` all hold node x-1. The
+    /// trailing dash keeps `x-1` from matching `x-1d`.
     fn holds_node(&self, node: &str) -> bool {
-        let prefix = format!("feature/{node}-");
-        self.heads.iter().any(|h| h.starts_with(&prefix))
+        let needle = format!("{node}-");
+        self.heads.iter().any(|h| h.contains(&needle))
     }
 }
 
@@ -110,7 +119,15 @@ fn gate_with(
     count: impl Fn(&Path) -> Result<OpenPrs, String>,
 ) -> Result<(), Refusal> {
     let cap = crate::agents_config::max_open_prs(config_cwd);
-    if cap == 0 || !is_new_target_seat(input, has_pr) {
+    // The node the seat works: the spawn's --node, or the command slot of
+    // its prompt-first seed. Both exemption legs read this one resolution.
+    let node = input.node.clone().or_else(|| {
+        input
+            .seed
+            .as_deref()
+            .and_then(crate::backlog::node_seed::scan_seed_node)
+    });
+    if cap == 0 || !is_new_target_seat(input, node.as_deref(), has_pr) {
         return Ok(());
     }
     let prs = match count(config_cwd) {
@@ -123,7 +140,7 @@ fn gate_with(
             None
         }
     };
-    if let (Some(prs), Some(node)) = (&prs, input.node.as_deref()) {
+    if let (Some(prs), Some(node)) = (&prs, node.as_deref()) {
         if prs.holds_node(node) {
             return Ok(());
         }
@@ -144,112 +161,12 @@ fn gate_with(
             "reason": "open_pr_cap",
             "open_prs": open,
             "max_open_prs": cap,
-            "remedy": "merge or close open PRs; a spawn for a node that already holds an open PR (graph pr link, or an open feature/<node>-* branch) is exempt",
+            "remedy": "merge or close open PRs; a spawn for a node that already holds an open PR (graph pr link, or an open branch naming <node>-) is exempt",
         }),
     )
     .ev("axis", serde_json::json!("open_prs")))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn input(seed: &str, node: Option<&str>) -> GateInput {
-        GateInput {
-            name: "t-x-1".to_string(),
-            substrate: "thread".to_string(),
-            flags: Default::default(),
-            route_provider: None,
-            node: node.map(str::to_string),
-            account: None,
-            caller_session: None,
-            succession_scope: None,
-            holder_pid: None,
-            seed: Some(seed.to_string()),
-            session_phase: None,
-            background_job: false,
-        }
-    }
-
-    #[test]
-    fn term_names_the_count_and_the_cap() {
-        let term = open_pr_term(Some(36), 20).expect("above cap holds");
-        assert!(
-            term.contains("36 open PRs") && term.contains("cap 20"),
-            "{term}"
-        );
-        assert_eq!(open_pr_term(Some(20), 20), None, "at the cap passes");
-        assert_eq!(open_pr_term(Some(99), 0), None, "0 disables");
-        assert_eq!(open_pr_term(None, 20), None, "unreadable fails open");
-    }
-
-    #[test]
-    fn new_target_seat_over_cap_is_refused_with_the_count() {
-        let td = tempfile::tempdir().unwrap();
-        let refusal = gate_with(
-            td.path(),
-            &input("/fno:target x-1", Some("x-1")),
-            |_| false,
-            |_| Ok(OpenPrs::counted(36)),
-        )
-        .unwrap_err();
-        assert_eq!(refusal.exit_code, EXIT_OPEN_PR_CAP);
-        let receipt = refusal.receipt.expect("receipt");
-        assert_eq!(receipt["reason"], "open_pr_cap");
-        assert_eq!(receipt["open_prs"], 36);
-        assert_eq!(receipt["max_open_prs"], 20);
-    }
-
-    #[test]
-    fn work_on_a_node_with_a_pr_and_non_target_seeds_still_run() {
-        let td = tempfile::tempdir().unwrap();
-        let over = |_: &Path| Ok(OpenPrs::counted(36));
-        assert!(gate_with(
-            td.path(),
-            &input("/fno:target x-1", Some("x-1")),
-            |_| true,
-            over
-        )
-        .is_ok());
-        assert!(gate_with(
-            td.path(),
-            &input("/fno:fix ci", Some("x-1")),
-            |_| false,
-            over
-        )
-        .is_ok());
-        assert!(gate_with(
-            td.path(),
-            &input("/fno:target x-1", Some("x-1")),
-            |_| false,
-            |_| Ok(OpenPrs::counted(20))
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn a_node_with_an_open_branch_pr_is_exempt_without_a_graph_link() {
-        let td = tempfile::tempdir().unwrap();
-        let open = |heads: &[&str]| {
-            let heads: Vec<String> = heads.iter().map(|h| h.to_string()).collect();
-            move |_: &Path| {
-                Ok(OpenPrs {
-                    count: 36,
-                    heads: heads.clone(),
-                })
-            }
-        };
-        let seat = input("/fno:target x-77", Some("x-77"));
-        let held = open(&["feature/x-77-mux-adds-remote-host"]);
-        assert!(gate_with(td.path(), &seat, |_| false, held).is_ok());
-        let other = open(&["feature/x-77b-other", "feature/x-1-a"]);
-        assert!(gate_with(td.path(), &seat, |_| false, other).is_err());
-    }
-
-    #[test]
-    fn an_unreadable_count_passes() {
-        let td = tempfile::tempdir().unwrap();
-        let down = |_: &Path| Err("gh down".to_string());
-        assert!(gate_with(td.path(), &input("/fno:target x-1", None), |_| false, down).is_ok());
-    }
-}
+#[path = "spawn_gate_open_prs_tests.rs"]
+mod tests;

@@ -9,6 +9,16 @@ use serde_json::{json, Map, Value};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// The record-only status payload (`--no-roster`): the stored claim's
+/// verdict, `free`, or `corrupted`. The claim heartbeat reads it in process.
+pub(crate) fn record_payload(key: &str, root: Option<&Path>) -> Value {
+    match crate::claim_store::read(key, root) {
+        Ok(Some(rec)) => crate::claim_commands::claim_status_value(&rec),
+        Ok(None) => json!({"key": key, "state": "free"}),
+        Err(_) => json!({"key": key, "state": "corrupted"}),
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let mut json_output = false;
     let mut roster = true;
@@ -75,23 +85,17 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     // `_normalize_status_key`: a bare well-formed node id reads as the
-    // node key; everything else passes through untouched.
-    let key = if crate::backlog::node_ref::is_wellformed_node_id(key_arg) {
-        format!("node:{key_arg}")
-    } else {
-        key_arg.to_string()
-    };
+    // node key; everything else passes through untouched. One rewrite
+    // owner beside the merge-grant verdict, so both readers name the
+    // same row.
+    let key = crate::backlog::node_ref::claim_key_for(key_arg);
     // The store is read directly and prints no stderr on a corrupted file:
     // the corrupted payload alone is the answer.
     let store_root = match root {
         Some(explicit) => Some(explicit),
         None => super::node_aware_root(&key),
     };
-    let payload = match crate::claim_store::read(&key, store_root.as_deref()) {
-        Ok(Some(rec)) => crate::claim_commands::claim_status_value(&rec),
-        Ok(None) => json!({"key": key.clone(), "state": "free"}),
-        Err(_) => json!({"key": key.clone(), "state": "corrupted"}),
-    };
+    let payload = record_payload(&key, store_root.as_deref());
     let state_str = payload
         .get("state")
         .and_then(Value::as_str)

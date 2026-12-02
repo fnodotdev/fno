@@ -90,6 +90,7 @@ pub(crate) fn discover_open_prs(
     entries: &[Value],
     now_iso: &str,
     max_age_days: i64,
+    aliases: &BTreeMap<String, String>,
 ) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     for node in entries {
@@ -104,7 +105,8 @@ pub(crate) fn discover_open_prs(
                 node_id: nonempty(node, "id").unwrap_or_default(),
                 pr,
                 repo_dir: repo_dir.clone(),
-                repo_slug: crate::backlog::pr_link::repo_slug_from_url(url.as_deref()),
+                repo_slug: crate::backlog::pr_link::repo_slug_from_url(url.as_deref())
+                    .map(|slug| crate::backlog::pr_link::canonical_repo_slug(&slug, aliases)),
                 source_session_id: nonempty(node, "source_session_id"),
                 source_harness: nonempty(node, "source_harness"),
                 source_cwd: nonempty(node, "source_cwd"),
@@ -310,60 +312,5 @@ pub(crate) fn decide(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const NOW: &str = "2026-11-01T00:00:00Z";
-
-    fn obs(state: &str) -> Observation {
-        Observation {
-            state: state.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_verdict_precedence_holds() {
-        let none = json!({});
-        let bots = vec!["bot".to_string()];
-        assert_eq!(
-            decide(&obs("MERGED"), &none, &[], true, NOW, 14),
-            Verdict::Merge
-        );
-        assert_eq!(
-            decide(&obs("MERGED"), &none, &[], false, NOW, 14),
-            Verdict::Noop("merge-not-ready")
-        );
-        assert_eq!(
-            decide(
-                &obs("MERGED"),
-                &json!({"merge_dispatched": true}),
-                &[],
-                true,
-                NOW,
-                14
-            ),
-            Verdict::Noop("merge-already-dispatched")
-        );
-        assert_eq!(
-            decide(&obs("CLOSED"), &none, &bots, true, NOW, 14),
-            Verdict::Park("closed")
-        );
-        let mut old = obs("OPEN");
-        old.opened_at = Some("2026-01-01T00:00:00Z".into());
-        old.latest_review_ts = Some("2026-10-31T00:00:00Z".into());
-        assert_eq!(
-            decide(&old, &none, &bots, true, NOW, 14),
-            Verdict::Park("max-age")
-        );
-    }
-
-    #[test]
-    fn a_done_node_stays_watched_only_inside_the_grace_window() {
-        let node = |done: &str| json!({"id": "n", "completed_at": done});
-        assert!(watchable(&node("2026-10-25T00:00:00Z"), NOW, 14));
-        assert!(!watchable(&node("2026-09-01T00:00:00Z"), NOW, 14));
-        assert!(watchable(&json!({"id": "n"}), NOW, 14));
-        assert!(!watchable(&json!({"superseded_by": "m"}), NOW, 14));
-    }
-}
+#[path = "discover_tests.rs"]
+mod tests;

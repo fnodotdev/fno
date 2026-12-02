@@ -462,7 +462,8 @@ pub fn pr_status_cache_dir(cwd: &Path) -> Option<PathBuf> {
     if let Some(path) = non_empty_env("FNO_PR_STATUS_CACHE_DIR") {
         return Some(PathBuf::from(path));
     }
-    Some(state_dir(cwd)?.join("cache/pr-status"))
+    let root = state_dir(cwd)?;
+    Some(crate::state_layout::home_of(&root, "cache/pr-status"))
 }
 
 fn table_headless_yolo(t: &toml::Table, provider: &str) -> Option<bool> {
@@ -1654,10 +1655,14 @@ const BUILTIN_INSTALL_REPO_ALIASES: [(&str, &str); 3] = [
 /// lives after the cutover. Old numbers must bind to the archive repo, never
 /// to a new-repo PR that reuses the number. One answerer per question: the
 /// install map above and this table disagree on purpose.
-const BUILTIN_HISTORY_REPO_ALIASES: [(&str, &str); 3] = [
+const BUILTIN_HISTORY_REPO_ALIASES: [(&str, &str); 4] = [
     ("bllshttng/fno", "fnodotdev/fno-workshop"),
     ("bllshttng/footnote", "fnodotdev/fno-workshop"),
     ("bllshttng/fnh", "fno-sh/footnote"),
+    // The docs companion changed org and the old name 404s with no
+    // redirect, so no rename probe can learn the move; the PR numbers
+    // continue on the same repo.
+    ("fnodotdev/fno-web", "footnote-sh/fno-web"),
 ];
 
 /// The built-in install rename map alone, no config read. The plugin rename
@@ -1672,7 +1677,8 @@ pub(crate) fn builtin_repo_aliases() -> std::collections::BTreeMap<String, Strin
 /// `[repo_aliases]`: rename map `old = "new"` between `owner/repo` slugs.
 /// The built-ins carry this project's own moves for PR history
 /// (`bllshttng/fno|footnote` to the archive repo, `bllshttng/fnh` to
-/// `fno-sh/footnote`); a config row overrides them, and a cached gh-facts
+/// `fno-sh/footnote`, `fnodotdev/fno-web` to `footnote-sh/fno-web`); a
+/// config row overrides them, and a cached gh-facts
 /// rename row never does (both insert with `or_insert` after the built-ins
 /// in `repo_alias_map`, so a machine-set row always decides). Keys and
 /// values are lowercased; a malformed leaf (non-string value, empty side)
@@ -1878,9 +1884,9 @@ pub struct ProviderCapConfig {
     pub destinations: Vec<String>,
     /// A reset closer than this is waited out, never migrated (wave 3).
     pub min_wait_minutes: u64,
-    /// "HH:MM-HH:MM" in `sleep_timezone` (empty = local); empty = never asleep.
-    pub sleep_hours: String,
-    pub sleep_timezone: String,
+    /// When the user is away, from `[user]`. A cap inside an away window moves
+    /// members without a question in ask mode.
+    pub user_hours: UserHours,
     pub canary_survive_minutes: u64,
     /// `recovery.provider_outage_reset_grace_seconds` (default and floor 120):
     /// how long after the reset the return ladder waits before resuming the
@@ -1898,8 +1904,7 @@ impl Default for ProviderCapConfig {
             mode: "park".to_string(),
             destinations: Vec::new(),
             min_wait_minutes: 30,
-            sleep_hours: String::new(),
-            sleep_timezone: String::new(),
+            user_hours: UserHours::default(),
             canary_survive_minutes: 15,
             reset_grace_seconds: 120,
             quorum: 2,
@@ -1942,12 +1947,7 @@ pub fn provider_cap_config(cwd: &Path) -> ProviderCapConfig {
             })
             .unwrap_or_default(),
         min_wait_minutes: as_u64(value("min_wait_minutes"), defaults.min_wait_minutes),
-        sleep_hours: value("sleep_hours")
-            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-            .unwrap_or_default(),
-        sleep_timezone: value("sleep_timezone")
-            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-            .unwrap_or_default(),
+        user_hours: user_hours_or_default(cwd),
         canary_survive_minutes: as_u64(
             value("canary_survive_minutes"),
             defaults.canary_survive_minutes,
@@ -1967,6 +1967,472 @@ pub fn provider_cap_config(cwd: &Path) -> ProviderCapConfig {
             .unwrap_or(defaults.quorum),
     };
     cfg
+}
+
+// --- [user] timezone and [user.working_hours]: when the user is away. ---
+
+const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/// A calendar's working hours: a timezone and per-weekday `HH:MM-HH:MM`
+/// ranges. Outside every range, and on a day with an empty list, the user is
+/// away. With no `[user.working_hours]` table the user is never away.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UserHours {
+    timezone: String,
+    /// Minutes-of-day ranges per weekday, Monday first; `None` when unset.
+    working: Option<[Vec<(u32, u32)>; 7]>,
+    /// The one-off override: away until this epoch, whatever the hours say.
+    away_until: Option<i64>,
+}
+
+impl UserHours {
+    /// The user is away on every day: an empty list for each weekday.
+    #[cfg(test)]
+    pub(crate) fn always_away() -> Self {
+        Self {
+            timezone: String::new(),
+            working: Some(Default::default()),
+            away_until: None,
+        }
+    }
+
+    /// True when `now_epoch` falls outside the user's working hours in their
+    /// timezone (empty = the machine's local zone).
+    pub fn away(&self, now_epoch: i64) -> bool {
+        if self.away_until.is_some_and(|until| now_epoch < until) {
+            return true;
+        }
+        let Some(days) = &self.working else {
+            return false;
+        };
+        let Some((weekday, minutes)) = local_weekday_minutes(&self.timezone, now_epoch) else {
+            return false;
+        };
+        !days.get(weekday).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|(start, end)| minutes >= *start && minutes < *end)
+        })
+    }
+}
+
+fn local_weekday_minutes(timezone: &str, now_epoch: i64) -> Option<(usize, u32)> {
+    use chrono::{Datelike, Local, TimeZone, Timelike};
+    if timezone.is_empty() {
+        let dt = Local.timestamp_opt(now_epoch, 0).single()?;
+        let day = dt.weekday().num_days_from_monday() as usize;
+        return Some((day, dt.hour() * 60 + dt.minute()));
+    }
+    let tz: chrono_tz::Tz = timezone.parse().ok()?;
+    let dt = tz.timestamp_opt(now_epoch, 0).single()?;
+    let day = dt.weekday().num_days_from_monday() as usize;
+    Some((day, dt.hour() * 60 + dt.minute()))
+}
+
+/// The 1-based line of `key` under `[section]`, else the section header's
+/// line, else 1.
+fn config_line(content: &str, section: &str, key: &str) -> usize {
+    let header = format!("[{section}]");
+    let mut in_section = false;
+    let mut header_line = None;
+    for (i, raw) in content.lines().enumerate() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_section = line == header;
+            if in_section {
+                header_line = Some(i + 1);
+            }
+            continue;
+        }
+        if in_section {
+            if let Some(rest) = line.strip_prefix(key) {
+                if rest.trim_start().starts_with('=') {
+                    return i + 1;
+                }
+            }
+        }
+    }
+    header_line.unwrap_or(1)
+}
+
+/// `HH:MM-HH:MM` as minutes of the day. `24:00` ends a range at midnight; a
+/// range never crosses midnight, so the end is after the start.
+fn parse_hours_range(spec: &str) -> Option<(u32, u32)> {
+    let minute_of = |part: &str| -> Option<u32> {
+        let (h, m) = part.trim().split_once(':')?;
+        let digits = |t: &str| t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit());
+        if !digits(h) || !digits(m) {
+            return None;
+        }
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        (m < 60 && (h < 24 || (h == 24 && m == 0))).then_some(h * 60 + m)
+    };
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = (minute_of(a)?, minute_of(b)?);
+    (start < end).then_some((start, end))
+}
+
+/// A refused `[user]` value: the file, the line and what is wrong.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for Refused {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(text: &str) -> Self {
+        Self(text.to_string())
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+struct RawConfig {
+    user: Option<toml::Value>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct RawUser {
+    timezone: Option<toml::Value>,
+    working_hours: Option<toml::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct AwayFile {
+    until_epoch: i64,
+}
+
+/// Parse `[user]` out of one config file's text. A bad value is an error that
+/// names the file and line.
+pub(crate) fn parse_user_hours(content: &str, source: &str) -> Result<UserHours, Refused> {
+    let Some(user) = toml::from_str::<RawConfig>(content)
+        .ok()
+        .and_then(|raw| raw.user)
+        .and_then(|v| v.try_into::<RawUser>().ok())
+    else {
+        return Ok(UserHours::default());
+    };
+    let refuse = |section: &str, key: &str, what: String| {
+        Refused(format!(
+            "{source}:{}: {section}.{key}: {what}",
+            config_line(content, section, key)
+        ))
+    };
+    let mut hours = UserHours::default();
+    if let Some(value) = user.timezone.as_ref() {
+        let zone = value.as_str().unwrap_or("<not a string>");
+        if value.as_str().is_none() || (!zone.is_empty() && zone.parse::<chrono_tz::Tz>().is_err())
+        {
+            return Err(refuse(
+                "user",
+                "timezone",
+                format!("{zone:?} is not an IANA zone such as America/Los_Angeles"),
+            ));
+        }
+        hours.timezone = zone.to_string();
+    }
+    let Some(working) = user.working_hours.as_ref() else {
+        return Ok(hours);
+    };
+    let Some(working) = working.as_table() else {
+        return Err(refuse(
+            "user",
+            "working_hours",
+            "must be a table of weekday lists".into(),
+        ));
+    };
+    let section = "user.working_hours";
+    let mut days: [Vec<(u32, u32)>; 7] = Default::default();
+    for (key, value) in working {
+        let Some(day) = WEEKDAYS.iter().position(|d| d == key) else {
+            return Err(refuse(
+                section,
+                key,
+                format!("is not a weekday; use {}", WEEKDAYS.join(", ")),
+            ));
+        };
+        let Some(list) = value.as_array() else {
+            return Err(refuse(
+                section,
+                key,
+                "must be a list of \"HH:MM-HH:MM\" strings".into(),
+            ));
+        };
+        for item in list {
+            let spec = item.as_str().unwrap_or("<not a string>");
+            let Some(range) = parse_hours_range(spec) else {
+                return Err(refuse(
+                    section,
+                    key,
+                    format!(
+                        "{spec:?} is not HH:MM-HH:MM with the start before the end (24:00 ends a day)"
+                    ),
+                ));
+            };
+            if let Some(slot) = days.get_mut(day) {
+                slot.push(range);
+            }
+        }
+    }
+    hours.working = Some(days);
+    Ok(hours)
+}
+
+/// The user's hours across the config candidates. Timezone and working
+/// hours resolve separately, each from the first file that sets it, so a
+/// project file with only a timezone does not hide the global hours. A bad
+/// value in any file refuses, naming the file and line.
+pub fn user_hours(cwd: &Path) -> Result<UserHours, Refused> {
+    let mut merged = UserHours::default();
+    for path in config_candidates(cwd) {
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let hours = parse_user_hours(&content, &path.display().to_string())?;
+        if merged.timezone.is_empty() {
+            merged.timezone = hours.timezone;
+        }
+        if merged.working.is_none() {
+            merged.working = hours.working;
+        }
+    }
+    merged.away_until = read_away_until(crate::provider_cap::now_epoch_secs());
+    Ok(merged)
+}
+
+/// The cap actor and the prompt-wait arm cannot refuse mid-beat, so a bad
+/// value reads as never away. The refusal is not silent: it prints, and it
+/// lands once on the board, where `fno config doctor` also names it.
+pub fn user_hours_or_default(cwd: &Path) -> UserHours {
+    let store = crate::paths::AgentsHome::from_env_opt()
+        .map(|home| crate::provider_cap::questions_path(&home));
+    user_hours_or_default_in(cwd, store.as_deref())
+}
+
+fn user_hours_or_default_in(cwd: &Path, store: Option<&Path>) -> UserHours {
+    const LANE: &str = "fno/user-hours";
+    const KEY: &str = "user-hours refused";
+    match user_hours(cwd) {
+        Ok(hours) => {
+            if let Some(store) = store {
+                crate::fleet_task::close(
+                    store,
+                    LANE,
+                    KEY,
+                    "",
+                    "the config reads clean",
+                    "fno-agent",
+                )
+                .ok();
+            }
+            hours
+        }
+        Err(refusal) => {
+            eprintln!("fno-agent: {refusal}");
+            if let Some(store) = store {
+                let text = format!(
+                    "Config refused: {refusal}. Until it is fixed the working hours are ignored. A parked prompt is denied after 30 minutes, not at once while the user is away. An explicit away override still holds."
+                );
+                crate::fleet_task::file_once(store, LANE, KEY, "", &text, None, None).ok();
+            }
+            degraded_hours(read_away_until(crate::provider_cap::now_epoch_secs()))
+        }
+    }
+}
+
+/// What a refused config leaves: no working hours, but an explicit one-off
+/// away still holds.
+fn degraded_hours(away_until: Option<i64>) -> UserHours {
+    UserHours {
+        away_until,
+        ..UserHours::default()
+    }
+}
+
+/// `fno-agent user-hours [away --until <time> | back | status]`. Bare, it
+/// prints one JSON line, `{"ok":true}` or `{"ok":false,"refusal":"<file>:<line>:
+/// ..."}`, which `fno config doctor` reads. `away` sets the one-off override,
+/// `back` ends it, and the override also ends by itself at its time.
+pub fn run_user_hours(args: &[String]) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let now = crate::provider_cap::now_epoch_secs();
+    match args.first().map(String::as_str) {
+        None => {
+            let answer = match user_hours(&cwd) {
+                Ok(_) => serde_json::json!({"ok": true}),
+                Err(refusal) => serde_json::json!({"ok": false, "refusal": refusal.0}),
+            };
+            println!("{answer}");
+            0
+        }
+        Some("away") => {
+            let spec = match args.get(1).map(String::as_str) {
+                Some("--until") => args.get(2).map(String::as_str),
+                _ => None,
+            };
+            let Some(spec) = spec else {
+                eprintln!("fno-agent user-hours away: --until <time> is required");
+                return 2;
+            };
+            let zone = user_hours(&cwd).map(|h| h.timezone).unwrap_or_default();
+            match parse_away_until(spec, &zone, now).and_then(|until| {
+                write_away(until, now)?;
+                Ok(until)
+            }) {
+                Ok(until) => {
+                    println!(
+                        "away until epoch {until}; `fno-agent user-hours back` ends it sooner"
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("fno-agent user-hours away: {e}");
+                    2
+                }
+            }
+        }
+        Some("back") => {
+            if let Some(path) = away_state_path() {
+                std::fs::remove_file(path).ok();
+            }
+            println!("back: the away override is cleared");
+            0
+        }
+        Some("status") => {
+            match read_away_until(now) {
+                Some(until) => println!("away until epoch {until}"),
+                None => println!("no away override"),
+            }
+            0
+        }
+        Some(other) => {
+            eprintln!("fno-agent user-hours: unknown action {other:?}; use away, back or status");
+            2
+        }
+    }
+}
+
+// --- The one-off away override: `fno-agent user-hours away --until <time>`. ---
+
+/// Where the override lives: one small file in the agents home.
+fn away_state_path() -> Option<PathBuf> {
+    crate::paths::AgentsHome::from_env_opt().map(|home| home.root().join("user-away.json"))
+}
+
+/// The epoch the override runs to, when one is set and still ahead of `now`.
+/// An expired file is deleted on the way, so the override ends by itself.
+fn read_away_until(now: i64) -> Option<i64> {
+    read_away_until_at(&away_state_path()?, now)
+}
+
+/// An expired file reads as no override and stays on disk: a delete after the
+/// read could remove a fresh `away` written in between. `back` and the next
+/// `away` replace it.
+fn read_away_until_at(path: &Path, now: i64) -> Option<i64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let until = serde_json::from_str::<AwayFile>(&text).ok()?.until_epoch;
+    (until > now).then_some(until)
+}
+
+fn next_clock<Z: chrono::TimeZone>(zone: &Z, now: i64, at: chrono::NaiveTime) -> Option<i64> {
+    let today = zone.timestamp_opt(now, 0).single()?.date_naive();
+    let first = zone
+        .from_local_datetime(&today.and_time(at))
+        .earliest()?
+        .timestamp();
+    if first > now {
+        return Some(first);
+    }
+    let tomorrow = today.succ_opt()?;
+    Some(
+        zone.from_local_datetime(&tomorrow.and_time(at))
+            .earliest()?
+            .timestamp(),
+    )
+}
+
+/// `--until` as an epoch: a length (`90m`, `8h`, `2d`), a clock time that
+/// means its next occurrence (`09:00`), a local stamp (`2026-11-25 09:00` or
+/// `2026-11-25T09:00`), or an RFC 3339 time with an offset. Clock and stamp
+/// forms read in `timezone` (empty = the machine's zone). The result is
+/// always after `now`.
+pub(crate) fn parse_away_until(spec: &str, timezone: &str, now: i64) -> Result<i64, Refused> {
+    use chrono::{NaiveDateTime, NaiveTime, TimeZone};
+    let spec = spec.trim();
+    let refuse = || {
+        format!(
+            "{spec:?} is not a time: use a length (90m, 8h, 2d), a clock time (09:00), a stamp (2026-11-25 09:00) or RFC 3339"
+        )
+    };
+    let epoch = if let Some(count) = spec
+        .strip_suffix(['m', 'h', 'd'])
+        .and_then(|n| n.parse::<i64>().ok())
+    {
+        let unit = match spec.chars().last() {
+            Some('m') => 60,
+            Some('h') => 3600,
+            _ => 86_400,
+        };
+        count
+            .checked_mul(unit)
+            .and_then(|span| now.checked_add(span))
+            .ok_or_else(|| format!("{spec:?} is too far away"))?
+    } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(spec) {
+        dt.timestamp()
+    } else {
+        let zone_tz: Option<chrono_tz::Tz> = if timezone.is_empty() {
+            None
+        } else {
+            Some(
+                timezone
+                    .parse()
+                    .map_err(|_| format!("{timezone:?} is not an IANA zone"))?,
+            )
+        };
+        let found: Option<i64> = if let Ok(at) = NaiveTime::parse_from_str(spec, "%H:%M") {
+            match zone_tz {
+                Some(tz) => next_clock(&tz, now, at),
+                None => next_clock(&chrono::Local, now, at),
+            }
+        } else {
+            let naive = ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
+                .iter()
+                .find_map(|f| NaiveDateTime::parse_from_str(spec, f).ok())
+                .ok_or_else(refuse)?;
+            match zone_tz {
+                Some(tz) => tz
+                    .from_local_datetime(&naive)
+                    .earliest()
+                    .map(|d| d.timestamp()),
+                None => chrono::Local
+                    .from_local_datetime(&naive)
+                    .earliest()
+                    .map(|d| d.timestamp()),
+            }
+        };
+        found.ok_or_else(refuse)?
+    };
+    if epoch <= now {
+        return Err(format!("{spec:?} is not in the future").into());
+    }
+    Ok(epoch)
+}
+
+fn write_away(until: i64, now: i64) -> Result<(), Refused> {
+    let path = away_state_path().ok_or("no agents home to hold the away state")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| Refused(e.to_string()))?;
+    }
+    let body = serde_json::json!({"until_epoch": until, "set_epoch": now});
+    crate::state::write_json_atomic(&path, &body).map_err(|e| Refused(e.to_string()))
 }
 
 /// Startup reconciliation is non-destructive by default. Operators may opt in
@@ -2020,949 +2486,9 @@ pub(crate) fn read_roster_scope(content: &str) -> Option<RosterScope> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_state_dir_carrier_outranks_config_for_state_and_machine_locks() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prior = std::env::var_os("FNO_STATE_DIR");
-        std::env::set_var("FNO_STATE_DIR", "/pinned-state");
-        let cwd = write_project_settings("carrier-state-root", "schema_version = 1\n");
-
-        assert_eq!(
-            state_dir(&cwd),
-            Some(PathBuf::from("/pinned-state")),
-            "the carrier must win over config and the home default"
-        );
-        assert_eq!(
-            machine_locks_dir(),
-            Some(PathBuf::from("/pinned-state/state/locks"))
-        );
-
-        match prior {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-        clear_config_env();
-    }
-
-    #[test]
-    fn global_config_lookup_ignores_project_values() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let global = std::env::temp_dir().join(format!("fno-global-lookup-{}", std::process::id()));
-        std::fs::create_dir_all(&global).unwrap();
-        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", global.join("settings.json"));
-        std::fs::write(
-            global.join("config.toml"),
-            "[[accounts.records]]\nid = \"global-account\"\n",
-        )
-        .unwrap();
-        let project = write_project_settings(
-            "global-lookup-project",
-            "[[accounts.records]]\nid = \"local-account\"\n",
-        );
-
-        assert_eq!(
-            config_lookup(&project, &["accounts", "records"]).unwrap()[0]["id"].as_str(),
-            Some("local-account")
-        );
-        assert_eq!(
-            config_lookup_global(&["accounts", "records"]).unwrap()[0]["id"].as_str(),
-            Some("global-account")
-        );
-        std::fs::remove_dir_all(global).ok();
-        clear_config_env();
-    }
-
-    /// A sandbox pinned by `FNO_CONFIG` ALONE must not inherit the machine
-    /// global's share posture: with no explicit global relocation the pinned
-    /// file IS the global config, so `store.share_backlog` resolves from the
-    /// sandbox config and stays off when it does not set it (a docs
-    /// screenshot sandbox once synced 4,976 live rows because this lookup
-    /// skipped the pin and read `~/.fno`). An explicit
-    /// `FNO_GLOBAL_SETTINGS_PATH` still outranks the pin - it is the more
-    /// specific directive, and the route scope owns it.
-    #[test]
-    fn a_pinned_config_is_the_global_config() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let sandbox = tempfile::tempdir().unwrap();
-        let pin = sandbox.path().join("config.toml");
-        std::fs::write(&pin, "schema_version = 1\n").unwrap();
-        let global = std::env::temp_dir().join(format!("fno-pinned-global-{}", std::process::id()));
-        std::fs::create_dir_all(&global).unwrap();
-        std::fs::write(
-            global.join("config.toml"),
-            "[store]\nremote_url = \"http://primary.example\"\nshare_backlog = true\n",
-        )
-        .unwrap();
-
-        // Pin alone: the pin answers for the global tier. The suite's
-        // clear_config_env pins FNO_GLOBAL_SETTINGS_PATH at an isolated dir
-        // rather than unsetting it, so the true sandbox shape (the variable
-        // absent) is set explicitly here.
-        std::env::set_var("FNO_CONFIG", &pin);
-        std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
-        assert_eq!(
-            global_config_path().as_deref(),
-            Some(pin.as_path()),
-            "with no explicit global path, the pin is the global config"
-        );
-        assert_eq!(
-            config_lookup_global(&["store", "share_backlog"]),
-            None,
-            "the machine global's share posture must not reach the sandbox"
-        );
-
-        // An explicit global relocation outranks the pin.
-        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", global.join("settings.json"));
-        assert_eq!(
-            global_config_path(),
-            Some(global.join("config.toml")),
-            "an explicit global path outranks the pin for global-scope reads"
-        );
-
-        // The sandbox turning share on itself is honored. The variable stays
-        // absent here so the pin remains the global tier; the trailing
-        // clear_config_env re-establishes the suite's isolated-global shape.
-        std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
-        std::fs::write(
-            &pin,
-            "schema_version = 1\n\n[store]\nremote_url = \"http://primary.example\"\nshare_backlog = true\n",
-        )
-        .unwrap();
-        assert_eq!(
-            config_lookup_global(&["store", "share_backlog"]).and_then(|v| v.as_bool()),
-            Some(true)
-        );
-        std::fs::remove_dir_all(global).ok();
-        clear_config_env();
-    }
-
-    #[test]
-    fn state_reap_config_uses_project_then_global_precedence_per_key() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let global = write_project_settings(
-            "state-reap-global",
-            "[agents.state_reap]\n\
-             enabled = false\n\
-             locks_retain_days = 3\n\
-             expired_claims_retain_days = 60\n\
-             pr_status_cache_retain_days = 28\n",
-        );
-        std::env::set_var(
-            "FNO_GLOBAL_SETTINGS_PATH",
-            global.join(".fno/settings.json"),
-        );
-        let cwd = write_project_settings(
-            "state-reap-project",
-            "[agents.state_reap]\nlocks_retain_days = 5\n",
-        );
-        assert_eq!(
-            state_reap_config(&cwd),
-            StateReapConfig {
-                enabled: false,
-                locks_retain_days: 5,
-                expired_claims_retain_days: 60,
-                pr_status_cache_retain_days: 28,
-            }
-        );
-        clear_config_env();
-    }
-
-    #[test]
-    fn state_reap_config_invalid_and_negative_values_degrade_to_defaults() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let cwd = write_project_settings(
-            "state-reap-invalid",
-            "[agents.state_reap]\n\
-             enabled = \"banana\"\n\
-             locks_retain_days = 0\n\
-             expired_claims_retain_days = -1\n\
-             pr_status_cache_retain_days = \"fortnightly\"\n",
-        );
-        assert_eq!(state_reap_config(&cwd), StateReapConfig::default());
-        clear_config_env();
-    }
-
-    #[test]
-    fn yolo_rows() {
-        // No agents block -> hang-safe no-prompt default.
-        assert_eq!(read_headless_yolo("schema_version = 1\n", "gemini"), None);
-        assert_eq!(read_headless_yolo("schema_version = 1\n", "codex"), None);
-
-        let cfg = "[agents.gemini]\nheadless_yolo = false\n";
-        assert_eq!(read_headless_yolo(cfg, "gemini"), Some(false));
-        // codex untouched -> absent -> falls through to default.
-        assert_eq!(read_headless_yolo(cfg, "codex"), None);
-
-        assert_eq!(
-            read_sandbox_on_unavailable("schema_version = 1\n"),
-            SandboxUnavailablePolicy::Refuse
-        );
-        assert_eq!(
-            read_sandbox_on_unavailable("[sandbox]\non_unavailable = \"warn\"\n"),
-            SandboxUnavailablePolicy::Warn
-        );
-        assert_eq!(
-            read_sandbox_on_unavailable("[sandbox]\non_unavailable = \"oops\"\n"),
-            SandboxUnavailablePolicy::Refuse
-        );
-
-        // confirm + a2a siblings must not be mistaken for the provider block.
-        let cfg = "[agents]\nconfirm = \"auto\"\n\n[agents.a2a]\nauto = true\n\n\
-                   [agents.codex]\nheadless_yolo = false\n\n\
-                   [agents.gemini]\nheadless_yolo = true\n";
-        assert_eq!(read_headless_yolo(cfg, "codex"), Some(false));
-        assert_eq!(read_headless_yolo(cfg, "gemini"), Some(true));
-
-        // An inline-table provider entry resolves the same as a [agents.x] block.
-        let cfg = "[agents]\ngemini = { headless_yolo = false }\n";
-        assert_eq!(read_headless_yolo(cfg, "gemini"), Some(false));
-
-        let cfg = "[agents.gemini]\nheadless_yolo = \"banana\"\n";
-        assert_eq!(read_headless_yolo(cfg, "gemini"), None);
-
-        // A headless_yolo under some other block must not match.
-        let cfg = "[target]\nheadless_yolo = false\n";
-        assert_eq!(read_headless_yolo(cfg, "gemini"), None);
-    }
-
-    #[test]
-    fn headless_confinement_guard_refuses_unavailable_backend_by_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let config = write_file("sandbox-refuse", "[sandbox]\non_unavailable = \"refuse\"\n");
-        std::env::set_var("FNO_CONFIG", &config);
-        let err = enforce_headless_confinement(
-            Path::new("/tmp"),
-            "opencode",
-            false,
-            "--dangerously-skip-permissions",
-            false,
-        )
-        .expect_err("default policy must stop an unconfined headless launch");
-        assert!(err.contains("opencode confinement unavailable"));
-        assert!(err.contains("install/configure"));
-        clear_config_env();
-    }
-
-    #[test]
-    fn roster_scope_rows() {
-        // No agents.reap block -> the resolver's unwrap_or decides.
-        assert_eq!(read_roster_scope("schema_version = 1\n"), None);
-        assert_eq!(
-            roster_scope(Path::new("/nonexistent-roster-scope")),
-            DEFAULT_ROSTER_SCOPE
-        );
-
-        assert_eq!(
-            read_roster_scope("[agents.reap]\nroster_scope = \"off\"\n"),
-            Some(RosterScope::Off)
-        );
-        assert_eq!(
-            read_roster_scope("[agents.reap]\nroster_scope = \"all\"\n"),
-            Some(RosterScope::All)
-        );
-        assert_eq!(
-            read_roster_scope("[agents.reap]\nroster_scope = \"provenanced\"\n"),
-            Some(RosterScope::Provenanced)
-        );
-        // Case and padding are spelling, not value.
-        assert_eq!(
-            read_roster_scope("[agents.reap]\nroster_scope = \" ALL \"\n"),
-            Some(RosterScope::All)
-        );
-
-        // An unknown value must not fall through to a lower-precedence file,
-        // and must not widen or disable the sweep.
-        assert_eq!(
-            read_roster_scope("[agents.reap]\nroster_scope = \"banana\"\n"),
-            Some(DEFAULT_ROSTER_SCOPE)
-        );
-        // A present non-string value degrades the same way: absence is the
-        // only shape that reads a lower-precedence file.
-        assert_eq!(
-            read_roster_scope("[agents.reap]\nroster_scope = 7\n"),
-            Some(DEFAULT_ROSTER_SCOPE)
-        );
-
-        // A top-level [reap] block is not agents.reap.
-        assert_eq!(read_roster_scope("[reap]\nroster_scope = \"all\"\n"), None);
-        // A sibling key inside agents.reap does not answer for roster_scope.
-        assert_eq!(read_roster_scope("[agents.reap]\nretain_days = 3\n"), None);
-    }
-
-    // change 2: the open-work window reads agents.reap and fails open
-    // to the default - a zero would reap every open row on the next sweep,
-    // so it is a typo, never a setting.
-
-    // change 1.1: the run-slot cap reads test.max_cargo_runs and fails open
-    // to the default, so a typo or a 0 never walls off every cargo.
-
-    #[test]
-    fn spawn_gate_knobs_coerce_invalid_to_defaults() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        // max_live: 0 and a non-numeric min_free_gb both coerce to the default.
-        let f = write_file(
-            "gate-coerce",
-            "[agents]\nmax_live = 0\nmin_free_gb = \"banana\"\nworker_qos = \"turbo\"\n",
-        );
-        std::env::set_var("FNO_CONFIG", &f);
-        let cwd = std::env::temp_dir();
-        let (ml, mf, qos) = (max_live(&cwd), min_free_gb(&cwd), worker_qos_enabled(&cwd));
-        clear_config_env();
-        assert_eq!(ml, DEFAULT_MAX_LIVE);
-        assert_eq!(mf, DEFAULT_MIN_FREE_GB);
-        assert!(qos, "unknown worker_qos coerces to utility (enabled)");
-    }
-
-    #[test]
-    fn reader_knobs_rows() {
-        let cfg = "[mux]\nnotify_on_blocked = false\nnotify_on_done = true\n";
-        assert_eq!(read_mux_bool(cfg, "notify_on_blocked"), Some(false));
-        assert_eq!(read_mux_bool(cfg, "notify_on_done"), Some(true));
-
-        assert_eq!(
-            read_mux_bool("[agents]\nconfirm = \"auto\"\n", "notify_on_blocked"),
-            None
-        );
-        assert_eq!(
-            read_mux_bool("schema_version = 1\n", "notify_on_done"),
-            None
-        );
-
-        // A key one level too deep must NOT be read as the mux-child.
-        let nested = "[mux.pane]\nnotify_on_blocked = false\n";
-        assert_eq!(read_mux_bool(nested, "notify_on_blocked"), None);
-        // Non-boolean value -> None (falls through to the compiled default).
-        let bad = "[mux]\nnotify_on_blocked = \"banana\"\n";
-        assert_eq!(read_mux_bool(bad, "notify_on_blocked"), None);
-        // A prefix key must not match without the exact key.
-        let prefix = "[mux]\nnotify_on_blocked_extra = true\n";
-        assert_eq!(read_mux_bool(prefix, "notify_on_blocked"), None);
-
-        let cfg = "[mux]\nnotify_on_done = true\n";
-        assert_eq!(read_mux_bool(cfg, "notify_on_done"), Some(true));
-
-        assert_eq!(read_max_cargo_runs("[test]\nmax_cargo_runs = 3\n"), Some(3));
-        // No block, wrong type, 0, negative: all absence, so the default wins.
-        assert_eq!(read_max_cargo_runs("schema_version = 1\n"), None);
-        assert_eq!(
-            read_max_cargo_runs("[test]\nmax_cargo_runs = \"3\"\n"),
-            None
-        );
-        assert_eq!(read_max_cargo_runs("[test]\nmax_cargo_runs = 0\n"), None);
-        assert_eq!(read_max_cargo_runs("[test]\nmax_cargo_runs = -1\n"), None);
-        assert_eq!(
-            max_cargo_runs(Path::new("/nonexistent-max-cargo-runs")),
-            DEFAULT_MAX_CARGO_RUNS
-        );
-
-        // A row must retire within one interval of becoming eligible: the
-        // default interval is a strict fraction of the default grace.
-        assert!(DEFAULT_RETIRE_INTERVAL_SECS * 3 <= DEFAULT_RETIRE_GRACE_SECS);
-    }
-
-    #[test]
-    fn startup_destructive_recovery_defaults_off_and_reads_opt_in() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let cwd = tempfile::tempdir().unwrap();
-        assert!(!startup_destructive_recovery_enabled(cwd.path()));
-        std::fs::create_dir_all(cwd.path().join(".fno")).unwrap();
-        std::fs::write(
-            cwd.path().join(".fno/config.toml"),
-            "[recovery]\nstartup_destructive = true\n",
-        )
-        .unwrap();
-        assert!(startup_destructive_recovery_enabled(cwd.path()));
-        clear_config_env();
-    }
-
-    // FNO_CONFIG / FNO_GLOBAL_SETTINGS_PATH are process-global; serialize
-    // every test whose result depends on the env precedence so a concurrent test
-    // cannot observe a half-set env (the same discipline as provider.rs's
-    // HOME_LOCK). The pure content-based readers above touch no env and need no
-    // lock.
-    static ENV_LOCK: std::sync::LazyLock<&'static std::sync::Mutex<()>> =
-        std::sync::LazyLock::new(crate::claims::test_env_lock);
-
-    fn clear_config_env() {
-        std::env::remove_var("FNO_CONFIG");
-        // `fno doctor test rust` runs under fno.hermetic.neutralise, which
-        // drops the canonical candidate the linked-worktree test reads.
-        std::env::remove_var("FNO_NO_CANONICAL_CONFIG");
-        // Point the global tier at an empty directory rather than unsetting it:
-        // an unset FNO_GLOBAL_SETTINGS_PATH falls back to the REAL
-        // $HOME/.fno/config.toml, so every "absent key -> default" assertion
-        // would read the developer's own config. Clean CI has no global config,
-        // which is why this only ever failed on a configured machine.
-        let iso = std::env::temp_dir().join(format!("fno-agent-noglobal-{}", std::process::id()));
-        std::fs::create_dir_all(&iso).unwrap();
-        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", iso.join("settings.json"));
-    }
-
-    fn write_project_settings(name: &str, body: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fno-headless-{}-{name}", std::process::id()));
-        let fnodir = dir.join(".fno");
-        std::fs::create_dir_all(&fnodir).unwrap();
-        std::fs::write(fnodir.join("config.toml"), body).unwrap();
-        dir
-    }
-
-    fn write_file(name: &str, body: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fno-headless-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("explicit.toml");
-        std::fs::write(&f, body).unwrap();
-        f
-    }
-
-    /// The merge-path gh read bound reads `bounds.merge_gh_read_secs` and
-    /// falls back to the 30s default when nothing is set.
-    #[test]
-    fn merge_gh_read_secs_reads_config_over_the_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let bare = write_project_settings("merge-read-bare", "schema_version = 1\n");
-        assert_eq!(
-            merge_gh_read_secs(&bare),
-            DEFAULT_MERGE_GH_READ_SECS,
-            "no key anywhere reads the default"
-        );
-        let project =
-            write_project_settings("merge-read-config", "[bounds]\nmerge_gh_read_secs = 90\n");
-        assert_eq!(merge_gh_read_secs(&project), 90);
-        clear_config_env();
-    }
-
-    /// The env outranks the config, and a zero reads as unset in both
-    /// tiers - a zero bound would refuse every read.
-    #[test]
-    fn merge_gh_read_secs_env_outranks_config_and_zero_reads_unset() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let project =
-            write_project_settings("merge-read-env", "[bounds]\nmerge_gh_read_secs = 90\n");
-        std::env::set_var("FNO_MERGE_GH_READ_SECS", "5");
-        assert_eq!(
-            merge_gh_read_secs(&project),
-            5,
-            "the env outranks the config"
-        );
-        std::env::set_var("FNO_MERGE_GH_READ_SECS", "0");
-        assert_eq!(
-            merge_gh_read_secs(&project),
-            90,
-            "a zero env reads as unset"
-        );
-        std::env::remove_var("FNO_MERGE_GH_READ_SECS");
-        let zeroed =
-            write_project_settings("merge-read-zero", "[bounds]\nmerge_gh_read_secs = 0\n");
-        assert_eq!(
-            merge_gh_read_secs(&zeroed),
-            DEFAULT_MERGE_GH_READ_SECS,
-            "a zero config reads as unset"
-        );
-        clear_config_env();
-    }
-
-    // --- guardrail presets --------------------------------------
-
-    #[test]
-    fn guard_preset_ladder_env_config_and_malformed() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        std::env::remove_var("FNO_GUARD_PRESET");
-        // Absent everywhere: standard, and only the preset-gated guards answer.
-        let dir =
-            write_project_settings("guard-absent", "[target.defaults]\nmax_iterations = 40\n");
-        assert_eq!(guard_preset(&dir), "standard");
-        assert!(guard_enabled(&dir, "backlog-impostor"));
-        assert!(guard_enabled(&dir, "git-protection"));
-        assert!(!guard_enabled(&dir, "recursive-grep"));
-        // The config key on its own: off disables everything gatable.
-        let off = write_project_settings("guard-off", "guards.preset = \"off\"\n");
-        assert!(!guard_enabled(&off, "recursive-grep"));
-        assert!(!guard_enabled(&off, "backlog-impostor"));
-        // The env beats the config key.
-        std::env::set_var("FNO_GUARD_PRESET", "strict");
-        assert!(guard_enabled(&off, "recursive-grep"));
-        // A malformed value reads as strict, never as weaker.
-        std::env::set_var("FNO_GUARD_PRESET", "bogus");
-        assert!(guard_enabled(&off, "bg-process"));
-        std::env::set_var("FNO_GUARD_PRESET", "off");
-        assert!(!guard_enabled(&off, "backlog-impostor"));
-        std::env::remove_var("FNO_GUARD_PRESET");
-    }
-
-    // --- retirement sweep cadence -------------------------------
-
-    #[test]
-    fn retirement_sweep_interval_never_allows_the_every_tick_bug() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let zero =
-            write_project_settings("retire-interval-zero", "[agents]\nretire_interval_s = 0\n");
-        assert_eq!(retire_interval_s(&zero, 900), 300);
-        // A large interval still clamps to a fraction of the grace window.
-        let clamp = write_project_settings(
-            "retire-interval-clamp",
-            "[agents]\nretire_interval_s = 1800\n",
-        );
-        assert_eq!(retire_interval_s(&clamp, 900), 300);
-        let garbage = write_project_settings(
-            "retire-interval-garbage",
-            "[agents]\nretire_interval_s = \"banana\"\n",
-        );
-        assert_eq!(retire_interval_s(&garbage, 900), 300);
-    }
-
-    // --- arming-time automerge floor (the GitHub-native arm) -------------
-
-    #[test]
-    fn floor_blocks_explicit_below_floor_posture() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let cwd = write_project_settings("floor-explicit", "[review]\nposture = \"tests_pass\"\n");
-        let reason =
-            automerge_posture_floor_block_reason(&cwd).expect("tests_pass is below the floor");
-        assert!(reason.contains("tests_pass"), "{reason}");
-        assert!(reason.contains("self_review"), "{reason}");
-    }
-
-    // --- auto_merge.enabled live master switch ----------------------------
-
-    // The old `accepts_only_real_true` case is gone, not weakened: it asserted
-    // the divergence from the Python coercer that this reader used to carry,
-    // and `accepts_the_python_affirmative_spellings` below asserts the union
-    // both readers now share.
-
-    #[test]
-    fn auto_merge_enabled_accepts_the_python_affirmative_spellings() {
-        // This reader now decides `fno do pr merge` too. A stricter set here
-        // would refuse `enabled = "true"` at the command that honored it before.
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for (i, literal) in ["true", "\"true\"", "\"yes\"", "\"1\"", "\"ON\"", "1"]
-            .iter()
-            .enumerate()
-        {
-            clear_config_env();
-            let cwd = write_project_settings(
-                &format!("ame-affirmative-{i}"),
-                &format!("[auto_merge]\nenabled = {literal}\n"),
-            );
-            std::env::set_var("FNO_CONFIG", cwd.join(".fno/config.toml"));
-            let got = auto_merge_enabled(&cwd);
-            clear_config_env();
-            assert!(got, "{literal} must read as enabled");
-        }
-        for (i, literal) in ["false", "\"no\"", "\"banana\"", "0"].iter().enumerate() {
-            clear_config_env();
-            let cwd = write_project_settings(
-                &format!("ame-negative-{i}"),
-                &format!("[auto_merge]\nenabled = {literal}\n"),
-            );
-            std::env::set_var("FNO_CONFIG", cwd.join(".fno/config.toml"));
-            let got = auto_merge_enabled(&cwd);
-            clear_config_env();
-            assert!(!got, "{literal} must read as disabled");
-        }
-    }
-
-    #[test]
-    fn auto_merge_enabled_unreadable_or_invalid_project_masks_global_true() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for (name, make_project) in [("unreadable", true), ("invalid-toml", false)] {
-            clear_config_env();
-            let cwd =
-                write_project_settings(&format!("ame-bad-file-{name}"), "schema_version = 1\n");
-            let project = cwd.join(".fno/config.toml");
-            if make_project {
-                std::fs::remove_file(&project).unwrap();
-                std::fs::create_dir(&project).unwrap();
-            } else {
-                std::fs::write(&project, "[auto_merge\nenabled = true\n").unwrap();
-            }
-            let global = write_file(
-                &format!("ame-global-true-{name}"),
-                "[auto_merge]\nenabled = true\n",
-            );
-            std::env::set_var(
-                "FNO_GLOBAL_SETTINGS_PATH",
-                global.with_file_name("settings.json"),
-            );
-            assert!(
-                !auto_merge_enabled(&cwd),
-                "{name} project consent must veto global true"
-            );
-        }
-        clear_config_env();
-    }
-
-    // --- review.optional_apps reader ---------------------------------------
-
-    #[test]
-    fn review_optional_apps_accepts_list_and_scalar_forms() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for (name, body, want) in [
-            (
-                "optional-list",
-                "[review]\noptional_apps = [\"chatgpt-codex-connector\", \"gemini-code-assist\"]\n",
-                vec!["chatgpt-codex-connector", "gemini-code-assist"],
-            ),
-            (
-                "optional-scalar",
-                "[review]\noptional_apps = \"chatgpt-codex-connector\"\n",
-                vec!["chatgpt-codex-connector"],
-            ),
-        ] {
-            clear_config_env();
-            let cwd = write_project_settings(name, body);
-            assert_eq!(review_optional_apps(&cwd), want);
-        }
-    }
-
-    // --- auto_merge.{merge_strategy,delete_branch_on_merge} readers ---
-    // `finalize` once hardcoded `--merge`, so a squash-only repo was armed
-    // with a method it forbids and auto-merge silently never worked. The
-    // strategy default is now `squash` for the same reason; the other
-    // defaults keep their pre-fix behavior, so a malformed config changes
-    // nothing it did not already change.
-
-    #[test]
-    fn auto_merge_strategy_defaults_and_malformed_degrade_to_squash() {
-        // Squash is the default: the public repo is squash-only, so an unset
-        // strategy must arm the method the repo allows. Mirrors the bash +
-        // Pydantic coercers, which both fall back to `squash` on an
-        // out-of-allowlist value. No FNO_CONFIG pin needed: the extractor takes
-        // ANY string, so a misspelled project value resolves and is then
-        // rejected by the filter, and the global tier is never consulted.
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let absent = write_project_settings("ams-absent", "");
-        assert_eq!(auto_merge_strategy(&absent), "squash");
-        let cwd = write_project_settings("ams-bad", "[auto_merge]\nmerge_strategy = \"octopus\"\n");
-        assert_eq!(auto_merge_strategy(&cwd), "squash");
-    }
-
-    /// Build a main checkout + linked worktree, with `body` as the CANONICAL
-    /// config and nothing in the worktree. Returns the linked worktree path, or
-    /// None when git is unavailable (mirrors the skip in `paths.rs`).
-    fn linked_worktree_with_canonical_config(name: &str, body: &str) -> Option<PathBuf> {
-        fn git(dir: &Path, args: &[&str]) -> bool {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(args)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        }
-        std::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .ok()?;
-        let base = std::env::temp_dir().join(format!("fno-canon-{}-{name}", std::process::id()));
-        std::fs::remove_dir_all(&base).ok();
-        let main = base.join("main");
-        std::fs::create_dir_all(&main).ok()?;
-        git(&main, &["init", "-q"]).then_some(())?;
-        git(&main, &["config", "user.email", "t@t"]);
-        git(&main, &["config", "user.name", "t"]);
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        std::fs::create_dir_all(main.join(".fno")).ok()?;
-        std::fs::write(main.join(".fno/config.toml"), body).ok()?;
-        let linked = base.join("wt");
-        git(
-            &main,
-            &["worktree", "add", "-q", linked.to_str()?, "-b", "feat"],
-        )
-        .then_some(())?;
-        // The whole point: the worktree has no config of its own.
-        assert!(!linked.join(".fno/config.toml").exists());
-        Some(linked)
-    }
-
-    #[test]
-    fn canonical_checkout_config_is_read_from_a_linked_worktree() {
-        // Worktree-first is this project's default and setup-worktree.sh only
-        // symlinks .fno/config.toml when it runs, so a `claude --worktree` tree
-        // has none. Without the canonical tier every getter here silently
-        // disagrees with `fno config get`, and a squash repo arms `--merge`.
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let Some(linked) = linked_worktree_with_canonical_config(
-            "read",
-            "[auto_merge]\nmerge_strategy = \"squash\"\n",
-        ) else {
-            return;
-        };
-        assert_eq!(auto_merge_strategy(&linked), "squash");
-    }
-
-    // --- the config search ceiling -------------------------------
-
-    struct CeilingFixture {
-        base: PathBuf,
-        inside: PathBuf,
-        outside: PathBuf,
-        prior_global: Option<std::ffi::OsString>,
-    }
-
-    impl CeilingFixture {
-        fn new(tag: &str) -> Self {
-            let base =
-                std::env::temp_dir().join(format!("fno-ceiling-{}-{tag}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&base);
-            let inside = base.join("inside");
-            let outside = base.join("outside");
-            for dir in [&inside, &outside] {
-                std::fs::create_dir_all(dir.join(".fno")).unwrap();
-            }
-            std::fs::write(
-                inside.join(".fno/config.toml"),
-                "plans_dir = \"inside-plans\"\n",
-            )
-            .unwrap();
-            std::fs::write(
-                outside.join(".fno/config.toml"),
-                "plans_dir = \"outside-plans\"\n",
-            )
-            .unwrap();
-            // Pin the global tier into `inside` (the pinned path's config.toml
-            // sibling), so the HOME fallback never reaches the real machine.
-            let prior_global = std::env::var_os("FNO_GLOBAL_SETTINGS_PATH");
-            std::env::set_var(
-                "FNO_GLOBAL_SETTINGS_PATH",
-                inside.join(".fno/settings.json"),
-            );
-            CeilingFixture {
-                base,
-                inside,
-                outside,
-                prior_global,
-            }
-        }
-    }
-
-    impl Drop for CeilingFixture {
-        fn drop(&mut self) {
-            std::env::remove_var("FNO_CONFIG_SEARCH_ROOT");
-            std::env::remove_var("FNO_CONFIG");
-            match &self.prior_global {
-                Some(v) => std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", v),
-                None => std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH"),
-            }
-            let _ = std::fs::remove_dir_all(&self.base);
-        }
-    }
-
-    #[test]
-    fn search_ceiling_drops_a_discovered_config_outside_every_root() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let fx = CeilingFixture::new("drop");
-        std::env::set_var("FNO_CONFIG_SEARCH_ROOT", &fx.inside);
-
-        let candidates = config_candidates(&fx.outside);
-        assert!(
-            !candidates.iter().any(|c| c.starts_with(&fx.outside)),
-            "a discovered config outside every ceiling root must be dropped"
-        );
-        assert_eq!(
-            config_lookup(&fx.outside, &["plans_dir"])
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .as_deref(),
-            Some("inside-plans"),
-            "the inside global tier still answers"
-        );
-    }
-
-    #[test]
-    fn explicit_fno_config_ignores_the_search_ceiling() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let fx = CeilingFixture::new("explicit");
-        std::env::set_var("FNO_CONFIG", fx.outside.join(".fno/config.toml"));
-        std::env::set_var("FNO_CONFIG_SEARCH_ROOT", &fx.inside);
-
-        assert_eq!(
-            config_candidates(&fx.outside),
-            vec![fx.outside.join(".fno/config.toml")],
-            "the explicit pin is read under any ceiling, as in Python"
-        );
-    }
-
-    // --- config_value_deep (AC2) ----------------------------------------- //
-
-    fn deep_fixture(name: &str, project: &str, global: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("fno-deep-{name}-{}", std::process::id()));
-        let proj_dir = root.join("proj/.fno");
-        let glob_dir = root.join("glob/.fno");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        std::fs::create_dir_all(&glob_dir).unwrap();
-        std::fs::write(proj_dir.join("config.toml"), project).unwrap();
-        std::fs::write(glob_dir.join("config.toml"), global).unwrap();
-        (root.join("proj"), root.join("glob/.fno/config.toml"))
-    }
-
-    #[test]
-    fn deep_read_merges_profile_leaves_across_tiers_ac2_hp() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let (cwd, global) = deep_fixture(
-            "merge",
-            "[agents.profiles.target]\neffort = \"high\"\n",
-            "[agents.profiles.target]\nmodel = \"m\"\nlanes = [\"a\", \"b\"]\n",
-        );
-        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &global);
-        let v =
-            config_value_deep(&cwd, &["agents", "profiles"]).expect("both tiers carry the subtree");
-        let target = &v["target"];
-        assert_eq!(target["effort"].as_str(), Some("high"));
-        assert_eq!(target["model"].as_str(), Some("m"));
-        assert_eq!(
-            target["lanes"].as_array().map(Vec::len),
-            Some(2),
-            "the global tier's list fills the key the project tier left absent"
-        );
-    }
-
-    #[test]
-    fn deep_read_skips_unparseable_and_absent_candidates_ac2_err() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let root = std::env::temp_dir().join(format!("fno-deep-bad-{}", std::process::id()));
-        let proj = root.join("proj/.fno");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(proj.join("config.toml"), "not [ valid {{{{").unwrap();
-        let (glob_root, global) =
-            deep_fixture("bad-global", "", "[routing]\nobjective = \"from-global\"\n");
-        let _ = glob_root;
-        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &global);
-        let v = config_value_deep(&root.join("proj"), &["routing"]).unwrap();
-        assert_eq!(v["objective"].as_str(), Some("from-global"));
-        assert!(
-            config_value_deep(&root.join("proj"), &["no", "such", "key"]).is_none(),
-            "no candidate carries the key -> None"
-        );
-    }
-
-    #[test]
-    fn repo_aliases_ships_project_renames_and_a_config_row_wins() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_config_env();
-        let root = std::env::temp_dir().join(format!("fno-aliases-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let empty_global = root.join("empty-global.toml");
-        std::fs::write(&empty_global, "").unwrap();
-        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &empty_global);
-
-        // No config names the key anywhere: the built-ins answer. The history
-        // aliases point at the archive repo, so a stored PR url from before
-        // the cutover never binds to a new-repo PR that reuses the number.
-        let map = repo_aliases(&root);
-        for (old, new) in [
-            ("bllshttng/fno", "fnodotdev/fno-workshop"),
-            ("bllshttng/footnote", "fnodotdev/fno-workshop"),
-            ("bllshttng/fnh", "fno-sh/footnote"),
-        ] {
-            assert_eq!(
-                map.get(old).map(String::as_str),
-                Some(new),
-                "the built-in rename {old} -> {new} answers without a config row"
-            );
-        }
-
-        // A config row overrides a built-in; the others stay.
-        let proj = root.join(".fno");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(
-            proj.join("config.toml"),
-            "[repo_aliases]\n\"bllshttng/fnh\" = \"someone-else/moved\"\n",
-        )
-        .unwrap();
-        let map = repo_aliases(&root);
-        assert_eq!(
-            map.get("bllshttng/fnh").map(String::as_str),
-            Some("someone-else/moved"),
-            "the config row overrides the built-in"
-        );
-        assert_eq!(
-            map.get("bllshttng/fno").map(String::as_str),
-            Some("fnodotdev/fno-workshop"),
-            "the other built-ins keep answering"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn install_aliases_keep_the_reused_public_slug() {
-        // The plugin still installs FROM the public slug: a registration
-        // recorded under a former name is told to add the public repo, never
-        // the private archive. Only the PR-history map points at fno-workshop.
-        let map = builtin_repo_aliases();
-        for (old, new) in [
-            ("bllshttng/fno", "fnodotdev/fno"),
-            ("bllshttng/footnote", "fnodotdev/fno"),
-            ("bllshttng/fnh", "fno-sh/footnote"),
-        ] {
-            assert_eq!(
-                map.get(old).map(String::as_str),
-                Some(new),
-                "the install alias {old} -> {new} survives the cutover"
-            );
-        }
-        assert!(
-            !map.values().any(|v| v.ends_with("fno-workshop")),
-            "the install map never names the archive repo"
-        );
-    }
-
-    #[test]
-    fn the_builtin_paint_list_names_real_files_and_matches_the_ci_copy() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let script = std::fs::read_to_string(repo.join("scripts/ci/paint-paths-select.sh"))
-            .expect("the CI selector carries the mirrored list");
-        for pattern in BUILTIN_VISUAL_PAINT_PATHS {
-            assert!(
-                script.contains(&format!("\"{pattern}\"")),
-                "{pattern} is missing from scripts/ci/paint-paths-select.sh"
-            );
-            let on_disk = pattern.strip_suffix("/**").unwrap_or(pattern);
-            let on_disk = on_disk.strip_prefix('/').unwrap_or(on_disk);
-            assert!(
-                repo.join(on_disk).exists(),
-                "{pattern} names nothing in the tree: a rename left a dead paint entry"
-            );
-        }
-    }
-
-    #[test]
-    fn the_builtin_paint_list_holds_a_desktop_app_diff() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let paths = super::visual_paint_paths(&repo);
-        for painted in [
-            "crates/fno-app/src/keys.rs",
-            "crates/fno-app/src/mouse.rs",
-            "crates/fno-app/src/window.rs",
-            "crates/fno/src/ui/band_remap.rs",
-        ] {
-            assert!(
-                crate::merge_gates::path_matches_paint(painted, &paths),
-                "{painted} reads outside the paint surface: an app UI PR would merge with no look evidence"
-            );
-        }
-        assert!(!crate::merge_gates::path_matches_paint(
-            "crates/fno-app/Cargo.toml",
-            &paths
-        ));
-    }
-}
+#[path = "agents_config_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "user_hours_tests.rs"]
+mod user_hours_tests;

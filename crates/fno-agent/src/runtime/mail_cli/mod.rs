@@ -14,7 +14,6 @@ pub mod reply;
 pub mod seed_provenance;
 pub mod send;
 pub mod send_raw;
-pub mod sent;
 pub mod team;
 pub mod unread;
 pub mod withdraw;
@@ -51,12 +50,33 @@ pub fn run(rest: &[String]) -> i32 {
             argv.extend(rest.iter().skip(1).cloned());
             crate::mail_backfill::run_mail_backfill(&argv)
         }
+        // Leaf-level help: the family listing answers for every leaf
+        // without its own body; a hold or an ack never runs on a request.
+        cmd if help_asked
+            && matches!(
+                cmd,
+                "hold"
+                    | "dnd"
+                    | "hold-release"
+                    | "seed-provenance"
+                    | "team"
+                    | "withdraw"
+                    | "sent"
+                    | "pane-prepare"
+                    | "unread"
+                    | "ack"
+                    | "drain-self"
+            ) =>
+        {
+            print_help();
+            0
+        }
         "hold" | "dnd" => hold::run_hold(&rest[1..]),
         "hold-release" => hold::run_hold_release(&rest[1..]),
         "seed-provenance" => seed_provenance::run(&rest[1..]),
         "team" => team::run_team(&rest[1..]),
         "withdraw" => withdraw::run(&rest[1..]),
-        "sent" => sent::run_sent(&rest[1..]),
+        "sent" => crate::mail_sent_env::run_sent(rest.get(1..).unwrap_or_default()),
         "send" => send::run(&rest[1..]),
         "reply" => reply::run(&rest[1..]),
         "pane-prepare" => pane_prepare::run(&rest[1..]),

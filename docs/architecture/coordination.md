@@ -31,7 +31,7 @@ One primitive, flat key namespace, atomic lockfiles, append-only audit trail.
 
 ### Lockfile claim store
 
-The lockfiles under the resolved claims root are the one store used by native `fno-agent claim` commands and other readers. The open direction is recorded in operator question `q-5e30ff75`.
+The lockfiles under the resolved claims root are the one store used by native `fno-agent claim` commands and other readers. The open direction is recorded in operator question `Q2975`.
 
 ### Key namespace
 
@@ -296,6 +296,8 @@ Current paths that acquire `node:<id>` include target init and successor reacqui
 
 Every producer must leave a holder identity the claim reader can check. Missing registry data alone is not proof of abandonment: an unreadable or unresolved witness stays unknown, and unknown keeps the claim. A new holder shape must add its liveness and expiry rule alongside its producer.
 
+A sandboxed target worker adds no producer. Its relay runs `fno do target start <node>` on the host for the sandbox session. The claim is the ordinary host-held `node:<id>`, with that session as holder. The worker never touches the claim store. Inside, `claim status` is a typed op the host answers, and the claim ends the way any target claim does. Its mail goes to its spawner only, labelled sandbox origin ([sandbox host](sandbox-host.md#a-sandboxed-worker-in-the-target-loop)).
+
 ### The reader is the half that covers every path
 
 No producer can reach a prose payload or a hand-started session, so `fno agent claim status node:<id>` cross-checks the fleet roster before it renders a `free` reading. It names its instrument in four distinct ways, and each string is produced by exactly one outcome:
@@ -431,7 +433,7 @@ If the worker cannot create the lockfile, the claim is not mutual exclusion. Eve
 
 This is not one harness's problem. codex `workspace-write` is the visible case. A claude worker fails the same way. When a personal `~/.claude/settings.json` grants `permissions.additionalDirectories`, it looks fine on that maintainer's machine. The repository ships no such file, so a fresh clone reproduces it.
 
-**How the grant reaches the worker.** `worker_writable_dirs` in `crates/fno-agent/src/spawn/spawn_seam.rs` computes the set per spawn. It passes through the `--add-dir` cell, which already maps natively for claude, codex and agy. fno never writes into a harness settings file (operator ruling `d-926a2b90`). The set is by need, never blanket, because `--add-dir` is a WRITE grant:
+**How the grant reaches the worker.** `worker_writable_dirs` in `crates/fno-agent/src/spawn/spawn_seam.rs` computes the set per spawn. It passes through the `--add-dir` cell, which already maps natively for claude, codex and agy. fno never writes into a harness settings file (operator ruling `D418`). The set is by need, never blanket, because `--add-dir` is a WRITE grant:
 
 | Directory | When |
 |---|---|

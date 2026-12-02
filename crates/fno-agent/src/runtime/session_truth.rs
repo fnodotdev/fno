@@ -515,6 +515,122 @@ fn parse_codex_record(v: &Value) -> Option<TruthRecord> {
     })
 }
 
+/// One footnote record, typed once at the parse boundary. Every payload
+/// field is optional: each record type fills its own subset.
+#[derive(serde::Deserialize)]
+struct FootnoteRecord {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    ts: Option<String>,
+    #[serde(default)]
+    data: FootnoteData,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FootnoteData {
+    text: Option<String>,
+    content: Option<Vec<FootnoteBlock>>,
+    name: Option<String>,
+    input: Option<Value>,
+    effect_class: Option<String>,
+    verdict: Option<String>,
+    source: Option<String>,
+    disposition: Option<String>,
+    is_error: Option<bool>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cost_usd: Option<f64>,
+    state: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct FootnoteBlock {
+    text: Option<String>,
+}
+
+/// A footnote session record the view shows: operator input, assistant
+/// text, each tool call with its effect decision and result, usage, and the
+/// terminal state. Heartbeats, attempts and the other ignorable types carry
+/// nothing a reader needs, so they parse to `None`.
+fn parse_footnote_record(v: &Value) -> Option<TruthRecord> {
+    let rec: FootnoteRecord = serde_json::from_value(v.clone()).ok()?;
+    let d = rec.data;
+    let word = |s: &Option<String>| s.clone().unwrap_or_else(|| "?".to_string());
+    let (role, text) = match rec.kind.as_str() {
+        "user_input" => ("user", d.text?.trim().to_string()),
+        "model_response" => {
+            let blocks = d.content?;
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|b| b.text.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect();
+            ("assistant", parts.join(" "))
+        }
+        "tool_call" => {
+            let input: String = d
+                .input
+                .as_ref()
+                .map(Value::to_string)
+                .unwrap_or_default()
+                .chars()
+                .take(120)
+                .collect();
+            ("tool", format!("{} {input}", word(&d.name)))
+        }
+        "effect_decision" => (
+            "tool",
+            format!(
+                "  effect {}: {} ({})",
+                word(&d.effect_class),
+                word(&d.verdict),
+                word(&d.source)
+            ),
+        ),
+        "tool_result" => (
+            "tool",
+            format!(
+                "  result {}{}",
+                word(&d.disposition),
+                if d.is_error == Some(true) {
+                    " (error)"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        "usage" => {
+            let cost = d
+                .cost_usd
+                .map_or_else(|| "unpriced".to_string(), |c| format!("${c:.4}"));
+            (
+                "tool",
+                format!(
+                    "  usage in={} out={} cost={cost}",
+                    d.input_tokens.unwrap_or(0),
+                    d.output_tokens.unwrap_or(0)
+                ),
+            )
+        }
+        "terminal" => (
+            "status",
+            format!("terminal: {} {}", word(&d.state), word(&d.reason)),
+        ),
+        _ => return None,
+    };
+    if text.is_empty() {
+        return None;
+    }
+    Some(TruthRecord {
+        role: role.to_string(),
+        text,
+        timestamp: rec.ts,
+    })
+}
+
 /// The 2.x SSE envelope and payload, typed once at the parse boundary.
 #[derive(serde::Deserialize)]
 struct OpendeSseEnvelope {
@@ -1040,7 +1156,7 @@ fn claude_path_for(
 
 /// A session id or an id prefix: 8+ hex digits and dashes. The claude
 /// store matches a prefix only when it names one session.
-fn is_session_id_prefix(handle: &str) -> bool {
+pub(crate) fn is_session_id_prefix(handle: &str) -> bool {
     handle.len() >= 8
         && handle.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
         && handle.chars().filter(char::is_ascii_hexdigit).count() >= 8
@@ -1503,7 +1619,18 @@ fn payload_for_session<C: CursorAccess>(
         "reachability": reachability,
         "basis": reach_basis,
         "falsifier_error": Value::Null,
+        "origin": sandbox_transcript(session).map(|_| "sandbox"),
     })
+}
+
+/// The host copy of a sandboxed row's transcript, when it is there.
+fn sandbox_transcript(session: &TruthSession) -> Option<PathBuf> {
+    session
+        .row
+        .as_ref()
+        .and_then(|r| r.sandbox_transcript.as_deref())
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
 }
 
 /// The last `n` rendered turns of one session, oldest first, resolved the
@@ -1546,6 +1673,9 @@ pub(crate) fn session_transcript(session: &TruthSession, stores: &Stores) -> Opt
 
 /// The record parser for a file-backed harness.
 pub(crate) fn record_parser(agent: &str) -> Option<fn(&Value) -> Option<TruthRecord>> {
+    if agent == "footnote" {
+        return Some(parse_footnote_record);
+    }
     match agent.as_harness() {
         Harness::Claude => Some(parse_claude_record),
         Harness::Codex => Some(parse_codex_record),
@@ -1726,6 +1856,11 @@ fn transcript_for<C: CursorAccess>(
     if let Some(path) = session.transcript_path.as_ref().filter(|p| p.exists()) {
         return Some(path.clone());
     }
+    // A sandboxed worker's host copy. Display readers only: this function
+    // feeds truth, peek and list, which label it as sandbox origin.
+    if let Some(path) = sandbox_transcript(session) {
+        return Some(path);
+    }
     match session.agent.as_str().as_harness() {
         Harness::Claude | Harness::Codex if !session.session_id.is_empty() => {
             lookup_path(cursors, stores, &session.agent, &session.session_id)
@@ -1803,159 +1938,5 @@ fn flatten_200(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(name: &str, agent: &str, path: &Path) -> RegistryEntry {
-        let mut row = RegistryEntry::default();
-        row.name = name.to_string();
-        row.harness = Some(agent.to_string());
-        row.harness_session_id = Some(format!("sid-{name}"));
-        row.transcript_path = Some(path.to_string_lossy().to_string());
-        row
-    }
-
-    fn stores(dir: &Path) -> Stores {
-        Stores {
-            projects_root: dir.join("no-projects"),
-            account_projects_roots: Vec::new(),
-            codex_sessions_dir: Some(dir.join("no-codex")),
-            opencode_db: dir.join("no-opencode.db"),
-        }
-    }
-
-    fn tmp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("truth-reader-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    const NOW: f64 = 1_791_460_800.0; // 2026-10-08T12:00:00Z
-
-    /// The promise signal blanks code spans first, exactly as the loop
-    /// runtime's promise match does: a quoted promise is prose, a real one
-    /// still signals. The watching signal reads the raw copy, code spans
-    /// included, because the loop runtime honors a backticked tag and truth
-    /// must classify the same final message the same way.
-    #[test]
-    fn a_quoted_promise_or_watching_tag_does_not_signal_but_a_real_one_does() {
-        let quoted = "the gate reads `<promise>MISSION COMPLETE</promise>` from external truth";
-        assert_ne!(Signal::of(quoted), Signal::Promise);
-        assert_eq!(
-            Signal::of("<promise>MISSION COMPLETE: shipped</promise>"),
-            Signal::Promise
-        );
-        assert_eq!(
-            Signal::of("<watching reason=\"ci\" pr=\"4081\">"),
-            Signal::Watching
-        );
-        assert_eq!(
-            Signal::of("`<watching reason=\"ci\" pr=\"4081\" timeout=\"15m\">`"),
-            Signal::Watching
-        );
-    }
-
-    /// Until the warm pass rebuilds a session, truth answers `warming`, and
-    /// the decoded probe is neither live nor dead. After the rebuild the same
-    /// handle answers its real state.
-    #[test]
-    fn an_unrebuilt_session_answers_warming_until_its_cursor_exists() {
-        let dir = tmp("warming");
-        let path = dir.join("t.jsonl");
-        std::fs::write(
-            &path,
-            r#"{"type":"assistant","timestamp":"2026-10-08T11:59:00Z","message":{"role":"assistant","model":"claude-opus-5-5","content":"reading"}}"#.to_string() + "\n",
-        )
-        .unwrap();
-        let rows = vec![row("w1", "claude", &path)];
-        let stores = stores(&dir);
-        let mut cursors = TruthCursors::new();
-        let early = resolve_payload_with(
-            Some(&rows),
-            "w1",
-            NOW,
-            &stores,
-            &mut cursors,
-            ReadMode::WarmOnly,
-        );
-        assert_eq!(early["state"], "warming");
-        assert_eq!(early["reachability"], "unknown");
-        assert!(warm_row(&rows[0], &stores, &mut cursors));
-        let warm = resolve_payload_with(
-            Some(&rows),
-            "w1",
-            NOW,
-            &stores,
-            &mut cursors,
-            ReadMode::WarmOnly,
-        );
-        assert_eq!(warm["state"], "working");
-        assert_eq!(warm["reachability"], "reachable");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A stamped transcript that is not on disk falls through to the store
-    /// scan, so the session still answers an age.
-    #[test]
-    fn a_missing_stamped_transcript_falls_back_to_the_store() {
-        let dir = tmp("stamp-gone");
-        let sid = "abcd1234-0000-0000-0000-000000000000";
-        let mut gone = row("g1", "claude", &dir.join("launch-cwd").join("gone.jsonl"));
-        gone.harness_session_id = Some(sid.to_string());
-        let stores = stores(&dir);
-        let project = stores.projects_root.join("-worktree");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(
-            project.join(format!("{sid}.jsonl")),
-            r#"{"type":"assistant","timestamp":"2026-10-08T11:59:00Z","message":{"role":"assistant","model":"claude-opus-5-5","content":"reading"}}"#.to_string() + "\n",
-        )
-        .unwrap();
-        let mut cursors = TruthCursors::new();
-        let rows = vec![gone];
-        let payload = resolve_payload(Some(&rows), "g1", NOW, &stores, &mut cursors);
-        assert!(payload["last_activity_age_s"].is_number(), "{payload}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn compact_case(agent: &str, before: &str, boundary: &str, after: &str) -> Value {
-        let dir = tmp(&format!("compact-{agent}"));
-        let path = dir.join("t.jsonl");
-        // A long pre-compact history the rebuild must not read.
-        let mut body = String::new();
-        while body.len() < 40 * 1024 {
-            body.push_str(before);
-            body.push('\n');
-        }
-        body.push_str(boundary);
-        body.push('\n');
-        body.push_str(after);
-        body.push('\n');
-        std::fs::write(&path, &body).unwrap();
-        let rows = vec![row("c1", agent, &path)];
-        let stores = stores(&dir);
-        let mut cursors = TruthCursors::new();
-        let payload = resolve_payload(Some(&rows), "c1", NOW, &stores, &mut cursors);
-        assert!(
-            cursors.last_bytes_read() < 4 * 1024,
-            "{agent}: the rebuild stopped at the boundary ({} bytes)",
-            cursors.last_bytes_read()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        payload
-    }
-
-    /// claude: `{"type":"system","subtype":"compact_boundary"}`. Truth comes
-    /// from the turns after it, never from the stale history before it.
-    #[test]
-    fn a_claude_rebuild_stops_at_the_compact_boundary() {
-        let payload = compact_case(
-            "claude",
-            r#"{"type":"assistant","timestamp":"2026-10-08T09:00:00Z","message":{"role":"assistant","model":"claude-opus-5-5","content":"<promise>OLD</promise>"}}"#,
-            r#"{"parentUuid":null,"isSidechain":false,"type":"system","subtype":"compact_boundary","content":"Conversation compacted","timestamp":"2026-10-08T11:58:00Z"}"#,
-            r#"{"type":"assistant","timestamp":"2026-10-08T11:59:00Z","message":{"role":"assistant","model":"claude-opus-5-5","content":"Continuing the port."}}"#,
-        );
-        assert_eq!(payload["state"], "working", "{payload}");
-        assert_eq!(payload["observed_model"]["model"], "claude-opus-5-5");
-    }
-}
+#[path = "session_truth_tests.rs"]
+mod tests;

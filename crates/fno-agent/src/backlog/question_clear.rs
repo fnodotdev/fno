@@ -1,980 +1,6 @@
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{json, Value};
-    use std::path::Path;
-    use tempfile::TempDir;
-
-    fn request(tmp: &TempDir, qid: &str, answer: Option<&str>) -> ClearRequest {
-        let repo_root = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo_root).unwrap();
-        ClearRequest {
-            ids: vec![qid.to_string()],
-            answer: answer.map(str::to_string),
-            cap: 2000,
-            provenance: json!({"decided_by": "test-agent", "authority_source": "operator"}),
-            closed_by: Some("test-agent".to_string()),
-            caller: Some(ClearCaller::default()),
-            home: Some(crate::paths::AgentsHome::at(tmp.path().join("fno/agents"))),
-            journal_path: tmp.path().join("project/events.jsonl"),
-            index_path: tmp.path().join("fno/questions.jsonl"),
-            decisions_path: tmp.path().join("fno/decisions.jsonl"),
-            graph: tmp.path().join("graph.json"),
-            repo_root,
-        }
-    }
-
-    fn ask(qid: &str, question: &str, subject: Option<&str>, node: Option<&str>) -> Value {
-        let mut data = json!({"question_id": qid, "question": question, "asker": "test-agent"});
-        if let Some(subject) = subject {
-            data["subject"] = json!(subject);
-        }
-        if let Some(node) = node {
-            data["node"] = json!(node);
-        }
-        json!({
-            "ts": "2026-09-23T00:00:00Z",
-            "type": "operator_question",
-            "source": "test",
-            "data": data,
-        })
-    }
-
-    fn ask_from(qid: &str, asker: &str, question: &str) -> Value {
-        json!({
-            "ts": "2026-09-23T00:00:00Z",
-            "type": "operator_question",
-            "source": "test",
-            "data": {"question_id": qid, "question": question, "asker": asker},
-        })
-    }
-
-    fn decision(qid: &str, decision_id: &str, answer: &str) -> Value {
-        json!({
-            "ts": "2026-09-23T00:01:00Z",
-            "type": "operator_decision",
-            "source": "target",
-            "data": {
-                "decision_id": decision_id,
-                "decision": answer,
-                "subject": format!("question:{qid}"),
-                "question_id": qid,
-                "question": "which lane?",
-                "asked_by": "test-agent",
-                "asked_at": "2026-09-23T00:00:00Z",
-                "decided_by": "test-agent",
-                "authority_source": "operator",
-            },
-        })
-    }
-
-    /// Record one decision in the graph store under an explicit authority:
-    /// the reconciliation lane reads the row the way live_decision does.
-    fn recorded_decision(
-        req: &ClearRequest,
-        qid: &str,
-        decision_id: &str,
-        answer: &str,
-        authority: &str,
-    ) {
-        let mut event = decision(qid, decision_id, answer);
-        event["data"]["authority_source"] = json!(authority);
-        crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&req.graph), event)
-            .unwrap();
-    }
-
-    fn seed_question(req: &ClearRequest, event: &Value) {
-        crate::event_store::append_envelope(&req.index_path, &event.to_string(), None).unwrap();
-    }
-
-    fn rows(path: &Path, kinds: &[&str]) -> Vec<Value> {
-        crate::event_store::journal_text(path, kinds)
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect()
-    }
-
-    fn graph_decisions(req: &ClearRequest) -> Vec<Value> {
-        crate::backlog::api::decisions(&crate::backlog::api::Store::new(&req.graph), None, None)
-            .unwrap()
-    }
-
-    #[test]
-    fn answered_clear_records_one_decision_and_receipts_before_delivery() {
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-open", Some("ship it"));
-        seed_question(&req, &ask("q-open", "which lane?", None, Some("x-1")));
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(result.lines[0].starts_with("outstanding: closed q-open (decision d-"));
-        assert!(result.lines[0].ends_with(" recorded)"));
-        assert!(result
-            .lines
-            .last()
-            .unwrap()
-            .starts_with("outstanding: closed 1"));
-        assert_eq!(result.closed.len(), 1);
-        let id = result.closed[0].decision_id.as_deref().unwrap();
-        let project = rows(
-            &req.journal_path,
-            &["operator_decision", "operator_question_closed"],
-        );
-        let index = rows(&req.index_path, &["operator_question_closed"]);
-        assert_eq!(
-            project
-                .iter()
-                .filter(|r| r["type"] == "operator_decision")
-                .count(),
-            1
-        );
-        assert_eq!(
-            project
-                .iter()
-                .filter(|r| r["type"] == "operator_question_closed")
-                .count(),
-            1
-        );
-        // AC10: the answer row IS the span: parented at the question,
-        // traced to the question's node.
-        let decision_row = project
-            .iter()
-            .find(|r| r["type"] == "operator_decision")
-            .expect("a decision row landed");
-        assert_eq!(decision_row["data"]["trace"]["parent_span_id"], "q-open");
-        assert_eq!(decision_row["data"]["trace"]["trace_id"], "x-1");
-        // A user-kind decision keeps actor_session absent: decided_by is an
-        // attested human name, never a session.
-        assert!(decision_row["data"]["trace"]["actor_session"].is_null());
-        assert_eq!(decision_row["data"]["trace"]["actor_kind"], "user");
-        // The person rides beside decided_by and never replaces it.
-        assert_eq!(decision_row["data"]["decided_by"], "test-agent");
-        assert!(decision_row["data"]["person"].is_string());
-        // A lead authority keeps its session: the same rule populates the
-        // field from proven session identity.
-        let mut agent_req = request(&tmp, "q-open2", Some("ship it"));
-        agent_req
-            .provenance
-            .as_object_mut()
-            .expect("provenance is an object")
-            .insert("authority_source".into(), json!("role"));
-        // The gate now resolves role as an agent authority, so the teamed
-        // check applies: a role answer is a live lead's lane.
-        agent_req.caller.as_mut().unwrap().teamed = true;
-        seed_question(
-            &agent_req,
-            &ask("q-open2", "which lane?", None, Some("x-1")),
-        );
-        let agent_result = run_clear(&agent_req);
-        assert_eq!(agent_result.exit_code, 0, "{:?}", agent_result.lines);
-        let agent_row = rows(&agent_req.journal_path, &["operator_decision"])
-            .into_iter()
-            .find(|r| r["data"]["question_id"] == "q-open2")
-            .expect("the agent decision landed");
-        assert_eq!(agent_row["data"]["trace"]["actor_kind"], "lead");
-        assert_eq!(agent_row["data"]["trace"]["actor_session"], "test-agent");
-        assert_eq!(index.len(), 1);
-        assert_eq!(index[0]["data"]["question_id"], "q-open");
-        let decisions = graph_decisions(&req);
-        assert_eq!(
-            decisions.iter().filter(|r| r["decision_id"] == id).count(),
-            1
-        );
-    }
-
-    #[test]
-    fn a_different_answer_refuses_unless_it_overrides_a_coordination_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-different", Some("no"));
-        seed_question(&req, &ask("q-different", "which lane?", None, None));
-        crate::backlog::api::decision_record(
-            &crate::backlog::api::Store::new(&req.graph),
-            decision("q-different", "d-existing1", "yes"),
-        )
-        .unwrap();
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 3);
-        assert!(
-            result.lines[0].contains("already has decision d-existing1 with a different answer")
-        );
-        assert!(result.lines[0].contains("close it with no --answer"));
-        assert!(rows(
-            &req.journal_path,
-            &["operator_decision", "operator_question_closed"]
-        )
-        .is_empty());
-        assert!(rows(&req.index_path, &["operator_question_closed"]).is_empty());
-
-        // The user's own answer overrides a coordination row an agent wrote:
-        // the board answer mints and the live read returns it.
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-coord", Some("no"));
-        seed_question(&req, &ask("q-coord", "which lane?", None, None));
-        let mut coord = decision("q-coord", "d-coord1", "yes");
-        coord["data"]["authority_source"] = json!("agent");
-        coord["data"]["decided_by"] = json!("agent-9");
-        crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&req.graph), coord)
-            .unwrap();
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        let connection = crate::backlog::open(&req.graph).unwrap();
-        let live = crate::backlog::decisions::live_answer(&connection, "q-coord")
-            .unwrap()
-            .unwrap();
-        let data: Value = serde_json::from_str(&live.2).unwrap();
-        assert_eq!(data["decision"], "no");
-        assert_eq!(data["authority_source"], "operator");
-    }
-
-    #[test]
-    fn an_agent_answer_that_differs_from_the_recorded_user_answer_still_refuses() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-userans3", Some("no, hold it"));
-        req.provenance = json!({"decided_by": "bot-closer", "authority_source": "agent"});
-        seed_question(&req, &ask_from("q-userans3", "bot-asker", "which lane?"));
-        recorded_decision(&req, "q-userans3", "d-user0003", "ship it", "operator");
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result.lines[0].contains("already has decision d-user0003 with a different answer"),
-            "{:?}",
-            result.lines
-        );
-    }
-
-    #[test]
-    fn a_clear_in_the_share_window_refuses_while_the_applied_answer_stands() {
-        // The bus's apply lane mints no ruling, so in the beat before the
-        // decisions share delivers the answerer's row, the applied answer
-        // row is the only user-lane record. The door refuses rather than
-        // mint a second ruling.
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-window", Some("yes"));
-        seed_question(&req, &ask("q-window", "which lane?", None, None));
-        let applied = serde_json::json!({"ts": "2026-11-08T01:39:10Z", "type": "attention_answer",
-            "source": "daemon", "data": {"item_id": "q-window", "sink": "peer:hostb", "option": null,
-            "words": "yes", "done": false, "answered_at": "2026-11-08T01:39:10Z",
-            "authority": "sink", "attested_by": "m-B", "mapped_by": "question_bus",
-            "superseded": false}});
-        crate::event_store::append_envelope(&req.index_path, &applied.to_string(), None).unwrap();
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .first()
-                .is_some_and(|line| line.contains("the first answer stands")),
-            "{:?}",
-            result.lines
-        );
-        assert!(rows(&req.journal_path, &["operator_decision"]).is_empty());
-        assert!(rows(&req.index_path, &["operator_question_closed"]).is_empty());
-    }
-
-    #[test]
-    fn an_answered_merge_grant_question_becomes_the_operator_grant_at_that_head() {
-        let sha = "a29b38c37b18e737eaf850e8765920498287cabf";
-        let subject = format!("merge-grant:footnote#2739@{sha}");
-        let other = "1111111111111111111111111111111111111111";
-        let ask_grant = |req: &ClearRequest, qid: &str| {
-            seed_question(
-                req,
-                &ask(qid, "Merge PR 2739?", Some(&subject), Some("x-0000")),
-            );
-        };
-        // The operator answers yes on the board: the gate reads the grant at
-        // that head and nothing at any other head.
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-grant", Some("Merge it now."));
-        ask_grant(&req, "q-grant");
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        let decisions = graph_decisions(&req);
-        let at = |rows: &[Value], head: &str| {
-            let want = format!("merge-grant:footnote#2739@{head}");
-            let rows: Vec<Value> = rows
-                .iter()
-                .filter(|r| r["subject"] == want.as_str())
-                .cloned()
-                .collect();
-            crate::merge_grant::head_grant_status(
-                serde_json::to_vec(&json!({ "decisions": rows }))
-                    .ok()
-                    .as_deref(),
-            )
-        };
-        assert_eq!(at(&decisions, sha), crate::merge_grant::HeadGrant::Granted);
-        assert_eq!(at(&decisions, other), crate::merge_grant::HeadGrant::Absent);
-
-        // A hold answer records operator law at the subject that grants
-        // nothing: the gate reads a conflict, never a grant.
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-hold", Some("Hold it."));
-        ask_grant(&req, "q-hold");
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        let rows: Vec<Value> = graph_decisions(&req)
-            .into_iter()
-            .filter(|r| r["subject"] == subject.as_str())
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["authority_source"], "operator");
-        assert_eq!(rows[0]["decision"], "Hold it.");
-        let payload = serde_json::to_vec(&json!({ "decisions": rows })).unwrap();
-        assert_eq!(
-            crate::merge_grant::head_grant_status(Some(&payload)),
-            crate::merge_grant::HeadGrant::Conflict
-        );
-
-        // An agent session's clear is refused outright: the gate refuses the
-        // answer before any row lands, so no grant row at the subject and no
-        // coordination row at the node either.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-agent", Some("Merge it now."));
-        req.provenance = json!({"decided_by": "agent-1", "authority_source": "agent"});
-        req.caller.as_mut().unwrap().ancestry_handle = Some("agent-1".to_string());
-        ask_grant(&req, "q-agent");
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        let decisions = graph_decisions(&req);
-        assert!(
-            decisions.iter().all(|r| r["subject"] != subject.as_str()),
-            "no row may land at the merge-grant subject from an agent clear"
-        );
-        assert!(
-            decisions.iter().all(|r| r["subject"] != "x-0000"),
-            "no row may land at the node from an agent clear"
-        );
-        let board_sha = "a29b38c37b18e737eaf850e8765920498287cabf";
-        let board_subject = format!("merge-grant:footnote#2911@{board_sha}");
-        let ask_board = |req: &ClearRequest, qid: &str| {
-            seed_question(
-                req,
-                &json!({
-                    "ts": "2026-10-01T20:00:00Z",
-                    "type": "operator_question",
-                    "source": "test",
-                    "data": {
-                        "question_id": qid,
-                        "question": "May PR 2911 merge?",
-                        "asker": "test-agent",
-                        "node": "x-0000",
-                        "subject": board_subject,
-                        "options": [
-                            {"n": 1, "text": "Grant the merge at this head."},
-                            {"n": 2, "text": "No, keep it held."},
-                        ],
-                        "context": {"recommendation": {"option": 1, "why": "every gate is met"}},
-                    },
-                }),
-            );
-        };
-        // The board words lane delivers the echoed option line with the
-        // operator's notes attached: the exact answer shape that once read
-        // as a conflict at the gate (q-7845e717).
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(
-            &tmp,
-            "q-echo",
-            Some("1. Grant the merge at this head. - notes: worried"),
-        );
-        ask_board(&req, "q-echo");
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("operator merge grant recorded")),
-            "{:?}",
-            result.lines
-        );
-        let rows: Vec<Value> = graph_decisions(&req)
-            .into_iter()
-            .filter(|r| r["subject"] == board_subject.as_str())
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0]["decision"],
-            crate::merge_grant::MERGE_GRANT_DECISION
-        );
-        let payload = serde_json::to_vec(&json!({ "decisions": rows })).unwrap();
-        assert_eq!(
-            crate::merge_grant::head_grant_status(Some(&payload)),
-            crate::merge_grant::HeadGrant::Granted
-        );
-
-        // The non-recommended option echoes too, and grants nothing: the raw
-        // words land at the subject and the gate reads a conflict.
-        let tmp = tempfile::tempdir().unwrap();
-        let req = request(&tmp, "q-hold2", Some("2. No, keep it held."));
-        ask_board(&req, "q-hold2");
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        let rows: Vec<Value> = graph_decisions(&req)
-            .into_iter()
-            .filter(|r| r["subject"] == board_subject.as_str())
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["decision"], "2. No, keep it held.");
-        let payload = serde_json::to_vec(&json!({ "decisions": rows })).unwrap();
-        assert_eq!(
-            crate::merge_grant::head_grant_status(Some(&payload)),
-            crate::merge_grant::HeadGrant::Conflict
-        );
-    }
-
-    #[test]
-    fn only_the_user_or_the_asking_team_closes_a_question_asked_of_the_user() {
-        // (a) An agent answers the user's question: refused, nothing written.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-gate", Some("C: set 400 here"));
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "agent"});
-        seed_question(&req, &ask_from("q-gate", "49a80492", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result.lines[0].contains("question board"),
-            "{:?}",
-            result.lines
-        );
-        assert!(result.lines[0].contains("--answer"), "{:?}", result.lines);
-        assert!(rows(
-            &req.journal_path,
-            &["operator_decision", "operator_question_closed"]
-        )
-        .is_empty());
-        assert!(rows(&req.decisions_path, &["operator_decision"]).is_empty());
-        assert!(rows(&req.index_path, &["operator_question_closed"]).is_empty());
-        assert!(graph_decisions(&req).is_empty());
-
-        // (b) The same agent withdraws (no --answer): refused, still open.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-gate-w", None);
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "agent"});
-        seed_question(&req, &ask_from("q-gate-w", "49a80492", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result.lines[0].contains("was asked by 49a80492"),
-            "{:?}",
-            result.lines
-        );
-        assert!(
-            result.lines[0].contains("Only the asker withdraws"),
-            "{:?}",
-            result.lines
-        );
-        let (asked, closed) = crate::question_intake::question_rows(&req.index_path);
-        assert!(asked.contains_key("q-gate-w"));
-        assert!(!closed.contains("q-gate-w"));
-
-        // (c) An agent withdraws its own ask: allowed, closed, no decision.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-own", None);
-        req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
-        seed_question(&req, &ask_from("q-own", "01a0cbdd", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(result.lines[0].contains("(withdrawn by asker: moot)"));
-        assert!(rows(&req.journal_path, &["operator_decision"]).is_empty());
-        assert_eq!(
-            rows(&req.journal_path, &["operator_question_closed"]).len(),
-            1
-        );
-
-        // (d) A teamed session answers its own ask with --authority role.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-team", Some("C: do as asked"));
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-        req.caller.as_mut().unwrap().teamed = true;
-        seed_question(&req, &ask_from("q-team", "01a0cbdd", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        let decisions = graph_decisions(&req);
-        assert_eq!(decisions.len(), 1);
-        assert_eq!(decisions[0]["authority_source"], "role");
-        assert!(
-            result.deliveries.is_empty(),
-            "a self-answer mails nobody: {:?}",
-            result.lines
-        );
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("answered by its own asker 01a0cbdd")),
-            "{:?}",
-            result.lines
-        );
-
-        // (e) The same answer without a live team: refused.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-unpromoted", Some("C: do as asked"));
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-        seed_question(&req, &ask_from("q-unpromoted", "01a0cbdd", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result.lines[0].contains("question board"),
-            "{:?}",
-            result.lines
-        );
-
-        // (f) A teamed team answering another session's ask: refused.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-other", Some("C: do as asked"));
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-        req.caller.as_mut().unwrap().teamed = true;
-        seed_question(&req, &ask_from("q-other", "49a80492", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result.lines[0].contains("asks the user"),
-            "{:?}",
-            result.lines
-        );
-
-        // (g) The forged transport: empty provenance, but the ancestry prover
-        // names the agent, so the gate still refuses.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-forge", Some("C: do it"));
-        req.provenance = json!({});
-        req.caller.as_mut().unwrap().ancestry_handle = Some("01a0cbdd".to_string());
-        seed_question(&req, &ask_from("q-forge", "49a80492", "which lane?"));
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result.lines[0].contains("asks the user"),
-            "{:?}",
-            result.lines
-        );
-
-        // (h) holds_team reads the holder session's canonical handle.
-        let team = crate::territory::Team {
-            scope: "scope".to_string(),
-            level: 1,
-            holder: "lead".to_string(),
-            holder_session: Some("01a0cbdd-baed-4482-9135-37ba1cb0f0d2".to_string()),
-        };
-        assert!(holds_team(&[team.clone()], "01a0cbdd"));
-        assert!(!holds_team(&[team], "49a80492"));
-
-        // (i) The rung holder answers its worker's ask; (j) a denied class
-        // refuses it and names the climb.
-        for (qid, class, code) in [("q-held", "public-surface", 0), ("q-deny", "taste", 3)] {
-            let tmp = tempfile::tempdir().unwrap();
-            let mut req = request(&tmp, qid, Some("C: do as asked"));
-            req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-            req.closed_by = Some("01a0cbdd-baed-4482-9135-37ba1cb0f0d2".to_string());
-            let mut ask = ask_from(qid, "49a80492", "which lane?");
-            ask["data"]["class"] = json!(class);
-            ask["data"]["rung"] =
-                json!({"level": "lead", "holder_session": "01a0cbdd-baed-4482-9135-37ba1cb0f0d2"});
-            seed_question(&req, &ask);
-            let result = run_clear(&req);
-            assert_eq!(result.exit_code, code, "{class}: {:?}", result.lines);
-            if code == 3 {
-                assert!(
-                    result.lines[0].contains("fno inbox outstanding climb"),
-                    "{:?}",
-                    result.lines
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_recorded_answer_close_folds_a_peer_copy_to_its_origin() {
-        let tmp = tempfile::tempdir().unwrap();
-        let journal = tmp.path().join("events.jsonl");
-        let index = tmp.path().join("questions.jsonl");
-        let ask = json!({
-            "ts": "2026-11-07T12:00:00Z",
-            "type": "operator_question",
-            "source": "daemon",
-            "data": {
-                "question_id": "q-deadbeef@otherbox",
-                "question": "which lane?",
-                "origin_question_id": "q-deadbeef",
-                "origin_machine": "otherbox",
-            },
-        });
-        crate::event_store::append_envelope(&index, &ask.to_string(), None).unwrap();
-        // The bare original names the copy this machine holds, and the
-        // close reports the peer instead of claiming unknown.
-        let outcome = close_with_recorded_answer(&journal, &index, "q-deadbeef", "ship", None, 400);
-        assert!(
-            matches!(outcome, Ok(AnsweredClose::Peer(ref host)) if host == "otherbox"),
-            "{outcome:?}"
-        );
-        // The full copy id reads the same way it always has.
-        let outcome =
-            close_with_recorded_answer(&journal, &index, "q-deadbeef@otherbox", "ship", None, 400);
-        assert!(matches!(outcome, Ok(AnsweredClose::Peer(_))), "{outcome:?}");
-        // Nothing closed: the origin machine owns the close.
-        let closes = crate::event_store::journal_text(&index, &["operator_question_closed"]);
-        assert!(closes.is_empty(), "{closes}");
-    }
-
-    #[test]
-    fn a_negated_or_punctuated_retraction_answer_never_reads_affirmative() {
-        assert!(is_affirmative_retraction_answer(
-            "Retract it as a junk row."
-        ));
-        assert!(!is_affirmative_retraction_answer("Retract? No."));
-        assert!(!is_affirmative_retraction_answer("Retract nothing."));
-        assert!(!is_affirmative_retraction_answer("Do not retract it."));
-        assert!(!is_affirmative_retraction_answer("keep it for now"));
-        assert!(is_affirmative_retraction_answer("yes"));
-        // The fallback path names the action; a bare yes arms nothing there.
-        assert!(!retraction_intent_lead("yes"));
-        assert!(retraction_intent_lead("Retract it."));
-    }
-
-    #[test]
-    fn an_answered_retraction_question_retracts_the_law_in_the_same_step() {
-        // The retraction writer resolves the machine default store, so the
-        // test pins FNO_HOME/FNO_REPO_ROOT the way the law door tests do.
-        let env = crate::law_match::scope_tests::DoorEnv::new();
-        let graph = env.0.path().join("graph.json");
-        // The live law: an operator row after the lane cutover, seeded
-        // where all_decision_rows reads.
-        let law = decision("q-law", "d-2ffae9ba", "y");
-        crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&graph), law)
-            .unwrap();
-
-        // (a) The stamped ask: an affirmative board answer retracts.
-        let subject = "law-retract:d-2ffae9ba";
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-retract", Some("Retract it as a junk row."));
-        req.graph = graph.clone();
-        seed_question(
-            &req,
-            &ask(
-                "q-retract",
-                "Retract the junk law d-2ffae9ba?",
-                Some(subject),
-                Some("x-aaaa"),
-            ),
-        );
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("operator retraction recorded for d-2ffae9ba")),
-            "{:?}",
-            result.lines
-        );
-        let (rows, _) = crate::law_match::all_decision_rows().unwrap();
-        let retired = crate::decision_index::retirement_map(&rows);
-        assert!(
-            retired.contains_key("d-2ffae9ba"),
-            "reads retracted: {retired:?}"
-        );
-        let retraction = rows
-            .iter()
-            .find(|r| r.get("_event_type").and_then(Value::as_str) == Some("decision_retracted"))
-            .expect("a retraction row landed");
-        assert_eq!(retraction["authority_source"], "operator");
-        assert_eq!(retraction["retracted_by"], "operator");
-        assert_eq!(retraction["attested_by"], "question-board");
-        let decisions = graph_decisions(&req);
-        let row = decisions
-            .iter()
-            .find(|r| r["subject"] == subject)
-            .expect("decision at the retraction subject");
-        assert_eq!(row["authority_source"], "operator");
-        assert_eq!(row["decision"], "Retract it as a junk row.");
-
-        // (b) A hold answer records law at the subject and retracts nothing.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-hold", Some("Keep it."));
-        req.graph = graph.clone();
-        seed_question(
-            &req,
-            &ask(
-                "q-hold",
-                "Retract the junk law d-2ffae9ba?",
-                Some(subject),
-                Some("x-aaaa"),
-            ),
-        );
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(
-            result.lines.iter().any(|l| l.contains("retracts nothing")),
-            "{:?}",
-            result.lines
-        );
-        let (rows, _) = crate::law_match::all_decision_rows().unwrap();
-        assert_eq!(
-            rows.iter()
-                .filter(
-                    |r| r.get("_event_type").and_then(Value::as_str) == Some("decision_retracted")
-                )
-                .count(),
-            1,
-            "the hold retracts nothing"
-        );
-
-        // (c) An agent clear is refused outright; no retraction lands.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-agent", Some("Retract it."));
-        req.graph = graph.clone();
-        req.provenance = json!({"decided_by": "agent-1", "authority_source": "agent"});
-        req.caller.as_mut().unwrap().ancestry_handle = Some("agent-1".to_string());
-        seed_question(
-            &req,
-            &ask(
-                "q-agent",
-                "Retract the junk law d-2ffae9ba?",
-                Some(subject),
-                Some("x-aaaa"),
-            ),
-        );
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        let (rows, _) = crate::law_match::all_decision_rows().unwrap();
-        assert_eq!(
-            rows.iter()
-                .filter(
-                    |r| r.get("_event_type").and_then(Value::as_str) == Some("decision_retracted")
-                )
-                .count(),
-            1,
-            "an agent answer never retracts"
-        );
-
-        // (d) The fallback: a subject-less ask citing the law in its text.
-        let law2 = decision("q-law2", "d-e6084242", "the second junk law");
-        crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&graph), law2)
-            .unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-fallback", Some("Retract it."));
-        req.graph = graph.clone();
-        seed_question(
-            &req,
-            &ask(
-                "q-fallback",
-                "Should we retract the junk law d-e6084242?",
-                None,
-                Some("x-aaaa"),
-            ),
-        );
-        let result = run_clear(&req);
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("operator retraction recorded for d-e6084242")),
-            "{:?}",
-            result.lines
-        );
-    }
-
-    /// A head-scoped worker ask on a node, with the asker session id set.
-    fn ask_scoped(qid: &str, asker: &str, subject: &str, node: &str, ts: &str) -> Value {
-        json!({
-            "ts": ts,
-            "type": "operator_question",
-            "source": "test",
-            "data": {
-                "question_id": qid,
-                "question": "approve the look?",
-                "asker": asker,
-                "session_id": format!("sess-{asker}"),
-                "subject": subject,
-                "node": node,
-            },
-        })
-    }
-
-    fn lead_caller(req: &mut ClearRequest, node: &str) {
-        let caller = req.caller.as_mut().unwrap();
-        caller.teamed = true;
-        caller.scope_nodes = Some(BTreeSet::from([node.to_string()]));
-        caller.asker_gone = Some(|_| false);
-    }
-
-    #[test]
-    fn a_lead_withdraws_a_question_superseded_by_a_newer_ask_in_its_scope() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(
-            &tmp,
-            "q-stale",
-            Some("superseded: q-new2 re-asks at head bbb2222"),
-        );
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-        lead_caller(&mut req, "x-1");
-        seed_question(
-            &req,
-            &ask_scoped(
-                "q-stale",
-                "49a80492",
-                "approve the look at aaa1111",
-                "x-1",
-                "2026-10-29T22:52:22Z",
-            ),
-        );
-        seed_question(
-            &req,
-            &ask_scoped(
-                "q-new2",
-                "49a80492",
-                "approve the look at bbb2222",
-                "x-1",
-                "2026-10-29T23:26:00Z",
-            ),
-        );
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("withdrawn by lead 01a0cbdd")),
-            "{:?}",
-            result.lines
-        );
-        // Closes as coordination: no decision row lands on the user's lane.
-        assert!(rows(&req.journal_path, &["operator_decision"]).is_empty());
-        assert_eq!(
-            rows(&req.journal_path, &["operator_question_closed"]).len(),
-            1
-        );
-    }
-
-    #[test]
-    fn a_lead_cannot_withdraw_the_newest_ask_of_a_family_while_the_asker_is_live() {
-        // The target is the family's newest ask on the node: the older
-        // same-family sibling and the newer different-family sibling prove
-        // recency and family are both load-bearing, so only the asker's own
-        // withdrawal stays available.
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(&tmp, "q-new2", Some("ship it"));
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-        lead_caller(&mut req, "x-1");
-        seed_question(
-            &req,
-            &ask_scoped(
-                "q-stale",
-                "49a80492",
-                "approve the look at aaa1111",
-                "x-1",
-                "2026-10-29T22:52:22Z",
-            ),
-        );
-        seed_question(
-            &req,
-            &ask_scoped(
-                "q-new2",
-                "49a80492",
-                "approve the look at bbb2222",
-                "x-1",
-                "2026-10-29T23:26:00Z",
-            ),
-        );
-        seed_question(
-            &req,
-            &ask_scoped(
-                "q-new3",
-                "49a80492",
-                "other subject at ccc3333",
-                "x-1",
-                "2026-10-29T23:40:00Z",
-            ),
-        );
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 3, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("newer ask on the node supersedes it")),
-            "{:?}",
-            result.lines
-        );
-        assert!(rows(&req.journal_path, &["operator_question_closed"]).is_empty());
-    }
-
-    #[test]
-    fn a_lead_withdraws_a_board_copy_a_recorded_decision_answered() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = request(
-            &tmp,
-            "q-parallel",
-            Some("answered by decision d-1; the board copy retires"),
-        );
-        req.provenance = json!({"decided_by": "01a0cbdd", "authority_source": "role"});
-        lead_caller(&mut req, "x-1");
-        seed_question(
-            &req,
-            &ask_scoped(
-                "q-parallel",
-                "49a80492",
-                "crate home for the app shell",
-                "x-1",
-                "2026-11-12T01:00:00Z",
-            ),
-        );
-        // The lead already ruled the subject: the decision answers q-parallel.
-        recorded_decision(
-            &req,
-            "q-parallel",
-            "d-1",
-            "crate home is the fno-app crate",
-            "role",
-        );
-
-        let result = run_clear(&req);
-
-        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|l| l.contains("withdrawn by lead 01a0cbdd")),
-            "{:?}",
-            result.lines
-        );
-        // Closes as coordination: the decision stands, no second decision row.
-        assert!(rows(&req.journal_path, &["operator_decision"]).is_empty());
-        assert_eq!(
-            rows(&req.journal_path, &["operator_question_closed"]).len(),
-            1
-        );
-    }
-
-    /// The one line an agent relays to reach the user names the question,
-    /// carries the attested authority, and asks for quoted words. Pinned
-    /// here at the producer; the relay-source sweep that used to re-check
-    /// it from the loopcheck holds gate was cut under the G3 keep rules.
-    #[test]
-    fn clear_answer_line_pins_question_authority_and_quote() {
-        let line = chat_answer_line("q-1");
-        assert!(
-            line.contains("clear q-1") && line.contains("--authority chat_attested --quote"),
-            "{line}"
-        );
-    }
-}
+#[path = "question_clear_tests.rs"]
+mod tests;
 use crate::backlog::api::{self, Store};
 use crate::decision_trace::{actor_kind_from_authority, Trace};
 use rusqlite::{params, OptionalExtension};
@@ -1002,6 +28,16 @@ pub struct ClearCaller {
     pub asker_gone: Option<fn(&str) -> bool>,
 }
 
+/// The predecessor term a question's rung named, when the closer is that
+/// term's successor. Provenance on the close event: the ruling
+/// reads under the successor, and names who it succeeded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SucceededRung {
+    pub predecessor_name: String,
+    pub predecessor_session: String,
+    pub scope: String,
+}
+
 #[derive(Deserialize)]
 pub struct ClearRequest {
     pub ids: Vec<String>,
@@ -1013,6 +49,11 @@ pub struct ClearRequest {
     pub provenance: Value,
     #[serde(default)]
     pub closed_by: Option<String>,
+    /// The succession provenance when the closer succeeded the rung's
+    /// original holder: the predecessor term the rung named.
+    /// Resolved at the gate in-process; never on the wire.
+    #[serde(skip)]
+    pub closed_via_succession: Option<SucceededRung>,
     /// Caller facts resolved in-process. The binary transport never sets it;
     /// `None` means run_clear resolves from the process itself.
     #[serde(skip)]
@@ -1083,9 +124,12 @@ fn denied_class(question_event: &Value) -> Option<String> {
 
 /// The asker's own question: the full session-id pair decides, the
 /// eight-character handle is the backstop (two same-window codex sessions
-/// can share it, identity.rs). The withdrawal gate and the self-answer
-/// receipt read the one matcher. Attendance is never a caller assertion:
-/// both sides come off the question row and the process, never off a flag.
+/// can share it, identity.rs). The ask stores the session id in full
+/// while a closer often carries only the handle, so the handle also
+/// matches as a prefix of the stored id. The withdrawal gate and the
+/// self-answer receipt read the one matcher. Attendance is never a
+/// caller assertion: both sides come off the question row and the
+/// process, never off a flag.
 fn is_own_ask(
     req: &ClearRequest,
     asker: &str,
@@ -1096,7 +140,11 @@ fn is_own_ask(
         req.closed_by.as_deref().filter(|value| !value.is_empty()),
         asker_session,
     ) {
-        (Some(closer_id), Some(asker_id)) => closer_id == asker_id,
+        (Some(closer_id), Some(asker_id)) => {
+            closer_id == asker_id
+                || closer_id == asker
+                || (closer_id.len() == 8 && asker_id.starts_with(closer_id))
+        }
         _ => agent == Some(asker),
     }
 }
@@ -1246,6 +294,47 @@ fn lead_may_withdraw(
                 )
             })
         })
+}
+
+/// Whether the closer is the CURRENT holder of the rung's scope and the
+/// rung names a predecessor term of that holder. The registry's
+/// `predecessor_session_ids` is the recorded succession: a same-name
+/// stranger or an unrecorded handover never reads as succession. Returns
+/// the provenance the close event stamps.
+fn rung_succeeded(
+    rung: &Value,
+    closed_by: Option<&str>,
+    home: Option<&crate::paths::AgentsHome>,
+) -> Option<SucceededRung> {
+    let rung_holder = rung["holder_session"].as_str()?;
+    let scope = rung["scope"].as_str().filter(|s| !s.is_empty())?;
+    let closed_by = closed_by.filter(|s| !s.is_empty())?;
+    let home = home
+        .cloned()
+        .unwrap_or_else(crate::paths::AgentsHome::from_env);
+    let registry = crate::state::load_registry(&home.registry_json()).ok()?;
+    let canon = crate::territory::canonical_scope(scope);
+    let holder_row = registry.entries.iter().find(|row| {
+        row.role_scope
+            .as_deref()
+            .is_some_and(|s| crate::territory::canonical_scope(s) == canon)
+            && !crate::lead_state::is_terminal(row)
+    })?;
+    if crate::territory::row_session_id(holder_row) != closed_by {
+        return None;
+    }
+    if !holder_row
+        .predecessor_session_ids
+        .iter()
+        .any(|p| p == rung_holder)
+    {
+        return None;
+    }
+    Some(SucceededRung {
+        predecessor_name: rung["holder_name"].as_str().unwrap_or("").to_string(),
+        predecessor_session: rung_holder.to_string(),
+        scope: canon,
+    })
 }
 
 /// Whether `handle` holds a live team: the team-name store binds by session
@@ -1407,6 +496,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         // A scope lead's moot withdrawal names its ruling in --answer and
         // closes as coordination: no decision row, no answer mail.
         let mut lead_reason: Option<String> = None;
+        // The succession provenance when the closer succeeded the rung's
+        // original holder; stamped on the close event in every close arm.
+        let mut succession: Option<SucceededRung> = None;
         // The reconciliation lane: a live user-kind decision
         // answering this question turns the close into bookkeeping. An
         // agent may finish it, and a bare close records the answer, not a
@@ -1460,14 +552,36 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     superseded_by.is_some() || decided.is_some(),
                 );
             let user_lane = user_answered.is_some() && !lead_withdraw;
-            // The rung holder answers the row the ladder placed on it, unless
-            // the class is one only the user rules.
+            // The rung holder answers the row the ladder placed on it,
+            // unless the class is one only the user rules. A successor of
+            // the rung's original holder answers too: the current
+            // holder of the rung's scope, closing a rung that names a
+            // recorded predecessor term.
+            let rung = question_event.pointer("/data/rung").unwrap_or(&Value::Null);
             let holds_rung = !lead_withdraw
-                && crate::question_ladder::holder(&question_event["data"])
-                    .is_some_and(|holder| req.closed_by.as_deref() == Some(holder));
+                && match crate::question_ladder::holder(&question_event["data"]) {
+                    Some(holder) if req.closed_by.as_deref() == Some(holder) => true,
+                    Some(_) => {
+                        succession =
+                            rung_succeeded(rung, req.closed_by.as_deref(), req.home.as_ref());
+                        succession.is_some()
+                    }
+                    None => false,
+                };
             let denied = denied_class(question_event);
-            if holds_rung && req.answer.is_some() && !user_lane {
-                if let Some(class) = denied {
+            // A titled lead rules a reversible question inside its scope,
+            // the asker's liveness aside. The deny classes stay the user's,
+            // and so does a head-pinned approval, which only its asker moots.
+            let scope_lead = !own_ask
+                && !lead_withdraw
+                && req.answer.is_some()
+                && authority == Some("role")
+                && caller.teamed
+                && crate::question_intake::str_field(question_event, "subject")
+                    .is_none_or(|subject| crate::question_sweep::head_scoped(subject).is_none())
+                && node.is_some_and(|node| scope_holds(req, &caller, node));
+            if (holds_rung || scope_lead) && req.answer.is_some() && !user_lane {
+                if let Some(class) = &denied {
                     refused += 1;
                     answer.lines.push(format!(
                         "outstanding: refused: {shown} is class {class}, and the asking project's questions.rules.deny keeps it from agents. Nothing was closed. Climb it: fno inbox outstanding climb {shown} --evidence \"<what you checked>\""
@@ -1478,6 +592,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             let allowed = (if req.answer.is_some() {
                 (authority == Some("chat_attested") && quoted)
                     || (own_ask && authority == Some("role") && caller.teamed)
+                    || scope_lead
                     || (holds_rung && matches!(authority, Some("role") | Some("agent")))
             } else {
                 own_ask
@@ -1494,7 +609,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 refused += 1;
                 answer.lines.push(if req.answer.is_some() {
                     format!(
-                        "outstanding: refused: {shown} asks the user, and this session is agent {agent}. Nothing was closed; the question stays open. {} A teamed asker answers only its own question, with --authority role. {LEAD_WITHDRAW_LINE}",
+                        "outstanding: refused: {shown} asks the user, and this session is agent {agent}. Nothing was closed; the question stays open. {} A teamed asker answers its own question, and a lead whose live scope holds the question's node rules it, with --authority role unless the class is user-only. {LEAD_WITHDRAW_LINE}",
                         chat_answer_line(qid)
                     )
                 } else {
@@ -1647,8 +762,13 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    if let Err(error) = api::decision_record(&Store::new(&req.graph), event.clone())
-                    {
+                    let written = if id.is_empty() {
+                        let after = queued_retraction(req, question_event, &text);
+                        queue_answer(req, event.clone(), after)
+                    } else {
+                        api::decision_record(&Store::new(&req.graph), event.clone()).map(drop)
+                    };
+                    if let Err(error) = written {
                         answer.exit_code = 1;
                         answer.lines.push(format!(
                             "outstanding: nothing was written for {shown} (decision record failed: {})",
@@ -1669,44 +789,56 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     (event, line, id, false)
                 }
             };
-            if let Err(error) = append_decision_mirror(&req.journal_path, &line, &decision_id) {
-                answer.exit_code = 1;
-                answer.lines.push(format!(
-                    "outstanding: decision {decision_id} is recorded; its project journal mirror failed ({error}); rerun the same clear to finish"
-                ));
-                break;
+            // A queued answer is mirrored by the drain that numbers it.
+            let queued = decision_id.is_empty();
+            if !queued {
+                if let Err(error) = append_decision_mirror(&req.journal_path, &line, &decision_id) {
+                    answer.exit_code = 1;
+                    answer.lines.push(format!(
+                        "outstanding: decision {decision_id} is recorded; its project journal mirror failed ({error}); rerun the same clear to finish"
+                    ));
+                    break;
+                }
+                if let Err(error) = append_decision_mirror(&req.decisions_path, &line, &decision_id)
+                {
+                    answer.exit_code = 1;
+                    answer.lines.push(format!(
+                        "outstanding: decision {decision_id} is recorded; its decision index mirror failed ({error}); rerun the same clear to finish"
+                    ));
+                    break;
+                }
             }
-            if let Err(error) = append_decision_mirror(&req.decisions_path, &line, &decision_id) {
-                answer.exit_code = 1;
-                answer.lines.push(format!(
-                    "outstanding: decision {decision_id} is recorded; its decision index mirror failed ({error}); rerun the same clear to finish"
-                ));
-                break;
-            }
+            let named = if queued {
+                crate::numbers::mint::QUEUED.to_string()
+            } else {
+                format!("decision {decision_id}")
+            };
             let node = question_event
                 .get("data")
                 .and_then(|data| data.get("node"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            let (close, close_line) = close_event(req, qid, Some(&text), None);
+            let (close, close_line) = close_event(req, qid, Some(&text), None, succession.as_ref());
             if let Err(error) = append_close(&req.journal_path, &close_line, qid) {
                 answer.exit_code = 1;
                 answer.lines.push(format!(
-                    "outstanding: decision {decision_id} is recorded; the close did not land ({error}); rerun the same clear to finish"
+                    "outstanding: {named}: the answer is kept; the close did not land ({error}); rerun the same clear to finish"
                 ));
                 break;
             }
             if let Err(error) = crate::provider_cap::append_questions_row(&req.index_path, &close) {
                 answer.exit_code = 1;
                 answer.lines.push(format!(
-                    "outstanding: decision {decision_id} and project close are recorded; the index close did not land ({error}); rerun the same clear to finish"
+                    "outstanding: {named}: the answer and project close are kept; the index close did not land ({error}); rerun the same clear to finish"
                 ));
                 break;
             }
             let label = if was_resumed { "resumed" } else { "recorded" };
-            answer.lines.push(format!(
-                "outstanding: closed {shown} (decision {decision_id} {label})"
-            ));
+            answer.lines.push(if queued {
+                format!("outstanding: closed {shown} ({named})")
+            } else {
+                format!("outstanding: closed {shown} ({named} {label})")
+            });
             // The page closes in this step. The arm's later beat finds it
             // already answered; a lost beat no longer leaves it open.
             let vault = crate::paths::canonical_repo_root(&req.repo_root)
@@ -1740,7 +872,11 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     ));
                 }
                 if operator_can_grant(req) {
-                    answer.lines.push(if merge_answer_grants(question_event, &text) {
+                    answer.lines.push(if queued {
+                        format!(
+                            "outstanding: the answer at {subject} binds nothing until the primary numbers it"
+                        )
+                    } else if merge_answer_grants(question_event, &text) {
                         format!(
                             "outstanding: operator merge grant recorded at {subject} (binds this head only)"
                         )
@@ -1757,7 +893,11 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 .or_else(|| retraction_fallback(question_event))
                 .filter(|_| operator_can_grant(req))
             {
-                if retraction_answer_grants(question_event, &text, stamped) {
+                if queued {
+                    answer.lines.push(format!(
+                        "outstanding: the answer at {subject} retracts nothing until the primary numbers it"
+                    ));
+                } else if retraction_answer_grants(question_event, &text, stamped) {
                     // The validate gate decides, first pass or resumed
                     // repair alike: a live target writes now, an already
                     // retired target receipts its refusal, and a partial
@@ -1777,8 +917,8 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             }
             answer.closed.push(ClosedQuestion {
                 qid: qid.clone(),
-                decision_id: Some(decision_id.clone()),
-                decision_event: Some(event),
+                decision_id: (!queued).then(|| decision_id.clone()),
+                decision_event: (!queued).then_some(event),
                 node,
             });
             if was_resumed {
@@ -1830,7 +970,8 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let (close, close_line) = close_event(req, qid, Some(answer_text), None);
+            let (close, close_line) =
+                close_event(req, qid, Some(answer_text), None, succession.as_ref());
             if let Err(error) = append_close(&req.journal_path, &close_line, qid) {
                 answer.exit_code = 1;
                 answer.lines.push(format!(
@@ -1871,7 +1012,8 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             } else {
                 "withdrawn"
             };
-            let (close, close_line) = close_event(req, qid, None, Some(withdrawn_reason));
+            let (close, close_line) =
+                close_event(req, qid, None, Some(withdrawn_reason), succession.as_ref());
             if let Err(error) = append_close(&req.journal_path, &close_line, qid) {
                 answer.exit_code = 1;
                 answer.lines.push(format!(
@@ -2011,15 +1153,39 @@ pub(crate) fn append_decision_mirror(
         .map_err(|e| e.to_string())
 }
 
+/// Hold an answer the primary could not number. The question still closes
+/// now; the drain writes the decision.
+fn queue_answer(
+    req: &ClearRequest,
+    event: Value,
+    after: crate::numbers::mint::After,
+) -> Result<(), api::ApiError> {
+    let queued = crate::numbers::mint::Queued::Decision {
+        event,
+        journal: req.journal_path.clone(),
+        index: req.decisions_path.clone(),
+        graph: req.graph.clone(),
+        sign: false,
+        after,
+    };
+    crate::numbers::mint::queue(&queued).map_err(|e| api::ApiError(e.to_string()))
+}
+
 /// Record one built decision event everywhere the door writes it: the graph
 /// store, the project journal, and the decisions index. The caller owns the
-/// error text. Returns the decision id.
+/// error text. Returns the decision id, empty when the answer queued.
 pub(crate) fn record_decision_row(req: &ClearRequest, event: Value) -> Result<String, String> {
     let line = serde_json::to_string(&event).map_err(|e| e.to_string())?;
     let id = event["data"]["decision_id"]
         .as_str()
         .unwrap_or_default()
         .to_string();
+    if id.is_empty() {
+        let after = crate::numbers::mint::After::Nothing;
+        return queue_answer(req, event, after)
+            .map(|()| id)
+            .map_err(|e| e.0);
+    }
     api::decision_record(&Store::new(&req.graph), event).map_err(|e| e.0)?;
     append_decision_mirror(&req.journal_path, &line, &id)?;
     append_decision_mirror(&req.decisions_path, &line, &id)?;
@@ -2135,10 +1301,12 @@ pub(crate) fn make_decision(
             .unwrap_or_else(|| format!("question:{qid}")),
     };
     let mut decision = Map::new();
-    let mut id_bytes = [0u8; 4];
-    getrandom::fill(&mut id_bytes).expect("OS CSPRNG unavailable");
-    let did = format!("d-{}", hex(&id_bytes));
-    decision.insert("decision_id".into(), json!(&did));
+    // The answer takes its question's number. With the primary away it has
+    // no id, and the caller queues it.
+    let did = crate::numbers::mint::answer_key(&req.graph, qid).map_err(|e| e.to_string())?;
+    if let Some(id) = &did {
+        decision.insert("decision_id".into(), json!(id));
+    }
     // The answer span: the decision row IS the span, span_id = decision_id,
     // parented at the question it answers, traced to the question's node.
     let actor_kind = actor_kind_from_authority(
@@ -2150,7 +1318,7 @@ pub(crate) fn make_decision(
         "trace".into(),
         serde_json::to_value(&Trace {
             trace_id: node.unwrap_or("none").to_string(),
-            span_id: did,
+            span_id: did.unwrap_or_default(),
             parent_span_id: Some(qid.to_string()),
             // actor_session carries a canonical harness session only: a
             // user-kind decision's decided_by is an attested human name, not
@@ -2360,6 +1528,11 @@ fn retraction_subject(question_event: &Value) -> Option<(String, String)> {
         .strip_prefix(LAW_RETRACT_SUBJECT)?
         .strip_prefix(':')?
         .trim();
+    // The stamped subject is lowercased; a number key is uppercase.
+    let number = id.to_ascii_uppercase();
+    if crate::numbers::is_label_key(&number) {
+        return Some((subject.to_string(), number));
+    }
     let hex = id.strip_prefix("d-")?;
     if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -2382,7 +1555,21 @@ fn retraction_fallback(question_event: &Value) -> Option<(String, String)> {
     }
     let (rows, _) = crate::law_match::all_decision_rows().ok()?;
     let retired = crate::decision_index::retirement_map(&rows);
+    let is_live = |id: &str| {
+        rows.iter()
+            .filter(|r| !crate::law_match::is_retraction_row(r))
+            .find(|r| crate::law_match::row_id(r).eq_ignore_ascii_case(id))
+            .is_some_and(|row| {
+                crate::decision_index::is_law(row) && !retired.contains_key(&id.to_lowercase())
+            })
+    };
     let mut cited: Vec<String> = Vec::new();
+    for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let id = word.to_ascii_uppercase();
+        if crate::numbers::is_label_key(&id) && !cited.contains(&id) && is_live(&id) {
+            cited.push(id);
+        }
+    }
     let mut from = 0usize;
     while let Some(pos) = lower[from..].find("d-") {
         let abs = from + pos + 2;
@@ -2396,19 +1583,7 @@ fn retraction_fallback(question_event: &Value) -> Option<(String, String)> {
         // from reading as a decision).
         if (4..=8).contains(&hex.len()) {
             let id = format!("d-{hex}");
-            let live = rows
-                .iter()
-                .filter(|r| !crate::law_match::is_retraction_row(r))
-                .find(|r| {
-                    r.get("decision_id")
-                        .and_then(Value::as_str)
-                        .map(|v| v.eq_ignore_ascii_case(&id))
-                        == Some(true)
-                })
-                .is_some_and(|row| {
-                    crate::decision_index::is_law(row) && !retired.contains_key(&id)
-                });
-            if live && !cited.contains(&id) {
+            if !cited.contains(&id) && is_live(&id) {
                 cited.push(id);
             }
         }
@@ -2521,6 +1696,36 @@ fn validate_live_law_target(target_id: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The retraction a queued answer owes once it has its number.
+fn queued_retraction(
+    req: &ClearRequest,
+    question_event: &Value,
+    text: &str,
+) -> crate::numbers::mint::After {
+    let stamped = retraction_subject(question_event).is_some();
+    retraction_subject(question_event)
+        .or_else(|| retraction_fallback(question_event))
+        .filter(|_| operator_can_grant(req))
+        .filter(|_| retraction_answer_grants(question_event, text, stamped))
+        .map_or(crate::numbers::mint::After::Nothing, |(subject, target)| {
+            crate::numbers::mint::After::Retract { subject, target }
+        })
+}
+
+/// The drain's half of [`queued_retraction`]: the same gate and write, now
+/// that the answer is recorded. The migration can have renamed the target.
+pub(crate) fn after_retraction(qid: &str, subject: &str, target: &str, reason: &str) {
+    let target = crate::numbers::resolve('d', target).unwrap_or_else(|| target.to_string());
+    let mut answer = ClearAnswer::new();
+    match validate_live_law_target(&target) {
+        Err(error) => answer.lines.push(format!("outstanding: {error}")),
+        Ok(()) => perform_retraction(&mut answer, qid, subject, &target, reason),
+    }
+    for line in &answer.lines {
+        eprintln!("{line}");
+    }
 }
 
 /// The board answer's retraction: write through the shared writer, receipt
@@ -2667,6 +1872,7 @@ fn close_event(
     qid: &str,
     answer: Option<&str>,
     withdrawn_reason: Option<&str>,
+    succession: Option<&SucceededRung>,
 ) -> (Value, String) {
     close_event_for(
         &req.journal_path,
@@ -2675,6 +1881,7 @@ fn close_event(
         withdrawn_reason,
         req.closed_by.as_deref(),
         req.cap,
+        succession,
     )
 }
 
@@ -2685,6 +1892,7 @@ fn close_event_for(
     withdrawn_reason: Option<&str>,
     closed_by: Option<&str>,
     cap: usize,
+    succession: Option<&SucceededRung>,
 ) -> (Value, String) {
     if let Some((event, line)) =
         crate::event_store::journal_text(journal, &["operator_question_closed"])
@@ -2709,6 +1917,18 @@ fn close_event_for(
     }
     if let Some(closed_by) = closed_by {
         data["closed_by"] = json!(closed_by);
+    }
+    if let Some(succession) = succession {
+        if let Some(map) = data.as_object_mut() {
+            map.insert(
+                "closed_via_succession".into(),
+                json!({
+                    "predecessor_name": succession.predecessor_name,
+                    "predecessor_session": succession.predecessor_session,
+                    "scope": succession.scope,
+                }),
+            );
+        }
     }
     let event = json!({
         "ts": chrono::Utc::now().to_rfc3339(),
@@ -2770,7 +1990,7 @@ pub(crate) fn close_with_recorded_answer(
         return Ok(AnsweredClose::Peer(host.to_string()));
     }
     let (close, close_line) =
-        close_event_for(journal_path, qid, Some(answer), None, closed_by, cap);
+        close_event_for(journal_path, qid, Some(answer), None, closed_by, cap, None);
     append_close(journal_path, &close_line, qid)?;
     crate::provider_cap::append_questions_row(index_path, &close)?;
     Ok(AnsweredClose::Closed)
@@ -2807,8 +2027,4 @@ pub(crate) fn chat_answer_line(qid: &str) -> String {
 
 fn cut(text: &str, cap: usize) -> String {
     text.chars().take(cap).collect()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

@@ -551,18 +551,19 @@ fn acquire_move_lock() -> Option<PathBuf> {
 fn link_binaries(bin: &Path, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for name in update_prebuilt::BINARIES {
-        let link = dir.join(name);
-        let tmp = link.with_file_name(format!(".{name}.fno-adopt-{}", std::process::id()));
-        let _ = std::fs::remove_file(&tmp);
-        std::os::unix::fs::symlink(bin.join(name), &tmp)
-            .and_then(|_| std::fs::rename(&tmp, &link))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("{}: {e}", link.display())
-            })?;
+        link_one(bin, dir, name).map_err(|e| format!("{}: {e}", dir.join(name).display()))?;
     }
     crate::install::legacy_links::retarget(dir);
     Ok(())
+}
+
+/// One PATH link: a temp symlink beside the target, renamed over the old
+/// link, so a running command never sees the name missing.
+fn link_one(bin: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
+    let link = dir.join(name);
+    let tmp = link.with_file_name(format!(".{name}.fno-adopt-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(bin.join(name), &tmp).and_then(|_| std::fs::rename(&tmp, &link))
 }
 
 /// The `fno update --adopt <dir>` door: prove the unpacked release ships the

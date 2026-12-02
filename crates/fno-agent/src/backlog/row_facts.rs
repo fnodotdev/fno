@@ -20,6 +20,7 @@ pub mod key {
     pub const SLUG: &str = "slug";
     pub const TITLE: &str = "title";
     pub const STATUS: &str = "status";
+    pub const PRIORITY: &str = "priority";
     pub const PARENT: &str = "parent";
     pub const BLOCKED_BY: &str = "blocked_by";
     pub const COMPLETED_AT: &str = "completed_at";
@@ -55,6 +56,9 @@ pub mod key {
     pub const ENDED_AT: &str = "ended_at";
     /// Key inside one `additional_prs[]` item.
     pub const NUMBER: &str = "number";
+    /// Keys inside one `additional_prs[]` item.
+    pub const URL: &str = "url";
+    pub const NOTE: &str = "note";
     /// Key inside the `supersession` object.
     pub const VERIFIED_AT: &str = "verified_at";
 }
@@ -153,6 +157,7 @@ row_slots! {
     slug => SLUG,
     title => TITLE,
     status => STATUS,
+    priority => PRIORITY,
     parent => PARENT,
     blocked_by => BLOCKED_BY,
     completed_at => COMPLETED_AT,
@@ -179,6 +184,9 @@ row_slots! {
     vision_path => VISION_PATH,
     pr_url => PR_URL,
     merge_status => MERGE_STATUS,
+    number => NUMBER,
+    url => URL,
+    note => NOTE,
 }
 
 impl<'a> RowFacts<'a> {
@@ -229,49 +237,5 @@ impl<'a> SessionFacts<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::key;
-
-    /// Every top-level key a derivation reads is one the model consumes or
-    /// one it carries verbatim by name. A misspelled constant fails here.
-    #[test]
-    fn row_keys_stay_inside_the_model_vocabulary() {
-        let carried_verbatim = [key::CLAIMED_AT, key::PARENTED_AT];
-        for name in [
-            key::ID,
-            key::SLUG,
-            key::TITLE,
-            key::STATUS,
-            key::PARENT,
-            key::BLOCKED_BY,
-            key::COMPLETED_AT,
-            key::SUPERSEDED_BY,
-            key::SUPERSESSION,
-            key::DEFERRED_AT,
-            key::DEFERRED_KIND,
-            key::REOPENED_AT,
-            key::LOCKED_BY,
-            key::LOCKED_AT,
-            key::SESSION_ID,
-            key::PR_NUMBER,
-            key::ADDITIONAL_PRS,
-            key::PLAN_PATH,
-            key::CREATED_AT,
-            key::SESSIONS,
-            key::DETAILS,
-            key::TYPE,
-            key::CWD,
-            key::VISION_PATH,
-            key::PR_URL,
-            key::MERGE_STATUS,
-        ] {
-            assert!(
-                crate::backlog::model::is_known_key(name),
-                "{name} is not a key Node::from_json consumes"
-            );
-        }
-        for name in carried_verbatim {
-            assert!(!crate::backlog::model::is_known_key(name), "{name}");
-        }
-    }
-}
+#[path = "row_facts_tests.rs"]
+mod tests;

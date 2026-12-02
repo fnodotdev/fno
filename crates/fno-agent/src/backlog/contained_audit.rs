@@ -138,6 +138,9 @@ pub(crate) fn run(graph: &Path, apply: bool, json_out: bool) -> i32 {
     };
     let rows = parse_rows(&entries);
     let cwd = std::env::current_dir().unwrap_or_default();
+    // One alias read for the whole pass: an owner PR recorded before a repo
+    // move reads its new location instead of reporting the owner unreadable.
+    let aliases = super::pr_link::repo_alias_map(Some(cwd.as_path()));
     let mut names_by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut unread: Vec<String> = Vec::new();
     let owners: BTreeSet<&String> = rows
@@ -148,7 +151,8 @@ pub(crate) fn run(graph: &Path, apply: bool, json_out: bool) -> i32 {
     for owner in owners {
         let row = rows.iter().find(|r| r.id.as_ref() == Some(owner));
         let pr = row.and_then(Row::pr);
-        let slug = super::pr_link::repo_slug_from_url(row.and_then(|r| r.pr_url.as_deref()));
+        let slug = super::pr_link::repo_slug_from_url(row.and_then(|r| r.pr_url.as_deref()))
+            .map(|s| super::pr_link::canonical_repo_slug(&s, &aliases));
         match (pr, slug) {
             (Some(pr), Some(slug)) => match names_in_pr(&cwd, &slug, pr) {
                 Some(names) => {
@@ -205,30 +209,5 @@ pub(crate) fn run(graph: &Path, apply: bool, json_out: bool) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn only_cascade_closes_the_owner_pr_never_names_are_listed() {
-        let note =
-            "auto-closed: shipped inside x-owner (PR #9); cost and session are recorded on x-owner";
-        let entries = vec![
-            json!({"id": "x-owner", "pr_number": "9"}),
-            json!({"id": "x-surface", "contained_in": "x-owner",
-                   "completed_at": "2026-10-01T00:00:00Z", "completion_note": note}),
-            json!({"id": "x-named", "contained_in": "x-owner",
-                   "completed_at": "2026-10-01T00:00:00Z", "completion_note": note}),
-            json!({"id": "x-hand", "contained_in": "x-owner",
-                   "completed_at": "2026-10-01T00:00:00Z", "completion_note": "done by hand"}),
-            json!({"id": "x-open", "contained_in": "x-owner"}),
-        ];
-        let names: BTreeMap<String, Vec<String>> =
-            [("x-owner".to_string(), vec!["x-named".to_string()])].into();
-        assert_eq!(
-            unnamed_contained_closes(&entries, &names),
-            vec![("x-surface".to_string(), "x-owner".to_string(), 9)]
-        );
-        assert!(unnamed_contained_closes(&entries, &BTreeMap::new()).is_empty());
-    }
-}
+#[path = "contained_audit_tests.rs"]
+mod tests;

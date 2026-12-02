@@ -1,7 +1,8 @@
 name: release-binaries
 
 # Build standalone platform binaries (the `fno` front door and all three
-# `fno-agent` binaries) into one tarball per platform. Build-only: this
+# `fno-agent` binaries) into one tarball per platform. fno-app ships only on
+# its own fno-app-v* line (release-app.yml). Build-only: this
 # workflow publishes nothing. It runs on manual dispatch (an inspection
 # build) or as a reusable workflow called from release.yml, which owns every
 # publish leg behind the `release` environment approval, and from
@@ -184,10 +185,13 @@ jobs:
           # the first, so the fno leg chdir'd into
           # crates/fno-agent/target/.../crates/fno/target/... and failed to
           # open. Anchor both dirs at the workspace.
-          tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz" \
-            -C "$PWD/crates/fno-agent/target/${{ matrix.target.rust-target }}/release" \
-              "fno-agent" "fno-agent-daemon" "fno-agent-worker" \
+          args=(
+            tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz"
+            -C "$PWD/crates/fno-agent/target/${{ matrix.target.rust-target }}/release"
+              "fno-agent" "fno-agent-daemon" "fno-agent-worker"
             -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release" "fno"
+          )
+          "${args[@]}"
 
       # macos-x64 is cross-built on an Apple Silicon runner and cannot run its
       # binaries here; the arm64 leg proves the identical packaging.

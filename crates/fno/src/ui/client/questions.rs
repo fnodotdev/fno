@@ -911,7 +911,10 @@ fn one_row_per_question(
     items
         .into_iter()
         // A fixed id with a host is a different question on that machine.
-        .filter(|q| q.host.is_none() || bare_id(&q.id) == q.id || !here.contains(&key(q)))
+        .filter(|q| {
+            let fixed = bare_id(&q.id) == q.id && !is_number_id(&q.id);
+            q.host.is_none() || fixed || !here.contains(&key(q))
+        })
         .collect()
 }
 
@@ -928,17 +931,27 @@ fn bare_id(id: &str) -> &str {
 fn split_number(text: &str) -> (Option<String>, &str) {
     if let Some((head, rest)) = text.split_once(": ") {
         let number = head.split('@').next().unwrap_or(head);
-        let digits = number.strip_prefix('Q').unwrap_or("");
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        if is_number_id(number) {
             return (Some(head.to_string()), rest);
         }
     }
     (None, text)
 }
 
-/// The stem's question id: the `q` segment followed by an 8-hex segment.
+/// An id that is its own number: `D142`, or an older question's `Q87`.
+fn is_number_id(id: &str) -> bool {
+    id.strip_prefix(['D', 'Q']).is_some_and(|digits| {
+        (1..=7).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// The stem's question id: a number beside the date, else the `q` segment
+/// followed by an 8-hex segment.
 fn stem_id(stem: &str) -> Option<String> {
     let segments: Vec<&str> = stem.split('-').collect();
+    if let Some(number) = segments.iter().take(2).find(|s| is_number_id(s)) {
+        return Some(number.to_string());
+    }
     let i = segments.iter().position(|s| *s == "q")?;
     let hex = segments.get(i + 1)?;
     if hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1392,6 +1405,24 @@ impl View {
         if let Some(d) = &mut self.question_detail {
             d.degraded = self.questions_degraded_reason.clone();
             d.decision = decision;
+        }
+    }
+
+    /// Open the full questions view with the answer field already up: the
+    /// queue's Enter and digit arms call this, so an option-less question
+    /// lands its words in two Enters (open, submit). The guard mirrors
+    /// `submit`'s own answerable test, and deep links keep
+    /// [`Self::open_detail_on`], where the keys read instead of compose.
+    pub(super) fn open_detail_to_answer(&mut self, id: &str) {
+        self.open_detail_on(id);
+        let free = self.question_detail.as_ref().is_some_and(|d| {
+            let q = d.item();
+            q.state == "open" && !q.settled && q.options.is_empty() && q.kind != "pin"
+        });
+        if free {
+            if let Some(d) = self.question_detail.as_mut() {
+                d.free = Some(String::new());
+            }
         }
     }
 
@@ -2011,8 +2042,8 @@ mod tests {
         q.options = vec![];
         let mut v = view_with_agents(vec![]);
         v.questions_fold = Some(fold_with(vec![q]));
-        v.open_detail_on("q-p");
-        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        // The queue's answer open pre-arms the field: two Enters total.
+        v.open_detail_to_answer("q-p");
         assert!(v.question_detail.as_ref().unwrap().free.is_some());
         detail_keys(&mut v, b"do it yourself", &mut Vec::new())
             .await
@@ -2025,6 +2056,44 @@ mod tests {
                 crate::needs_overlay::AnswerPick::Words("do it yourself".into())
             ))
         );
+
+        // The guard's withhold arms: an options row keeps the field closed
+        // for j/k selection, a pin keeps Enter as Done, and a row that is
+        // no longer open never pre-arms.
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![item("q-1", true)]));
+        v.open_detail_to_answer("q-1");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        let mut q = item("q-pin", true);
+        q.kind = "pin".into();
+        q.options = vec![];
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![q]));
+        v.open_detail_to_answer("q-pin");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert_eq!(
+            v.question_action,
+            Some(("q-pin".into(), crate::needs_overlay::AnswerPick::Done))
+        );
+        let mut done = item("q-done", true);
+        done.options = vec![];
+        done.state = "answered".into();
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![done]));
+        v.open_detail_to_answer("q-done");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+
+        // A deep link keeps the plain open: the field stays closed and
+        // detail Enter still opens it on an option-less row (OpenFree).
+        let mut q = item("q-link", true);
+        q.options = vec![];
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![q]));
+        v.open_detail_on("q-link");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert!(v.question_detail.as_ref().unwrap().free.is_some());
 
         let mut q = item("q-pin", true);
         q.kind = "pin".into();

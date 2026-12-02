@@ -72,20 +72,8 @@ fn stage_or_skip(stage: impl FnOnce() -> Result<(), String>) -> (bool, Option<St
 }
 
 #[cfg(test)]
-mod stage_gate_tests {
-    use super::*;
-
-    /// The swept python writeahead guard: a refused stage holds the live lane
-    /// closed and names the skip, so an inject can never confirm into an id
-    /// with no staged row and the receipt carries why. The durable floor
-    /// carrying the unstaged message is the demote path the goldens pin.
-    #[test]
-    fn the_failed_stage_holds_the_live_lane_closed() {
-        let (staged, reason) = stage_or_skip(|| Err("bus lock timeout".to_string()));
-        assert!(!staged, "a failed stage must not open the live lane");
-        assert_eq!(reason.as_deref(), Some("stage-failed"));
-    }
-}
+#[path = "stage_gate_tests.rs"]
+mod stage_gate_tests;
 
 /// The audit row naming the lane actually
 /// injected into.
@@ -541,58 +529,65 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         lanes.push("self-send".to_string());
     } else if staged && args.resolved.is_some() {
         let resolved = args.resolved.as_ref().expect("checked");
-        let lane_harness = resolved.agent.clone();
-        let keeper_recipient = crate::harness_capabilities::HarnessContract::packaged()
-            .ok()
-            .and_then(|c| c.thread_lane(&lane_harness).ok())
-            .map(|lane| lane == "keeper")
-            .unwrap_or(false);
-        let keeper_thread_row = keeper_recipient && row_hosts_keeper_thread(&resolved.session_id);
-        if provider.as_deref().map(Harness::parse) == Some(Harness::Claude) {
-            let mut reasons = Vec::new();
-            lane_state = mail_inject_claude(
-                &resolved.session_id,
-                &wrapped,
-                Some(&mut reasons),
-                None,
-                args.steer,
-            );
-            injected = lane_state.reached();
-            if !injected && !reasons.is_empty() {
-                live_reason = Some(reasons.join(";"));
+        match resolve_pane_entry(Some(resolved), Some(&recipient), args.token) {
+            Some(entry) if str_field(&entry, "status") == "live" => {
+                // The send engine's target-shaped ladder: the registry row
+                // picks the lane, so a reply reaches a live session by the
+                // same rungs a send does. The row decides; the sender's
+                // provider names nothing here. A stale pane ref can no
+                // longer type into an unrelated pane: the ladder gates the
+                // pane lane on the row's live mux object itself.
+                match fno_mail::turn::TurnText::parse(&wrapped) {
+                    Ok(turn) => {
+                        let mut reasons: Vec<String> = Vec::new();
+                        let (state, _fallback) = deliver_live_lane(
+                            &entry,
+                            &turn,
+                            &sender,
+                            None,
+                            &mut reasons,
+                            "unknown",
+                            args.steer,
+                        );
+                        lane_state = state;
+                        injected = lane_state.reached();
+                        if !injected && !reasons.is_empty() {
+                            live_reason = Some(reasons.join(";"));
+                        }
+                    }
+                    // A refused parse skips live; the demotion below runs.
+                    Err(_) => live_reason = Some("turn-parse-failed".to_string()),
+                }
             }
-        } else if provider.as_deref().map(Harness::parse) == Some(Harness::Codex) {
-            let mut reasons = Vec::new();
-            lane_state =
-                mail_inject_codex(&resolved.session_id, &wrapped, Some(&mut reasons), None);
-            injected = lane_state.reached();
-            if !injected && !reasons.is_empty() {
-                live_reason = Some(reasons.join(";"));
-            }
-        } else if keeper_thread_row {
-            let mut reasons = Vec::new();
-            lane_state = mail_inject_keeper(
-                &resolved.session_id,
-                &wrapped,
-                &lane_harness,
-                Some(&mut reasons),
-            );
-            injected = lane_state.reached();
-            if !injected && !reasons.is_empty() {
-                live_reason = Some(reasons.join(";"));
-            }
-        }
-        if !injected && !keeper_thread_row {
-            // A send addressed by session id never consults the roster... but a
-            // MUX-hosted session of any provider would demote to durable with a
-            // live pane right there. Gate on live status like the registered
-            // path does: an exited row keeps its mux ref, and pane ids are
-            // reused across a mux restart, so sending on a stale ref types
-            // into an unrelated pane.
-            if let Some(entry) = resolve_pane_entry(Some(resolved), Some(&recipient), args.token) {
-                if str_field(&entry, "status") == "live" {
-                    lane_state = mail_inject_pane(&entry, &wrapped, None);
+            _ => {
+                // No live registry row (the hit resolved off transcripts,
+                // roster, daemon or graph alone): keep the direct session-id
+                // inject for claude and codex only. The keeper lane needs a
+                // row's keeper socket, which a rowless hit by definition
+                // lacks, and a paneless keeper attempt refuses - so any
+                // other harness here has no live rung and demotes, exactly
+                // as this arm did before the shared ladder landed.
+                if provider.as_deref().map(Harness::parse) == Some(Harness::Claude) {
+                    let mut reasons = Vec::new();
+                    lane_state = mail_inject_claude(
+                        &resolved.session_id,
+                        &wrapped,
+                        Some(&mut reasons),
+                        None,
+                        args.steer,
+                    );
                     injected = lane_state.reached();
+                    if !injected && !reasons.is_empty() {
+                        live_reason = Some(reasons.join(";"));
+                    }
+                } else if provider.as_deref().map(Harness::parse) == Some(Harness::Codex) {
+                    let mut reasons = Vec::new();
+                    lane_state =
+                        mail_inject_codex(&resolved.session_id, &wrapped, Some(&mut reasons), None);
+                    injected = lane_state.reached();
+                    if !injected && !reasons.is_empty() {
+                        live_reason = Some(reasons.join(";"));
+                    }
                 }
             }
         }
@@ -781,6 +776,13 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         }
     }
     if !bus_only && !self_send {
+        // The terminal live-leg reason decides the live-drain receipt: an
+        // unconfirmed inject holds, a refusal fails the send honestly.
+        let failed_reason = if lane_state.reached() {
+            None
+        } else {
+            lane_state.reason().or(live_reason.as_deref())
+        };
         if !report_landing(
             &msg_id,
             &recipient,
@@ -788,6 +790,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
             to_harness.as_deref().or(provider.as_deref()),
             to_session.as_deref(),
             Some(owner),
+            failed_reason,
         ) {
             return Err(NOT_LANDED_EXIT);
         }
@@ -1020,40 +1023,8 @@ pub(super) fn demotion_door_args(
 }
 
 #[cfg(test)]
-mod project_demotion_tests {
-    use super::*;
-
-    /// Python test_cli_send_to_project_carries_the_lock_timeout_reason: the
-    /// anycast lane reaches the same demotion door as the by-name lane, so a
-    /// cause pinned on one path only is pinned on neither - the reason the
-    /// dispatch reports must reach the receipt, verbatim.
-    #[test]
-    fn the_lock_timeout_reason_rides_the_demotion_door() {
-        let result = DispatchSendResult {
-            msg_id: "msg-lock01".to_string(),
-            delivery: "durable".to_string(),
-            reason: Some(LOCK_TIMEOUT_REASON.to_string()),
-            durable_owner: None,
-            to: Some("alpha".to_string()),
-            to_harness: None,
-            to_session: None,
-            state: DeliveryState::Queued,
-            fallback_receipt: None,
-        };
-        let door = demotion_door_args(&result, "projA", None);
-        let pos = door
-            .iter()
-            .position(|a| a == "--reason")
-            .expect("the reason rides the door");
-        assert_eq!(door[pos + 1], LOCK_TIMEOUT_REASON);
-        let target = door
-            .iter()
-            .position(|a| a == "--target")
-            .map(|p| door[p + 1].clone())
-            .expect("the peer names the receipt");
-        assert_eq!(target, "alpha");
-    }
-}
+#[path = "project_demotion_tests.rs"]
+mod project_demotion_tests;
 
 // ---------------------------------------------------------------------------
 // The kind lane (cli.py cmd_send's --kind branch twin)
@@ -1296,13 +1267,13 @@ pub(super) fn job_lane_send(
     let wrapped = turn.as_str();
     let provider = job.harness.clone().unwrap_or_else(|| "claude".to_string());
     let mut reasons: Vec<String> = Vec::new();
-    // A job holder's claude lane is control.sock, which parks on a new line,
-    // so the child types the one-line turn a running session absorbs.
+    // A job holder's claude lane is control.sock. The non-submitting LF
+    // keeps the header on its own line, and a mid-turn session absorbs it
+    // (measured on claude 2.1.325: `absorbed_mid_turn` in 1.4 s).
     let state = if provider.as_harness() == Harness::Codex {
         mail_inject_codex(&session_id, wrapped, Some(&mut reasons), None)
     } else {
-        // `--steer`: the child types the whole turn as one line.
-        mail_inject_claude(&session_id, wrapped, Some(&mut reasons), None, true)
+        mail_inject_claude(&session_id, wrapped, Some(&mut reasons), None, false)
     };
     crate::mail_receipt::record(&msg_id, &state, &sender, &recipient);
     let injected = state.reached();
@@ -1598,6 +1569,7 @@ pub(super) fn run_dispatch_then_name_lane(
                     result.to_harness.as_deref(),
                     result.to_session.as_deref(),
                     result.durable_owner.as_deref(),
+                    result.reason.as_deref(),
                 )
             {
                 return NOT_LANDED_EXIT;

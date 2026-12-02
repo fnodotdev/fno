@@ -9,7 +9,10 @@
 #   RULE   A = a hand-built `<root>/.fno/<state file>` path.
 #          B = a zero-argument lru_cache/cache over a reader that resolves a
 #              state root (R5).
+#          C = a Rust join of a name onto a state root that
+#              docs/state-root-layout.tsv carries no row for.
 #   key    rule A: the state filename. rule B: the function name.
+#          rule C: the joined name's first segment.
 #   owner  the node that owns draining it, or `unowned`.
 # The key is (RULE, path, key) and deliberately carries NO line number: a line
 # number moves on every unrelated edit above it, so a line-keyed baseline
@@ -84,3 +87,37 @@ A	crates/fno-agent/src/runtime/state/cli.rs	target-state.md	unowned	the state do
 A	crates/fno/src/events/event_emit.rs	events.jsonl	unowned	the native event emitter appends the project journal its deleted Python twin wrote; no crate journal resolver exists yet, so the hand-built join stays a declared root until one lands.
 A	crates/fno/src/events/event_emit.rs	target-state.md	unowned	the protocol-envelope stamp reads the session manifest at the cwd, ported verbatim from the deleted Python emitter; target-state.md has NO resolver today (STATE_FILES records resolver=None).
 A	crates/fno/src/events/event_gate.rs	events.jsonl	unowned	the gate-escape reader names the project journal its deleted Python twin read; drains when a crate journal resolver lands.
+C	crates/fno-agent/src/runtime/attention_arm.rs	answered.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_arm.rs	questions.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_chat/mod.rs	chat.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_http.rs	deliveries.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_http.rs	sink-health.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_reply.rs	replies.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/codex_fake_daemon.rs	app-server.pid	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/event_rules.rs	judge.jsonl	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/harness_reader.rs	probe-nonce	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/mcp/sidecar.rs	sidecar-state.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/mcp/sidecar.rs	sidecar.sock	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/observer/isolation.rs	memory	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+A	crates/fno-agent/src/runtime/hook/front/post_tool.rs	target-state.md	unowned	the claim-heartbeat leg keeps the legacy checkout fallback its script read beside state_path::resolve; target-state.md has no resolver, as for hook/stop.rs above.
+A	crates/fno-agent/src/runtime/hook/front/stop.rs	events.jsonl	unowned	the context-nudge leg appends to the repo-root journal its script wrote, so old and new sessions in one fleet write one journal; drains with the Rust journal sites.
+A	crates/fno-agent/src/runtime/hook/front/user_prompt.rs	events.jsonl	unowned	the born-with-why leg reads the repo-root journal and its .think-offer-cursor beside it, the layout its script read; drains with the Rust journal sites.
+A	crates/fno-agent/src/backlog/announce_tests.rs	messages.jsonl	unowned	test fixture hand-builds messages.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/backlog/drift_emit_tests.rs	target-state.md	unowned	read_state_frontmatter reads a plan's target-state.md for the session-satisfied emit (the Python twin's reader, ported). No resolver today; drains when a manifest resolver lands; site moved verbatim from crates/fno-agent/src/backlog/drift_emit.rs by the package-size test motion.
+A	crates/fno-agent/src/backlog/question_intake_tests.rs	events.jsonl	ask-port	Fallback when the request carries no journal_path; the shim always passes paths.project_log("events.jsonl"). Drains with the ask-port PR: the fallback moves to state_path::resolve when a Rust caller appears; site moved verbatim from crates/fno-agent/src/backlog/question_intake.rs by the package-size test motion.
+A	crates/fno-agent/src/backlog/wave_ready_tests.rs	target-state.md	unowned	test fixture hand-builds target-state.md; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/backlog/worked_tests.rs	target-state.md	unowned	the worked port moved the Python recovery._node_id_from_worktree manifest read verbatim (cwd join in recovery.py:676). No resolver today, the same gap birth.rs carries; drains when a manifest resolver lands; site moved verbatim from crates/fno-agent/src/backlog/worked.rs by the package-size test motion.
+A	crates/fno-agent/src/gate/finalize_tests.rs	events.jsonl	unowned	surviving Rust ProjectJournalPath site; owns draining these and carries a standing warning against re-adding the events pin here; site moved verbatim from crates/fno-agent/src/gate/finalize.rs by the package-size test motion.
+A	crates/fno-agent/src/numbers_migrate_apply_tests.rs	events.jsonl	unowned	test fixture hand-builds events.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/paths_tests.rs	registry.json	unowned	test fixture hand-builds registry.json; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/paths_tests.rs	events.jsonl	unowned	test fixture hand-builds events.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/arm_repair_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/claims_release_stopped_tests.rs	events.jsonl	unowned	test fixture hand-builds events.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/ledger_register_tests.rs	events.jsonl	unowned	the ledger_updated gate event's project-journal append (the held-root join from the entry's recorded root_path its Python twin carried); drains with a held-root Rust resolver for the project journal; site moved verbatim from crates/fno-agent/src/runtime/ledger_register.rs by the package-size test motion.
+A	crates/fno-agent/src/runtime/registry_guard_tests.rs	registry.json	unowned	test fixture hand-builds registry.json; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/stuck_work_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/worktree_reapable_tests.rs	target-state.md	unowned	the done-node arm reads ANOTHER worktree's manifest by name (same class as manifest_lookup.rs beside this line); target-state.md has NO resolver today, so this site drains when that resolver lands; site moved verbatim from crates/fno-agent/src/runtime/worktree_reapable.rs by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_compose_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_gate_command_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_gate_tests.rs	claims	unowned	call the resolver STATE_FILES names for this file; site moved verbatim from crates/fno-agent/src/spawn/spawn_gate.rs by the package-size test motion.

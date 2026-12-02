@@ -52,6 +52,109 @@ pub(crate) fn process_admission_gate() -> Result<(), Refusal> {
     }
 }
 
+/// The answering side of an `ask --answer` call, resolved once at the
+/// dispatch boundary so the answer doors take it as a parameter and tests
+/// build it directly. The grant admits on positive proof only: `human_proof`
+/// holds when [`crate::claims::attended_human_proof`] passes, and absence of
+/// agent markers is not proof, because an agent that stripped its markers
+/// reads the same as a user shell.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AnswerCaller {
+    /// Some for a caller carrying a worker marker (FNO_AGENT_SELF, or the
+    /// claude thread markers `gate_agent_origin` reads when the supervisor
+    /// stripped the name); the value is the row or session name.
+    pub(crate) agent_name: Option<String>,
+    /// The attended-human proof: no harness in this call's ancestry and
+    /// stdin is a terminal.
+    pub(crate) human_proof: bool,
+}
+
+impl AnswerCaller {
+    /// Test-only constructors: production resolves the caller once at the
+    /// dispatch boundary with [`AnswerCaller::from_env`].
+    #[cfg(test)]
+    pub(crate) fn agent(name: &str) -> Self {
+        Self {
+            agent_name: Some(name.to_string()),
+            human_proof: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn human() -> Self {
+        Self {
+            agent_name: None,
+            human_proof: true,
+        }
+    }
+
+    /// Neither a worker marker nor human proof: the grant refuses it.
+    #[cfg(test)]
+    pub(crate) fn unproven() -> Self {
+        Self {
+            agent_name: None,
+            human_proof: false,
+        }
+    }
+
+    pub(crate) fn from_env() -> Self {
+        let agent_name = std::env::var_os("FNO_AGENT_SELF")
+            .map(|value| value.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                if gate_agent_origin() {
+                    Some(
+                        std::env::var("CLAUDE_CODE_SESSION_ID")
+                            .ok()
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| "claude-thread-worker".to_string()),
+                    )
+                } else {
+                    None
+                }
+            });
+        let human_proof = agent_name.is_none() && crate::claims::attended_human_proof().is_ok();
+        Self {
+            agent_name,
+            human_proof,
+        }
+    }
+
+    /// The stamp the answered event records: the worker row name for a
+    /// worker, `user` only on the positive proof, else `unknown`.
+    pub(crate) fn stamp(&self) -> String {
+        if let Some(name) = &self.agent_name {
+            return name.clone();
+        }
+        if self.human_proof {
+            return "user".to_string();
+        }
+        "unknown".to_string()
+    }
+
+    /// The refusal for a caller without the human proof asking an answer
+    /// door to grant. None when the caller carries the positive human proof
+    /// or the answer denies: deny is the conservative direction, and the
+    /// proven caller is the user's own typed command.
+    pub(crate) fn allow_refusal(&self, answer: &str) -> Option<String> {
+        if !answer_grants(answer) || self.human_proof {
+            return None;
+        }
+        Some(format!(
+            "ask --answer: only the user at their terminal grants a permission answer (caller: {}, refused answer: {}); a person answers it at the owning session",
+            self.stamp(),
+            answer,
+        ))
+    }
+}
+
+/// True when the answer grants. The contract's vocabulary is allow_once,
+/// allow_always, deny, matched exact; the lowercased allow prefix is the
+/// grant class, so casing cannot dodge the door.
+pub(crate) fn answer_grants(answer: &str) -> bool {
+    answer.to_ascii_lowercase().starts_with("allow")
+}
+
 /// Fixtures that exercise the agent-fan-out refusal arms carry the worker
 /// identity those arms key on; removed on drop, before the env lock.
 #[cfg(test)]
@@ -69,3 +172,7 @@ impl Drop for AgentSelfFixture {
         std::env::remove_var("FNO_AGENT_SELF");
     }
 }
+
+#[cfg(test)]
+#[path = "answer_caller_tests.rs"]
+mod answer_caller_tests;

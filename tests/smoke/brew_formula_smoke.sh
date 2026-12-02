@@ -122,7 +122,7 @@ need_grep "tarball-url"   'url "https://github\.com/[^"]*fno-agent-macos-x64\.ta
 need_grep "arm-url"       'fno-agent-macos-arm64\.tar\.gz' "pins the arm tarball in the on_macos arm block"
 need_grep "no-python-dep" 'depends_on :macos' "declares macOS only (no Python dependency)"
 need_grep "libexec-install" 'libexec\.install "fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"' \
-  "installs the tarball's four binaries into libexec"
+  "installs the tarball's binaries into libexec"
 need_grep "symlink"       'bin\.install_symlink +libexec/"fno-agent"' \
   "symlinks the agent binaries onto the keg bin (Locked Decision 4)"
 need_grep "frontdoor"     'bin\.install_symlink +libexec/"fno"' \
@@ -231,7 +231,7 @@ RUBY
 
   KEGBIN="$(brew --prefix 2>/dev/null)/bin"
 
-  # --- check 5: all four executables resolve under the keg bin ---
+  # --- check 5: all four core executables resolve under the keg bin ---
   for b in fno fno-agent fno-agent-daemon fno-agent-worker; do
     if [ -x "$KEGBIN/$b" ]; then pass "binary:$b" "present + executable on the keg bin"
     else miss "binary:$b" "absent (the explicit symlink must surface the tarball's binaries)"; fi

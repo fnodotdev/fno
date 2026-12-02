@@ -13,6 +13,9 @@ use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
+use fno_agent::spawn::pane_origin::{
+    apply_pane_origin_default, caller_pane_id, seatable_caller_pane,
+};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -143,6 +146,15 @@ fn main() {
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno_agent::debug_log::enabled() {
+        let joined = args.join(" ");
+        let path = fno_agent::state_layout::home_of(AgentsHome::from_env().root(), "logs")
+            .join("debug.log");
+        fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
+    }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -152,6 +164,16 @@ fn main() {
     run_evals_and_watch_doors(&args);
     // A spawn is admitted in process (spawn_seam) before run() parses it.
     let mut spawn_timing = fno_agent::spawn_seam::SpawnTiming::for_spawn(&args);
+    // The schedule arm answers before admission: a trigger flag or an
+    // action like --list-scheduled carries its own grammar, and the strict
+    // admission would demand a spawn name no such request carries.
+    if args.first().map(String::as_str) == Some("spawn") {
+        let home = AgentsHome::from_env();
+        let rest = args.get(1..).unwrap_or(&[]);
+        if let Some(code) = fno_agent::spawn::spawn_schedule::front_door(&home, rest) {
+            fno_agent::usage_events::exit_cli(code);
+        }
+    }
     let args = match fno_agent::spawn_seam::admit_spawn(args) {
         Ok(args) => args,
         Err(code) => fno_agent::usage_events::exit_cli(code),
@@ -271,6 +293,12 @@ fn run_transport_doors(args: &[String]) {
     if args.first().map(String::as_str) == Some("harness-roster") {
         fno_agent::usage_events::exit_cli(fno_agent::harness_roster::run_harness_roster(
             &args[1..],
+        ));
+    }
+    // `user-hours`: refusal-or-ok JSON read of `[user.working_hours]`.
+    if args.first().map(String::as_str) == Some("user-hours") {
+        fno_agent::usage_events::exit_cli(fno_agent::agents_config::run_user_hours(
+            args.get(1..).unwrap_or_default(),
         ));
     }
     // `terminals`: the delivered-terminal vocabulary JSON read; Python's
@@ -1144,6 +1172,7 @@ fn hold_daemon_spawn_gate(
                 flags: daemon_gate_flags,
                 seed: daemon_gate_seed.clone(),
                 route_provider: daemon_gate_route_provider.clone(),
+                node: fno_agent::spawn_gate::gate_node_from_params(params),
                 ..fno_agent::spawn_promote::gate_input(lease.promotion.as_ref())
             },
         );
@@ -1483,9 +1512,7 @@ fn place_thread_portal_after_spawn(params: &Value, name: &str) -> Result<(), Str
         }
     }
     if from_current {
-        let fno_pane = std::env::var("FNO_PANE")
-            .ok()
-            .and_then(|s| s.trim().trim_start_matches('%').parse::<u64>().ok());
+        let fno_pane = caller_pane_id();
         match fno_pane {
             Some(pane) => {
                 args.push("--at".to_string());
@@ -1608,7 +1635,7 @@ fn client_spawn(
     )?;
     if seed.sandboxed {
         if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, &seed.cwd) {
-            eprintln!("fno-agent spawn: [sandbox] devcontainer refused: {reason}");
+            eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
             if let Some(g) = gate_guard.as_mut() {
                 g.release();
             }
@@ -1633,6 +1660,7 @@ fn client_spawn(
             &harness_args,
             route.as_ref(),
             sandbox_settings.as_deref(),
+            params.pointer("/role").and_then(Value::as_str),
         ),
         output_format: output_format.as_deref(),
     };
@@ -1926,8 +1954,9 @@ fn spawn_worker_cwd(params: &Value, substrate: &str) -> Result<(std::path::PathB
         return Ok((std::path::PathBuf::new(), false));
     }
     let caller = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // An explicit --cwd (or the node's worktree, spawn_bare's render)
-    // wins over the node row's recorded checkout, as on the daemon path.
+    // An explicit --cwd (or spawn_bare's render answer: the node's worktree,
+    // or the project checkout for a tree the render found fresh) wins over
+    // the node row's recorded checkout, as on the daemon path.
     let node_cwd = match params.get("cwd") {
         Some(_) => Ok(None),
         None => fno_agent::spawn_cwd::node_cwd_or_refuse(params, &caller),
@@ -2010,6 +2039,7 @@ fn run_spawn_gate(
                 flags,
                 seed: fno_agent::spawn_phase::params_seed(&params),
                 route_provider: fno_agent::claude_adopt::gate_route_provider(&params),
+                node: fno_agent::spawn_gate::gate_node_from_params(&params),
                 account: params
                     .get("account")
                     .and_then(Value::as_str)
@@ -2047,6 +2077,7 @@ fn spawn_claude_flags<'a>(
     harness_args: &'a [String],
     route: Option<&'a fno_agent::spawn_route::Route>,
     settings: Option<&'a str>,
+    role: Option<&'a str>,
 ) -> fno_agent::claude_ask::HarnessFlags<'a> {
     fno_agent::claude_ask::HarnessFlags {
         add_dir: None,
@@ -2061,6 +2092,7 @@ fn spawn_claude_flags<'a>(
             settings: &r.settings,
         }),
         settings,
+        role,
     }
 }
 
@@ -2454,9 +2486,10 @@ fn launch_codex_headless(call: &SpawnCall<'_>) -> Option<i32> {
         false,
         call.timeout,
         None,
-        None,
+        call.route.and_then(|r| r.effort.as_deref()),
         None,
         call.harness_args,
+        call.route.and_then(|r| r.codex.as_ref()),
     );
     if let Some(receipt) = daemon_receipt.as_ref() {
         fno_agent::codex_ask::append_daemon_receipt(&mut outcome, receipt);
@@ -3074,237 +3107,15 @@ fn reap_plan(only_done: bool) -> ReapPlan {
     }
 }
 
+// src/bin/*.rs files are bin targets, so the siblings live under tests/ to
+// stay undiscovered.
 #[cfg(test)]
-mod reap_tests {
-    use super::*;
-
-    /// The scope contract the merge hold names: a scoped `--done` run runs
-    /// the done/eval pass alone. The unscoped run keeps both sidelines.
-    #[test]
-    fn a_done_scoped_reap_runs_neither_sideline_sweep() {
-        let plan = reap_plan(true);
-        assert!(!plan.teams, "a scoped run never sweeps teams");
-        assert!(!plan.mux_tabs, "a scoped run never sweeps mux tabs");
-        let plain = reap_plan(false);
-        assert!(plain.teams && plain.mux_tabs, "the unscoped run keeps both");
-    }
-}
+#[path = "tests/reap_tests.rs"]
+mod reap_tests;
 
 #[cfg(test)]
-mod spawn_parse_tests {
-    use super::*;
-
-    /// The bare hand-off (`spawn --promote <scope> --hand-off`, no `--name`)
-    /// parses without a name: the seam skips the mint for a hand-off on
-    /// purpose, and the settle draw fills the name at plan. Every other
-    /// nameless spawn still demands a name at the parse.
-    #[test]
-    fn a_bare_hand_off_parses_without_a_name() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off", "--print"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (method, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(method, "agent.spawn");
-        assert!(params.get("name").is_none(), "the draw owns the name");
-        assert_eq!(params["promote"], serde_json::json!(["alpha"]));
-        assert_eq!(params["hand_off"], serde_json::json!(true));
-    }
-
-    #[test]
-    fn a_dry_run_flag_parses_into_the_spawn_params() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off", "--dry-run"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert!(params
-            .as_object()
-            .is_some_and(|m| m.contains_key("dry_run")));
-    }
-
-    /// The equals-form incident: an owned scalar flag reached
-    /// the unowned-passthrough arm (it contains `=`), so `--dry-run=true`
-    /// rode the harness argv and the spawn LAUNCHED - the exact opposite of
-    /// what the caller asked. The equals form must parse like the space form.
-    #[test]
-    fn an_equals_form_dry_run_parses_into_the_spawn_params() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off", "--dry-run=true"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        // The parse only ever inserts true, so presence pins the value.
-        assert!(params
-            .as_object()
-            .is_some_and(|m| m.contains_key("dry_run")));
-        assert!(
-            !params
-                .as_object()
-                .is_some_and(|m| m.contains_key("harness_args")),
-            "the flag must never ride the harness argv"
-        );
-    }
-
-    #[test]
-    fn an_equals_form_false_scalar_parses_as_absent() {
-        let rest: Vec<String> = ["--name", "w", "--dry-run=false", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert!(!params
-            .as_object()
-            .is_some_and(|m| m.contains_key("dry_run")));
-        assert!(!params
-            .as_object()
-            .is_some_and(|m| m.contains_key("harness_args")));
-    }
-
-    #[test]
-    fn an_equals_form_scalar_with_a_non_bool_refuses() {
-        let rest: Vec<String> = ["--name", "w", "--dry-run=maybe", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let err = build_request("spawn", &rest).unwrap_err();
-        assert!(err.contains("true or false"), "got: {err}");
-    }
-
-    #[test]
-    fn an_equals_form_hand_off_parses_into_the_spawn_params() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off=true"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(params["hand_off"], serde_json::json!(true));
-        assert!(!params
-            .as_object()
-            .is_some_and(|m| m.contains_key("harness_args")));
-    }
-
-    /// The unowned-flag law keeps its edge: a foreign equals-form flag still
-    /// rides the harness argv verbatim, and the harness's own scalar pairs
-    /// forward through the harness-args arm.
-    #[test]
-    fn an_unowned_equals_form_flag_still_rides_the_harness_argv() {
-        let rest: Vec<String> = ["--name", "w", "--dangerously-skip-permissions=true", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(
-            params.pointer("/harness_args"),
-            Some(&serde_json::json!(["--dangerously-skip-permissions=true"]))
-        );
-    }
-
-    #[test]
-    fn an_explicit_spawned_by_marks_the_relay_leg() {
-        // The ssh relay's carried parent edge stamps the explicit marker the
-        // placement guard reads; ambient provenance never claims it.
-        let rest: Vec<String> = ["--name", "quinlan@mbp3", "--spawned-by", "s-parent", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(
-            params.get("spawned_by_session"),
-            Some(&serde_json::json!("s-parent"))
-        );
-        assert_eq!(
-            params.get("spawned_by_explicit"),
-            Some(&serde_json::json!(true))
-        );
-    }
-
-    #[test]
-    fn a_nameless_spawn_without_a_hand_off_still_refuses() {
-        let err = build_request("spawn", &[]).unwrap_err();
-        assert_eq!(err, "spawn needs a <name> or --name");
-        let bare_hand_off: Vec<String> = ["--hand-off"].iter().map(|s| s.to_string()).collect();
-        let err = build_request("spawn", &bare_hand_off).unwrap_err();
-        assert_eq!(err, "spawn needs a <name> or --name");
-    }
-
-    #[test]
-    fn unowned_space_form_before_the_prompt_refuses() {
-        // `spawn w --resume abc msg`: --resume in space form, before the
-        // prompt, is the retired passthrough spelling (amends the passthrough
-        // law): it refuses and points at the two legal forms.
-        let rest: Vec<String> = ["w", "--resume", "abc", "msg"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let err = build_request("spawn", &rest).unwrap_err();
-        assert!(
-            err.contains("space form"),
-            "the refusal names the retired spelling: {err}"
-        );
-    }
-
-    #[test]
-    fn a_portal_new_spawn_parses_the_wire_key() {
-        // `--portal new` asks the server for the next free index: the
-        // literal rides `portal_new` so no caller ever computes an index
-        // from a stale render (the portals.md repoint race). An index
-        // still rides `portal`, and a word that is neither refuses with
-        // the thread door's wording. The asserts walk the object's
-        // entries: no string-key read, no slice indexing.
-        let find = |params: &Value, key: &str| {
-            params
-                .as_object()
-                .expect("spawn params are an object")
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| v.clone())
-        };
-        let rest: Vec<String> = ["--name", "kite", "--portal", "new", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(find(&params, "portal_new"), Some(serde_json::json!(true)));
-        assert_eq!(
-            find(&params, "portal"),
-            None,
-            "no index is computed client-side"
-        );
-        let rest: Vec<String> = ["--name", "kite", "--portal", "2", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(find(&params, "portal"), Some(serde_json::json!(2)));
-        let rest: Vec<String> = ["--name", "kite", "--portal", "left", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let err = build_request("spawn", &rest).unwrap_err();
-        assert_eq!(err, "--portal takes an index 0-255 or new");
-    }
-
-    #[test]
-    fn a_portal_new_thread_counts_as_a_named_portal_for_the_gates() {
-        // `--portal new` satisfies the thread lane's portal gates exactly
-        // like an explicit index: legal on the thread lane, a named portal
-        // for the placement flags, refused on the pane lane.
-        let params = serde_json::json!({"portal_new": true});
-        validate_spawn_placement(&params, "bg").expect("new places on the thread lane");
-        validate_spawn_placement(&params, "pane")
-            .expect_err("a portal belongs to the thread lane only");
-        let placed = serde_json::json!({"portal_new": true, "split": "left"});
-        validate_spawn_placement(&placed, "bg")
-            .expect("new names the portal the placement flags need");
-        let bare: serde_json::Value = serde_json::json!({"split": "left"});
-        let err = validate_spawn_placement(&bare, "bg").unwrap_err();
-        assert!(
-            err.contains("--portal"),
-            "a bare thread still refuses without a portal: {err}"
-        );
-    }
-}
+#[path = "tests/spawn_parse_tests.rs"]
+mod spawn_parse_tests;
 
 /// `fno-agent roster-reap`: the roster-side sweep (gap one). Dry-run
 /// by default; `--apply` executes. Takes only --json/--apply.
@@ -3833,9 +3644,9 @@ fn apply_request_axes(
     }
     if let Some(axes) = axes {
         if let Some(v) = &axes.provider {
-            // Spawn never reaches here with a value (scan refuses the axis
-            // tokens up front); the arm stays a named refusal should the
-            // strip ever regress.
+            // Spawn never reaches here with a value (scan skips the axis
+            // tokens; the tombstone above is the real gate); the arm stays a
+            // named refusal should the strip ever regress.
             if KNOWN_PROVIDERS.contains(&v.as_str()) || v == "agy" || "opencode" == v {
                 return Err(format!("{v} is a harness, not a provider; use --harness {v}").into());
             }
@@ -4445,15 +4256,19 @@ fn finish_spawn_request(
     // `thread` and `headless` never touch the daemon's PTY host. An
     // unknown provider keeps today's behavior (the daemon's
     // provider_for_pty errors as before).
-    fno_agent::spawn_bare::settle_substrate(params);
-    let substrate = params
-        .get("substrate")
-        .and_then(Value::as_str)
-        .unwrap_or("pane");
+    let lane_unflagged = !params.contains_key("substrate");
     let pty_capable = params
         .get("provider")
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
+    fno_agent::spawn_bare::settle_substrate(params);
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, || {
+        seatable_caller_pane(&fno_agent::pane_spawn::FsMux)
+    });
+    let substrate = params
+        .get("substrate")
+        .and_then(Value::as_str)
+        .unwrap_or("pane");
     if substrate == "pane" && pty_capable {
         apply_interactive_defaults(params)?;
     }

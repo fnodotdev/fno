@@ -16,6 +16,13 @@ use std::time::Duration;
 /// pattern needs lookaheads (`(?=$|[/-])`) that the regex crate does not
 /// support, including the compact legacy `x` form.
 pub(crate) fn node_ids(head_ref: &str) -> Vec<String> {
+    node_ids_under(head_ref, super::node_ref::sequential_prefix().as_deref())
+}
+
+/// `node_ids` under an explicit mode: `Some("t")` reads `t-12` as an id,
+/// `None` is hex. The seam the tests drive, so the scan answers both modes
+/// regardless of the machine's own config.
+fn node_ids_under(head_ref: &str, seq_prefix: Option<&str>) -> Vec<String> {
     let b = head_ref.as_bytes();
     let mut ids: Vec<String> = Vec::new();
     // Non-overlapping left-to-right scan, exactly like Python's finditer: a
@@ -42,8 +49,9 @@ pub(crate) fn node_ids(head_ref: &str) -> Vec<String> {
             j += 1;
             alnum += 1;
         }
-        let mut matched: Option<(usize, usize)> = None; // (hex_start, hex_end)
-        if j < b.len() && b[j] == b'-' && j - i - 1 <= 7 {
+        let mut matched: Option<(usize, usize)> = None; // (id_start, id_end)
+        let dashed = j < b.len() && matches!(b.get(j), Some(&b'-')) && j - i - 1 <= 7;
+        if dashed {
             // Dashed: prefix ran 1-8 chars, then '-' then 4-8 hex.
             let hex_start = j + 1;
             let mut k = hex_start;
@@ -56,6 +64,31 @@ pub(crate) fn node_ids(head_ref: &str) -> Vec<String> {
             let hex_len = k - hex_start;
             if (4..=8).contains(&hex_len) && (k == b.len() || b[k] == b'-' || b[k] == b'/') {
                 matched = Some((hex_start, k));
+            }
+        }
+        // Sequential mode: the configured prefix + digits (`t-12`), the same
+        // grammar node_ref gates the well-formed id with. The boundary rules
+        // are the hex arm's: the digit run is capped at the grammar's seven,
+        // so `t-1234567` trailed by an eighth digit never reads as an id,
+        // and the tail must end at a delimiter or the string end.
+        if matched.is_none() && dashed {
+            if let Some(seq) = seq_prefix {
+                let num_start = j + 1;
+                let mut k = num_start;
+                while k < b.len()
+                    && k - num_start < 7
+                    && matches!(b.get(k), Some(&c) if c.is_ascii_digit())
+                {
+                    k += 1;
+                }
+                let num_len = k - num_start;
+                if (1..=7).contains(&num_len)
+                    && b.get(num_start) != Some(&b'0')
+                    && (k == b.len() || matches!(b.get(k), Some(&b'-') | Some(&b'/')))
+                    && &head_ref[i..j] == seq
+                {
+                    matched = Some((num_start, k));
+                }
             }
         }
         if matched.is_none() {
@@ -264,118 +297,5 @@ pub(crate) fn owner(short_ref: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn node(id: &str, typ: &str, slug: &str) -> Value {
-        json!({"id": id, "type": typ, "slug": slug})
-    }
-
-    fn feature(id: &str, slug: &str) -> Value {
-        node(id, "feature", slug)
-    }
-
-    // -- the parser -----------------------------------------------------------
-
-    #[test]
-    fn ids_never_match_a_partial_hex_prefix() {
-        assert_eq!(node_ids("feature/x-aaaa-1234"), vec!["x-aaaa".to_string()]);
-        assert_eq!(
-            node_ids("x-5b667-fixes-x-bbbb"),
-            vec!["x-5b667".to_string(), "x-bbbb".to_string()]
-        );
-        // Uppercase is not id body ([0-9a-f], not [0-9a-fA-F]): the hex run
-        // stops at 'E', so "x-cccc" binds and the tail never reads as id.
-        assert_eq!(node_ids("x-cccc-EF12"), vec!["x-cccc".to_string()]);
-        // Dash-less minter shape: prefix + hex as one segment.
-        assert_eq!(node_ids("feature/xbbbb"), vec!["xbbbb".to_string()]);
-        assert_eq!(node_ids("xbbbb-fix"), vec!["xbbbb".to_string()]);
-        assert!(node_ids("main").is_empty());
-    }
-
-    // -- the kind map -----------------------------------------------------------
-
-    // -- the mint ---------------------------------------------------------------
-
-    #[test]
-    fn every_fixture_mint_round_trips_to_its_node() {
-        let fixtures = [
-            feature("x-aaaa", "install-channels-for-the-cli"),
-            feature("x-aaaa", "fix-dead-beef"),
-            feature("x-aaaa", "added-cache"),
-            feature("x-aaaa", "extend-reverse-map-x-bbbb"),
-            feature("x-bbbb", "bug-w3-x-dddd-unified-only"),
-            feature("x-aaaa", "x-aaaa"),
-            feature("x-aaaa", ""),
-            node("x-eeee", "bug", "wrong-close-on-the-board"),
-            node("x-eeee", "chore", "sweep-the-dead-minters"),
-            node("xd863", "feature", "compact-legacy-id"),
-        ];
-        for row in fixtures {
-            let name = mint(&row).unwrap();
-            let id = row["id"].as_str().unwrap();
-            assert_eq!(node_ids(&name), vec![id.to_string()], "for {name}");
-        }
-    }
-
-    // -- accepted + resolve -----------------------------------------------------
-
-    fn git(cwd: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .expect("git ran");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    fn seed_repo() -> (tempfile::TempDir, std::path::PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["config", "user.email", "t@example.com"]);
-        git(&repo, &["config", "user.name", "t"]);
-        std::fs::write(repo.join("f.py"), "x = 1\n").unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-qm", "seed"]);
-        (tmp, repo)
-    }
-
-    fn row_at(repo: &Path) -> Value {
-        json!({"id": "x-eeee", "type": "feature", "slug": "some-work", "cwd": repo})
-    }
-
-    #[test]
-    fn resolve_prefers_local_then_origin_then_the_mint() {
-        let (_tmp, repo) = seed_repo();
-        let row = row_at(&repo);
-        let minted = mint(&row).unwrap();
-        // No refs: the mint.
-        assert_eq!(resolve(&row).unwrap(), minted);
-
-        // A local legacy branch is reused.
-        git(&repo, &["branch", "feature/x-eeee"]);
-        assert_eq!(resolve(&row).unwrap(), "feature/x-eeee");
-
-        // Origin-only counts too; the local branch outranks it.
-        git(
-            &repo,
-            &[
-                "update-ref",
-                "refs/remotes/origin/feature/x-eeee-some-work",
-                "HEAD",
-            ],
-        );
-        assert_eq!(resolve(&row).unwrap(), "feature/x-eeee");
-        git(&repo, &["branch", "-D", "feature/x-eeee"]);
-        assert_eq!(resolve(&row).unwrap(), "feature/x-eeee-some-work");
-    }
-
-    // -- the owner check ----------------------------------------------------------
-}
+#[path = "node_branch_tests.rs"]
+mod tests;

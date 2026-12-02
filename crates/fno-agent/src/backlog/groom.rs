@@ -620,7 +620,7 @@ fn which(name: &str) -> Option<String> {
 fn render_plist(fno_binary: &str, install_path: &str, hour: i64, workdir: Option<&str>) -> String {
     let home = home();
     let home_s = home.display().to_string();
-    let logs = home.join(".fno").join("logs");
+    let logs = crate::state_layout::logs_dir(&home.join(".fno"));
     let esc = refresh::xml_escape;
     PLIST
         .replace("{label}", &esc(&label()))
@@ -677,7 +677,10 @@ fn install_agent(
         .map(String::from)
         .unwrap_or_else(|| refresh::default_agent_path(&fno_binary));
     let state = settings::state_dir().unwrap_or_else(|| home().join(".fno"));
-    let _ = std::fs::create_dir_all(state.join("logs"));
+    let logs = crate::state_layout::logs_dir(&home().join(".fno"));
+    if let Err(e) = std::fs::create_dir_all(&logs) {
+        eprintln!("groom install: could not create {} ({e})", logs.display());
+    }
     // Captured at install time: the scheduled run has no cwd of its own. A
     // refresh passes the installed value so it is not re-resolved against
     // whatever directory the update ran from.
@@ -902,86 +905,5 @@ pub fn run_groom(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_daily_claim_runs_once_and_a_failed_launch_hands_the_day_back() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().display().to_string();
-        let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", &root);
-        let _events = crate::claims::EnvVarGuard::set(
-            "FNO_EVENTS_PATH",
-            &dir.path().join("events.jsonl").display().to_string(),
-        );
-        let _config = crate::claims::EnvVarGuard::set(
-            "FNO_CONFIG",
-            &dir.path().join("absent.toml").display().to_string(),
-        );
-        // The brief reads the store for unproven supersessions.
-        let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &root);
-        let spawned = std::cell::Cell::new(0);
-        let legs = |_: i64| vec![("archive".to_string(), "ok".to_string())];
-        let ok = |_: &str, _: &str, _: &str, _: &str| {
-            spawned.set(spawned.get() + 1);
-            Ok("gr01".to_string())
-        };
-        let launch_fails = |_: &str, _: &str, _: &str, _: &str| {
-            Err(SpawnError::Launch("No such file or directory".into()))
-        };
-        let run = |day: u32, dry_run: bool| GroomRun {
-            cwd: "/tmp",
-            model: MODEL_DEFAULT,
-            day: NaiveDate::from_ymd_opt(2026, 7, day).unwrap(),
-            dry_run,
-            age: AGE_DEFAULT,
-        };
-
-        let dry = groom_pass(&run(19, true), &legs, &ok);
-        assert_eq!(dry["mechanical"]["relatedness"], json!("pending"));
-        assert_eq!(
-            groom_pass(&run(19, false), &legs, &ok)["status"],
-            json!("dispatched")
-        );
-        assert_eq!(
-            groom_pass(&run(19, false), &legs, &ok)["status"],
-            json!("already-ran")
-        );
-        assert_eq!(spawned.get(), 1, "the second run must not spawn");
-
-        let failed = groom_pass(&run(20, false), &legs, &launch_fails);
-        assert_eq!(
-            (failed["status"].clone(), failed["released"].clone()),
-            (json!("failed"), json!(true))
-        );
-        assert_eq!(
-            groom_pass(&run(20, false), &legs, &ok)["status"],
-            json!("dispatched")
-        );
-        assert!(matches!(
-            staleness(Utc::now().timestamp() as f64),
-            Freshness::Ran(_)
-        ));
-        let bin = dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let capture = dir.path().join("origin.json");
-        crate::write_exec_stub(&bin, "fno", &format!(
-            "#!/bin/sh\nprintf '%s' \"$FNO_SPAWN_ORIGIN\" > '{}'\nprintf '%s\\n' '{{\"short_id\":\"groom-test\"}}'\n",
-            capture.display()
-        ));
-        let _bin = crate::claims::EnvVarGuard::set("FNO_BIN", bin.join("fno").to_str().unwrap());
-        assert_eq!(
-            spawn_worker("daily pass", &root, "sonnet", "2026-07-20").unwrap(),
-            "groom-test"
-        );
-        let origin: Value = serde_json::from_slice(&std::fs::read(capture).unwrap())
-            .expect("groom carries explicit daemon provenance");
-        assert_eq!(
-            origin.pointer("/source/arm").and_then(Value::as_str),
-            Some("backlog-groom")
-        );
-    }
-}
+#[path = "groom_tests.rs"]
+mod tests;

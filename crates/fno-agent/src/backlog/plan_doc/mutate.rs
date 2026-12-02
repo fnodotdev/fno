@@ -444,7 +444,11 @@ fn remove_blueprint_sections(body: &str) -> String {
     let mut out = String::new();
     for line in body.split_inclusive('\n') {
         if let Some(heading) = line.strip_prefix("## ") {
-            skip = BLUEPRINT_WRITE_ALLOWLIST.contains(&heading.trim_end());
+            // The record fence holds author records (kill_criteria,
+            // done_probes, consolidation), never a regenerated draft section.
+            let heading = heading.trim_end();
+            skip = BLUEPRINT_WRITE_ALLOWLIST.contains(&heading)
+                && heading != super::records::GATE_SECTION;
             if skip {
                 continue;
             }
@@ -768,9 +772,13 @@ pub(crate) fn draft(arg: &str, mode: &str, rewrite: bool, no_emit: bool, root: &
     };
     // Author-set values win; a default fills only an unset or empty key.
     let fm = &doc.frontmatter;
-    if !truthy(fm.get("kill_criteria")) {
-        fields.insert("kill_criteria", Fm::Raw(DEFAULT_KILL_CRITERIA.into()));
-    }
+    // kill_criteria lives in the `## Gate records` fence; a legacy frontmatter
+    // value still counts as set, so no second copy lands.
+    let lifted = match doc.validation_map() {
+        Ok(m) => m,
+        Err(e) => return (3, format!("## Gate records: {e}")),
+    };
+    let needs_kill = !truthy(lifted.get("kill_criteria"));
     if !truthy(fm.get("execution_mode")) {
         fields.insert("execution_mode", Fm::Scalar("mixed".into()));
     }
@@ -781,12 +789,23 @@ pub(crate) fn draft(arg: &str, mode: &str, rewrite: bool, no_emit: bool, root: &
     if rewrite {
         body = remove_blueprint_sections(&body);
     }
-    let proposed = render(&fields, &append_sections(&body, &sections));
+    let mut full_body = append_sections(&body, &sections);
+    if needs_kill {
+        let block = format!("kill_criteria:\n{DEFAULT_KILL_CRITERIA}");
+        full_body = match super::records::set_blocks(&full_body, &[("kill_criteria", block)]) {
+            Ok(b) => b,
+            Err(e) => return (3, format!("## Gate records: {e}")),
+        };
+    }
+    let proposed = render(&fields, &full_body);
     if let Some(refusal) = schema_refusal(&proposed) {
         return (3, refusal);
     }
     if no_emit {
         return (0, proposed);
+    }
+    if let Some(refused) = crate::plans_path::plan_write_refusal(root, &resolved) {
+        return (1, refused);
     }
     if let Err(refused) = write(&resolved, &proposed) {
         return refused;
@@ -805,7 +824,7 @@ pub(crate) fn draft(arg: &str, mode: &str, rewrite: bool, no_emit: bool, root: &
 /// Promote an enriched draft from design to ready with the compiled-v1
 /// stamp. An unstamped ready doc finalizes to itself (the historical
 /// permissive read); a stamped one must still satisfy its contract.
-pub(crate) fn finalize(arg: &str, no_emit: bool) -> Outcome {
+pub(crate) fn finalize(arg: &str, no_emit: bool, root: &Path) -> Outcome {
     let resolved = match expand(arg).canonicalize() {
         Ok(p) => p,
         Err(e) => return (3, format!("Cannot read {arg}: {e}")),
@@ -869,6 +888,9 @@ pub(crate) fn finalize(arg: &str, no_emit: bool) -> Outcome {
     if no_emit {
         return (0, proposed);
     }
+    if let Some(refused) = crate::plans_path::plan_write_refusal(root, &resolved) {
+        return (1, refused);
+    }
     if let Err(refused) = write(&resolved, &proposed) {
         return refused;
     }
@@ -924,7 +946,7 @@ pub fn run(rest: &[String]) -> i32 {
     };
     let root = crate::paths_cli::repo_root().unwrap_or_else(|| PathBuf::from("."));
     let (code, result) = if finalize_it {
-        finalize(&doc, no_emit)
+        finalize(&doc, no_emit, &root)
     } else {
         draft(&doc, &mode, rewrite, no_emit, &root)
     };
@@ -941,81 +963,5 @@ pub fn run(rest: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DESIGN: &str = "---\nstatus: design\ncreated: 2026-08-01\nnode: x-aaaa\n---\n\n# T\n\n## User Stories\n\n- **US1:** first story\n- US2: second story\n| US3 | table story |\n\n## Open Questions\n\nnone\n\n## References\n\nr\n";
-
-    #[test]
-    fn draft_appends_after_open_questions_and_keeps_design() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("p.md");
-        std::fs::write(&path, DESIGN).unwrap();
-        let (code, out) = draft(
-            path.to_str().unwrap(),
-            "greenfield",
-            false,
-            true,
-            dir.path(),
-        );
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("status: design"));
-        assert!(out.contains("kill_criteria:\n  - name: iteration_ceiling"));
-        let qs = out.find("## Open Questions").unwrap();
-        let es = out.find("## Execution Strategy").unwrap();
-        assert!(qs < es && es < out.find("## References").unwrap());
-        assert!(
-            out.contains("    tasks:\n      - '1.1'\n      - '1.2'\n      - '1.3'\n"),
-            "{out}"
-        );
-        assert!(
-            out.contains("  - id: '1.1'\n    title: first story\n"),
-            "{out}"
-        );
-        // A second draft without rewrite refuses once the doc carries one.
-        std::fs::write(&path, &out).unwrap();
-        assert_eq!(
-            draft(path.to_str().unwrap(), "auto", false, true, dir.path()).0,
-            1
-        );
-    }
-
-    #[test]
-    fn claim_derived_in_progress_drafts_but_a_drafted_one_refuses() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("p.md");
-        std::fs::write(
-            &path,
-            DESIGN.replace("status: design", "status: in_progress"),
-        )
-        .unwrap();
-        assert_eq!(
-            draft(
-                path.to_str().unwrap(),
-                "greenfield",
-                false,
-                true,
-                dir.path()
-            )
-            .0,
-            0
-        );
-        std::fs::write(
-            &path,
-            DESIGN.replace("status: design", "status: in_progress")
-                + "\n## Execution Strategy\n\n```yaml\nwaves: []\n```\n",
-        )
-        .unwrap();
-        assert_eq!(
-            draft(
-                path.to_str().unwrap(),
-                "greenfield",
-                false,
-                true,
-                dir.path()
-            )
-            .0,
-            1
-        );
-    }
-}
+#[path = "mutate_tests.rs"]
+mod tests;

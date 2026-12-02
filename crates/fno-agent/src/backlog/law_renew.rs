@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use crate::decision_index;
 use crate::law_match::{
     all_decision_rows, append_decision, autonomy_ask_gate, chat_may_retire, door_refuse,
-    is_decision_id, is_retraction_row, mint_decision_id, now_iso, resolve_caller, row_id,
-    row_subject, scope_filtered_rows, Caller,
+    is_decision_id, is_retraction_row, now_iso, project_events_journal, queue_ruling,
+    resolve_caller, row_id, row_subject, scope_filtered_rows, Caller,
 };
 
 const RENEW_USAGE: &str =
@@ -90,13 +90,23 @@ pub fn run_renew(argv: &[String]) -> i32 {
         }
     };
     let rows = scope_filtered_rows(rows);
-    let data = match renewed_data(&token, &until, &rows, &caller) {
+    let mut data = match renewed_data(&token, &until, &rows, &caller) {
         Ok(d) => d,
         Err(message) => return door_refuse(&message),
     };
-    let new_id = data["decision_id"].as_str().unwrap_or("").to_string();
+    let minted = match crate::numbers::mint::mint_key() {
+        Ok(key) => key,
+        Err(error) => return door_refuse(&error.to_string()),
+    };
+    if let (Some(map), Some(id)) = (data.as_object_mut(), &minted) {
+        map.insert("decision_id".into(), json!(id));
+    }
     let envelope =
         json!({"ts": now_iso(), "type": "operator_decision", "source": "target", "data": data});
+    let Some(new_id) = minted else {
+        let after = crate::numbers::mint::After::Nothing;
+        return queue_ruling(envelope, project_events_journal(), false, after);
+    };
     if let Err(code) = append_decision(&envelope, &new_id) {
         return code;
     }
@@ -160,7 +170,6 @@ fn renewed_data(
         ));
     }
     let mut data = json!({
-        "decision_id": mint_decision_id(),
         "authority_source": caller.authority,
         "decided_by": caller.decided_by,
         "supersedes": row_id(old),
@@ -184,37 +193,5 @@ fn renewed_data(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn law(id: &str, authority: &str) -> Value {
-        json!({
-            "_event_type": "operator_decision", "decision_id": id, "subject": "quiet-hours",
-            "decision": "No pushes at night", "authority_source": authority,
-            "scope": "project:demo", "strength": "warn", "ts": "2026-09-01T00:00:00Z"
-        })
-    }
-
-    #[test]
-    fn renew_supersedes_the_live_law_with_a_new_end_and_refuses_the_rest() {
-        let chat = Caller::as_authority("chat_attested");
-        let rows = vec![law("d-aaaa0001", "chat_attested")];
-        for token in ["quiet-hours", "d-aaaa0001"] {
-            let data = renewed_data(token, "2026-12-01", &rows, &chat).expect("renews");
-            assert_eq!(data["supersedes"], json!("d-aaaa0001"));
-            assert_eq!(data["until"], json!("2026-12-01"));
-            assert_eq!(data["strength"], json!("warn"));
-            assert_eq!(data["decision"], json!("No pushes at night"));
-        }
-
-        let err = renewed_data("nope", "2026-12-01", &rows, &chat).expect_err("none");
-        assert!(err.contains("no live decision matches"), "{err}");
-
-        let rows = vec![law("d-bbbb0002", "operator")];
-        let err = renewed_data("quiet-hours", "2026-12-01", &rows, &chat).expect_err("superuser");
-        assert!(err.contains("needs superuser authority"), "{err}");
-
-        assert_eq!(parse_until("2026-12-01").as_deref(), Ok("2026-12-01"));
-        assert!(parse_until("soon").is_err());
-    }
-}
+#[path = "law_renew_tests.rs"]
+mod tests;

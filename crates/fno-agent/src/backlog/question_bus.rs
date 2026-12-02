@@ -746,9 +746,13 @@ fn record_to_answer(record: &Value) -> crate::attention_file::FileAnswer {
     crate::attention_file::FileAnswer::Words(data["words"].as_str().unwrap_or_default().to_string())
 }
 
-/// A copy's local id: the origin's id with its host, so a fixed id two
-/// machines both use (`provider-cap:<lane>`) stays two questions here.
+/// A copy's local id. A number is one question on every machine, so it
+/// stands alone. Any other id takes its host, so a fixed id two machines
+/// both use (`provider-cap:<lane>`) stays two questions here.
 pub(crate) fn copy_id(qid: &str, host: &str) -> String {
+    if crate::numbers::is_label_key(qid) {
+        return qid.to_string();
+    }
     format!("{qid}@{host}")
 }
 
@@ -780,6 +784,12 @@ FROM fleet_question WHERE machine_id != ?"
         }
         let remote_climbs: usize = text(5).parse().unwrap_or(0);
         let local_copy = local.asked.get(&id);
+        // A number has no host tail: a peer's row under the number of a
+        // question asked here never amends or closes it.
+        if local_copy.is_some_and(|row| is_own(row, &me.machine)) {
+            seen.insert(id);
+            continue;
+        }
         let stale = local_copy.is_some_and(|copy| climbs(copy) < remote_climbs);
         // A copy whose bytes never landed here retries: one small record
         // read per beat, and it stops once every shot exists locally.
@@ -861,7 +871,8 @@ fn materialize_images(
     if images.is_empty() {
         return 0;
     }
-    let screens = me.root.join("screens");
+    let screens = crate::state_layout::place_dir(&me.root, "screens")
+        .unwrap_or_else(|| me.root.join("screens"));
     if std::fs::create_dir_all(&screens).is_err() {
         return 0;
     }
@@ -907,16 +918,20 @@ WHERE machine_id = ? AND question_id = ? AND seq = ?",
     landed
 }
 
-/// Delete a copy's materialized screenshots: the copy closed, so nothing
-/// here reads its files any more.
+/// Delete a copy's materialized screenshots, in the placed folder and the
+/// legacy one it drains: the copy closed, so nothing here reads its files
+/// any more.
 fn drop_copy_files(me: &Host, copy: &str) {
-    let Ok(entries) = std::fs::read_dir(me.root.join("screens")) else {
-        return;
-    };
     let prefix = format!("{copy}-");
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_file(entry.path());
+    let placed = crate::state_layout::place_dir(&me.root, "screens");
+    for dir in placed.into_iter().chain([me.root.join("screens")]) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -983,131 +998,5 @@ pub fn tick(remote: &Remote) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store_remote::test_primary;
-
-    fn ask(me: &Host, qid: &str) {
-        let event = json!({"ts": "2026-10-27T00:00:00Z", "type": "operator_question",
-            "source": "test", "data": {"question_id": qid, "question": "ship it?", "asker": "w1"}});
-        crate::provider_cap::append_questions_row(&me.index(), &event).unwrap();
-    }
-
-    type Notices = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
-
-    fn machine(id: &str, host: &str, dir: &tempfile::TempDir, notices: &Notices) -> Host {
-        let notices = notices.clone();
-        Host {
-            machine: id.into(),
-            host: host.into(),
-            root: dir.path().into(),
-            home: crate::paths::AgentsHome::at(dir.path().join("agents")),
-            notify: Box::new(move |_, body| {
-                notices.borrow_mut().push(body.to_string());
-                true
-            }),
-        }
-    }
-
-    fn reasons(me: &Host) -> Vec<String> {
-        let closed = fold(&me.index()).closed.into_values();
-        closed
-            .map(|c| c["data"]["reason"].as_str().unwrap_or_default().into())
-            .collect()
-    }
-
-    // One declaration for the bus's two-machine contracts: the CI delta caps
-    // new test declarations.
-    #[test]
-    fn a_question_crosses_machines_and_its_close_follows() {
-        let primary = test_primary::start();
-        let remote = &primary.remote;
-        ensure_schema(remote).unwrap();
-        let (ta, tb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let notices = Notices::default();
-        let a = machine("m-A", "hosta", &ta, &notices);
-        let b = machine("m-B", "hostb", &tb, &notices);
-
-        // B asks; A's beat copies it once, stamped with B's host, beside
-        // A's own question of the same id.
-        ask(&a, "q-1");
-        ask(&b, "q-1");
-        assert_eq!(beat(remote, &b).unwrap().published, 1);
-        let first = beat(remote, &a).unwrap();
-        assert_eq!(
-            (first.copied, first.peer_hosts),
-            (1, vec!["hostb".to_string()])
-        );
-        assert_eq!(
-            beat(remote, &a).unwrap(),
-            Beat {
-                peer_hosts: vec!["hostb".into()],
-                ..Beat::default()
-            }
-        );
-        let copy = fold(&a.index()).asked["q-1@hostb"].clone();
-        assert_eq!(
-            (copy["data"]["host"].as_str(), peer_origin(&copy)),
-            (Some("hostb"), Some("m-B"))
-        );
-
-        // B climbs it; the climbed row replaces the primary record and A's
-        // copy follows.
-        let mut climbed = fold(&b.index()).asked["q-1"].clone();
-        climbed["data"]["via"] = json!([{"holder_name": "tomas", "evidence": "read PR 12"}]);
-        crate::provider_cap::append_questions_row(&b.index(), &climbed).unwrap();
-        assert_eq!(beat(remote, &b).unwrap().published, 1);
-        assert_eq!(beat(remote, &a).unwrap().copied, 1);
-        assert_eq!(climbs(&fold(&a.index()).asked["q-1@hostb"]), 1);
-
-        // B closes it; the close publishes and A's copy follows.
-        let close = json!({"ts": "2026-10-27T00:01:00Z", "type": "operator_question_closed",
-            "source": "test", "data": {"question_id": "q-1", "answer": "yes"}});
-        crate::provider_cap::append_questions_row(&b.index(), &close).unwrap();
-        assert_eq!(beat(remote, &b).unwrap().published, 1);
-        assert_eq!(beat(remote, &a).unwrap().closed, 1);
-        assert_eq!(
-            reasons(&a),
-            vec!["closed on hostb: answered: yes".to_string()]
-        );
-
-        // A copy whose origin row is gone from a clean pull closes as gone.
-        ask(&b, "q-2");
-        beat(remote, &b).unwrap();
-        assert_eq!(beat(remote, &a).unwrap().copied, 1);
-        let db = primary.db.lock().unwrap();
-        db.execute("DELETE FROM fleet_question WHERE question_id = 'q-2'", [])
-            .unwrap();
-        drop(db);
-        assert_eq!(beat(remote, &a).unwrap().closed, 1);
-        assert!(reasons(&a).contains(&"gone from hostb".to_string()));
-    }
-
-    // A primary from before the refusal columns gains them on the next start.
-    #[test]
-    fn ensure_schema_adds_the_refusal_columns_to_an_old_answer_table() {
-        let primary = test_primary::start();
-        primary
-            .db
-            .lock()
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE fleet_question_answer (machine_id TEXT NOT NULL, \
-question_id TEXT NOT NULL, origin_machine TEXT NOT NULL, answer_host TEXT NOT NULL, \
-record TEXT NOT NULL, created_at INTEGER NOT NULL, applied_at INTEGER, \
-PRIMARY KEY (machine_id, question_id))",
-            )
-            .unwrap();
-        ensure_schema(&primary.remote).unwrap();
-        ensure_schema(&primary.remote).unwrap();
-        let reply = primary
-            .remote
-            .execute(
-                "SELECT COUNT(*) FROM pragma_table_info('fleet_question_answer') \
-WHERE name IN ('refused', 'reported_at')",
-                &[],
-            )
-            .unwrap();
-        assert_eq!(reply.rows[0][0], SqlValue::Integer(2));
-    }
-}
+#[path = "question_bus_tests.rs"]
+mod tests;

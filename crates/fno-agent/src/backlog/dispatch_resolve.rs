@@ -196,15 +196,143 @@ pub fn footnote_commands() -> BTreeSet<String> {
     commands
 }
 
-/// Where Claude resolves a BARE skill name: the user root and the project
-/// root (the Python probe's root set, deliberately short).
-fn claude_skill_roots() -> Vec<std::path::PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(Path::new(&home).join(".claude").join("skills"));
+/// The claude plugin table: qualified `plugin:skill` name -> the skill dir
+/// (SKILL.md verified at read time), plus whether the manifest itself was
+/// readable. An unreadable manifest must degrade open (`unverifiable`); a
+/// readable one missing the name is a real negative (`unavailable`).
+#[derive(Default)]
+struct ClaudePluginSkills {
+    skills: BTreeMap<String, std::path::PathBuf>,
+    /// Some once the manifest existed and parsed; None names an absent or
+    /// unreadable one (the degrade-open half).
+    manifest: Option<std::path::PathBuf>,
+}
+
+/// One installed claude plugin's newest install row: the manifest shape the
+/// app reader reads (crates/fno-app/src/skills.rs:118-148), narrowed to the
+/// field the probe needs.
+#[derive(serde::Deserialize, Default)]
+struct InstalledPluginsManifest {
+    #[serde(default)]
+    plugins: BTreeMap<String, Vec<PluginInstallRow>>,
+}
+
+#[derive(serde::Deserialize)]
+struct PluginInstallRow {
+    #[serde(rename = "installPath")]
+    install_path: String,
+}
+
+/// The claude settings keys the probe reads: `enabledPlugins` maps
+/// `plugin@market` to a bool and only an explicit `false` disables one.
+/// The tolerant leaf keeps the whole-file parse alive on a garbage row,
+/// byte-matched to the app reader (crates/fno-app/src/skills.rs:100-116).
+#[derive(serde::Deserialize, Default)]
+struct ClaudeSettingsFile {
+    #[serde(rename = "enabledPlugins", default)]
+    enabled_plugins: BTreeMap<String, serde_json::Value>,
+}
+
+/// The plugins settings.json turns off: only an explicit
+/// `enabledPlugins.<key> == false` counts.
+fn disabled_plugins(settings: &Path) -> Vec<String> {
+    let parsed: ClaudeSettingsFile = std::fs::read_to_string(settings)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    parsed
+        .enabled_plugins
+        .into_iter()
+        .filter(|(_, v)| v.as_bool() == Some(false))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// The claude plugin table, read once per call: `installed_plugins.json`
+/// names each plugin's install rows (newest last, mirroring the app
+/// reader), `settings.json` may turn a plugin off, and a skill counts only
+/// with a SKILL.md on disk.
+fn claude_plugin_skills(home: &Path) -> ClaudePluginSkills {
+    let manifest = home
+        .join(".claude")
+        .join("plugins")
+        .join("installed_plugins.json");
+    let mut table = ClaudePluginSkills::default();
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return table;
+    };
+    let Ok(parsed) = serde_json::from_str::<InstalledPluginsManifest>(&text) else {
+        return table;
+    };
+    table.manifest = Some(manifest);
+    let off = disabled_plugins(&home.join(".claude").join("settings.json"));
+    for (key, installs) in parsed.plugins {
+        if off.contains(&key) {
+            continue;
+        }
+        let plugin = key.split('@').next().unwrap_or(&key);
+        let Some(row) = installs.last() else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(Path::new(&row.install_path).join("skills")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() || !dir.join("SKILL.md").is_file() {
+                continue;
+            }
+            let Some(skill) = dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            table.skills.insert(format!("{plugin}:{skill}"), dir);
+        }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd.join(".claude").join("skills"));
+    table
+}
+
+/// The opencode config dir: `OPENCODE_CONFIG_DIR` moves it (the installer's
+/// own seam, crates/fno-agent/src/spawn/opencode_install.rs:52-62), else
+/// the HOME fallback.
+fn opencode_config_dir(home: Option<&Path>) -> Option<std::path::PathBuf> {
+    std::env::var_os("OPENCODE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".config").join("opencode")))
+}
+
+/// Where each harness resolves a BARE skill name, with HOME, the process
+/// cwd and the opencode config dir injected so tests run without mutating
+/// the environment. An unknown harness names no roots (the probe's
+/// unverifiable arm).
+fn harness_skill_roots_in(
+    harness: &str,
+    home: Option<&Path>,
+    cwd: Option<&Path>,
+    opencode_conf: Option<&Path>,
+) -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    match harness.as_harness() {
+        Harness::Claude => {
+            if let Some(home) = home {
+                roots.push(home.join(".claude").join("skills"));
+            }
+            if let Some(cwd) = cwd {
+                roots.push(cwd.join(".claude").join("skills"));
+            }
+        }
+        Harness::Codex => {
+            if let Some(home) = home {
+                roots.push(home.join(".codex").join("skills"));
+            }
+        }
+        Harness::Opencode => {
+            if let Some(conf) = opencode_conf {
+                roots.push(conf.join("skill"));
+                roots.push(conf.join("skills"));
+            }
+        }
+        Harness::Agy | Harness::Other(_) => {}
     }
     roots
 }
@@ -212,39 +340,85 @@ fn claude_skill_roots() -> Vec<std::path::PathBuf> {
 /// The shared skill-presence probe, byte-matched to the Python resolver's
 /// three outcomes: found -> satisfiable, absent with one root readable ->
 /// unavailable, unanswerable -> unverifiable (degrades rather than bricking
-/// a run). The harness gate lives HERE, so a codex dispatch probing Claude's
-/// roots answers `unverifiable` instead of `unavailable` - the dual this
-/// port collapses (the Python resolver gated on harness; the Rust one
-/// probed every harness).
+/// a run). Roots are per harness now, so a codex dispatch probes codex's
+/// own roots instead of answering `unverifiable` on Claude's.
 pub(crate) fn skill_presence(name: &str, harness: &str, context: &str) -> (&'static str, String) {
-    skill_presence_in(name, harness, context, claude_skill_roots())
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    let open_conf = opencode_config_dir(home.as_deref());
+    let roots = harness_skill_roots_in(
+        harness,
+        home.as_deref(),
+        std::env::current_dir().ok().as_deref(),
+        open_conf.as_deref(),
+    );
+    let plugins = match harness.as_harness() {
+        Harness::Claude => home
+            .as_deref()
+            .map(claude_plugin_skills)
+            .unwrap_or_default(),
+        _ => ClaudePluginSkills::default(),
+    };
+    skill_presence_in(name, harness, context, roots, &plugins)
 }
 
-/// The roots are injected so the absent/unverifiable boundary is testable
-/// without mutating HOME (cargo runs unit tests in parallel).
-pub(crate) fn skill_presence_in(
+/// The roots and the claude plugin table are injected so the
+/// absent/unverifiable boundary is testable without mutating HOME (cargo
+/// runs unit tests in parallel).
+fn skill_presence_in(
     name: &str,
     harness: &str,
     context: &str,
     roots: Vec<std::path::PathBuf>,
+    plugins: &ClaudePluginSkills,
 ) -> (&'static str, String) {
     let proceed = "Proceeding - if the gate does go unmet, run the skill by hand";
-    if harness.as_harness() != Harness::Claude {
-        return (
-            "unverifiable",
-            format!(
-                "needs a resolvable skill; footnote only knows Claude's skill \
-                 roots and this is harness={harness}. {proceed}"
-            ),
-        );
-    }
     if name.contains(':') {
+        if harness.as_harness() != Harness::Claude {
+            return (
+                "unverifiable",
+                format!(
+                    "{} is a plugin-qualified skill; footnote reads the \
+                     plugin layout for claude only and this is harness={harness}. {proceed}",
+                    py_repr(name)
+                ),
+            );
+        }
+        return match plugins.skills.get(name) {
+            Some(dir) => (
+                "satisfiable",
+                format!("plugin skill resolves at {}", dir.display()),
+            ),
+            None => match &plugins.manifest {
+                Some(manifest) => (
+                    "unavailable",
+                    format!(
+                        "plugin skill {} is not in the plugin manifest ({}); \
+                         install it there or change {}",
+                        py_repr(name),
+                        manifest.display(),
+                        context
+                    ),
+                ),
+                None => (
+                    "unverifiable",
+                    format!(
+                        "{} is a plugin-qualified skill; the claude plugin \
+                         manifest is absent or unreadable, so availability \
+                         cannot be verified. {proceed}",
+                        py_repr(name)
+                    ),
+                ),
+            },
+        };
+    }
+    if roots.is_empty() {
         return (
             "unverifiable",
             format!(
-                "{} is a plugin-qualified skill; footnote does not read the \
-                 plugin cache layout, so availability cannot be verified. {proceed}",
-                py_repr(name)
+                "needs a resolvable skill; footnote has no skill roots for \
+                 harness={harness}. {proceed}"
             ),
         );
     }
@@ -286,6 +460,62 @@ pub(crate) fn skill_presence_in(
         ),
     )
 }
+
+/// One skill listing per harness: every skill name the harness can run,
+/// claude plugin skills included (qualified). The plural twin of
+/// `skill_presence` - the probe answers one name, this lists all - and the
+/// read side of the `capability skill-list` door.
+pub(crate) fn skills_for_harness(harness: &str) -> Vec<String> {
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    let open_conf = opencode_config_dir(home.as_deref());
+    let roots = harness_skill_roots_in(
+        harness,
+        home.as_deref(),
+        std::env::current_dir().ok().as_deref(),
+        open_conf.as_deref(),
+    );
+    let plugins = match harness.as_harness() {
+        Harness::Claude => home
+            .as_deref()
+            .map(claude_plugin_skills)
+            .unwrap_or_default(),
+        _ => ClaudePluginSkills::default(),
+    };
+    skills_for_harness_in(&roots, &plugins)
+}
+
+/// The injected-roots seam of `skills_for_harness`.
+fn skills_for_harness_in(
+    roots: &[std::path::PathBuf],
+    plugins: &ClaudePluginSkills,
+) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() || !dir.join("SKILL.md").is_file() {
+                continue;
+            }
+            let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            names.insert(name.to_string());
+        }
+    }
+    for name in plugins.skills.keys() {
+        names.insert(name.clone());
+    }
+    names.into_iter().collect()
+}
+
+#[cfg(test)]
+#[path = "dispatch_resolve_tests.rs"]
+mod tests;
 
 /// The dispatch-command registry's `requires == "skill"` gate: the shared
 /// probe's three outcomes, narrowed to the one the resolver refuses on.

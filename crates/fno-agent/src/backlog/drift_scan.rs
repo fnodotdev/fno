@@ -941,261 +941,8 @@ fn str_field(v: Option<&Value>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn open_node(extra: Value) -> Value {
-        let mut base = json!({"id": "x-aaaa"});
-        if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
-            for (k, v) in e {
-                b.insert(k.clone(), v.clone());
-            }
-        }
-        base
-    }
-
-    fn pr_row(number: i64, head: &str, state: &str) -> Value {
-        json!({
-            "number": number,
-            "state": state,
-            "title": format!("work {number}"),
-            "headRefName": head,
-            "url": format!("https://github.com/o/r/pull/{number}"),
-            "mergedAt": "2026-10-01T00:00:00Z",
-            "body": "Fixes x-aaaa",
-        })
-    }
-
-    #[test]
-    fn a_node_surfaces_as_closed_only_when_every_ref_closed_unmerged() {
-        let state_of = |pr: i64| PrMergeState {
-            number: pr,
-            state: if pr == 7 { "CLOSED" } else { "OPEN" }.into(),
-            url: None,
-            merged_at: None,
-            merge_sha: None,
-            changed_files: Vec::new(),
-            files_truncated: false,
-            body: None,
-        };
-        let node = |extra: Value| {
-            let mut row = json!({
-                "status": "in_review", "pr_number": 7,
-                "pr_url": "https://github.com/o/r/pull/7", "cwd": ".",
-            });
-            if let (Some(r), Some(e)) = (row.as_object_mut(), extra.as_object()) {
-                r.extend(e.clone());
-            }
-            vec![open_node(row)]
-        };
-        let scan = |entries: &[Value]| {
-            scan_merge_drift(entries, None, None, |pr, _, _, _| Ok(state_of(pr)))
-        };
-        let records = scan(&node(json!({})));
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert_eq!(records[0].pr_state, "CLOSED");
-        assert!(!records[0].closeable());
-        // A replacement PR still open keeps the node in_review.
-        let open_extra = json!({"additional_prs": [{"number": 8, "url": null}]});
-        assert!(scan(&node(open_extra)).is_empty());
-        // A deferred node is already off the board's in-flight read.
-        assert!(scan(&node(json!({"status": "deferred"}))).is_empty());
-    }
-
-    #[test]
-    fn a_merged_pr_closes_only_a_node_its_closing_line_names() {
-        // The recorded shape: wave 1 of a multi-wave node merges with no
-        // closing line, and the node must stay open for its later waves.
-        let entries = vec![open_node(json!({
-            "pr_number": 7,
-            "pr_url": "https://github.com/o/r/pull/7",
-            "cwd": ".",
-        }))];
-        let scan_listing = |body: &str| {
-            let mut row = pr_row(7, "feature/x-aaaa", "MERGED");
-            row["body"] = json!(body);
-            let cache = ListingCache::new();
-            cache
-                .rows_for_with("merged", ".", |_| Ok(vec![row.clone()]))
-                .expect("seed merged");
-            cache
-                .rows_for_with("open", ".", |_| Ok(Vec::new()))
-                .expect("seed open");
-            scan_merge_drift(&entries, None, Some(&cache), |_, _, _, _| {
-                panic!("query owed nothing: the listing answered")
-            })
-        };
-        assert!(scan_listing("wave 1 of 2").is_empty());
-        // An approved Retarget hand-off names the new node, not this one.
-        assert!(scan_listing("Fixes x-bbbb\n\nRetarget x-aaaa x-bbbb msg-123456").is_empty());
-        let records = scan_listing("Fixes x-bbbb x-aaaa");
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert!(records[0].closeable());
-
-        let scan_query = |body: &str| {
-            scan_merge_drift(&entries, None, None, |pr, _, _, _| {
-                Ok(PrMergeState {
-                    number: pr,
-                    state: "MERGED".into(),
-                    url: None,
-                    merged_at: None,
-                    merge_sha: None,
-                    changed_files: Vec::new(),
-                    files_truncated: false,
-                    body: Some(body.to_string()),
-                })
-            })
-        };
-        assert!(scan_query("").is_empty());
-        assert_eq!(scan_query("Fixes: x-aaaa").len(), 1);
-
-        // A ref-less node matched by branch name holds to the same rule.
-        let refless = vec![open_node(json!({"cwd": "."}))];
-        let mut row = pr_row(11, "feature/x-aaaa", "MERGED");
-        row["body"] = json!("part 1 of 4");
-        let cache = ListingCache::new();
-        cache
-            .rows_for_with("merged", ".", |_| Ok(vec![row.clone()]))
-            .expect("seed merged");
-        assert!(reverse_map_unstamped(&refless, None, Some(&cache)).is_empty());
-    }
-
-    #[test]
-    fn scan_surfacing_refuses_a_repoless_query() {
-        let entries = vec![open_node(json!({"pr_number": 7}))];
-        let records = scan_merge_drift(&entries, None, None, |_, _, _, _| {
-            Err(PrReadError::new("gh down", "availability"))
-        });
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].pr_state, "UNKNOWN");
-        let error = records[0].error.as_deref().unwrap_or_default();
-        assert!(error.contains("no repo context"), "{error}");
-        assert_eq!(records[0].error_kind.as_deref(), Some("repository_context"));
-        assert!(!records[0].closeable());
-    }
-
-    #[test]
-    fn the_missing_verdict_heal_decision_table() {
-        let no_query = |_: i64, _: Option<&str>, _: Option<&str>, _: bool| {
-            panic!("query owed nothing: no primary-closed read was owed")
-        };
-        // A finished node records the branch-named open PR as a follow-up.
-        let done = json!({
-            "id": "x-aaaa",
-            "completed_at": "2026-09-12T00:00:00Z",
-            "pr_number": 1720,
-            "pr_url": "https://github.com/o/r/pull/1720",
-            "merge_status": "merged",
-        });
-        let heal = heal_for_missing_verdict(&done, 1813, None, ".", &no_query, &mut Vec::new())
-            .expect("done node earns a heal");
-        assert!(heal.followup);
-        assert!(!heal.rebind);
-        assert_eq!(heal.pr_number, 1813);
-        // An open node with no refs fills its primary.
-        let refless = open_node(json!({}));
-        let heal = heal_for_missing_verdict(&refless, 5, None, ".", &no_query, &mut Vec::new())
-            .expect("refless open node earns a fill");
-        assert!(!heal.followup && !heal.rebind);
-        // An open node whose primary closed rebinds.
-        let closed_primary = open_node(json!({
-            "pr_number": 7,
-            "pr_url": "https://github.com/o/r/pull/7",
-        }));
-        let closed_query = |pr: i64,
-                            _: Option<&str>,
-                            _: Option<&str>,
-                            _: bool|
-         -> Result<PrMergeState, PrReadError> {
-            Ok(PrMergeState {
-                number: pr,
-                state: "CLOSED".into(),
-                url: None,
-                merged_at: None,
-                merge_sha: None,
-                changed_files: Vec::new(),
-                files_truncated: false,
-                body: None,
-            })
-        };
-        let heal = heal_for_missing_verdict(
-            &closed_primary,
-            9,
-            None,
-            ".",
-            &closed_query,
-            &mut Vec::new(),
-        )
-        .expect("closed primary earns a rebind");
-        assert!(heal.rebind && !heal.followup);
-        // An open node whose primary is still open earns nothing.
-        let open_query = |pr: i64,
-                          _: Option<&str>,
-                          _: Option<&str>,
-                          _: bool|
-         -> Result<PrMergeState, PrReadError> {
-            Ok(PrMergeState {
-                number: pr,
-                state: "OPEN".into(),
-                url: None,
-                merged_at: None,
-                merge_sha: None,
-                changed_files: Vec::new(),
-                files_truncated: false,
-                body: None,
-            })
-        };
-        assert!(heal_for_missing_verdict(
-            &closed_primary,
-            9,
-            None,
-            ".",
-            &open_query,
-            &mut Vec::new()
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn a_done_node_heals_its_branch_named_open_pr_as_a_followup() {
-        let done = open_node(json!({
-            "completed_at": "2026-09-12T00:00:00Z",
-            "pr_number": 1720,
-            "pr_url": "https://github.com/o/r/pull/1720",
-            "cwd": ".",
-        }));
-        let entries = vec![
-            done,
-            open_node(json!({
-                "id": "x-bbbb",
-                "completed_at": "2026-09-12T00:00:00Z",
-                "cwd": "/nonexistent-dead-cwd",
-            })),
-        ];
-        let mut row = pr_row(1813, "shrink/x-aaaa-cli-net", "");
-        row["body"] = json!("");
-        let cache = ListingCache::new();
-        cache
-            .rows_for_with("open", ".", |_| Ok(vec![row.clone()]))
-            .expect("seed open");
-        let (heals, advisories) =
-            collect_open_binding_heals(&entries, None, Some(&cache), |_, _, _, _| {
-                panic!("query owed nothing: no primary-closed read was owed")
-            });
-        // The dead-cwd candidate is skipped, and the skip is loud.
-        assert!(
-            advisories
-                .iter()
-                .any(|a| a.contains("x-bbbb") && a.contains("cwd")),
-            "{advisories:?}"
-        );
-        assert_eq!(heals.len(), 1, "{heals:?}");
-        assert_eq!(heals[0].node_id, "x-aaaa");
-        assert_eq!(heals[0].pr_number, 1813);
-        assert!(heals[0].followup);
-        assert!(!heals[0].rebind);
-    }
-}
+#[path = "drift_scan_tests.rs"]
+mod tests;
 
 /// One open-PR binding heal: a missing verdict on a node the PR resolves to.
 /// The exact repair a human did by hand with `update pr_number=<n>`, plus
@@ -1412,10 +1159,23 @@ fn primary_closed(
         Ok(state) => state.state == "CLOSED",
         Err(e) => {
             let nid = node.get("id").and_then(Value::as_str).unwrap_or("?");
-            advisories.push(format!(
-                "open-binding rebind: {nid} PR #{number} unreadable ({})",
-                e.message
-            ));
+            if super::merge_evidence::primary_docs_twin_number(node).is_some() {
+                // The twin won the primary slot (the state the 404 hint
+                // once produced): a bare "unreadable" advisory is what
+                // once invited a session to re-point the primary at the
+                // docs PR by hand. Name the state and the sanctioned
+                // repair instead.
+                advisories.push(format!(
+                    "open-binding rebind: {nid}'s primary PR #{number} is \
+                     the docs twin; run `fno backlog reconcile --node {nid} \
+                     --repair-docs-twin` to demote it"
+                ));
+            } else {
+                advisories.push(format!(
+                    "open-binding rebind: {nid} PR #{number} unreadable ({})",
+                    e.message
+                ));
+            }
             false
         }
     }

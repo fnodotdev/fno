@@ -7,11 +7,15 @@
 # commit time is the only moment guaranteed to occur before a kill. The
 # local `update-ref` is offline, atomic, and about a millisecond - it always
 # succeeds, so durability never depends on the network that may be exactly
-# what just killed the worker. Remote mirroring is ON by default for fno
-# worktrees: setup-worktree.sh sets `fno.salvageRemoteMirror true` in each
-# worktree it prepares, and `git config --local --unset fno.salvageRemoteMirror`
-# turns it off (e.g. an air-gapped clone). It runs detached and best effort,
-# and its failure is harmless because the local ref already holds.
+# what just killed the worker.
+#
+# Remote mirroring was removed: the old `fno.salvageRemoteMirror` key was
+# documented as a per-worktree opt-in, but `git config --local` in a
+# worktree writes the clone-common .git/config, so one hand-set key armed
+# every worktree in the clone, and its only push target was origin - the
+# public remote. A commit reaches a remote only through an explicit push;
+# `worktree ensure` still reads salvage refs already on a remote, and the
+# stranded classifier remains the only deliberate recovery push.
 #
 # Deliberately outside refs/heads/: at commit time nothing has classified
 # this work yet, so a commit-time hook must create no branch and no PR. A
@@ -26,12 +30,5 @@ toplevel="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 ref="refs/fno/salvage/$(basename "$toplevel")"
 
 git update-ref "$ref" HEAD || exit 0
-
-# The mirror is default-on for fno worktrees (setup-worktree.sh); a worktree
-# that unset the key stays local-only. When enabled, the mirror stays fully
-# detached so a dead network cannot delay the commit it is meant to protect.
-if [[ "$(git config --local --bool --get fno.salvageRemoteMirror 2>/dev/null)" == "true" ]]; then
-  ( git push --quiet origin "+HEAD:$ref" >/dev/null 2>&1 & disown ) 2>/dev/null
-fi
 
 exit 0

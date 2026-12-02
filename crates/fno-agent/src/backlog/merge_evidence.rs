@@ -192,14 +192,31 @@ impl PrReadError {
     }
 }
 
-/// `owner/repo` parsed from a GitHub PR URL, or None. pr_link's parser IS the
-/// port of the python twin's `_PR_URL_RE`, so the parity pair reuses it
-/// instead of carrying a second, wider parser.
-pub(crate) use super::pr_link::repo_slug_from_url;
+/// The refs a cross-repo bind check answers for: the primary pair first,
+/// then every additional row, deduplicated by number (primary wins),
+/// history rows skipped, docs-noted companion rows dropped. A docs ref
+/// that won the primary slot is not a companion and stays in: the primary
+/// is the broken state the docs-twin repair fixes, never a leniency case.
+pub(crate) fn blocking_pr_refs(node: &Value) -> Vec<(i64, Option<String>)> {
+    node_pr_rows(node, note_is_docs)
+}
 
 /// The `(pr_number, pr_url)` pairs for a node, primary first, de-duplicated
 /// by number (primary wins). The node_pr_refs twin.
 pub(crate) fn node_pr_refs(node: &Value) -> Vec<(i64, Option<String>)> {
+    node_pr_rows(node, |_| false)
+}
+
+/// The shared walk under `node_pr_refs` and `blocking_pr_refs`: primary
+/// pair, then additional rows, dropping history-marked rows and any row
+/// whose note `skip_row` refuses. The row's note reaches the predicate
+/// through the RowFacts view, so this module adds no literal-key read.
+/// One walk, so the two readers can never drift on dedup or history
+/// handling.
+fn node_pr_rows(
+    node: &Value,
+    skip_row: impl Fn(Option<&str>) -> bool,
+) -> Vec<(i64, Option<String>)> {
     let mut refs: Vec<(i64, Option<String>)> = Vec::new();
     let mut seen: Vec<i64> = Vec::new();
     if let Some(primary) = node.get("pr_number").and_then(Value::as_i64) {
@@ -215,6 +232,10 @@ pub(crate) fn node_pr_refs(node: &Value) -> Vec<(i64, Option<String>)> {
         // A reopen-demoted row is record-keeping, not a promised ship: the
         // history mark keeps it out of the evidence set.
         if extra.get("history").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let note = super::row_facts::RowFacts::of(extra).and_then(|f| f.note().as_str());
+        if skip_row(note) {
             continue;
         }
         let Some(num) = extra.get("number").and_then(Value::as_i64) else {
@@ -233,6 +254,58 @@ fn url_string(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
+}
+
+/// `owner/repo` parsed from a GitHub PR URL, or None. pr_link's parser IS the
+/// port of the python twin's `_PR_URL_RE`, so the parity pair reuses it
+/// instead of carrying a second, wider parser.
+pub(crate) use super::pr_link::repo_slug_from_url;
+
+/// Does this row's note mark an ancillary docs PR? The loop reader's
+/// spelling (gate/loopcheck/pr_read.rs), lifted here so the binder, the
+/// reconcile hint and the reader answer one question with one predicate.
+pub(crate) fn note_is_docs(note: Option<&str>) -> bool {
+    note.is_some_and(|n| n.trim().eq_ignore_ascii_case("docs"))
+}
+
+/// The node's primary slot, when it is provably the docs twin: the twin's
+/// number AND repo must match an additional docs-noted row, under the
+/// rename aliases. The alias step is load-bearing: the incident row held
+/// the primary at the transferred repo's live name while the twin row
+/// still carried the recorded pre-transfer name, and a code PR and a docs
+/// PR can share a number across repos, so raw slug or number equality
+/// alone proves nothing.
+pub(crate) fn primary_docs_twin_number(node: &Value) -> Option<i64> {
+    let facts = super::row_facts::RowFacts::of(node)?;
+    let primary = facts.pr_number().as_i64()?;
+    let primary_url = facts.pr_url().as_str()?;
+    let aliases = crate::backlog::pr_link::repo_alias_map(None);
+    // same_repo_slug compares owner/repo slugs, not urls: resolve both
+    // sides first, and an unparseable url proves nothing.
+    let primary_slug = repo_slug_from_url(Some(primary_url))?;
+    facts
+        .additional_prs()
+        .as_array()?
+        .iter()
+        .any(|extra| {
+            let Some(row) = super::row_facts::RowFacts::of(extra) else {
+                return false;
+            };
+            if !note_is_docs(row.note().as_str()) {
+                return false;
+            }
+            if row.number().as_i64() != Some(primary) {
+                return false;
+            }
+            let Some(twin_url) = row.url().as_str() else {
+                return false;
+            };
+            let Some(twin_slug) = repo_slug_from_url(Some(twin_url)) else {
+                return false;
+            };
+            crate::backlog::pr_link::same_repo_slug(&primary_slug, &twin_slug, &aliases)
+        })
+        .then_some(primary)
 }
 
 /// Fill each url-less ref with the repo-derived url, so every gate read
@@ -332,6 +405,32 @@ pub(crate) fn resolve_merge_evidence(
     resolve_merge_evidence_with(refs, cwd, &query_pr_state)
 }
 
+/// Extra reads before a 404 counts as a missing PR. gh answers a transient
+/// 404 under a burst of concurrent calls, so one miss is not the ref's fault.
+const NOT_FOUND_RETRIES: u32 = 2;
+const NOT_FOUND_BACKOFF: Duration = Duration::from_millis(250);
+
+fn read_pr_state_with_retry<Q>(
+    query: &Q,
+    pr_number: i64,
+    repo: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<(String, Option<String>), PrReadError>
+where
+    Q: Fn(i64, Option<&str>, Option<&str>) -> Result<(String, Option<String>), PrReadError>,
+{
+    let mut attempt = 0;
+    loop {
+        match query(pr_number, repo, cwd) {
+            Err(exc) if exc.kind == "not_found" && attempt < NOT_FOUND_RETRIES => {
+                attempt += 1;
+                std::thread::sleep(NOT_FOUND_BACKOFF * attempt);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The seam variant: the same decision with the PR-state read injectable,
 /// so tests drive this form with a stub instead of gh.
 pub(crate) fn resolve_merge_evidence_with<Q>(
@@ -365,7 +464,7 @@ where
     for (pr_number, pr_url) in refs {
         let pr_repo = repo_slug_from_url(pr_url.as_deref()).or_else(|| repo.clone());
         let pr_cwd = if pr_repo.is_none() { cwd } else { None };
-        match query(*pr_number, pr_repo.as_deref(), pr_cwd) {
+        match read_pr_state_with_retry(query, *pr_number, pr_repo.as_deref(), pr_cwd) {
             Err(exc) => {
                 let remedy = exc.remedy_for(*pr_number, pr_repo.as_deref());
                 if exc.retryable() {
@@ -476,46 +575,9 @@ pub(crate) fn render_merge_evidence_failure(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "merge_evidence_tests.rs"]
+mod tests;
 
-    #[test]
-    fn render_names_the_outage_and_the_refusal() {
-        let ev = MergeEvidence {
-            outcome: Outcome::Outage,
-            pr_url: None,
-            open_pr_number: None,
-            error: Some("gh down".into()),
-            reason: None,
-            failure_kind: None,
-            remedy: Some("retry later".into()),
-        };
-        let text = render_merge_evidence_failure("ab-1234abcd", &ev, "open");
-        assert!(
-            text.starts_with("Error: gh cross-check failed for ab-1234abcd: gh down"),
-            "{text}"
-        );
-        assert!(text.ends_with("Node stays open."), "{text}");
-        let ev = MergeEvidence {
-            outcome: Outcome::Refused,
-            pr_url: None,
-            open_pr_number: None,
-            error: None,
-            reason: Some("PR #7 state=CLOSED (not merged)".into()),
-            failure_kind: Some("not_found".into()),
-            remedy: None,
-        };
-        let text = render_merge_evidence_failure("ab-1234abcd", &ev, "open");
-        assert_eq!(
-            text,
-            "Refused: ab-1234abcd cross-check failed: PR #7 state=CLOSED (not merged)"
-        );
-    }
-
-    #[test]
-    fn empty_refs_refuse_without_a_read() {
-        let ev = resolve_merge_evidence(&[], None);
-        assert_eq!(ev.outcome, Outcome::Refused);
-        assert_eq!(ev.reason.as_deref(), Some("no PR ref to evidence"));
-    }
-}
+#[cfg(test)]
+#[path = "done_read_retry_tests.rs"]
+mod done_read_retry_tests;

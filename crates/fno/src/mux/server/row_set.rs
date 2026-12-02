@@ -387,6 +387,7 @@ impl Core {
                                 a,
                             );
                             AgentRow {
+                                guest_of: Vec::new(),
                                 remote: None,
                                 harness: a.harness.clone(),
                                 model: self.row_model(a),
@@ -460,6 +461,18 @@ impl Core {
                                 compaction_count: self
                                     .truth_reading(a)
                                     .and_then(|t| t.compaction_count),
+                                session_input_tokens: self
+                                    .truth_reading(a)
+                                    .and_then(|t| t.input_tokens),
+                                session_output_tokens: self
+                                    .truth_reading(a)
+                                    .and_then(|t| t.output_tokens),
+                                session_cache_read_tokens: self
+                                    .truth_reading(a)
+                                    .and_then(|t| t.cache_read_tokens),
+                                session_cache_write_tokens: self
+                                    .truth_reading(a)
+                                    .and_then(|t| t.cache_write_tokens),
                                 activity: self.activity_of(a),
                                 resumable: false,
                                 no_pane_reason: None,
@@ -484,6 +497,7 @@ impl Core {
                             // pane labels (v22) so the two agree.
                             let e = pane_entry;
                             AgentRow {
+                                guest_of: Vec::new(),
                                 remote: None,
                                 harness: None,
                                 model: None,
@@ -521,6 +535,10 @@ impl Core {
                                 session_cost_cents: None,
                                 session_tokens: None,
                                 compaction_count: None,
+                                session_input_tokens: None,
+                                session_output_tokens: None,
+                                session_cache_read_tokens: None,
+                                session_cache_write_tokens: None,
                                 activity: None,
                                 started_at: None,
                                 mail_unread: None,
@@ -573,10 +591,20 @@ impl Core {
         }
 
         // 2. Watch-only appendix: registry rows no pane claimed.
-        for (i, a) in self.agents.iter().enumerate() {
-            if consumed[i] {
+        // The rows the sideline leaves out, by place in `out`: never by name,
+        // since an exited and a live row can share one.
+        let mut off_sideline_at = Vec::new();
+        for (claimed, a) in consumed.iter().zip(&self.agents) {
+            // Only a session a person can type into gets a sideline row. A
+            // headless run shows in the shell that started it: its registry
+            // row keeps the session id and events, read by name. One a person
+            // asked to watch (`fno agent spawn --mux`) keeps its place. The
+            // row is still built, for the sidecar below, and leaves `out` after it.
+            let off_sideline = a.substrate.as_deref() == Some("headless") && !a.watch;
+            if *claimed {
                 continue;
             }
+            let at = out.len();
             match &a.mux {
                 Some((sess, pane)) => {
                     // A row hosted in ANOTHER session is that server's to render.
@@ -613,6 +641,7 @@ impl Core {
                         a,
                     );
                     out.push(AgentRow {
+                        guest_of: Vec::new(),
                         remote: None,
                         harness: a.harness.clone(),
                         model: self.row_model(a),
@@ -672,6 +701,14 @@ impl Core {
                         session_cost_cents: self.truth_cost(a).0,
                         session_tokens: self.truth_cost(a).1,
                         compaction_count: self.truth_reading(a).and_then(|t| t.compaction_count),
+                        session_input_tokens: self.truth_reading(a).and_then(|t| t.input_tokens),
+                        session_output_tokens: self.truth_reading(a).and_then(|t| t.output_tokens),
+                        session_cache_read_tokens: self
+                            .truth_reading(a)
+                            .and_then(|t| t.cache_read_tokens),
+                        session_cache_write_tokens: self
+                            .truth_reading(a)
+                            .and_then(|t| t.cache_write_tokens),
                         activity: self.activity_of(a),
                         resumable,
                         no_pane_reason: if detached_live {
@@ -687,7 +724,7 @@ impl Core {
                     })
                 }
                 None => {
-                    // Truly paneless (bg/headless/daemon/roster). Its attach map
+                    // Truly paneless (bg/daemon/roster). Its attach map
                     // pointed at no live pane (else a pane row claimed it), so it
                     // stays watch-only attachable - the AC1-FR revert.
                     // Never a mission squad: that id names a render-time header
@@ -709,6 +746,7 @@ impl Core {
                         a,
                     );
                     out.push(AgentRow {
+                        guest_of: Vec::new(),
                         remote: None,
                         harness: a.harness.clone(),
                         model: self.row_model(a),
@@ -769,6 +807,14 @@ impl Core {
                         session_cost_cents: self.truth_cost(a).0,
                         session_tokens: self.truth_cost(a).1,
                         compaction_count: self.truth_reading(a).and_then(|t| t.compaction_count),
+                        session_input_tokens: self.truth_reading(a).and_then(|t| t.input_tokens),
+                        session_output_tokens: self.truth_reading(a).and_then(|t| t.output_tokens),
+                        session_cache_read_tokens: self
+                            .truth_reading(a)
+                            .and_then(|t| t.cache_read_tokens),
+                        session_cache_write_tokens: self
+                            .truth_reading(a)
+                            .and_then(|t| t.cache_write_tokens),
                         activity: self.activity_of(a),
                         resumable: self.row_resumable_in_session(a),
                         no_pane_reason: self.row_no_pane_reason_in_session(a),
@@ -788,6 +834,9 @@ impl Core {
                         project_root: self.project_by_cwd.get(&a.cwd).map(|p| p.root.clone()),
                     })
                 }
+            }
+            if off_sideline {
+                off_sideline_at.push(at);
             }
         }
         // 3.  Tombstone members DECORATE the row their registry entry
@@ -876,6 +925,7 @@ impl Core {
             // still renders (the "every row" wire contract; codex review).
             let cwd_base = cwd_basename(&r.cwd);
             out.push(AgentRow {
+                guest_of: Vec::new(),
                 remote: None,
                 // squads.json records no lane axes (ExternalLifecycle carries
                 // none), so the row renders default-colored.
@@ -907,6 +957,10 @@ impl Core {
                 session_cost_cents: None,
                 session_tokens: None,
                 compaction_count: None,
+                session_input_tokens: None,
+                session_output_tokens: None,
+                session_cache_read_tokens: None,
+                session_cache_write_tokens: None,
                 activity: None,
                 started_at: None,
                 mail_unread: None,
@@ -958,6 +1012,29 @@ impl Core {
                 self.session.squad(sid).and_then(|sq| sq.name.clone())
             });
         }
+        // The sidecar above filed every session's counts, so the remote card
+        // of a hidden run keeps them. The sideline leaves the run out. The
+        // removals run last place first, so each one keeps the others true.
+        for at in off_sideline_at.iter().rev() {
+            out.remove(*at);
+        }
+        // (v135) Guest display refs: one enrichment pass over the
+        // finished rows. A guest says where else a row renders; it never
+        // touches `squad` (the canonical home) and its key is never a reap
+        // key. The canonical squad itself is dropped so a row never
+        // double-renders in its own section, even if a stale client guested
+        // it there.
+        if !self.guests.is_empty() {
+            for row in &mut out {
+                if let Some(squads) = self.guests.get(&row.reach_key()) {
+                    row.guest_of = squads
+                        .iter()
+                        .copied()
+                        .filter(|s| Some(*s) != row.squad)
+                        .collect();
+                }
+            }
+        }
         out
     }
 
@@ -978,6 +1055,84 @@ impl Core {
             AgentNoPaneReason::MissingSessionId => "session id is missing",
             AgentNoPaneReason::UnsupportedHarness => "harness cannot resume sessions",
             AgentNoPaneReason::LivenessUnmeasured => "liveness was never measured",
+        }
+    }
+
+    /// (v135) Guest a row into a second workspace: a display ref
+    /// rendered in that section while `AgentRow.squad` stays the canonical
+    /// home. A guest key is never a member and never a reap key; the stored
+    /// squad row carries it across restarts. An unknown squad refuses; a key
+    /// matching two live rows (the reach_key name fallback's collision)
+    /// stores nothing (AC11). Idempotent.
+    pub(super) fn guest_agent(&mut self, client_id: u64, key: String, squad: u64) -> Flow {
+        if self.session.squad(squad).is_none() {
+            self.notice(client_id, "no such workspace");
+            return Flow::Continue;
+        }
+        if self
+            .agent_rows()
+            .iter()
+            .filter(|r| r.reach_key() == key)
+            .count()
+            > 1
+        {
+            self.notice(
+                client_id,
+                "two rows share that identity; cannot guest unambiguously",
+            );
+            return Flow::Continue;
+        }
+        let fresh = self.guests.entry(key).or_default();
+        let added = !fresh.contains(&squad);
+        if added {
+            fresh.push(squad);
+        }
+        if added {
+            self.persist_squad(squad);
+            self.push_layout(true);
+        }
+        Flow::Continue
+    }
+
+    /// (v135) Remove a guest display ref. Converges the store
+    /// snapshot even when the map entry was absent, so a stale client's
+    /// unguest still lands.
+    pub(super) fn unguest_agent(&mut self, _client_id: u64, key: String, squad: u64) -> Flow {
+        if let Some(list) = self.guests.get_mut(&key) {
+            list.retain(|s| *s != squad);
+            if list.is_empty() {
+                self.guests.remove(&key);
+            }
+        }
+        self.persist_squad(squad);
+        self.push_layout(true);
+        Flow::Continue
+    }
+
+    /// The guests INTO `sid`, from the reverse of the guest map, sorted (a
+    /// durable row, and HashMap order is not).
+    pub(crate) fn squad_guest_keys(guests: &HashMap<String, Vec<u64>>, sid: u64) -> Vec<String> {
+        let mut keys: Vec<String> = guests
+            .iter()
+            .filter(|(_, squads)| squads.contains(&sid))
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// Re-arm the restored squad's guest display refs in the reverse map.
+    /// Never touches membership or panes.
+    pub(crate) fn restore_guest_keys(
+        guests: &mut HashMap<String, Vec<u64>>,
+        stored: &[String],
+        sid: u64,
+    ) {
+        for key in stored {
+            let list = guests.entry(key.clone()).or_default();
+            if !list.contains(&sid) {
+                list.push(sid);
+            }
         }
     }
 

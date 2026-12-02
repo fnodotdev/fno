@@ -131,6 +131,7 @@ fn stale_action(row: &Value, apply: bool) -> StaleAction {
 }
 
 enum QuestionOutcome {
+    /// The question's number, or `queued` while the primary is away.
     Filed(String),
     AlreadyOpen,
     Refused(String),
@@ -148,7 +149,10 @@ fn file_stale_question(
     let index = outstanding::project_log(repo_root, "questions.jsonl");
     match outstanding::read_open_questions(&index) {
         Ok(open) => {
-            if open.iter().any(|q| q.question.contains(id)) {
+            if open
+                .iter()
+                .any(|q| crate::numbers::names_id(&q.question, id))
+            {
                 return QuestionOutcome::AlreadyOpen;
             }
         }
@@ -179,6 +183,7 @@ fn file_stale_question(
     let answer = run_intake(&request, &home);
     match answer.qid {
         Some(qid) if answer.exit_code == 0 => QuestionOutcome::Filed(qid),
+        None if answer.exit_code == 0 => QuestionOutcome::Filed("queued".into()),
         _ => QuestionOutcome::Refused(answer.lines.join("; ")),
     }
 }
@@ -376,7 +381,7 @@ fn repo_root() -> Option<String> {
 /// Render the nightly law-upkeep plist. No filesystem writes.
 fn render_plist(fno_binary: &str, install_path: &str, hour: i64, workdir: Option<&str>) -> String {
     let home_s = home().display().to_string();
-    let logs = home().join(".fno").join("logs");
+    let logs = crate::state_layout::logs_dir(&home().join(".fno"));
     let esc = refresh::xml_escape;
     PLIST
         .replace("{label}", &esc(&label()))
@@ -403,7 +408,7 @@ fn install_agent(hour: i64, dry_run: bool) -> Value {
     let fno_binary = which("fno").unwrap_or_else(|| "fno".into());
     let install_path = refresh::default_agent_path(&fno_binary);
     let state = super::settings::state_dir().unwrap_or_else(home);
-    if let Err(e) = std::fs::create_dir_all(state.join("logs")) {
+    if let Err(e) = std::fs::create_dir_all(crate::state_layout::logs_dir(&home().join(".fno"))) {
         eprintln!("fno inbox decisions upkeep install: could not create the logs dir ({e})");
     }
     let workdir = repo_root();
@@ -458,7 +463,7 @@ fn status_json() -> Value {
     )
     .is_ok();
     let installed = plist_path.is_file() && loaded;
-    let log = home().join(".fno").join("logs").join("law-upkeep.out.log");
+    let log = crate::state_layout_home::read_home(&home().join(".fno"), "logs/law-upkeep.out.log");
     let age = std::fs::metadata(&log)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -591,72 +596,5 @@ pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(fields: Value) -> Value {
-        let mut base = json!({"decision_id": "d-test0001", "subject": "s"});
-        if let (Some(base), Some(over)) = (base.as_object_mut(), fields.as_object()) {
-            for (k, v) in over {
-                base.insert(k.clone(), v.clone());
-            }
-        }
-        base
-    }
-
-    #[test]
-    fn a_quote_free_stale_law_retracts_and_a_quoted_one_only_asks() {
-        let bare = row(json!({}));
-        let quoted = row(json!({"quote": "merge main, never rebase"}));
-        assert_eq!(stale_action(&bare, true), StaleAction::Retract);
-        assert_eq!(stale_action(&quoted, true), StaleAction::Question);
-        // Without apply the pass reports and touches nothing.
-        assert_eq!(stale_action(&bare, false), StaleAction::Report);
-        assert_eq!(stale_action(&quoted, false), StaleAction::Report);
-        // A blank quote is no quote: the user's own words must be real.
-        let blank = row(json!({"quote": "   "}));
-        assert_eq!(stale_action(&blank, true), StaleAction::Retract);
-    }
-
-    #[test]
-    fn same_subject_in_two_laws_reads_as_one_duplicate_group() {
-        // Rows must be law-shaped: is_law reads authority_source and ts.
-        let law = |id: &str, subject: &str| {
-            json!({
-                "decision_id": id,
-                "subject": subject,
-                "authority_source": "operator",
-                "ts": "2026-11-13T00:00:00Z",
-            })
-        };
-        let groups = duplicate_groups(&[
-            law("d-aaa", "Merge Main"),
-            law("d-bbb", "merge main"),
-            law("d-ccc", "other law"),
-        ]);
-        assert_eq!(groups.len(), 1, "{groups:?}");
-        let group = groups.first().expect("one duplicate group");
-        assert_eq!(group["subject"], "merge main");
-        assert_eq!(group["decision_ids"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn plist_renders_the_nightly_apply_command() {
-        let rendered = render_plist("/usr/local/bin/fno", "/usr/local/bin", 3, Some("/repo"));
-        assert!(
-            rendered.contains("<key>StartCalendarInterval</key>"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("<integer>3</integer>"), "{rendered}");
-        assert!(rendered.contains("<string>--apply</string>"), "{rendered}");
-        assert!(rendered.contains("law</string>"), "{rendered}");
-        assert!(rendered.contains("/repo"), "{rendered}");
-    }
-
-    #[test]
-    fn the_door_refuses_an_unknown_subcommand_with_usage() {
-        let code = run_upkeep(&["nope".to_string()]);
-        assert_eq!(code, 2);
-        assert_eq!(run_upkeep(&[]), 2);
-    }
-}
+#[path = "law_upkeep_tests.rs"]
+mod tests;

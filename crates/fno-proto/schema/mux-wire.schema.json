@@ -354,6 +354,15 @@
           "description": "(v20) True when this row's provenance is claude's daemon roster\n(a synthesized foreign session or a roster-liveness-upgraded registry\nrow) rather than the fno registry: rendered dim, read-only toward the\nclaude daemon roster. NOT an attachability signal (that is\n`attach_id.is_some()`); an external row whose pane died is still\n`external: true` but exited. `#[serde(default)]` keeps a v19 reader\nwire-tolerant (defaults false).",
           "type": "boolean"
         },
+        "guest_of": {
+          "description": "(v135) The squads showing this row as a GUEST: a display\nreference rendered in a second workspace's sideline while `squad`\nstays the one canonical home. Membership never moves and a guest key\nis never a reap key. Empty (the default) serializes nothing, so an\nungued row is byte-identical to today's wire.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
         "harness": {
           "description": "(v63) The harness axis, verbatim from the registry row\n(`claude`, `codex`, ...). `None` for a bare pane. The lane-color\ncascade's coarsest key; never the whole lane on its own.",
           "type": [
@@ -580,8 +589,41 @@
           "description": "(v23) True once the operator has focused this pane while it was\n`Done` (server-side `Core.seen`, keyed by `pane_id`; a watch-only row\nwith no `pane_id` is always false - it cannot be focused). Consumed at\nthe client's `pane_state` fold to distinguish a seen-Done (`Idle`) from\nan unseen-Done (`DoneUnseen`, surfaced). `#[serde(default)]` keeps a\nv22 reader wire-tolerant (defaults false, degrading to the\npre-feature `done == unseen`).",
           "type": "boolean"
         },
+        "session_cache_read_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_cache_write_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "session_cost_cents": {
           "description": "(v102) The daemon-served running session cost, in integer cents, and\nthe raw token sum behind it. Priced through the models.dev catalog by\nthe reconcile sweep; `None` before the first measurement or when any\ntoken kind with a nonzero count has no catalog rate (unpriced, never a\nguess). `#[serde(default)]` keeps a v98 reader wire-tolerant.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_input_tokens": {
+          "description": "(v132) The raw token classes behind `session_tokens`: input, output,\ncache read and cache write, summed over every model the session's\ntranscript recorded. `None` before the first measurement; never a\nfabricated zero. `#[serde(default)]` keeps a v104 reader\nwire-tolerant.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_output_tokens": {
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -2049,6 +2091,29 @@
         },
         {
           "additionalProperties": false,
+          "description": "(v132) The desktop app's chat composer reports a live draft on the\npane its session shows in. The draft rides app-local state and only\nreaches the pane at send (a paste, then Enter), so while the user\ntypes, the pane composer sits empty and no pane keystroke witness\nexists: a live mail inject would land a turn over text the user is\nstill composing. Each composer edit re-opens the pane's USER draft\narm (the latch pane keystrokes open) and the coalesced\n`operator_typing` witness row, so a live inject refuses and queues\ndurable until the draft submits or expires. Same read-only gate as\n[`ClientMsg::Input`].",
+          "properties": {
+            "DraftHint": {
+              "properties": {
+                "pane": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "pane"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "DraftHint"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "(v116) A passive client names itself and the pane it watches, right\nafter `Attach`. Ignored from a non-passive client. The tag lasts as\nlong as the connection.",
           "properties": {
             "Observe": {
@@ -2703,6 +2768,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "project": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -3064,6 +3135,60 @@
           },
           "required": [
             "RemoveAgent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "(v135) Show a sideline row as a GUEST in a second workspace:\na display reference rendered in that workspace's section while\n`AgentRow.squad` stays the one canonical home. A guest key is never a\nreap key (reaping is structural, from tab trees). `key` is the row's\n`reach_key()`. Idempotent; a key matching more than one live row\nstores nothing and answers with a notice.",
+          "properties": {
+            "GuestAgent": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "squad": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "key",
+                "squad"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "GuestAgent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "(v135) Remove a guest display reference: the undo of\n[`Command::GuestAgent`].",
+          "properties": {
+            "UnguestAgent": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "squad": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "key",
+                "squad"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "UnguestAgent"
           ],
           "type": "object"
         },
@@ -7178,6 +7303,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "tabs": {
           "items": {
             "$ref": "#/$defs/TabMeta"
@@ -7546,7 +7677,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 131,
+  "proto_version": 135,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

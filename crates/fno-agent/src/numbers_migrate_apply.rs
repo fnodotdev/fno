@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -295,6 +295,7 @@ fn insert_row(
     row: &BTreeMap<String, Value>,
 ) -> Result<(), MigrateError> {
     let names: Vec<&String> = row.keys().collect();
+    // A row that cannot go back is named, never counted as restored.
     let sql = format!(
         "INSERT OR IGNORE INTO \"{table}\" ({}) VALUES ({})",
         names
@@ -307,9 +308,7 @@ fn insert_row(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    conn.execute(&sql, params_from_iter(row.values().map(cell_sql)))
-        .map(drop)
-        .map_err(MigrateError::from)
+    changed(conn.execute(&sql, params_from_iter(row.values().map(cell_sql)))?)
 }
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
@@ -403,8 +402,32 @@ impl Apply<'_> {
     /// The shared backlog tables. A decision's key moves in two flushes, so
     /// the primary (foreign keys on, deletes sent first) never sees a join
     /// row point at a missing decision: first the copy under the number and
-    /// the repointed joins, then the delete of the hex row.
+    /// the repointed joins, then the delete of the hex row. A peer that wrote
+    /// a row first gets its row back through the share take-back, so each
+    /// flush the primary refuses as stale runs the pass again over it.
     fn backlog(&mut self, graph: &Path) -> Result<(), MigrateError> {
+        let mut moved = BTreeSet::new();
+        self.backlog_pass(graph, &mut moved)?;
+        settle(graph, || self.backlog_pass(graph, &mut moved))?;
+        let drop_moved = || -> Result<(), MigrateError> {
+            let mut conn = crate::backlog::open_holding_lock(graph)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for from in &moved {
+                drop_decision(&tx, from)?;
+            }
+            Ok(tx.commit()?)
+        };
+        drop_moved()?;
+        settle(graph, drop_moved)
+    }
+
+    /// One rewrite of the shared tables in one local transaction. A decision
+    /// an earlier pass moved takes its joins again without a second entry.
+    fn backlog_pass(
+        &mut self,
+        graph: &Path,
+        moved: &mut BTreeSet<String>,
+    ) -> Result<(), MigrateError> {
         let map = self.map;
         let db = crate::backlog::database_path(graph);
         let mut conn = crate::backlog::open_holding_lock(graph)?;
@@ -415,13 +438,13 @@ impl Apply<'_> {
             rows.collect::<Result<_, _>>()?
         };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut moved = Vec::new();
         for (rowid, event_id, data) in rows {
             let after = self.text(&data).into_owned();
             match map.get(&event_id) {
                 Some(label) => {
-                    if copy_decision(&tx, &event_id, label, &after)? {
-                        moved.push(event_id.clone());
+                    if copy_decision(&tx, &event_id, label, &after)?
+                        && moved.insert(event_id.clone())
+                    {
                         self.log.push(Undo::Moved {
                             graph: graph.to_path_buf(),
                             from: event_id,
@@ -482,15 +505,7 @@ impl Apply<'_> {
             }
         }
         tx.commit()?;
-        self.log.commit()?;
-        crate::backlog_share::flush(graph)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for from in &moved {
-            drop_decision(&tx, from)?;
-        }
-        tx.commit()?;
-        crate::backlog_share::flush(graph)?;
-        Ok(())
+        self.log.commit()
     }
 
     /// One event db: every row whose line names a mapped key gets the new
@@ -631,6 +646,35 @@ fn drop_decision(conn: &Connection, from: &str) -> Result<(), MigrateError> {
     Ok(crate::backlog::decisions::drop_moved_key(conn, from)?)
 }
 
+/// Flushes one store's shared writes may take: each stale-row refusal costs
+/// one more, and a refusal past the last reaches the caller.
+const SHARE_ATTEMPTS: usize = 5;
+
+/// Flush the shared backlog behind `graph`. A stale-row refusal took the
+/// primary's rows back for the node a peer wrote. The sync brings the rest
+/// of the peer's writes, such as a new join on a hex key the drop must keep,
+/// then `again` runs over the fresh rows and the flush goes again.
+fn settle(
+    graph: &Path,
+    mut again: impl FnMut() -> Result<(), MigrateError>,
+) -> Result<(), MigrateError> {
+    let mut attempt = 1;
+    loop {
+        match crate::backlog_share::flush(graph) {
+            Ok(_) => return Ok(()),
+            Err(refusal)
+                if crate::backlog_share::is_stale_row_refusal(&refusal)
+                    && attempt < SHARE_ATTEMPTS =>
+            {
+                attempt += 1;
+                crate::backlog_share::sync(graph)?;
+                again()?;
+            }
+            Err(refusal) => return Err(refusal.into()),
+        }
+    }
+}
+
 fn write_atomic(path: &Path, text: &str) -> Result<(), MigrateError> {
     let tmp = path.with_file_name(format!(
         ".{}.migrate-ids",
@@ -741,6 +785,30 @@ fn mint_fresh(graph_db: &Path, keys: &[String]) -> Result<(), MigrateError> {
     }
 }
 
+/// The hex-to-number pairs a previous apply wrote into `fno_id_map`. A run
+/// whose own map comes up empty still needs them: the first apply retires
+/// every hex this machine holds, so a second project's apply would otherwise
+/// return before its vault step and leave that project's pages on their
+/// hashes for good.
+/// The hex-to-number pairs `fno_id_map` holds.
+type StoredPairs = BTreeMap<String, String>;
+
+fn stored_map(db: &Path) -> Result<StoredPairs, MigrateError> {
+    let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let present: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fno_id_map')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        return Ok(BTreeMap::new());
+    }
+    let mut stmt = conn.prepare("SELECT hex, label FROM fno_id_map")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    rows.collect::<Result<StoredPairs, _>>()
+        .map_err(MigrateError::from)
+}
+
 /// `--apply [--json]`.
 pub(crate) fn apply(json_out: bool) -> i32 {
     let graph = crate::graph_get::default_graph_path();
@@ -775,6 +843,21 @@ pub(crate) fn apply(json_out: bool) -> i32 {
     if map.refuses() || !map.fresh.is_empty() {
         eprintln!("migrate ids: the map refuses; run --dry-run for the keys it cannot carry");
         return 1;
+    }
+    // The pairs a previous apply stored join the map, so this run also
+    // rewrites what still cites a retired hex: a second project's apply
+    // carries nothing fresh, and the stores the map already covered read
+    // back unchanged.
+    match stored_map(&graph_db) {
+        Ok(stored) => {
+            for (hex, label) in stored {
+                map.mapped.entry(hex).or_insert(label);
+            }
+        }
+        Err(error) => {
+            eprintln!("migrate ids: {error}");
+            return 1;
+        }
     }
     if map.mapped.is_empty() {
         println!("migrate ids: no hex key is left to retire");
@@ -939,32 +1022,85 @@ pub(crate) fn rollback(dir: &Path) -> i32 {
 /// a later write changed stays, and its line comes back in the result.
 fn undo_all(entries: Vec<Undo>) -> Vec<String> {
     let mut left = Vec::new();
-    let mut moved: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    for entry in entries.into_iter().rev() {
-        if let Undo::Moved { graph, to, .. } = &entry {
-            moved.entry(graph.clone()).or_default().push(to.clone());
+    let mut cells = BTreeSet::new();
+    let mut shared: BTreeMap<PathBuf, Vec<&Undo>> = BTreeMap::new();
+    for entry in entries.iter().rev() {
+        // A share take-back makes apply write one cell twice. The newest
+        // entry holds what the cell read before the last write.
+        if let Undo::Cell {
+            db,
+            table,
+            column,
+            rowid,
+            ..
+        } = entry
+        {
+            if !cells.insert((db, table, column, *rowid)) {
+                continue;
+            }
         }
-        if let Err(reason) = undo_one(&entry) {
-            left.push(format!("{entry:?}: {reason}"));
+        match entry.shared_store() {
+            Some(db) => shared.entry(db).or_default().push(entry),
+            None => {
+                if let Err(reason) = undo_one(entry) {
+                    left.push(format!("{entry:?}: {reason}"));
+                }
+            }
         }
     }
-    // The second half of each move back: the number's row goes once the
-    // primary holds the hex row and its joins again.
-    for (graph, labels) in moved {
-        let done = (|| -> Result<(), MigrateError> {
-            crate::backlog_share::flush(&graph)?;
-            let conn = crate::backlog::open_holding_lock(&graph)?;
-            for label in &labels {
+    for (db, group) in shared {
+        let mut failed = Vec::new();
+        let mut back = Vec::new();
+        let mut pass = || -> Result<(), MigrateError> {
+            failed.clear();
+            back.clear();
+            for entry in &group {
+                match undo_one(entry) {
+                    Err(reason) => failed.push(format!("{entry:?}: {reason}")),
+                    // Only a move that went back loses its numbered row: one
+                    // a later write changed is the sole copy of that decision.
+                    Ok(()) => {
+                        if let Undo::Moved { to, .. } = entry {
+                            back.push(to.clone());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        let settled = pass().and_then(|()| settle(&db, &mut pass));
+        left.extend(failed);
+        // The second half of each move back: the number's row goes once the
+        // primary holds the hex row and its joins again.
+        let drop_back = || -> Result<(), MigrateError> {
+            let conn = crate::backlog::open_holding_lock(&db)?;
+            for label in &back {
                 drop_decision(&conn, label)?;
             }
-            crate::backlog_share::flush(&graph)?;
             Ok(())
-        })();
+        };
+        let done = settled.and_then(|()| drop_back().and_then(|()| settle(&db, drop_back)));
         if let Err(reason) = done {
-            left.push(format!("decisions in {}: {reason}", graph.display()));
+            left.push(format!("shared backlog {}: {reason}", db.display()));
         }
     }
     left
+}
+
+/// The two shared backlog tables a cell entry can name, beside `decisions`.
+fn shared_table(table: &str) -> bool {
+    table == "decisions" || TEXT_CELLS.iter().any(|(t, _)| *t == table)
+}
+
+impl Undo {
+    /// The shared backlog store an entry writes through, by its db path.
+    fn shared_store(&self) -> Option<PathBuf> {
+        match self {
+            Self::Moved { graph, .. } => Some(crate::backlog::database_path(graph)),
+            Self::Cell { db, table, .. } if shared_table(table) => Some(db.clone()),
+            _ => None,
+        }
+    }
 }
 
 fn changed(n: usize) -> Result<(), MigrateError> {
@@ -1002,6 +1138,37 @@ fn undo_line(
     .map_err(MigrateError::from)
 }
 
+/// Take one text cell back while it reads what apply wrote. A cell a share
+/// take-back already put back reads its before value, and that is done too.
+fn undo_cell(
+    db: &Path,
+    table: &str,
+    column: &str,
+    rowid: i64,
+    before: &str,
+    after: &str,
+) -> Result<(), MigrateError> {
+    // The shared tables take their writes through the share path.
+    let conn = if shared_table(table) {
+        crate::backlog::open_holding_lock(db)?
+    } else {
+        Connection::open(db)?
+    };
+    let wrote = conn.execute(
+        &format!("UPDATE \"{table}\" SET \"{column}\" = ?1 WHERE rowid = ?2 AND \"{column}\" = ?3"),
+        params![before, rowid, after],
+    )?;
+    let held: Option<String> = conn
+        .query_row(
+            &format!("SELECT \"{column}\" FROM \"{table}\" WHERE rowid = ?1"),
+            params![rowid],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    changed(wrote.max(usize::from(held.as_deref() == Some(before))))
+}
+
 fn undo_one(entry: &Undo) -> Result<(), MigrateError> {
     let open = |db: &Path| Connection::open(db);
     match entry {
@@ -1012,25 +1179,7 @@ fn undo_one(entry: &Undo) -> Result<(), MigrateError> {
             rowid,
             before,
             after,
-        } => {
-            // The shared tables take their writes through the share path.
-            let shared =
-                table == "decisions" || TEXT_CELLS.iter().any(|(t, _)| *t == table.as_str());
-            let conn = if shared {
-                crate::backlog::open_holding_lock(&crate::graph_get::default_graph_path())?
-            } else {
-                open(db)?
-            };
-            changed(
-                conn.execute(
-                    &format!(
-                        "UPDATE \"{table}\" SET \"{column}\" = ?1 WHERE rowid = ?2 AND \"{column}\" = ?3"
-                    ),
-                    params![before, rowid, after],
-                )
-                ?,
-            )
-        }
+        } => undo_cell(db, table, column, *rowid, before, after),
         Undo::Line {
             db,
             table,
@@ -1070,6 +1219,15 @@ fn undo_one(entry: &Undo) -> Result<(), MigrateError> {
                     |r| r.get(0),
                 )
                 .optional()?;
+            if held.is_none() {
+                // An earlier rollback finished this move: the hex row holds.
+                let back: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM decisions WHERE event_id = ?1)",
+                    params![from],
+                    |r| r.get(0),
+                )?;
+                return changed(usize::from(back));
+            }
             if held.as_deref() != Some(after.as_str()) {
                 return changed(0);
             }
@@ -1085,6 +1243,13 @@ fn undo_one(entry: &Undo) -> Result<(), MigrateError> {
             if sha_hex(&now) != *after {
                 return changed(0);
             }
+            // A page written at the old name since apply is a later write.
+            if to != from && from.exists() {
+                return Err(MigrateError::RenameTaken {
+                    from: to.clone(),
+                    to: from.clone(),
+                });
+            }
             let text = std::fs::read_to_string(backup)?;
             write_atomic(from, &text)?;
             if to != from {
@@ -1096,146 +1261,5 @@ fn undo_one(entry: &Undo) -> Result<(), MigrateError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn the_rewrite_takes_mapped_keys_and_copies_and_leaves_glued_and_unmapped_text() {
-        let m = map(&[("d-aff1a9b5", "D3478"), ("q-0000beef", "Q87")]);
-        assert_eq!(
-            rewrite(
-                &m,
-                "law-d-aff1a9b5 answers q-0000beef@mac2, see (d-aff1a9b5)."
-            ),
-            "law-D3478 answers Q87, see (D3478)."
-        );
-        // A sha tail, a longer hex run and an unmapped key are not retired keys.
-        for text in ["abd-aff1a9b5", "d-aff1a9b5c", "d-00000001 stays"] {
-            assert_eq!(rewrite(&m, text), text);
-        }
-        assert!(matches!(rewrite(&m, "no key here"), Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn an_event_row_takes_its_new_line_and_hash_a_repeat_goes_and_rollback_restores_both() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("questions.db");
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE events (seq INTEGER PRIMARY KEY, row_hash BLOB UNIQUE NOT NULL, line TEXT NOT NULL)",
-        )
-        .unwrap();
-        let lines = [
-            r#"{"question_id":"q-0000beef"}"#,
-            r#"{"question_id":"q-0000beef@mac2"}"#,
-            r#"{"other":"x"}"#,
-        ];
-        for line in lines {
-            conn.execute(
-                "INSERT INTO events (row_hash, line) VALUES (?1, ?2)",
-                params![sha(line.as_bytes()), line],
-            )
-            .unwrap();
-        }
-        let m = map(&[("q-0000beef", "D12")]);
-        let mut run = Apply {
-            map: &m,
-            log: Log::open(&dir.path().join("backup")).unwrap(),
-            tally: Tally::default(),
-        };
-        run.events(&db).unwrap();
-        let read = |c: &Connection| -> Vec<String> {
-            let mut s = c.prepare("SELECT line FROM events ORDER BY seq").unwrap();
-            let rows = s.query_map([], |r| r.get(0)).unwrap();
-            rows.flatten().collect()
-        };
-        assert_eq!(
-            read(&conn),
-            [r#"{"question_id":"D12"}"#, r#"{"other":"x"}"#]
-        );
-        let hash: Vec<u8> = conn
-            .query_row("SELECT row_hash FROM events WHERE seq = 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(hash, sha(br#"{"question_id":"D12"}"#));
-        assert_eq!((run.tally.event_rows, run.tally.duplicates), (1, 1));
-        assert!(undo_all(run.log.entries).is_empty());
-        assert_eq!(read(&conn), lines);
-    }
-
-    #[test]
-    fn numbers_rekey_to_their_labels_drop_a_second_number_and_roll_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("graph.db");
-        let conn = super::super::super::open_write_at(&db).unwrap();
-        mint_local(&conn, "q-0000b001", "r2d2", "h").unwrap(); // D1
-        mint_local(&conn, "d-0000c001", "r2d2", "h").unwrap(); // D2, an answer of D1
-        mint_local(&conn, "q-0000b001", "100.75.150.88", "h").unwrap();
-        let m = map(&[("q-0000b001", "D1"), ("d-0000c001", "D1")]);
-        let mut run = Apply {
-            map: &m,
-            log: Log::open(&dir.path().join("backup")).unwrap(),
-            tally: Tally::default(),
-        };
-        run.numbers(&db, "r2d2").unwrap();
-        let keys = |c: &Connection| -> Vec<String> {
-            let mut s = c
-                .prepare("SELECT store || ':' || key FROM fno_numbers ORDER BY store, num")
-                .unwrap();
-            let rows = s.query_map([], |r| r.get(0)).unwrap();
-            rows.flatten().collect()
-        };
-        assert_eq!(keys(&conn), ["r2d2:D1"]);
-        // A retired hex that comes back reads as its number and mints nothing.
-        assert_eq!(
-            super::super::super::resolve_in(Some(&conn), 'd', "d-0000c001", "r2d2").as_deref(),
-            Some("D1")
-        );
-        assert!(
-            super::super::super::unnumbered(&conn, vec!["q-0000b001".into()], "r2d2").is_empty()
-        );
-        assert!(undo_all(run.log.entries).is_empty());
-        assert_eq!(
-            keys(&conn),
-            [
-                "100.75.150.88:q-0000b001",
-                "r2d2:q-0000b001",
-                "r2d2:d-0000c001"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_file_rewrite_renames_a_keyed_page_and_rollback_puts_it_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let page = dir.path().join("q-0000beef.md");
-        std::fs::write(&page, "question_id: q-0000beef\n").unwrap();
-        let m = map(&[("q-0000beef", "D12")]);
-        let mut run = Apply {
-            map: &m,
-            log: Log::open(&dir.path().join("backup")).unwrap(),
-            tally: Tally::default(),
-        };
-        run.file(&page, true).unwrap();
-        let moved = dir.path().join("D12.md");
-        assert_eq!(
-            std::fs::read_to_string(&moved).unwrap(),
-            "question_id: D12\n"
-        );
-        assert!(!page.exists());
-        assert!(undo_all(run.log.entries).is_empty());
-        assert_eq!(
-            std::fs::read_to_string(&page).unwrap(),
-            "question_id: q-0000beef\n"
-        );
-        assert!(!moved.exists());
-    }
-}
+#[path = "numbers_migrate_apply_tests.rs"]
+mod tests;

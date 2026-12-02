@@ -6,7 +6,7 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::merge_evidence::node_pr_refs;
+use super::merge_evidence::{blocking_pr_refs, node_pr_refs, primary_docs_twin_number};
 use super::node_ref::find_node_index;
 use super::pr_link::repo_slug_from_url;
 use crate::backlog_ready::node_is_open;
@@ -74,8 +74,11 @@ pub(crate) fn bind_pr_rows(
         let Some(index) = find_node_index(entries, nid) else {
             return PrRowBindResult::refused(format!("unknown node: {nid}"));
         };
+        let Some(entry) = entries.get(index) else {
+            return PrRowBindResult::refused(format!("unknown node: {nid}"));
+        };
         if let Some(our) = &our_repo {
-            for (number, url) in node_pr_refs(&entries[index]) {
+            for (number, url) in blocking_pr_refs(entry) {
                 let Some(existing_repo) = repo_slug_from_url(url.as_deref()) else {
                     return PrRowBindResult::refused(format!(
                         "{nid} already carries a PR #{number} ref with no \
@@ -84,13 +87,25 @@ pub(crate) fn bind_pr_rows(
                     ));
                 };
                 if !crate::backlog::pr_link::same_repo_slug(&existing_repo, our, aliases) {
+                    if primary_docs_twin_number(entry) == Some(number) {
+                        // The twin won the primary slot (the state the 404
+                        // hint once produced): the shape is broken, and the
+                        // sanctioned repair demotes it. The refusal names
+                        // that door instead of a bare cross-repo claim.
+                        return PrRowBindResult::refused(format!(
+                            "{nid} carries docs PR #{number} in its primary \
+                             slot; run `fno backlog reconcile --node {nid} \
+                             --repair-docs-twin` to demote it - refusing a \
+                             docs-twin primary"
+                        ));
+                    }
                     return PrRowBindResult::refused(format!(
                         "{nid} already carries a {existing_repo} PR ref; \
                          this PR is {our} - refusing a cross-repo claim"
                     ));
                 }
             }
-        } else if !node_pr_refs(&entries[index]).is_empty() {
+        } else if !blocking_pr_refs(entry).is_empty() {
             return PrRowBindResult::refused(format!(
                 "{nid} already carries a PR ref and this PR's repo is \
                  unresolvable - refusing an unscoped claim"
@@ -252,124 +267,49 @@ fn normalize_path(path: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The docs-twin repair outcome: `repaired` carries what moved, `refused`
+/// the reason. The refusal-in-struct shape `PrRowBindResult` uses.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocsTwinRepair {
+    pub action: &'static str, // repaired | refused
+    pub detail: Option<String>,
+}
 
-    fn node(extra: Value) -> Value {
-        let mut base = json!({"id": "x-aaaa"});
-        if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
-            for (k, v) in e {
-                b.insert(k.clone(), v.clone());
-            }
-        }
-        base
-    }
-
-    #[test]
-    fn an_unknown_claim_refuses_before_any_row_changes() {
-        let mut entries = vec![node(json!({}))];
-        let claimed = vec!["x-aaaa".to_string(), "x-missing".to_string()];
-        let result = bind_pr_rows(
-            &mut entries,
-            &claimed,
-            7,
-            None,
-            None,
-            false,
-            false,
-            &BTreeMap::new(),
-        );
-        assert_eq!(result.outcome, "refused");
-        assert_eq!(result.refusal.as_deref(), Some("unknown node: x-missing"));
-        assert!(entries[0].get("pr_number").is_none(), "no partial binding");
-    }
-
-    #[test]
-    fn a_primary_fill_and_an_additional_append_bind_together() {
-        let mut entries = vec![
-            node(json!({"id": "x-aaaa"})),
-            node(
-                json!({"id": "x-bbbb", "pr_number": 2, "pr_url": "https://github.com/o/r/pull/2"}),
-            ),
-        ];
-        let claimed = vec!["x-aaaa".to_string(), "x-bbbb".to_string()];
-        let result = bind_pr_rows(
-            &mut entries,
-            &claimed,
-            7,
-            Some("https://github.com/o/r/pull/7"),
-            Some("o/r"),
-            false,
-            false,
-            &BTreeMap::new(),
-        );
-        assert_eq!(result.outcome, "bound", "{:?}", result.refusal);
-        assert_eq!(result.bindings[0].action, "filled_primary");
-        assert_eq!(result.bindings[1].action, "appended_additional");
-        assert_eq!(result.bound_ids(), vec!["x-aaaa", "x-bbbb"]);
-        assert_eq!(entries[0]["pr_number"], 7);
-        let additional = &entries[1]["additional_prs"];
-        assert_eq!(additional[0]["number"], 7);
-        // The pre-existing primary stays put.
-        assert_eq!(entries[1]["pr_number"], 2);
-    }
-
-    #[test]
-    fn an_open_pr_on_a_finished_node_records_as_additional() {
-        let mut entries = vec![node(json!({
-            "id": "x-aaaa",
-            "status": "done",
-            "completed_at": "2026-09-12T00:00:00Z",
-            "pr_number": 1720,
-            "pr_url": "https://github.com/o/r/pull/1720",
-            "merge_status": "merged",
-        }))];
-        let claimed = vec!["x-aaaa".to_string()];
-        let result = bind_pr_rows(
-            &mut entries,
-            &claimed,
-            1813,
-            Some("https://github.com/o/r/pull/1813"),
-            Some("o/r"),
-            false,
-            true,
-            &BTreeMap::new(),
-        );
-        assert_eq!(result.outcome, "bound", "{:?}", result.refusal);
-        assert_eq!(result.bindings[0].action, "appended_additional");
-        // The finished row's primary and closure facts stay untouched.
-        assert_eq!(entries[0]["pr_number"], 1720);
-        assert_eq!(entries[0]["merge_status"], "merged");
-        let additional = &entries[0]["additional_prs"];
-        assert_eq!(additional[0]["number"], 1813);
-        assert_eq!(additional[0]["url"], "https://github.com/o/r/pull/1813");
-    }
-
-    #[test]
-    fn a_closing_claim_on_a_finished_node_still_skips() {
-        let mut entries = vec![node(json!({
-            "id": "x-aaaa",
-            "status": "done",
-            "completed_at": "2026-09-12T00:00:00Z",
-            "pr_number": 1720,
-            "pr_url": "https://github.com/o/r/pull/1720",
-        }))];
-        let claimed = vec!["x-aaaa".to_string()];
-        let result = bind_pr_rows(
-            &mut entries,
-            &claimed,
-            1813,
-            Some("https://github.com/o/r/pull/1813"),
-            Some("o/r"),
-            false,
-            false,
-            &BTreeMap::new(),
-        );
-        assert_eq!(result.outcome, "bound");
-        assert_eq!(result.bindings[0].action, "already_done");
-        assert!(result.bound_ids().is_empty());
-        assert!(entries[0].get("additional_prs").is_none(), "no write");
-        assert_eq!(entries[0]["pr_number"], 1720);
+/// Demote a docs twin from a node's primary slot: clear `pr_number`,
+/// `pr_url` and `merge_status`, leaving the twin in `additional_prs` with
+/// note "docs". The primary number sitting in the docs-noted set is the
+/// proof the primary IS the twin; any other primary refuses, and so does a
+/// primary twin with no additional row to prove it (nothing there says the
+/// primary was docs). Validation first, one mutation, like `bind_pr_rows`.
+pub(crate) fn repair_docs_twin_primary(entries: &mut [Value], node_id: &str) -> DocsTwinRepair {
+    let refused = |why: String| DocsTwinRepair {
+        action: "refused",
+        detail: Some(why),
+    };
+    let Some(index) = find_node_index(entries, node_id) else {
+        return refused(format!("unknown node: {node_id}"));
+    };
+    let node = &mut entries[index];
+    let Some(primary) = primary_docs_twin_number(node) else {
+        return refused(format!(
+            "{node_id}'s primary is not a proven docs twin: no primary PR, \
+             or no additional_prs row names it with note docs at a repo the \
+             aliases join"
+        ));
+    };
+    let obj = node.as_object_mut().expect("graph rows are objects");
+    obj.remove("pr_number");
+    obj.remove("pr_url");
+    obj.remove("merge_status");
+    DocsTwinRepair {
+        action: "repaired",
+        detail: Some(format!(
+            "{node_id}: primary docs PR #{primary} demoted; the twin stays \
+             in additional_prs with note docs"
+        )),
     }
 }
+
+#[cfg(test)]
+#[path = "binding_tests.rs"]
+mod tests;

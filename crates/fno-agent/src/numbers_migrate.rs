@@ -4,7 +4,7 @@
 //! on any key the map cannot carry. `--apply` and `--rollback` live in
 //! [`apply`].
 
-use super::{answer_links, beat, canonical, current_store, db_path, open_read_at};
+use super::{answer_links, beat, canonical, current_store, db_path, land_queued, open_read_at};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::json;
@@ -13,14 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The code paths that still mint a hex key for a question or decision.
 /// Each entry leaves this list in the change that deletes its mint, and the
 /// cutover is done when `--check` reads zero here and zero hex keys.
-const HEX_MINT_SITES: &[&str] = &[
-    "backlog::question_intake::mint_id",
-    "backlog::law_match::mint_decision_id",
-    "backlog::question_clear answer decision",
-    "backlog::question_bus::copy_id",
-    "runtime::lead_wake_triggers operator question",
-    "eval::session_report forked question",
-];
+const HEX_MINT_SITES: &[&str] = &[];
 
 fn is_hex_key(key: &str) -> bool {
     let tail = key.strip_prefix("d-").or_else(|| key.strip_prefix("q-"));
@@ -114,6 +107,16 @@ fn seq_of(conn: &Connection, key: &str) -> i64 {
     .unwrap_or(i64::MAX)
 }
 
+/// Whether a decision's key is this number already.
+fn decision_holds_key(conn: &Connection, label: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM decisions WHERE event_id = ?1",
+        params![label],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
 fn foreign_store(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row(
         "SELECT store FROM fno_numbers WHERE key = ?1 ORDER BY created_at DESC LIMIT 1",
@@ -144,10 +147,15 @@ pub(crate) fn plan_map(conn: &Connection, keys: &BTreeSet<String>, current: &str
         }
     }
     for key in keys {
-        let later = links
-            .get(key)
-            .and_then(|question| first.get(canonical(question)))
-            .is_some_and(|(_, earliest)| *earliest != key.as_str());
+        let question = links.get(key).map(|question| canonical(question));
+        // An answer written since the mint holds the number as its key.
+        let taken = question
+            .and_then(|question| own_label(conn, question, current))
+            .is_some_and(|label| decision_holds_key(conn, &label));
+        let later = taken
+            || question
+                .and_then(|question| first.get(question))
+                .is_some_and(|(_, earliest)| *earliest != key.as_str());
         if later && own_label(conn, key, current).is_none() {
             out.fresh.push(key.clone());
             continue;
@@ -193,6 +201,10 @@ pub fn run(args: &[String]) -> i32 {
     if !check {
         // One beat first, so a key filed since the last beat has its number.
         if let Ok(cwd) = std::env::current_dir() {
+            // Only an apply lands what waits in the outbox.
+            if args.iter().any(|a| a == "--apply") {
+                land_queued();
+            }
             if let Err(error) = beat(&cwd) {
                 eprintln!("migrate ids: the numbering beat failed ({error}); mapping what is held");
             }
@@ -270,69 +282,5 @@ pub fn run(args: &[String]) -> i32 {
 mod apply;
 
 #[cfg(test)]
-mod tests {
-    use super::super::{mint_local, open_write_at};
-    use super::*;
-
-    fn store() -> (tempfile::TempDir, Connection) {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = open_write_at(&dir.path().join("graph.db")).unwrap();
-        conn.execute_batch("CREATE TABLE decisions (data TEXT)")
-            .unwrap();
-        (dir, conn)
-    }
-
-    fn keys(list: &[&str]) -> BTreeSet<String> {
-        list.iter().map(|k| k.to_string()).collect()
-    }
-
-    #[test]
-    fn an_answer_maps_to_its_questions_number_and_nothing_is_unmapped() {
-        let (_dir, conn) = store();
-        // The answer also holds an older row of its own (D5): the link wins.
-        for key in [
-            "d-00000a01",
-            "d-00000a02",
-            "d-00000a03",
-            "q-00000b01",
-            "d-00000c01",
-        ] {
-            mint_local(&conn, key, "r2d2", "h").unwrap();
-        }
-        conn.execute(
-            "INSERT INTO decisions (data) VALUES (?1)",
-            [r#"{"decision_id":"d-00000c01","trace":{"parent_span_id":"q-00000b01"}}"#],
-        )
-        .unwrap();
-        let all = keys(&[
-            "d-00000a01",
-            "d-00000a02",
-            "d-00000a03",
-            "q-00000b01",
-            "d-00000c01",
-        ]);
-        let map = plan_map(&conn, &all, "r2d2");
-        assert!(!map.refuses(), "{map:?}");
-        assert_eq!(map.mapped.get("d-00000c01").map(String::as_str), Some("D4"));
-        assert_eq!(map.mapped.get("q-00000b01").map(String::as_str), Some("D4"));
-        assert_eq!(map.answers, 1);
-    }
-
-    #[test]
-    fn a_key_numbered_only_in_another_store_is_refused_with_that_store() {
-        let (_dir, conn) = store();
-        mint_local(&conn, "d-00000a01", "r2d2", "h").unwrap();
-        mint_local(&conn, "d-00000f01", "100.75.150.88", "h").unwrap();
-        let map = plan_map(
-            &conn,
-            &keys(&["d-00000a01", "d-00000f01", "q-0000dead"]),
-            "r2d2",
-        );
-        assert!(map.refuses());
-        assert_eq!(
-            map.foreign_only,
-            [("d-00000f01".to_string(), "100.75.150.88".to_string())]
-        );
-        assert_eq!(map.unmapped, ["q-0000dead"]);
-    }
-}
+#[path = "numbers_migrate_tests.rs"]
+mod tests;

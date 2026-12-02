@@ -314,6 +314,9 @@ enum Role {
     /// native in-process against the events journals. The tail passes
     /// through byte-verbatim, help included.
     ReviewPriorHead(Vec<OsString>),
+    /// `fno do review read <tail>`: serve the scoped diff and record the
+    /// session's receipt, native in-process.
+    ReviewRead(Vec<OsString>),
     /// `fno do review --help` (and the alias's): the native usage, printed
     /// here because no Python leg remains to list the five leaves.
     ReviewHelp,
@@ -428,6 +431,7 @@ enum Role {
     /// `fno agent mail unread`: the native cursor-bounded unread listing.
     /// The command and its tail pass through byte-verbatim.
     MailUnread(Vec<OsString>),
+    MailSent(Vec<OsString>),
     /// `fno agent mail view`: refused by name; the command is now `show`
     /// (no compat shell, the same rule as a removed mux command).
     MailViewRenamed,
@@ -478,9 +482,9 @@ enum Role {
     /// `fno do feedback ...`: the redacted upstream-issue draft execs the
     /// sibling binary, the same byte-verbatim handover as DoCi.
     DoFeedback,
-    /// `fno do docs ...`: the docs release-binding family (bind, surface,
-    /// gate) execs the sibling binary's docs dispatcher, the same
-    /// byte-verbatim handover as DoCi.
+    /// `fno do docs ...`: the docs family, tie doc pages to releases
+    /// (link, surface, gate), execs the sibling binary's docs dispatcher,
+    /// the same byte-verbatim handover as DoCi.
     DoDocs,
     /// `fno do show|diff ...`: a file at a revision and the diff between two
     /// revisions exec the sibling binary's rev dispatcher, the DoCi handover.
@@ -532,10 +536,13 @@ enum Role {
     BoardRender(Vec<String>),
     /// `fno --help [--all]`: the root menu.
     RootHelp(bool),
-    /// `fno --version`: `fno <crate version>`.
+    /// `fno --version`: the same rev line `fno version` prints.
     RootVersion,
     /// A group menu (`fno config`, `fno do --help`, ...), already rendered.
     GroupHelp(String),
+    /// A help request the typed tree resolved (`fno mux pane --help`):
+    /// clap's rendered help, stdout, exit 0.
+    TreeHelp(String),
     /// `fno do delivery evaluate ...`: the tail rides to
     /// `fno-agent delivery-evaluate`, which owns the flags and defaults.
     DoDelivery(Vec<OsString>),
@@ -567,6 +574,15 @@ fn fno_agent_exec_bin(label: &str, action: &[&str], rest: &[OsString], bin: &Pat
     cmd.args(action);
     cmd.args(rest);
     cmd.envs(fno::cli_usage::exec_env());
+    // The agent's in-process mux client reads the socket dir from this one
+    // variable; a user shell exports none, so the front door's resolution
+    // rides along.
+    if std::env::var_os("FNO_MUX_DIR")
+        .filter(|v| !v.is_empty())
+        .is_none()
+    {
+        cmd.env("FNO_MUX_DIR", proto::mux_dir());
+    }
     let error = cmd.exec();
     eprintln!("{label}: could not run fno-agent: {error}");
     1
@@ -1140,6 +1156,17 @@ fn classify_plan_family(
     Some((&["plan-cli"], tail, None))
 }
 
+/// `fno do runbook <anything>`: the whole group rides the runbook-cli door,
+/// the receipt door a runbook spawn's agent runs every step through.
+fn classify_runbook_family(
+    args: &[OsString],
+) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+    if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "runbook" {
+        return None;
+    }
+    Some((&["runbook-cli"], args.get(2..)?.to_vec(), None))
+}
+
 /// `fno do phase <anything>` and the deprecated bare `fno phase <anything>`:
 /// the whole group claims (kill-check is the group's one command, and it
 /// strips its own name from the tail), so the bare spelling's leaf sits one
@@ -1280,6 +1307,18 @@ fn classify_review_prior_head(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(rest.to_vec())
 }
 
+/// `fno do review read <tail>`: the receipt command, claimed by the same
+/// literal three-token prefix as its siblings.
+fn classify_review_read(args: &[OsString]) -> Option<Vec<OsString>> {
+    let [root, group, action, rest @ ..] = args else {
+        return None;
+    };
+    if root.to_str()? != "do" || group.to_str()? != "review" || action.to_str()? != "read" {
+        return None;
+    }
+    Some(rest.to_vec())
+}
+
 /// `fno do review <tail>` and the root alias `fno review <tail>`: the
 /// assurance root claims native when the tail names no leaf. Only the FIRST
 /// tail token names a leaf (a leaf spelled later is a flag value, exactly as
@@ -1297,7 +1336,14 @@ fn classify_review_root(args: &[OsString]) -> Option<(bool, bool, Vec<OsString>)
         };
     if matches!(
         tail.first().and_then(|a| a.to_str()),
-        Some("classify" | "post-dispositions" | "invocations" | "resolve-level" | "prior-head")
+        Some(
+            "classify"
+                | "post-dispositions"
+                | "invocations"
+                | "resolve-level"
+                | "prior-head"
+                | "read"
+        )
     ) {
         return None;
     }
@@ -1352,7 +1398,12 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
             // RemoteMail claim this arm replaces never fires for reply.
             Some(Role::MailReply(tail.to_vec()))
         }
-        "hold" | "dnd" | "hold-release" | "sent" | "ack" => Some(Role::MailHold(
+        "sent" => Some(Role::MailSent(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
+        "hold" | "dnd" | "hold-release" | "ack" => Some(Role::MailHold(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
                 .collect(),
@@ -1408,6 +1459,42 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
     }
 }
 
+/// The command-names row for this argv, when the tail is exactly one
+/// --help/-h and no richer owner answers the spelling. The row's note is
+/// the usage line.
+fn tsv_help(args: &[OsString]) -> Option<String> {
+    let last = args.last()?.to_str()?;
+    if last != "--help" && last != "-h" {
+        return None;
+    }
+    let Some((_, head)) = args.split_last() else {
+        return None;
+    };
+    let path: Vec<&str> = head.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    match path.as_slice() {
+        [word, ..]
+            if matches!(
+                *word,
+                "mux" | "version" | "uninstall" | "agent" | "agents" | "mail" | "help"
+            ) =>
+        {
+            None
+        }
+        // Claimed rows whose classifier answers `--help` itself, measured
+        // per row on the shipped binary; the generic arm must not rob them.
+        ["inbox", "decide" | "decisions" | "notify" | "outstanding" | "peers"] => None,
+        // The bare group keeps its full menu (add/get/find/triage); subrows
+        // stay on the generic arm, measured by the tsv-rows walk.
+        ["backlog"] => None,
+        [] => None,
+        words => {
+            let note = fno::command_names::note_for(words)?;
+            let row = words.join(" ");
+            Some(format!("usage: fno {row} - {note}\n"))
+        }
+    }
+}
+
 fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     #[cfg(not(test))]
     fno::doctor_cost::default_report(args);
@@ -1415,6 +1502,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     // The group menus no other classifier claims answer first.
     if let Some(menu) = fno::group_help::classify(args) {
         return Role::GroupHelp(menu);
+    }
+    if let Some(line) = tsv_help(args) {
+        return Role::TreeHelp(line);
     }
     if let [group, family, leaf, rest @ ..] = args {
         if group == "do" && family == "delivery" && leaf == "evaluate" {
@@ -1538,6 +1628,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         .or_else(|| classify_state_family(args))
         .or_else(|| classify_phase_family(args))
         .or_else(|| classify_plan_family(args))
+        .or_else(|| classify_runbook_family(args))
         .or_else(|| classify_pr_stub_manifest(args))
         .or_else(|| classify_bare_stub_manifest(args))
     {
@@ -1560,6 +1651,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     if let Some(rest) = classify_review_prior_head(args) {
         return Role::ReviewPriorHead(rest);
+    }
+    if let Some(rest) = classify_review_read(args) {
+        return Role::ReviewRead(rest);
     }
     if let Some((alias, help, rest)) = classify_review_root(args) {
         if help {
@@ -1759,6 +1853,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     match cli_args::classify(args) {
         FrontDoor::RootHelp { all } => Role::RootHelp(all),
         FrontDoor::RootVersion => Role::RootVersion,
+        FrontDoor::Help { message } => Role::TreeHelp(message),
         FrontDoor::Usage { message } => {
             // A removed command is refused BY NAME, before the catch-all
             // refusal turns it into an anonymous message (same order the
@@ -1891,12 +1986,13 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
                     .map(|v| v == "-h" || v == "--help")
                     .unwrap_or(false) =>
             {
-                Role::MuxUsage(cli_args::render_path_help(&["mux", "view"]))
+                Role::TreeHelp(cli_args::render_path_help(&["mux", "view"]))
             }
             cli_args::MuxCmd::View(t) => Role::MuxView(t.tail),
-            // Thread help routes in classify's error branch: clap refuses the
-            // hyphen spelling before the external arm can carry it, so
-            // ThreadOp::Name never sees `-h`/`--help`.
+            // An explicit help request on the thread group resolves in the
+            // typed tree now (the group re-enabled its help flag); only the
+            // reseat tail keeps its flag off, so a selector tail never
+            // swallows `-h`.
             cli_args::MuxCmd::Thread { op } => match op {
                 cli_args::ThreadOp::Reseat(t) => Role::MuxThreadReseat(t.tail),
                 cli_args::ThreadOp::Name(words) => Role::MuxThread(words),
@@ -1909,6 +2005,26 @@ fn main() {
     fno::legacy_env::adopt();
     fno::chokepoint_events::install();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno::debug_log::enabled() {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
+        fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
+    }
+    // Under the sandbox pin no store exists to open: the loop's commands
+    // forward as typed ops and the rest refuse, before any door runs.
+    if let Some(code) = fno::sandbox_door::run(&args) {
+        std::process::exit(code);
+    }
     fno::cli_usage::start(&args);
     let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env_session = mux_cli::env_server();
@@ -2094,8 +2210,14 @@ fn run_root_role(role: Role, args: &[OsString]) -> ControlFlow<(), Role> {
             print!("{}", fno::group_help::root(all));
             fno::cli_usage::exit(0);
         }
+        Role::TreeHelp(message) => {
+            print!("{message}");
+            fno::cli_usage::exit(0);
+        }
         Role::RootVersion => {
-            println!("fno {}", env!("CARGO_PKG_VERSION"));
+            // Parity with `fno version` and `fno-agent --version`: the bare
+            // flag answers the same rev-carrying line.
+            fno::version::print_version(false);
             fno::cli_usage::exit(0);
         }
         Role::GroupHelp(menu) => {
@@ -2339,11 +2461,22 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
             &["spawn-remote"],
             &rest,
         )),
-        Role::MailHold(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail hold|dnd|hold-release|sent|ack",
-            &["mail"],
-            &rest,
-        )),
+        Role::MailHold(rest) => {
+            let is_hold = rest.first().is_some_and(|c| c == "hold" || c == "dnd");
+            let args: Vec<String> = rest
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            match is_hold.then(|| fno::mail_hold_status::run(&args)).flatten() {
+                Some(code) => fno::cli_usage::exit(code),
+                None => fno::cli_usage::exit(fno_agent_exec(
+                    "fno agent mail hold|dnd|hold-release|sent|ack",
+                    &["mail"],
+                    &rest,
+                )),
+            }
+        }
         Role::MailSend(rest) => {
             // Role::MailSend carries the tail without the command; the exec
             // prefix re-adds `send` or an id-shaped target reads as the command.
@@ -2388,7 +2521,30 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::MailUnread(rest) => {
-            fno::cli_usage::exit(fno_agent_exec("fno agent mail unread", &["mail"], &rest))
+            let args: Vec<String> = rest
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            match fno::mail_unread::run(&args) {
+                Some(code) => fno::cli_usage::exit(code),
+                None => {
+                    fno::cli_usage::exit(fno_agent_exec("fno agent mail unread", &["mail"], &rest))
+                }
+            }
+        }
+        Role::MailSent(rest) => {
+            let args: Vec<String> = rest
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            match fno::mail_sent::run(&args) {
+                Some(code) => fno::cli_usage::exit(code),
+                None => {
+                    fno::cli_usage::exit(fno_agent_exec("fno agent mail sent", &["mail"], &rest))
+                }
+            }
         }
         Role::MailViewRenamed => {
             eprintln!("fno agent mail view was renamed: use fno agent mail show");
@@ -2496,6 +2652,7 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::ReviewPriorHead(rest) => fno::cli_usage::exit(fno::review_prior_head::run(&rest)),
+        Role::ReviewRead(rest) => fno::cli_usage::exit(fno::review_read::run(&rest)),
         Role::ReviewHelp => {
             println!(
                 "usage: fno do review [--assess-assurance] [--policy-size S] [--risk-surface X]"
@@ -2507,6 +2664,9 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             println!("  classify <args>                   the findings classifier");
             println!("  invocations <action>              parse, join, reserve, emit, settle");
             println!("  prior-head [--branch B] [--head H]  the prior reviewed head read");
+            println!(
+                "  read                              serve the round's diff, record a receipt"
+            );
             fno::cli_usage::exit(0)
         }
         Role::ReviewPolicyAssess(rest) => fno::cli_usage::exit(fno_agent_exec(
@@ -2881,6 +3041,10 @@ mod tests {
             decide_role(&os(&["do", "plan", "validate", "p.md"]), false),
             Role::TargetFamily(&["plan-cli"], os(&["validate", "p.md"]), None)
         );
+        assert_eq!(
+            decide_role(&os(&["do", "runbook", "close", "r.jsonl"]), false),
+            Role::TargetFamily(&["runbook-cli"], os(&["close", "r.jsonl"]), None)
+        );
         assert!(!matches!(
             decide_role(&os(&["plan", "validate", "p.md"]), false),
             Role::TargetFamily(..)
@@ -3196,18 +3360,19 @@ mod tests {
     #[test]
     fn proto_role_mux_thread_help_routes_to_one_body_and_never_swallows_a_key() {
         // AC2-HP: both spellings render the SAME self-teaching body, which
-        // carries the addressing contract the docs quote. AC2-EDGE lives in
+        // carries the addressing contract the docs quote, now as a help
+        // answer (stdout, exit 0) rather than a refusal. AC2-EDGE lives in
         // the characterization test beside it: a bare name, a full Codex
         // session UUID and reseat keep their roles rather than routing here.
         let long = match decide_role(&os(&["mux", "thread", "--help"]), false) {
-            Role::MuxUsage(body) => body,
-            other => panic!("--help is usage, got {other:?}"),
+            Role::TreeHelp(body) => body,
+            other => panic!("--help is a help answer, got {other:?}"),
         };
         assert_eq!(
             long,
             match decide_role(&os(&["mux", "thread", "-h"]), false) {
-                Role::MuxUsage(body) => body,
-                other => panic!("-h is usage, got {other:?}"),
+                Role::TreeHelp(body) => body,
+                other => panic!("-h is a help answer, got {other:?}"),
             },
             "both spellings render one body"
         );
@@ -3303,10 +3468,10 @@ mod tests {
             ),
             Role::MuxThread(os(&["3f9d3c55-1c2b-4e8a-9a3f-7b2c5d6e8f90"]))
         );
-        // view: -h is usage; a selector rides verbatim.
+        // view: a bare -h rides to the family's help line; a selector rides verbatim.
         assert!(matches!(
             decide_role(&os(&["mux", "view", "-h"]), false),
-            Role::MuxUsage(_)
+            Role::TreeHelp(_)
         ));
         assert_eq!(
             decide_role(&os(&["mux", "view", "x919", "--url", "--json"]), false),
@@ -3404,7 +3569,7 @@ mod tests {
         // which renders after_help with the pane reference texts.
         assert!(matches!(
             decide_role(&os(&["mux", "pane", "-h"]), false),
-            Role::MuxUsage(_)
+            Role::TreeHelp(_)
         ));
     }
 

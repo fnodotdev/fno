@@ -15,10 +15,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The registry statuses that mean "this run holds a process", the census's
-/// `LIVE_STATUSES`. Every other status is terminal.
-pub const LIVE_STATUSES: &[&str] = &["spawning", "ready", "idle", "busy", "live", "restarting"];
-
 /// Twelve-minute reconcile runs are measured (`FLIGHT_TTL_MS` in
 /// flight_gate.rs); a single-flight hold older than this shows here.
 const LONG_HOLD_S: i64 = 12 * 60;
@@ -72,10 +68,7 @@ struct Census {
 }
 
 pub(crate) fn status_word(entry: &RegistryEntry) -> String {
-    serde_json::to_value(entry.status)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
+    entry.status.as_str().to_string()
 }
 
 /// One pid read: `Some(true)` the recorded incarnation is running,
@@ -168,7 +161,7 @@ fn census(
 
     for (index, row) in rows.iter().enumerate() {
         let stored = status_word(row);
-        if !LIVE_STATUSES.contains(&stored.as_str()) {
+        if !crate::spawn_gate::status_is_liveish(&row.status) {
             continue;
         }
         let harness = row.harness.clone().unwrap_or_default();
@@ -372,6 +365,16 @@ impl<'a> Marks<'a> {
             ("cost_cents", json!(meter.and_then(|m| m.cost_cents))),
             ("tokens", json!(meter.and_then(|m| m.tokens))),
             ("compactions", json!(meter.and_then(|m| m.compactions))),
+            ("input_tokens", json!(meter.and_then(|m| m.input_tokens))),
+            ("output_tokens", json!(meter.and_then(|m| m.output_tokens))),
+            (
+                "cache_read_tokens",
+                json!(meter.and_then(|m| m.cache_read_tokens)),
+            ),
+            (
+                "cache_write_tokens",
+                json!(meter.and_then(|m| m.cache_write_tokens)),
+            ),
             ("badge", json!(card.and_then(|c| c.badge.as_deref()))),
             ("seen", json!(card.and_then(|c| c.seen))),
             // `card_pr`, not `pr`: the row's own `pr` is the claim join's
@@ -482,7 +485,9 @@ fn worker_rows(
                 .map(|i| &rows[i])
                 .or_else(|| w.session_id.as_deref().and_then(|s| by_session.get(s).copied()));
             let probe = truth.get(&truth_handle(w, entry));
-            let progress = entry.map(|e| {
+            // No registry row means no live fleet row to read progress from:
+            // say so, so a lead never reads an old line as a working worker.
+            let progress = Some(entry.map_or("no-live-row", |e| {
                 crate::daemon::list_rows::progress_from_truth(
                     probe,
                     outcome,
@@ -490,7 +495,7 @@ fn worker_rows(
                     e.route_settings_path.as_deref(),
                 )
                 .0
-            });
+            }));
             // The registry name the row joins wins over the roster short id,
             // so a claude bg worker reads as its name, not its handle.
             let display = entry
@@ -531,6 +536,7 @@ fn worker_rows(
                 "stored_status": w.stored_status,
                 "status_basis": w.status_basis,
                 "progress": progress,
+                "progress_age_s": entry.and(probe).and_then(|p| p.last_activity_age_s),
                 "reach": opt_str(probe.and_then(|p| p.reachability.as_deref())),
                 "reach_basis": opt_str(probe.and_then(|p| p.basis.as_deref())),
                 // The session's claim or graph row first, the registry row's
@@ -606,6 +612,16 @@ fn denied_cell(d: &Value) -> String {
     match (t["permission_denied"].as_u64(), t["user_rejected"].as_u64()) {
         (Some(a), Some(b)) => (a + b).to_string(),
         _ => "-".into(),
+    }
+}
+
+/// The PROGRESS cell: the word plus the age of the reading it came from, so a
+/// stale reading shows its age instead of reading as current.
+fn progress_cell(r: &Value) -> String {
+    let word = cell(&r["progress"]);
+    match r["progress_age_s"].as_f64() {
+        Some(age) => format!("{word} {}", crate::claims::fmt_age_s(age as i64)),
+        None => word,
     }
 }
 
@@ -690,7 +706,7 @@ fn parked_until(registry: &Path) -> std::collections::BTreeMap<String, String> {
         .map(|snap| {
             snap.lanes
                 .iter()
-                .filter(|l| l.state == "open")
+                .filter(|l| l.state == "capped")
                 .filter_map(|l| Some((l.provider.clone(), l.reset_epoch.filter(|r| *r > now)?)))
                 .map(|(p, r)| (p, crate::provider_cap::epoch_to_rfc3339(r)))
                 .collect()
@@ -1193,7 +1209,7 @@ pub fn render(p: &Value) -> String {
             cell(&r["pid"]),
             cell(&r["rss_mb"]),
             cell(&r["node"]),
-            cell(&r["progress"]),
+            progress_cell(r),
             cell(&r["reach"]),
             denied_cell(&r["denied"]),
             last_turn_cell(&r["last_turn"]),

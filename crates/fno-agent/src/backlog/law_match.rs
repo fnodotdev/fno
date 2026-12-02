@@ -61,6 +61,18 @@ enum MatchRequest {
     /// and the exit code (0 acted, 1 the pass could not run, 2 usage).
     #[serde(rename = "upkeep")]
     Upkeep(RecordDoorRequest),
+    /// The scope-amend door: `argv` is the `fno inbox decisions rescope`
+    /// command line. Same ownership as `renew`: stdout carries the amendment
+    /// id, the exit code is 0 amended, 3 refused. The operator's yes is the
+    /// door's proof: never widen or narrow a law's reach without it.
+    #[serde(rename = "rescope")]
+    Rescope(RecordDoorRequest),
+    /// The cold-archive door: `argv` is the `fno inbox decisions archive`
+    /// command line. Dry run by default; `--apply` moves the non-live rows
+    /// into `decisions-archive.jsonl` at the state root. The door owns
+    /// stdout and the exit code (0 answered, 1 store failure, 2 usage).
+    #[serde(rename = "archive")]
+    Archive(RecordDoorRequest),
     #[serde(rename = "scope-split")]
     ScopeSplit(ScopeSplitRequest),
     /// The decisions listing read: `argv` is the `fno backlog decisions`
@@ -434,7 +446,7 @@ pub(crate) fn ask_answer(req: &AskRequest) -> AskAnswer {
     let nearby = nearby_tier(req, &exact);
     let uncited: Vec<String> = nearby
         .iter()
-        .filter(|h| !req.question.contains(&h.decision_id))
+        .filter(|h| !crate::numbers::names_id(&req.question, &h.decision_id))
         .map(|h| h.decision_id.clone())
         .collect();
     let nearby_notice = if uncited.is_empty() {
@@ -970,18 +982,29 @@ const COORDINATION_MARKERS: &[&str] = &[
     "for this change",
 ];
 
-/// `^d-[0-9a-f]{8}$`, the shape `law.py` enforced on `--supersedes`.
+/// A number key (`D142`), or the `^d-[0-9a-f]{8}$` of a row from before it.
 pub(crate) fn is_decision_id(s: &str) -> bool {
+    if crate::numbers::is_label_key(s) {
+        return true;
+    }
     let Some(rest) = s.strip_prefix("d-") else {
         return false;
     };
     rest.len() == 8 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `^[a-z][a-z0-9]{0,7}-[0-9a-f]{4,8}$`, the node-id shape
-/// `parse-claims-arg.sh` uses. Measured 2026-09-14: the shape matches 3 of
-/// 59 live law subjects, and all 3 are real node ids.
+/// The node-id shape `scripts/lib/node-id.sh` classifies: dashed hex
+/// `^[a-z][a-z0-9]{0,7}-[0-9a-f]{4,8}$`, plus the sequential arm the shell
+/// gate reads only under `backlog.id_mode = "sequential"`. Measured
+/// 2026-09-14: the shape matches 3 of 59 live law subjects, and all 3 are
+/// real node ids.
 pub(crate) fn matches_node_id_shape(s: &str) -> bool {
+    matches_node_id_shape_under(s, super::node_ref::sequential_prefix().as_deref())
+}
+
+/// `matches_node_id_shape` under an explicit mode: `Some("t")` reads
+/// `t-12`, `None` is hex. The seam the tests drive.
+pub(crate) fn matches_node_id_shape_under(s: &str, seq_prefix: Option<&str>) -> bool {
     let Some((prefix, suffix)) = s.split_once('-') else {
         return false;
     };
@@ -996,7 +1019,18 @@ pub(crate) fn matches_node_id_shape(s: &str) -> bool {
         return false;
     }
     let sfx = suffix.as_bytes();
-    (4..=8).contains(&sfx.len()) && sfx.iter().all(|b| b.is_ascii_hexdigit())
+    if (4..=8).contains(&sfx.len()) && sfx.iter().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    match seq_prefix {
+        Some(seq) => {
+            (1..=7).contains(&suffix.len())
+                && !suffix.starts_with('0')
+                && suffix.bytes().all(|b| b.is_ascii_digit())
+                && prefix == seq
+        }
+        None => false,
+    }
 }
 
 /// `^pr-[0-9]+$`.
@@ -1375,6 +1409,9 @@ pub(crate) struct RecordDoor {
     raw_paths: Vec<String>,
     quote: Option<String>,
     at_skill: Option<String>,
+    /// Action triggers (`--at-command`, `--at-door`): the law fires at a Bash
+    /// command or a door, not only when the prompt text ranks it.
+    at: crate::law_at::LawAt,
     delivery: Option<String>,
     /// Who the ruling serves (`--scope`): `internal`, `customers` or `customer:<persona>`.
     audience: Option<String>,
@@ -1411,7 +1448,7 @@ pub(crate) enum Widen {
     User(Option<String>),
 }
 
-const RECORD_USAGE: &str = "usage: fno inbox decisions set <subject> [decision] [--decision-file f|-] [--rationale s] [--option s]... [--supersedes d-x] [--keep d-x]... [--sweep word]... [--graduation k] [--graduation-ref r] [--read cmd]... --scope internal|customers|customer:<persona> [--reach global|machine[:<id>]|user[:<name>]] [--at-skill <skill>] [--delivery store,rules,memory] [--paths glob,glob] [--from date:<when>|event:<node>] [--while <cmd>]... [--between HH:MM-HH:MM] [--until YYYY-MM-DD|date:<when>|for:<30m|2h|1d>|event:<node>|set:<node>,<node>] [--strength inform|warn|require-ack|block] [--quote <the user's words>] [--filter <key>=<value>]... [--not <key>=<value>]...";
+const RECORD_USAGE: &str = "usage: fno inbox decisions set <subject> [decision] [--decision-file f|-] [--rationale s] [--option s]... [--supersedes d-x] [--keep d-x]... [--sweep word]... [--graduation k] [--graduation-ref r] [--read cmd]... --scope internal|customers|customer:<persona> [--reach global|machine[:<id>]|user[:<name>]] [--at-skill <skill>] [--at-command <glob>]... [--at-door <send|spawn|merge>[:<subject-glob>]] [--delivery store,rules,memory] [--paths glob,glob] [--from date:<when>|event:<node>] [--while <cmd>]... [--between HH:MM-HH:MM] [--until YYYY-MM-DD|date:<when>|for:<30m|2h|1d>|event:<node>|set:<node>,<node>] [--strength inform|warn|require-ack|block] [--quote <the user's words>] [--filter <key>=<value>]... [--not <key>=<value>]...";
 /// The `--until` grammar: `date`/`for` fix an instant now, `event` waits for one node,
 /// `set` freezes node ids and drains as they close. `count` refuses (no counter yet).
 pub(crate) fn parse_guard(spec: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Value, String> {
@@ -1487,6 +1524,7 @@ fn parse_record_door(args: &[String]) -> Result<RecordDoor, String> {
         raw_paths: Vec::new(),
         quote: None,
         at_skill: None,
+        at: Default::default(),
         delivery: None,
         audience: None,
         why: None,
@@ -1529,8 +1567,10 @@ fn parse_record_door(args: &[String]) -> Result<RecordDoor, String> {
             }
             "--keep" => {
                 let typed = take(&mut i)?;
-                door.keep
-                    .push(crate::numbers::resolve('d', &typed).unwrap_or(typed));
+                for k in typed.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+                    door.keep
+                        .push(crate::numbers::resolve('d', k).unwrap_or_else(|| k.to_string()));
+                }
             }
             "--sweep" => door.sweep.push(take(&mut i)?),
             "--graduation" => door.graduation = Some(take(&mut i)?),
@@ -1539,6 +1579,11 @@ fn parse_record_door(args: &[String]) -> Result<RecordDoor, String> {
             "--paths" => door.raw_paths.push(take(&mut i)?),
             "--quote" => door.quote = Some(take(&mut i)?),
             "--at-skill" => door.at_skill = Some(take(&mut i)?),
+            "--at-command" => door.at.commands.push(take(&mut i)?),
+            "--at-door" => door
+                .at
+                .set_door(&take(&mut i)?)
+                .map_err(|e| format!("{e}\n{RECORD_USAGE}"))?,
             "--delivery" => door.delivery = Some(take(&mut i)?),
             "--scope" | "--audience" => door.audience = Some(take(&mut i)?),
             "--why" => door.why = Some(take(&mut i)?),
@@ -1647,9 +1692,38 @@ fn parse_record_door(args: &[String]) -> Result<RecordDoor, String> {
     Ok(door)
 }
 
-pub(crate) fn mint_decision_id() -> String {
-    // 'd-<hex>', matching decide/__init__.py::mint_decision_id (8 hex chars).
-    format!("d-{}", random_hex8())
+/// Hold a ruling the primary could not number; the beat records it.
+pub(crate) fn queue_ruling(
+    event: Value,
+    journal: std::path::PathBuf,
+    sign: bool,
+    after: crate::numbers::mint::After,
+) -> i32 {
+    let queued = crate::numbers::mint::Queued::Decision {
+        event,
+        journal,
+        index: decision_index::default_state_path("decisions.jsonl"),
+        graph: crate::graph_get::default_graph_path(),
+        sign,
+        after,
+    };
+    if let Err(error) = crate::numbers::mint::queue(&queued) {
+        return door_refuse(&format!("the ruling could not be queued ({error})"));
+    }
+    eprintln!(
+        "decide: {}. The primary is unreachable, so this ruling has no id and binds nothing yet. \
+         The next daemon beat that reaches the primary records it; do not record it again.",
+        crate::numbers::mint::QUEUED
+    );
+    println!("{}", crate::numbers::mint::QUEUED);
+    0
+}
+
+/// The work that follows a recorded law, at the door or at the drain.
+pub(crate) fn after_law(decision_id: &str, subject: &str, decision: &str, sweep: &[String]) {
+    crate::law_reach::sweep_after_law(decision_id, subject, decision, sweep);
+    crate::law_reach::mail_near_leads(decision_id, subject, decision);
+    crate::decision_log::refresh();
 }
 
 /// 'r-<hex>', the Python `decision_retracted` builder's shape.
@@ -1855,7 +1929,10 @@ pub(crate) fn project_events_journal() -> std::path::PathBuf {
 
 /// The same canonical-root walk, run from a caller-named directory instead
 /// of the process cwd. The env-free form exists because a process-wide
-/// `FNO_REPO_ROOT` pin would race the daemon's concurrent emitters.
+/// `FNO_REPO_ROOT` pin would race the daemon's concurrent emitters. A cwd
+/// outside any checkout that is a state root (it holds `db/`) answers its
+/// own journal anchor, so a hook run from `~/.fno` never creates
+/// `~/.fno/.fno/`.
 pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::PathBuf {
     let main_root = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
@@ -1868,9 +1945,12 @@ pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::Pat
                 .lines()
                 .find_map(|l| l.strip_prefix("worktree ").map(str::to_string))
         })
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| cwd.to_path_buf());
-    main_root.join(".fno").join("events.jsonl")
+        .map(std::path::PathBuf::from);
+    match main_root {
+        Some(root) => root.join(".fno").join("events.jsonl"),
+        None if cwd.join("db").is_dir() => cwd.join("events.jsonl"),
+        None => cwd.join(".fno").join("events.jsonl"),
+    }
 }
 
 /// Open questions the new law may answer: `read_open_questions`' fold over
@@ -1878,9 +1958,8 @@ pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::Pat
 /// or malformed store reads as no questions, never an error.
 fn read_open_questions() -> Vec<OpenQuestion> {
     let path = decision_index::default_state_path("questions.jsonl");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+    let text =
+        crate::event_store::journal_text(&path, &["operator_question", "operator_question_closed"]);
     let mut asked: Vec<OpenQuestion> = Vec::new();
     let mut closed: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in text.lines() {
@@ -2297,12 +2376,14 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     ) {
         return door_refuse(&message);
     }
-    let decision_id = mint_decision_id();
+    let decision_id = match crate::numbers::mint::mint_key() {
+        Ok(key) => key,
+        Err(error) => return door_refuse(&error.to_string()),
+    };
     let ts = now_iso();
     // The envelope mirrors the Python `operator_decision` builder: a key
     // appears only when its value is set; text fields cap at 2000 chars.
     let mut data = json!({
-        "decision_id": decision_id,
         "decision": text_cap(&decision, 2000),
         "authority_source": authority,
         "graduation": graduation,
@@ -2366,6 +2447,9 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
             map.insert("at_skill".into(), json!(skill));
         }
     }
+    if let Some(map) = data.as_object_mut() {
+        door.at.write(map);
+    }
     if let Some(spec) = door.delivery.as_deref() {
         let filtered = !door.filters.is_empty() || !door.not_filters.is_empty();
         match crate::backlog::decision_reach::parse_delivery(spec, filtered) {
@@ -2402,17 +2486,22 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     }
     if let Some(map) = data.as_object_mut() {
         crate::identity::stamp_person(map);
-        crate::identity::sign_law_row(map, "operator_decision", &ts);
+        if let Some(id) = &decision_id {
+            map.insert("decision_id".into(), json!(id));
+            // The signature covers the id, so a queued row signs at the drain.
+            crate::identity::sign_law_row(map, "operator_decision", &ts);
+        }
     }
     let envelope = json!({"ts": ts, "type": "operator_decision", "source": "target", "data": data});
+    let Some(decision_id) = decision_id else {
+        let after = crate::numbers::mint::After::Law {
+            sweep: door.sweep.clone(),
+        };
+        return queue_ruling(envelope, project_events_journal(), true, after);
+    };
     if let Err(code) = append_decision(&envelope, &decision_id) {
         return code;
     }
-    // The receipt's short number, minted in step with the record so the
-    // caller leaves with it. Advisory and idempotent; the daemon beat mints
-    // the same key anyway.
-    let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-    let _ = crate::numbers::mint_now(&graph, &decision_id);
     let shown = crate::numbers::display(&decision_id);
     if matches_node_id_shape(&door.subject.to_lowercase()) {
         // The node-view projection (`_project`) is Python-side and not ported;
@@ -2430,9 +2519,7 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
     if let Some(old) = &auto_superseded {
         eprintln!("superseded {}", crate::numbers::display(old));
     }
-    crate::law_reach::sweep_after_law(&decision_id, door.subject.trim(), &decision, &door.sweep);
-    crate::law_reach::mail_near_leads(&decision_id, door.subject.trim(), &decision);
-    crate::decision_log::refresh();
+    after_law(&decision_id, door.subject.trim(), &decision, &door.sweep);
     // The best-effort rule-time join, on stderr: near laws first, then the
     // open questions the new law may answer.
     let law_row = LawRow {
@@ -3397,6 +3484,12 @@ pub fn run_law_match_str(input: &str) -> i32 {
         MatchRequest::Upkeep(r) => {
             return crate::law_upkeep::run_upkeep(&r.argv);
         }
+        MatchRequest::Rescope(r) => {
+            return crate::decision_log::refresh_after(crate::law_rescope::run_rescope(&r.argv));
+        }
+        MatchRequest::Archive(r) => {
+            return crate::law_archive::run_archive(&r.argv);
+        }
         MatchRequest::Ask(r) => serde_json::to_string(&ask_answer(&r)).expect("serializes"),
         MatchRequest::Law(r) => {
             let near = near_law_lines(&r.law);
@@ -3802,6 +3895,7 @@ pub(crate) mod scope_tests {
             raw_paths: Vec::new(),
             quote: None,
             at_skill: None,
+            at: Default::default(),
             delivery: None,
             audience: Some("internal".to_string()),
             why: Some("the operator owns durable policy.".to_string()),
@@ -4219,5 +4313,19 @@ pub(crate) mod scope_tests {
             &Caller::as_authority("chat_attested"),
         );
         assert_eq!(code, 0, "a per-head door subject records: {code}");
+    }
+
+    #[test]
+    fn the_law_subject_shape_reads_sequential_ids_in_sequential_mode_only() {
+        // Hex mode: a digit tail is prose.
+        assert!(!matches_node_id_shape_under("t-15", None));
+        assert!(!matches_node_id_shape_under("wave-1", None));
+        // Sequential mode reads the configured prefix only.
+        assert!(matches_node_id_shape_under("t-15", Some("t")));
+        assert!(matches_node_id_shape_under("t-1", Some("t")));
+        // Refusals: another prefix, a zero lead, an over-long run.
+        assert!(!matches_node_id_shape_under("u-9", Some("t")));
+        assert!(!matches_node_id_shape_under("t-07", Some("t")));
+        assert!(!matches_node_id_shape_under("t-123456789", Some("t")));
     }
 }

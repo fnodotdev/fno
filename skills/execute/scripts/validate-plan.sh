@@ -22,18 +22,40 @@ _fm_has() {
         | grep -E "$1" >/dev/null
 }
 
+# The two homes of the record keys, frontmatter first, then the lines of the
+# `## Gate records` fence. Both put keys at column 0, so one anchored pattern
+# reads either form. A heading quoted inside another fence is body, as in the
+# binary's section split.
+_meta_text() {
+    awk '
+        function lead(s) { sub(/^[[:space:]]*/, "", s); return s }
+        c < 2 && /^---/ { c++; next }
+        c == 1 { print; next }
+        c < 1 { next }
+        rec == 2 { if (lead($0) ~ /^```+[[:space:]]*$/) exit; print; next }
+        rec == 1 { if ($0 ~ /^## /) exit; if (lead($0) ~ /^```yaml[[:space:]]*$/) rec = 2; next }
+        outer != "" { t = lead($0); if (index(t, outer) == 1 && t ~ /^(`+|~+)[[:space:]]*$/) outer = ""; next }
+        { t = lead($0) }
+        t ~ /^(```|~~~)/ { match(t, /^(`+|~+)/); outer = substr(t, 1, RLENGTH); next }
+        /^## Gate records[[:space:]]*$/ { rec = 1 }
+    ' "${1:-$PLAN_DIR}" 2>/dev/null
+}
+
+_meta_has() {
+    _meta_text "${2:-$PLAN_DIR}" | grep -E "$1" >/dev/null
+}
+
 # Probe list entries, raw: one line per done_probes/close_probes item (block
 # list) or the whole inline bracket line. Read by the portability gate.
 _probe_scan() {
-    awk '
-        /^---/{c++; if(c==2) exit; next}
-        c==1 {
+    _meta_text "$1" | awk '
+        {
             if ($0 ~ /^(done_probes|close_probes):[[:space:]]*\[/) { print; next }
             if ($0 ~ /^(done_probes|close_probes):[[:space:]]*$/) { inlist=1; next }
             if (inlist && $0 ~ /^[[:space:]]*-[[:space:]]/) { sub(/^[[:space:]]*-[[:space:]]*/, ""); print; next }
             if (inlist && $0 ~ /^[[:space:]]*[^[:space:]#-]/) { inlist=0 }
         }
-    ' "$1" 2>/dev/null
+    '
 }
 
 _is_quick_plan() {
@@ -236,14 +258,24 @@ _plan_node_id() {
 # -<prefix>-<hex>.md rule the plan-path resolver applies.
 # A name that only mentions an id mid-slug is not a filename-encoded id.
 _plan_filename_node_id() {
-    local base
+    local base id
     base=$(basename "$1")
-    printf '%s' "$base" | awk '
+    id=$(printf '%s' "$base" | awk '
         match($0, /-[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8}\.md$/) {
             print substr($0, RSTART + 1, RLENGTH - 4)
             exit
         }
-    '
+    ')
+    if [[ -z "$id" && "$base" =~ -([a-z][a-z0-9]{0,7}-[0-9]{1,7})\.md$ ]]; then
+        local numbered="${BASH_REMATCH[1]}"
+        if _ids_sequential; then id="$numbered"; fi
+    fi
+    printf '%s' "$id"
+}
+
+# backlog.id_mode, read only after the hex shape failed. No fno reads as hex.
+_ids_sequential() {
+    [[ "$(fno config get backlog.id_mode 2>/dev/null </dev/null)" == "sequential" ]]
 }
 
 # Is this string one of the two id shapes a graph can hold? The canonical
@@ -251,8 +283,11 @@ _plan_filename_node_id() {
 # mint produced both bind. A bare all-hex word stays out (the letter-led
 # git-hash shape is not an id; ERE has no lookahead, so two tests).
 _is_node_id_sh() {
-    [[ "$1" =~ ^[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8}$ ]] \
-        && [[ ! "$1" =~ ^[0-9a-f]+$ ]]
+    if [[ "$1" =~ ^[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8}$ ]] \
+        && [[ ! "$1" =~ ^[0-9a-f]+$ ]]; then
+        return 0
+    fi
+    [[ "$1" =~ ^[a-z][a-z0-9]{0,7}-[0-9]{1,7}$ ]] && _ids_sequential
 }
 
 # The parse-door read for the gate-record keys, one plan-cli parse per file.
@@ -472,10 +507,10 @@ if [[ -f "$PLAN_DIR" ]]; then
         # activity alone (PR open, CI green, reviewed) with nothing checking the
         # goal itself. loop-check holds DonePRGreen on the same absence. A docs
         # or research plan opts out by its domain.
-        if _fm_has '^[[:space:]]*done_probes:[[:space:]]*\[[[:space:]]*\]' \
+        if _meta_has '^[[:space:]]*done_probes:[[:space:]]*\[[[:space:]]*\]' \
             && _fm_has '^[[:space:]]*domain:[[:space:]]*code'; then
             error "code plan declares an empty done_probes list; add a probe that proves the goal, not the activity"
-        elif _fm_has '^[[:space:]]*done_probes:'; then
+        elif _meta_has '^[[:space:]]*done_probes:'; then
             ok "declares done_probes (runtime evidence bound at ship)"
         elif _fm_has '^[[:space:]]*domain:[[:space:]]*code'; then
             error "code plan declares no done_probes; add a probe that proves the goal, not the activity (a docs or research plan sets domain: docs|research instead)"
@@ -903,14 +938,10 @@ check_kill_criteria_file() {
     local file="$1"
     local label="$2"     # display name for error messages
     local block=""
-    # kill_criteria always lives in the plan frontmatter (the heading form is
-    # no longer authored - G1). Extract lines inside the top-level frontmatter
-    # (between the first two ---) then the kill_criteria: block up to the next
-    # top-level key.
-    block=$(awk '
-        /^---/ { c++; if (c==2) exit; next }
-        c==1 { print }
-    ' "$file" | awk '
+    # kill_criteria lives in the ## Gate records fence, or in legacy
+    # frontmatter (the heading form is no longer authored). Read both homes,
+    # then the kill_criteria: block up to the next top-level key.
+    block=$(_meta_text "$file" | awk '
         /^kill_criteria:/ { in_block=1; next }
         in_block && /^[A-Za-z_][A-Za-z0-9_-]*:/ { in_block=0 }
         in_block { print }
@@ -949,10 +980,21 @@ check_kill_criteria_file() {
     ok "$label: kill_criteria has $count entr$([[ $count -eq 1 ]] && echo y || echo ies)"
 }
 
-# kill_criteria always lives in the single-doc plan's own frontmatter (the
-# heading form is no longer authored - G1).
+# kill_criteria lives in the single-doc plan's own ## Gate records fence or
+# legacy frontmatter (the heading form is no longer authored).
 if [[ -f "$PLAN_DIR" ]]; then
     check_kill_criteria_file "$PLAN_DIR" "$(basename "$PLAN_DIR")"
+    # A moved key still in frontmatter is legacy: it validates today, and one
+    # WARN names the migration that moves it into the fence.
+    _legacy_keys=""
+    for _k in kill_criteria done_probes code_index urls session_ids sources; do
+        if _fm_has "^${_k}:"; then
+            _legacy_keys+="${_legacy_keys:+, }$_k"
+        fi
+    done
+    if [[ -n "$_legacy_keys" ]]; then
+        warn "$(basename "$PLAN_DIR"): $_legacy_keys in frontmatter - run fno do plan migrate-keys --gate-records --apply to move them into ## Gate records"
+    fi
 fi
 
 # -------------------------------------------------------------------
@@ -1161,7 +1203,7 @@ check_consolidation_file() {
                 local -a stage_laws=()
                 local s_line
                 while IFS= read -r s_line; do
-                    if [[ "$s_line" =~ ^-[[:space:]](d-[0-9a-f]{8})[[:space:]]\((.+)\): ]]; then
+                    if [[ "$s_line" =~ ^-[[:space:]](d-[0-9a-f]{8}|D[0-9]{1,7})[[:space:]]\((.+)\): ]]; then
                         stage_laws+=("${BASH_REMATCH[1]}"$'\t'"${BASH_REMATCH[2]}")
                     fi
                 done <<< "$stage_context"
@@ -1604,10 +1646,7 @@ check_code_index_file() {
     [[ -n "$repo_root" ]] || repo_root="$(cd "$base" && pwd)"
     detection=$(bash "$detect_script" "$repo_root" 2>/dev/null)
 
-    block=$(awk '
-        /^---/ { c++; next }
-        c == 1 { print }
-    ' "$file" | awk '
+    block=$(_meta_text "$file" | awk '
         /^code_index:/ { inblk = 1; print; next }
         inblk && /^[^[:space:]#-]/ { inblk = 0 }
         inblk { print }
@@ -1615,7 +1654,7 @@ check_code_index_file() {
 
     local findings=()
     if [[ -z "$block" ]]; then
-        findings+=("frontmatter carries no code_index: block - run the planner's step 2-index, then record main_sha (the origin/main sha you read) and providers (one entry per index, or [])")
+        findings+=("the plan carries no code_index: block in ## Gate records - run the planner's step 2-index, then record main_sha (the origin/main sha you read) and providers (one entry per index, or [])")
     else
         if ! grep -Eq '^[[:space:]]*main_sha:[[:space:]]*[0-9a-f]{7,40}[[:space:]]*$' <<< "$block"; then
             findings+=("code_index.main_sha is missing or not a 7-to-40-hex sha - write the origin/main sha the plan read, e.g. main_sha: 9817805bf5e8")
@@ -2009,21 +2048,38 @@ _check_impeccable_stages_in_file() {
         # Collect continuation lines that start with optional whitespace + "- "
         local block_entries=()
         while IFS= read -r cont_line; do
-            # A new top-level key or blank line without leading spaces ends the block
-            if [[ "$cont_line" =~ ^[^[:space:]] || -z "$cont_line" ]]; then
+            # A blank line without leading spaces ends the block
+            if [[ -z "$cont_line" ]]; then
                 break
             fi
-            # A line indented no deeper than the key belongs to the key's
-            # parent (a task's own `surface:` list, the next task's `- id:`).
             local cont_trim="${cont_line#"${cont_line%%[![:space:]]*}"}"
-            if (( ${#cont_line} - ${#cont_trim} <= key_indent )); then
-                break
-            fi
-            # Only accept lines that are a list item under this key
-            if [[ "$cont_line" =~ ^[[:space:]]+-[[:space:]] ]]; then
+            local cont_indent=$(( ${#cont_line} - ${#cont_trim} ))
+            # Only lines that are a list item under this key collect. A
+            # column-zero item sits AT the key's indent (the shape the
+            # frontmatter codec reads: `key:` then `- item`, kill_criteria),
+            # so the bound is `<` not `<=`.
+            if [[ "$cont_line" =~ ^[[:space:]]*-[[:space:]] ]]; then
                 local entry
-                entry=$(echo "$cont_line" | sed 's/^[[:space:]]*-[[:space:]]*//' | tr -d ' ')
-                block_entries+=("$entry")
+                entry=$(echo "$cont_line" | sed 's/^[[:space:]]*-[[:space:]]*//')
+                # `word:` content AT the key's indent or shallower is the
+                # parent list's next mapping entry (`- id: '1.2'`), never a
+                # stage; it ends the block the way the pre-bound parser's
+                # flood did. Deeper it is a malformed nested item, so it
+                # still collects and names the unknown stage.
+                if [[ "$entry" =~ ^[A-Za-z_][A-Za-z0-9_-]*: ]] \
+                    && (( cont_indent <= key_indent )); then
+                    break
+                fi
+                if (( cont_indent < key_indent )); then
+                    break
+                fi
+                block_entries+=("$(echo "$entry" | tr -d ' ')")
+                continue
+            fi
+            # Any other line indented no deeper than the key is a sibling key
+            # (a task's own `surface:`) - the block ends there.
+            if (( cont_indent <= key_indent )); then
+                break
             fi
         done < <(tail -n +"$((key_lineno + 1))" "$phase_file")
 

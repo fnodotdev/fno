@@ -1480,7 +1480,8 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // The rule door: one `door:send` event per addressed send, the recipient
-    // the subject. A block exits 3 with the reasons on stderr; a warn prints
+    // the subject, plus `by-name:<recipient>` when the recipient is not
+    // session-id-shaped, so a law about addressing by name can fire. A block exits 3 with the reasons on stderr; a warn prints
     // and the send proceeds. An unread source stays silent at THIS door: the
     // send surface is byte-pinned by the dual-implementation parity goldens
     // (tests/capture/mail_send_capture.py), and a store-less CI env would
@@ -1491,7 +1492,7 @@ pub fn run(args: &[String]) -> i32 {
         kind: "door:send".to_string(),
         subjects: name
             .as_deref()
-            .map(|r| vec![r.to_string()])
+            .map(crate::law_at::send_subjects)
             .unwrap_or_default(),
         project: crate::law_match::resolve_project(
             Some(&cwd),
@@ -1766,81 +1767,16 @@ pub fn run(args: &[String]) -> i32 {
 // the classification contract is unguarded in Rust, so it ports rather than
 // deletes (dead-seam rule).
 #[cfg(test)]
-mod classify_origin_tests {
-    use super::*;
-    use crate::claims::EnvVarGuard;
-
-    /// An ambient agent identity cannot claim an origin above peer, whatever
-    /// the flag says.
-    #[test]
-    fn an_agent_identity_downgrades_declared_origins_to_peer() {
-        // Env is process-wide and cargo runs tests in parallel threads: the
-        // sibling here clears the same markers, so both hold the env lock.
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _sid = EnvVarGuard::set("CODEX_SESSION_ID", "session-origin-1");
-        assert_eq!(classify_origin(Some("operator")), Ok("peer".to_string()));
-        assert_eq!(classify_origin(Some("scheduler")), Ok("peer".to_string()));
-        assert_eq!(classify_origin(Some("peer")), Ok("peer".to_string()));
-    }
-}
+#[path = "classify_origin_tests.rs"]
+mod classify_origin_tests;
 
 // Ported from cli/tests/unit/test_mail_word_budget.py when the style gate
 // moved: the 81-word refusal contract is unguarded in Rust, so it ports
 // rather than deletes (dead-seam rule).
 #[cfg(test)]
-mod style_gate_tests {
-    use super::*;
-    use crate::claims::EnvVarGuard;
-
-    /// A spent control window refuses naming the cap, the body word count,
-    /// and the way out. Withdrawing the charged message frees the window
-    /// for its retry.
-    #[test]
-    fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let scratch = tempfile::tempdir().unwrap();
-        let _bus = EnvVarGuard::set("FNO_BUS_DIR", scratch.path().to_str().unwrap());
-        let body = format!("control: {}", style_clean_body(45));
-        assert!(matches!(
-            reserve_send_budget("a", "b", &body, "msg-A"),
-            Ok(Some(_))
-        ));
-        let Err((refusal, 1)) = reserve_send_budget("a", "b", &body, "msg-R") else {
-            panic!("a second 46-word control send must overrun the 60-word window");
-        };
-        assert!(refusal.contains("running 46 + 46 over cap 60"), "{refusal}");
-        assert!(refusal.contains("drop the control: prefix"), "{refusal}");
-        assert_eq!(release_budget_by_id("msg-A"), 1);
-        assert_eq!(release_budget_by_id("msg-A"), 0);
-        assert!(matches!(
-            reserve_send_budget("a", "b", &body, "msg-R"),
-            Ok(Some(_))
-        ));
-    }
-
-    fn style_clean_body(n_words: usize) -> String {
-        let words: Vec<String> = (0..n_words).map(|i| format!("w{i}")).collect();
-        words
-            .chunks(5)
-            .map(|chunk| format!("{}.", chunk.join(" ")))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
+#[path = "style_gate_tests.rs"]
+mod style_gate_tests;
 
 #[cfg(test)]
-mod system_arm_inbox_tests {
-    use super::*;
-
-    #[test]
-    fn a_system_arm_address_maps_to_one_safe_segment_and_other_slashes_stay_refused() {
-        assert!(validate_recipient("fno/quiet-recovery").is_ok());
-        for bad in ["a/b/c", "/arm", "fno/", "a/..", "../x", "./x", "a\\b"] {
-            assert!(validate_recipient(bad).is_err(), "{bad} must stay refused");
-        }
-    }
-}
+#[path = "system_arm_inbox_tests.rs"]
+mod system_arm_inbox_tests;

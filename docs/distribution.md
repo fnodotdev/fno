@@ -1,6 +1,6 @@
 # Distribution
 
-How the four Rust binaries (`fno`, `fno-agent`, `fno-agent-daemon`, `fno-agent-worker`) reach users.
+How the Rust binaries (`fno`, `fno-agent`, `fno-agent-daemon`, and `fno-agent-worker`) reach users. `fno-app` ships only on its own `fno-app-v*` line (`release-app.yml`), never in these tarballs.
 
 > **Three channels.** The nightly publishes itself. An rc or a stable release is a
 > deliberate act behind the `release` environment approval click (runbook at the
@@ -10,7 +10,7 @@ How the four Rust binaries (`fno`, `fno-agent`, `fno-agent-daemon`, `fno-agent-w
 
 | Artifact | Built by | Installed by | Audience |
 |----------|----------|--------------|----------|
-| Standalone binary tarball (`fno`, `fno-agent`, `fno-agent-daemon`, `fno-agent-worker`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
+| Standalone binary tarball (`fno`, `fno-agent`, `fno-agent-daemon`, and `fno-agent-worker`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
 | `fno-agent` crate | `release.yml` (stable promotion) | `cargo install fno-agent` / `cargo add fno-agent` | other Rust projects |
 
 Target platforms: darwin-arm64, darwin-x64, linux-x64, linux-arm64. Windows is
@@ -68,7 +68,7 @@ The pin reads the included PRs from `git log --first-parent <base_tag>..<sha>` i
 ### Stable (one click)
 
 1. Promote: `gh workflow run release.yml -f channel=stable`. With no `sha`, it promotes the newest `v*rc*` tag.
-2. The one click runs one job. First it uploads `fno` and `fno-agent` to crates.io. Then it creates the `v<version>` tag and GitHub Release as Latest. Last it opens the plugin catalog pin PR, bumps the Homebrew tap and opens the version-sync PR for main. A crates.io upload is permanent: a version cannot be re-uploaded. A re-run skips a version already on crates.io and re-uploads the release assets.
+2. The one click runs one job. First it creates the `v<version>` tag and GitHub Release as Latest. Then it opens the plugin catalog pin PR, bumps the Homebrew tap and opens the version-sync PR for main. Last it publishes `fno` and `fno-agent` to crates.io. The registry runs last so a refusal there cannot block the release artifacts a person installs. A crates.io upload is permanent: a version cannot be re-uploaded. A re-run skips a version already on crates.io and re-uploads the release assets. A package over the crates.io 10 MiB cap refuses with 413. The run logs a warning that names the skipped crate. The rest of the release stands. A crate that pins the skipped one skips with its own warning.
 3. The job does not push to main: a repository rule rejects it. The nightly and the next candidate skip the released patch on their own. The version-sync PR cuts `version-sync/v<version>`, runs `scripts/release/sync-version.sh <version>`, self-posts the guard status, and squash-merges once green. For an off-cycle bump, run `scripts/release/sync-version.sh <next>`, land it, then verify with `scripts/release/sync-version.sh --check`.
 
 ### After stable publishes (the checklist)
@@ -77,18 +77,43 @@ Run this list the same hour the stable job finishes. The release is not done unt
 
 | Row | How to check | If it is wrong |
 |---|---|---|
-| crates.io | `fno` and `fno-agent` read the new version on crates.io | Re-run the publish job; published versions skip |
+| crates.io | `fno` and `fno-agent` read the new version on crates.io (a warning may name a crate skipped for size) | Re-run the publish job; published versions skip |
 | GitHub Release | `gh release view v<version>` is Latest with 10 assets: the `fno-agent` tarball and its `.sha256` for each of the four platforms, `fno-release.json` and `fno.sh` | Re-run the publish job |
 | Release notes | The release body is the curated changelog, not the generated PR list | `gh release edit v<version> --notes-file <file>` |
 | Plugin pin | `.claude-plugin/marketplace.json` on main pins `v<version>` | Open a PR from `plugin-pin/v<version>` |
 | Version sync | `scripts/release/sync-version.sh --check` passes on main at `<version>` | Open a PR from `version-sync/v<version>` |
 | Homebrew | `fnodotdev/homebrew-fno` `Formula/fno.rb` reads `version "<version>"` | Run the `homebrew-tap` workflow (`gh workflow run homebrew-tap.yml -f version=<version>`). It runs only the tap leg, behind one `release` approval |
-| fno.sh | `curl -s https://fno.sh` serves the `v<version>` script | Bump `INSTALL_SCRIPT_URL` in `fno-sh/wrangler.jsonc`, then redeploy the `fno-sh` Worker |
-| fno.dev | `curl -s https://fno.dev/install.sh` serves the `v<version>` script | Bump `INSTALL_SCRIPT_URL` in `fno-dev/wrangler.jsonc`, then redeploy fno.dev |
+| fno.sh | `curl -s https://fno.sh` matches `curl -sL https://github.com/fnodotdev/fno/releases/latest/download/fno.sh` | Nothing to do normally: the publish attached the script and the Worker follows `releases/latest` through a 5-minute cache. Still wrong past the cache window: [the fno.sh redeploy rule](#the-fnosh-redeploy-rule) |
+| fno.dev | `curl -s https://fno.dev/install.sh` matches the same latest asset | Same as the fno.sh row: the fno-dev Worker follows the same URL |
 
-The fno.sh row blocks every fno PR. The `channel (fno-sh-fresh)` CI row compares the served script with the newest stable tag. From the moment the tag exists until fno.sh is redeployed, that row fails on every PR head, so nothing can merge. Bump and redeploy fno.sh first.
+The fno.sh row blocks every fno PR. The `channel (fno-sh-fresh)` CI row compares the served script with the newest stable tag. The row can run red for a few minutes after the tag lands while the Worker's cache expires, and it heals itself. A row still red roughly ten minutes after the publish means the Worker is not following: run [the fno.sh redeploy rule](#the-fnosh-redeploy-rule).
 
-A deploy ships a whole site, not only the pin. fno.dev is the main site, and it also serves `/install.sh`. fno.sh is the install path and a small site. A deploy from fno-web `main` ships every change that landed since the last deploy of that site. Before a deploy, compare what `main` holds under `fno-sh/` or `fno-dev/` with what the site serves. When `main` carries a site change that still waits on a decision, deploy from the last deployed commit plus the pin bump.
+A deploy ships a whole site, not only the install script. fno.dev is the main site, and it also serves `/install.sh`. fno.sh is the install path and a small site. A deploy from fno-web `main` ships every change that landed since the last deploy of that site. Before a deploy, compare what `main` holds under `fno-sh/` or `fno-dev/` with what the site serves. When `main` carries a site change that still waits on a decision, deploy from the last deployed commit. For one isolated change, use a `fno-sh-deploy/<version>` branch.
+
+### The fno.sh redeploy rule
+
+The normal path needs nobody. A stable promotion attaches `scripts/install/fno.sh` from the resolved sha to the GitHub Release, so `releases/latest/download/fno.sh` names the new script the moment the tag lands. Both Workers, fno.sh and fno.dev, follow that URL and cache it for 5 minutes. The live site serves the new version within minutes, with no action from anyone.
+
+The only manual step is the Worker redeploy. It belongs to a person as a deliberate act, never to a merge: the workflow fires on `workflow_dispatch` only. The trigger is a serve still stale past the cache window, or a 502 from fno.sh:
+
+```bash
+gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web
+# isolating branch instead of main (see the deploy caution above):
+gh workflow run deploy-fno-sh.yml -R footnote-sh/fno-web -f ref=fno-sh-deploy/v<version>
+```
+
+The workflow checks out the ref, installs with a frozen lockfile, runs the fno-sh test suite, and runs `wrangler deploy` with the repo's `CLOUDFLARE_API_TOKEN` secret. A deploy ships the whole fno-sh site at that ref, not only the install script.
+
+Verify the live site two ways. By hand, compare bytes against the release the tag just published:
+
+```bash
+diff <(curl -fsSL https://fno.sh) <(curl -fsSL https://github.com/fnodotdev/fno/releases/latest/download/fno.sh)
+diff <(curl -fsSL https://fno.dev/install.sh) <(curl -fsSL https://github.com/fnodotdev/fno/releases/latest/download/fno.sh)
+```
+
+In CI, the `channel (fno-sh-fresh)` row is the standing verdict: green means the served bytes match the newest stable tag.
+
+A stale serve is not always a stale Worker. When the Worker cannot reach the source, it fails closed to the last good copy in KV. A broken source fetch then serves stale bytes with a 200. When the stored copy answered, `curl -sI https://fno.sh | grep -i x-fno-script-source` names `last-good`. The Worker's `fno_sh_served` PostHog events carry the same fact as `source: last-good`. Either tell means the source, the release asset or GitHub, needs a look before any redeploy.
 
 The stable job opens two PRs with `GITHUB_TOKEN`. The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. When it is off, both steps print a warning with a compare link and the job continues.
 
@@ -98,18 +123,18 @@ Dispatch `release.yml` on your fork with `dry_run=true` for any channel. The reh
 
 ### First-time setup (one-time)
 
-- [ ] Publish the real crates. Today `fno`, `fno-agent` and `fno-proto` on crates.io are `0.0.0` name reservations, and `fno-mail` is at 0.1.0. A publish is public and needs the owner's yes. The order is `fno-proto`, `fno-mail`, `fno`, `fno-agent`, because `fno` needs `fno-proto` 0.2 and `fno-mail` 0.1. The release job publishes all four at the next stable promotion, and that approval click is the yes. Until then `cargo install fno fno-agent` installs nothing usable, and `docs/install.md` says so. The crate READMEs describe the published state.
+- [x] Publish the real crates. `fno` and `fno-agent` shipped at 0.0.17 (`cargo search fno`). The `fno-proto` and `fno-mail` line later restarts at 0.0.1, and the old versions get yanked. The release job publishes all four, `fno-proto` first and `fno-agent` last. The approval click is the owner's yes. The `cargo` row of `install-channels` expects pass.
 - [x] Set the `release` environment secret `CARGO_REGISTRY_TOKEN` for crates.io.
 - [ ] Replace the `release` environment secret `HOMEBREW_TAP_TOKEN` with a fine-grained PAT that has Contents read and write on `fnodotdev/homebrew-fno`. The secret set on 2026-11-11 never pushed. The v0.0.17 tap leg failed with `fatal: Authentication failed`, and every earlier bump landed by hand. The tap repo is public, so a clone works with any token, and only the push proves write access. `scripts/release/bump-homebrew-tap.sh` now probes the token first and names a rejected token apart from one that lacks write. After the swap, run the `homebrew-tap` workflow once to prove the CI leg.
 - [x] fno.sh channel: wired and served at `https://fno.sh`. Every stable publish attaches `scripts/install/fno.sh` as a release asset. `releases/latest/download/fno.sh` therefore always names the newest stable's script. The published copy is byte-identical to that tag's tree.
-  - **Script changes ride stable promotions:** the publish job reads the script from the resolved sha. Promote a stable, and the URL serves the new bytes. No pin bump, no redeploy. The fno-web Worker's move to that URL is its own change. Until it lands, a script change still costs the pin bump and redeploy.
-  - **Until the Worker moves, fno.sh lags a fresh release:** it served 0.3.1 after 0.4.0 shipped, and 0.4.8 after 0.4.9 shipped. The `channel (fno-sh-fresh)` row fails on every PR until the redeploy. See [After stable publishes](#after-stable-publishes-the-checklist).
+  - **Script changes ride stable promotions:** the publish job reads the script from the resolved sha. Promote a stable, and the URL serves the new bytes. No pin bump, no redeploy.
+  - **Both Workers moved on 2026-11-14:** fno-sh and fno-dev follow `releases/latest/download/fno.sh` with a 5-minute cache and a KV last-good fallback. fno.sh no longer lags a fresh release. The manual redeploy path is [the fno.sh redeploy rule](#the-fnosh-redeploy-rule).
 - [x] brew channel: the own tap repo is created, with `Formula/fno.rb` built from `scripts/install/homebrew/fno.rb`. The tap serves 0.3.1 for macOS. Each stable promotion re-bumps `url` and `sha256`. The 0.4.0 bump lands with that promotion's tap step. Move the tap by GitHub repo transfer + redirect. Never delete it. Deleting the old repo breaks that redirect, and every installed user resolves through it.
 
 Version lockstep is no longer hand-maintained. `scripts/release/sync-version.sh` is the single propagation point. Its `--check` is the drift guard. If any surface lags the release version, the check fails.
 
 The one exception is `buddy`: it versions on its own (0.0.1 today). Its marketplace entry tracks `main`, not the release tag. A buddy release is a PR that bumps `plugins/buddy/.claude-plugin/plugin.json`, never an fno stable promotion.
 
-The `fno-mail` library crate versions on its own too. It restarted at 0.1.0. `fno` and `fno-agent` take it by caret range (`version = "0.1"`), so `sync-version.sh` never stamps it. Bump `crates/fno-mail/Cargo.toml` in the PR that changes its API. Under 0.x a breaking change bumps the minor, and then the caret ranges in both consumers move with it. If its version is already on crates.io, a stable release skips the `fno-mail` publish. The `crates-publish` dry run then builds `fno` and `fno-agent` against that published copy. An API change with no bump fails the PR, not the release. `fno` and `fno-agent` stay on one number: the updater proves a download by equal versions.
+The `fno-mail` library crate versions on its own too. The registry line restarted at 0.0.1, and the old versions get yanked. `fno` and `fno-agent` take it by caret range (`version = "0.0.1"`), which pins the patch on a 0.0.x line. `sync-version.sh` never stamps it. Bump `crates/fno-mail/Cargo.toml` in the PR that changes its API. A move past 0.0.1 updates the exact ranges in both consumers with it. If its version is already on crates.io, a stable release skips the `fno-mail` publish. The `crates-publish` dry run then builds `fno` and `fno-agent` against that published copy. An API change with no bump fails the PR, not the release. `fno` and `fno-agent` version apart. Only fno rides the release stamp. A fno-agent change bumps its own manifest. The publish freshness preflight refuses a changed crate still on a published version. The updater proves a download by the front door's package version.
 
-The `fno-proto` library crate holds the mux wire contract and versions on its own too. It starts at 0.1.0, and `fno` takes it by caret range. Raise `crates/fno-proto/Cargo.toml` in the PR that raises `PROTO_VERSION`: the bump guard fails a wire bump without it. Under 0.x an additive wire change bumps the patch. Removing or renaming a field bumps the minor, and the caret range in `crates/fno/Cargo.toml` moves with it. Release publishes `fno-proto` after `fno-mail` and before `fno-agent` and `fno`.
+The `fno-proto` library crate holds the mux wire contract and versions on its own too. Its line also restarts at 0.0.1. `fno` takes it by caret range. Raise `crates/fno-proto/Cargo.toml` in the PR that raises `PROTO_VERSION`: the bump guard fails a wire bump without it. Under 0.x an additive wire change bumps the patch. Removing or renaming a field bumps the minor, and the caret range in `crates/fno/Cargo.toml` moves with it. Release publishes `fno-proto` after `fno-mail` and before `fno-agent` and `fno`.

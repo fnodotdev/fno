@@ -13,17 +13,45 @@ use std::path::PathBuf;
 
 /// A person answering at the keyboard clears a prompt well inside this.
 pub(crate) const PARK_AFTER_MS: i64 = 5 * 60_000;
+/// A prompt nobody answered by now is denied, never allowed: the worker gets
+/// the tool's refusal and takes a route that needs no approval.
+pub(crate) const DENY_AFTER_MS: i64 = 30 * 60_000;
 const SENDER: &str = "fno/prompt-wait";
 /// The spawner walk stops here, so a lineage loop cannot hang a pass.
 const MAX_HOPS: usize = 8;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Seen {
     first_seen_ms: i64,
     notified: bool,
     /// The recipients a send reached, so a retry mails only the rest.
     told: Vec<String>,
+    /// A deny key reached the worker; one denial per wait.
+    denied: bool,
+    /// When that key was typed. Any sighting after the denial finished is a
+    /// new wait: the worker re-asked, or the key never took.
+    denied_at_ms: i64,
+    /// The prompt whose key-less refusal was already reported, so a prompt
+    /// with no deny option reports once, not every beat.
+    reported: Option<String>,
+    /// The denial's board task is filed.
+    boarded: bool,
+    /// The recipients the denial mail reached.
+    told_deny: Vec<String>,
+    /// The board task and every denial mail landed.
+    deny_done: bool,
+    /// The one `--raw` follow-up turn went out after the denial.
+    followed_up: bool,
+    /// The deny key was confirmed. An unconfirmed key reached the worker, so
+    /// the same prompt is not typed at again until the settle window ends.
+    deny_clean: bool,
+    /// This wait's denial count for the node and action; 0 until counted.
+    follow_count: u32,
+    /// Follow-up sends that failed, so a bad lane stops retrying.
+    follow_attempts: u8,
+    /// Hex fingerprint of the prompt on screen. A new one is a new wait.
+    fingerprint: String,
 }
 
 /// One worker waiting on a prompt now.
@@ -35,10 +63,13 @@ pub(crate) struct Waiting {
     pub cwd: String,
     pub waiting_for: String,
     pub since_ms: i64,
-    notified: bool,
-    told: Vec<String>,
+    seen: Seen,
     /// Grants a macOS grant screen names as missing; no key answers it.
     pub grants: Vec<&'static str>,
+    /// The permission menu the screen shows, so the line names what is asked.
+    pub menu: Option<crate::manifest::AnswerablePrompt>,
+    /// Fingerprint of that menu, hex, when the screen was read this pass.
+    screen_fp: Option<String>,
 }
 
 impl Waiting {
@@ -50,12 +81,26 @@ impl Waiting {
                 crate::thread_dialog::classify(&screen)
             {
                 self.grants = missing;
+            } else {
+                self.menu = crate::thread_dialog::read_menu(&screen);
+                self.screen_fp = self.menu.as_ref().map(|m| {
+                    m.fingerprint
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                });
             }
         }
     }
 
     pub(crate) fn overdue(&self, now: i64) -> bool {
         now.saturating_sub(self.since_ms) >= PARK_AFTER_MS
+    }
+
+    /// Past [`DENY_AFTER_MS`], or at once while the user sleeps: nothing may
+    /// sit idle through the night.
+    fn deny_due(&self, now: i64, asleep: bool) -> bool {
+        !self.seen.denied && (asleep || now.saturating_sub(self.since_ms) >= DENY_AFTER_MS)
     }
 
     fn minutes(&self, now: i64) -> i64 {
@@ -74,13 +119,20 @@ impl Waiting {
                 self.short_id
             );
         }
+        let shown = match &self.menu {
+            Some(m) => format!(
+                " asks {} with options {}",
+                crate::thread_dialog::asked_line(m).unwrap_or_else(|| "'(no command line)'".into()),
+                crate::thread_dialog::numbered(m)
+            ),
+            None => String::new(),
+        };
         format!(
-            "WAITING ON APPROVAL: {} (claude thread {}) {} for {}m - answer with: fno agent ask {} --answer allow_once (TTY form: claude attach {})",
+            "WAITING ON APPROVAL: {} (claude thread {}) {} for {}m{shown} - a person answers at: claude attach {}",
             self.name,
             self.short_id,
             self.waiting_for,
             self.minutes(now),
-            self.short_id,
             self.short_id
         )
     }
@@ -140,9 +192,10 @@ pub(crate) fn observe(
             cwd: row.cwd.clone().unwrap_or_default(),
             waiting_for: row.waiting_for.clone().unwrap_or_default(),
             since_ms: seen.first_seen_ms,
-            notified: seen.notified,
-            told: seen.told,
+            seen,
             grants: Vec::new(),
+            menu: None,
+            screen_fp: None,
         });
     }
     if snapshot.is_known() && snapshot.warning_text().is_empty() {
@@ -160,6 +213,16 @@ pub(crate) fn observe(
 }
 
 /// A row names its session in either id field, the way burn-watch reads it.
+/// A prompt-wait step failed. The text is what the daemon logs.
+#[derive(Debug)]
+struct WaitError(String);
+
+impl From<String> for WaitError {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
 fn is_session(r: &crate::state::RegistryEntry, sid: &str) -> bool {
     r.harness_session_id.as_deref() == Some(sid) || r.session_id.as_deref() == Some(sid)
 }
@@ -230,31 +293,429 @@ pub(crate) fn run_pass(
     )
 }
 
+/// Whether the user is away: outside `[user.working_hours]` for this worker's
+/// project.
+fn user_asleep(w: &Waiting, now: i64) -> bool {
+    crate::agents_config::user_hours_or_default(std::path::Path::new(&w.cwd)).away(now / 1000)
+}
+
+/// What the deny key did. `Typed` means a key reached the worker, whatever the
+/// screen did next, so it is never typed twice. `NotTyped` leaves a retry.
+#[derive(Debug, PartialEq)]
+enum DenyOutcome {
+    Typed(Option<String>),
+    NotTyped(String),
+}
+
+fn deny_prompt(short: &str) -> DenyOutcome {
+    use crate::thread_dialog::Refusal;
+    match crate::thread_dialog::answer_prompt(&crate::claude_roster::daemon_dir(), short, "deny") {
+        Ok(_) => DenyOutcome::Typed(None),
+        Err(e @ (Refusal::StillShowing | Refusal::Unconfirmed(_))) => {
+            DenyOutcome::Typed(Some(e.to_string()))
+        }
+        Err(e) => DenyOutcome::NotTyped(e.to_string()),
+    }
+}
+
 fn run_pass_with(
     home: &AgentsHome,
     now: i64,
     snapshot: &ClaudeAgentsSnapshot,
     runner: crate::burn_watch::Runner<'_>,
 ) -> Result<(), String> {
-    let waiting = observe(home, now, snapshot)?;
-    if !waiting.iter().any(|w| w.overdue(now) && !w.notified) {
-        return Ok(());
+    run_pass_denying(
+        home,
+        now,
+        snapshot,
+        runner,
+        &Hooks {
+            registry: &|home: &AgentsHome| {
+                state::load_registry(&home.registry_json()).map_err(|e| WaitError(e.to_string()))
+            },
+            at_idle: &|short: &str| {
+                crate::thread_dialog::read_thread(&crate::claude_roster::daemon_dir(), short)
+                    .map(|screen| crate::thread_dialog::at_idle_prompt(&screen))
+                    .unwrap_or(false)
+            },
+            asleep: &user_asleep,
+            deny: &deny_prompt,
+            dialog: &|w: &mut Waiting| w.read_dialog(),
+        },
+    )
+    .map_err(|e| e.0)
+}
+
+/// The three seams a pass reaches the machine through, so a test drives the
+/// pass with no screen, no config and no keys.
+struct Hooks<'a> {
+    /// The agent registry, read through the seam so a test can fail the read.
+    registry: &'a dyn Fn(&AgentsHome) -> Result<Registry, WaitError>,
+    /// True only while the worker's screen reads as an idle, empty prompt.
+    at_idle: &'a dyn Fn(&str) -> bool,
+    asleep: &'a dyn Fn(&Waiting, i64) -> bool,
+    deny: &'a dyn Fn(&str) -> DenyOutcome,
+    dialog: &'a dyn Fn(&mut Waiting),
+}
+
+fn denial_notice(w: &Waiting, now: i64, asleep: bool) -> String {
+    let why = if asleep {
+        "the user is away".to_string()
+    } else {
+        format!("nobody answered in {}m", w.minutes(now))
+    };
+    format!(
+        "Worker {} on {}: its {} was denied ({why}). The worker takes a route that needs no approval, or other ready work. The item is on the board for the user.",
+        w.name,
+        crate::session_origin::this_machine(),
+        w.waiting_for
+    )
+}
+
+impl Waiting {
+    fn persist(&self, home: &AgentsHome) -> Result<(), WaitError> {
+        let seen = Seen {
+            first_seen_ms: self.since_ms,
+            ..self.seen.clone()
+        };
+        state::write_json_atomic(&dir(home).join(format!("{}.json", self.short_id)), &seen)
+            .map_err(|e| WaitError(e.to_string()))
     }
-    let registry = state::load_registry(&home.registry_json()).map_err(|e| e.to_string())?;
-    let mut first_error = None;
-    for mut w in waiting
-        .into_iter()
-        .filter(|w| w.overdue(now) && !w.notified)
-    {
-        w.read_dialog();
-        let w = &w;
+
+    /// A finished denial followed by another sighting is a new wait, even
+    /// when the re-asked prompt shows the same screen. True when it reset.
+    fn reset_after_denial(&mut self, now: i64) -> bool {
+        if !self.seen.denied || now <= self.seen.denied_at_ms {
+            return false;
+        }
+        let settled = self.seen.deny_done && self.seen.followed_up && self.seen.deny_clean;
+        if !settled && now - self.seen.denied_at_ms < DENIAL_SETTLE_MS {
+            return false;
+        }
+        self.seen = Seen::default();
+        self.since_ms = now;
+        true
+    }
+
+    /// A deny often ends in a new prompt on the same worker. The screen's
+    /// fingerprint tells the two waits apart, so the new one starts clean.
+    /// True when the stored state changed.
+    fn renew(&mut self, now: i64) -> bool {
+        let Some(fp) = self.screen_fp.clone() else {
+            return false;
+        };
+        if self.seen.fingerprint == fp {
+            return false;
+        }
+        if !self.seen.fingerprint.is_empty() {
+            self.seen = Seen::default();
+            self.since_ms = now;
+        }
+        self.seen.fingerprint = fp;
+        true
+    }
+}
+
+/// The same action denied this many times for one node stops the follow-up
+/// turns: the worker would only re-ask it.
+const REPEAT_DENIALS: u32 = 2;
+/// A denial still owing a board task, a mail or a follow-up turn gets this
+/// long to finish before a new sighting restarts the wait.
+const DENIAL_SETTLE_MS: i64 = 10 * 60_000;
+/// A denial older than this no longer counts toward a repeat.
+const REPEAT_WINDOW_MS: i64 = 24 * 3_600_000;
+
+/// Count one more denial of `action` for `node` and return the total inside
+/// the window. Kept per node under the agents home, outside `prompt-wait/`,
+/// whose files the watch deletes when a wait ends.
+fn denial_count(home: &AgentsHome, node: &str, action: &str, now: i64) -> Result<u32, WaitError> {
+    let dir = home.root().join("prompt-denials");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let safe: String = node
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = dir.join(format!("{safe}.json"));
+    let mut seen: std::collections::BTreeMap<String, (u32, i64)> = match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(map) => map,
+            // A counter that cannot be read reads as at the limit, so a
+            // damaged file never lets follow-ups go out again.
+            Err(_) => return Ok(REPEAT_DENIALS),
+        },
+        Err(_) => Default::default(),
+    };
+    seen.retain(|_, (_, first)| now - *first <= REPEAT_WINDOW_MS);
+    let entry = seen.entry(action.to_string()).or_insert((0, now));
+    entry.0 += 1;
+    let count = entry.0;
+    state::write_json_atomic(&path, &seen).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+fn load_once(
+    home: &AgentsHome,
+    hooks: &Hooks<'_>,
+    registry: &mut Option<Registry>,
+    first_error: &mut Option<String>,
+) {
+    if registry.is_some() {
+        return;
+    }
+    match (hooks.registry)(home) {
+        Ok(r) => *registry = Some(r),
+        Err(e) => {
+            first_error.get_or_insert(e.0);
+        }
+    }
+}
+
+/// The one-line command `--raw` types at the denied worker's idle prompt. It
+/// restarts the worker's own node with the denial named, so it takes a route
+/// that needs no approval or moves to other ready work.
+fn follow_up_argv(w: &Waiting, node: &str) -> Vec<String> {
+    let text = format!(
+        "/fno:target {node} Your {} was denied while the user was away. Take a route that needs no approval, or move to other ready work, and note the item on the board.",
+        w.waiting_for
+    );
+    [
+        "fno",
+        "agents",
+        "mail",
+        "send",
+        "--raw",
+        "--from-name",
+        SENDER,
+        "--origin",
+        "scheduler",
+        &w.short_id,
+        &text,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Deny every wait that is due, then finish what a denial owes: one board
+/// task and one mail per recipient. Each step is recorded as it lands, so a
+/// failed step retries on the next pass and a landed one never repeats.
+/// One `--raw` turn after a denial, so the idle worker restarts its node. It
+/// waits for an idle prompt line, and the repeat guard stops a loop.
+fn follow_up(
+    home: &AgentsHome,
+    now: i64,
+    w: &mut Waiting,
+    runner: crate::burn_watch::Runner<'_>,
+    hooks: &Hooks<'_>,
+    registry: &mut Option<Registry>,
+    first_error: &mut Option<String>,
+) {
+    if !w.seen.denied || w.seen.followed_up {
+        return;
+    }
+    // Claude's rejection result tells the model to stop and wait for
+    // the user, so a denied worker idles. One typed command turn
+    // sends it back to work, and only onto an idle prompt line.
+    load_once(home, hooks, registry, first_error);
+    let node = registry
+        .as_ref()
+        .zip(w.session_id.as_deref())
+        .and_then(|(reg, sid)| {
+            reg.entries
+                .iter()
+                .find(|e| is_session(e, sid))
+                .and_then(|e| e.node.clone())
+        });
+    match node {
+        // A registry that loaded and holds no node leaves nothing to
+        // restart. A registry that failed to load stays pending.
+        None if registry.is_some() => w.seen.followed_up = true,
+        None => {}
+        Some(node) => {
+            let action = w.screen_fp.clone().unwrap_or_else(|| w.waiting_for.clone());
+            if w.seen.follow_count == 0 {
+                match denial_count(home, &node, &action, now) {
+                    Ok(count) => w.seen.follow_count = count,
+                    Err(e) => {
+                        first_error.get_or_insert(e.0);
+                    }
+                }
+            }
+            let count = w.seen.follow_count;
+            if count >= REPEAT_DENIALS {
+                let store = crate::provider_cap::questions_path(home);
+                let key = format!("prompt repeated {node} {action}");
+                let text = format!(
+                            "Node {node}: worker {} hit the same {} {count} times and was denied each time. No more follow-up turns go out. The worker stays idle until a person decides.",
+                            w.name, w.waiting_for
+                        );
+                match crate::fleet_task::file_once(
+                    &store,
+                    SENDER,
+                    &key,
+                    &w.cwd,
+                    &text,
+                    None,
+                    Some(&node),
+                ) {
+                    Ok(_) => w.seen.followed_up = true,
+                    Err(e) => {
+                        first_error.get_or_insert(e);
+                    }
+                }
+            } else if count >= 1 && (hooks.at_idle)(&w.short_id) {
+                let argv = follow_up_argv(w, &node);
+                let (code, _out, err) = runner(&argv, "");
+                if code == 0 {
+                    w.seen.followed_up = true;
+                } else {
+                    w.seen.follow_attempts += 1;
+                    w.seen.followed_up = w.seen.follow_attempts >= 3;
+                    first_error.get_or_insert(format!(
+                        "follow-up turn to {} failed: {}",
+                        w.name,
+                        err.trim()
+                    ));
+                }
+            }
+        }
+    }
+    if let Err(e) = w.persist(home) {
+        first_error.get_or_insert(e.0);
+    }
+}
+
+fn settle_denials(
+    home: &AgentsHome,
+    now: i64,
+    waiting: &mut [Waiting],
+    runner: crate::burn_watch::Runner<'_>,
+    hooks: &Hooks<'_>,
+) -> Result<(), WaitError> {
+    let mut first_error: Option<String> = None;
+    let mut registry: Option<Registry> = None;
+    for w in waiting.iter_mut() {
+        let sleeping = (hooks.asleep)(w, now);
+        if w.deny_due(now, sleeping) && w.grants.is_empty() {
+            match (hooks.deny)(&w.short_id) {
+                DenyOutcome::NotTyped(e) => {
+                    let prompt = w.screen_fp.clone().unwrap_or_default();
+                    if w.seen.reported.as_deref() != Some(prompt.as_str()) {
+                        first_error.get_or_insert(e);
+                        w.seen.reported = Some(prompt);
+                        if let Err(e) = w.persist(home) {
+                            first_error.get_or_insert(e.0);
+                        }
+                    }
+                    continue;
+                }
+                DenyOutcome::Typed(note) => {
+                    w.seen.denied = true;
+                    w.seen.denied_at_ms = now;
+                    w.seen.deny_clean = note.is_none();
+                    if let Some(note) = note {
+                        first_error.get_or_insert(note);
+                    }
+                    if let Err(e) = w.persist(home) {
+                        first_error.get_or_insert(e.0);
+                    }
+                }
+            }
+        }
+        follow_up(
+            home,
+            now,
+            w,
+            &mut *runner,
+            hooks,
+            &mut registry,
+            &mut first_error,
+        );
+        if !w.seen.denied || w.seen.deny_done {
+            continue;
+        }
+        let text = denial_notice(w, now, sleeping);
+        if !w.seen.boarded {
+            let store = crate::provider_cap::questions_path(home);
+            let key = format!("prompt denied {}", w.short_id);
+            match crate::fleet_task::file_once(&store, SENDER, &key, &w.cwd, &text, None, None) {
+                Ok(_) => w.seen.boarded = true,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        load_once(home, hooks, &mut registry, &mut first_error);
+        if let (Some(reg), Some(sid)) = (&registry, w.session_id.as_deref()) {
+            let to = recipients(home, reg, sid);
+            let pending: Vec<String> = to
+                .iter()
+                .filter(|s| !w.seen.told_deny.contains(*s))
+                .cloned()
+                .collect();
+            for sid in pending {
+                match crate::first_check::send_notice(&mut *runner, SENDER, &sid, &text) {
+                    Ok(()) => w.seen.told_deny.push(sid),
+                    Err(e) => {
+                        first_error.get_or_insert(e);
+                    }
+                }
+            }
+            w.seen.deny_done = w.seen.boarded && to.iter().all(|s| w.seen.told_deny.contains(s));
+        }
+        if let Err(e) = w.persist(home) {
+            first_error.get_or_insert(e.0);
+        }
+    }
+    first_error.map_or(Ok(()), |e| Err(WaitError(e)))
+}
+
+fn run_pass_denying(
+    home: &AgentsHome,
+    now: i64,
+    snapshot: &ClaudeAgentsSnapshot,
+    runner: crate::burn_watch::Runner<'_>,
+    hooks: &Hooks<'_>,
+) -> Result<(), WaitError> {
+    let mut waiting = observe(home, now, snapshot)?;
+    for w in waiting.iter_mut() {
+        let mut changed = w.reset_after_denial(now);
+        // Reading a screen costs a process, so only a wait that can act on it
+        // reads: one past the notice mark, or one the user's absence denies.
+        if w.overdue(now) || (hooks.asleep)(w, now) {
+            (hooks.dialog)(w);
+            changed |= w.renew(now);
+        }
+        if changed {
+            w.persist(home)?;
+        }
+    }
+    let denial = settle_denials(home, now, &mut waiting, &mut *runner, hooks);
+    let owes_notice = |w: &Waiting| w.overdue(now) && !w.seen.notified && !w.seen.denied;
+    if !waiting.iter().any(owes_notice) {
+        return denial;
+    }
+    let registry = (hooks.registry)(home)?;
+    let mut first_error = denial.err().map(|e| e.0);
+    for w in waiting.iter_mut().filter(|w| owes_notice(w)) {
+        // The listing can lag the screen: a worker back at an idle prompt
+        // answered already, and a notice now would send its lead to a
+        // prompt that is gone. The next listing drops the row.
+        if (hooks.at_idle)(&w.short_id) {
+            continue;
+        }
         let text = notice(w, now);
         let to = w
             .session_id
             .as_deref()
             .map(|sid| recipients(home, &registry, sid))
             .unwrap_or_default();
-        let mut told = w.told.clone();
         // With no spawner on record, one fleet task reaches the operator.
         let notified = if to.is_empty() {
             let run = format!("claude attach {}", w.short_id);
@@ -264,141 +725,27 @@ fn run_pass_with(
                 .map_err(|e| first_error.get_or_insert(e).clone())
                 .is_ok()
         } else {
-            let pending: Vec<String> = to.iter().filter(|s| !told.contains(*s)).cloned().collect();
+            let pending: Vec<String> = to
+                .iter()
+                .filter(|s| !w.seen.told.contains(*s))
+                .cloned()
+                .collect();
             for sid in pending {
                 match crate::first_check::send_notice(&mut *runner, SENDER, &sid, &text) {
-                    Ok(()) => told.push(sid),
+                    Ok(()) => w.seen.told.push(sid),
                     Err(e) => {
                         first_error.get_or_insert(e);
                     }
                 }
             }
-            to.iter().all(|sid| told.contains(sid))
+            to.iter().all(|sid| w.seen.told.contains(sid))
         };
-        if notified || told != w.told {
-            let seen = Seen {
-                first_seen_ms: w.since_ms,
-                notified,
-                told,
-            };
-            let path = dir(home).join(format!("{}.json", w.short_id));
-            state::write_json_atomic(&path, &seen).map_err(|e| e.to_string())?;
-        }
+        w.seen.notified = notified;
+        w.persist(home)?;
     }
-    first_error.map_or(Ok(()), Err)
+    first_error.map_or(Ok(()), |e| Err(WaitError(e)))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::{Lineage, RegistryEntry};
-
-    fn waiting_row(short: &str, sid: &str, name: &str) -> ClaudeAgentRow {
-        let mut row = ClaudeAgentRow::new(short, Some("blocked")).with_pid(Some(12949));
-        row.session_id = Some(sid.into());
-        row.name = Some(name.into());
-        row.cwd = Some("/work".into());
-        row.waiting_for = Some("permission prompt".into());
-        row
-    }
-
-    #[test]
-    fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = AgentsHome::at(temp.path().join("agents"));
-        let (lead, mid, child) = ("aaaa-lead", "bbbb-mid", "30d6ff6a-e15b");
-        let row = |sid: &str, parent: Option<&str>, level: Option<u32>| {
-            let mut e = RegistryEntry::new(Some(sid.into()), Lineage::unproven("test"));
-            e.harness_session_id = Some(sid.into());
-            e.name = format!("w-{sid}");
-            e.harness = Some("claude".into());
-            e.spawned_by_session = parent.map(str::to_string);
-            e.role_level = level;
-            e
-        };
-        state::update_registry(&home.registry_json(), |r| {
-            r.entries.push(row(lead, None, Some(1)));
-            r.entries.push(row(mid, Some(lead), None));
-            r.entries.push(row(child, Some(mid), None));
-        })
-        .unwrap();
-        let busy = ClaudeAgentRow::new("ed2495bd", Some("working")).with_pid(Some(1));
-        let parked = waiting_row("30d6ff6a", child, "t-recovery-prune");
-        let snap = ClaudeAgentsSnapshot::known(vec![busy, parked.clone()]);
-        let sent: std::cell::RefCell<Vec<(String, String)>> = Default::default();
-        let mut deliver = |argv: &[String], _: &str| {
-            sent.borrow_mut().push((argv[8].clone(), argv[9].clone()));
-            (0, "accepted-new-turn".into(), String::new())
-        };
-        let t0 = 1_000_000;
-        run_pass_with(&home, t0, &snap, &mut deliver).unwrap();
-        run_pass_with(&home, t0 + PARK_AFTER_MS - 1, &snap, &mut deliver).unwrap();
-        assert!(sent.borrow().is_empty(), "a fresh prompt is no news");
-        let mut lead_down = |argv: &[String], _: &str| {
-            if argv[8] == lead {
-                (1, String::new(), "transport unavailable".to_string())
-            } else {
-                deliver(argv, "")
-            }
-        };
-        assert!(run_pass_with(&home, t0 + PARK_AFTER_MS, &snap, &mut lead_down).is_err());
-        run_pass_with(&home, t0 + PARK_AFTER_MS, &snap, &mut deliver).unwrap();
-        {
-            let sent = sent.borrow();
-            let to: Vec<&str> = sent.iter().map(|(to, _)| to.as_str()).collect();
-            assert_eq!(to, vec![mid, lead], "spawner, then the lead, each once");
-            assert!(
-                sent[0].1.contains("claude attach 30d6ff6a"),
-                "{}",
-                sent[0].1
-            );
-        }
-        run_pass_with(&home, t0 + 3 * PARK_AFTER_MS, &snap, &mut deliver).unwrap();
-        assert_eq!(sent.borrow().len(), 2, "one notice per wait");
-        // The check-in line reads the same first sighting.
-        let seen = observe(&home, t0 + PARK_AFTER_MS, &snap).unwrap();
-        assert_eq!(seen.len(), 1);
-        assert!(seen[0]
-            .line(t0 + PARK_AFTER_MS)
-            .starts_with("WAITING ON APPROVAL: t-recovery-prune (claude thread 30d6ff6a)"));
-        // A partial listing keeps the file; a clean one without the row drops
-        // it, so the next prompt counts from its own start.
-        let partial = ClaudeAgentsSnapshot::Unknown {
-            rows: vec![],
-            warnings: vec!["timed out".into()],
-        };
-        observe(&home, t0, &partial).unwrap();
-        assert!(dir(&home).join("30d6ff6a.json").exists());
-        observe(&home, t0, &ClaudeAgentsSnapshot::known(vec![])).unwrap();
-        assert!(!dir(&home).join("30d6ff6a.json").exists());
-        let again = observe(&home, t0 + 9 * PARK_AFTER_MS, &snap).unwrap();
-        assert_eq!(again[0].since_ms, t0 + 9 * PARK_AFTER_MS);
-        // A dead process keeps its last waitingFor; it is not waiting.
-        let mut dead = parked;
-        dead.pid = None;
-        let live = ClaudeAgentRow::new("ed2495bd", Some("working")).with_pid(Some(1));
-        let snap = ClaudeAgentsSnapshot::known(vec![live, dead]);
-        assert!(observe(&home, t0, &snap).unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_grant_screen_swaps_the_remedy_for_the_missing_grant() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = AgentsHome::at(temp.path().join("agents"));
-        let snap =
-            ClaudeAgentsSnapshot::known(vec![waiting_row("30d6ff6a", "sid", "t-grant-worker")]);
-        let mut w = observe(&home, 1_000_000, &snap).unwrap().remove(0);
-        assert!(w.line(1_000_000).starts_with("WAITING ON APPROVAL"));
-        w.grants = vec!["Accessibility", "Screen Recording"];
-        let line = w.line(1_000_000);
-        assert!(
-            line.starts_with("WAITING ON GRANT: t-grant-worker"),
-            "{line}"
-        );
-        assert!(
-            line.contains("Accessibility and Screen Recording"),
-            "{line}"
-        );
-        assert!(!line.contains("--answer allow_once"), "{line}");
-    }
-}
+#[path = "prompt_wait_tests.rs"]
+mod tests;
