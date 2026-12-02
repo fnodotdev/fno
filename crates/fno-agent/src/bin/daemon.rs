@@ -342,6 +342,8 @@ extern "C" fn log_fatal_signal(sig: libc::c_int) {
     }
 }
 
+// src/bin/*.rs files are bin targets, so the sibling lives under tests/ to
+// stay undiscovered.
 #[cfg(test)]
-#[path = "daemon_tests.rs"]
+#[path = "tests/daemon_tests.rs"]
 mod tests;

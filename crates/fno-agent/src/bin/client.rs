@@ -3107,12 +3107,14 @@ fn reap_plan(only_done: bool) -> ReapPlan {
     }
 }
 
+// src/bin/*.rs files are bin targets, so the siblings live under tests/ to
+// stay undiscovered.
 #[cfg(test)]
-#[path = "reap_tests.rs"]
+#[path = "tests/reap_tests.rs"]
 mod reap_tests;
 
 #[cfg(test)]
-#[path = "spawn_parse_tests.rs"]
+#[path = "tests/spawn_parse_tests.rs"]
 mod spawn_parse_tests;
 
 /// `fno-agent roster-reap`: the roster-side sweep (gap one). Dry-run

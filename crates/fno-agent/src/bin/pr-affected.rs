@@ -176,6 +176,8 @@ fn main() {
     println!("skill_bundles={}", selection.skill_bundles);
 }
 
+// src/bin/*.rs files are bin targets, so the sibling lives under tests/ to
+// stay undiscovered.
 #[cfg(test)]
-#[path = "pr-affected_tests.rs"]
+#[path = "tests/pr-affected_tests.rs"]
 mod tests;
