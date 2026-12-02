@@ -831,6 +831,77 @@ fn no_ship_advisory_terminates() {
     assert_eq!(d.termination_reason.as_deref(), Some("DoneAdvisory"));
 }
 
+/// A bound node already done in the graph store lets its worker stop
+/// without a promise, in an advisory unit and with no PR record. The node's
+/// own closure is the ruling; a worker that never had a PR has no promise to
+/// make, and the incident's block loop never gets the chance to repeat.
+#[test]
+fn done_node_closed_on_read_lets_the_worker_stop_without_a_promise() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+
+    // `advisory` must sit inside the frontmatter (parse_manifest is
+    // frontmatter-bounded); `graph_node_id` trails the close like init's
+    // appended claim fields and reads through scan_manifest_field.
+    let manifest = "---\nsession_id: sess-done\ncreated_at: 2026-06-05T00:00:00Z\nattended: true\nadvisory: true\n---\ngraph_node_id: x-done\n";
+    fs::write(cwd.join("target-state.md"), manifest).unwrap();
+    // No promise anywhere in the transcript: the incident worker never had a
+    // PR to promise about.
+    fs::write(cwd.join("transcript.jsonl"), transcript_empty()).unwrap();
+
+    // Seed through the store the gate reads; the tail restores FNO_HOME (CI is single-threaded).
+    let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let home = TempDir::new().unwrap();
+    std::env::set_var("FNO_HOME", home.path());
+    fno_agent::graph_store::seed_rows(&home.path().join("graph.json"), &[serde_json::json!({"id": "x-done", "slug": "x-done", "title": "n", "type": "feature", "status": "done", "priority": "p2"})]).unwrap();
+
+    // A git stub answering the three local reads the early allow makes: an
+    // origin URL (not remote-less), HEAD equal to @{push} (default branch),
+    // and an empty porcelain (clean tree). MockBins::green's git echoes a
+    // sha line for every non-raw call, which `status --porcelain` would read
+    // as a dirty tree and void the shortcut, so this contract needs its own
+    // stub. gh exits 1 past the version probe: the allow must retire the
+    // fire before any gh read, and a regression surfaces as a full-gate
+    // block naming the failed read.
+    let bins = TempDir::new().unwrap();
+    let gh = make_script(
+        bins.path(),
+        "gh",
+        r#"if echo "$*" | grep -q -- "--version"; then echo 'gh version 2.x'; exit 0; fi
+exit 1"#,
+    );
+    let git = make_script(
+        bins.path(),
+        "git",
+        r#"case "$*" in
+  *remote.origin.url*) echo "https://example.test/acme/widget" ;;
+  *porcelain*) ;;
+  *) echo "deadbeefdeadbeefdeadbeefdeadbeef00000001" ;;
+esac"#,
+    );
+    let mock = MockBins {
+        _dir: bins,
+        gh,
+        git,
+    };
+    let (code, d) = fire_findings(cwd, &mock);
+    std::env::set_var("FNO_HOME", restore_home);
+    assert_eq!(code, 0);
+    assert_eq!(
+        d.decision, "allow",
+        "a closed-on-read node must let its worker stop without a promise: {}",
+        d.message
+    );
+    assert_eq!(d.termination_reason.as_deref(), Some("DoneAdvisory"));
+    assert!(
+        d.message.contains("no PR record"),
+        "the allow must come from the done-node early allow: {}",
+        d.message
+    );
+}
+
 /// AC2-HP: N=3 consecutive identical fingerprints (unattended) -> NoProgress.
 #[test]
 fn ac2_hp_fingerprint_backstop_no_progress() {
