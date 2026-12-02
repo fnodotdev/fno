@@ -567,8 +567,12 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
         (Some(b), _) => (b.clone(), a.head.clone()),
         (None, Some(pr)) => {
             let Some((b, h, state)) = pr_head_ref_and_oid(&a.cwd, pr) else {
+                // Exit 4, never exit 0: the hook (the one automated consumer)
+                // discards this command's stderr, so a 0 here read as success
+                // to the reviewing session and the hold silently never
+                // existed. The reason still rides stderr.
                 return (
-                    0,
+                    4,
                     String::new(),
                     format!(
                         "review-hold: not registered on PR {pr}: the PR read failed; no hold rather than a guessed branch\n"
@@ -577,7 +581,7 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
             };
             if state != "OPEN" {
                 return (
-                    0,
+                    4,
                     String::new(),
                     format!(
                         "review-hold: not registered on PR {pr}: {state}; no hold rather than a guessed branch\n"
@@ -620,8 +624,11 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
         hold_metadata(&head, a, &flags),
     );
     if !ok {
+        // Same refusal discipline as the PR paths above: held-by-other and
+        // claim-store errors refuse at exit 4 with the reason on stderr, so
+        // no consumer can mistake a missing hold for a taken one.
         return (
-            0,
+            4,
             String::new(),
             format!("review-hold: not registered on {branch}\n"),
         );

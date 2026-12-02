@@ -251,3 +251,51 @@ fn a_user_action_node_without_a_runbook_path_refuses() {
     // A plain node without the marker: never gated.
     assert!(refuse_unrunbooked_user_node("internal refactor", Some("no marker"), none).is_ok());
 }
+
+#[test]
+fn a_tombstoned_id_is_never_minted() {
+    // Width 1 leaves six candidates (a-f; an all-digit tail is never minted).
+    // Tombstone a-e: every id the mint returns must be the one free candidate.
+    // A refusal is also correct, so the test asserts only what a success means.
+    let tombstoned: std::collections::BTreeSet<String> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|c| format!("x-{c}"))
+        .collect();
+    let minted: Vec<String> = (0..200)
+        .filter_map(|_| {
+            mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[&tombstoned], "x", 1)
+                .ok()
+        })
+        .collect();
+    assert!(
+        !minted.is_empty(),
+        "the free candidate mints in some attempt"
+    );
+    assert!(
+        minted.iter().all(|id| id == "x-f"),
+        "a tombstoned id was minted: {minted:?}"
+    );
+}
+
+#[test]
+fn concurrent_tombstone_records_keep_every_id() {
+    // Eight writers, ten ids each, on one state dir. Each write reads the
+    // pool, so an unlocked read-modify-write would drop ids on contention.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let writers: Vec<_> = (0..8)
+        .map(|t| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for i in 0..10 {
+                    record_id_tombstone_in(&root, &format!("x-{t:x}{i:03}"));
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let loaded = load_id_tombstones_in(dir.path());
+    assert_eq!(loaded.len(), 80, "every concurrent id survives: {loaded:?}");
+}

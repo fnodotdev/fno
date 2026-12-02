@@ -1184,6 +1184,102 @@ pub fn run_ack(args: &[String]) -> i32 {
     }
 }
 
+/// The stores a `node`, `law` or `capture` ref is checked against.
+pub struct RefStores {
+    pub graph: PathBuf,
+    pub decisions: PathBuf,
+    pub inbox: PathBuf,
+}
+
+impl RefStores {
+    fn machine() -> Self {
+        Self {
+            graph: crate::backlog::graph_get::default_graph_path(),
+            decisions: crate::backlog::decision_index::default_state_path("decisions.jsonl"),
+            inbox: crate::backlog::capture::inbox_path(),
+        }
+    }
+}
+
+/// Refuse a `node`, `law` or `capture` ref that names no record, so the
+/// ack cannot dispose a turn against a ref nothing resolves. An `answer`
+/// ref is free text (what the person said) and always passes.
+pub(crate) fn check_ref(kind: &str, reference: &str, stores: &RefStores) -> Result<(), RefError> {
+    let found = match kind {
+        "node" => crate::backlog::read_entries(&stores.graph)
+            .map_err(|e| RefError::Unreadable {
+                store: "node graph",
+                reference: reference.to_string(),
+                detail: e.to_string(),
+            })?
+            .iter()
+            .any(|node| {
+                serde_json::from_value::<NodeRef>(node.clone())
+                    .is_ok_and(|node| node.id == reference)
+            }),
+        "law" => {
+            crate::backlog::decision_index::read_store_rows_raw(&stores.graph, &stores.decisions)
+                .map_err(|e| RefError::Unreadable {
+                    store: "law store",
+                    reference: reference.to_string(),
+                    detail: e.to_string(),
+                })?
+                .0
+                .iter()
+                .any(|row| {
+                    serde_json::from_value::<LawRow>(row.clone()).is_ok_and(|law| {
+                        law.event_type.as_deref() == Some("operator_decision")
+                            && law
+                                .decision_id
+                                .is_some_and(|id| id.eq_ignore_ascii_case(reference))
+                    })
+                })
+        }
+        "capture" => {
+            let archive = stores.inbox.with_file_name("inbox-archive.md");
+            crate::backlog::capture::item_listed(&stores.inbox, reference)
+                || crate::backlog::capture::item_listed(&archive, reference)
+        }
+        _ => true,
+    };
+    if found {
+        Ok(())
+    } else {
+        Err(RefError::Missing {
+            kind: kind.to_string(),
+            reference: reference.to_string(),
+        })
+    }
+}
+
+/// The one field of a graph node row that a ref is checked against.
+#[derive(serde::Deserialize)]
+struct NodeRef {
+    id: String,
+}
+
+/// The fields of a decisions-store row that a law ref is checked against.
+#[derive(serde::Deserialize)]
+struct LawRow {
+    #[serde(rename = "_event_type")]
+    event_type: Option<String>,
+    decision_id: Option<String>,
+}
+
+/// Why an `--outcome` ref was refused. The `Display` text is what the
+/// operator reads, so it names the missing ref.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RefError {
+    #[error("no {kind} named {reference:?}: --outcome {kind}:<ref> must name an existing {kind}")]
+    Missing { kind: String, reference: String },
+    #[error("cannot read the {store} to check {reference:?}: {detail}")]
+    Unreadable {
+        store: &'static str,
+        reference: String,
+        detail: String,
+    },
+}
+
 /// The write behind `fno inbox user ack`. The kinds are law, capture, node
 /// and answer; `nothing` stands alone. An answer ack also records one
 /// `user_ask_answered` row in the machine question index, which is what the
@@ -1215,6 +1311,7 @@ pub fn ack_turn(
             "invalid --outcome {outcome:?}. Must be nothing or {legal}"
         ));
     };
+    check_ref(&kind, &ref_part, &RefStores::machine()).map_err(|e| e.to_string())?;
     let row = json!({
         "turn_id": turn_id,
         "ts": chrono::Utc::now().to_rfc3339(),

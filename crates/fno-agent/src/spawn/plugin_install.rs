@@ -1286,7 +1286,7 @@ fn marketplace_repo_slug(source: &Value) -> Option<String> {
         "github" => source.get("repo").and_then(Value::as_str).map(String::from),
         "git" => {
             let url = source.get("url").and_then(Value::as_str)?;
-            crate::ledger_register::slug_from_remote(url)
+            crate::backlog::pr_link::slug_from_remote(url)
         }
         _ => None,
     }
