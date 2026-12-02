@@ -1742,7 +1742,7 @@ mod tests {
 
     /// The typed and saved note lines ride the body token (Item): the
     /// notes input stopped riding the blockquote path, whose Meta slot a
-    /// dark ground renders under 3:1 (x-ee05).
+    /// dark ground renders under 3:1.
     #[test]
     fn notes_text_paints_the_body_token() {
         use crate::text_style::TextStyle;
