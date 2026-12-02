@@ -303,6 +303,20 @@ fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
         crate::graph_store::DEFAULT_LOCK_TIMEOUT,
     )
     .unwrap();
+    // A gone transcript reads Tail::default(), whose zero activity would
+    // hold the ladder at its activity-0 guard forever; seed the episode
+    // with a past activity so the dead branch reaches Recover.
+    let quiet_dir = home.root().join("quiet-recovery");
+    std::fs::create_dir_all(&quiet_dir).unwrap();
+    let seeded = Episode {
+        activity: 86400,
+        ..Default::default()
+    };
+    std::fs::write(
+        quiet_dir.join(format!("{sid}.json")),
+        serde_json::to_vec(&seeded).unwrap(),
+    )
+    .unwrap();
     VENDOR_LISTING.with(|slot| {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
     });
