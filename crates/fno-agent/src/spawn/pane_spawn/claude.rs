@@ -495,78 +495,9 @@ impl PaneArm for ClaudeArm {
 }
 
 #[cfg(test)]
-mod happy_rules_tests {
-    use super::*;
-
-    #[test]
-    fn the_happy_lane_drops_a_rules_only_settings_file_and_keeps_a_route() {
-        let dir = tempfile::tempdir().unwrap();
-        let rules = dir.path().join("rules.json");
-        let route = dir.path().join("route.json");
-        // Both files come from the writer's own bytes, so the fixture holds
-        // the empty `env` object the writer always emits.
-        let allow = crate::spawn::auto_approve::Rules {
-            allow: vec!["Read(//w/**)".into()],
-            ask: Vec::new(),
-        };
-        let mut model = serde_json::Map::new();
-        model.insert("ANTHROPIC_MODEL".into(), "glm-5.2".into());
-        std::fs::write(
-            &rules,
-            crate::route_settings::payload_bytes(&serde_json::Map::new(), None, &allow),
-        )
-        .unwrap();
-        std::fs::write(
-            &route,
-            crate::route_settings::payload_bytes(&model, None, &allow),
-        )
-        .unwrap();
-        let argv = |path: &std::path::Path| {
-            vec![
-                "claude".to_string(),
-                "--settings".to_string(),
-                path.to_string_lossy().into_owned(),
-                "--print".to_string(),
-            ]
-        };
-        assert_eq!(
-            drop_rules_only_settings(argv(&rules)),
-            ["claude", "--print"]
-        );
-        assert_eq!(drop_rules_only_settings(argv(&route)), argv(&route));
-        assert_eq!(drop_rules_only_settings(vec!["claude".into()]), ["claude"]);
-    }
-}
+#[path = "happy_rules_tests.rs"]
+mod happy_rules_tests;
 
 #[cfg(test)]
-mod delivered_seed_tests {
-    use super::*;
-
-    #[test]
-    fn the_row_records_the_seed_it_delivers_and_that_seed_is_not_attended() {
-        let ctx = PaneContext::from_params(&serde_json::json!({
-            "provider": "claude",
-            "message": "/fno:target fn-1 redesign the prompt",
-            "cwd": "/tmp",
-            "name": "w",
-        }))
-        .expect("pane params");
-        let plan = make_claude_plan(&ctx).expect("claude plan");
-        let delivered = plan.delivered_seed.expect("the plan names its seed");
-        assert_eq!(delivered, seed_text(&ctx));
-        assert_ne!(
-            delivered, ctx.message,
-            "the delivered seed carries the brevity trailer the raw message lacks"
-        );
-        let (command, rest) = delivered.split_once(char::is_whitespace).unwrap();
-        let turn = format!(
-            "<command-message>fno:target</command-message>\n<command-name>/fno:{}</command-name>\n<command-args>{}</command-args>",
-            command.trim_start_matches('/'),
-            rest.trim()
-        );
-        assert!(
-            crate::attended::is_spawn_seed_turn(&turn, &delivered),
-            "claude's rendering of the delivered seed is the machine's turn"
-        );
-    }
-}
+#[path = "delivered_seed_tests.rs"]
+mod delivered_seed_tests;

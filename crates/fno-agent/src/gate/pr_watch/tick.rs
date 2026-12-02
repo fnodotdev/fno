@@ -1630,92 +1630,9 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_deadline_stays_under_the_interval_and_the_env_seam_is_unclamped() {
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var(ENV_TICK_TIMEOUT);
-        assert_eq!(resolve_deadline(600, None), 510);
-        assert_eq!(resolve_deadline(600, Some(9999)), 595);
-        assert_eq!(resolve_deadline(600, Some(100)), 100);
-        assert_eq!(resolve_deadline(30, None), 25);
-        std::env::set_var(ENV_TICK_TIMEOUT, "9000");
-        assert_eq!(resolve_deadline(600, Some(100)), 9000);
-        std::env::remove_var(ENV_TICK_TIMEOUT);
-    }
-
-    #[test]
-    fn a_cut_child_dies_and_reads_as_a_cut() {
-        clock::set_deadline(Some(Instant::now() + std::time::Duration::from_millis(100)));
-        let args = vec!["5".to_string()];
-        let answer = clock::run(Call {
-            program: std::ffi::OsStr::new("sleep"),
-            args: &args,
-            stdin: None,
-            cwd: None,
-            env: &[],
-            timeout_s: 30.0,
-        });
-        clock::set_deadline(None);
-        assert_eq!(answer.err(), Some(DoorError::Cut));
-        // The cut classifier rides the same semantics: work already landed
-        // reads progress; a wedge (zero completed roots) keeps the starved
-        // cut row.
-        assert_eq!(stranded_cut_token(0), None);
-        assert_eq!(stranded_cut_token(1), Some("progressing"));
-        assert_eq!(stranded_cut_token(7), Some("progressing"));
-    }
-}
+#[path = "tick_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod fold_tests {
-    use super::*;
-
-    #[test]
-    fn fold_catchup_roots_leads_with_the_registered_checkout() {
-        // Real dirs: the fold keeps only roots that exist on disk.
-        let tmp = tempfile::tempdir().unwrap();
-        let reg = tmp.path().join("reg");
-        let stale = tmp.path().join("stale");
-        let other = tmp.path().join("other");
-        for dir in [&reg, &stale, &other] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let cwds = vec![
-            reg.display().to_string(),
-            stale.display().to_string(),
-            other.display().to_string(),
-        ];
-        let origins = |p: &Path| {
-            if p == reg || p == stale {
-                Some("u1".to_string())
-            } else {
-                Some("u2".to_string())
-            }
-        };
-        let roots = fold_catchup_roots(cwds, Some(reg.clone()), &origins);
-        assert_eq!(roots, vec![reg.clone(), other.clone()]);
-    }
-
-    #[test]
-    fn registered_checkout_from_pin_walks_to_git_and_refuses_non_allow() {
-        let tmp = tempfile::tempdir().unwrap();
-        let checkout = tmp.path().join("checkout");
-        std::fs::create_dir_all(checkout.join("cli/deep")).unwrap();
-        std::fs::write(checkout.join(".git"), b"worktree").unwrap();
-        let pin = serde_json::json!({
-            "decision": "allow",
-            "path": checkout.join("cli/deep").display().to_string(),
-        });
-        let got = registered_checkout_from_pin(&pin.to_string());
-        assert_eq!(got, Some(checkout.clone()));
-        let denied = serde_json::json!({"decision": "refuse", "path": checkout.join("cli").display().to_string()});
-        assert_eq!(registered_checkout_from_pin(&denied.to_string()), None);
-        let absent = serde_json::json!({"decision": "allow", "path": tmp.path().join("nope")});
-        assert_eq!(registered_checkout_from_pin(&absent.to_string()), None);
-    }
-}
+#[path = "fold_tests.rs"]
+mod fold_tests;

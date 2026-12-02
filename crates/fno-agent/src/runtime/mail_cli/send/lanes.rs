@@ -72,20 +72,8 @@ fn stage_or_skip(stage: impl FnOnce() -> Result<(), String>) -> (bool, Option<St
 }
 
 #[cfg(test)]
-mod stage_gate_tests {
-    use super::*;
-
-    /// The swept python writeahead guard: a refused stage holds the live lane
-    /// closed and names the skip, so an inject can never confirm into an id
-    /// with no staged row and the receipt carries why. The durable floor
-    /// carrying the unstaged message is the demote path the goldens pin.
-    #[test]
-    fn the_failed_stage_holds_the_live_lane_closed() {
-        let (staged, reason) = stage_or_skip(|| Err("bus lock timeout".to_string()));
-        assert!(!staged, "a failed stage must not open the live lane");
-        assert_eq!(reason.as_deref(), Some("stage-failed"));
-    }
-}
+#[path = "stage_gate_tests.rs"]
+mod stage_gate_tests;
 
 /// The audit row naming the lane actually
 /// injected into.
@@ -1035,40 +1023,8 @@ pub(super) fn demotion_door_args(
 }
 
 #[cfg(test)]
-mod project_demotion_tests {
-    use super::*;
-
-    /// Python test_cli_send_to_project_carries_the_lock_timeout_reason: the
-    /// anycast lane reaches the same demotion door as the by-name lane, so a
-    /// cause pinned on one path only is pinned on neither - the reason the
-    /// dispatch reports must reach the receipt, verbatim.
-    #[test]
-    fn the_lock_timeout_reason_rides_the_demotion_door() {
-        let result = DispatchSendResult {
-            msg_id: "msg-lock01".to_string(),
-            delivery: "durable".to_string(),
-            reason: Some(LOCK_TIMEOUT_REASON.to_string()),
-            durable_owner: None,
-            to: Some("alpha".to_string()),
-            to_harness: None,
-            to_session: None,
-            state: DeliveryState::Queued,
-            fallback_receipt: None,
-        };
-        let door = demotion_door_args(&result, "projA", None);
-        let pos = door
-            .iter()
-            .position(|a| a == "--reason")
-            .expect("the reason rides the door");
-        assert_eq!(door[pos + 1], LOCK_TIMEOUT_REASON);
-        let target = door
-            .iter()
-            .position(|a| a == "--target")
-            .map(|p| door[p + 1].clone())
-            .expect("the peer names the receipt");
-        assert_eq!(target, "alpha");
-    }
-}
+#[path = "project_demotion_tests.rs"]
+mod project_demotion_tests;
 
 // ---------------------------------------------------------------------------
 // The kind lane (cli.py cmd_send's --kind branch twin)

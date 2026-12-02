@@ -1443,132 +1443,17 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
 }
 
 #[cfg(test)]
-mod hop_client_bin_tests {
-    use super::{hop_client_bin, is_daemon_exe};
-
-    fn touch(path: &std::path::Path) {
-        std::fs::write(path, b"").expect("test sibling writes");
-    }
-
-    #[test]
-    fn a_daemon_caller_hops_to_its_client_sibling() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let daemon = dir.path().join("fno-agent-daemon");
-        touch(&daemon);
-        // No sibling beside the daemon: the hop has no target.
-        assert_eq!(hop_client_bin(&daemon), None);
-        let client = dir.path().join("fno-agent");
-        touch(&client);
-        assert_eq!(hop_client_bin(&daemon), Some(client));
-        assert!(is_daemon_exe(&daemon));
-    }
-}
+#[path = "hop_client_bin_tests.rs"]
+mod hop_client_bin_tests;
 
 #[cfg(test)]
-mod warning_receipt_tests {
-    use super::*;
-
-    #[test]
-    fn a_merge_warning_reaches_cli_streams_without_changing_the_result() {
-        let mut flow = FlowResult::new();
-        let receipt = json!({"outcome":"merged", "detail":"abc123", "warnings":[
-            {"code":"docs_line_missing", "detail":"doc evidence"}
-        ]});
-        assert_eq!(emit_authorized_outcome(&mut flow, 7, &receipt, "merge"), 0);
-        assert_eq!(
-            flow.receipt.as_ref().unwrap().get("outcome").unwrap(),
-            "merged"
-        );
-        assert_eq!(
-            flow.receipt.as_ref().unwrap().get("warnings"),
-            receipt.get("warnings")
-        );
-        let stdout: Value = flow
-            .lines
-            .iter()
-            .filter(|(err, _)| !err)
-            .find_map(|(_, line)| serde_json::from_str(line).ok())
-            .expect("actual stdout JSON");
-        assert_eq!(stdout.get("warnings"), receipt.get("warnings"));
-        assert_eq!(stdout.get("outcome").unwrap(), "merged");
-        assert!(flow
-            .lines
-            .iter()
-            .any(|(err, line)| *err && line == "warn: docs_line_missing: doc evidence\n"));
-    }
-}
+#[path = "warning_receipt_tests.rs"]
+mod warning_receipt_tests;
 
 #[cfg(test)]
-mod merge_door_build_tests {
-    use super::*;
-
-    #[test]
-    fn every_receipt_names_the_bytes_that_ran_the_merge() {
-        let mut flow = FlowResult::new();
-        emit(&mut flow, 284, "merged", "a819d7de9e", "merge", false, None);
-        let build = &flow.receipt.as_ref().expect("receipt")["merge_door_build"];
-        assert_eq!(build["git_rev"].as_str(), Some(env!("FNO_AGENT_GIT_REV")));
-        assert_eq!(
-            build["crates_rev"].as_str(),
-            Some(env!("FNO_AGENT_CRATES_REV"))
-        );
-        assert_eq!(
-            build["dirty"].as_bool(),
-            Some(env!("FNO_AGENT_GIT_DIRTY") == "1")
-        );
-    }
-}
+#[path = "merge_door_build_tests.rs"]
+mod merge_door_build_tests;
 
 #[cfg(test)]
-mod manifest_posture_tests {
-    use super::manifest_posture;
-
-    /// The session whose run stamped the manifest with `--no-merge`. The run
-    /// has ended, and `harness_session_id` is the line it left behind.
-    const STAMPING_SESSION: &str = "aaaa1111-2222-3333-4444-555566667777";
-    const ANOTHER_SESSION: &str = "bbbb2222-3333-4444-5555-666677778888";
-
-    #[test]
-    fn a_manifest_hands_its_posture_only_to_the_callers_it_binds() {
-        // A `flag-no-merge` stamp: (manifest session, caller sessions) and
-        // the posture handed to that caller.
-        let rows: [(Option<&str>, &[&str], (Option<bool>, &str)); 4] = [
-            // Another session's `--no-merge` is that session's brief.
-            (Some(STAMPING_SESSION), &[ANOTHER_SESSION], (None, "")),
-            // A person at a terminal carries no session id.
-            (Some(STAMPING_SESSION), &[], (None, "")),
-            // The session that wrote the stamp keeps its own refusal.
-            (
-                Some(STAMPING_SESSION),
-                &[STAMPING_SESSION],
-                (Some(false), "flag-no-merge"),
-            ),
-            // An unattributed refusal binds every caller.
-            (None, &[ANOTHER_SESSION], (Some(false), "flag-no-merge")),
-        ];
-        for (manifest_session, callers, (approved, source)) in rows {
-            let callers: Vec<String> = callers.iter().map(|s| s.to_string()).collect();
-            assert_eq!(
-                manifest_posture("false", "flag-no-merge", manifest_session, &callers),
-                (approved, source.to_string()),
-                "stamp from {manifest_session:?}, caller {callers:?}"
-            );
-        }
-
-        // A permit reaches the owner for every caller.
-        assert_eq!(
-            manifest_posture(
-                "true",
-                "config",
-                Some(STAMPING_SESSION),
-                &[ANOTHER_SESSION.to_string()]
-            ),
-            (Some(true), "config".to_string())
-        );
-        // No manifest, or one that predates the field: live config decides.
-        assert_eq!(
-            manifest_posture("", "", None, &[ANOTHER_SESSION.to_string()]),
-            (None, String::new())
-        );
-    }
-}
+#[path = "manifest_posture_tests.rs"]
+mod manifest_posture_tests;

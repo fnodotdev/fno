@@ -457,8 +457,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # THE click. Every publish leg sits in this one job, so one approval
-    # releases one job: crates.io, the tag, the GitHub Release, the tap
-    # and the catalog pin the plugin marketplaces resolve.
+    # releases one job: the tag, the GitHub Release, the tap, the catalog
+    # pin the plugin marketplaces resolve, and crates.io last. The
+    # user-facing artifacts publish first: a registry refusal must never
+    # block the release, the binaries or the tap.
     environment: release
     permissions:
       contents: write
@@ -514,66 +516,6 @@ jobs:
           git show "${SHA}:scripts/install/fno.sh" > dist/fno.sh
           echo "publishing:"
           ls -1 dist
-
-      - name: crates.io (stable only)
-        if: env.CHANNEL == 'stable'
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
-          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
-        run: |
-          set -euo pipefail
-          # Main's manifests can lag a shipped stable, so publish the version
-          # the resolve job printed: a workspace-only stamp, never committed.
-          bash scripts/release/sync-version.sh "$VERSION"
-          # The decoupled-version preflight: a crate whose tree changed while
-          # its manifest still reads a version crates.io has would be skipped
-          # by the probe below and strand that change off the registry. It
-          # runs after the stamp, so fno reads its release number here.
-          bash scripts/release/check-publish-freshness.sh --include-fno
-          # crates.io uploads are permanent: a version already there is an
-          # idempotent skip, so a re-run after a partial publish never retries.
-          # Each crate publishes at its own manifest version: fno-mail and
-          # fno-proto version on their own API, so most releases skip them as
-          # already published. They go first: fno-agent and fno depend on
-          # them. The class-home resolver lives in fno-proto's homes module,
-          # so no separate homes crate publishes.
-          for pair in "fno-mail:crates/fno-mail" "fno-proto:crates/fno-proto" "fno-agent:crates/fno-agent" "fno:crates/fno"; do
-            name="${pair%%:*}"
-            dir="${pair#*:}"
-            ver="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "${dir}/Cargo.toml")"
-            # crates.io answers 403 to a request with no User-Agent.
-            code="$(curl -s -o /dev/null -w '%{http_code}' -A "$CRATES_UA" "https://crates.io/api/v1/crates/${name}/${ver}")"
-            if [ "$code" = "200" ]; then
-              echo "${name} ${ver} is already on crates.io - skipping"
-              continue
-            fi
-            [ "$code" = "404" ] || echo "::warning::crates.io probe for ${name} ${ver} answered ${code}; publishing anyway"
-            if [ "$DRY_RUN" = "true" ]; then
-              extra=()
-              # A new fno-mail or fno-proto version is not on crates.io until
-              # the upload above lands, so the dry runs of the crates that
-              # depend on them resolve them through the tree. A dry run uploads
-              # nothing; the real publish needs no patch, because cargo waits
-              # for the index after that upload.
-              for sib in fno-mail fno-proto; do
-                # Only what this crate depends on: an unused patch rewrites
-                # the lockfile and the dry run refuses a dirty tree.
-                grep -qE "^${sib} *=" "${dir}/Cargo.toml" || continue
-                extra+=(--config "patch.crates-io.${sib}.path=\"crates/${sib}\"")
-              done
-              cargo publish --dry-run --allow-dirty --manifest-path "${dir}/Cargo.toml" "${extra[@]}"
-            else
-              test -n "$CARGO_REGISTRY_TOKEN" || { echo "CARGO_REGISTRY_TOKEN not set; refusing to publish"; exit 1; }
-              log="${RUNNER_TEMP}/publish-${name}.log"
-              if ! cargo publish --allow-dirty --manifest-path "${dir}/Cargo.toml" 2>&1 | tee "$log"; then
-                # The probe can miss a version (a 5xx, a policy change). The
-                # registry's own refusal of a duplicate is the same skip.
-                grep -q "already exists on crates.io index" "$log" || exit 1
-                echo "${name} ${ver} is already on crates.io - skipping"
-              fi
-            fi
-          done
 
       - name: GitHub Release and tag
         id: release
@@ -724,6 +666,20 @@ jobs:
             -f description="base is the default branch (${DEFAULT_BRANCH})"
           gh pr merge "$pr" --squash --auto
           echo "version-sync PR: ${pr} (auto-merge armed at ${head})"
+
+      - name: crates.io (stable only)
+        # The registry leg runs LAST: the GitHub Release, the binaries and
+        # the tap are the user-facing artifacts and already shipped above,
+        # so a registry refusal never blocks them. A size refusal (the
+        # crates.io 10 MiB cap) warns and names the skipped crate instead
+        # of failing the run; every other failure still fails here, where
+        # it can no longer take the release artifacts down with it.
+        if: ${{ !cancelled() && env.CHANNEL == 'stable' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
+          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
+        run: bash scripts/release/publish-crates.sh
 
   plugin-install-proof:
     name: "container proof: a plugin install lands the candidate binary"
