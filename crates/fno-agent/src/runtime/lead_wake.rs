@@ -711,51 +711,70 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
     // row's asker, so no door authority rides this write.
     let questions_index = crate::provider_cap::questions_path(home);
     let mut reconciled = false;
-    match crate::outstanding::read_open_questions(&questions_index) {
-        Ok(open) => {
-            for team in &teams {
-                let Some(Some(last)) = beats.get(&team.scope) else {
+    let open = match crate::outstanding::read_open_questions(&questions_index) {
+        Ok(open) => open,
+        Err(error) => {
+            notes.push(format!("escalation scan unreadable: {error}"));
+            Vec::new()
+        }
+    };
+    for team in &teams {
+        let Some(Some(last)) = beats.get(&team.scope) else {
+            continue;
+        };
+        let receipt = wakes.get(&team.scope).copied();
+        let marker = stale_marker(&team.scope);
+        match escalation_action(receipt, *last, beat_secs) {
+            EscalationAction::File => {
+                if open
+                    .iter()
+                    .any(|q| q.subject.as_deref() == Some(marker.as_str()))
+                {
+                    continue;
+                }
+                let root = scope_members(&team.scope)
+                    .next()
+                    .and_then(|key| workspace_roots.get(key))
+                    .cloned()
+                    .unwrap_or_else(|| config_cwd.display().to_string());
+                notes.push(file_stale_escalation(
+                    home,
+                    team,
+                    *last,
+                    now - last,
+                    beat_secs,
+                    &root,
+                ));
+                reconciled = true;
+            }
+            EscalationAction::Clear => {
+                let Some(row) = open
+                    .iter()
+                    .find(|q| q.subject.as_deref() == Some(marker.as_str()))
+                else {
                     continue;
                 };
-                let receipt = wakes.get(&team.scope).copied();
-                let marker = stale_marker(&team.scope);
-                match escalation_action(receipt, *last, beat_secs) {
-                    EscalationAction::File => {
-                        if open
-                            .iter()
-                            .any(|q| q.subject.as_deref() == Some(marker.as_str()))
-                        {
-                            continue;
-                        }
-                        let root = scope_members(&team.scope)
-                            .next()
-                            .and_then(|key| workspace_roots.get(key))
-                            .cloned()
-                            .unwrap_or_else(|| config_cwd.display().to_string());
-                        notes.push(file_stale_escalation(
-                            home,
-                            team,
-                            *last,
-                            now - last,
-                            beat_secs,
-                            &root,
-                        ));
-                        reconciled = true;
-                    }
-                    EscalationAction::Clear => {
-                        let Some(row) = open
-                            .iter()
-                            .find(|q| q.subject.as_deref() == Some(marker.as_str()))
-                        else {
-                            continue;
-                        };
-                        notes.push(clear_stale_escalation(home, &row.id, &team.scope));
-                        reconciled = true;
-                    }
-                }
+                notes.push(clear_stale_escalation(home, &row.id, &team.scope));
+                reconciled = true;
             }
         }
-        Err(error) => notes.push(format!("escalation scan unreadable: {error}")),
+    }
+    // A scope that left the live teams (retired lead, dissolved territory)
+    // reads as episode-over: its open stop-escalation clears too, or a
+    // dead territory re-pages the operator daily forever.
+    let live_scopes: std::collections::BTreeSet<&str> =
+        teams.iter().map(|t| t.scope.as_str()).collect();
+    for row in &open {
+        let Some(subject) = row.subject.as_deref() else {
+            continue;
+        };
+        let Some(rest) = subject.strip_prefix("lead-wake-stale:") else {
+            continue;
+        };
+        if !live_scopes.contains(rest) {
+            notes.push(clear_stale_escalation(home, &row.id, rest));
+            reconciled = true;
+        }
     }
     if reconciled {
         skip_reason = None;
