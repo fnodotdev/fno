@@ -21,7 +21,8 @@ use crate::agents_config::config_table_merged;
 pub const ROUTE_PROVIDER_ENV: &str = "FNO_ROUTE_PROVIDER";
 
 const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
-const DEFAULT_WIRE_API: &str = "chat";
+/// codex-cli 0.166 refuses `chat` at config load ("no longer supported").
+const DEFAULT_WIRE_API: &str = "responses";
 
 /// A resolved codex route: the argv tokens select the endpoint, the env pairs
 /// carry the key under the name the provider declares plus the provider stamp.
@@ -147,40 +148,60 @@ pub fn resolve_codex_route(
             "provider name {provider:?} is not a safe codex provider id"
         )));
     }
-    let table =
-        config_table_merged(cwd, &["model_routing", "providers", provider]).ok_or_else(|| {
-            CodexRouteError::Refused(format!("provider {provider:?} is not configured"))
-        })?;
-    let field = |name: &str| {
-        table
-            .get(name)
+    let record = config_table_merged(cwd, &["model_routing", "providers", provider]);
+    let reach = crate::provider_route::reach_endpoint(provider, "openai");
+    // A record of any protocol is the consent to bill the vendor; a builtin
+    // reach vendor needs none.
+    if record.is_none() && !reach.is_some_and(|(_, builtin)| builtin) {
+        return Err(CodexRouteError::Refused(format!(
+            "provider {provider:?} is not configured"
+        )));
+    }
+    let text = |t: Option<&toml::Table>, name: &str| {
+        t.and_then(|t| t.get(name))
             .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
     // A provider without a protocol belongs to the claude lane (the claude
-    // default), never the codex one - the same default Python applies.
-    let protocol = field("protocol")
+    // default) - unless the reach table states its openai endpoint, which
+    // also serves a record written for the claude lane.
+    let protocol = text(record.as_ref(), "protocol")
         .unwrap_or_else(|| "anthropic".to_string())
         .to_lowercase();
-    if protocol != "openai" {
+    let endpoint = reach.map(|(ep, _)| ep);
+    // The key belongs to the vendor, not the protocol: any record's key
+    // fields win.
+    let key_record = record.as_ref();
+    let record = record.as_ref().filter(|_| protocol == "openai");
+    if record.is_none() && endpoint.is_none() {
         return Err(CodexRouteError::Unrouted(format!(
             "provider {provider:?} declares protocol {protocol:?}, which belongs to the claude lane"
         )));
     }
-    let base_url = field("base_url").unwrap_or_default();
+    // The openai record wins per field; the reach endpoint fills the gaps.
+    let field = |rec_name: &str, reach_name: &str| {
+        text(record, rec_name).or_else(|| text(endpoint, reach_name))
+    };
+    let base_url = field("base_url", "base_url").unwrap_or_default();
     if base_url.is_empty() {
         return Err(CodexRouteError::Refused(format!(
             "provider {provider:?} has no base_url"
         )));
     }
-    let key_env = field("api_key_env").unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
-    let key = crate::provider_key::resolve_key(&key_env, field("api_key_file").as_deref())
-        .ok_or_else(|| {
-            CodexRouteError::Refused(format!(
-                "provider {provider:?} has no API key under {key_env:?} (env or api_key_file)"
-            ))
-        })?;
-    let wire_api = field("wire_api").unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
+    let key_field = |rec_name: &str, reach_name: &str| {
+        text(key_record, rec_name).or_else(|| text(endpoint, reach_name))
+    };
+    let key_env =
+        key_field("api_key_env", "key_env").unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
+    let key_file = key_field("api_key_file", "key_file");
+    let key = crate::provider_key::resolve_key(&key_env, key_file.as_deref()).ok_or_else(|| {
+        CodexRouteError::Refused(format!(
+            "provider {provider:?} has no API key under {key_env:?} (env or api_key_file)"
+        ))
+    })?;
+    let wire_api = field("wire_api", "wire_api").unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
     // Every embedded value becomes a TOML literal string (single-quoted, no
     // escapes); a single quote or a control char would break the literal or
     // survive into the argv. Controlled config values we won't try to escape.
@@ -201,7 +222,7 @@ pub fn resolve_codex_route(
     let config_args = vec![
         "-c".to_string(),
         format!(
-            "model_providers.{provider}={{ base_url = '{base_url}', env_key = '{key_env}', wire_api = '{wire_api}' }}"
+            "model_providers.{provider}={{ name = '{provider}', base_url = '{base_url}', env_key = '{key_env}', wire_api = '{wire_api}' }}"
         ),
         "-c".to_string(),
         format!("model_provider='{provider}'"),
@@ -285,170 +306,5 @@ pub fn resume_verdict(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    /// A hermetic config anchor: `<dir>/.fno/config.toml` is the
-    /// highest-priority candidate, so a fixture there outranks the operator's
-    /// global config for every field it defines.
-    struct ConfigFixture {
-        dir: PathBuf,
-        _guard: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl ConfigFixture {
-        fn write(&self, toml_body: &str) {
-            let f = self.dir.join(".fno/config.toml");
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(&f, toml_body).unwrap();
-        }
-
-        fn cwd(&self) -> &Path {
-            &self.dir
-        }
-    }
-
-    /// Serializes tests that touch the process env (key precedence reads the
-    /// real env vars) and hands each test a fresh temp dir.
-    fn fixture() -> ConfigFixture {
-        // A global mutex keeps the env mutations below race-free; tests in
-        // this module hold it for their whole body.
-        static LOCK: std::sync::LazyLock<&'static std::sync::Mutex<()>> =
-            std::sync::LazyLock::new(crate::claims::test_env_lock);
-        let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!(
-            "fno-codex-route-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(dir.join(".fno")).unwrap();
-        ConfigFixture { dir, _guard: guard }
-    }
-
-    const PROVIDER: &str = r#"
-[model_routing.providers.zai-openai]
-protocol = "openai"
-base_url = "https://api.z.ai/api/coding/paas/v4"
-api_key_env = "FNO_TEST_ZAI_KEY"
-"#;
-
-    #[test]
-    fn key_precedence_env_beats_file() {
-        let fx = fixture();
-        fx.write(PROVIDER);
-        let file = fx.dir.join("keys.env");
-        std::fs::write(&file, "FNO_TEST_ZAI_KEY=from-file\n").unwrap();
-        let body = PROVIDER.replace(
-            "api_key_env = \"FNO_TEST_ZAI_KEY\"",
-            &format!(
-                "api_key_env = \"FNO_TEST_ZAI_KEY\"\napi_key_file = \"{}\"",
-                file.display()
-            ),
-        );
-        fx.write(&body);
-        std::env::remove_var("FNO_TEST_ZAI_KEY");
-        let from_file = resolve_codex_route(fx.cwd(), "zai-openai", "m")
-            .unwrap()
-            .env[0]
-            .1
-            .clone();
-        assert_eq!(from_file, "from-file");
-        std::env::set_var("FNO_TEST_ZAI_KEY", "from-env");
-        let from_env = resolve_codex_route(fx.cwd(), "zai-openai", "m")
-            .unwrap()
-            .env[0]
-            .1
-            .clone();
-        assert_eq!(from_env, "from-env");
-        std::env::remove_var("FNO_TEST_ZAI_KEY");
-        let _ = std::fs::remove_dir_all(&fx.dir);
-    }
-
-    #[test]
-    fn refusals_name_provider_and_missing_piece_and_never_the_key() {
-        let fx = fixture();
-        fx.write(PROVIDER);
-        std::env::remove_var("FNO_TEST_ZAI_KEY");
-        let secret = "sk-super-secret-value";
-        std::env::set_var("FNO_TEST_ZAI_KEY", secret);
-        // Not configured.
-        let err = resolve_codex_route(fx.cwd(), "no-such-provider", "m").unwrap_err();
-        assert!(err.message().contains("no-such-provider"));
-        // Unrouted (claude lane).
-        fx.write(&format!(
-            "{PROVIDER}\n[model_routing.providers.claude-y]\nprotocol = \"anthropic\"\n"
-        ));
-        let err = resolve_codex_route(fx.cwd(), "claude-y", "m").unwrap_err();
-        assert!(matches!(err, CodexRouteError::Unrouted(_)), "{err}");
-        // No base_url.
-        fx.write("[model_routing.providers.no-url]\nprotocol = \"openai\"\napi_key_env = \"K\"\n");
-        assert!(resolve_codex_route(fx.cwd(), "no-url", "m").is_err());
-        // Unsafe provider name + the openai sentinel.
-        assert!(resolve_codex_route(fx.cwd(), "openai", "m").is_err());
-        assert!(resolve_codex_route(fx.cwd(), "bad name", "m").is_err());
-        for err in [
-            resolve_codex_route(fx.cwd(), "no-such-provider", "m")
-                .unwrap_err()
-                .message()
-                .to_string(),
-            resolve_codex_route(fx.cwd(), "no-url", "m")
-                .unwrap_err()
-                .message()
-                .to_string(),
-        ] {
-            assert!(!err.contains(secret), "refusal leaked the key: {err}");
-        }
-        std::env::remove_var("FNO_TEST_ZAI_KEY");
-        let _ = std::fs::remove_dir_all(&fx.dir);
-    }
-
-    #[test]
-    fn splice_inserts_right_after_the_binary() {
-        let fx = fixture();
-        fx.write(PROVIDER);
-        std::env::set_var("FNO_TEST_ZAI_KEY", "test-key");
-        let route = resolve_codex_route(fx.cwd(), "zai-openai", "glm").unwrap();
-        let mut argv = vec![
-            "codex".to_string(),
-            "-c".to_string(),
-            "sandbox_workspace_write.writable_roots=['/w']".to_string(),
-            "resume".to_string(),
-            "sid".to_string(),
-        ];
-        splice_route(&mut argv, &route);
-        assert_eq!(argv[0], "codex");
-        assert!(argv[1].starts_with("-c"));
-        assert!(argv[2].starts_with("model_providers."));
-        // The grant token (a `-c` flag + value) follows the route tokens.
-        assert!(argv[route.config_args.len() + 1] == "-c");
-        assert!(argv[route.config_args.len() + 2].starts_with("sandbox_workspace_write"));
-        assert_eq!(argv.last().unwrap(), "sid");
-        std::env::remove_var("FNO_TEST_ZAI_KEY");
-        let _ = std::fs::remove_dir_all(&fx.dir);
-    }
-
-    #[test]
-    fn env_masked_hides_the_key_value_only() {
-        let fx = fixture();
-        fx.write(PROVIDER);
-        std::env::set_var("FNO_TEST_ZAI_KEY", "sk-live-secret");
-        let route = resolve_codex_route(fx.cwd(), "zai-openai", "glm").unwrap();
-        let masked = route.env_masked();
-        assert_eq!(
-            masked[0],
-            ("FNO_TEST_ZAI_KEY".to_string(), "<from config>".to_string())
-        );
-        assert_eq!(
-            masked[1],
-            ("FNO_ROUTE_PROVIDER".to_string(), "zai-openai".to_string())
-        );
-        let printed = format!("{masked:?}");
-        assert!(!printed.contains("sk-live-secret"));
-        std::env::remove_var("FNO_TEST_ZAI_KEY");
-        let _ = std::fs::remove_dir_all(&fx.dir);
-    }
-}
+#[path = "codex_route_tests.rs"]
+mod tests;

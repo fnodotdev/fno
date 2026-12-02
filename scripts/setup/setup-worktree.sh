@@ -372,16 +372,21 @@ else
   echo "setup-worktree: could not resolve git-common-dir; salvage-ref hook not installed" >&2
 fi
 
-# Salvage remote mirror: ON by default for every fno worktree. The
-# founding case loses work only while commits live on one disk; pushing HEAD
-# to refs/fno/salvage/<worktree> at commit time closes that window. With
-# extensions.worktreeConfig on this lands in THIS worktree's own config;
-# `git config --local --unset fno.salvageRemoteMirror` opts back out (e.g. an
-# air-gapped clone).
-if git -C "$WORKTREE" config --local fno.salvageRemoteMirror true 2>/dev/null; then
-  echo "setup-worktree: salvage mirror: on (refs/fno/salvage/$(basename "$WORKTREE") on origin)"
+# Pre-push hook: the destination gate plus the generated-copy drift check
+# that lives beside it in hooks/pre-push.sh. The installer is idempotent,
+# targets the same shared common hooks dir, and names the bypass itself
+# when core.hooksPath points elsewhere (the global dispatcher
+# re-dispatches to repo-local hooks, so the gate still runs).
+if [ -f "$CANONICAL/scripts/install-pre-push-hook.sh" ]; then
+  bash "$CANONICAL/scripts/install-pre-push-hook.sh" || true
 else
-  echo "setup-worktree: salvage mirror not set (git config failed); commits stay local-only" >&2
+  echo "setup-worktree: install-pre-push-hook.sh not found; pre-push gate not installed" >&2
 fi
+
+# Salvage remote mirror: removed. The local salvage ref above already
+# makes a commit gc-proof offline, and the old mirror key published
+# worktree commits to origin with no explicit push, so the hook no longer
+# reads any mirror key and setup never sets one.
+echo "setup-worktree: salvage remote mirror is removed; commits stay local until an explicit push"
 
 echo "setup-worktree: linked shared state from $CANONICAL into $WORKTREE"

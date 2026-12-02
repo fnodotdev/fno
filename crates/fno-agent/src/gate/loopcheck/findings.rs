@@ -2,17 +2,20 @@
 
 use super::*;
 
-/// A blocking inline finding: a root review comment (in_reply_to_id == null)
-/// authored by a required bot whose body carries a blocking severity badge.
+/// An inline finding owed an author answer: a root review comment
+/// (in_reply_to_id == null) from a reviewer the gate collects - an app bot
+/// whose body carries a recognized severity badge, a non-author human, or a
+/// configured lane identity.
 #[derive(Debug, Clone)]
 pub(super) struct Finding {
     pub(super) id: i64,
-    /// Bot login that posted the finding (REST `user.login`).
+    /// Reviewer login that posted the finding (REST `user.login`).
     pub(super) author: String,
     pub(super) path: String,
     pub(super) line: i64,
     pub(super) created_at: String,
-    /// Parsed severity label (P1 / critical / high).
+    /// Parsed severity label (P1..P3 / critical..low), or `comment` for a
+    /// badge-less human or lane-identity finding.
     pub(super) severity: &'static str,
     /// Whether this finding's thread had ANY non-bot reply. False is the
     /// silent-failure shape (PR #447, #787): the finding was answered with a
@@ -22,15 +25,18 @@ pub(super) struct Finding {
     pub(super) had_reply: bool,
 }
 
-/// Parse a blocking severity from the bot's own badge markup. The exact
+/// Parse a finding severity from the reviewer's own badge markup. The exact
 /// strings are pinned from PR #447 ground truth; both the alt-text and the
 /// badge-URL forms are matched so a partial render still classifies:
 ///   codex:  `![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)`
+///           `![P2 Badge]` / `badge/P2-` / `![P3 Badge]` / `badge/P3-`
 ///   gemini: `![high](https://www.gstatic.com/codereviewagent/high-priority.svg)`
-/// Anything unparseable is advisory, never blocking (locked decision 4:
-/// under-blocking is the only safe failure - the agent cannot edit a bot's
-/// comment, and PR history is the post-hoc backstop).
-pub(super) fn blocking_severity(body: &str) -> Option<&'static str> {
+///           and the `critical` / `medium` / `low` twins
+/// every recognized severity collects, not only the blocking ones -
+/// a P2 or medium finding carries the same author-answer duty. A body with
+/// NO recognized badge parses to None: bot chatter and bot summaries never
+/// become findings just because a bot posted them.
+pub(super) fn finding_severity(body: &str) -> Option<&'static str> {
     if body.contains("![P1 Badge]") || body.contains("badge/P1-") {
         return Some("P1");
     }
@@ -40,7 +46,48 @@ pub(super) fn blocking_severity(body: &str) -> Option<&'static str> {
     if body.contains("![high]") || body.contains("high-priority.svg") {
         return Some("high");
     }
+    if body.contains("![P2 Badge]") || body.contains("badge/P2-") {
+        return Some("P2");
+    }
+    if body.contains("![medium]") || body.contains("medium-priority.svg") {
+        return Some("medium");
+    }
+    if body.contains("![P3 Badge]") || body.contains("badge/P3-") {
+        return Some("P3");
+    }
+    if body.contains("![low]") || body.contains("low-priority.svg") {
+        return Some("low");
+    }
     None
+}
+
+/// The human arm: a reviewer login that is not the PR author, not a
+/// `[bot]`-suffix login, not in the bot union, and not a lane identity.
+/// A login that matches no arm is bot chatter or the author's own note,
+/// and neither gates.
+pub(super) fn is_human_reviewer(
+    login: &str,
+    findings_bots: &[String],
+    author_login: Option<&str>,
+    lane_identities: &[String],
+) -> bool {
+    !login.is_empty()
+        && !login.ends_with("[bot]")
+        && !findings_bots
+            .iter()
+            .any(|bot| login_matches_bot(login, bot))
+        && !is_lane_identity(login, lane_identities)
+        && author_login.map(|a| a != login).unwrap_or(true)
+}
+
+/// The lane arm: a configured `review.peer_identity` / `review.bot_identity`
+/// login, compared case-insensitively - GitHub logins are case-insensitive
+/// and the posting login may differ in case from the configured identity.
+pub(super) fn is_lane_identity(login: &str, lane_identities: &[String]) -> bool {
+    !login.is_empty()
+        && lane_identities
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(login))
 }
 
 /// Max of two timestamp strings, treating "none"/"" as the lowest value.
@@ -92,17 +139,27 @@ pub(super) fn ts_after(a: &str, b: &str) -> bool {
 
 /// Walk the `/pulls/N/comments` array (REST shape: `user.login`,
 /// `in_reply_to_id`, `created_at`). Returns the newest comment timestamp
-/// (fingerprint contribution) and the UNADDRESSED blocking findings.
+/// (fingerprint contribution) and the UNADDRESSED findings.
 ///
-/// A blocking finding is addressed iff its thread has a non-bot reply AND
-/// (a commit landed after the finding's created_at OR a non-bot reply body
-/// carries `wontfix:`). The reply is mandatory: a commit alone must not
-/// silently clear a P1 (anti-gaming, locked decision 3).
+/// A root comment is a finding when its author is (a) a bot in the union
+/// `findings_bots` (required + optional apps) whose body carries a
+/// recognized severity badge, (b) a human - a login that is not the PR
+/// author, not a `[bot]` suffix login, and not a lane identity - or (c) a
+/// configured lane identity (`review.peer_identity` / `review.bot_identity`),
+/// whose review output always gates. Arms (b) and (c) are the
+/// widening: every reviewer kind is owed an answer, not only bots.
+///
+/// A finding is addressed iff its thread has a non-bot reply AND (a commit
+/// landed after the finding's created_at OR a non-bot reply body carries
+/// `wontfix:`). The reply is mandatory: a commit alone must not silently
+/// clear a P1 (anti-gaming, locked decision 3).
 pub(super) fn compute_unaddressed_findings(
     comments: &[Value],
     commit_dates: &[String],
-    required_bots: &[String],
+    findings_bots: &[String],
     external_reviewers: &[String],
+    author_login: Option<&str>,
+    lane_identities: &[String],
 ) -> (String, Vec<Finding>) {
     let mut latest_ts = String::new();
     let mut candidates: Vec<Finding> = Vec::new();
@@ -130,13 +187,23 @@ pub(super) fn compute_unaddressed_findings(
                 }
             }
             None => {
-                // A root comment: a finding when a required bot posted it
-                // with a blocking badge.
-                let by_required_bot = required_bots
+                // A root comment: a finding when one of the three collector
+                // arms matches. Severity first (bots), then lane identity,
+                // then the human arm; `None` severity is legal only on the
+                // arms that do not read badges.
+                let by_bot = findings_bots
                     .iter()
                     .any(|bot| login_matches_bot(login, bot));
-                if by_required_bot {
-                    if let Some(severity) = blocking_severity(body) {
+                let by_lane = is_lane_identity(login, lane_identities);
+                let is_human =
+                    is_human_reviewer(login, findings_bots, author_login, lane_identities);
+                let severity = finding_severity(body).or(if by_lane || is_human {
+                    Some("comment")
+                } else {
+                    None
+                });
+                if by_bot || by_lane || is_human {
+                    if let Some(severity) = severity {
                         // A REST comment always carries an integer id; a row
                         // without one is schema drift. Skip it rather than
                         // pooling id-less findings on a shared default bucket
@@ -145,7 +212,7 @@ pub(super) fn compute_unaddressed_findings(
                         // locked decision 4; PR history is the backstop).
                         let Some(id) = c.get("id").and_then(|v| v.as_i64()) else {
                             eprintln!(
-                                "loop-check: skipping blocking finding with missing id (author={login})"
+                                "loop-check: skipping finding with missing id (author={login})"
                             );
                             continue;
                         };

@@ -33,8 +33,6 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-No entries today.
-
 ## Repository
 
 ```
@@ -55,6 +53,7 @@ footnote/
 
 - **Worktrees:** worktree-first for all repo work. `claude --worktree <name>` is intercepted by `hooks/worktree-setup.sh`. After creation run `bash scripts/setup/setup-worktree.sh`. Full contract: [docs/architecture/worktree-mechanics.md](docs/architecture/worktree-mechanics.md) (Placement).
 - **Search:** prefer `rg` / Grep over `grep -r` (descends into nested worktrees). Scope any `grep -r` to a path. Load-bearing sweep: `RIPGREP_CONFIG_PATH= rg -uu`, never a bare `rg -uu` (`-u` ignores files, not globs).
+- **CI wait:** one watcher per wait: `fno do pr wait <pr> --until settled`. Never `gh pr checks --watch` or a `gh pr view` loop: they spend shared quota. Contract: skills/target/SKILL.md.
 - **Prose style:** a paragraph is ONE physical line. A newline starts the next block. House style, and the gate: [docs/style-rules.md](docs/style-rules.md).
 - **Flags, not env prefixes:** agents invoke `fno do <command> --flag`, never `ENV_VAR=x fno do <command>`. A knob with only an env var gets its missing flag filed.
 - **File budget:** a file over 5,000 lines is shrink-only. A new `.py` file lands only in an allowed home such as `tests/py`. Product code goes in `crates/`. `scripts/ci/check-file-budget.sh` enforces both at push.
@@ -116,7 +115,7 @@ NEVER edit these directly (a `PreToolUse` hook detects it). Use `fno backlog` / 
 |------|---------|---------|-------|
 | `paths.graph_json()` | `~/.fno/db/graph.db` | SQLite; stable `graph.json` path anchor | backlog |
 | `paths.ledger_json()` | `~/.fno/ledger.json` | Execution history + cost | target |
-| `paths.briefs_dir()` | `~/.fno/briefs/{id}.md` | Sidecar discovery briefs | backlog |
+| `paths.briefs_dir()` | `~/.fno/db/briefs/{id}.md` | Sidecar discovery briefs | backlog |
 | `<space>/worktrees/<name>/target-state.md` | repo space | Immutable session manifest | target |
 | `<space>/worktrees/<name>/STATE.md` / `SUMMARY.md` / `00-INDEX.md` | repo space | Wave progress / completion / strategy | /execute, operator, /blueprint |
 | `{plan_path}.artifacts/` | plan-relative | Quick-plan sidecar | target stop hook |
@@ -125,7 +124,7 @@ Paths resolve via `crates/fno-agent/src/paths.rs`. Override them under `config.p
 
 ### Ship vocabulary
 
-`/ship` is the deliverable umbrella (`/ship pr` is the PR lifecycle, `/ship doc` a research brief). The **ship phase** creates the PR. The **ship gate** stamps plan frontmatter. Loop finish lines: `DonePRGreen` (PR + CI + reviewed), `DoneUnreviewed` (green, unreviewed), `DoneAdvisory` (doc + eval-green), `DoneDelivery` (current evidence). `fno do pr merge` is the merge primitive. [skills/ship/SKILL.md](skills/ship/SKILL.md).
+`/fno:ship` is the deliverable umbrella (`/fno:ship pr` is the PR lifecycle, `/fno:ship doc` a research brief). The **ship phase** creates the PR. The **ship gate** stamps plan frontmatter. Loop finish lines: `DonePRGreen` (PR + CI + reviewed), `DoneUnreviewed` (green, unreviewed), `DoneAdvisory` (doc + eval-green), `DoneDelivery` (current evidence). `fno do pr merge` is the merge primitive. [skills/ship/SKILL.md](skills/ship/SKILL.md).
 
 ### Plan completion stamp
 
@@ -157,7 +156,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 - **`fno agent fleet feed`** - one ordered projection of questions.jsonl + the graph store. Rows carry the node id + session id the mux `prefix+e` overlay deep-links through. [activity-feed](docs/architecture/activity-feed.md).
 - **`fno whoami` / `fno whoami status`** - read-only self-introspection; run when confused after compaction.
 - **`fno do target start <node>`** - one-command worktree cold-start (ensure off `origin/main` -> `target init`), idempotent. [target-start-command](docs/architecture/target-start-command.md).
-- **Spawn lane** - `fno agent spawn --as thread|pane|headless|cloud`, default `thread`. A pane needs `--as pane`: placement flags, an uncarried `--` fence and a thread-less harness refuse without it. A thread is persistent and shows through a **portal** ([portals](docs/architecture/portals.md)). `cloud` is the remote lane ([cloud-substrate](docs/architecture/cloud-substrate.md)).
+- **Spawn lane** - `fno agent spawn --as thread|pane|headless|cloud`, default `thread`. In-pane callers seat a right split. A pane needs `--as pane`: placement flags, an uncarried `--` fence and a thread-less harness refuse without it. A thread is persistent and shows through a **portal** ([portals](docs/architecture/portals.md)). `cloud` is the remote lane ([cloud-substrate](docs/architecture/cloud-substrate.md)).
 - **`fno mux workspace restore`** - one command resumes a session's workers through their harness's resume form after reboot or server kill. Every member it cannot bring back is named with the reason. [workspace-restore](docs/architecture/workspace-restore.md).
 - **Pane keeper** - every pane's pty master lives in a keeper, not the server. A fresh server re-adopts the same pid; kill-server refuses an unkept pane. `fno mux pane keeper list` reads survivors. The page answers why, not the daemon. [pane-keeper](docs/architecture/pane-keeper.md).
 - **watchdog** - transcript-truth wake/reroute/reap; dry run, `--apply`/`--apply-all`. [fleet-watchdog](docs/architecture/fleet-watchdog.md)

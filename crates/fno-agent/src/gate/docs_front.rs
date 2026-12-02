@@ -1,16 +1,21 @@
 //! The native `fno do docs` family: tie a doc page to its release for the
 //! worker writing it (law D2707's enforcement side). Three actions:
 //!
-//! - `bind` stamps the front matter that fno-web's release gate judges
+//! - `link` stamps the front matter that fno-web's release gate judges
 //!   (`since:`, `nav:`, `pr:`), turns an edit to a live page into its
 //!   `<page>.next.mdx` twin (`since:` + `replaces:`), then reruns
 //!   `scripts/docs-release-gate.mjs --apply` so `.mintignore` and the
 //!   docs.json nav regenerate. The script is the sole writer of the
-//!   generated block; bind writes page front matter only.
+//!   generated block; link writes page front matter only.
 //! - `surface` prints the changed files that touch a user surface (the
 //!   merge gate's own matcher, so the docs step and the gate cannot
 //!   disagree about what is user-facing).
 //! - `gate` runs the fno-web release gate's check or `--apply`.
+//!
+//! The first action was once named `bind`, a shell builtin, and the Claude
+//! Code worktree guard refuses any isolated-session command whose string
+//! names it. The old spelling stays one release as a hidden alias: it
+//! dispatches to `link`, no help line names it.
 //!
 //! The front door (crates/fno) claims `do docs` lexically and execs this
 //! binary with the argv intact (the `do pr` handover); the arm in
@@ -78,13 +83,13 @@ struct LiveReleases {
 }
 
 const HELP_ROWS: &[(&str, &str)] = &[
-    ("bind <page> [--release T] [--nav G] [--pr N] [--web P]", "Stamp the front matter the fno-web release gate judges, then rerun the gate with --apply. A page whose since: names a live tag becomes <page>.next.mdx with since: and replaces: (the live page is never edited); a draft gets since: (explicit --release, else the newest since: among pages whose vX.Y.Z tag is not yet live (product tags always name --release), else a refusal naming --release), plus --nav/--pr when given. Exit 0 applied, 2 refusal, 4 page/live-list unreadable, 127 node missing."),
+    ("link <page> [--release T] [--nav G] [--pr N] [--web P]", "Stamp the front matter the fno-web release gate judges, then rerun the gate with --apply. A page whose since: names a live tag becomes <page>.next.mdx with since: and replaces: (the live page is never edited); a draft gets since: (explicit --release, else the newest since: among pages whose vX.Y.Z tag is not yet live (product tags always name --release), else a refusal naming --release), plus --nav/--pr when given. Exit 0 applied, 2 refusal, 4 page/live-list unreadable, 127 node missing."),
     ("surface [--diff-base B]", "Print the changed files (B...HEAD plus the dirty tree, default B=origin/main) that touch a user surface, through the merge gate's own matcher. Empty output means the diff is not user-facing. Always exits 0."),
     ("gate [--apply] [--web P]", "Run fno-web's scripts/docs-release-gate.mjs: check (exit 1 on drift) or --apply (move live twins, then pages into or out of the nav). The script's exit passes through; 127 when node is missing."),
 ];
 
 fn print_help() {
-    println!("Docs release binding (fno-web pages: bind, surface, gate)");
+    println!("Tie doc pages to releases (fno-web pages: link, surface, gate)");
     println!();
     println!("Usage: fno do docs <action> [args]");
     println!();
@@ -361,7 +366,7 @@ fn page_paths(docs: &Path, raw: &str) -> Result<(String, PathBuf), DocsError> {
     }
     if raw.is_empty() || !raw.ends_with(".mdx") {
         return Err(DocsError::Usage(format!(
-            "fno do docs bind: {raw} is not a .mdx page path relative to {DOCS_DIR}"
+            "fno do docs link: {raw} is not a .mdx page path relative to {DOCS_DIR}"
         )));
     }
     let path = if Path::new(&raw).is_absolute() {
@@ -451,8 +456,8 @@ fn parse_flags(tail: &[String]) -> Result<Flags, DocsError> {
     Ok(flags)
 }
 
-/// Split the leading page positional off the bind tail. The page comes
-/// before the flags, so `docs bind <page> --nav <group>` parses the flags
+/// Split the leading page positional off the link tail. The page comes
+/// before the flags, so `docs link <page> --nav <group>` parses the flags
 /// over the remainder and never reads the page as a flag.
 fn peel_page(tail: &[String]) -> Result<Option<(String, &[String])>, DocsError> {
     let Some((first, rest)) = tail.split_first() else {
@@ -460,17 +465,17 @@ fn peel_page(tail: &[String]) -> Result<Option<(String, &[String])>, DocsError> 
     };
     if first.starts_with("--") {
         return Err(DocsError::Usage(
-            "fno do docs bind: name the page before the flags".into(),
+            "fno do docs link: name the page before the flags".into(),
         ));
     }
     Ok(Some((first.clone(), rest)))
 }
 
-/// Bind one page: stamp or twin its front matter, then rerun the gate.
-fn bind(tail: &[String]) -> Result<i32, DocsError> {
+/// Link one page: stamp or twin its front matter, then rerun the gate.
+fn link(tail: &[String]) -> Result<i32, DocsError> {
     let Some((page_raw, flag_tail)) = peel_page(tail)? else {
         return Err(DocsError::Usage(
-            "fno do docs bind: name the page (fno do docs bind <page> --help for the flags)".into(),
+            "fno do docs link: name the page (fno do docs link <page> --help for the flags)".into(),
         ));
     };
     let flags = parse_flags(flag_tail)?;
@@ -480,7 +485,7 @@ fn bind(tail: &[String]) -> Result<i32, DocsError> {
     let (stem, page_path) = page_paths(&docs, &page_raw)?;
     let text = std::fs::read_to_string(&page_path).map_err(|e| {
         DocsError::Read(format!(
-            "fno do docs bind: cannot read {}: {e}",
+            "fno do docs link: cannot read {}: {e}",
             page_path.display()
         ))
     })?;
@@ -495,14 +500,14 @@ fn bind(tail: &[String]) -> Result<i32, DocsError> {
         Some(tag) => {
             if !is_release_tag(&tag) {
                 return Err(DocsError::Usage(format!(
-                    "fno do docs bind: --release {tag} is not a vX.Y.Z or <product>-vX.Y.Z tag name"
+                    "fno do docs link: --release {tag} is not a vX.Y.Z or <product>-vX.Y.Z tag name"
                 )));
             }
             tag
         }
         None => derive_release(&docs, &live).ok_or_else(|| {
             DocsError::Refused(
-                "fno do docs bind: no unpublished page names a release to derive; pass --release <tag>".into(),
+                "fno do docs link: no unpublished page names a release to derive; pass --release <tag>".into(),
             )
         })?,
     };
@@ -510,7 +515,7 @@ fn bind(tail: &[String]) -> Result<i32, DocsError> {
     if let Some(pr) = flags.pr.as_deref() {
         if !pr.chars().all(|c| c.is_ascii_digit()) {
             return Err(DocsError::Usage(format!(
-                "fno do docs bind: --pr {pr} is not a PR number"
+                "fno do docs link: --pr {pr} is not a PR number"
             )));
         }
     }
@@ -546,7 +551,7 @@ fn write_twin(
     let twin_path = page_path.with_file_name(twin_name);
     if twin_path.exists() {
         return Err(DocsError::Refused(format!(
-            "fno do docs bind: twin {} already exists; edit it instead",
+            "fno do docs link: twin {} already exists; edit it instead",
             twin_path.display()
         )));
     }
@@ -560,7 +565,7 @@ fn write_twin(
     }
     std::fs::write(&twin_path, twin).map_err(|e| {
         DocsError::Read(format!(
-            "fno do docs bind: cannot write {}: {e}",
+            "fno do docs link: cannot write {}: {e}",
             twin_path.display()
         ))
     })?;
@@ -593,7 +598,7 @@ fn stamp_draft(
     if page != text {
         std::fs::write(page_path, page).map_err(|e| {
             DocsError::Read(format!(
-                "fno do docs bind: cannot write {}: {e}",
+                "fno do docs link: cannot write {}: {e}",
                 page_path.display()
             ))
         })?;
@@ -669,16 +674,26 @@ fn gate(tail: &[String]) -> Result<i32, DocsError> {
     run_gate(&web, flags.apply)
 }
 
+/// The advertised spelling for a typed action word. `bind` maps to
+/// `link` (the hidden alias); an unknown word reads None.
+fn canonical(action: &str) -> Option<&'static str> {
+    match action {
+        "link" | "bind" => Some("link"),
+        "surface" => Some("surface"),
+        "gate" => Some("gate"),
+        _ => None,
+    }
+}
+
 /// The family door: `fno do docs <action> [args]`.
 pub fn run(args: &[String]) -> i32 {
     // A known action with its own --help prints the same help row the
-    // grouped help carries (the pr front door's contract).
-    if let Some(action) = args.first() {
-        if matches!(action.as_str(), "bind" | "surface" | "gate")
-            && args.iter().skip(1).any(|a| a == "--help" || a == "-h")
-        {
-            if let Some(wording) = spelling_help(action) {
-                println!("Usage: fno do docs {action}");
+    // grouped help carries (the pr front door's contract). The alias
+    // prints the advertised spelling it maps to.
+    if let Some(name) = args.first().and_then(|a| canonical(a)) {
+        if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+            if let Some(wording) = spelling_help(name) {
+                println!("Usage: fno do docs {name}");
                 println!();
                 println!("    {wording}");
                 return 0;
@@ -691,11 +706,11 @@ pub fn run(args: &[String]) -> i32 {
             print_help();
             return 0;
         }
-        Some("bind") => bind(tail),
+        Some("link" | "bind") => link(tail),
         Some("surface") => surface(tail),
         Some("gate") => gate(tail),
         Some(other) => Err(DocsError::Usage(format!(
-            "fno do docs: unknown action {other}; bind, surface and gate are the actions"
+            "fno do docs: unknown action {other}; link, surface and gate are the actions"
         ))),
     };
     match result {
@@ -708,88 +723,5 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn release_tags_read_like_the_gate_script() {
-        assert!(is_release_tag("v0.4.9"));
-        assert!(is_release_tag("fno-app-v0.0.1"));
-        assert!(is_release_tag("v10.20.30"));
-        assert!(!is_release_tag("v0.4"));
-        assert!(!is_release_tag("nightly"));
-        assert!(!is_release_tag("v0.4.9rc1"));
-        assert!(!is_release_tag("Bin-v0.1.0"));
-        assert!(!is_release_tag("-v0.1.0"));
-    }
-
-    #[test]
-    fn front_matter_fields_set_in_place_or_created() {
-        let stamped = with_field("hello\n", "since", "v0.5.0");
-        assert_eq!(stamped, "---\nsince: v0.5.0\n---\nhello\n");
-        let replaced = with_field(&stamped, "since", "v0.6.0");
-        assert!(replaced.starts_with("---\nsince: v0.6.0\n---\nhello\n"));
-        let appended = with_field(&replaced, "replaces", "guides/x");
-        assert!(appended.contains("since: v0.6.0\nreplaces: guides/x\n"));
-        let quoted = with_field("hello\n", "nav", "Reference");
-        assert_eq!(quoted, "---\nnav: Reference\n---\nhello\n");
-    }
-
-    #[test]
-    fn derive_release_picks_the_newest_unpublished_tag() {
-        let dir = tempfile::tempdir().unwrap();
-        let docs = dir.path().join(DOCS_DIR);
-        std::fs::create_dir_all(docs.join("guides")).unwrap();
-        std::fs::write(docs.join("live.mdx"), "---\nsince: v0.4.8\n---\n").unwrap();
-        std::fs::write(docs.join("guides/next.mdx"), "---\nsince: v0.4.9\n---\n").unwrap();
-        std::fs::write(docs.join("guides/newer.mdx"), "---\nsince: v0.5.0\n---\n").unwrap();
-        std::fs::create_dir_all(docs.join("images")).unwrap();
-        std::fs::write(docs.join("images/skip.mdx"), "---\nsince: v9.9.9\n---\n").unwrap();
-        let live = vec!["v0.4.8".to_string()];
-        assert_eq!(derive_release(&docs, &live).as_deref(), Some("v0.5.0"));
-        // Everything live: no derivation, the caller refuses.
-        let all_live = vec![
-            "v0.4.8".to_string(),
-            "v0.4.9".to_string(),
-            "v0.5.0".to_string(),
-        ];
-        assert_eq!(derive_release(&docs, &all_live), None);
-    }
-
-    #[test]
-    fn page_paths_accept_the_documented_shapes() {
-        let docs = Path::new("/web/fno-sh-docs");
-        let (stem, path) = page_paths(docs, "guides/x.mdx").unwrap();
-        assert_eq!(stem, "guides/x");
-        assert_eq!(path, docs.join("guides/x.mdx"));
-        let (stem, path) = page_paths(docs, "fno-sh-docs/guides/x.mdx").unwrap();
-        assert_eq!(stem, "guides/x");
-        assert_eq!(path, docs.join("guides/x.mdx"));
-        assert!(page_paths(docs, "guides/x").is_err());
-        assert!(page_paths(docs, "").is_err());
-    }
-
-    #[test]
-    fn bind_reads_the_page_positional_before_the_flags() {
-        let tail: Vec<String> = ["guides/x.mdx", "--nav", "Guides", "--pr", "4327"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (page, flag_tail) = peel_page(&tail).unwrap().expect("a page leads the tail");
-        assert_eq!(page, "guides/x.mdx");
-        let expected_rest: Vec<String> = ["--nav", "Guides", "--pr", "4327"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(flag_tail, expected_rest.as_slice());
-        // Flags first: the refusal names the shape, never "unknown flag".
-        let flags_first: Vec<String> = ["--nav", "Guides"].iter().map(|s| s.to_string()).collect();
-        let err = peel_page(&flags_first).unwrap_err().to_string();
-        assert!(
-            err.contains("name the page before the flags"),
-            "the refusal names the shape: {err}"
-        );
-        // No page at all: the caller prints the usage line.
-        assert!(peel_page(&[]).unwrap().is_none());
-    }
-}
+#[path = "docs_front_tests.rs"]
+mod tests;

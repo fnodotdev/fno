@@ -498,6 +498,18 @@ pub(crate) fn pr_binding_keys(
         }
     }
     backrefs.sort_unstable();
+    // An unambiguous back-pointer hands the branch's nodes away when the two
+    // disagree. The retarget recipe binds the moved-to node before the body
+    // carries the Retarget line, so a sweep inside that window must not read
+    // the stale branch name and re-stamp the node the recipe just unbound:
+    // explicit graph state carries the same authority as the body line.
+    let branch: Vec<String> = match backrefs.as_slice() {
+        [kept] => branch
+            .into_iter()
+            .filter(|nid| nid.as_str() == kept.as_str())
+            .collect(),
+        _ => branch,
+    };
     PrBinding {
         branch,
         backrefs,
@@ -528,8 +540,10 @@ pub(crate) struct PrVerdict {
 /// only when the branch names nothing - the graph's own `(pr_number, pr_url)`
 /// back-pointer, scoped by normalized URL because a pr_number is only unique
 /// within one repository; then the body's exact `Backlog-Closure:` trailer.
-/// The keys come from [`pr_binding_keys`], the same predicate the merge owner
-/// reads.
+/// Branch matching itself drops what an unambiguous back-pointer hands away,
+/// so an explicit retarget outranks the stale branch name while the recipe's
+/// body edit is still in flight. The keys come from [`pr_binding_keys`], the
+/// same predicate the merge owner reads.
 pub(crate) fn pr_binding_verdicts<'a>(
     rows: impl IntoIterator<Item = &'a Value>,
     entries: &[Value],
@@ -801,100 +815,5 @@ pub(crate) fn derived_status(entry: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gate_answers_stop_at_the_deadline_when_a_read_hangs() {
-        // One stuck gh read must not carry the board past its deadline: the
-        // other PRs still answer, and the stuck one comes back unanswered.
-        let started = Instant::now();
-        let deadline = started + Duration::from_millis(400);
-        let answers = gather_gate_answers(&[1, 2, 3, 4, 5, 6], deadline, |n, _| {
-            if n == 2 {
-                std::thread::sleep(Duration::from_secs(5));
-            }
-            n
-        });
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
-        let numbers: Vec<i64> = answers.iter().map(|(n, _)| *n).collect();
-        assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6]);
-        for (n, answer) in &answers {
-            let want = if *n == 2 { None } else { Some(*n) };
-            assert_eq!(*answer, want, "PR {n}");
-        }
-    }
-
-    #[test]
-    fn mergeable_filter_drops_pending_and_failed_but_keeps_a_clean_pr() {
-        let cwd = std::env::temp_dir();
-        // read_prs shells to gh; the classifer half is exercised through the
-        // same helpers the real read uses.
-        let check = |status: &str, conclusion: &str| json!({"status": status, "conclusion": conclusion, "name": "ci"});
-        assert_eq!(classify_check(&check("IN_PROGRESS", "")), "pending");
-        assert_eq!(classify_check(&check("COMPLETED", "SUCCESS")), "pass");
-        assert_eq!(classify_check(&check("COMPLETED", "FAILURE")), "fail");
-        assert_eq!(classify_check(&check("COMPLETED", "STALE")), "fail");
-        let _ = cwd;
-    }
-
-    fn pr_row(number: i64, head: &str, url: &str) -> Value {
-        json!({"number": number, "headRefName": head, "url": url})
-    }
-
-    fn pr_row_with_body(number: i64, head: &str, url: &str, body: &str) -> Value {
-        let mut row = pr_row(number, head, url);
-        row["body"] = json!(body);
-        row
-    }
-
-    #[test]
-    fn binding_reads_the_body_trailer_and_warns_missing_until_the_ref_lands() {
-        // AC1: a trailer-only row resolves through the body; without a
-        // back-pointer it takes the existing missing warning, with one it
-        // binds.
-        let entries = vec![json!({"id": "x-eeee"})];
-        let rows = vec![pr_row_with_body(
-            5,
-            "fix/descriptive-name",
-            "https://github.com/o/r/pull/5",
-            "Summary.\n\nBacklog-Closure: x-eeee\n",
-        )];
-        let (bound, warnings) = classify_pr_bindings(&rows, &entries);
-        assert!(bound.is_empty());
-        assert!(warnings
-            .iter()
-            .any(|w| w.contains("pr_node_binding_missing") && w.contains("x-eeee")));
-
-        let entries = vec![json!({
-            "id": "x-eeee", "pr_number": 5,
-            "pr_url": "https://github.com/o/r/pull/5",
-        })];
-        let (bound, warnings) = classify_pr_bindings(&rows, &entries);
-        assert_eq!(bound.len(), 1);
-        assert_eq!(s_str(&bound[0], "id"), Some("x-eeee"));
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn binding_refuses_when_two_nodes_carry_the_pr() {
-        // AC2/AC6: several reverse hits are ambiguous, never a list-order pick.
-        let url = "https://github.com/o/r/pull/1476";
-        let entries = vec![
-            json!({"id": "x-dddd", "pr_number": 1476, "pr_url": url}),
-            json!({"id": "x-aaaa", "pr_number": 1476, "pr_url": url}),
-        ];
-        let rows = vec![pr_row(1476, "chore/no-node-here", url)];
-        let (bound, warnings) = classify_pr_bindings(&rows, &entries);
-        assert!(bound.is_empty());
-        assert!(warnings
-            .iter()
-            .any(|w| w.contains("pr_node_binding_ambiguous")
-                && w.contains("x-dddd")
-                && w.contains("x-aaaa")));
-    }
-}
+#[path = "prs_tests.rs"]
+mod tests;

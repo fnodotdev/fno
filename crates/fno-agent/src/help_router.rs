@@ -3,6 +3,17 @@
 //! with its provenance; the router is the follow-through, so a distress
 //! is never again a row the world admires and nobody acts on.
 //!
+//! One session carries two ids: the harness session id and, under a
+//! manifest, a run id. The stop hook files a help under the first and
+//! loop-check under the second, while the records a route reads (the claim
+//! holder, a team holder) carry the first. The router takes both.
+//!
+//! A route ends in a row the sweep leaves alone. A holder that is the
+//! sender records `holder-self`. A fired timer records `fired` with the leg
+//! that landed, and a proven read records `read`. A holder the records
+//! cannot name takes the lead ladder, so the user page is never its first
+//! stop.
+//!
 //! Route vocabulary: in-session classes block at the stop hook (wave 3);
 //! off-session classes mail through burn_watch::wake_with_text (wrapped
 //! mail, never --raw); timer classes fire from the daemon arm; the
@@ -78,11 +89,14 @@ pub(crate) const STUCK_TEXT: &str = "consult one planner subagent";
 /// Execute the route for a just-emitted distress row. Called from
 /// `emit_help_distress_blocked` after the row lands, so every emitter path
 /// (loopcheck inline scan, stop-hook every-fire scan, distress-scan CLI)
-/// routes without a second implementation. Best-effort throughout: a
-/// routing failure logs one stderr note and never changes the verdict.
+/// routes without a second implementation. `harness_session` is the
+/// sender's harness session id, the one a route compares and skips by; `run`
+/// alone may be a manifest's run id. Best-effort throughout: a routing
+/// failure logs one stderr note and never changes the verdict.
 pub(crate) fn route_emitted_distress(
     cwd: &Path,
     run: &str,
+    harness_session: Option<&str>,
     node: Option<&str>,
     class: HelpClass,
     reason: &str,
@@ -111,7 +125,8 @@ pub(crate) fn route_emitted_distress(
         }
         Route::Timer { backoff_secs } => {
             // The row's `to` is the wake target the sweep fires at, so it
-            // names the emitting session, not the literal word "self".
+            // names the emitting session by the id a wake resolves, not by
+            // the literal word "self".
             emit_help_route(
                 cwd,
                 run,
@@ -120,7 +135,7 @@ pub(crate) fn route_emitted_distress(
                 reason,
                 rung,
                 "timer",
-                run,
+                sender_id(run, harness_session),
                 None,
                 Some(backoff_secs),
                 0,
@@ -129,10 +144,30 @@ pub(crate) fn route_emitted_distress(
         }
         Route::OffSession { to, text } => {
             deliver_off_session(
-                cwd, run, node, class, reason, evidence, rung, to, &text, turn_key,
+                cwd,
+                run,
+                harness_session,
+                node,
+                class,
+                reason,
+                evidence,
+                rung,
+                to,
+                &text,
+                turn_key,
             );
         }
     }
+}
+
+/// The id a route addresses the sender by: the harness session id, else the
+/// run id. The claim and team records carry the first, and a route compares
+/// by it.
+fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
+    harness_session
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(run)
 }
 
 /// A live decision row names this node: the lead already ruled on the
@@ -160,31 +195,66 @@ fn ruled_in_store(rows: Vec<Value>, node: &str) -> bool {
     !crate::backlog::decisions_cli::live_rows_over(rows, &mut entries, node).is_empty()
 }
 
-/// Resolve and deliver one off-session route. The provenance states follow
-/// Q10: queued (durable receipt, no live lane), handed (a live lane took
-/// it), read (proven in the recipient transcript at the sweep). An
-/// unresolvable recipient re-routes as a Question one rung up, never a
-/// silent skip; a route that climbs past every lead rung files on the user
-/// page. A live ruling on the node holds the lead legs (see
-/// `node_ruled`).
+/// A live ruling on the node holds the lead legs: the escalation was
+/// answered, and re-emitting the help must not re-ask it. True when the
+/// route is over and its `ruled` row is written.
 #[allow(clippy::too_many_arguments)]
-fn deliver_off_session(
+fn route_held_by_ruling(
     cwd: &Path,
     run: &str,
     node: Option<&str>,
     class: HelpClass,
     reason: &str,
-    evidence: Option<&str>,
     rung: u64,
     to: Recipient,
+    turn_key: &str,
+) -> bool {
+    if !matches!(to, Recipient::Lead | Recipient::Ladder) || !node_ruled(node) {
+        return false;
+    }
+    emit_help_route(
+        cwd,
+        run,
+        node,
+        class,
+        reason,
+        rung,
+        "ruled",
+        "decision-store",
+        None,
+        None,
+        0,
+        turn_key,
+    );
+    true
+}
+
+/// Resolve and deliver one off-session route. The provenance states follow
+/// Q10: queued (durable receipt, no live lane), handed (a live lane took
+/// it), read (proven in the recipient transcript at the sweep). An
+/// unresolvable recipient never skips the leads: a holder the records
+/// cannot name takes the ladder from its first rung, and a route that
+/// climbs past every lead rung files on the user page. A live ruling on
+/// the node holds the lead legs (see `route_held_by_ruling`). A holder that
+/// is the sender is no recipient: the route records `holder-self` and sends
+/// nothing.
+#[allow(clippy::too_many_arguments)]
+fn deliver_off_session(
+    cwd: &Path,
+    run: &str,
+    harness_session: Option<&str>,
+    node: Option<&str>,
+    class: HelpClass,
+    reason: &str,
+    evidence: Option<&str>,
+    rung: u64,
+    mut to: Recipient,
     text: &str,
     turn_key: &str,
 ) {
-    // A live ruling on the node holds the lead legs: the escalation was
-    // answered, and re-emitting the help must not re-ask it. A holder or
-    // evidence-holder leg is an operational ask no ruling answers, so it
-    // still routes.
-    if matches!(to, Recipient::Lead | Recipient::Ladder) && node_ruled(node) {
+    // A live holder that reports its own node held has nobody to mail, and
+    // a mail to itself comes back as a resume typed over its own turn.
+    if to == Recipient::Holder && holder_is_sender(node, run, harness_session) {
         emit_help_route(
             cwd,
             run,
@@ -192,8 +262,8 @@ fn deliver_off_session(
             class,
             reason,
             rung,
-            "ruled",
-            "decision-store",
+            "holder-self",
+            "self",
             None,
             None,
             0,
@@ -201,12 +271,20 @@ fn deliver_off_session(
         );
         return;
     }
+    // A holder or evidence-holder leg is an operational ask no ruling
+    // answers, so it still routes.
+    if route_held_by_ruling(cwd, run, node, class, reason, rung, to, turn_key) {
+        return;
+    }
+    // The ladder skips the sender by the id a team's holder record carries,
+    // the harness session id. A manifest's run id never matches it.
+    let from = sender_id(run, harness_session);
     let mut ladder_pos: u64 = 0;
     loop {
-        let target = resolve_recipient(to, node, run, evidence, ladder_pos, cwd);
+        let target = resolve_recipient(to, node, from, evidence, ladder_pos, cwd);
         match target {
             Target::Session(sid) => {
-                let body = route_body(text, node, reason, evidence);
+                let body = route_body(run, class, turn_key, text, node, reason, evidence);
                 let (delivered, leg) = wake(&sid, &body);
                 // A durable receipt is the bus: queued, not failed. The
                 // DND the recipient armed only delays a bus poll, so the
@@ -238,9 +316,18 @@ fn deliver_off_session(
                 );
                 return;
             }
-            Target::Unresolved => {
+            Target::Unresolved => match unresolved_step(to, ladder_pos) {
+                // A holder the records cannot name is no rung, so the route
+                // takes the ladder from its first rung.
+                UnresolvedStep::TakeLadder => {
+                    to = Recipient::Ladder;
+                    if route_held_by_ruling(cwd, run, node, class, reason, rung, to, turn_key) {
+                        return;
+                    }
+                }
                 // Never a skip: climb one rung and try again.
-                if ladder_pos >= LADDER_TOP {
+                UnresolvedStep::Climb => ladder_pos += 1,
+                UnresolvedStep::Page => {
                     file_user_question(
                         cwd,
                         run,
@@ -254,8 +341,7 @@ fn deliver_off_session(
                     );
                     return;
                 }
-                ladder_pos += 1;
-            }
+            },
         }
     }
 }
@@ -265,8 +351,18 @@ fn deliver_off_session(
 const LADDER_TOP: u64 = 2;
 
 /// The mail body: the route text, the node, and the evidence receipt, so
-/// the recipient can act without opening the row.
-fn route_body(text: &str, node: Option<&str>, reason: &str, evidence: Option<&str>) -> String {
+/// the recipient can act without opening the row. The last line is the
+/// read proof: it lands in the recipient's transcript with the mail, where
+/// the sweep looks for it.
+fn route_body(
+    run: &str,
+    class: HelpClass,
+    turn_key: &str,
+    text: &str,
+    node: Option<&str>,
+    reason: &str,
+    evidence: Option<&str>,
+) -> String {
     let mut body = format!("help-router: {text}");
     if let Some(n) = node {
         body.push_str(&format!(" (node {n}"));
@@ -280,13 +376,60 @@ fn route_body(text: &str, node: Option<&str>, reason: &str, evidence: Option<&st
     if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
         body.push_str(&format!("\nevidence: {ev}"));
     }
+    body.push_str(&format!(
+        "\nread-proof: {}",
+        read_proof(run, class, turn_key)
+    ));
     body
+}
+
+/// The text the sweep takes as proof that a recipient read one route. It
+/// names the route and not only its sender, so the proof of an earlier route
+/// never reads a later one.
+fn read_proof(run: &str, class: HelpClass, turn_key: &str) -> String {
+    format!("{SENDER}|{run}|{}|{turn_key}", class.as_str())
+}
+
+/// Whether the node's holder is the sender.
+fn holder_is_sender(node: Option<&str>, run: &str, harness_session: Option<&str>) -> bool {
+    holder_session(node).is_some_and(|sid| is_sender(&sid, run, harness_session))
+}
+
+/// Whether `sid` names the sender. Both ids have to match: the holder and
+/// team records carry the harness session id, and a row may carry the
+/// manifest's run id instead.
+fn is_sender(sid: &str, run: &str, harness_session: Option<&str>) -> bool {
+    let sid = sid.trim();
+    !sid.is_empty() && (sid == run.trim() || harness_session.is_some_and(|h| h.trim() == sid))
 }
 
 enum Target {
     Session(String),
     UserPage,
     Unresolved,
+}
+
+/// What the route loop does with a recipient that did not resolve at a
+/// ladder position.
+#[derive(Debug, PartialEq)]
+enum UnresolvedStep {
+    /// A direct recipient the records cannot name is no rung: take the
+    /// ladder from its first rung, so a lead hears it before the user does.
+    TakeLadder,
+    /// Climb one rung and try again.
+    Climb,
+    /// No rung is left: the user page.
+    Page,
+}
+
+fn unresolved_step(to: Recipient, ladder_pos: u64) -> UnresolvedStep {
+    if ladder_pos == 0 && matches!(to, Recipient::Holder | Recipient::EvidenceHolder) {
+        UnresolvedStep::TakeLadder
+    } else if ladder_pos >= LADDER_TOP {
+        UnresolvedStep::Page
+    } else {
+        UnresolvedStep::Climb
+    }
 }
 
 fn resolve_recipient(
@@ -377,10 +520,27 @@ fn holder_from_evidence(evidence: &str) -> Option<String> {
     Some(token.trim_end_matches(&[',', ';', ':'][..]).to_string())
 }
 
+/// A test's stand-in for the `fno` children a route step runs, so a unit
+/// test answers them itself and no mail or resume reaches a live session.
+#[cfg(test)]
+static STUBBED_RUN: std::sync::Mutex<Option<fn(&[String], &str) -> (i32, String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// One `fno` child through the shared bounded runner.
+fn run_fno(argv: &[String], cwd: &str) -> (i32, String, String) {
+    #[cfg(test)]
+    let answer = *STUBBED_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    if let Some(answer) = answer {
+        return answer(argv, cwd);
+    }
+    burn_watch::run_command(argv, cwd)
+}
+
 /// One wake over the shared runner: mail, resume fallback on a durable
 /// receipt. The bool answers "a live lane took it" (handed).
 fn wake(sid: &str, text: &str) -> (bool, &'static str) {
-    let runner: burn_watch::Runner = &mut burn_watch::run_command;
+    let runner: burn_watch::Runner = &mut run_fno;
     let (delivered, leg) = burn_watch::wake_with_text(sid, false, text, SENDER, runner);
     (delivered, leg)
 }
@@ -412,8 +572,7 @@ fn file_user_question(
         "ask".to_string(),
         q,
     ];
-    let runner: burn_watch::Runner = &mut burn_watch::run_command;
-    let (code, _, _) = runner(&args, &cwd.to_string_lossy());
+    let (code, _, _) = run_fno(&args, &cwd.to_string_lossy());
     if code != 0 {
         eprintln!("help-router: user-page filing failed (non-fatal) for run {run}");
     }
@@ -439,9 +598,9 @@ fn parse_ts(raw: &str) -> Option<i64> {
         .map(|value| value.timestamp())
 }
 
-/// One newest route row: fire a past-due timer, or climb a question lease
-/// that handed without a read inside the window. Rows already climbed or
-/// read are skipped by their route kind.
+/// One newest route row: fire a past-due timer, record a proven read, or
+/// climb a lease that passed without one. Rows already fired, read, ruled
+/// or climbed are skipped by their route kind.
 fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, now: i64) {
     let kind = row
         .pointer("/data/route")
@@ -474,14 +633,18 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
             if delivery != "queued" && delivery != "handed" {
                 return;
             }
-            if delivery == "handed" && recipient_has_read(to, run) {
+            // A proven read retires the row for good, so no later sweep
+            // climbs it once the proof leaves the transcript tail. A queued
+            // route counts too: the bus delivers it into the same transcript.
+            if recipient_has_read(to, &route_key(row)) {
+                follow_up(home, row, "read", row_ladder(row), None);
                 return;
             }
             if now >= row_ts(row) + LEASE_SECS {
                 // The ruling check runs at climb time: a ruling recorded
                 // mid-lease still holds the climb the moment it fires.
                 if node_ruled(row.pointer("/node").and_then(Value::as_str)) {
-                    mark_ruled(home, row, run);
+                    follow_up(home, row, "ruled", row_ladder(row), None);
                     return;
                 }
                 climb(home, config_cwd, row, run);
@@ -492,14 +655,25 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
 }
 
 /// The read proof (Q10): the recipient transcript grew around the mail.
-/// Bounded tail search for the sender name; a transcript the reader cannot
+/// Bounded tail search for the route's proof; a transcript the reader cannot
 /// resolve simply never proves a read, and the lease decides.
-fn recipient_has_read(to: &str, run: &str) -> bool {
-    let Some(path) = crate::claude_drive::find_transcript(to) else {
+fn recipient_has_read(to: &str, key: &RouteKey<'_>) -> bool {
+    let Some(path) = recipient_transcript(to) else {
         return false;
     };
-    let marker = format!("{SENDER}|{run}");
+    let marker = read_proof(key.run, key.class, key.turn);
     tail_contains(&path, &marker, 256 * 1024)
+}
+
+/// The recipient's transcript: the Claude projects store under every
+/// account root, else the codex rollout. An id outside the uuid shape names
+/// neither, and a harness that keeps no per-session file proves no read.
+fn recipient_transcript(to: &str) -> Option<PathBuf> {
+    if !fno_mail::session::is_uuid_shape(to) {
+        return None;
+    }
+    crate::claude_drive::find_transcript_any_root(to)
+        .or_else(|| crate::codex_store::codex_rollout_path(None, to))
 }
 
 /// The bounded tail check the read proof uses: the last `cap` bytes of the
@@ -524,44 +698,30 @@ fn tail_contains(path: &std::path::PathBuf, marker: &str, cap: u64) -> bool {
 }
 
 /// The lease fired: climb one rung from the row's stored ladder position
-/// and mail the next owner, marking this row climbed.
+/// and mail the next owner. The climbed row lands first and on the row's
+/// own key, so one lease climbs once. A failed write leaves the row
+/// eligible, and the next tick tries again.
 fn climb(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, run: &str) {
-    let node = row.get("node").and_then(Value::as_str).map(str::to_string);
-    let class = HelpClass::parse(
-        row.pointer("/data/class")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    );
+    let key = route_key(row);
     let to_sid = row
         .pointer("/data/to")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let pos = row
-        .pointer("/data/ladder")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let next = pos + 1;
+    // A holder the route addressed directly sits before the ladder, so its
+    // climb starts at the ladder's first rung. A ladder rung climbs one step.
+    let next = if holder_session(key.node).as_deref() == Some(to_sid) {
+        0
+    } else {
+        row_ladder(row) + 1
+    };
     let body = format!(
         "help-router: a question climbed the ladder (run {run}, class {}). The holder never read the delivery; a ruling is owed.",
-        class.as_str()
+        key.class.as_str()
     );
-    let global_row = json!({
-        "ts": crate::loopcheck::now_rfc3339_utc(),
-        "v": 1,
-        "type": "help_route",
-        "source": "help-router",
-        "run": run,
-        "data": {"class": class.as_str(), "route": "climbed", "to": to_sid, "ladder": next, "turn": row.pointer("/data/turn").and_then(Value::as_str).unwrap_or("")},
-    });
-    let written = crate::claims::append_event_line(
-        &home.events_jsonl(),
-        &global_row,
-        std::time::Duration::from_secs(2),
-    );
-    if written.is_err() {
+    if !follow_up(home, row, "climbed", next, None) {
         return; // no durable climb row: a double climb beats a silent one
     }
-    match ladder_at(node.as_deref(), to_sid, next, config_cwd) {
+    match ladder_at(key.node, to_sid, next, config_cwd) {
         Target::Session(sid) => {
             let _ = wake(&sid, &body);
         }
@@ -569,93 +729,144 @@ fn climb(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, run: &
             file_user_question(
                 config_cwd,
                 run,
-                node.as_deref(),
-                class,
+                key.node,
+                key.class,
                 "question lease expired on every rung",
                 None,
                 0,
                 next,
-                row.pointer("/data/turn")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
+                key.turn,
             );
         }
     }
 }
 
-/// The store holds the ruling: one `ruled` row retires the off-session row
-/// under the sweep's newest-wins key, so the lease never climbs it. Same
-/// append shape as `climb`; a failed write keeps the climb eligible, and
-/// the next tick re-checks the store.
-fn mark_ruled(home: &crate::paths::AgentsHome, row: &Value, run: &str) {
-    let node = row
-        .pointer("/node")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let class = HelpClass::parse(
-        row.pointer("/data/class")
+/// What a sweep-side row copies from the row it follows. The sweep's key
+/// is run, node, class and turn, so a follow-up that drops one of them
+/// never supersedes its row.
+struct RouteKey<'a> {
+    run: &'a str,
+    node: Option<&'a str>,
+    class: HelpClass,
+    turn: &'a str,
+}
+
+fn route_key(row: &Value) -> RouteKey<'_> {
+    RouteKey {
+        run: row.pointer("/run").and_then(Value::as_str).unwrap_or(""),
+        node: row
+            .pointer("/node")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty()),
+        class: HelpClass::parse(
+            row.pointer("/data/class")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ),
+        turn: row
+            .pointer("/data/turn")
             .and_then(Value::as_str)
             .unwrap_or(""),
-    );
-    let to_sid = row
-        .pointer("/data/to")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let mut ruled = json!({
+    }
+}
+
+/// The ladder position a row stored.
+fn row_ladder(row: &Value) -> u64 {
+    row.pointer("/data/ladder")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// One sweep-side route row, on the same key as the row it follows.
+fn follow_up_row(
+    key: &RouteKey<'_>,
+    route: &str,
+    to: &str,
+    ladder: u64,
+    delivery: Option<(&str, &str)>,
+) -> Value {
+    let mut data = json!({
+        "class": key.class.as_str(),
+        "route": route,
+        "to": to,
+        "ladder": ladder,
+        "turn": key.turn,
+    });
+    if let Some((kind, leg)) = delivery {
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("delivery".to_string(), json!(kind));
+            obj.insert("leg".to_string(), json!(leg));
+        }
+    }
+    let mut row = json!({
         "ts": crate::loopcheck::now_rfc3339_utc(),
         "v": 1,
         "type": "help_route",
         "source": "help-router",
-        "run": run,
-        "data": {
-            "class": class.as_str(),
-            "route": "ruled",
-            "to": to_sid,
-            "ladder": row
-                .pointer("/data/ladder")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            "turn": row
-                .pointer("/data/turn")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        },
+        "run": key.run,
+        "data": data,
     });
-    if !node.is_empty() {
-        if let Some(obj) = ruled.as_object_mut() {
+    if let Some(node) = key.node {
+        if let Some(obj) = row.as_object_mut() {
             obj.insert("node".to_string(), json!(node));
         }
     }
-    if let Err(error) = crate::claims::append_event_line(
+    row
+}
+
+/// Write the row that follows `row` in the journal the sweep reads, so it
+/// supersedes `row` there: `read`, `ruled`, `climbed` or `fired`. Everything
+/// but `route`, `ladder` and `delivery` copies from `row`. False when
+/// nothing landed: the row it failed to retire stays eligible, and the next
+/// tick tries again.
+fn follow_up(
+    home: &crate::paths::AgentsHome,
+    row: &Value,
+    route: &str,
+    ladder: u64,
+    delivery: Option<(&str, &str)>,
+) -> bool {
+    let key = route_key(row);
+    let to_sid = row
+        .pointer("/data/to")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match crate::claims::append_event_line(
         &home.events_jsonl(),
-        &ruled,
+        &follow_up_row(&key, route, to_sid, ladder, delivery),
         std::time::Duration::from_secs(2),
     ) {
-        eprintln!("help-router: ruled row write failed (non-fatal): {error}");
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("help-router: {route} row write failed (non-fatal): {error}");
+            false
+        }
     }
 }
 
 /// The wait elapsed: wake the session with the timer's resolution. A
-/// budget-class timer is the terminal route's resume leg: the
-/// body names the resume, not a wait re-check.
+/// budget-class timer is the terminal route's resume leg: the body names
+/// the resume, not a wait re-check. One wake retires the timer with its leg,
+/// landed or not. A retry would queue a second mail for a session that
+/// cannot be woken, so a lost wake is a row and never a second ask.
 fn fire_timer(home: &crate::paths::AgentsHome, row: &Value, run: &str) {
     let to = row
         .pointer("/data/to")
         .and_then(Value::as_str)
         .unwrap_or(run);
-    let _ = home;
     let body = if row.pointer("/data/class").and_then(Value::as_str) == Some("budget") {
         "help-router: your budget resume is due. The run was cut on its budget cap; resume from the resume receipt with the same cap. If the resumed run trips the cap again, the route asks the lead instead of you."
     } else {
         "help-router: your wait backoff elapsed. Re-check the condition you were waiting on; if it cleared, carry on, else re-emit <help class=\"wait\"> with fresh evidence."
     };
-    let _ = wake(to, body);
+    let (delivered, leg) = wake(to, body);
+    let kind = if delivered { "handed" } else { "queued" };
+    follow_up(home, row, "fired", 0, Some((kind, leg)));
 }
 
 /// The `help_route` follow-up event: one row per route step, so a failed
-/// step is visible and the sweep has its memory. Mirrors to the global log
-/// (the daemon sweep reads there; sessions have project logs everywhere).
+/// step is visible and the sweep has its memory. Mirrors to the journal
+/// the daemon sweep reads (sessions keep project logs of their own).
 #[allow(clippy::too_many_arguments)]
 fn emit_help_route(
     cwd: &Path,
@@ -706,9 +917,14 @@ fn emit_help_route(
     if let Err(error) = crate::claims::append_event_line(&project, &env, line_timeout) {
         eprintln!("help-router: route row write failed (non-fatal): {error}");
     }
-    let global = crate::loopcheck::default_global_events_path();
-    if project != global {
-        let _ = crate::claims::append_event_line(&global, &env, line_timeout);
+    let sweep_journal = crate::paths::AgentsHome::from_env_opt().map(|home| home.events_jsonl());
+    if let Some(global) = sweep_journal.filter(|global| *global != project) {
+        if let Err(error) = crate::claims::append_event_line(&global, &env, line_timeout) {
+            eprintln!(
+                "help-router: route row mirror to {} failed (non-fatal): {error}",
+                global.display()
+            );
+        }
     }
 }
 
@@ -796,17 +1012,16 @@ fn sweep(home: &crate::paths::AgentsHome, config_cwd: &Path) {
     }
 }
 
+/// The sweep key: the four fields `route_key` reads, so a follow-up row
+/// lands on the key of the row it follows.
 fn row_key(row: &Value) -> String {
+    let key = route_key(row);
     format!(
         "{}|{}|{}|{}",
-        row.get("run").and_then(Value::as_str).unwrap_or(""),
-        row.get("node").and_then(Value::as_str).unwrap_or(""),
-        row.pointer("/data/class")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-        row.pointer("/data/turn")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
+        key.run,
+        key.node.unwrap_or(""),
+        key.class.as_str(),
+        key.turn
     )
 }
 
@@ -884,147 +1099,5 @@ fn route_cell(r: &Route, kind: &'static str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::distress::HelpClass;
-
-    /// A live ruling on the node holds the route (the re-send bug): a live
-    /// decision row whose subject names the node answers the escalation, so
-    /// nothing re-sends it. A retracted row, a ruling on another node, and
-    /// an empty store rule nothing out.
-    #[test]
-    fn a_live_ruling_on_the_node_holds_the_route() {
-        let node = "x-1111";
-        let row = |id: &str, subject: &str| {
-            json!({
-                "decision_id": id,
-                "subject": subject,
-                "decision": "Hold the node until the lane frees.",
-                "authority_source": "operator",
-                "ts": "2026-11-16T00:00:00Z",
-            })
-        };
-        assert!(ruled_in_store(vec![row("d-aaaa0001", node)], node));
-        let retracted = vec![
-            row("d-bbbb0002", node),
-            json!({
-                "_event_type": "decision_retracted",
-                "ts": "2026-11-17T00:00:00Z",
-                "target_decision_id": "d-bbbb0002",
-                "reason": "the operator reversed it in chat",
-            }),
-        ];
-        assert!(!ruled_in_store(retracted, node));
-        assert!(!ruled_in_store(vec![row("d-cccc0003", "x-2222")], node));
-        assert!(!ruled_in_store(Vec::new(), node));
-    }
-
-    /// The sweep marks a ruled escalation instead of climbing it: the store
-    /// holds a live ruling on the row's node, so the lease expiry writes
-    /// one `ruled` row and no `climbed` row lands behind it.
-    #[test]
-    fn the_sweep_marks_a_ruled_escalation_instead_of_climbing() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().expect("tempdir");
-        let _fno_home =
-            crate::claims::EnvVarGuard::set("FNO_HOME", dir.path().to_str().expect("utf-8"));
-        let jsonl = dir.path().join("decisions.jsonl");
-        let envelope = r#"{"type":"operator_decision","ts":"2026-11-16T00:00:00Z","data":{"decision_id":"d-aaaa0001","subject":"x-1111","decision":"Hold the node.","authority_source":"operator"}}"#;
-        std::fs::write(&jsonl, format!("{envelope}\n")).expect("writes");
-        let home = crate::paths::AgentsHome::at(dir.path().join("agents"));
-        let past = (chrono::Utc::now() - chrono::Duration::seconds(3600)).to_rfc3339();
-        let row = json!({
-            "ts": past,
-            "v": 1,
-            "type": "help_route",
-            "source": "help-router",
-            "run": "run-x6cea",
-            "node": "x-1111",
-            "data": {
-                "class": "env_denied",
-                "route": "off-session",
-                "to": "lead-session",
-                "delivery": "queued",
-                "ladder": 0,
-                "turn": "turn-1",
-            },
-        });
-        act_on_route_row(&home, dir.path(), &row, now_epoch());
-        let journal = crate::event_store::journal_text(&home.events_jsonl(), &["help_route"]);
-        assert!(
-            journal.contains("\"route\":\"ruled\""),
-            "no ruled row in the journal: {journal}"
-        );
-        assert!(
-            !journal.contains("\"route\":\"climbed\""),
-            "climbed a ruled escalation: {journal}"
-        );
-    }
-
-    /// Every class has a fixture line: the completeness gate that fails a
-    /// new enum arm with no fixture, naming the class.
-    #[test]
-    fn every_class_has_a_fixture_line() {
-        let all = [
-            HelpClass::StalePlan,
-            HelpClass::MissingPrereq,
-            HelpClass::CiRed,
-            HelpClass::Stuck,
-            HelpClass::Held,
-            HelpClass::Wait,
-            HelpClass::EnvDenied,
-            HelpClass::GateDeadlock,
-            HelpClass::GateUnsatisfiable,
-            HelpClass::Question,
-            HelpClass::Budget,
-            HelpClass::Unclassified,
-        ];
-        let fixture_dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/distress");
-        for class in all {
-            let needle = format!("class=\\\"{}\\\"", class.as_str());
-            let mut found = false;
-            let entries = std::fs::read_dir(&fixture_dir)
-                .unwrap_or_else(|e| panic!("fixture dir unreadable: {e}"));
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                let body = std::fs::read_to_string(&path).unwrap_or_default();
-                if body.contains(&needle) {
-                    found = true;
-                    break;
-                }
-            }
-            assert!(
-                found,
-                "class {} has no fixture line in tests/fixtures/distress/",
-                class.as_str()
-            );
-        }
-    }
-
-    /// The checked-in page matches the rendered page; HELP_ROUTING_BLESS=1
-    /// rewrites it instead.
-    #[test]
-    fn checked_in_routing_page_matches_the_renderer() {
-        let page_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/architecture/help-routing.md");
-        let rendered = render_routing_page();
-        if std::env::var("HELP_ROUTING_BLESS").ok().as_deref() == Some("1") {
-            if let Some(parent) = page_path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(&page_path, &rendered).unwrap();
-            return;
-        }
-        let checked_in = std::fs::read_to_string(&page_path).unwrap_or_default();
-        assert_eq!(
-            checked_in, rendered,
-            "docs/architecture/help-routing.md is stale; rerun with HELP_ROUTING_BLESS=1"
-        );
-    }
-}
+#[path = "help_router_tests.rs"]
+mod tests;

@@ -109,6 +109,10 @@ pub struct SinkConfig {
     pub raw_body: bool,
     pub cloudevents: bool,
     pub enabled: bool,
+    /// `lead-mail` only: the team scope the mail anycasts over (the same
+    /// string `fno agent mail send --to-lead` takes). Required for the kind,
+    /// like url/url_env for the webhooks.
+    pub scope: Option<String>,
 }
 
 /// Fanout dispatcher tuning (`config.status_fanout`).
@@ -213,11 +217,11 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
     let kind = str_of("type").unwrap_or_default();
     if !matches!(
         kind.as_str(),
-        "json-webhook" | "text-webhook" | "backlog-progress"
+        "json-webhook" | "text-webhook" | "backlog-progress" | "lead-mail"
     ) {
         return Err(format!(
             "unknown status sink type {kind:?} (allowed: json-webhook, \
-             text-webhook, backlog-progress)"
+             text-webhook, backlog-progress, lead-mail)"
         ));
     }
     let url = str_of("url");
@@ -229,6 +233,39 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
             "status sink {name:?} ({kind}) requires exactly one of url / url_env"
         ));
     }
+    // A lead-mail row names its team scope up front (the anycast target);
+    // the kind never needs a url. A blank or whitespace scope cannot address
+    // a team, so it refuses at load beside the other semantic errors.
+    let events: Vec<String> = obj
+        .get("events")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let scope = if kind == "lead-mail" {
+        let s = row["scope"].as_str().unwrap_or_default().to_string();
+        if s.is_empty() || s.split_whitespace().count() != 1 {
+            return Err(format!(
+                "status sink {name:?} (lead-mail) requires a non-blank scope \
+                 (the team scope the mail anycasts over, e.g. \"fnh,fno\")"
+            ));
+        }
+        // An empty events list reads as "every event" for the other kinds,
+        // a firehose; for lead-mail the firehose lands in the lead's wake
+        // trigger, so the kind requires an explicit events list.
+        if events.is_empty() {
+            return Err(format!(
+                "status sink {name:?} (lead-mail) requires a non-empty \
+                 events list (unread status mail is a lead-wake trigger)"
+            ));
+        }
+        Some(s)
+    } else {
+        None
+    };
     let mut match_keys = BTreeMap::new();
     if let Some(map) = obj.get("match").and_then(|v| v.as_object()) {
         for (k, v) in map {
@@ -240,15 +277,7 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
     Ok(SinkConfig {
         name,
         kind,
-        events: obj
-            .get("events")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| e.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        events,
         match_keys,
         url,
         url_env,
@@ -263,6 +292,7 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         enabled: obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        scope,
     })
 }
 
@@ -620,8 +650,40 @@ fn matches(sink: &SinkConfig, event: &Value) -> bool {
         .all(|(k, v)| event.get(k).is_some_and(|got| got == v))
 }
 
+/// The production lead-mail seam over the ambient agents home. It classifies
+/// [`crate::lead_mail::send_at`]'s pre-existing answer into the typed outcome
+/// at this one boundary, so the seam type stays free of a string-error
+/// Result and the tick never writes the send paths itself.
+fn production_lead_send(scope: &str, text: &str) -> LeadSendOutcome {
+    let answer = || {
+        let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+            return Err("lead mail: no agents home; nothing is addressable".to_string());
+        };
+        let dot_fno = home
+            .root()
+            .parent()
+            .unwrap_or_else(|| home.root())
+            .to_path_buf();
+        crate::lead_mail::send_at(
+            &home.registry_json(),
+            &crate::mail_paths::bus_log_path(&dot_fno),
+            &crate::chats::chats_dir(),
+            LEAD_MAIL_SENDER,
+            scope,
+            text,
+        )
+    };
+    match answer() {
+        Ok(holders) => LeadSendOutcome::Mailed(holders),
+        Err(e) if lead_mail_absent(&e) => LeadSendOutcome::Absent(e),
+        Err(e) => LeadSendOutcome::Failed(e),
+    }
+}
+
 /// One fanout pass. `post` is the HTTP seam; the production caller hands
-/// [`CurlPost`], tests inject a recording fake.
+/// [`CurlPost`], tests inject a recording fake. `lead_send` is the lead-mail
+/// seam; `None` builds the production closure over the ambient agents home
+/// (the [`LeadSendFn`] shape), tests inject a recording fake the same way.
 pub fn run_tick(
     project_root: &Path,
     sinks: &[SinkConfig],
@@ -630,6 +692,7 @@ pub fn run_tick(
     post: &mut dyn HttpPost,
     dispatch: Option<&mut DispatchFn>,
     stream: Option<&mut StreamFn>,
+    lead_send: Option<&mut LeadSendFn>,
 ) -> TickResult {
     let enabled: Vec<&SinkConfig> = sinks.iter().filter(|s| s.enabled).collect();
     if enabled.is_empty() {
@@ -699,17 +762,23 @@ pub fn run_tick(
             d,
             stream.unwrap_or(&mut |active, since, after| stream_since(active, since, after)),
         ),
-        None => run_locked(
-            project_root,
-            &state,
-            &live,
-            tuning,
-            dry_run,
-            lock,
-            &parks,
-            &mut |sink, event| dispatch_event(sink, event, tuning, project_root, post),
-            &mut |active, since, after| stream_since(active, since, after),
-        ),
+        None => {
+            let lead: &mut LeadSendFn = match lead_send {
+                Some(l) => l,
+                None => &mut production_lead_send,
+            };
+            run_locked(
+                project_root,
+                &state,
+                &live,
+                tuning,
+                dry_run,
+                lock,
+                &parks,
+                &mut |sink, event| dispatch_event(sink, event, tuning, project_root, post, lead),
+                &mut |active, since, after| stream_since(active, since, after),
+            )
+        }
     };
     result.undeliverable_sinks = undeliverable_sinks;
     result
@@ -1239,6 +1308,29 @@ fn deliver(
 // Adapter router + adapters
 // ---------------------------------------------------------------------------
 
+/// One lead-mail send's outcome: the holder names mailed, the named
+/// no-recipient reason, or the append-failure detail. Typed so the seam
+/// carries no string-error Result (R6): the production closure classifies
+/// `send_at`'s answer at the boundary, the adapter reads the variant.
+pub enum LeadSendOutcome {
+    Mailed(Vec<String>),
+    /// Nobody to address: vacant scope, split team, or no agents home. The
+    /// tick reads it as a DELIVERED no-op advance.
+    Absent(String),
+    /// The bus append itself failed. The tick drops with an errors row.
+    Failed(String),
+}
+
+/// The lead-mail send seam: one call, one scope, one rendered line, answering
+/// the send's outcome. The production closure resolves
+/// [`crate::lead_mail::send_at`] paths from the ambient agents home; tests
+/// inject a recording fake - the same shape as the [`HttpPost`] seam.
+pub type LeadSendFn<'a> = dyn FnMut(&str, &str) -> LeadSendOutcome + 'a;
+
+/// The sender stamp lead-mail rows carry, beside `fno/lead-settle`'s, so the
+/// settle arm's rows stay attributable after the shell-out goes.
+pub const LEAD_MAIL_SENDER: &str = "fno/status-fanout";
+
 /// Route an event to the sink's adapter by type.
 pub fn dispatch_event(
     sink: &SinkConfig,
@@ -1246,12 +1338,69 @@ pub fn dispatch_event(
     tuning: &FanoutTuning,
     project_root: &Path,
     post: &mut dyn HttpPost,
+    lead_send: &mut LeadSendFn,
 ) -> (String, String) {
     match sink.kind.as_str() {
         "json-webhook" => dispatch_json_webhook(sink, event, tuning, post),
         "text-webhook" => dispatch_text_webhook(sink, event, tuning, post),
         "backlog-progress" => dispatch_backlog_progress(sink, event, project_root),
+        "lead-mail" => dispatch_lead_mail(sink, event, lead_send),
         other => (DROPPED.to_string(), format!("unknown sink type {other}")),
+    }
+}
+
+/// A lead-mail send that found nobody to address is configured work with no
+/// recipient: no live team answers the scope, the team is split between
+/// holders, or the process has no agents home. DELIVERED no-op advances the
+/// cursor so a scope with no single owner never wedges the tick (the same
+/// posture an undeliverable webhook gets, status_fanout.rs:638-646). A real
+/// append failure is anything else and drops with an errors row.
+fn lead_mail_absent(err: &str) -> bool {
+    err.contains("no live team answers")
+        || err.contains("is a split team")
+        || err.contains("no agents home")
+}
+
+/// Deliver one committed event as a durable lead-mail envelope. The body
+/// keeps the machine-mail line the emit path's `push` already prints
+/// (`[fno:{kind}] run=<run> node=<node>: <detail>`), with the detail read
+/// data.reason, then the envelope outcome, then data.termination_reason.
+/// The scope comes from the sink row; the send seam resolves holders.
+fn dispatch_lead_mail(
+    sink: &SinkConfig,
+    event: &Value,
+    lead_send: &mut LeadSendFn,
+) -> (String, String) {
+    let Some(scope) = sink.scope.as_deref().filter(|s| !s.is_empty()) else {
+        // parse_sink refuses a lead-mail row without a scope; this arm only
+        // reads for a hand-built SinkConfig and never wedges the cursor.
+        return (DELIVERED.to_string(), String::new());
+    };
+    let kind = event["type"].as_str().unwrap_or("");
+    let run = event["run"].as_str().filter(|v| !v.is_empty());
+    let node = event["node"].as_str().filter(|v| !v.is_empty());
+    let data = &event["data"];
+    let detail = data["reason"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .or_else(|| event["outcome"].as_str().filter(|v| !v.is_empty()))
+        .or_else(|| {
+            data["termination_reason"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+        });
+    let mut body = format!("[fno:{kind}] run={}", run.unwrap_or("?"));
+    if let Some(node) = node {
+        body.push_str(&format!(" node={node}"));
+    }
+    if let Some(detail) = detail {
+        body.push_str(&format!(": {detail}"));
+    }
+    match lead_send(scope, &body) {
+        LeadSendOutcome::Mailed(_) | LeadSendOutcome::Absent(_) => {
+            (DELIVERED.to_string(), String::new())
+        }
+        LeadSendOutcome::Failed(e) => (DROPPED.to_string(), e),
     }
 }
 
@@ -1648,7 +1797,7 @@ pub fn run_tick_command(args: &[String]) -> i32 {
         }
     };
     let mut post = CurlPost;
-    let result = run_tick(&cwd, &sinks, &tuning, dry_run, &mut post, None, None);
+    let result = run_tick(&cwd, &sinks, &tuning, dry_run, &mut post, None, None, None);
     if result.locked_out {
         println!("status-fanout: another tick holds the lock; skipped");
         return 0;
@@ -1698,189 +1847,5 @@ pub fn run_tick_command(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct ScriptedPost {
-        responses: Vec<HttpResult>,
-        bodies: std::cell::RefCell<Vec<(String, String)>>,
-    }
-
-    impl ScriptedPost {
-        fn ok() -> Self {
-            ScriptedPost {
-                responses: vec![HttpResult {
-                    ok: true,
-                    status: Some(200),
-                    retry_after: None,
-                }],
-                bodies: std::cell::RefCell::new(Vec::new()),
-            }
-        }
-    }
-
-    impl HttpPost for ScriptedPost {
-        fn post(
-            &mut self,
-            url: &str,
-            content_type: &str,
-            body: &str,
-            _timeout_secs: u64,
-        ) -> HttpResult {
-            self.bodies
-                .borrow_mut()
-                .push((format!("{url}|{content_type}"), body.to_string()));
-            self.responses.pop().unwrap_or(HttpResult {
-                ok: false,
-                status: None,
-                retry_after: None,
-            })
-        }
-    }
-
-    fn sink(name: &str, kind: &str, events: &[&str]) -> SinkConfig {
-        SinkConfig {
-            name: name.to_string(),
-            kind: kind.to_string(),
-            events: events.iter().map(|s| s.to_string()).collect(),
-            match_keys: BTreeMap::new(),
-            url: Some("https://example.invalid/hook".to_string()),
-            url_env: None,
-            template: None,
-            field: "content".to_string(),
-            raw_body: false,
-            cloudevents: false,
-            enabled: true,
-        }
-    }
-
-    #[test]
-    fn cloudevents_id_is_deterministic_and_ascii_escaped() {
-        let event = json!({"ts": "2026-01-01T00:00:00Z", "type": "task_done",
-                           "run": "r1", "source": "target", "data": {"note": "caf\u{e9}"}});
-        let wrap = cloudevents_wrap(&event);
-        let id = wrap.get("id").and_then(Value::as_str).unwrap();
-        let digest = &id[id.rfind(':').unwrap() + 1..];
-        assert_eq!(digest.len(), 8);
-        // ensure_ascii: the canonical form hashes é, not UTF-8 bytes.
-        let wrap2 = cloudevents_wrap(&event);
-        assert_eq!(wrap, wrap2);
-        let canonical = python_json_compact_ascii(&event);
-        assert!(canonical.contains("\\u00e9"), "{canonical}");
-    }
-
-    #[test]
-    fn template_reads_top_level_and_nested_data_paths() {
-        let event = json!({"type": "task_done", "run": "r1", "data": {"outcome": "ok"}});
-        assert_eq!(
-            render_template(Some("{type}/{run}"), &event),
-            "task_done/r1"
-        );
-        assert_eq!(render_template(Some("{data.outcome}"), &event), "ok");
-        assert_eq!(render_template(Some("[{nope}]"), &event), "[]");
-        assert_eq!(render_template(Some("[{data.nope.deep}]"), &event), "[]");
-        assert_eq!(render_template(Some("[{0}]"), &event), "[]");
-        assert_eq!(render_template(Some("{unbalanced"), &event), "{unbalanced");
-    }
-
-    #[test]
-    fn text_webhook_defangs_slack_tokens_but_not_discord() {
-        let event = json!({"type": "task_done", "data": {"reason": "<!channel x"}});
-        let mut slack = sink("s", "text-webhook", &["task_done"]);
-        slack.field = "text".to_string();
-        slack.template = Some("<!channel {type}".to_string());
-        let mut post = ScriptedPost::ok();
-        let tuning = FanoutTuning::default();
-        let (status, _) = dispatch_text_webhook(&slack, &event, &tuning, &mut post);
-        assert_eq!(status, DELIVERED);
-        assert!(
-            post.bodies.borrow()[0].1.contains("&lt;!channel"),
-            "{:?}",
-            post.bodies.borrow()
-        );
-        let mut discord = sink("d", "text-webhook", &["task_done"]);
-        discord.field = "content".to_string();
-        discord.template = Some("<!channel {type}".to_string());
-        let mut post = ScriptedPost::ok();
-        let (status, _) = dispatch_text_webhook(&discord, &event, &tuning, &mut post);
-        assert_eq!(status, DELIVERED);
-        let body = &post.bodies.borrow()[0].1;
-        assert!(body.contains("<!channel"), "{body}");
-        assert!(body.contains("allowed_mentions"), "{body}");
-    }
-
-    #[test]
-    fn raw_body_posts_text_plain_verbatim() {
-        let event = json!({"type": "task_done", "data": {}});
-        let mut s = sink("n", "text-webhook", &["task_done"]);
-        s.raw_body = true;
-        s.template = Some("raw {type}".to_string());
-        let mut post = ScriptedPost::ok();
-        let tuning = FanoutTuning::default();
-        let (status, _) = dispatch_text_webhook(&s, &event, &tuning, &mut post);
-        assert_eq!(status, DELIVERED);
-        let (meta, body) = &post.bodies.borrow()[0];
-        assert!(meta.ends_with("text/plain"), "{meta}");
-        assert_eq!(body, "raw task_done");
-    }
-
-    #[test]
-    fn non_transient_4xx_drops_and_transient_short_circuits() {
-        let tuning = FanoutTuning {
-            http_timeout_secs: 0.01,
-            retries: 0,
-            short_circuit_backoff_secs: 0.0,
-        };
-        let mut permanent = ScriptedPost {
-            responses: vec![HttpResult {
-                ok: false,
-                status: Some(422),
-                retry_after: None,
-            }],
-            bodies: Default::default(),
-        };
-        let (status, detail) = deliver(&mut permanent, "u", "b", "application/json", &tuning);
-        assert_eq!(status, DROPPED);
-        assert_eq!(detail, "http 422");
-        let mut transient = ScriptedPost {
-            responses: vec![HttpResult {
-                ok: false,
-                status: None,
-                retry_after: None,
-            }],
-            bodies: Default::default(),
-        };
-        let (status, detail) = deliver(&mut transient, "u", "b", "application/json", &tuning);
-        assert_eq!(status, SHORT_CIRCUIT);
-        assert_eq!(detail, "exhausted retries (connect-class)");
-    }
-
-    #[test]
-    fn progress_line_joins_kind_outcome_reason() {
-        let event = json!({"type": "task_done", "outcome": "ok",
-                           "data": {"reason": "ci red"}});
-        assert_eq!(progress_line(&event), "task_done - ok - ci red");
-    }
-
-    #[test]
-    fn tick_lock_drop_wakes_the_renewer() {
-        // The external review round's P1: a renewer parked in an
-        // uninterruptible sleep made every Drop join wait out the 30s renew
-        // interval, taxing every fast tick. The condvar wakes the thread at
-        // once, so the drop must return well under one interval.
-        let dir = std::env::temp_dir().join(format!("fno-ticklock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let started = std::time::Instant::now();
-        {
-            let lock = TickLock::acquire(&dir).expect("lock acquires in a fresh temp dir");
-            drop(lock);
-        }
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "TickLock::drop waited out the renew interval: {elapsed:?}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "status_fanout_tests.rs"]
+mod tests;

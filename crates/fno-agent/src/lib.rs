@@ -54,6 +54,7 @@ pub mod client;
 pub mod client_commands;
 pub mod client_render;
 pub mod client_transport;
+pub mod debug_log;
 pub mod door_argv;
 pub mod duration;
 pub mod family_doors;
@@ -73,19 +74,26 @@ pub mod paths;
 pub mod paths_cli;
 pub mod protocol;
 pub mod remote;
+pub mod sandbox;
 pub mod single_flight;
 pub mod spawn;
 pub mod text_or_file;
+pub mod trusted_config;
 pub mod version;
 
+pub mod connector_gate;
 pub mod eval;
 pub mod gate;
 pub mod runtime;
 
-// The copied pid module must resolve `crate::pid` in BOTH crates (the copy
-// contract forbids `crate::` paths in the body), so the runtime module is
-// re-exported at the lib root under the name the copy carries in fno.
+// A copied module must resolve its `crate::` paths in BOTH crates (pid,
+// proc_table and the identity modules name each other), so each is
+// re-exported at the lib root under the name its copy carries in fno.
+pub use eval::proc_table;
+pub use runtime::bus_read;
+pub use runtime::identity_markers;
 pub use runtime::pid;
+pub use spawn::self_identity;
 
 // The flat `crate::<module>` paths stay valid: each module moved into a
 // group directory is re-exported here under its old name.
@@ -94,16 +102,16 @@ pub(crate) use backlog::owner_ladder;
 pub use backlog::{
     active_backlog, additional_prs, announce, backlog_ready, backlog_share, check_supersession,
     day, decide_door, decision_index, decision_log, decision_trace, digest, epic_issue, feed,
-    fleet_law, graph_get, graph_keeper, graph_store, join_marker, keeper_wire, law_filters,
-    law_firings, law_match, law_pr_shape, law_reach, law_recheck, law_renew, law_restore,
-    law_upkeep, law_when, lead_answers, lint_registry, list_render, list_row, live_store_fence,
-    needs, node_bind, node_branch, node_liveness, node_origin, node_reading, node_route, node_seed,
-    outstanding, outstanding_cmds, plan_carry, plan_doc, plan_schema, planning_lane, plans_dirs,
-    plans_path, question_bus, question_clear, question_intake, question_judge, question_ladder,
-    question_probe, question_sweep, repeated_asks, row_truth, row_verdict, rules, rules_check,
-    rules_source, rundown, select_read, store_conn, store_exec, store_export, store_heal,
-    store_remote, think_daily, think_dispatch, think_inspect, wave, wave_ready, worked_nodes,
-    you_threads,
+    fleet_law, graph_get, graph_keeper, graph_store, join_marker, keeper_wire, law_archive, law_at,
+    law_filters, law_firings, law_match, law_pr_shape, law_reach, law_recheck, law_renew,
+    law_rescope, law_restore, law_upkeep, law_when, lead_answers, lint_registry, list_render,
+    list_row, live_store_fence, needs, node_bind, node_branch, node_liveness, node_origin,
+    node_reading, node_route, node_seed, outstanding, outstanding_cmds, plan_carry, plan_doc,
+    plan_schema, planning_lane, plans_dirs, plans_path, question_bus, question_clear,
+    question_intake, question_judge, question_ladder, question_probe, question_sweep,
+    repeated_asks, row_truth, row_verdict, rules, rules_check, rules_source, rundown, select_read,
+    store_conn, store_exec, store_export, store_heal, store_remote, think_daily, think_dispatch,
+    think_inspect, wave, wave_ready, worked_nodes, you_threads,
 };
 pub(crate) use eval::lead_eval_grade;
 use eval::refusal_surface_owner;
@@ -111,8 +119,8 @@ pub use eval::{
     bash_census, blueprint_judge, census, census_reads, context_audit, correction_detect,
     correction_fold, correction_meter, correction_outcome, correction_readings, correction_seat,
     delivery_eval, eval_attempt, eval_events, eval_part4, eval_reap, evals, evals_arm,
-    evals_candidates, evals_capability, evals_climb, evals_compare, evals_drafts, evals_gate,
-    evals_labels, evals_ledger, evals_macro, evals_power, evals_predict, evals_profile,
+    evals_candidates, evals_capability, evals_climb, evals_compare, evals_dashboard, evals_drafts,
+    evals_gate, evals_labels, evals_ledger, evals_macro, evals_power, evals_predict, evals_profile,
     evals_propose, evals_qualification, evals_traces, evals_trend, evals_weekly, feedback,
     friction, golden_drafter, honesty_sweep, intel, intel_corpus, intel_html, intel_insights,
     intel_lens, intel_plans, intel_rollup, intel_rules_lens, intel_scorecard, lead_checkin_evals,
@@ -153,45 +161,46 @@ pub use runtime::{
     claude_roster, claude_sessions, claude_stream_entry, claude_supervisor,
     claude_transcript_paths, claude_vault, codex_converge, codex_fake_daemon, codex_inject,
     codex_store, codex_thread, codex_watch, compaction, consult, context_run, context_window,
-    convert, cutover, daemon, daemon_predecessor, discovered_sessions, disk_floor, disk_report,
-    drift, event_rules, event_store, events, events_limits, first_check, fleet_beacon, fleet_load,
-    fleet_state, fleet_task, fleet_workspace, footnote_harness, footnote_transcript,
+    convert, cutover, daemon, daemon_memory, daemon_predecessor, discovered_sessions, disk_floor,
+    disk_report, drift, event_rules, event_store, events, events_limits, first_check, fleet_beacon,
+    fleet_load, fleet_state, fleet_task, fleet_workspace, footnote_harness, footnote_transcript,
     footprint_cause, frames, gc, gc_claude_stop, gc_inventory, gc_native, gc_open_pr_guard,
     gc_sweep, gc_verify, grok_store, harness_beat, harness_daemon, harness_reader, heal, heal_pid,
-    heal_sweep, hook, identity, inbox_peers, install_drift, interrupt_classify, keep_mark,
-    lead_checkin, lead_checkin_blueprint, lead_checkin_lineup, lead_checkin_machine,
+    heal_sweep, hold_marker, hook, identity, inbox_peers, install_drift, interrupt_classify,
+    keep_mark, lead_checkin, lead_checkin_blueprint, lead_checkin_lineup, lead_checkin_machine,
     lead_checkin_orders, lead_escalation, lead_goal, lead_history, lead_hygiene, lead_lifecycle,
     lead_mail, lead_ops, lead_pushback, lead_reads, lead_rebind, lead_settle, lead_soul,
     lead_state, lead_term, lead_termination, lead_verdict_inputs, lead_wake, lead_wake_triggers,
     lease_heartbeat, ledger_axes, link_dial, liveness_cmd, liveness_sweep, lock_queue, logs,
     logs_args, logs_client, loop_lead, loop_runtime, loop_target, loops_pause, machine_load,
     machine_mail, machine_sample, machine_watch, mail_arm, mail_backfill, mail_bus, mail_carrier,
-    mail_cli, mail_control_drain, mail_envelope, mail_header, mail_hold, mail_inject,
-    mail_notify_self, mail_paths, mail_receipt, mail_remote, mail_teach, mail_threads, manifest,
-    manifest_lookup, mcp, native_adopt, notice_route, notify_dispatch, nudge, observer,
-    opencode_serve, opencode_transcript, opencode_turn, operator_notice, operator_turns,
-    operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap, orphans, osc,
-    page_relief, pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch,
-    pane_stop, peek, pending_session_row, pi_transcript, process_owner, process_probe, project,
-    provenance, question_stamp, quiet_retire, readiness, reap_release, reap_render, receipt,
-    reclaim, recovery_sweep, reentry, register, registry_commands, registry_commit, registry_guard,
-    registry_json, registry_read, registry_store, removals, rename, reserve, restart_run,
-    resume_args, resume_gate, resume_pin, resume_receipt, resume_wake, rev_front, revival_check,
-    revive_proof, rm_receipt, rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state,
-    scrape, scratch, screen, session_activity, session_backfill, session_join, session_names_fold,
-    session_start_bytes, session_truth, silence_sweep, slot_cutover, source_pin, stale_spaces,
-    stalls, state, state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout,
-    status_render, status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor,
-    sync_canonical, synthetic_tail, system_sender, task_context, team_alarm, team_identity,
-    team_names, team_read, team_reap, team_rescope, team_settle, team_spend, team_split,
-    team_widen, terminal_stop, territory, tool_activity, tracker, transcript_activity,
-    transcript_resolve, transcript_turns, truth_cli, truth_probe, update_journal,
-    visual_log_reader, visual_screen, wait, wake_name, wake_read, watch, watch_expiry, watchdog,
-    whoami, worker_wake, worktree, worktree_reapable, write_queue,
+    mail_cli, mail_control_drain, mail_envelope, mail_header, mail_hold, mail_ids, mail_inject,
+    mail_notify_self, mail_paths, mail_receipt, mail_remote, mail_sent_core, mail_sent_env,
+    mail_teach, mail_threads, manifest, manifest_lookup, mcp, native_adopt, notice_route,
+    notify_dispatch, nudge, observer, opencode_serve, opencode_transcript, opencode_turn,
+    operator_notice, operator_turns, operator_witness, org_board, org_fold, org_remote, org_rivals,
+    orphan_reap, orphans, osc, pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind,
+    pane_relaunch, pane_stop, peek, pending_session_row, pi_transcript, process_owner,
+    process_probe, project, provenance, question_stamp, quiet_retire, readiness, reap_release,
+    reap_render, receipt, reclaim, recovery_sweep, reentry, register, registry_commands,
+    registry_commit, registry_guard, registry_json, registry_read, registry_store,
+    remote_control_watch, removals, rename, reserve, restart_run, resume_args, resume_gate,
+    resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
+    rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
+    session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
+    session_truth, silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state,
+    state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout, status_render,
+    status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor, sync_canonical,
+    synthetic_tail, system_sender, task_context, team_alarm, team_identity, team_names, team_read,
+    team_reap, team_rescope, team_settle, team_spend, team_split, team_widen, terminal_stop,
+    territory, tool_activity, tracker, transcript_activity, transcript_resolve, transcript_turns,
+    truth_cli, truth_probe, update_journal, visual_log_reader, visual_screen, wait, wake_name,
+    wake_read, watch, watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable,
+    write_queue,
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
-    claude_restart_watch, fnod, footprint_cache, keeper_revival, lead_checkin_batch,
+    claude_restart_watch, fnod, fnod_tags, footprint_cache, keeper_revival, lead_checkin_batch,
     lead_checkin_beat_budget, lead_checkin_pick, ledger_register, ledger_workers,
     opencode_permission, prompt_wait, reap_evidence, resume_reroute, resume_route, retired_lead,
     served_liveness, session_receipt, shot_save, thread_dialog, thread_permission,
@@ -225,8 +234,8 @@ pub use spawn::{
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
-    cap_liveness, opencode_pane_grant, resolve_tier, session_origin, spawn_gate_open_prs,
-    spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
+    cap_liveness, opencode_pane_grant, resolve_tier, session_origin, spawn_floor,
+    spawn_gate_open_prs, spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
 };
 
 use serde::{Deserialize, Serialize};
@@ -307,6 +316,32 @@ impl AgentStatus {
             AgentStatus::Ready | AgentStatus::Idle | AgentStatus::Busy | AgentStatus::Live
         )
     }
+
+    /// The variant's serde name, the word every registry row and status
+    /// table spells. One mapping for the whole crate.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentStatus::Spawning => "spawning",
+            AgentStatus::Ready => "ready",
+            AgentStatus::Idle => "idle",
+            AgentStatus::Busy => "busy",
+            AgentStatus::Live => "live",
+            AgentStatus::Restarting => "restarting",
+            AgentStatus::Orphaned => "orphaned",
+            AgentStatus::Failed => "failed",
+            AgentStatus::Exited => "exited",
+            AgentStatus::PermanentDead => "permanent_dead",
+        }
+    }
+
+    /// The registry statuses that hold a live process (idle counts: an
+    /// idle-but-unreaped process still holds RAM), the one vocabulary every
+    /// fleet arm reads: census, footprint, peek, worktree ownership, spawn
+    /// gate. The words are the variants' serde names (`Self::as_str`);
+    /// `spawn_gate::status_is_liveish` reads this const, and the spawn-gate
+    /// test pins const, names and predicate together. The list itself lives
+    /// in `identity_markers`, which fno compiles a copy of.
+    pub const LIVE_STATUSES: &'static [&'static str] = identity_markers::LIVE_STATUSES;
 }
 
 /// Sealed event vocabulary every provider parses INTO (LD9). Variant additions
@@ -678,18 +713,25 @@ mod tests {
         let mut scanned_calls = 0usize;
         for file in &files {
             let text = std::fs::read_to_string(file).expect("read source file");
+            let file_name = file.file_name().unwrap().to_string_lossy();
             // Production code only: truncate at the first `#[cfg(test)]` that
             // gates a test MODULE. Tests live at the bottom by Rust convention,
             // so test fixtures like `.emit("tick")` are excluded. An item-level
             // `#[cfg(test)]` higher up (a test seam const or fn) is not a
             // boundary: truncating there would hide every production emit
             // after it, which is exactly what backlog_share.rs's
-            // `route_to_primary` seam did to this scan.
-            let prod = match test_module_boundary(&text) {
-                Some(i) => &text[..i],
-                None => &text[..],
+            // `route_to_primary` seam did to this scan. A test-sibling module
+            // carries no boundary marker in its own file: it is cfg(test)
+            // through its parent's #[path] decl, so it holds no production
+            // line at all.
+            let prod = if file_name.ends_with("_tests.rs") {
+                ""
+            } else {
+                match test_module_boundary(&text) {
+                    Some(i) => &text[..i],
+                    None => &text[..],
+                }
             };
-            let file_name = file.file_name().unwrap().to_string_lossy();
             for (kind, line) in scan_emit_kinds(prod) {
                 scanned_calls += 1;
                 production_kinds.insert(kind.clone());
@@ -968,10 +1010,11 @@ mod tests {
             }
         }
 
-        // The allowed files: production binary repair (install_verify), seven
+        // The allowed files: production binary repair (install_verify), eight
         // production dir modes (paths, fleet_incident, chats, the
         // session-state pin dir, the mcp sidecar's socket-parent tightening,
-        // the daemon's sandbox socket dir, the saved-sessions dir),
+        // the sandbox guest's socket dir, the sandbox transcript dir, the
+        // saved-sessions dir),
         // two dir-mode
         // restores in tests (claims, operator_turns); the bin test target
         // cannot see a cfg(test) lib fn (client_tests); and the plan writer's
@@ -989,10 +1032,15 @@ mod tests {
             ("gate/fleet_incident.rs", 1),
             ("runtime/chats.rs", 1),
             ("runtime/mcp/sidecar.rs", 1),
-            ("runtime/daemon/sandbox_host.rs", 1),
+            ("sandbox/guest.rs", 1),
+            ("sandbox/transcript.rs", 1),
             ("runtime/hook/save_session.rs", 1),
             ("runtime/state_layout_move.rs", 1),
             ("runtime/state_layout.rs", 1),
+            // the test-sibling copies of the claims restore and the
+            // state_layout chmod helper (package-size test motion)
+            ("runtime/org_board/claims_tests.rs", 1),
+            ("runtime/state_layout_tests.rs", 1),
         ];
         let allowed_counts: std::collections::HashMap<&str, usize> =
             ALLOWED.iter().copied().collect();
@@ -1119,6 +1167,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // The daemon trust-answer sweep: one row per attempt to answer a parked
     // codex folder-trust modal itself (daemon/sweeps.rs).
     "trust_prompt_answered",
+    // The in-process mux pane client met an unset FNO_MUX_DIR (mux_client.rs).
+    "mux_dir_unset",
     // The legacy shell-writer rendezvous sweep (daemon/shell_writers_sweep.rs):
     // the per-pass summary row and its pause-skip row.
     "shell_writers_sweep",
@@ -1146,9 +1196,11 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // dropped (backlog_share::announce_refused_trim). No reader replays a
     // refused batch, so the drop is forensic history only.
     "backlog_refused_trimmed",
-    // The freed-page return arm (page_relief.rs): resident size before and
-    // after malloc_zone_pressure_relief, and the zone count it covered.
+    // Retired with the freed-page arm; kept so stored rows still parse.
     "page_relief_done",
+    // The daemon's own memory rose by a step between two fleet ticks
+    // (daemon_memory.rs), naming the arm that first fired before it.
+    "daemon_memory_step",
     // Triage apply telemetry (the native triage engine): one row per
     // committed apply, carrying the applied counts, the priority moves and
     // the dropped-entry count.
@@ -1723,6 +1775,13 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // the store's identity columns, and the scoreboard lanes view plus the
     // lead check-in read it.
     "provider_rate_limited",
+    // The Stop front's context-nudge leg: the context and orphan blocks and
+    // the flush advice or refusal (runtime/hook/front/stop.rs).
+    "session_context_nudge",
+    "lead_context_nudge",
+    "lead_orphan_block",
+    "context_flush_nudge",
+    "context_flush_refused",
 ];
 
 /// Build the unified events.jsonl envelope JSON Schema and the
@@ -1994,22 +2053,8 @@ pub(crate) fn awake_idle_from(anchor_epoch_s: i64, now_epoch_s: i64, boot_ms: Op
 }
 
 #[cfg(test)]
-mod awake_idle_tests {
-    use super::*;
-
-    #[test]
-    fn idle_counts_from_the_boot_when_the_anchor_predates_it() {
-        // Last activity 100s, boot at 1000s, now 3000s: the powered-off
-        // stretch between them is not idle, so the clock starts at boot.
-        assert_eq!(awake_idle_from(100, 3000, Some(1_000_000)), 2000);
-        // An anchor inside this boot is untouched.
-        assert_eq!(awake_idle_from(1500, 3000, Some(1_000_000)), 1500);
-        // A boot the host cannot read never invents a clamp.
-        assert_eq!(awake_idle_from(100, 3000, None), 2900);
-        // A future anchor clamps to zero, like every other idle read.
-        assert_eq!(awake_idle_from(3000, 2000, Some(1_000_000)), 0);
-    }
-}
+#[path = "awake_idle_tests.rs"]
+mod awake_idle_tests;
 
 #[cfg(test)]
 #[path = "../codegen/event_retention.rs"]

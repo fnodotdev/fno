@@ -183,21 +183,46 @@ impl AnnounceStore {
 /// the primary's rows, deduped by id (the sender's own machine holds both
 /// copies) and ordered oldest -> newest by ts, so the supersede and
 /// standing-announcements folds see one timeline.
-fn read_announce_rows(live: &Path, store: &AnnounceStore) -> Result<Vec<Value>, String> {
-    let mut out = read_bus_segments(live);
-    out.extend(store.rows()?);
-    let mut seen: HashSet<String> = HashSet::new();
-    out.retain(|row| match row_str(row, "id") {
-        Some(id) => seen.insert(id.to_string()),
-        None => true,
-    });
-    out.sort_by_key(|row| {
+/// The announce scan of one journal: the announce-kind rows a render needs,
+/// fully parsed and ts-sorted, plus every readable row's id in bus order for
+/// the cursor prune. The two-phase parse keeps the non-announce bulk of a
+/// large bus as lite rows (measured 2026-11-30 from the hook latency log): a
+/// stop fire reads this per block boundary.
+pub(crate) struct AnnounceScan {
+    pub rows: Vec<Value>,
+    pub ids: Vec<String>,
+}
+
+fn read_announce_rows(live: &Path, store: &AnnounceStore) -> Result<AnnounceScan, String> {
+    let (bus_rows, bus_ids, _warnings) =
+        fno_mail::log::scan_bus_rows(live, |lite| lite.kind.as_str() == Some(ANNOUNCE_KIND));
+    let store_rows = store.rows()?;
+    // First occurrence wins, bus before store, exactly as the single-list
+    // retain did.
+    let mut seen: HashSet<String> = bus_ids.iter().cloned().collect();
+    let mut ids = bus_ids;
+    let retained_store: Vec<Value> = store_rows
+        .into_iter()
+        .filter(|row| match row_str(row, "id") {
+            Some(id) => {
+                let fresh = seen.insert(id.to_string());
+                if fresh {
+                    ids.push(id.to_string());
+                }
+                fresh
+            }
+            None => true,
+        })
+        .collect();
+    let mut rows = bus_rows.into_iter().map(|p| p.row).collect::<Vec<_>>();
+    rows.extend(retained_store);
+    rows.sort_by_key(|row| {
         row_str(row, "ts")
             .and_then(parse_iso)
             .map(|t| t.timestamp_millis())
             .unwrap_or(i64::MAX)
     });
-    Ok(out)
+    Ok(AnnounceScan { rows, ids })
 }
 
 fn row_session_id(row: &Value) -> Option<String> {
@@ -556,7 +581,7 @@ fn send_announcement_in(
     let mut supersedes: Vec<String> = Vec::new();
     let bus_rows = read_announce_rows(&paths.bus_live, store)
         .map_err(|e| (12, format!("announce send: {e}")))?;
-    for m in bus_rows.iter() {
+    for m in bus_rows.rows.iter() {
         if row_str(&m, "kind") != Some(ANNOUNCE_KIND) {
             continue;
         }
@@ -941,7 +966,7 @@ fn render_block(m: &Value) -> String {
     let header = crate::mail_header::render_header(
         crate::mail_header::HeaderForm::Mention,
         sender,
-        id,
+        &crate::numbers::mail_token(id),
         third.as_deref(),
     );
     format!("{header}\n{body}")
@@ -974,9 +999,9 @@ fn read_render_in(
     boundary: Boundary,
     store: &AnnounceStore,
 ) -> Result<Option<String>, String> {
-    let rows = read_announce_rows(&paths.bus_live, store)?;
+    let scan = read_announce_rows(&paths.bus_live, store)?;
     let now = chrono::Utc::now();
-    let (standing, _superseded) = standing_announcements(&rows, now);
+    let (standing, _superseded) = standing_announcements(&scan.rows, now);
     if standing.is_empty() {
         return Ok(None);
     }
@@ -1029,7 +1054,7 @@ fn read_render_in(
                     seen.insert(id.to_string());
                 }
             }
-            prune_seen(seen, &rows);
+            prune_seen(seen, &scan.ids);
             result = (!out.is_empty()).then(|| out.join("\n"));
             // The compact read always saves: the prune keeps the cursor
             // bounded even when nothing new fired.
@@ -1047,7 +1072,7 @@ fn read_render_in(
                     seen.insert(id.to_string());
                 }
             }
-            prune_seen(seen, &rows);
+            prune_seen(seen, &scan.ids);
             result = Some(out);
             true
         }
@@ -1058,13 +1083,9 @@ fn read_render_in(
 /// Keep the cursor bounded: ids no longer on any retained segment leave the
 /// set (nudge.py's `nudged &= unread_ids` pruning). The save belongs to the
 /// `update_cursor` caller.
-fn prune_seen(seen: &mut HashSet<String>, rows: &[Value]) {
-    let live_ids: HashSet<String> = rows
-        .iter()
-        .filter_map(|m| row_str(m, "id"))
-        .map(str::to_string)
-        .collect();
-    seen.retain(|id| live_ids.contains(id));
+fn prune_seen(seen: &mut HashSet<String>, live_ids: &[String]) {
+    let live: HashSet<String> = live_ids.iter().cloned().collect();
+    seen.retain(|id| live.contains(id));
 }
 
 pub(crate) fn run_announce_read(args: &[String], paths: &AnnouncePaths) -> i32 {
@@ -1373,252 +1394,5 @@ pub fn run_announce(args: &[String]) -> i32 {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Arc, Barrier, Mutex};
-
-    /// One temp root per test; env-mutating tests share the process, so the
-    /// mutex keeps FNO_* pins from racing.
-    static ENV_LOCK: std::sync::LazyLock<&'static Mutex<()>> =
-        std::sync::LazyLock::new(crate::claims::test_env_lock);
-
-    struct Fixture {
-        root: PathBuf,
-        paths: AnnouncePaths,
-    }
-
-    fn fixture(tag: &str) -> Fixture {
-        let root = std::env::temp_dir().join(format!(
-            "fno-announce-{tag}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(root.join("bus")).unwrap();
-        std::fs::create_dir_all(root.join("agents")).unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        Fixture {
-            paths: AnnouncePaths {
-                bus_live: root.join("bus").join("messages.jsonl"),
-                registry: root.join("agents").join("registry.json"),
-                chats_dir: root.join("chats"),
-                state_root: root.clone(),
-            },
-            root,
-        }
-    }
-
-    fn write_registry(paths: &AnnouncePaths, rows: &[Value]) {
-        crate::registry_store::seed_raw(
-            &paths.registry,
-            serde_json::to_string(&json!({ "schema_version": 1, "agents": rows })).unwrap(),
-        );
-    }
-
-    #[test]
-    fn a_test_build_is_fenced_from_the_live_mail_store() {
-        // The live-store fence: a test whose paths resolve outside the temp dir
-        // refuses loudly instead of leaking fixture rows into the
-        // operator's Messages tab. A repo-relative path is never under
-        // $TMPDIR, so it stands in for the real ~/.fno store without
-        // reading the operator's home.
-        let outside = std::env::current_dir()
-            .expect("cargo test runs with a cwd")
-            .join(".fno")
-            .join("bus")
-            .join("messages.jsonl");
-        let err =
-            fence_test_store(&outside).expect_err("the live store must refuse under a test build");
-        assert!(err.contains("fenced under test"), "{err}");
-        let fixture = fixture("fence-ok");
-        fence_test_store(&fixture.paths.chats_dir).expect("a temp fixture passes the fence");
-        std::fs::remove_dir_all(&fixture.root).ok();
-    }
-
-    fn agent_row(name: &str, session: &str, extra: Value) -> Value {
-        let mut row = json!({
-            "name": name, "harness": "claude", "status": "live",
-            "harness_session_id": session,
-            "short_id": session.chars().take(8).collect::<String>(),
-            "cwd": format!("/tmp/{name}"),
-            "log_path": format!("/tmp/{name}.log"),
-        });
-        let obj = row.as_object_mut().unwrap();
-        for (k, v) in extra.as_object().unwrap() {
-            obj.insert(k.clone(), v.clone());
-        }
-        row
-    }
-
-    fn send_for_test(
-        paths: &AnnouncePaths,
-        args: &[String],
-        body: &str,
-        registry: &[Value],
-    ) -> (i32, String) {
-        write_registry(paths, registry);
-        let parsed = match parse_send_args(args) {
-            Ok(p) => p,
-            Err(why) => return (2, why),
-        };
-        match send_announcement(&parsed, body.trim(), paths, Some(&HashMap::new())) {
-            Ok(receipt) => (0, receipt.id),
-            Err((code, message)) => (code, message),
-        }
-    }
-
-    fn send_via(
-        paths: &AnnouncePaths,
-        flags: &[&str],
-        body: &str,
-        registry: &[Value],
-    ) -> (i32, String) {
-        let args: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
-        send_for_test(paths, &args, body, registry)
-    }
-
-    fn send_flags(scope: &'static str) -> Vec<&'static str> {
-        vec![
-            "--scope",
-            scope,
-            "--from",
-            "op",
-            "--sender-kind",
-            "operator",
-        ]
-    }
-
-    #[test]
-    fn unpromoted_agent_sender_is_refused_and_the_bus_is_unchanged() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let f = fixture("authority");
-        let rows = vec![agent_row(
-            "worker",
-            "dddd4444-4444-4444-4444-444444444444",
-            json!({}),
-        )];
-        let mut flags = send_flags("all");
-        flags[3] = "worker";
-        flags[5] = "agent";
-        let (code, why) = send_via(&f.paths, &flags, "mutiny", &rows);
-        assert_eq!(code, 2, "{why}");
-        assert!(why.contains("worker"));
-        assert!(read_bus_segments(&f.paths.bus_live).is_empty());
-        std::fs::remove_dir_all(&f.root).ok();
-    }
-
-    #[test]
-    fn rate_limit_refuses_the_seventh_announcement_in_the_rolling_hour() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let f = fixture("rate");
-        let rows = vec![agent_row(
-            "red",
-            "ffff6666-6666-6666-6666-666666666666",
-            json!({}),
-        )];
-        for i in 0..HOURLY_LIMIT {
-            let (code, _) = send_via(&f.paths, &send_flags("all"), &format!("notice {i}"), &rows);
-            assert_eq!(code, 0, "send {i} refused early");
-        }
-        let (code, why) = send_via(&f.paths, &send_flags("all"), "one too many", &rows);
-        assert_eq!(code, 2, "{why}");
-        assert!(why.contains("rate limit"));
-        std::fs::remove_dir_all(&f.root).ok();
-    }
-
-    #[test]
-    fn python_parses_the_rust_line_key_for_key() {
-        // The fixture (crates/fno-agent/tests/fixtures/announce_line.jsonl)
-        // is generated by hand in the same key order the writer emits; this
-        // test regenerates the shape and pins the order the Python
-        // from_json_line round-trip depends on.
-        let f = fixture("keyorder");
-        let rows = vec![agent_row(
-            "red",
-            "bbbb8888-8888-8888-8888-888888888888",
-            json!({}),
-        )];
-        send_via(&f.paths, &send_flags("all"), "order check", &rows);
-        let line = std::fs::read_to_string(&f.paths.bus_live).unwrap();
-        let obj: Value = serde_json::from_str(line.trim()).unwrap();
-        let keys: Vec<&str> = obj
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let expected: &[&str] = &[
-            "v",
-            "id",
-            "ts",
-            "thread",
-            "from",
-            "to",
-            "kind",
-            "to_kind",
-            "word_count",
-            "meta",
-            "body",
-        ];
-        assert_eq!(keys, expected, "key order must match to_json_line");
-        std::fs::remove_dir_all(&f.root).ok();
-    }
-
-    /// The lock spans load through save, so threads that race on one cursor
-    /// keep every insert. Without the lock, the barrier plus the in-closure
-    /// sleep put every thread's load before any thread's save and the last
-    /// save wins, which is the lost update this exists to prevent.
-    #[test]
-    fn concurrent_cursor_writers_keep_every_insert() {
-        let root = std::env::temp_dir().join(format!(
-            "fno-announce-cursor-race-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let ids: Vec<String> = (0..4)
-            .flat_map(|w| (0..3).map(move |i| format!("w{w}-id{i}")))
-            .collect();
-        let barrier = Arc::new(Barrier::new(ids.len()));
-        let handles: Vec<_> = ids
-            .iter()
-            .cloned()
-            .map(|id| {
-                let root = root.clone();
-                let barrier = barrier.clone();
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    update_cursor(&root, "rules-seen", "sess", |seen| {
-                        std::thread::sleep(Duration::from_millis(2));
-                        seen.insert(id);
-                        true
-                    });
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
-        let seen = load_cursor(&root, "rules-seen", "sess");
-        assert_eq!(
-            seen.len(),
-            ids.len(),
-            "a concurrent save dropped an id: {seen:?}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A hook delivery lands the header inside one JSONL record's string,
-    /// its line breaks escaped. The 2026-11-19 drill read landed 0 of 22
-    /// while seven transcripts held the hold this way.
-    #[test]
-    fn a_hook_delivered_header_counts_as_landed() {
-        let fixture = fixture("hook-landed");
-        let path = fixture.root.join("sess.jsonl");
-        let context = "Rules.\n\n`@fno/fleet-incident · fmail-b6d579fffe93`\nHeld: tests.";
-        let record = json!({"type": "attachment", "attachment": {"content": [context]}});
-        std::fs::write(&path, format!("{record}\n")).unwrap();
-        assert!(transcript_has_id(&path, "fmail-b6d579fffe93").unwrap());
-        assert!(!transcript_has_id(&path, "fmail-000000000000").unwrap());
-        std::fs::remove_dir_all(&fixture.root).ok();
-    }
-}
+#[path = "announce_tests.rs"]
+mod tests;

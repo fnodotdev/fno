@@ -52,6 +52,7 @@ use std::sync::Arc;
 
 pub(crate) use crate::territory::compile_scope_ids;
 pub(crate) use budget::{now_secs_board, Budget, HAND_RUN_BUDGET_MS};
+use budget::{run_bounded_until, run_in_process_until, Bounded};
 pub(crate) use claims::read_claims;
 pub(crate) use classify::{entry_by_id, node_has_pr, read_claimed_nodes};
 pub(crate) use prs::{read_pr_gates, read_prs};
@@ -481,6 +482,11 @@ pub struct BoardOpts {
     /// beat's graph read). The board reuses them instead of paying a second
     /// full scan; None reads the store as before.
     pub graph_rows: Option<std::sync::Arc<Vec<Value>>>,
+    /// The caller reads no merge verdict, no question liveness and no needs
+    /// fold: the check-in beat, whose readings take `undriven_pr`,
+    /// `unplanned`, `undispatched` and `blocked_child`. Those three sources
+    /// are not read, so the beat never waits on the fleet's slowest scans.
+    pub dispatch_only: bool,
 }
 
 impl Default for BoardOpts {
@@ -492,6 +498,7 @@ impl Default for BoardOpts {
             cwd: None,
             registry: None,
             graph_rows: None,
+            dispatch_only: false,
         }
     }
 }
@@ -799,6 +806,30 @@ fn read_graph_entries(
     (entries, graph_error)
 }
 
+/// One sequential in-process read bounded by the sequential deadline: the
+/// claims scan and the registry load used to run inline with no deadline
+/// enforcement past their slice claim, so under wake contention they could
+/// spend the whole board budget before the concurrent section spawned and
+/// every queue behind them died as over_budget (measured 2026-11-28). An
+/// abandoned read carries the same spent wording the join-side gates use,
+/// so a sequential overrun can never render as a clean source.
+fn run_sequential_read<T: Send + 'static>(
+    budget: &Budget,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, SourceRead> {
+    let spent_err = budget.spent_error();
+    let bounded = match budget.sequential_deadline() {
+        Some(dl) => run_bounded_until(dl, read),
+        None => Bounded::TimedOut,
+    };
+    match bounded {
+        Bounded::Answer(t) => Ok(t),
+        Bounded::TimedOut => Err(SourceRead::over_budget(spent_err)),
+        Bounded::SpawnFailed => Err(SourceRead::err("reader thread failed to spawn")),
+        Bounded::Disconnected => Err(SourceRead::err("reader ended without an answer")),
+    }
+}
+
 fn read_claims_slice(
     dl: Option<std::time::Instant>,
     cwd: &Path,
@@ -811,7 +842,14 @@ fn read_claims_slice(
             budget.spent_read()
         }
         Some(_) => {
-            let read = read_claims(cwd);
+            // The scan runs bounded by the sequential deadline (see
+            // run_sequential_read); the closure owns the dirs because an
+            // abandoned read's thread outlives this scope.
+            let dirs = cwd.to_path_buf();
+            let read = match run_sequential_read(budget, move || read_claims(&dirs)) {
+                Ok(read) => read,
+                Err(read) => read,
+            };
             mark(sources, "claims", &read, false);
             read
         }
@@ -864,7 +902,23 @@ fn read_drivers_slice(
     let (drivers, roster_tokens, driver_name_tokens) = match dl {
         None => (budget.spent_read(), Vec::new(), HashMap::new()),
         Some(_) => {
-            let (mut read, name_to_token) = read_driver_rows(entries, registry);
+            // The registry load is this slice's only store I/O, and it runs
+            // bounded by the sequential deadline (load_driver_registry). A
+            // supplied registry folds inline over data the caller holds, so
+            // the stop-gate boards keep their in-memory path.
+            let loaded = if registry.is_some() {
+                None
+            } else {
+                match load_driver_registry(budget) {
+                    Ok(loaded) => loaded,
+                    Err(spent) => {
+                        mark(sources, "drivers", &spent, false);
+                        push_new_holders(holders, Vec::new());
+                        return (spent, HashMap::new());
+                    }
+                }
+            };
+            let (mut read, name_to_token) = read_driver_rows(entries, registry.or(loaded.as_ref()));
             let mut tokens: Vec<String> = Vec::new();
             if let Some(rows) = read.payload.as_mut().and_then(Value::as_array_mut) {
                 // PR-bound non-terminal nodes ride first: the cap spends the
@@ -903,6 +957,18 @@ struct ConcurrentCtx<'a> {
     spent_err: String,
     driver_name_tokens: &'a HashMap<String, String>,
     budget: &'a Budget,
+    /// The same graph rows as `entries`, held by an `Arc`: a detached read
+    /// cannot borrow the scope, so it takes this clone instead.
+    entries_arc: Option<&'a Arc<Vec<Value>>>,
+    dispatch_only: bool,
+}
+
+/// The read a dispatch-only board gives a source its caller never consumes.
+/// It reads as the board's own choice to stop reading, never as a failure.
+fn not_asked(source: &str) -> SourceRead {
+    SourceRead::over_budget(format!(
+        "not-read: {source}: this board asked for dispatch queues only"
+    ))
 }
 
 /// What the concurrent section joined.
@@ -985,6 +1051,8 @@ fn read_concurrent_phase(
         spent_err,
         driver_name_tokens: &pre.driver_name_tokens,
         budget,
+        entries_arc: pre.entries.as_ref(),
+        dispatch_only: opts.dispatch_only,
     };
     let mut reads = read_threaded_sources(&ctx, sources, &mut pre.holders);
     settle_held(&mut reads, &held_map, ctx.entries, sources);
@@ -1173,17 +1241,24 @@ fn spawn_prs<'scope>(
     let gate_dl = ctx.slices.pr_gate;
     let max_pr_reads = ctx.max_pr_reads;
     let entries_ref = ctx.entries;
+    let dispatch_only = ctx.dispatch_only;
     s.spawn(move || {
         let (prs, pr_nodes, mut w) = read_prs(&cwd, dl, max_pr_reads, entries_ref);
         // The gate read rides the same thread: its input is the
         // listing's own narrowed candidates, so there is nothing to
         // overlap until the listing lands.
-        let candidates: Vec<i64> = prs
-            .rows()
-            .iter()
-            .filter_map(|r| r.get("number").and_then(Value::as_i64))
-            .collect();
-        let (pr_gates, gate_w) = read_pr_gates(&cwd, &candidates, gate_dl);
+        // A dispatch-only board asks for no merge verdict: the thread
+        // returns with the listing, and the queue says so.
+        let (pr_gates, gate_w) = if dispatch_only {
+            (not_asked("merge gate"), Vec::new())
+        } else {
+            let candidates: Vec<i64> = prs
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("number").and_then(Value::as_i64))
+                .collect();
+            read_pr_gates(&cwd, &candidates, gate_dl)
+        };
         w.extend(gate_w);
         let truncated = w.iter().any(|x| x.contains("hit its"));
         (prs, pr_nodes, w, truncated, pr_gates)
@@ -1236,73 +1311,77 @@ fn spawn_ready<'scope>(
     ctx: &ConcurrentCtx<'scope>,
     worked_ids: HashSet<String>,
 ) -> std::thread::ScopedJoinHandle<'scope, SourceRead> {
-    let entries = ctx.entries;
+    let entries = ctx.entries_arc.cloned();
     let cwd = ctx.cwd.to_path_buf();
     let spent_err = ctx.spent_err.clone();
     s.spawn(move || {
-        // In-process now: the admission decision lives in this
-        // binary (backlog_ready::select) and reads the graph the
-        // board already loaded, so the source costs plan-document
-        // disk reads, not an interpreter cold start. The budget
-        // deadline still gates the START: a thread scheduled after
-        // the deadline marks itself spent instead of reading.
-        if Budget::spawn_bound(dl).is_zero() {
-            return SourceRead::over_budget(spent_err);
-        }
-        let Some(entries) = entries else {
-            return SourceRead::err("graph unreadable: no entries for ready selection");
-        };
-        // Strict claims read: an unreadable root is unknown claim
-        // state, surfaced as a source error rather than an empty
-        // set that would re-dispatch held work.
-        let claimed_records = crate::claims::list_strict(Some("node:"), None, false);
-        let Ok(claim_records) = claimed_records else {
-            return SourceRead::err(format!(
-                "claims unreadable: {}",
-                claimed_records.err().unwrap_or_default()
-            ));
-        };
-        let mut claimed = std::collections::BTreeSet::new();
-        for rec in claim_records {
-            if let Some(id) = rec.key.strip_prefix("node:") {
-                claimed.insert(id.to_string());
-            }
-        }
-        claimed.extend(worked_ids);
-        let opts = crate::backlog_ready::ReadyOpts {
-            all: true,
-            repo_root: crate::paths::canonical_repo_root(&cwd).map(|p| p.display().to_string()),
-            staleness_days: crate::backlog_ready::store_staleness_days(),
-            claimed,
-            now_ms: crate::claims::now_ms(),
-            ..Default::default()
-        };
-        match crate::backlog_ready::select(&entries, &opts) {
-            // The dispatch projection carries no tags or details; the board's
-            // user-only rows need both (the skip reason and its runbook), so
-            // they ride back from the full row here.
-            Ok(reply) => SourceRead::ok(Value::Array(
-                reply
-                    .rows
-                    .into_iter()
-                    .map(|mut row| {
-                        let full = entries
-                            .iter()
-                            .find(|e| e.pointer("/id") == row.pointer("/id"))
-                            .and_then(Value::as_object);
-                        for key in ["tags", "details"] {
-                            let carried = full.and_then(|e| e.get(key)).filter(|v| !v.is_null());
-                            if let (Some(v), Some(obj)) = (carried, row.as_object_mut()) {
-                                obj.insert(key.to_string(), v.clone());
-                            }
-                        }
-                        row
-                    })
-                    .collect(),
-            )),
-            Err(_) => SourceRead::err("ready: parent scope did not resolve"),
-        }
+        run_in_process_until(dl, &spent_err, move || {
+            ready_read(
+                entries.as_ref().map(|rows| rows.as_slice()),
+                &cwd,
+                worked_ids,
+            )
+        })
     })
+}
+
+/// The ready selection over the graph rows the board already holds. The
+/// admission decision lives in this binary (backlog_ready::select), so the
+/// source costs plan-document disk reads, not an interpreter cold start.
+fn ready_read(entries: Option<&[Value]>, cwd: &Path, worked_ids: HashSet<String>) -> SourceRead {
+    let Some(entries) = entries else {
+        return SourceRead::err("graph unreadable: no entries for ready selection");
+    };
+    // Strict claims read: an unreadable root is unknown claim
+    // state, surfaced as a source error rather than an empty
+    // set that would re-dispatch held work.
+    let claimed_records = crate::claims::list_strict(Some("node:"), None, false);
+    let Ok(claim_records) = claimed_records else {
+        return SourceRead::err(format!(
+            "claims unreadable: {}",
+            claimed_records.err().unwrap_or_default()
+        ));
+    };
+    let mut claimed = std::collections::BTreeSet::new();
+    for rec in claim_records {
+        if let Some(id) = rec.key.strip_prefix("node:") {
+            claimed.insert(id.to_string());
+        }
+    }
+    claimed.extend(worked_ids);
+    let opts = crate::backlog_ready::ReadyOpts {
+        all: true,
+        repo_root: crate::paths::canonical_repo_root(&cwd).map(|p| p.display().to_string()),
+        staleness_days: crate::backlog_ready::store_staleness_days(),
+        claimed,
+        now_ms: crate::claims::now_ms(),
+        ..Default::default()
+    };
+    match crate::backlog_ready::select(&entries, &opts) {
+        // The dispatch projection carries no tags or details; the board's
+        // user-only rows need both (the skip reason and its runbook), so
+        // they ride back from the full row here.
+        Ok(reply) => SourceRead::ok(Value::Array(
+            reply
+                .rows
+                .into_iter()
+                .map(|mut row| {
+                    let full = entries
+                        .iter()
+                        .find(|e| e.pointer("/id") == row.pointer("/id"))
+                        .and_then(Value::as_object);
+                    for key in ["tags", "details"] {
+                        let carried = full.and_then(|e| e.get(key)).filter(|v| !v.is_null());
+                        if let (Some(v), Some(obj)) = (carried, row.as_object_mut()) {
+                            obj.insert(key.to_string(), v.clone());
+                        }
+                    }
+                    row
+                })
+                .collect(),
+        )),
+        Err(_) => SourceRead::err("ready: parent scope did not resolve"),
+    }
 }
 
 fn spawn_outstanding<'scope>(
@@ -1312,15 +1391,20 @@ fn spawn_outstanding<'scope>(
 ) -> std::thread::ScopedJoinHandle<'scope, SourceRead> {
     let cwd = ctx.cwd.to_path_buf();
     let spent_err = ctx.spent_err.clone();
+    let dispatch_only = ctx.dispatch_only;
     s.spawn(move || {
+        if dispatch_only {
+            return not_asked("outstanding questions");
+        }
+        // The liveness leg keeps its own floor inside the slice the board
+        // hands out; the slice itself bounds the wait.
         let bound = Budget::spawn_bound(dl);
-        if bound.is_zero() {
-            return SourceRead::over_budget(spent_err);
-        }
-        match crate::outstanding::read(&cwd, bound.min(crate::outstanding::LIVENESS_BUDGET)) {
-            Ok(o) => SourceRead::ok(o.as_json()),
-            Err(e) => SourceRead::err(e),
-        }
+        run_in_process_until(dl, &spent_err, move || {
+            match crate::outstanding::read(&cwd, bound.min(crate::outstanding::LIVENESS_BUDGET)) {
+                Ok(o) => SourceRead::ok(o.as_json()),
+                Err(e) => SourceRead::err(e),
+            }
+        })
     })
 }
 
@@ -1399,39 +1483,43 @@ fn spawn_needs<'scope>(
 ) -> std::thread::ScopedJoinHandle<'scope, SourceRead> {
     let cwd = ctx.cwd.to_path_buf();
     let spent_err = ctx.spent_err.clone();
+    let dispatch_only = ctx.dispatch_only;
     s.spawn(move || {
-        // In-process, but the deadline still gates the START: the
-        // refused-worker leg batch-probes the whole registry and
-        // measured ~7s on a busy fleet.
-        if Budget::spawn_bound(dl).is_zero() {
-            return SourceRead::over_budget(spent_err);
+        if dispatch_only {
+            return not_asked("needs");
         }
-        let home = crate::paths::AgentsHome::from_env();
-        let (mut event_paths, default_ledger) = default_needs_sources(&home);
-        // The canonical checkout's journal, exactly as `run_needs`
-        // adds it: a question asked from a worktree writes the
-        // CANONICAL .fno/events.jsonl, never the worktree's. The
-        // project journal anchors on the BOARD's cwd (the caller's
-        // --cwd for an in-process reader), never the process cwd.
-        event_paths[0] = cwd.join(".fno").join("events.jsonl");
-        if let Some(root) = crate::paths::canonical_repo_root(&cwd) {
-            let canonical_events = root.join(".fno").join("events.jsonl");
-            let cwd_events = cwd.join(".fno").join("events.jsonl");
-            if canonical_events != cwd_events && !event_paths.contains(&canonical_events) {
-                event_paths.push(canonical_events);
-            }
-        }
-        let since = now_secs_board().saturating_sub(crate::needs::DEFAULT_WINDOW_SECS);
-        let items = crate::needs::collect_needs_items(
-            &home,
-            &event_paths,
-            &default_ledger,
-            since,
-            crate::needs::DEFAULT_FIRES_FLOOR,
-            &cwd,
-        );
-        SourceRead::ok(serde_json::to_value(&items).unwrap_or(json!([])))
+        run_in_process_until(dl, &spent_err, move || needs_read(&cwd))
     })
+}
+
+/// The needs fold. Its refused-worker leg batch-probes the whole registry
+/// and measured ~7s on a busy fleet, so it rides the slice like a source.
+fn needs_read(cwd: &Path) -> SourceRead {
+    let home = crate::paths::AgentsHome::from_env();
+    let (mut event_paths, default_ledger) = default_needs_sources(&home);
+    // The canonical checkout's journal, exactly as `run_needs`
+    // adds it: a question asked from a worktree writes the
+    // CANONICAL .fno/events.jsonl, never the worktree's. The
+    // project journal anchors on the BOARD's cwd (the caller's
+    // --cwd for an in-process reader), never the process cwd.
+    event_paths[0] = cwd.join(".fno").join("events.jsonl");
+    if let Some(root) = crate::paths::canonical_repo_root(&cwd) {
+        let canonical_events = root.join(".fno").join("events.jsonl");
+        let cwd_events = cwd.join(".fno").join("events.jsonl");
+        if canonical_events != cwd_events && !event_paths.contains(&canonical_events) {
+            event_paths.push(canonical_events);
+        }
+    }
+    let since = now_secs_board().saturating_sub(crate::needs::DEFAULT_WINDOW_SECS);
+    let items = crate::needs::collect_needs_items(
+        &home,
+        &event_paths,
+        &default_ledger,
+        since,
+        crate::needs::DEFAULT_FIRES_FLOOR,
+        &cwd,
+    );
+    SourceRead::ok(serde_json::to_value(&items).unwrap_or(json!([])))
 }
 
 fn spawn_blocked_child<'scope>(
@@ -1439,21 +1527,41 @@ fn spawn_blocked_child<'scope>(
     dl: std::time::Instant,
     ctx: &ConcurrentCtx<'scope>,
 ) -> std::thread::ScopedJoinHandle<'scope, SourceRead> {
-    let claims = ctx.claims;
-    let entries = ctx.entries;
+    let claims = ctx.claims.clone();
+    let entries = ctx.entries_arc.cloned();
     let cwd = ctx.cwd.to_path_buf();
     let spent_err = ctx.spent_err.clone();
+    // The wait and the read each name the spent receipt, and the detached
+    // read cannot borrow the wait's copy.
+    let read_spent_err = spent_err.clone();
     s.spawn(move || {
-        if Budget::spawn_bound(dl).is_zero() {
-            return SourceRead::over_budget(spent_err);
-        }
-        let home = crate::paths::AgentsHome::from_env();
-        let journal = crate::daemon::global_events_path(&home);
-        match read_blocked_rows(&journal) {
-            Err(e) => SourceRead::err(e),
-            Ok(rows) => blocked_child_read(rows, claims, entries, &cwd, dl, &spent_err),
-        }
+        run_in_process_until(dl, &spent_err, move || {
+            blocked_child_source(
+                &claims,
+                entries.as_ref().map(|rows| rows.as_slice()),
+                &cwd,
+                dl,
+                &read_spent_err,
+            )
+        })
     })
+}
+
+/// The blocked-child distress rows: the global distress journal, resolved
+/// against the claims and the graph the board already holds.
+fn blocked_child_source(
+    claims: &SourceRead,
+    entries: Option<&[Value]>,
+    cwd: &Path,
+    dl: std::time::Instant,
+    spent_err: &str,
+) -> SourceRead {
+    let home = crate::paths::AgentsHome::from_env();
+    let journal = crate::daemon::global_events_path(&home);
+    match read_blocked_rows(&journal) {
+        Err(e) => SourceRead::err(e),
+        Ok(rows) => blocked_child_read(rows, claims, entries, cwd, dl, spent_err),
+    }
 }
 
 /// The blocked distress rows past their grace window, minus every one a
@@ -1544,6 +1652,18 @@ fn unanswered_blocked_children(
     )))
 }
 
+/// The sweep wait ceiling. The sweep is enrichment for the row stamp, so a
+/// fleet-load run (measured 2026-12-01 on this fleet: 28.7s isolated at load
+/// 27) must drop its answer instead of holding the check-in board; 10s keeps
+/// the source under the 15s answer bar while an idle-machine sweep still lands.
+const SWEEP_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The bound a sweep wait may spend: the fixed ceiling above, never the whole
+/// board budget. A spent budget still spends.
+fn sweep_wait_bound(dl: std::time::Instant) -> std::time::Duration {
+    Budget::spawn_bound(dl).min(SWEEP_WAIT_CAP)
+}
+
 /// The watchdog's distress verdicts for every candidate session and holder.
 fn distress_verdict_payload(
     mail_candidates: &[(String, Option<String>, String)],
@@ -1561,7 +1681,7 @@ fn distress_verdict_payload(
             }
         }
     }
-    let verdict_bound = Budget::spawn_bound(dl);
+    let verdict_bound = sweep_wait_bound(dl);
     if verdict_bound.is_zero() {
         return SourceRead::err(spent_err.to_string());
     }
@@ -1584,16 +1704,21 @@ fn spawn_stranded<'scope>(
     dl: std::time::Instant,
     ctx: &ConcurrentCtx<'scope>,
 ) -> std::thread::ScopedJoinHandle<'scope, SourceRead> {
-    let entries = ctx.entries;
+    let entries = ctx.entries_arc.cloned();
     let cwd = ctx.cwd.to_path_buf();
     let spent_err = ctx.spent_err.clone();
+    // The wait and the read each name the spent receipt, and the detached
+    // read cannot borrow the wait's copy.
+    let read_spent_err = spent_err.clone();
     s.spawn(move || {
-        if Budget::spawn_bound(dl).is_zero() {
-            return SourceRead::over_budget(spent_err);
-        }
-        let candidates = entries.map(stranded_candidates).unwrap_or_default();
-        let repos = scope::project_repo_paths(&cwd);
-        read_stranded_trees(&repos, &candidates, dl, &spent_err)
+        run_in_process_until(dl, &spent_err, move || {
+            let candidates = entries
+                .as_ref()
+                .map(|rows| stranded_candidates(rows))
+                .unwrap_or_default();
+            let repos = scope::project_repo_paths(&cwd);
+            read_stranded_trees(&repos, &candidates, dl, &read_spent_err)
+        })
     })
 }
 
@@ -1816,7 +1941,7 @@ fn read_fleet_tasks() -> SourceRead {
 /// for no second store read.
 fn read_driver_rows(
     entries: Option<&[Value]>,
-    supplied: Option<&crate::state::Registry>,
+    registry: Option<&crate::state::Registry>,
 ) -> (SourceRead, HashMap<String, String>) {
     let fold = |registry: &crate::state::Registry| -> (SourceRead, HashMap<String, String>) {
         let session_nodes = graph_session_nodes(entries);
@@ -1848,19 +1973,29 @@ fn read_driver_rows(
             .collect();
         (SourceRead::ok(Value::Array(rows)), name_to_token)
     };
-    if let Some(registry) = supplied {
+    if let Some(registry) = registry {
         return fold(registry);
     }
+    // None means the caller's bounded load found no agents home: the
+    // positive empty roster. A load error or an abandonment never reaches
+    // here; both return through load_driver_registry's Err arm.
+    (SourceRead::ok(json!([])), HashMap::new())
+}
+
+/// Load the registry for the driver feed, bounded by the sequential
+/// deadline: the load is the store I/O in the drivers slice, and it used to
+/// run inline past its claim (measured 2026-11-28). A missing file is the
+/// caller's empty-roster case; a failed or abandoned load returns the loud
+/// read the queue renders.
+fn load_driver_registry(budget: &Budget) -> Result<Option<crate::state::Registry>, SourceRead> {
     let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
-        return (SourceRead::ok(json!([])), HashMap::new());
+        return Ok(None);
     };
     let path = home.registry_json();
-    match crate::state::load_registry(&path) {
-        Ok(registry) => fold(&registry),
-        Err(e) => (
-            SourceRead::err(format!("registry unreadable: {e}")),
-            HashMap::new(),
-        ),
+    match run_sequential_read(budget, move || crate::state::load_registry(&path)) {
+        Ok(Ok(registry)) => Ok(Some(registry)),
+        Ok(Err(e)) => Err(SourceRead::err(format!("registry unreadable: {e}"))),
+        Err(spent) => Err(spent),
     }
 }
 
@@ -1932,8 +2067,7 @@ fn graph_session_nodes(entries: Option<&[Value]>) -> HashMap<String, String> {
 }
 
 /// A registry row counts as a driver candidate only while its status sits in
-/// the LIVE vocabulary (spawning/ready/idle/busy/live/restarting; the same
-/// set spawn_gate.LIVE_STATUSES pins Python-side). A row whose child exited,
+/// the `AgentStatus::LIVE_STATUSES` vocabulary. A row whose child exited,
 /// failed, or died is a CLOSED run: its transcript may still answer for a
 /// while, and feeding it to the roster would let a finished worker suppress
 /// its node's undriven-PR row - the same snapshot-vs-process fold this feed
@@ -2037,277 +2171,5 @@ pub(crate) fn default_needs_sources(home: &crate::paths::AgentsHome) -> (Vec<Pat
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ok_read(payload: Value) -> SourceRead {
-        SourceRead::ok(payload)
-    }
-
-    #[test]
-    fn held_partition_moves_the_row_and_names_the_question() {
-        //  acceptance: a ready node an open question blocks is absent
-        // from ready and present under held with the question id.
-        let ready = ok_read(json!([
-            {"id": "x-free", "priority": "p1", "title": "free"},
-            {"id": "x-hold", "priority": "p1", "title": "held one"}
-        ]));
-        let held: std::collections::BTreeMap<String, String> =
-            [("x-hold".to_string(), "q-1".to_string())]
-                .into_iter()
-                .collect();
-        let (ready, held_rows) = partition_held(ready, &held);
-        let ids: Vec<String> = ready
-            .rows()
-            .iter()
-            .filter_map(|r| r.get("id").and_then(Value::as_str))
-            .map(str::to_string)
-            .collect();
-        assert_eq!(ids, vec!["x-free".to_string()]);
-        assert_eq!(held_rows.len(), 1);
-        assert_eq!(held_rows[0]["id"], json!("x-hold"));
-        assert_eq!(held_rows[0]["question_id"], json!("q-1"));
-    }
-
-    #[test]
-    fn held_partition_never_reads_an_unreadable_ready_as_held_free() {
-        // A failed ready read must stay a failed read: the split never
-        // manufactures an ok-empty feed out of an error.
-        let ready = SourceRead::err("ready: reader panicked");
-        let held: std::collections::BTreeMap<String, String> =
-            [("x-hold".to_string(), "q-1".to_string())]
-                .into_iter()
-                .collect();
-        let (ready, held_rows) = partition_held(ready, &held);
-        assert!(!ready.is_ok());
-        assert!(held_rows.is_empty());
-    }
-
-    fn inputs_with(ready: Value, claims: Value, claimed_nodes: Value) -> BoardInputs {
-        BoardInputs {
-            tasks: SourceRead::ok(json!([])),
-            repo_root: String::new(),
-            ready: ok_read(ready),
-            claims: ok_read(claims),
-            worked: ok_read(Value::Array(Vec::new())),
-            claimed_nodes: ok_read(claimed_nodes),
-            drivers: ok_read(Value::Array(Vec::new())),
-            holder_activity: HashMap::new(),
-            holder_activity_error: None,
-            holder_activity_starved: false,
-            prs: ok_read(Value::Array(Vec::new())),
-            pr_nodes: ok_read(Value::Array(Vec::new())),
-            pr_gates: ok_read(Value::Array(Vec::new())),
-            outstanding: ok_read(json!({})),
-            needs: ok_read(Value::Array(Vec::new())),
-            blocked_child: ok_read(Value::Array(Vec::new())),
-            lane: ok_read(Value::Array(Vec::new())),
-            undispatched: ok_read(Value::Array(Vec::new())),
-            stranded: ok_read(Value::Array(Vec::new())),
-            entries: None,
-            held: Default::default(),
-            warnings: Vec::new(),
-            autonomous_merge: false,
-            scope_ids: None,
-            role_scope: None,
-            foreign_owned: ok_read(Value::Array(Vec::new())),
-        }
-    }
-
-    #[test]
-    fn unplanned_queue_is_unreadable_when_worked_source_fails() {
-        let mut inputs = inputs_with(
-            json!([{"id": "x-live", "priority": "p0", "plan_path": null}]),
-            json!([]),
-            json!([]),
-        );
-        inputs.worked = SourceRead::err("roster timeout");
-
-        let board = build_board(&inputs);
-        let queue = board["queues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|queue| queue["name"] == "unplanned")
-            .unwrap();
-        assert_eq!(queue["status"], "unreadable");
-        assert!(queue["rows"].as_array().unwrap().is_empty());
-        assert_eq!(queue["error"], "roster timeout");
-    }
-
-    #[test]
-    fn a_budget_kill_and_a_failed_exit_tally_apart_but_both_hold_exit_code_1() {
-        let mut inputs = inputs_with(json!([]), json!([]), json!([]));
-        // entries: None reads as an unreadable queue of its own; an empty
-        // list keeps the fixture's failure count at exactly the two legs.
-        inputs.entries = Some(Arc::new(Vec::new()));
-        inputs.undispatched = SourceRead::over_budget(
-            "fno backlog undispatched --json: killed at its 28.5s slice of the board budget; the source did not fail",
-        );
-        inputs.prs = SourceRead::err("exit 1: gh pr list failed");
-        let board = build_board(&inputs);
-        assert_eq!(board["over_budget"], 1);
-        assert_eq!(board["unreadable"], 1);
-        assert_eq!(board["exit_code"], 1);
-        let queues = board["queues"].as_array().unwrap();
-        let undispatched = queues.iter().find(|q| q["name"] == "undispatched").unwrap();
-        assert_eq!(undispatched["status"], "over_budget");
-        let prs = queues.iter().find(|q| q["name"] == "mergeable_pr").unwrap();
-        assert_eq!(prs["status"], "unreadable");
-        assert_eq!(prs["count"], Value::Null);
-    }
-
-    #[test]
-    fn unheld_progress_names_a_claim_free_in_progress_row() {
-        // x-dddd sat in_progress 25 minutes with a free claim and a dead
-        // worker while every queue read clean; the status stamp is never
-        // revoked, so this queue is the only one that can carry it.
-        let mut inputs = inputs_with(json!([]), json!([]), json!([]));
-        inputs.entries = Some(Arc::new(vec![json!({
-            "id": "x-dddd",
-            "priority": "p1",
-            "status": "in_progress",
-            "title": "dead handoff",
-        })]));
-        let board = build_board(&inputs);
-        let queues = board.get("queues").and_then(Value::as_array).unwrap();
-        let unheld = queues
-            .iter()
-            .find(|q| q["name"] == "unheld_progress")
-            .unwrap();
-        let rows = unheld["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 1, "{unheld}");
-        assert_eq!(rows[0]["id"], "x-dddd");
-        assert!(rows[0].get("claim_state").is_none(), "{:?}", rows[0]);
-    }
-
-    #[test]
-    fn mergeable_pr_is_scoped_by_the_binding_node() {
-        // On a scoped board a PR whose node cannot be resolved fails
-        // CLOSED - unknown attribution is not every team's work. PR 1494 is
-        // attributed outside the team (out_of_scope); PR 99 is bound by no
-        // node at all, so it lands in no queue and the warning names the drop.
-        let mut inputs = inputs_with(json!([]), json!([]), json!([]));
-        inputs.prs = ok_read(json!([
-            {"number": 1494, "title": "foreign"},
-            {"number": 99, "title": "unbound"},
-        ]));
-        inputs.pr_nodes = ok_read(json!([
-            {"id": "x-out", "priority": "p1", "pr_number": 1494},
-        ]));
-        inputs.scope_ids = Some(["x-in"].into_iter().map(str::to_string).collect());
-        inputs.role_scope = Some("x-team".to_string());
-        let board = build_board(&inputs);
-        let queues = board.get("queues").and_then(Value::as_array).unwrap();
-        let mergeable = queues.iter().find(|q| q["name"] == "mergeable_pr").unwrap();
-        let numbers: Vec<i64> = mergeable["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| r["number"].as_i64())
-            .collect();
-        assert_eq!(numbers, Vec::<i64>::new(), "{mergeable}");
-        let out_of_scope = queues.iter().find(|q| q["name"] == "out_of_scope").unwrap();
-        let mut ids: Vec<&str> = out_of_scope["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| r["id"].as_str())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids, vec!["x-out"], "{out_of_scope}");
-        let warnings = board["warnings"].as_array().unwrap();
-        assert!(
-            warnings
-                .iter()
-                .any(|w| w.as_str().unwrap_or("").contains("unattributed")
-                    && w.as_str().unwrap_or("").contains("mergeable_pr")),
-            "{warnings:?}"
-        );
-    }
-
-    /// Serializes the tests that point process-global HOME at a temp dir:
-    /// every other test in this binary reads HOME, so a concurrent reader can
-    /// catch it mid-flip (the same ENV_LOCK shape client_tests uses).
-    static HOME_LOCK: std::sync::LazyLock<&'static std::sync::Mutex<()>> =
-        std::sync::LazyLock::new(crate::claims::test_env_lock);
-
-    /// Restores the env values a test pinned, whatever way the body ends.
-    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl EnvRestore {
-        fn take(vars: &[&'static str]) -> Self {
-            EnvRestore(vars.iter().map(|v| (*v, std::env::var_os(*v))).collect())
-        }
-    }
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            for (k, v) in self.0.iter() {
-                match v {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_board_answers_inside_a_tight_budget_with_every_queue_present() {
-        // An isolated HOME + cwd: no graph, no claims, no lane - the degraded
-        // machine. The board must still answer with all fourteen queues
-        // (plus nothing else), the unreadable actionable ones counted, and
-        // exit 1.
-        // A declared hermetic root: blocked_child's collection resolves
-        // ~/.fno/agents via AgentsHome, which panics under test with no
-        // declared root (paths.rs) - this test already pins HOME, so it also
-        // pins FNO_AGENT_HOME under the same tempdir to declare one.
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Pins die with the body: a later test must never read a dropped
-        // TempDir through a leaked env value.
-        let _restore = EnvRestore::take(&["FNO_AGENT_HOME", "FNO_SPACES_DIR", "HOME"]);
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("HOME", dir.path());
-        std::env::set_var("FNO_AGENT_HOME", dir.path().join(".fno").join("agents"));
-        crate::paths::pin_test_claims_root(dir.path());
-        let payload = read_board(&BoardOpts {
-            budget_ms: 20_000,
-            ..Default::default()
-        });
-        std::env::remove_var("FNO_AGENT_HOME");
-        let queues = payload.get("queues").and_then(Value::as_array).unwrap();
-        assert_eq!(queues.len(), 16, "{payload}");
-        assert_eq!(payload["exit_code"], 1, "{payload}");
-        assert!(payload["unreadable"].as_i64().unwrap() > 0);
-        let names: Vec<&str> = queues
-            .iter()
-            .filter_map(|q| q.get("name").and_then(Value::as_str))
-            .collect();
-        assert_eq!(
-            names,
-            vec![
-                "operator_lane",
-                "undispatched",
-                "unplanned",
-                "stalled_holder",
-                "unheld_progress",
-                "blocked_child",
-                "undriven_pr",
-                "stranded_tree",
-                "mergeable_pr",
-                "stale_claim",
-                "operator_question",
-                "fleet_task",
-                "carveout_pending",
-                "capture_pending",
-                "failed_verdict",
-                "unreachable_worker",
-            ]
-        );
-        // The done-probe's contract: every named source carries its verdict.
-        let sources = payload.get("sources").and_then(Value::as_object).unwrap();
-        assert!(!sources.is_empty());
-        for (_name, s) in sources {
-            assert!(s.get("ok").is_some() && s.get("truncated").is_some(), "{s}");
-        }
-    }
-}
+#[path = "org_board_tests.rs"]
+mod tests;

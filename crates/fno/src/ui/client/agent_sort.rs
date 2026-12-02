@@ -383,3 +383,65 @@ pub fn sideline_order(rows: &[AgentRow], now_secs: u64) -> Vec<&AgentRow> {
     });
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::RemoteRow;
+
+    fn remote_row(pinned: bool) -> AgentRow {
+        AgentRow {
+            remote: Some(RemoteRow {
+                host: "u".into(),
+                key: "133a419b".into(),
+                name: "muriel@u".into(),
+            }),
+            pinned,
+            ..AgentRow::default()
+        }
+    }
+
+    // The pin argv spelling the far side parses (keep_mark.rs `locate`
+    // splits `<key>@<host>` and relays): a remote row names the machine it
+    // crosses, both flag directions spell the same address, and a local row
+    // names its session id. A row with no session refuses with the reason
+    // the notice paints.
+    #[test]
+    fn pin_argv_names_the_machine_a_remote_pin_crosses() {
+        assert_eq!(
+            pin_argv(&remote_row(false)).unwrap(),
+            vec![
+                "reap".to_string(),
+                "--keep".to_string(),
+                "133a419b@u".to_string(),
+            ]
+        );
+        assert_eq!(
+            pin_argv(&remote_row(true)).unwrap(),
+            vec![
+                "reap".to_string(),
+                "--unkeep".to_string(),
+                "133a419b@u".to_string(),
+            ]
+        );
+        let local = AgentRow {
+            harness_session_id: Some("aaaa1111-2222-3333".into()),
+            ..AgentRow::default()
+        };
+        assert_eq!(
+            pin_argv(&local).unwrap(),
+            vec![
+                "reap".to_string(),
+                "--keep".to_string(),
+                "aaaa1111-2222-3333".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn pin_argv_refuses_a_row_with_no_session_and_names_it() {
+        let bare = AgentRow::default();
+        let why = pin_argv(&bare).unwrap_err();
+        assert!(why.contains("no session id to pin yet"), "{why}");
+    }
+}
