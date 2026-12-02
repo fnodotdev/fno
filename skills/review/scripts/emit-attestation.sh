@@ -43,6 +43,10 @@
 #                       answer was not machine-readable; it always rides a
 #                       fail verdict, because an unreadable answer must leave
 #                       a row without clearing coverage.
+#   [--stamp-provenance typed|derived]  how the reviewer_context stamp was
+#               made (D2344 ruling 3). typed (default) is the calling lane's
+#               claim; derived is a producer that read harness records itself
+#               and stamped from them (the native code-review hook passes it).
 #   [--findings-file <path>]  a JSON findings payload; classified by `fno do
 #               review classify` and carried on the event as the finding record.
 #               A malformed or unreadable file is a refusal, never an empty record.
@@ -57,6 +61,10 @@
 #               The arm is gated on dispatch evidence: a live review hold held
 #               by THIS session on the target branch at the target head. A
 #               session that did not dispatch the review cannot record it.
+#               A session with no caller manifest has no session id to join
+#               with and is refused the same way; that close runs the
+#               ordinary form from the paired worktree instead (an UNJOINED
+#               origin still counts for coverage).
 set -euo pipefail
 
 usage() {
@@ -109,6 +117,7 @@ esac
 # --repo-root <path> rides the same shape: positionals first, flag after.
 findings_file=""
 repo_root_target=""
+stamp_provenance="typed"
 prev_arg=""
 positional=()
 for arg in "$@"; do
@@ -127,6 +136,15 @@ for arg in "$@"; do
     continue
   fi
   if [[ "$arg" == "--repo-root" ]]; then
+    prev_arg="$arg"
+    continue
+  fi
+  if [[ "$prev_arg" == "--stamp-provenance" ]]; then
+    stamp_provenance="$arg"
+    prev_arg=""
+    continue
+  fi
+  if [[ "$arg" == "--stamp-provenance" ]]; then
     prev_arg="$arg"
     continue
   fi
@@ -156,6 +174,10 @@ if [[ -z "$refuse_reason" ]]; then
   case "$execution_context" in
     inline|fork) ;;
     *) echo "emit-attestation: execution_context must be inline or fork (got '$execution_context')" >&2; exit 2 ;;
+  esac
+  case "$stamp_provenance" in
+    typed|derived) ;;
+    *) echo "emit-attestation: stamp_provenance must be typed or derived (got '$stamp_provenance')" >&2; exit 2 ;;
   esac
   case "$output_contract" in
     report_findings|json_block|prose_unparseable) ;;
@@ -332,10 +354,19 @@ if [[ -n "$repo_root_target" ]]; then
   # dispatched here. Without it a session that never reviewed the paired PR
   # could mint its coverage evidence from any checkout.
   if [[ -z "$harness_session_id" || "$harness_session_id" == "null" ]]; then
-    echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted" >&2
+    echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted. Remedy: run the ordinary form from the paired worktree instead, one plain command, no --repo-root (an UNJOINED origin still counts for coverage)" >&2
     exit 1
   fi
+  # The hold may register in EITHER repo's space: the sanctioned dispatch
+  # rides this session's own checkout (the hook's process cwd), while a
+  # chain-shaped dispatch or a docs-fork session registers from the TARGET
+  # checkout, whose space the caller-scoped list never scans: the claim list
+  # resolves to the cwd's repo space. Read both and let the filter below pick
+  # the live row this session holds.
   claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  claims_json="$(printf '%s\n%s\n' "$claims_json" "$target_claims_json" \
+    | jq -c -s 'add // []' 2>/dev/null || true)"
   held_claim="$(printf '%s' "$claims_json" | jq -c --arg holder "review-session:$harness_session_id" --arg key "review:branch:$branch" --arg head "$head_sha" '
     [ .[] | select(type == "object" and .holder == $holder and .key == $key
         and ((.expired // false) | not)
@@ -659,6 +690,7 @@ data="$(jq -cn --arg reviewer "$reviewer" --arg head_sha "$head_sha" --arg verdi
   --arg session_id "$session_id" --arg harness "$harness" \
   --arg provider "$provider" \
   --arg reviewer_context "$reviewer_context" \
+  --arg stamp_provenance "$stamp_provenance" \
   --arg execution_context "$execution_context" \
   --arg output_contract "$output_contract" \
   --arg invocation_id "$invocation_id" \
@@ -671,7 +703,7 @@ data="$(jq -cn --arg reviewer "$reviewer" --arg head_sha "$head_sha" --arg verdi
   --arg review_round "$review_round" \
   --arg level "$review_level" \
   --argjson review_flags "$review_flags" \
-  '{reviewer:$reviewer,head_sha:$head_sha,verdict:$verdict,session_id:$session_id,harness:$harness,provider:$provider,reviewer_context:$reviewer_context,execution_context:$execution_context,output_contract:$output_contract,invocation_id:$invocation_id,branch:$branch,reviewed_base_sha:$reviewed_base_sha,reviewed_head_sha:$reviewed_head_sha,reviewed_line_count:$reviewed_line_count,reviewed_file_count:$reviewed_file_count} + $findings + (if $review_round == "" then {} else {review_round: ($review_round | tonumber)} end) + (if $level == "" or $level == "unset" then {} else {level: $level} end) + (if ($review_flags | index("--verify-fixes")) then {verify_fixes: true} else {} end)')"
+  '{reviewer:$reviewer,head_sha:$head_sha,verdict:$verdict,session_id:$session_id,harness:$harness,provider:$provider,reviewer_context:$reviewer_context,stamp_provenance:$stamp_provenance,execution_context:$execution_context,output_contract:$output_contract,invocation_id:$invocation_id,branch:$branch,reviewed_base_sha:$reviewed_base_sha,reviewed_head_sha:$reviewed_head_sha,reviewed_line_count:$reviewed_line_count,reviewed_file_count:$reviewed_file_count} + $findings + (if $review_round == "" then {} else {review_round: ($review_round | tonumber)} end) + (if $level == "" or $level == "unset" then {} else {level: $level} end) + (if ($review_flags | index("--verify-fixes")) then {verify_fixes: true} else {} end)')"
 # FNO overrides the binary (defaults to the native front); tests point it at a built front,
 # which is on PATH in the uv test env where the mux is not installed.
 "${FNO:-fno}" doctor event emit -t review_attestation -s target -d "$data"
@@ -719,8 +751,14 @@ fi
 for _b in "${release_branches[@]}"; do
   [[ -n "$_b" && "$_b" != "HEAD" ]] || continue
   # Releasing the same name twice costs one no-op and says "no hold" the second
-  # time, which is cheaper than a dedup nobody reads.
+  # time, which is cheaper than a dedup nobody reads. The target-scoped second
+  # attempt mirrors the join read: a hold registered from the TARGET checkout
+  # lives in the target repo's space, which the caller-cwd release never
+  # reaches, and a hold left live reads as "review in flight" until its TTL.
   "${FNO:-fno}" do pr review-hold release --branch "$_b" >/dev/null 2>&1 || true
+  if [[ -n "$repo_root_target" ]]; then
+    (cd "$repo_root_target" && "${FNO:-fno}" do pr review-hold release --branch "$_b" >/dev/null 2>&1) || true
+  fi
 done
 
 # The one receipt: the verdict shown is the measured one on the classified
@@ -737,4 +775,4 @@ if [[ "$reviewer" == "peer" ]]; then
 elif [[ "$reviewer_context" == "fresh" ]]; then
   review_level_word="fresh"
 fi
-echo "review_attestation emitted: reviewer=$reviewer head_sha=${head_sha:0:8} branch=${branch:-detached} verdict=$verdict run=${session_id:-none} run_harness=${harness:-unknown} attester=<stamped-at-emit> model=<stamped-at-emit> provider=${provider:-unset} reviewer_context=$reviewer_context review_level=$review_level_word lines=$reviewed_line_count files=$reviewed_file_count target_repo_root=${repo_root_target:-inline}" >&2
+echo "review_attestation emitted: reviewer=$reviewer head_sha=${head_sha:0:8} branch=${branch:-detached} verdict=$verdict run=${session_id:-none} run_harness=${harness:-unknown} attester=<stamped-at-emit> model=<stamped-at-emit> provider=${provider:-unset} reviewer_context=$reviewer_context stamp_provenance=$stamp_provenance review_level=$review_level_word lines=$reviewed_line_count files=$reviewed_file_count target_repo_root=${repo_root_target:-inline}" >&2

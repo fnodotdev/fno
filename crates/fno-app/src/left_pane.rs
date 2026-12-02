@@ -1553,6 +1553,7 @@ mod tests {
             id,
             name: name.into(),
             canonical_cwd: "/r".into(),
+            project: None,
             tabs,
             active_tab: 0,
             panes: 0,
@@ -1805,7 +1806,7 @@ mod tests {
             ..Default::default()
         };
         let none = fno::backlog_model::Inputs::default();
-        board.record(Err("no fleet".into()), Ok(fold), &none, 1, &[]);
+        board.record(Err("no fleet".into()), Ok(fold), None, &none, 1, &[]);
         let rows = rows(
             &Layout::default(),
             &board,
@@ -1844,6 +1845,7 @@ mod tests {
         failed.record(
             Err("no fleet".into()),
             Err("needs timed out".into()),
+            None,
             &none,
             1,
             &[],
@@ -2143,7 +2145,7 @@ mod tests {
         });
         let mut board = Board::default();
         let none = fno::backlog_model::Inputs::default();
-        board.record(Ok(fleet), Err("no questions".into()), &none, 1, &[]);
+        board.record(Ok(fleet), Err("no questions".into()), None, &none, 1, &[]);
         let rows = rows(
             &layout,
             &board,

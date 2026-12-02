@@ -28,7 +28,8 @@
     {
      "name": "build",
      "default": {
-      "agent_freeze": false
+      "agent_freeze": false,
+      "sccache": false
      }
     },
     {
@@ -80,6 +81,13 @@
      "name": "user",
      "default": {
       "name": ""
+     }
+    },
+    {
+     "name": "allow_rules",
+     "default": {
+      "default": true,
+      "roles": {}
      }
     },
     {
@@ -327,8 +335,6 @@
       "mode": "park",
       "destinations": [],
       "min_wait_minutes": 30,
-      "sleep_hours": "",
-      "sleep_timezone": "",
       "canary_survive_minutes": 15,
       "quorum": 2
      }
@@ -847,6 +853,10 @@
     {
      "name": "agent_freeze",
      "default": false
+    },
+    {
+     "name": "sccache",
+     "default": false
     }
    ]
   },
@@ -979,6 +989,19 @@
     }
    ]
   },
+  "AllowRulesBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "default",
+     "default": true
+    },
+    {
+     "name": "roles",
+     "default": {}
+    }
+   ]
+  },
   "UserBlock": {
    "extra": "ignore",
    "fields": [
@@ -989,6 +1012,18 @@
     {
      "name": "favorite_skills",
      "default": []
+    },
+    {
+     "name": "timezone",
+     "default": ""
+    },
+    {
+     "name": "working_hours",
+     "default": null
+    },
+    {
+     "name": "auto_approve_routine",
+     "default": false
     }
    ]
   },
@@ -998,6 +1033,18 @@
     {
      "name": "on_unavailable",
      "default": "refuse"
+    },
+    {
+     "name": "provider",
+     "default": "none"
+    },
+    {
+     "name": "image",
+     "default": null
+    },
+    {
+     "name": "host",
+     "default": null
     }
    ]
   },
@@ -1209,6 +1256,10 @@
      "default": null
     },
     {
+     "name": "human",
+     "default": null
+    },
+    {
      "name": "github_apps",
      "default": null
     },
@@ -1267,6 +1318,10 @@
     {
      "name": "max_rounds",
      "default": 2
+    },
+    {
+     "name": "min_reviewers",
+     "default": 1
     },
     {
      "name": "carry_interdiff_lines",
@@ -1333,6 +1388,10 @@
     },
     {
      "name": "invocations",
+     "default": null
+    },
+    {
+     "name": "context",
      "default": null
     }
    ]
@@ -1439,14 +1498,6 @@
     {
      "name": "min_wait_minutes",
      "default": 30
-    },
-    {
-     "name": "sleep_hours",
-     "default": ""
-    },
-    {
-     "name": "sleep_timezone",
-     "default": ""
     },
     {
      "name": "canary_survive_minutes",
@@ -3555,8 +3606,16 @@
   "inbox.tool_boundary_ordinary",
   "user.name",
   "user.favorite_skills",
+  "user.timezone",
+  "user.working_hours",
+  "user.auto_approve_routine",
+  "allow_rules.default",
+  "allow_rules.roles",
   "join.sandbox",
   "sandbox.on_unavailable",
+  "sandbox.provider",
+  "sandbox.image",
+  "sandbox.host",
   "obsidian.enabled",
   "obsidian.vault",
   "project.id",
@@ -3583,6 +3642,7 @@
   "batch.max_nodes",
   "batch.max_loc",
   "build.agent_freeze",
+  "build.sccache",
   "post_merge.parking_lot_path",
   "post_merge.maintainer_marker",
   "post_merge.enabled",
@@ -3623,7 +3683,9 @@
   "review.self_review_required",
   "review.require_corroboration",
   "review.github_approval_satisfies",
+  "review.human",
   "review.max_rounds",
+ "review.min_reviewers",
   "review.carry_interdiff_lines",
   "review.invocation_ttl_minutes",
   "review.nonblocking_categories",
@@ -3913,11 +3975,10 @@
   "provider_cap.mode",
   "provider_cap.destinations",
   "provider_cap.min_wait_minutes",
-  "provider_cap.sleep_hours",
-  "provider_cap.sleep_timezone",
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
   "main_repair.auto_revert",
-  "main_repair.revert_after_minutes"
+  "main_repair.revert_after_minutes",
+  "debug"
  ]
 }

@@ -194,6 +194,23 @@ fn fold_reads_published_token_use_and_absence_reads_none() {
 }
 
 #[test]
+fn fold_reads_the_beat_route_and_absence_reads_none() {
+    let mut map = fleet_json();
+    map.pointer_mut("/machines/1/sessions/0")
+        .and_then(Value::as_object_mut)
+        .expect("mb-00 session in the fixture")
+        .insert("route".into(), json!("zai"));
+    let fleet = fold(&map, &crate::backlog_model::fixture(vec![]), &[], 7);
+    let routed = fleet.seats().find(|s| s.name == "mb-00").unwrap();
+    assert_eq!(routed.route.as_deref(), Some("zai"));
+    let unrouted = fleet.seats().find(|s| s.name == "mb-01").unwrap();
+    assert_eq!(
+        unrouted.route, None,
+        "a beat without route reads None, never a wrong lane"
+    );
+}
+
+#[test]
 fn seat_page_and_table_paint_the_published_use() {
     let mut map = fleet_json();
     publish_use(&mut map);

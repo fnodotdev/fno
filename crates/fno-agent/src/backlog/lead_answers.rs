@@ -145,10 +145,11 @@ fn answered_from_pages(pages: &[(String, String)], scope_ids: &BTreeSet<String>)
 pub(crate) fn quiet_reading(
     top: Option<&Value>,
     scope_ids: &BTreeSet<String>,
+    cwd: &Path,
 ) -> Result<Value, String> {
     let payload = top.ok_or("the workers reading failed; quiet workers are unreadable")?;
     let rows_all = payload_workers(payload)?;
-    let quiet = quiet_scope_workers(rows_all, scope_ids);
+    let quiet = quiet_scope_workers(rows_all, scope_ids, quiet_floor_secs(cwd));
     let total = quiet.len();
     let rows: Vec<Value> = quiet
         .into_iter()
@@ -167,10 +168,17 @@ pub(crate) fn quiet_reading(
 fn quiet_scope_workers<'a>(
     workers: &'a [Value],
     scope_ids: &BTreeSet<String>,
+    floor_secs: f64,
 ) -> Vec<(String, String, &'a Value)> {
     let mut rows = Vec::new();
     for w in workers {
         if crate::lead_checkin::s_str(w, "status") != Some("quiet") {
+            continue;
+        }
+        // A worker mid-task goes quiet for a few minutes between tool calls.
+        // An unknown age stays listed: absence of a reading is not activity.
+        let row: QuietRow = serde::Deserialize::deserialize(w).unwrap_or_default();
+        if row.status_age_s.is_some_and(|age| age < floor_secs) {
             continue;
         }
         let Some(name) = crate::lead_checkin::s_str(w, "name") else {
@@ -185,6 +193,18 @@ fn quiet_scope_workers<'a>(
         rows.push((name.to_string(), node, w));
     }
     rows
+}
+
+/// Minutes a worker's last entry must age before the quiet line lists it.
+const DEFAULT_QUIET_MINUTES: u64 = 30;
+
+/// `lead.quiet_worker_minutes` in seconds, default 30 minutes.
+fn quiet_floor_secs(cwd: &Path) -> f64 {
+    let minutes = crate::agents_config::config_value_deep(cwd, &["lead", "quiet_worker_minutes"])
+        .and_then(|v| v.as_integer())
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(DEFAULT_QUIET_MINUTES);
+    (minutes * 60) as f64
 }
 
 /// The two top-row fields a quiet line reads. A lead row carries a role.
@@ -446,7 +466,68 @@ pub(crate) fn held_reading(scope: &str) -> Result<Value, String> {
     let (quiet, due): (Vec<Value>, Vec<Value>) = rows
         .into_iter()
         .partition(|r| r.pointer("/quiet").is_some_and(|q| !q.is_null()));
-    Ok(json!({"open": due.len(), "quiet": quiet.len(), "rows": due}))
+    let seen_file = crate::attention_arm::attention_dir()
+        .ok()
+        .map(|d| d.join("seen-held.json"));
+    let seen = seen_file
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|raw| crate::hook::prompt::parse_seen(&raw))
+        .unwrap_or_default();
+    let (shown, folded, next) = fold_reported(due, &seen, scope);
+    if let Some(path) = seen_file.as_deref().filter(|_| next != seen) {
+        crate::hook::prompt::write_seen(path, &next);
+    }
+    Ok(json!({"open": shown.len(), "quiet": quiet.len() + folded, "rows": shown}))
+}
+
+/// The fields `fold_reported` reads from one due row, typed once.
+#[derive(serde::Deserialize, Default)]
+struct DueFields {
+    question_id: Option<String>,
+    window: Option<i64>,
+    overdue: Option<String>,
+}
+
+/// A due question is said once per 24h window. Rows whose window the record
+/// already holds fold into the quiet count; a lost record only repeats a
+/// question once. Other scopes' keys pass through untouched.
+fn fold_reported(
+    due: Vec<Value>,
+    seen: &std::collections::HashMap<String, i64>,
+    scope: &str,
+) -> (Vec<Value>, usize, std::collections::HashMap<String, i64>) {
+    let prefix = format!("{scope}|");
+    let mut next: std::collections::HashMap<String, i64> = seen
+        .iter()
+        .filter(|(k, _)| !k.starts_with(&prefix))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    let mut shown = Vec::new();
+    let mut folded = 0;
+    for row in due {
+        let fields: DueFields = serde_json::from_value(row.clone()).unwrap_or_default();
+        let Some(qid) = fields.question_id else {
+            shown.push(row);
+            continue;
+        };
+        let key = format!("{prefix}{qid}");
+        let window = fields.window.unwrap_or(0);
+        let recorded = seen.get(&key).copied();
+        // A take-recommended default is a work order, not news: it lists
+        // until the lead records it, whatever session reads the beat.
+        let work_order = fields
+            .overdue
+            .is_some_and(|o| o.starts_with("overdue: take"));
+        if work_order || recorded.is_none_or(|r| window > r) {
+            next.insert(key, window);
+            shown.push(row);
+        } else {
+            next.insert(key, recorded.unwrap_or(window));
+            folded += 1;
+        }
+    }
+    (shown, folded, next)
 }
 
 /// The held reads' typed error (rust-style R6): one seam, one enum;
@@ -546,8 +627,26 @@ struct CachedRecommendation {
     option: Option<u64>,
 }
 
+/// Whether every node of a page's frozen team sits inside the check-in's
+/// scope. A lead promoted to a wider scope keeps the team string its open
+/// pages were written under, so an exact match hides those questions. Subset
+/// (not any-overlap) keeps a sibling lead's partly shared page off this line.
+fn team_within(team: &str, scope: &str) -> bool {
+    let members: BTreeSet<&str> = scope
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let nodes: Vec<&str> = team
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    !nodes.is_empty() && nodes.iter().all(|node| members.contains(node))
+}
+
 /// The pure fold: open pages whose question_id the stem names and whose
-/// team equals this check-in's canonical scope, oldest first. Rows carry
+/// team sits inside this check-in's scope, oldest first. Rows carry
 /// what the render needs to name the decide command. Each row joins the
 /// arm's cached item by id: `quiet` is `snoozed` or `deadline` while the
 /// question waits on either, and `overdue` names what a past deadline means
@@ -559,7 +658,6 @@ pub(crate) fn held_from_pages(
     items: &[CachedItem],
     now: i64,
 ) -> Vec<Value> {
-    let canon = crate::territory::canonical_scope(scope);
     let mut rows: Vec<(u64, Value)> = Vec::new();
     for (stem, text) in pages {
         let Some((front, _)) = crate::attention_file::parse_page(text) else {
@@ -571,7 +669,7 @@ pub(crate) fn held_from_pages(
         if !crate::attention_arm::stem_names_id(stem, &front.question_id) {
             continue;
         }
-        if crate::territory::canonical_scope(&front.team) != canon {
+        if !team_within(&front.team, scope) {
             continue;
         }
         let epoch = chrono::DateTime::parse_from_rfc3339(&front.asked_at)
@@ -611,6 +709,10 @@ pub(crate) fn held_from_pages(
                     _ => "overdue: waits (on_silence wait)".to_string(),
                 }
             });
+        let window = match state {
+            Some(crate::attention::Quiet::Due { epoch }) => Some(epoch),
+            _ => None,
+        };
         rows.push((
             epoch,
             json!({
@@ -621,6 +723,7 @@ pub(crate) fn held_from_pages(
                 "epoch": epoch,
                 "quiet": quiet,
                 "overdue": overdue,
+                "window": window,
             }),
         ));
     }
@@ -811,7 +914,7 @@ pub(crate) fn held_lines(readings: &[crate::lead_checkin::Reading]) -> Vec<Strin
     }
     let quiet = value.pointer("/quiet").and_then(Value::as_u64).unwrap_or(0);
     let quiet_line = format!(
-        "held: {quiet} quiet until their deadline or snooze (fno inbox outstanding lists them)"
+        "held: {quiet} quiet (snoozed, before their deadline, or already reported this window; fno inbox outstanding lists them)"
     );
     // This team's questions: the rows carry node, question id and ask
     // time; a row with a node names the decide command, a row with none names
@@ -936,86 +1039,5 @@ pub(crate) fn quiet_lines(readings: &[crate::lead_checkin::Reading]) -> Vec<Stri
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn held_lines_name_the_last_check_and_survive_an_unreadable_cache() {
-        // A home whose cache file is absent: every row degrades to the
-        // not-machine-checkable suffix and the reading never fails. The
-        // DoorEnv lock serializes the env mutation against the other
-        // env-touching tests.
-        let _env = crate::law_match::scope_tests::DoorEnv::new();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let home = dir.path().join(".fno").join("agents");
-        std::fs::create_dir_all(&home).expect("mkdir");
-        let prior = std::env::var_os("FNO_AGENT_HOME");
-        std::env::set_var("FNO_AGENT_HOME", &home);
-        let lines = held_lines(&[crate::lead_checkin::Reading::took(
-            "held",
-            serde_json::json!({"rows": [
-                {"question_id": "q-held1", "node": "x-node"},
-                {"question_id": "q-held2"}
-            ]}),
-        )]);
-        match prior {
-            Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
-            None => std::env::remove_var("FNO_AGENT_HOME"),
-        }
-        assert_eq!(lines.len(), 3, "{lines:?}");
-        let row_line = |n: usize| {
-            lines
-                .get(n)
-                .expect("row line present")
-                .ends_with("(not machine-checkable)")
-        };
-        assert!(row_line(1), "{lines:?}");
-        assert!(row_line(2), "{lines:?}");
-    }
-
-    fn texts(items: &[&str]) -> Vec<String> {
-        items.iter().map(|t| t.to_string()).collect()
-    }
-
-    /// A tag the record merely quotes never reads as the worker's help: a
-    /// re-arm note in inline code, the recovery nudge's own bare `<help>`,
-    /// and a skill injection quoting the protocol whole. The worker's own
-    /// RESULT after an injected record still reads. A parked worker's
-    /// watching tag is its report, and a lead reads by its transcript's age:
-    /// neither healthy session renders READER FAILED.
-    #[test]
-    fn the_quiet_line_names_the_real_state_and_never_a_quoted_help() {
-        let rearm = "Re-arming; `<help class=\"held\">` only if this wedges";
-        assert_eq!(last_report(&texts(&[rearm])), None);
-        let nudge = "control: quiet 15 min on x-9, what blocks you? continue or emit <help>. [quiet-recovery:sid:work:nudge]";
-        assert_eq!(last_report(&texts(&[nudge])), None);
-        let skill = "<command-message>fno:target</command-message>\n<command-name>/fno:target</command-name>\nOn red CI emit <help class=\"stuck\" reason=\"ci\"> and stop.";
-        assert_eq!(last_report(&texts(&[skill])), None);
-        let tail = texts(&[skill, "RESULT: SUCCESS shipped"]);
-        assert_eq!(
-            last_report(&tail).as_deref(),
-            Some("RESULT: SUCCESS shipped"),
-            "the injected record drops; the worker's own RESULT reads"
-        );
-        let parked = "Held on a user look.\n`<watching reason=\"ci\" pr=\"4081\" timeout=\"15m\">`";
-        assert_eq!(
-            last_report(&texts(&[parked])).as_deref(),
-            Some("watching ci on PR 4081 (timeout 15m)")
-        );
-        assert_eq!(last_report(&texts(&["I end on <watching> tags."])), None);
-        let lead = json!({"role": "L2 x-team", "status_age_s": 1260.0});
-        let never = || -> Tail { panic!("a lead is never peeked") };
-        assert_eq!(
-            quiet_line(&lead, never),
-            "lead (L2 x-team), last active 21 min ago"
-        );
-        let worker = json!({"role": null, "status_age_s": 600.0});
-        let none = quiet_line(&worker, || Tail::Silent);
-        assert!(
-            !none.contains("READER FAILED") && none.ends_with("quiet 10 min"),
-            "{none}"
-        );
-        let failed = quiet_line(&worker, || Tail::Unreadable("transcript unreadable".into()));
-        assert_eq!(failed, "READER FAILED transcript unreadable");
-    }
-}
+#[path = "lead_answers_tests.rs"]
+mod tests;

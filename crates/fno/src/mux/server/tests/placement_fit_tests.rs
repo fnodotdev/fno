@@ -187,4 +187,45 @@ fn run_pane_refuses_fit_with_explicit_geometry() {
     }
 }
 
-// -- parser and wire shape (crate::mux_cli) --------------------------------
+// -- anchored-run landing (the pane-origin default's consuming side) -------
+
+#[test]
+fn an_anchored_run_splits_beside_the_anchor_in_the_anchors_squad() {
+    // AC4: an anchored run placed into the anchor's own squad splits
+    // beside the anchor; a dead anchor refuses unchanged. The dest
+    // fallback that gets a worktree-cwd run here lives in
+    // pane_run::resolve_run_dest_fallback.
+    let mut core = empty_core();
+    core.session
+        .add_squad(1, vec!["/a".into()], None, leaf_tab(10, 1));
+    let (sid, _tid, fell_back) = core
+        .place_with(
+            Some(1),
+            "/a",
+            9,
+            &PanePlacement {
+                at: Some(1),
+                split: Some(Dir::Right),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(sid, 1);
+    assert!(!fell_back);
+    assert_eq!(
+        tree::leaves(&core.session.squad(1).unwrap().tabs.first().unwrap().root),
+        vec![1, 9]
+    );
+    let err = core
+        .place_with(
+            Some(1),
+            "/a",
+            11,
+            &PanePlacement {
+                at: Some(42),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err.1.contains("anchor pane 42 is not in the target tab"));
+}

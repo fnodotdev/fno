@@ -833,13 +833,17 @@ fn warn_unmeasured_holders(ctx: &BoardCtx<'_>, warnings: &mut Vec<String>) {
 }
 
 fn undispatched_rows(inputs: &BoardInputs, scoping: &mut BoardScope<'_>) -> Vec<Value> {
-    // Undispatched: planned work with no claim, lead priorities only.
+    // Undispatched: planned work with no claim. The unscoped board keeps lead
+    // priorities only; a scoped lead beat reads every priority in its scope.
+    let unscoped = scoping.ids.is_none();
     if inputs.undispatched.is_ok() {
         inputs
             .undispatched
             .rows()
             .into_iter()
-            .filter(|node| LEAD_PRIORITIES.contains(&s_str(node, "priority").unwrap_or("")))
+            .filter(|node| {
+                !unscoped || LEAD_PRIORITIES.contains(&s_str(node, "priority").unwrap_or(""))
+            })
             .filter(|node| {
                 // A held node has a named question, not a missing dispatch
                 //; it renders under held, never here.
@@ -871,6 +875,7 @@ fn undispatched_rows(inputs: &BoardInputs, scoping: &mut BoardScope<'_>) -> Vec<
 
 fn unplanned_rows(ctx: &BoardCtx<'_>, scoping: &mut BoardScope<'_>) -> Vec<Value> {
     let inputs = ctx.inputs;
+    let unscoped = scoping.ids.is_none();
     // Unplanned: cold-dispatchable ideas off the ready list.
     let foreign_owned: HashSet<String> = inputs
         .foreign_owned
@@ -882,7 +887,9 @@ fn unplanned_rows(ctx: &BoardCtx<'_>, scoping: &mut BoardScope<'_>) -> Vec<Value
         .ready
         .rows()
         .into_iter()
-        .filter(|node| LEAD_PRIORITIES.contains(&s_str(node, "priority").unwrap_or("")))
+        .filter(|node| {
+            !unscoped || LEAD_PRIORITIES.contains(&s_str(node, "priority").unwrap_or(""))
+        })
         .filter(|node| {
             node.get("plan_path")
                 .map(|p| p.is_null() || p.as_str().map(|s| s.is_empty()).unwrap_or(false))
@@ -1411,7 +1418,12 @@ fn question_rows(outstanding: &Map<String, Value>) -> Vec<Value> {
                             .and_then(crate::numbers::label),
                         "question": r.get("question"),
                         "ts": r.get("ts"),
-                        "session_id": r.get("session_id")
+                        "session_id": r.get("session_id"),
+                        // Absent (null here) once the question is due: the
+                        // notify_watch due lane reads exactly this stamp,
+                        // so a snoozed or pre-deadline question never
+                        // re-fires it.
+                        "quiet": s_str(r, "quiet")
                     })
                 })
                 .collect()
@@ -2044,244 +2056,5 @@ fn board_json(queues: &[Queue], mut warnings: Vec<String>) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A minimal board: every source reads empty except the two PR streams.
-    /// Scope narrowed to `x-in` so the cross-territory PR exercises AC8.
-    fn pr_board_inputs(prs: Value, pr_nodes: Value) -> BoardInputs {
-        let empty = SourceRead::ok(json!([]));
-        BoardInputs {
-            ready: empty.clone(),
-            claims: empty.clone(),
-            claimed_nodes: empty.clone(),
-            holder_activity: HashMap::new(),
-            drivers: SourceRead::ok(json!([])),
-            holder_activity_error: None,
-            holder_activity_starved: false,
-            prs: SourceRead::ok(prs),
-            pr_nodes: SourceRead::ok(pr_nodes),
-            pr_gates: SourceRead::ok(json!([])),
-            outstanding: empty.clone(),
-            needs: empty.clone(),
-            tasks: empty.clone(),
-            repo_root: String::new(),
-            lane: empty.clone(),
-            undispatched: SourceRead::ok(json!([])),
-            blocked_child: empty.clone(),
-            stranded: SourceRead::ok(json!([])),
-            worked: empty,
-            entries: None,
-            held: Default::default(),
-            warnings: Vec::new(),
-            autonomous_merge: true,
-            scope_ids: Some(HashSet::from(["x-in".to_string()])),
-            role_scope: Some("x-in".to_string()),
-            foreign_owned: SourceRead::ok(json!([])),
-        }
-    }
-
-    fn queue_rows(board: &Value, name: &str) -> Vec<Value> {
-        board["queues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|q| q["name"] == name)
-            .map(|q| q["rows"].as_array().unwrap().clone())
-            .unwrap_or_default()
-    }
-
-    #[test]
-    fn a_cross_territory_mergeable_pr_stays_visible_as_out_of_scope() {
-        let inputs = pr_board_inputs(
-            json!([
-                {"number": 101, "title": "in-scope PR"},
-                {"number": 202, "title": "cross-territory review nomination"},
-            ]),
-            json!([
-                {"id": "x-in", "pr_number": 101},
-                {"id": "x-out", "pr_number": 202},
-            ]),
-        );
-
-        let board = build_board(&inputs);
-
-        // AC7: the scoped lead's actionable mergeable queue holds only its own PR.
-        let mergeable = queue_rows(&board, "mergeable_pr");
-        assert_eq!(mergeable.len(), 1);
-        assert_eq!(mergeable[0]["number"], 101);
-        // AC8: the nomination is demoted, never hidden - the row stays
-        // visible with its queue and id, so the review lane can reach it.
-        let out = queue_rows(&board, "out_of_scope");
-        assert!(
-            out.iter()
-                .any(|r| r["id"] == "x-out" && r["queue"] == "mergeable_pr"),
-            "cross-territory nomination vanished from the board: {out:?}"
-        );
-    }
-
-    #[test]
-    fn a_review_hold_renders_its_blockers_and_reads_not_actionable() {
-        // the listing called the PR green and mergeable; the gate
-        // holds it. The row stays visible, names its blockers, and the
-        // termination reader gets no next-action from it.
-        let mut inputs = pr_board_inputs(
-            json!([
-                {"number": 1709, "title": "green but held"},
-            ]),
-            json!([{"id": "x-in", "pr_number": 1709}]),
-        );
-        inputs.pr_gates = SourceRead::ok(json!([
-            {"number": 1709, "ready": false,
-             "ready_blockers": ["review_in_flight", "review_coverage_uncovered"]},
-        ]));
-
-        let board = build_board(&inputs);
-
-        let mergeable = queue_rows(&board, "mergeable_pr");
-        assert_eq!(
-            mergeable.len(),
-            1,
-            "the row must stay visible: {mergeable:?}"
-        );
-        assert_eq!(mergeable[0]["ready"], json!(false));
-        assert_eq!(
-            mergeable[0]["ready_blockers"],
-            json!(["review_in_flight", "review_coverage_uncovered"])
-        );
-        assert_eq!(mergeable[0]["actionable"], json!(false));
-        let q = board["queues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|q| q["name"] == "mergeable_pr")
-            .unwrap();
-        assert_eq!(
-            q["count"],
-            json!(0),
-            "not-ready rows are not actionable: {q}"
-        );
-    }
-
-    fn active_probe(token: &str) -> (String, crate::truth_probe::TruthProbe) {
-        (
-            token.to_string(),
-            crate::truth_probe::TruthProbe {
-                state: "working".to_string(),
-                provider_refusal: None,
-                harness_title: None,
-                reachability: Some("reachable".to_string()),
-                basis: Some("transcript".to_string()),
-                last_activity_age_s: Some(30.0),
-                last_activity_basis: None,
-                last_event_at: None,
-                last_message: None,
-                observed_model: Value::Null,
-            },
-        )
-    }
-
-    #[test]
-    fn undriven_pr_counts_a_driver_on_a_node_that_binds_the_pr() {
-        // AC7-HP first half: node A holds open PR P with no driver of its
-        // own; node B binds P through additional_prs and has a live driver.
-        // The PR has a driver, so A is not listed.
-        let mut inputs = pr_board_inputs(
-            json!([]),
-            json!([
-                {"id": "x-aaaa", "priority": "p1", "status": "in_progress",
-                 "title": "driven through a bound node", "pr_number": 2187},
-                {"id": "x-bbbb", "priority": "p2", "status": "in_progress",
-                 "title": "the bound driver's node",
-                 "additional_prs": [{"number": 2187, "url": "https://example.com/pr/2187"}]},
-            ]),
-        );
-        inputs.scope_ids = None;
-        inputs.role_scope = None;
-        inputs.entries = Some(Arc::new(vec![
-            json!({
-                "id": "x-aaaa", "status": "in_progress", "pr_number": 2187,
-            }),
-            json!({
-                "id": "x-bbbb", "status": "in_progress",
-                "additional_prs": [{"number": 2187, "url": "https://example.com/pr/2187"}],
-            }),
-        ]));
-        inputs.drivers = SourceRead::ok(json!([
-            {"name": "t-x-bbbb-worker", "node": "x-bbbb", "token": "uuid-bbbb"},
-        ]));
-        let (token, probe) = active_probe("uuid-bbbb");
-        inputs.holder_activity.insert(token, probe);
-        let board = build_board(&inputs);
-        let rows = queue_rows(&board, "undriven_pr");
-        assert!(
-            rows.iter().all(|r| r["id"] != "x-aaaa"),
-            "a PR driven through a bound node was named undriven: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn an_unread_gate_is_never_filed_as_undriven() {
-        // AC8-HP: no gate row leaves `ready` null, which is no
-        // evidence of a driverless PR. The PR stays visible under
-        // mergeable_pr and out of undriven_pr.
-        let inputs = pr_board_inputs(
-            json!([
-                {"number": 1712, "title": "gate never answered"},
-            ]),
-            json!([{"id": "x-in", "pr_number": 1712}]),
-        );
-
-        let board = build_board(&inputs);
-
-        let mergeable = queue_rows(&board, "mergeable_pr");
-        assert_eq!(mergeable.len(), 1, "the row stays visible: {mergeable:?}");
-        assert_eq!(mergeable[0]["ready"], Value::Null);
-        let undriven = queue_rows(&board, "undriven_pr");
-        assert!(
-            undriven.iter().all(|r| r["id"] != "x-in"),
-            "an unread gate was filed as undriven: {undriven:?}"
-        );
-    }
-
-    #[test]
-    fn an_open_prove_it_fail_becomes_a_failed_verdict_queue_row() {
-        let outstanding = json!({
-            "verdicts": {"total": 1, "error": null, "items": [{
-                "node": "x-aaaa",
-                "report": "/plans/a.md.artifacts/coverage/REPORT.md",
-                "verdict": "FAIL",
-                "claim": "the probe rejects incomplete evidence",
-                "status": "done",
-                "mtime": "2026-09-08T20:56:56Z",
-            }]}
-        });
-        let rows = verdict_rows_from(&outstanding);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["node"], "x-aaaa");
-        let q = queue(
-            "failed_verdict",
-            "src".to_string(),
-            &SourceRead::ok(outstanding),
-            rows,
-            true,
-            String::new(),
-            "fno inbox outstanding",
-            None,
-        );
-        assert_eq!(q.count, 1);
-        assert_eq!(queue_json(&q)["count"], 1);
-        // No open rows, no queue row: silence is the steady state.
-        assert!(verdict_rows_from(&json!({})).is_empty());
-        assert!(verdict_rows_from(&json!({"verdicts": {"items": []}})).is_empty());
-    }
-
-    #[test]
-    fn blocked_rows_err_on_a_broken_store() {
-        // AC4-ERR
-        let dir = tempfile::tempdir().unwrap();
-        let journal = dir.path().join("events.jsonl");
-        std::fs::write(dir.path().join("events.db"), b"not a database").unwrap();
-        assert!(read_blocked_rows(&journal).is_err());
-    }
-}
+#[path = "queues_tests.rs"]
+mod tests;

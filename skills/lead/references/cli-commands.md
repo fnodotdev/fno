@@ -64,11 +64,11 @@ Every axis is already config-sourced. `agents.defaults.*` fills a bare spawn (ro
 
 | You are trying to | The trap |
 |---|---|
-| Name the vendor | `--model` alone never does. It is exact passthrough to the harness's own CLI. `--route zai/glm-5.3` names the vendor. `-P/--provider` is retired on spawn and exits 2. `--route` fails closed on an unknown vendor or a missing key, and is claude-only. |
+| Name the vendor | `--model` alone never does. It is exact passthrough to the harness's own CLI. `--route zai/glm-5.3` names the vendor. `-P/--provider` is retired on spawn and exits 2. `--route` fails closed on an unknown vendor or a missing key. It runs on claude, and on codex with `--as headless`. |
 | Name the CLI binary | That is `-H/--harness`. `-P` is not it, and `-H` no longer means headless. |
 | Fire a one-shot | `-p` off spawn is a refusal, not a synonym. `--as headless` or `--once` is the one-shot. |
 | Escape an inherited tier remap | `ANTHROPIC_DEFAULT_SONNET_MODEL` and its siblings remap a tier for the whole inherited environment, so a `sonnet` spawn can land on another vendor's model. `env -u` escapes. Pinned by `cli/tests/unit/test_model_routing.py`. |
-| Spawn through a crippled daemon | `--as thread` needs no mux pane, so it survives an EMFILE-crippled daemon; The retired `bg` spelling refuses with a redirect to `thread`. The supported provider lanes are defined in `docs/architecture/thread-lanes.md`. |
+| Spawn through a crippled daemon | `--as thread` needs no mux pane, so it survives an EMFILE-crippled daemon; The retired `bg` spelling refuses with a redirect to `thread`. The supported provider lanes are defined in [thread-lanes.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/thread-lanes.md). |
 
 The prompt prefix is per harness: claude `/fno:target`, codex `$fno:target`, opencode prose only, with no slash surface. On codex the `$fno:` token does not reliably expand. An audit of one night's spawns (`scripts/diagnostics/codex-skill-load-audit.py`, 2026-08-18) found the harness `<skill>` injection in 4 of 15 wrapped prompts. The worker's own first-action read of the deployed SKILL.md carried most of the rest. Three of 15 never loaded it. Spawn the skill invocation as the prompt, never prose wrapping it.
 
@@ -176,7 +176,9 @@ Draft to a file and run `fno doctor lint style --stdin < file` before sending. T
 
 A ruling that conditions a merge needs more than a note. A note reaches the worker. Only the hold reaches the merge gate. A hold set before dispatch never refuses the worker's start. `fno do target start` prints the hold and proceeds. Only a merge door reads the block again. `fno do target check` still refuses, because held nodes are not dispatchable. Set it through the authorized-merge payload field: `printf '{"op":"hold-set","node":"<id>","reason":"<condition>","release_when":"<proof>","set_by":"<role>"}' | fno-agent authorized-merge`. The worker or the role lifts it with `printf '{"op":"hold-release","node":"<id>","evidence":"<proof>"}' | fno-agent authorized-merge`.
 
-Read decision D3173 before setting any hold (the ruling and its surfaces: docs/architecture/pr-status-verdict.md). Queued CI never reads ready:false: pending checks are a warning, never a blocker. A hold set to block a merge on still-running checks contradicts the ruling. A hold states a real condition with a `release_when` proof.
+The gate receipts that refuse an already-held node cite this release payload verbatim, so the refusal text is the command. The read twin is `printf '{"op":"hold-verdict","node":"<id>"}' | fno-agent authorized-merge`, which lifts nothing.
+
+Read decision D3173 before setting any hold (the ruling and its surfaces: [pr-status-verdict.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pr-status-verdict.md)). Queued CI never reads ready:false: pending checks are a warning, never a blocker. A hold set to block a merge on still-running checks contradicts the ruling. A hold states a real condition with a `release_when` proof.
 
 ## Incident claims
 

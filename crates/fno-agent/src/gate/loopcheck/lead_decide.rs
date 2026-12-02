@@ -785,91 +785,13 @@ fn stale_doc_block(
 }
 
 #[cfg(test)]
-mod stale_team_doc_tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn lead_decide_holds_the_drain_reserve_on_entry() {
-        // The Team route enters the lead path under a fire stamped reserve 0
-        // (the entry stamp is driver-blind now). The hold on the first line
-        // is what arms the drain slice on BOTH lead routes; a missing
-        // manifest lets the call return at its first read with the hold
-        // already landed.
-        let dir = tempfile::tempdir().unwrap();
-        let parsed = LoopCheckArgs {
-            state_path: dir.path().join("no-such-lead.md"),
-            transcript_path: dir.path().join("t.jsonl"),
-            cwd: dir.path().to_path_buf(),
-            global_settings_path: None,
-            events_path: Some(dir.path().join("events.jsonl")),
-            global_events_path: Some(dir.path().join("global-events.jsonl")),
-            settings_path: None,
-            ledger_path: None,
-            gh_budget_ledger: None,
-            now_override: None,
-            gh_bin: "/nonexistent-gh".into(),
-            git_bin: "/nonexistent-git".into(),
-            author_harness_override: Some("none".into()),
-            hook_input_stdin: false,
-            driver: "target".into(),
-            fno_bin: "/nonexistent-fno".into(),
-            read_timeout_ms: None,
-            harness: None,
-            harness_session: None,
-        };
-        super::stopgate_stamp_fire(0, std::time::Instant::now() + Duration::from_secs(50), 0);
-        let (code, out) = lead_decide(&parsed, None);
-        assert_eq!(code, 0);
-        assert!(out.contains("no lead manifest"), "{out}");
-        // The reserve is armed despite the driver-blind stamp: pre-drain
-        // reads clamp to remaining-minus-reserve (34s) under the 30s read
-        // ceiling, so 30s stands; the drain reads the full remaining.
-        let pre_drain = super::stopgate_read_timeout();
-        assert!(
-            pre_drain <= Duration::from_secs(30) && pre_drain >= Duration::from_secs(29),
-            "{pre_drain:?}"
-        );
-        let drain = super::stopgate_drain_timeout();
-        assert!(
-            drain <= Duration::from_secs(50) && drain >= Duration::from_secs(49),
-            "{drain:?}"
-        );
-    }
-}
+#[path = "stale_team_doc_tests.rs"]
+mod stale_team_doc_tests;
 
 #[cfg(test)]
-mod provider_goal_pause_tests {
-    use super::should_pause_codex_goal;
-
-    #[test]
-    fn unreadable_drain_never_enters_the_codex_quiet_park() {
-        assert!(should_pause_codex_goal(Some("codex"), true));
-        assert!(!should_pause_codex_goal(Some("codex"), false));
-        assert!(!should_pause_codex_goal(Some("claude"), true));
-    }
-}
+#[path = "provider_goal_pause_tests.rs"]
+mod provider_goal_pause_tests;
 
 #[cfg(test)]
-mod org_board_message_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_final_block_names_queues_that_were_not_read() {
-        let board = crate::lead_termination::parse_org_board_value(&json!({
-            "actionable": 3,
-            "queues": [
-                {"name": "unplanned", "status": "unreadable", "actionable": true,
-                 "error": "truth probe timed out", "rows": []},
-                {"name": "mergeable_pr", "status": "ok", "actionable": true,
-                 "rows": [{"number": 2398}]},
-            ],
-        }))
-        .unwrap();
-        assert_eq!(
-            org_board_block_message(&board),
-            "3 actionable; next: mergeable_pr:2398; not read: unplanned is unreadable: truth probe timed out"
-        );
-    }
-}
+#[path = "org_board_message_tests.rs"]
+mod org_board_message_tests;

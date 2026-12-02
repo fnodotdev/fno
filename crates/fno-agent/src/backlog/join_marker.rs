@@ -39,13 +39,48 @@ pub fn is_joined(root: &Path, harness: &str, session_id: &str) -> bool {
     marker_path(root, harness, session_id).is_some_and(|p| p.exists())
 }
 
-pub(crate) fn write_marker(root: &Path, harness: &str, session_id: &str) -> Result<(), String> {
+pub(crate) fn write_marker(
+    root: &Path,
+    harness: &str,
+    session_id: &str,
+    trigger: &str,
+) -> Result<(), String> {
     let path = marker_path(root, harness, session_id)
         .ok_or_else(|| format!("not a session id: {session_id:?}"))?;
+    if path.exists() {
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        // Escalation-only: a law trigger may overwrite a non-law word; every
+        // other rewrite is a no-op, so a later bare command never strips a
+        // session's adoption evidence.
+        if !(!trigger_is_law(existing.trim()) && trigger_is_law(trigger)) {
+            return Ok(());
+        }
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("marker dir: {e}"))?;
     }
-    std::fs::write(&path, b"").map_err(|e| format!("marker write: {e}"))
+    std::fs::write(&path, trigger).map_err(|e| format!("marker write: {e}"))
+}
+
+/// The trigger word a join stamps: `spawn` (birth), `fno-me` (the register
+/// act), `skill:<name>` / `prompt:<name>` (a deliberate fno carrier naming a
+/// skill), or `command` (a bare fno CLI call). Only the law words adopt:
+/// user law D2402 names a /fno: skill other than using-fno, or /fno:fno-me.
+fn trigger_is_law(word: &str) -> bool {
+    match word.split_once(':') {
+        Some(("skill" | "prompt", name)) => !name.is_empty() && name != "using-fno",
+        _ => matches!(word, "spawn" | "fno-me"),
+    }
+}
+
+/// The law-D2402 read: `Some(trigger word)` only when the session's marker
+/// carries a word whose cause adopts - a /fno: skill other than using-fno, a
+/// prompt naming one, /fno:fno-me, or spawn birth. Absent, legacy-empty and
+/// `command` markers answer None: an unknown cause is not a law cause.
+pub fn adoption_trigger(root: &Path, harness: &str, session_id: &str) -> Option<String> {
+    let path = marker_path(root, harness, session_id)?;
+    let word = std::fs::read_to_string(path).ok()?.trim().to_string();
+    trigger_is_law(&word).then_some(word)
 }
 
 fn env_set(key: &str) -> bool {
@@ -61,8 +96,17 @@ pub enum JoinOutcome {
 }
 
 /// The join act: the register `/fno:fno-me` runs, then the marker. Refuses in
-/// hook context. A second join changes nothing.
-pub fn join(root: &Path, harness: &str, session_id: &str) -> Result<JoinOutcome, String> {
+/// hook context. The mail-hold register rides only a law trigger (user law
+/// D2402): a bare-command or using-fno join writes the marker and mints no
+/// row, so a discussion session never holds a worker slot. A law trigger
+/// over a non-law marker escalates it, and that escalation is the moment a
+/// session whose first fno contact was a bare command adopts.
+pub fn join(
+    root: &Path,
+    harness: &str,
+    session_id: &str,
+    trigger: &str,
+) -> Result<JoinOutcome, String> {
     if env_set(HOOK_CONTEXT_ENV) {
         return Err(format!(
             "{HOOK_CONTEXT_ENV} is set: a hook's fno call never joins its session"
@@ -70,16 +114,23 @@ pub fn join(root: &Path, harness: &str, session_id: &str) -> Result<JoinOutcome,
     }
     marker_path(root, harness, session_id)
         .ok_or_else(|| format!("not a session id: {session_id:?}"))?;
-    if is_joined(root, harness, session_id) {
+    let law = trigger_is_law(trigger);
+    let existing_is_law = marker_path(root, harness, session_id)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| trigger_is_law(s.trim()))
+        .unwrap_or(false);
+    if is_joined(root, harness, session_id) && (!law || existing_is_law) {
         return Ok(JoinOutcome::AlreadyJoined);
     }
-    if env_set("FNO_AGENT_SELF") {
-        write_marker(root, harness, session_id)?;
-        return Ok(JoinOutcome::SpawnedWorker);
+    if law && !env_set("FNO_AGENT_SELF") {
+        crate::mail_cli::hold::register_existing_session(harness, session_id)?;
     }
-    crate::mail_cli::hold::register_existing_session(harness, session_id)?;
-    write_marker(root, harness, session_id)?;
-    Ok(JoinOutcome::Joined)
+    write_marker(root, harness, session_id, trigger)?;
+    Ok(if env_set("FNO_AGENT_SELF") {
+        JoinOutcome::SpawnedWorker
+    } else {
+        JoinOutcome::Joined
+    })
 }
 
 /// Whether ANY session on this machine has joined fno: one joined marker
@@ -125,13 +176,39 @@ pub fn preamble_due(
     )
 }
 
+/// The `--preamble-due` answer. A carrier that fires exactly at a compaction
+/// says so with `compacted`: opencode, pi and agy transcripts carry no
+/// boundary shape the stamp could read, so any joined session is due there.
+pub fn preamble_due_now(
+    root: &Path,
+    harness: &str,
+    session_id: &str,
+    transcript: Option<&Path>,
+    mark: bool,
+    compacted: bool,
+) -> bool {
+    if !compacted {
+        return preamble_due(root, harness, session_id, transcript, mark);
+    }
+    let joined = is_joined(root, harness, session_id) || env_set("FNO_AGENT_SELF");
+    if joined && mark {
+        preamble_due(root, harness, session_id, transcript, true);
+    }
+    joined
+}
+
 // ---------------------------------------------------------------------------
 // `fno-agent report --kind join --harness <h> --session-id <id>
-//      [--check] [--preamble-due [--mark] [--compacted] [--transcript <path>]]`
+//      [--trigger <word>] [--check] [--preamble-due [--mark] [--compacted]
+//      [--transcript <path>]]`
 //
-// Without --check it joins (refused in hook context, exit 3). --preamble-due
-// prints `due` when the preamble is due, nothing otherwise; with --compacted
-// it is due for any joined session. Rides the report
+// Without --check it joins (refused in hook context, exit 3). --trigger names
+// the join cause the carrier knows: `command` (the default, a bare fno call),
+// `spawn`, `fno-me`, `skill:<name>`, `prompt:<name>`. The word is the law
+// read's only input, so an old carrier pairing with a new binary stamps the
+// non-adopting default: degraded posture is never over-adoption.
+// --preamble-due prints `due` when the preamble is due, nothing otherwise;
+// with --compacted it is due for any joined session. Rides the report
 // action so no command is added.
 // ---------------------------------------------------------------------------
 
@@ -139,6 +216,7 @@ pub fn run_join(args: &[String], home: &AgentsHome) -> i32 {
     let mut harness: Option<String> = None;
     let mut session: Option<String> = None;
     let mut transcript: Option<PathBuf> = None;
+    let mut trigger = "command".to_string();
     let (mut check, mut due, mut mark, mut compacted) = (false, false, false, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -150,6 +228,16 @@ pub fn run_join(args: &[String], home: &AgentsHome) -> i32 {
                     Some(v) => transcript = Some(PathBuf::from(v)),
                     None => {
                         eprintln!("report --kind join: --transcript needs a value");
+                        return 2;
+                    }
+                }
+                continue;
+            }
+            "--trigger" => {
+                match it.next() {
+                    Some(v) => trigger = v.clone(),
+                    None => {
+                        eprintln!("report --kind join: --trigger needs a value");
                         return 2;
                     }
                 }
@@ -190,7 +278,7 @@ pub fn run_join(args: &[String], home: &AgentsHome) -> i32 {
     };
     let root = home.root();
     if !check {
-        match join(root, &harness, &session) {
+        match join(root, &harness, &session, &trigger) {
             Ok(JoinOutcome::Joined) => eprintln!(
                 "fno: this {harness} session joined fno; skills/using-fno/SKILL.md names both surfaces"
             ),
@@ -203,17 +291,14 @@ pub fn run_join(args: &[String], home: &AgentsHome) -> i32 {
             }
         }
     }
-    // A carrier that fires exactly at a compaction says so: opencode, pi and
-    // agy transcripts carry no boundary shape the stamp could read.
-    let due_now = if compacted {
-        let joined = is_joined(root, &harness, &session) || env_set("FNO_AGENT_SELF");
-        if joined && mark {
-            preamble_due(root, &harness, &session, transcript.as_deref(), true);
-        }
-        joined
-    } else {
-        preamble_due(root, &harness, &session, transcript.as_deref(), mark)
-    };
+    let due_now = preamble_due_now(
+        root,
+        &harness,
+        &session,
+        transcript.as_deref(),
+        mark,
+        compacted,
+    );
     if due && due_now {
         println!("due");
     }
@@ -221,148 +306,5 @@ pub fn run_join(args: &[String], home: &AgentsHome) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rows_for(session: &str) -> usize {
-        crate::state::try_load_registry(&AgentsHome::shared_registry_json())
-            .ok()
-            .flatten()
-            .map(|r| {
-                r.entries
-                    .iter()
-                    .filter(|e| e.harness_session_id.as_deref() == Some(session))
-                    .count()
-            })
-            .unwrap_or(0)
-    }
-
-    struct EnvClear(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl EnvClear {
-        fn new(keys: &[&'static str]) -> Self {
-            let saved = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
-            for k in keys {
-                std::env::remove_var(k);
-            }
-            Self(saved)
-        }
-    }
-    impl Drop for EnvClear {
-        fn drop(&mut self) {
-            for (k, v) in &self.0 {
-                match v {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn session_join_writes_one_row_and_marker_and_refuses_hook_context() {
-        let _root = crate::paths::DeclaredRoot::declare("session-join");
-        let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
-        let home = AgentsHome::from_env();
-        std::fs::create_dir_all(home.root()).unwrap();
-        let sid = "0f1e2d3c-aaaa-bbbb-cccc-000000000001";
-
-        // AC2: a hook's call writes nothing.
-        std::env::set_var(HOOK_CONTEXT_ENV, "1");
-        assert!(join(home.root(), "claude", sid).is_err());
-        assert!(!is_joined(home.root(), "claude", sid));
-        assert_eq!(rows_for(sid), 0);
-        std::env::remove_var(HOOK_CONTEXT_ENV);
-
-        // AC1: one row and the marker; a second join changes nothing.
-        assert_eq!(join(home.root(), "claude", sid), Ok(JoinOutcome::Joined));
-        assert!(is_joined(home.root(), "claude", sid));
-        assert_eq!(rows_for(sid), 1);
-        // A join is not a hold: the row carries no bus-only stamp, and it
-        // has a birth date the orphan sweep can age.
-        let row = crate::state::load_registry(&AgentsHome::shared_registry_json())
-            .unwrap()
-            .entries
-            .into_iter()
-            .find(|e| e.harness_session_id.as_deref() == Some(sid))
-            .unwrap();
-        assert_eq!(row.delivery_policy, None);
-        assert!(!row.created_at.is_empty());
-        assert_eq!(
-            join(home.root(), "claude", sid),
-            Ok(JoinOutcome::AlreadyJoined)
-        );
-        assert_eq!(rows_for(sid), 1);
-
-        assert!(marker_path(home.root(), "claude", "../x").is_none());
-    }
-
-    #[test]
-    fn session_join_gates_the_preamble() {
-        let _root = crate::paths::DeclaredRoot::declare("session-join-due");
-        let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
-        let home = AgentsHome::from_env();
-        let root = home.root();
-        let sid = "s-due";
-        let dir = std::env::temp_dir().join(format!("sj-due-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let boundary = |epoch: i64| {
-            let ts = chrono::DateTime::from_timestamp(epoch, 0)
-                .unwrap()
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let p = dir.join(format!("t-{epoch}.jsonl"));
-            std::fs::write(
-                &p,
-                format!("{{\"type\":\"summary\",\"subtype\":\"compact_boundary\",\"timestamp\":\"{ts}\"}}\n"),
-            )
-            .unwrap();
-            p
-        };
-        let t1 = boundary(1_000);
-
-        // AC4: an unjoined session reads due only while NO session on the
-        // machine has joined (the fresh-install window); one joined marker
-        // anywhere closes it. All three asserts read only: the window must
-        // not stamp, so AC3's joined flow below stamps fresh at its own
-        // first call.
-        assert!(preamble_due(root, "codex", sid, Some(&t1), false));
-        assert!(preamble_due(root, "codex", sid, Some(&t1), false));
-        write_marker(root, "claude", "s-window-closer").unwrap();
-        assert!(!preamble_due(root, "codex", sid, Some(&t1), false));
-
-        // AC3: joined, taught once, due once more after a newer boundary.
-        write_marker(root, "codex", sid).unwrap();
-        assert!(preamble_due(root, "codex", sid, Some(&t1), true));
-        assert!(!preamble_due(root, "codex", sid, Some(&t1), true));
-        let t2 = boundary(2_000);
-        assert!(preamble_due(root, "codex", sid, Some(&t2), true));
-        assert!(!preamble_due(root, "codex", sid, Some(&t2), true));
-
-        // The mail lesson keeps its own stamp.
-        assert!(crate::mail_teach::teach_if_due_at(
-            root,
-            sid,
-            Some(&t2),
-            None,
-            false
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fresh_install_reads_due_until_any_join() {
-        let _root = crate::paths::DeclaredRoot::declare("fresh-window");
-        let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
-        let home = AgentsHome::from_env();
-        let root = home.root();
-
-        // No sessions tree at all: the install window is open and an
-        // unjoined session reads due.
-        assert!(!any_joined(root));
-        assert!(preamble_due(root, "claude", "fresh-1", None, false));
-
-        // A joined marker for ANY harness closes the window for everyone.
-        write_marker(root, "codex", "first-join").unwrap();
-        assert!(any_joined(root));
-        assert!(!preamble_due(root, "claude", "fresh-2", None, false));
-    }
-}
+#[path = "join_marker_tests.rs"]
+mod tests;

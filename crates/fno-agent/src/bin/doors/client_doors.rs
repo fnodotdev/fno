@@ -869,6 +869,11 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
         return Some(fno_agent::operator_notice::run_notify_watch_command(rest));
     }
 
+    // `journal-text`: the typed events reader for shell callers (init's
+    // delegated-event match). Reads the store, never the raw journal.
+    if command == "journal-text" {
+        return Some(fno_agent::runtime::journal_text_cli::run_journal_text(rest));
+    }
     // `verify-evidence`: Rust port of scripts/lib/verify-event-evidence.sh
     // (see verify_evidence.rs doc). Direct dispatch.
     if command == "verify-evidence" {
@@ -1102,6 +1107,12 @@ async fn daemon_lifecycle_doors(command: &str, args: &[String]) -> Option<i32> {
                 return Some(2);
             }
         };
+        if let Some(reason) = parsed.hold.as_deref() {
+            return Some(fno_agent::restart_run::run_hold(reason, parsed.json.json).await);
+        }
+        if parsed.release {
+            return Some(fno_agent::restart_run::run_release(parsed.json.json).await);
+        }
         if parsed.keepers_only {
             return Some(fno_agent::restart_run::run_keepers_only(parsed.json.json).await);
         }

@@ -61,6 +61,52 @@ fn receipt_channel_wins_only_over_the_cwd_derived_pin() {
 }
 
 #[test]
+fn readiness_takes_the_release_world_exactly_where_run_does() {
+    use crate::release_install::InstallChannel;
+    let checkout = serde_json::json!({"origin": "checkout", "decision": "ok", "eligibility": "ok"});
+    let no_source = serde_json::json!({"decision": "refuse", "eligibility": "no_source"});
+    let explicit = serde_json::json!({"origin": "explicit", "decision": "ok", "eligibility": "ok"});
+    // The reported bug: a binary install run inside a checkout is release-world
+    // even with the rev marker present, so no source-pin rows or behind distance.
+    assert!(release_world(
+        &InstallChannel::Binary,
+        Some(&checkout),
+        Some("abc123")
+    ));
+    assert!(release_world(
+        &InstallChannel::Binary,
+        Some(&no_source),
+        None
+    ));
+    // Deliberate source input keeps the source world.
+    assert!(!release_world(
+        &InstallChannel::Binary,
+        Some(&explicit),
+        Some("abc123")
+    ));
+    // An unresolved pin keeps the source-world degradation rows.
+    assert!(!release_world(&InstallChannel::Binary, None, None));
+    // An install `run` refuses is never reported as release.
+    assert!(!release_world(
+        &InstallChannel::Other,
+        Some(&no_source),
+        None
+    ));
+}
+
+#[test]
+fn release_guidance_names_the_release_command_never_a_source_pin() {
+    let g = release_guidance("0.0.17", 2, true);
+    assert_eq!(
+        g,
+        "release install 0.0.17 - `fno update` installs the newest release; the check does not touch 2 live shell(s)"
+    );
+    assert!(!g.contains("source"), "{g}");
+    assert!(!g.contains("WIRE BUMP"), "{g}");
+    assert!(release_guidance("0.0.17", 0, false).contains("an unknown number of live shells"));
+}
+
+#[test]
 fn parse_args_reads_every_flag() {
     let f = parse_args(&os(&[
         "--source",

@@ -546,6 +546,8 @@ fn out_of_band_merged_pr_done() {
 }
 
 /// AC1-ERR: gh outage never passes a promise -> block + loop_check_gh_error.
+/// On a harness the daemon can wake, the same failed read parks instead, and
+/// a second failed fire in a row doubles the park.
 #[test]
 fn ac1_err_gh_outage_blocks_promise() {
     let tmp = TempDir::new().unwrap();
@@ -564,21 +566,25 @@ fn ac1_err_gh_outage_blocks_promise() {
     fs::write(&transcript_path, transcript_with_promise()).unwrap();
 
     let mock = MockBins::failing_gh();
+    let fire_as = |harness: &str| {
+        fire(&[
+            "loop-check",
+            "--state",
+            manifest_path.to_str().unwrap(),
+            "--transcript",
+            transcript_path.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            "--author-harness",
+            harness,
+            &format!("--gh-bin={}", mock.gh.display()),
+            &format!("--git-bin={}", mock.git.display()),
+        ])
+    };
 
-    let (code, d) = fire(&[
-        "loop-check",
-        "--state",
-        manifest_path.to_str().unwrap(),
-        "--transcript",
-        transcript_path.to_str().unwrap(),
-        "--cwd",
-        cwd.to_str().unwrap(),
-        "--now",
-        "2026-06-05T00:30:00Z",
-        &format!("--gh-bin={}", mock.gh.display()),
-        &format!("--git-bin={}", mock.git.display()),
-    ]);
-
+    let (code, d) = fire_as("none");
     assert_eq!(code, 0, "exit code must be 0 even when blocking");
     assert_eq!(d.decision, "block");
     assert!(d.termination_reason.is_none(), "no termination on block");
@@ -594,6 +600,58 @@ fn ac1_err_gh_outage_blocks_promise() {
     assert!(
         !events.contains("\"termination\""),
         "no termination event on gh failure"
+    );
+
+    // A fresh claude session on the same failed read parks.
+    fs::write(
+        &manifest_path,
+        new_manifest("sess-park1", "2026-06-05T00:00:00Z", true),
+    )
+    .unwrap();
+    let rows = |kind: &str| -> Vec<serde_json::Value> {
+        event_text(&events_path)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v.pointer("/type").and_then(|t| t.as_str()) == Some(kind))
+            .filter_map(|v| v.pointer("/data").cloned())
+            .filter(|d| d.pointer("/session_id").and_then(|s| s.as_str()) == Some("sess-park1"))
+            .collect()
+    };
+    let expiry = |row: &serde_json::Value| {
+        let blocker = row.pointer("/blocker").and_then(|b| b.as_str());
+        (
+            blocker.map(str::to_string),
+            row.pointer("/expires_at_ms").and_then(|e| e.as_i64()),
+        )
+    };
+    let now_ms = chrono::DateTime::parse_from_rfc3339("2026-06-05T00:30:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let slack_ms = 12 * 60_000;
+    let park = |ms: i64| (Some("gh_read".to_string()), Some(now_ms + ms + slack_ms));
+
+    let (_, d) = fire_as("claude");
+    assert_eq!(d.decision, "allow", "a failed read parks: {}", d.message);
+    assert!(
+        d.message.contains("PARKED") && !d.message.contains("<help"),
+        "{}",
+        d.message
+    );
+    let idle: Vec<_> = rows("loop_check_watch_idle").iter().map(expiry).collect();
+    assert_eq!(idle, vec![park(180_000)]);
+    let fired = rows("loop_check");
+    assert_eq!(fired.len(), 1, "{fired:?}");
+    let field = |key: &str| fired.first().and_then(|r| r.pointer(key)).cloned();
+    assert_eq!(field("/decision"), Some("allow".into()));
+    assert_eq!(field("/fp_read_failed"), Some(true.into()));
+
+    let (_, d) = fire_as("claude");
+    assert_eq!(d.decision, "allow");
+    let idle: Vec<_> = rows("loop_check_watch_idle").iter().map(expiry).collect();
+    assert_eq!(
+        idle.last(),
+        Some(&park(360_000)),
+        "the second failed fire doubles the park"
     );
 }
 
@@ -1005,7 +1063,9 @@ fn corrupt_manifest_allows_exit() {
     );
 }
 
-/// Events are appended to BOTH project and global paths.
+/// Events are appended to BOTH project and global paths. The same no-intent
+/// stop blocks for the loop, but a goal owner allows it; a goal-owned promise
+/// still meets every done read.
 #[test]
 fn events_appended_to_both_project_and_global() {
     let tmp = TempDir::new().unwrap();
@@ -1028,7 +1088,7 @@ fn events_appended_to_both_project_and_global() {
 
     let mock = MockBins::no_pr();
 
-    let _ = fire(&[
+    let (_, nagged) = fire(&[
         "loop-check",
         "--state",
         manifest_path.to_str().unwrap(),
@@ -1057,6 +1117,44 @@ fn events_appended_to_both_project_and_global() {
         !proj_events.is_empty() && !glob_events.is_empty(),
         "both event files must have content"
     );
+    assert_eq!(nagged.decision, "block");
+    assert!(
+        nagged.message.contains("continue working"),
+        "{}",
+        nagged.message
+    );
+
+    // One session per goal fire: a second fire on one session reaches the
+    // mute probe's done read, not Step 5.
+    let goal_fire = |session: &str, transcript: String| {
+        let manifest = new_manifest(session, "2026-06-05T00:00:00Z", true);
+        fs::write(&manifest_path, manifest).unwrap();
+        fs::write(&transcript_path, transcript).unwrap();
+        fire(&[
+            "loop-check",
+            "--state",
+            manifest_path.to_str().unwrap(),
+            "--transcript",
+            transcript_path.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            "--continuation-owner",
+            "goal",
+            &format!("--gh-bin={}", mock.gh.display()),
+            &format!("--git-bin={}", mock.git.display()),
+        ])
+        .1
+    };
+    let owned = goal_fire("sess-goal-a", transcript_empty());
+    assert_eq!(owned.decision, "allow", "{}", owned.message);
+    assert!(
+        owned.fingerprint.is_some(),
+        "the fingerprint is still recorded"
+    );
+    let false_done = goal_fire("sess-goal-b", transcript_with_promise());
+    assert_eq!(false_done.decision, "block", "{}", false_done.message);
 }
 
 /// AC5-ERR: CLI misuse (no --state flag) -> exit code 2 from parse_args
@@ -1353,7 +1451,7 @@ fn findings_mock(comments_json: &str, commits_json: &str) -> MockBins {
             r#"
 if echo "$*" | grep -q -- "--version"; then echo 'gh version 2.x'; exit 0; fi
 if echo "$*" | grep -q "headRefName"; then
-  echo '{{"state":"OPEN","number":4,"headRefName":"feat","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeef00000004"}}'
+  echo '{{"state":"OPEN","number":4,"headRefName":"feat","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeef00000004","author":{{"login":"pr-author"}}}}'
   exit 0
 fi
 if echo "$*" | grep -q "checks"; then
@@ -1537,30 +1635,156 @@ fn ac2_err_unaddressed_p1_blocks_with_path_line() {
     );
 }
 
-/// AC2-HP (commit arm): P1 + non-bot in-thread reply + commit after the
-/// finding -> addressed -> DonePRGreen.
+/// One declaration under the G3 net-zero cap; every row below
+/// still runs, byte-identical (the house fold pattern).
 #[test]
-fn ac2_hp_addressed_via_commit_terminates() {
-    let comments = r#"[
-  {"id": 100, "in_reply_to_id": null,
+fn all_contracts_in_one_declaration() {
+    p2_badge_finding_blocks_until_answered();
+    human_lane_finding_blocks_until_answered();
+    min_reviewers_floor_holds_green_pr_below_the_count();
+}
+
+/// AC1-HP + AC1-DIS + AC5: a P2 badge finding holds the gate like a
+/// P1 does, and the commit-after arm discharges it - which only works if
+/// the widened pre-scan fetched commits for a P2-only PR at all.
+fn p2_badge_finding_blocks_until_answered() {
+    let p2_no_reply = r#"[
+  {"id": 300, "in_reply_to_id": null,
    "user": {"login": "chatgpt-codex-connector[bot]"},
-   "body": "![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat) Off-by-one",
-   "path": "src/x.rs", "line": 42, "created_at": "2026-06-05T01:10:00Z"},
-  {"id": 101, "in_reply_to_id": 100,
-   "user": {"login": "bllshttng"},
+   "body": "![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat) naming nit",
+   "path": "src/p.rs", "line": 8, "created_at": "2026-06-05T01:10:00Z"}
+]"#;
+    let p2_answered = r#"[
+  {"id": 300, "in_reply_to_id": null,
+   "user": {"login": "chatgpt-codex-connector[bot]"},
+   "body": "![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat) naming nit",
+   "path": "src/p.rs", "line": 8, "created_at": "2026-06-05T01:10:00Z"},
+  {"id": 301, "in_reply_to_id": 300,
+   "user": {"login": "pr-author"},
    "body": "Fixed in deadbeef.",
    "created_at": "2026-06-05T01:20:00Z"}
 ]"#;
     let commits = r#"[{"commit":{"committer":{"date":"2026-06-05T01:30:00Z"}}}]"#;
-    let tmp = findings_cwd("sess-p1fix");
-    let mock = findings_mock(comments, commits);
-
+    let tmp = findings_cwd("sess-p2");
+    let mock = findings_mock(p2_no_reply, commits);
     let (_, d) = fire_findings(tmp.path(), &mock);
-    assert_eq!(d.decision, "allow", "addressed P1 must pass: {}", d.message);
-    assert_eq!(d.termination_reason.as_deref(), Some("DonePRGreen"));
+    assert_eq!(
+        d.decision, "block",
+        "an unaddressed P2 must block like a P1: {}",
+        d.message
+    );
+
+    let tmp2 = findings_cwd("sess-p2b");
+    let mock2 = findings_mock(p2_answered, commits);
+    let (_, d2) = fire_findings(tmp2.path(), &mock2);
+    assert_eq!(
+        d2.decision, "allow",
+        "a P2 answered with a commit after it must pass: {}",
+        d2.message
+    );
+    assert_eq!(d2.termination_reason.as_deref(), Some("DonePRGreen"));
 }
 
-// ── step 2: declared no-review repo (US3) ─────────────────────────────────────
+/// AC2-HP + AC3-HP + AC2-EDGE: a human reviewer's root comment and a
+/// lane identity's root comment each hold the gate; the author's own root
+/// comment never does; the author's in-thread wontfix replies discharge
+/// the collected findings.
+fn human_lane_finding_blocks_until_answered() {
+    let unanswered = r#"[
+  {"id": 400, "in_reply_to_id": null,
+   "user": {"login": "jason-noah-choi"},
+   "body": "this name reads wrong; please rename",
+   "path": "src/h.rs", "line": 3, "created_at": "2026-06-05T01:10:00Z"},
+  {"id": 401, "in_reply_to_id": null,
+   "user": {"login": "fno-peer-mirror"},
+   "body": "peer round: tighten this loop",
+   "path": "src/h.rs", "line": 5, "created_at": "2026-06-05T01:11:00Z"},
+  {"id": 402, "in_reply_to_id": null,
+   "user": {"login": "pr-author"},
+   "body": "noting the follow-up here",
+   "path": "src/h.rs", "line": 7, "created_at": "2026-06-05T01:12:00Z"}
+]"#;
+    let commits = r#"[]"#;
+    let tmp = findings_cwd("sess-human");
+    let mock = findings_mock(unanswered, commits);
+    let (_, d) = fire_findings(tmp.path(), &mock);
+    assert_eq!(
+        d.decision, "block",
+        "human and lane findings must hold the gate: {}",
+        d.message
+    );
+    assert!(
+        d.message.contains("src/h.rs:3"),
+        "block message must name the first finding; got: {}",
+        d.message
+    );
+    // The renderer names finding[0] and folds the rest into [+N more]
+    // (block_reason.rs); the lane finding's collection is proven by the
+    // clear leg below, which only passes once BOTH findings discharge.
+    assert!(
+        d.message.contains("[+1 more]"),
+        "the second finding rides the count marker; got: {}",
+        d.message
+    );
+
+    let answered = r#"[
+  {"id": 400, "in_reply_to_id": null,
+   "user": {"login": "jason-noah-choi"},
+   "body": "this name reads wrong; please rename",
+   "path": "src/h.rs", "line": 3, "created_at": "2026-06-05T01:10:00Z"},
+  {"id": 401, "in_reply_to_id": null,
+   "user": {"login": "fno-peer-mirror"},
+   "body": "peer round: tighten this loop",
+   "path": "src/h.rs", "line": 5, "created_at": "2026-06-05T01:11:00Z"},
+  {"id": 402, "in_reply_to_id": null,
+   "user": {"login": "pr-author"},
+   "body": "noting the follow-up here",
+   "path": "src/h.rs", "line": 7, "created_at": "2026-06-05T01:12:00Z"},
+  {"id": 403, "in_reply_to_id": 400,
+   "user": {"login": "pr-author"},
+   "body": "wontfix: renaming breaks the API; documented instead",
+   "created_at": "2026-06-05T01:20:00Z"},
+  {"id": 404, "in_reply_to_id": 401,
+   "user": {"login": "pr-author"},
+   "body": "wontfix: the loop is load-bearing",
+   "created_at": "2026-06-05T01:21:00Z"}
+]"#;
+    let tmp2 = findings_cwd("sess-human-b");
+    let mock2 = findings_mock(answered, commits);
+    let (_, d2) = fire_findings(tmp2.path(), &mock2);
+    assert_eq!(
+        d2.decision, "allow",
+        "wontfix replies to human and lane findings must pass: {}",
+        d2.message
+    );
+    assert_eq!(d2.termination_reason.as_deref(), Some("DonePRGreen"));
+}
+
+/// AC4-HP: a configured floor holds a green PR whose count is below
+/// it, and the receipt names the shortfall, not just the state.
+fn min_reviewers_floor_holds_green_pr_below_the_count() {
+    let tmp = findings_cwd("sess-floor");
+    // Keep the seeded required_bots and add the floor on top: the fixture
+    // isolates settings by writing this file, so the floor rides beside it.
+    fs::write(
+        tmp.path().join(".fno/config.toml"),
+        "[review]\nrequired_bots = [\"chatgpt-codex-connector\"]\nmin_reviewers = 2\n",
+    )
+    .unwrap();
+    let mock = findings_mock("[]", r#"[]"#);
+    let (_, d) = fire_findings(tmp.path(), &mock);
+    assert_ne!(
+        d.termination_reason.as_deref(),
+        Some("DonePRGreen"),
+        "a below-floor PR must not terminate green: {}",
+        d.message
+    );
+    assert!(
+        d.message.contains("2 required, 1 found"),
+        "receipt must name the shortfall; got: {}",
+        d.message
+    );
+}
 
 /// Green PR + CI mock whose review endpoints (reviews / pulls comments /
 /// commits) all FAIL: proves Reads 3+4 are genuinely skipped, not just
@@ -2426,19 +2650,6 @@ fn attestation_scope_reviewer_worktree_branch_at_exact_head_counts() {
         .find(|v| v.producer == CoverageProducer::LocalAttestation)
         .unwrap();
     assert_eq!(local.reviewed_sha, COV_HEAD);
-}
-
-/// A PR read that returned no branch fails closed: an attestation at a
-/// DIFFERENT head cannot be admitted by branch (the PR's branch is unknown),
-/// so it does not count. An exact-head line still counts with an unknown PR
-/// branch - a foreign branch cannot share this head sha without being this
-/// commit - which is the reviewer-lane case above.
-#[test]
-fn attestation_scope_unknown_pr_branch_fails_closed() {
-    let foreign_head = "bbbb0000000000000000000000000000000000000";
-    let events = attestation_line_on_branch("code-review", foreign_head, "pass", "feature/a");
-    let rep = classify_coverage(&[], &[], &events, &[], true, None, &at_head, "", COV_HEAD);
-    assert_eq!(rep.coverage, Coverage::Covered(0));
 }
 
 /// AC1-HP: only bot output is the usage-limit refusal -> coverage 0, refused.

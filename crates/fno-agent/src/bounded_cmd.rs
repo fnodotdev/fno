@@ -68,11 +68,13 @@ pub(crate) fn output_with_timeout_result(
         (out, err)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut pause = std::time::Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(pause);
+                pause = next_pause(pause);
             }
             Ok(None) => {
                 // The child is its own group leader (process_group(0)), so
@@ -123,6 +125,12 @@ pub(crate) fn load_scaled_budget_for_s(
     }
 }
 
+/// The wait between exit polls: 1 ms doubling to 50 ms. A fixed 50 ms
+/// added up to 50 ms to every short child, and a hook front starts several.
+fn next_pause(pause: std::time::Duration) -> std::time::Duration {
+    (pause * 2).min(std::time::Duration::from_millis(50))
+}
+
 pub(crate) fn output_with_timeout(
     cmd: std::process::Command,
     secs: u64,
@@ -131,33 +139,8 @@ pub(crate) fn output_with_timeout(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kill_bounds_a_forking_sleeper() {
-        let dir = tempfile::tempdir().unwrap();
-        // No exec: sleep is a grandchild holding the piped stdout. The group
-        // kill must still return the read inside its bound.
-        let stub = crate::write_exec_stub(dir.path(), "s", "#!/bin/bash\nsleep 30\n");
-        let started = std::time::Instant::now();
-        let out = output_with_timeout_result(std::process::Command::new(&stub), 1)
-            .expect("bash stub must spawn");
-        let elapsed = started.elapsed();
-        assert!(!out.status.success(), "killed child must read failed");
-        assert!(
-            elapsed < std::time::Duration::from_secs(3),
-            "elapsed {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn missing_binary_is_an_err_not_none() {
-        let cmd = std::process::Command::new("/nonexistent/fno-binary-for-tests");
-        let err = output_with_timeout_result(cmd, 5).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-    }
-}
+#[path = "bounded_cmd_tests.rs"]
+mod tests;
 
 /// One subprocess read under a wall-clock budget, feeding `input` on the
 /// child's stdin. The null-stdin default above stays for every existing
@@ -192,11 +175,13 @@ pub(crate) fn output_with_timeout_stdin(
         (out, err)
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut pause = std::time::Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(pause);
+                pause = next_pause(pause);
             }
             Ok(None) => {
                 Pid::kill_child_group(&child);

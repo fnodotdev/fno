@@ -1,0 +1,392 @@
+use super::*;
+use crate::write_exec_stub as write_exec;
+use std::process::Command;
+
+#[test]
+fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
+    let git = write_exec(dir.path(), "git", body);
+    let ctx = PushCtx {
+        git_bin: git.to_string_lossy().into_owned(),
+        gh_bin: "gh".to_string(),
+        fno_bin: "fno".to_string(),
+        cwd: dir.path().to_path_buf(),
+        stamps_dir: dir.path().to_path_buf(),
+        force: true,
+        lease: None,
+        remote_branch: None,
+        source: None,
+    };
+    let failed = match guarded_push(&ctx, "") {
+        PushOutcome::PushFailed(msg) => msg,
+        PushOutcome::Pushed { .. } => panic!("a protected branch pushed"),
+        PushOutcome::InFlight { .. } => panic!("in-flight before the guard"),
+        PushOutcome::Unreadable(msg) => panic!("unreadable: {msg}"),
+    };
+    assert!(failed.contains("protected branch 'main'"), "{failed}");
+    let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
+    assert!(!log.contains(" push"), "no git push ran: {log}");
+
+    // A renamed branch pushes to the open PR head, not the stale upstream.
+    // Local `feat-new` tracks `feat-old`; the open PR's head decides the
+    // target. Neither head open: refuse.
+    let cases: [(Vec<&str>, Option<&str>); 3] = [
+        (vec!["feat-new"], Some("feat-new")),
+        (vec!["feat-old"], Some("feat-old")),
+        (vec![], None),
+    ];
+    for (heads, want) in cases {
+        let repo = tempfile::tempdir().unwrap();
+        renamed_checkout(repo.path(), "feat-old", "feat-new");
+        let gh = open_prs_gh(repo.path(), &heads);
+        let got = push_target("git", gh.to_str().unwrap(), repo.path(), "feat-new");
+        match (want, got) {
+            (Some(target), Ok(pushed)) => assert_eq!(pushed, target),
+            (None, Err((code, _))) => assert_eq!(code, 3),
+            (want, got) => panic!("heads {heads:?}: want {want:?}, got {got:?}"),
+        }
+    }
+}
+
+/// A fake gh: green rust-ci check runs, an empty status read, a failed
+/// cli-ci run with no check-run link, and a jobs read answering zero.
+/// A `fail-runs` flag file makes the runs listing exit non-zero.
+fn stub_gh(dir: &std::path::Path) -> PathBuf {
+    write_exec(
+        dir,
+        "gh",
+        r#"#!/bin/sh
+D="$(dirname "$0")"
+for a in "$@"; do case "$a" in
+  */check-runs/*/annotations)
+    if [ -f "$D/fail-timeout-annotations" ]; then
+      echo "gh: annotation read failed" >&2
+      exit 1
+    fi
+    echo '[{"annotation_level":"failure","message":"The job has exceeded the maximum execution time of 35m0s"}]'
+    exit 0 ;;
+  */check-runs)
+    if [ -f "$D/timeout-run" ]; then
+      echo '{"check_runs":[{"id":123,"name":"stress","status":"completed","conclusion":"cancelled","output":{"annotations_count":1},"started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:40:00Z","html_url":"https://github.com/o/r/actions/runs/123/job/456","check_suite":{"id":88}}]}'
+      exit 0
+    fi
+    if [ -f "$D/cancel-run" ]; then
+      echo '{"check_runs":[{"id":124,"name":"cancelled","status":"completed","conclusion":"cancelled","output":{"annotations_count":0},"started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:10:00Z","html_url":"https://github.com/o/r/actions/runs/124/job/457","check_suite":{"id":89}}]}'
+      exit 0
+    fi
+    if [ -f "$D/hold-red" ]; then
+      echo '{"check_runs":[{"id":310,"name":"channel (fno-sh-fresh)","status":"completed","conclusion":"failure","output":{"annotations_count":0},"started_at":"2026-11-08T10:00:00Z","completed_at":"2026-11-08T10:05:00Z","html_url":"https://github.com/o/r/actions/runs/310/job/3","check_suite":{"id":21}},{"id":311,"name":"rust-ci","status":"in_progress","conclusion":null,"started_at":"2026-11-08T10:01:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/311/job/4","check_suite":{"id":22}}]}'
+      exit 0
+    fi
+    if [ -f "$D/new-run" ]; then
+      echo '{"check_runs":[{"id":201,"name":"node-closure","status":"completed","conclusion":"failure","output":{"annotations_count":0},"started_at":"2026-10-27T20:32:33Z","completed_at":"2026-10-27T20:35:23Z","html_url":"https://github.com/o/r/actions/runs/301/job/1","check_suite":{"id":11}},{"id":202,"name":"node-closure","status":"in_progress","conclusion":null,"started_at":"2026-10-27T20:37:16Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/302/job/2","check_suite":{"id":12}}]}'
+      exit 0
+    fi
+    echo '{"check_runs":[{"name":"rust-ci","status":"completed","conclusion":"success","started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:05:00Z","html_url":"https://github.com/o/r/actions/runs/35344488345/job/99","check_suite":{"id":7}}]}'
+    exit 0 ;;
+  */status)
+    if [ -f "$D/fail-status" ]; then
+      echo "gh: status read failed" >&2
+      exit 1
+    fi
+    if [ -f "$D/gate-red" ]; then
+      echo '{"statuses":[{"context":"evals/gate","state":"failure","target_url":"","created_at":"2026-11-08T10:00:00Z","updated_at":"2026-11-08T10:00:00Z"}]}'
+      exit 0
+    fi
+    if [ -f "$D/local-pending" ]; then
+      echo '{"statuses":[{"context":"evals/gate","state":"pending","target_url":"","created_at":"2026-11-04T10:00:00Z","updated_at":"2026-11-04T10:00:00Z"}]}'
+      exit 0
+    fi
+    echo '{"statuses":[]}'
+    exit 0 ;;
+  *actions/runs?head_sha=*)
+    if [ -f "$D/fail-runs" ]; then
+      echo "gh: runs read failed" >&2
+      exit 1
+    fi
+    if [ -f "$D/hold-red" ]; then
+      echo '{"total_count":2,"workflow_runs":[{"id":310,"name":"channel","check_suite_id":21,"path":".github/workflows/install-channel.yml","status":"completed","conclusion":"failure","created_at":"2026-11-08T10:00:00Z","run_started_at":"2026-11-08T10:00:00Z"},{"id":311,"name":"rust-ci","check_suite_id":22,"path":".github/workflows/rust-ci.yml","status":"in_progress","conclusion":null,"created_at":"2026-11-08T10:01:00Z","run_started_at":"2026-11-08T10:01:00Z"}]}'
+      exit 0
+    fi
+    if [ -f "$D/new-run" ]; then
+      echo '{"total_count":2,"workflow_runs":[{"id":301,"name":"guards","check_suite_id":11,"path":".github/workflows/guards.yml","status":"completed","conclusion":"failure","created_at":"2026-10-27T20:25:56Z","run_started_at":"2026-10-27T20:25:56Z"},{"id":302,"name":"guards","check_suite_id":12,"path":".github/workflows/guards.yml","status":"in_progress","conclusion":null,"created_at":"2026-10-27T20:37:15Z","run_started_at":"2026-10-27T20:37:15Z"}]}'
+      exit 0
+    fi
+    echo '{"total_count":1,"workflow_runs":[{"id":35366958901,"path":".github/workflows/cli-ci.yml","status":"completed","conclusion":"failure","created_at":"2026-09-19T07:00:00Z","html_url":"https://github.com/o/r/actions/runs/35366958901"}]}'
+    exit 0 ;;
+  *jobs?per_page=1)
+    echo '{"total_count":0}'
+    exit 0 ;;
+esac; done
+echo '{"check_runs":[]}'
+exit 1
+"#,
+    )
+}
+
+fn flight_ctx(gh: &Path, dir: &std::path::Path) -> PushCtx {
+    PushCtx {
+        git_bin: "git".to_string(),
+        gh_bin: gh.to_string_lossy().into_owned(),
+        fno_bin: "fno".to_string(),
+        cwd: dir.to_path_buf(),
+        stamps_dir: dir.to_path_buf(),
+        force: false,
+        lease: None,
+        remote_branch: None,
+        source: None,
+    }
+}
+
+/// A red evals/gate status beside a live run is an eval fact, never a CI
+/// red: the gate row arms no red-cancel, so a push leaves the live run
+/// in flight (PR 4691: five healthy runs cancelled over an evals infra
+/// error that named no cohort).
+#[test]
+fn an_evals_gate_red_arms_no_push_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = stub_gh(dir.path());
+    std::fs::write(dir.path().join("gate-red"), b"").unwrap();
+    std::fs::write(dir.path().join("new-run"), b"").unwrap();
+    let flight = in_flight(&flight_ctx(&gh, dir.path()), "feature/x", "abc123")
+        .unwrap()
+        .expect("a live run is in flight");
+    assert!(!flight.red, "the evals gate red armed a cancel: {flight:?}");
+    assert_eq!(flight.runs, vec![302]);
+}
+
+/// A work repo off a pushed bare origin: base commit on main carrying
+/// one test, then the feature branch. `base_body`/`feat_body` write
+/// lib.rs at each commit so one fixture serves refuse and allow.
+fn push_repo(dir: &std::path::Path, base_body: &str, feat_body: &str) -> (String, String) {
+    let origin = dir.join("origin.git");
+    let work = dir.join("work");
+    std::fs::create_dir(&origin).unwrap();
+    let o = Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .current_dir(&origin)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    std::fs::create_dir(&work).unwrap();
+    // Empty core.hooksPath keeps the fixture hermetic: a developer's
+    // global pre-push hook (protected branches) would otherwise refuse
+    // the fixture's push of main to the throwaway local origin.
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "test"]);
+    git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    std::fs::write(work.join("lib.rs"), base_body).unwrap();
+    // Real repos ignore .fno/: the wiring rows drop a config.toml into
+    // the work repo after this commit and the tree must stay clean.
+    std::fs::write(work.join(".gitignore"), ".fno/\n").unwrap();
+    git(&["add", "lib.rs", ".gitignore"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["push", "-q", "origin", "main"]);
+    git(&["checkout", "-q", "-b", "feature/cap"]);
+    std::fs::write(work.join("lib.rs"), feat_body).unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-q", "-m", "feat: exercise the cap"]);
+    (
+        origin.to_str().unwrap().to_string(),
+        work.to_str().unwrap().to_string(),
+    )
+}
+
+#[test]
+fn the_shrink_gate_enforces_the_configured_cap_and_an_unset_knob_allows_net_new_tests() {
+    // Unit rows: the OverCap message names the table and the knob, an
+    // unset cap reads as no gate at all, and a Diff failure is its own
+    // variant.
+    let dir = tempfile::tempdir().unwrap();
+    let (_origin, work) = push_repo(
+        dir.path(),
+        "#[test]\nfn kept_case() {}\n",
+        "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+    );
+    let work_path = std::path::Path::new(&work);
+    let err = match crate::test_delta::shrink_only_gate("git", work_path, "origin/main", Some(0)) {
+        Err(crate::test_delta::ShrinkGate::OverCap(msg)) => msg,
+        other => panic!("expected an over-cap refusal: {other:?}"),
+    };
+    assert!(err.contains("net +1 test declarations"), "{err}");
+    assert!(err.contains("| Rust | 1 | 0 | 1 |"), "{err}");
+    assert!(err.contains("max_net_new"), "{err}");
+    // The cap knob's contract: with it unset, the same net +1 head is no
+    // refusal, and the knob reads None from this config-less repo.
+    assert_eq!(
+        crate::test_delta::shrink_only_gate("git", work_path, "origin/main", None),
+        Ok(())
+    );
+    assert_eq!(crate::test_delta::max_net_new(work_path), None);
+
+    // Wiring rows: the command refuses the +1 head only when the work repo
+    // sets the knob, pushes that same head when the knob is absent, and
+    // pushes the flat head either way. The flat body keeps the base test
+    // and adds a non-test edit, so the delta is genuinely flat.
+    for (feat_body, config_body, expected) in [
+        (
+            "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+            Some("[test]\nmax_net_new = 0\n"),
+            3,
+        ),
+        (
+            "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+            None,
+            0,
+        ),
+        (
+            "#[test]\nfn kept_case() {}\n\nfn helper() {}\n",
+            Some("[test]\nmax_net_new = 0\n"),
+            0,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_origin, work) = push_repo(dir.path(), "#[test]\nfn kept_case() {}\n", feat_body);
+        if let Some(config_body) = config_body {
+            let config_dir = std::path::Path::new(&work).join(".fno");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(config_dir.join("config.toml"), config_body).unwrap();
+        }
+        let argv = [
+            "--cwd",
+            work.as_str(),
+            "--no-preflight",
+            "--stamps-dir",
+            dir.path().join("stamps").to_str().unwrap(),
+        ]
+        .map(str::to_string);
+        assert_eq!(run_push(&argv), expected);
+    }
+
+    // Scoped-gate wiring: with the table present, the push of a +1 head
+    // refuses even though the config knob is unset. The scoped gate is
+    // the CI table read (G3 caps net adds at 0 over plan/lead/review/
+    // pr_/eval paths), so a branch that adds such a test passes the
+    // unscoped cap and dies only in CI without this.
+    let dir = tempfile::tempdir().unwrap();
+    let (_origin, work) = push_repo(
+        dir.path(),
+        "#[test]\nfn kept_case() {}\n",
+        "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+    );
+    let scope_dir = std::path::Path::new(&work).join("docs/test-audit");
+    std::fs::create_dir_all(&scope_dir).unwrap();
+    std::fs::write(
+        scope_dir.join("scopes.tsv"),
+        "key\tpath_regex\texclude_regex\tmax_net\nS\tlib\\.rs\t-\t0\n",
+    )
+    .unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["add", "docs"]);
+    git(&["commit", "-q", "-m", "table"]);
+    let argv = [
+        "--cwd",
+        work.as_str(),
+        "--no-preflight",
+        "--stamps-dir",
+        dir.path().join("scoped-stamps").to_str().unwrap(),
+    ]
+    .map(str::to_string);
+    assert_eq!(run_push(&argv), 3);
+    // Paying the scope (net 0) lets the same branch push.
+    std::fs::write(
+        std::path::Path::new(&work).join("lib.rs"),
+        "#[test]\nfn kept_case() {}\n",
+    )
+    .unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-q", "-m", "feat: pay the scope"]);
+    let argv = [
+        "--cwd",
+        work.as_str(),
+        "--no-preflight",
+        "--stamps-dir",
+        dir.path().join("second-scoped-stamps").to_str().unwrap(),
+    ]
+    .map(str::to_string);
+    assert_eq!(run_push(&argv), 0);
+}
+
+/// A checkout whose branch `local` was renamed from `upstream`. Git keeps
+/// the upstream config under the old name, so `@{u}` names origin/<upstream>.
+/// The fixture makes that remote-tracking ref exist.
+fn renamed_checkout(dir: &std::path::Path, upstream: &str, local: &str) {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", local]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "test"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&[
+        "update-ref",
+        &format!("refs/remotes/origin/{upstream}"),
+        "HEAD",
+    ]);
+    git(&["config", &format!("branch.{local}.remote"), "origin"]);
+    git(&[
+        "config",
+        &format!("branch.{local}.merge"),
+        &format!("refs/heads/{upstream}"),
+    ]);
+    // Without a fetch refspec @{u} resolves to refs/heads/<upstream>, which
+    // push_target cannot map to origin, and the fixture would test nothing.
+    git(&["config", "remote.origin.url", "/nonexistent"]);
+    git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+}
+
+/// A fake gh whose open-PR list has one row per name in `heads`.
+/// `open_pr_has_head` filters each row by `head.ref`, so one list answers
+/// every head probe.
+fn open_prs_gh(dir: &std::path::Path, heads: &[&str]) -> PathBuf {
+    let rows: Vec<String> = heads
+        .iter()
+        .map(|head| format!(r#"{{"head":{{"ref":"{head}"}}}}"#))
+        .collect();
+    write_exec(
+        dir,
+        "gh",
+        &format!("#!/bin/sh\necho '[{}]'\n", rows.join(",")),
+    )
+}

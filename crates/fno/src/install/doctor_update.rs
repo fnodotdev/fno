@@ -301,11 +301,6 @@ fn deploy_prebuilt(crates_rev: &str, bin_dir: &Path, dry_run: bool) -> Result<()
         let _ = std::fs::remove_dir_all(staging);
     }
     swapped?;
-    // The carried extras (fno-app) join the PATH dir too: a plain update on
-    // an older install must gain the link the adopt doors write.
-    if let Err(e) = crate::install::release_install::link_path_extras(bin_dir) {
-        eprintln!("fno doctor update: the PATH link for the carried extras failed: {e}");
-    }
     println!(
         "fno doctor update: installed the CI build for crates rev {} into {}",
         &crates_rev[..crates_rev.len().min(12)],
@@ -442,9 +437,6 @@ fn install_newest_published_arm(
         return wait(format!(
             "the newest published build failed to deploy ({why})"
         ));
-    }
-    if let Err(e) = crate::install::release_install::link_path_extras(&bin_dir) {
-        eprintln!("fno doctor update: the PATH link for the carried extras failed: {e}");
     }
     crate::codesign::sign_placed(&bin_dir, false);
     if let Err(e) = sync_rust_bins(&bin_dir, false) {
@@ -2699,6 +2691,45 @@ pub(crate) fn receipt_channel_wins(
     ) && pin_origin == Some("checkout")
 }
 
+/// Whether `run` takes the release path for this install: the receipt channel
+/// wins over the cwd pin, or a release install has no source and no marker.
+/// An unknown channel never takes it: `run` refuses a no-source install of that
+/// kind and keeps the source path for the rest.
+fn pin_origin(pin: Option<&Value>) -> Option<&str> {
+    pin.and_then(|p| p.get("origin")).and_then(Value::as_str)
+}
+
+pub(crate) fn release_world(
+    channel: &crate::release_install::InstallChannel,
+    pin: Option<&Value>,
+    installed_rev: Option<&str>,
+) -> bool {
+    if matches!(channel, crate::release_install::InstallChannel::Other) {
+        return false;
+    }
+    receipt_channel_wins(channel, pin_origin(pin))
+        || pin.is_some_and(|p| is_release_install(p, installed_rev))
+}
+
+fn channel_label(channel: &crate::release_install::InstallChannel) -> &'static str {
+    match channel {
+        crate::release_install::InstallChannel::Wheel { .. } => "wheel",
+        crate::release_install::InstallChannel::Binary => "binary",
+        crate::release_install::InstallChannel::Other => "other",
+    }
+}
+
+/// The one guidance line for a release install. It names the release command
+/// and no pending source install, a wire bump, or a checkout's distance.
+pub(crate) fn release_guidance(running: &str, shells: u64, shells_known: bool) -> String {
+    let shells_label = if shells_known {
+        format!("{shells} live shell(s)")
+    } else {
+        "an unknown number of live shells".to_string()
+    };
+    format!("release install {running} - `fno update` installs the newest release; the check does not touch {shells_label}")
+}
+
 /// Run the command for one argv tail (`doctor update ...` minus the leading
 /// words, or the root `update` spelling). Returns the process exit code.
 pub fn run(rest: &[std::ffi::OsString]) -> i32 {
@@ -2776,7 +2807,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
         }
     };
     let channel = crate::release_install::current_channel();
-    if receipt_channel_wins(&channel, pin.get("origin").and_then(Value::as_str)) {
+    if receipt_channel_wins(&channel, pin_origin(Some(&pin))) {
         return crate::release_install::update(&channel, flags.dry_run, flags.force);
     }
     if is_release_install(&pin, read_marker(&installed_rev_file()).as_deref()) {
@@ -3376,17 +3407,24 @@ fn build_guidance(
 pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
     let mut degraded: Vec<String> = Vec::new();
     let installed_rev = read_marker(&installed_rev_file());
-    if installed_rev.is_none() {
+    let pin_result = resolve_source_pin(source);
+    let channel = crate::release_install::current_channel();
+    // A release install answers for the release path, the one `run` takes.
+    // Source-pin rows (rev marker, checkout, PROTO) do not describe it.
+    let release = release_world(&channel, pin_result.as_ref().ok(), installed_rev.as_deref());
+    if installed_rev.is_none() && !release {
         degraded.push("installed rev marker missing".into());
     }
     let resolved_source = discover_source(source).ok();
-    if resolved_source.is_none() {
+    if resolved_source.is_none() && !release {
         degraded.push("source checkout not resolvable".into());
     }
-    let pin = match resolve_source_pin(source) {
+    let pin = match pin_result {
         Ok(pin) => Some(pin),
         Err(cause) => {
-            degraded.push(format!("source pin unresolved ({cause})"));
+            if !release {
+                degraded.push(format!("source pin unresolved ({cause})"));
+            }
             None
         }
     };
@@ -3397,17 +3435,21 @@ pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
     let mut src_rev: Option<String> = None;
     if let Some(src) = &resolved_source {
         src_rev = source_rev(src);
-        if src_rev.is_none() {
+        if src_rev.is_none() && !release {
             degraded.push("source rev unreadable".into());
         }
     }
-    let update_ready = if gate_refused {
+    let update_ready = if gate_refused || release {
         false
     } else {
         installed_rev.is_some() && src_rev.is_some() && installed_rev != src_rev
     };
-    let source_wire = resolved_source.as_ref().and_then(|s| read_source_wire(s));
-    if resolved_source.is_some() && source_wire.is_none() {
+    let source_wire = if release {
+        None
+    } else {
+        resolved_source.as_ref().and_then(|s| read_source_wire(s))
+    };
+    if resolved_source.is_some() && source_wire.is_none() && !release {
         degraded.push("source PROTO_VERSION unreadable".into());
     }
     let live = live_mux_rows();
@@ -3446,14 +3488,15 @@ pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
         .collect();
     running_wires.sort_unstable();
     running_wires.dedup();
-    let shells_ended: u64 = if wire_bump { shells } else { 0 };
+    let shells_ended: u64 = if wire_bump && !release { shells } else { 0 };
     let mut changelog: Vec<String> = Vec::new();
     let mut release_notes: Option<Value> = None;
     let mut prs_ahead: Option<u64> = None;
-    if let (Some(installed), Some(src), Some(rev)) = (
+    if let (Some(installed), Some(src), Some(rev), false) = (
         installed_rev.as_deref(),
         resolved_source.as_ref(),
         src_rev.as_deref(),
+        release,
     ) {
         changelog = changelog_subjects(installed, src);
         release_notes = release_notes_payload(installed, src);
@@ -3479,6 +3522,7 @@ pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
     let install_sites = install_census();
     let mixed_install = mixed_install_roots(&install_sites);
     let guidance = match &pin {
+        _ if release => release_guidance(env!("CARGO_PKG_VERSION"), shells, shells_known),
         Some(p)
             if gate_refused
                 || (p.get("guidance").and_then(Value::as_str).is_some() && !update_ready) =>
@@ -3528,6 +3572,7 @@ pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
     };
     let subtree = resolved_source.as_ref().and_then(|s| rust_subtree_rev(s));
     let components = match (&resolved_source, &subtree, cargo_installed_bin()) {
+        _ if release => Value::Null,
         (Some(src), Some(st), Some(bin)) => component_verdict(
             src,
             st,
@@ -3579,7 +3624,8 @@ pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
     });
     serde_json::json!({
         "update_ready": update_ready,
-        "source_pin": pin,
+        "channel": channel_label(&channel),
+        "source_pin": pin.filter(|_| !release),
         "last_update_event": last_update_event(),
         "installed_rev": installed_rev,
         "installed_version": env!("CARGO_PKG_VERSION"),
@@ -3588,11 +3634,11 @@ pub(crate) fn update_readiness(source: Option<&Path>) -> Value {
         "wire": {
             "running": running_wires,
             "source": source_wire,
-            "bump": wire_bump,
+            "bump": if release { Value::Null } else { serde_json::json!(wire_bump) },
         },
         "revisions": revisions,
         "shells": if shells_known { serde_json::json!(shells) } else { Value::Null },
-        "shells_ended": if shells_known { serde_json::json!(shells_ended) } else { Value::Null },
+        "shells_ended": if shells_known && !release { serde_json::json!(shells_ended) } else { Value::Null },
         "sessions": if shells_known { serde_json::json!(sessions) } else { Value::Null },
         "changelog": changelog,
         "release_notes": release_notes,

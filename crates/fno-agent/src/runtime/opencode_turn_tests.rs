@@ -1,0 +1,216 @@
+use super::*;
+use crate::opencode_permission::tests::Fake;
+use crate::thread_permission::ThreadAsk;
+
+fn spec(url: &str, message: &str, dir: &Path) -> TurnSpec {
+    TurnSpec {
+        base_url: url.to_string(),
+        token: "t".into(),
+        session_id: "ses_a".into(),
+        cwd: PathBuf::from("/w"),
+        worker: Some("w1".into()),
+        message: message.into(),
+        model: Some("zai-coding-plan/glm-5.3".into()),
+        events: dir.join("events.jsonl"),
+        v2: false,
+    }
+}
+
+const ONE_ASK: &str = r#"[{"id":"per_1","sessionID":"ses_a","permission":"bash","patterns":["touch /tmp/x"],"metadata":{},"always":[]}]"#;
+
+#[test]
+fn a_prose_turn_prompts_async_and_the_ladder_answers_each_ask_once() {
+    assert_eq!(
+        command_of("/fno:target --no-merge x-1"),
+        Some(("fno:target".into(), "--no-merge x-1".into()))
+    );
+    assert_eq!(
+        command_of("/fno:whoami"),
+        Some(("fno:whoami".into(), String::new()))
+    );
+    assert_eq!(command_of("[from: op]\n\nhello"), None);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(vec![
+        (
+            "POST /session/ses_a/prompt_async",
+            "204 No Content",
+            String::new(),
+        ),
+        ("GET /permission?directory=/w", "200 OK", ONE_ASK.into()),
+        ("POST /permission/per_1/reply", "200 OK", "true".into()),
+        ("GET /config", "200 OK", r#"{"permission":{}}"#.into()),
+        ("GET /session/status", "200 OK", "{}".into()),
+    ]);
+    let calls = std::sync::Mutex::new(0);
+    let decide = |a: &ThreadAsk, _: &Path| {
+        assert_eq!((a.action.as_str(), a.user_rule), ("bash", false));
+        *calls.lock().unwrap() += 1;
+        Answer::Allow
+    };
+    // The fake never reads busy, so a zero grace ends the turn at once.
+    let s = spec(&fake.url, "do it", dir.path());
+    drive(
+        &s,
+        Contract::V1,
+        Duration::from_secs(60),
+        Duration::ZERO,
+        None,
+        &decide,
+    )
+    .unwrap();
+    assert_eq!(*calls.lock().unwrap(), 1, "one decision per ask id");
+    let seen = fake.seen.lock().unwrap();
+    let prompt = seen
+        .iter()
+        .find(|(l, _)| l.starts_with("POST /session/ses_a/prompt_async"))
+        .unwrap();
+    let body: Value = serde_json::from_str(&prompt.1).unwrap();
+    assert_eq!(
+        body["model"],
+        json!({"providerID": "zai-coding-plan", "modelID": "glm-5.3"})
+    );
+    let replies: Vec<_> = seen
+        .iter()
+        .filter(|(l, _)| l.starts_with("POST /permission/per_1/reply"))
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&replies[0].1).unwrap(),
+        json!({"reply": "once"})
+    );
+    assert!(!seen.iter().any(|(l, _)| l.contains("opencode run")));
+}
+
+#[test]
+fn a_2x_driver_sends_nothing_reads_the_user_rule_list_and_ends_on_the_idle_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(vec![
+            (
+                "GET /api/session/ses_a/permission",
+                "200 OK",
+                r#"{"data":[{"id":"per_1","sessionID":"ses_a","action":"shell","resources":["touch /tmp/x"]}]}"#.into(),
+            ),
+            ("POST /api/session/ses_a/permission/per_1/reply", "204 No Content", String::new()),
+            (
+                "GET /api/config",
+                "200 OK",
+                r#"[{"type":"directory","path":"/u"},{"type":"document","path":"/u/c.json","info":{"permissions":[{"action":"shell","resource":"touch *","effect":"ask"}]}}]"#.into(),
+            ),
+            (
+                "GET /api/session/ses_a HTTP",
+                "200 OK",
+                r#"{"data":{"id":"ses_a","time":{"busy":10,"idle":20}}}"#.into(),
+            ),
+        ]);
+    let decide = |a: &ThreadAsk, _: &Path| {
+        assert_eq!((a.action.as_str(), a.user_rule), ("shell", true));
+        Answer::ModelNote("held".into())
+    };
+    let mut s = spec(&fake.url, "/fno:target x-1", dir.path());
+    s.v2 = true;
+    drive(
+        &s,
+        Contract::V2,
+        Duration::from_secs(60),
+        Duration::ZERO,
+        None,
+        &decide,
+    )
+    .unwrap();
+    let seen = fake.seen.lock().unwrap();
+    assert!(
+        !seen
+            .iter()
+            .any(|(l, _)| l.contains("/command") || l.contains("/prompt")),
+        "the lane already sent the turn: {seen:?}"
+    );
+    let reply = seen
+        .iter()
+        .find(|(l, _)| l.starts_with("POST /api/session/ses_a/permission/per_1/reply"))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.1).unwrap(),
+        json!({"decision": "reject", "message": "held"})
+    );
+}
+
+#[test]
+fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
+    let fake = Fake::start(vec![
+        (
+            "GET /global/health",
+            "200 OK",
+            r#"{"healthy":true,"version":"1.18.33"}"#.into(),
+        ),
+        ("GET /permission?directory=/w", "200 OK", ONE_ASK.into()),
+        ("POST /permission/per_1/reply", "200 OK", "true".into()),
+    ]);
+    let id = answer_for_user(
+        &fake.url,
+        "t",
+        Path::new("/w"),
+        "ses_a",
+        "deny",
+        &[],
+        Contract::V1,
+    )
+    .unwrap();
+    assert_eq!(id, "per_1");
+    let seen = fake.seen.lock().unwrap();
+    let body: Value = serde_json::from_str(&seen.last().unwrap().1).unwrap();
+    assert_eq!(body["reply"], "reject");
+    drop(seen);
+    let err = answer_for_user(
+        &fake.url,
+        "t",
+        Path::new("/w"),
+        "ses_other",
+        "allow_once",
+        &[],
+        Contract::V1,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, LaneError::NothingPending(ref s) if s == "ses_other"),
+        "{err}"
+    );
+    assert!(matches!(
+        answer_for_user(
+            &fake.url,
+            "t",
+            Path::new("/w"),
+            "ses_a",
+            "always",
+            &[],
+            Contract::V1
+        ),
+        Err(LaneError::BadChoice(_))
+    ));
+
+    // With two asks pending, the held one gets the user's answer, and the
+    // driver's published file names it.
+    let two = Fake::start(vec![
+            ("GET /global/health", "200 OK", r#"{"version":"1.18.33"}"#.into()),
+            (
+                "GET /permission?directory=/w",
+                "200 OK",
+                r#"[{"id":"per_1","sessionID":"ses_a","permission":"bash","patterns":["ls"],"metadata":{},"always":[]},
+                    {"id":"per_2","sessionID":"ses_a","permission":"bash","patterns":["rm x"],"metadata":{},"always":[]}]"#.into(),
+            ),
+            ("POST /permission/per_2/reply", "200 OK", "true".into()),
+        ]);
+    let turns = tempfile::tempdir().unwrap();
+    std::fs::write(turns.path().join("ses_a.held"), "per_2").unwrap();
+    let held = held_ids(turns.path(), "ses_a");
+    let id = answer_for_user(
+        &two.url,
+        "t",
+        Path::new("/w"),
+        "ses_a",
+        "allow_once",
+        &held,
+        Contract::V1,
+    )
+    .unwrap();
+    assert_eq!(id, "per_2");
+}

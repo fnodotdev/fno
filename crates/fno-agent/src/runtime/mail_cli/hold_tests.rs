@@ -1,0 +1,93 @@
+use super::*;
+
+/// AC3-HP: the join door's refresh binds the live ambient pid onto a row
+/// carrying a dead pre-restart pid, through the same helper the register
+/// command uses. A synthetic census makes the test process itself the
+/// live harness ancestor, so the ambient walk answers a real, live pid.
+/// The same door mints a print run typed by hand as headless, the word
+/// the session report gives it: the skill hooks adopt a run after its
+/// session report, so this mint is the only one it gets. Any other hand
+/// session keeps a plain row.
+#[test]
+fn the_register_door_binds_the_live_pid_and_stamps_a_print_run() {
+    let _env = crate::claims::test_env_lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let agents = tmp.path().join("agents-home");
+    std::fs::create_dir_all(&agents).unwrap();
+    let saved_agents = std::env::var_os(crate::paths::HOME_ENV);
+    let saved_stamp = std::env::var_os("FNO_SESSION_PID");
+    std::env::set_var(crate::paths::HOME_ENV, &agents);
+    std::env::remove_var("FNO_SESSION_PID");
+
+    let dead = crate::row_verdict::reaped_pid();
+    crate::state::update_registry(&AgentsHome::shared_registry_json(), |registry| {
+        let mut row = crate::state::RegistryEntry::new(
+            Some("sid-join".to_string()),
+            crate::state::Lineage::unproven("hold register test"),
+        );
+        row.name = "joiner".to_string();
+        row.harness = Some("codex".to_string());
+        row.host_mode = Some("interactive".to_string());
+        row.pid = Some(dead);
+        registry.entries.push(row);
+    })
+    .unwrap();
+
+    let me = std::process::id();
+    let mut table = std::collections::BTreeMap::new();
+    table.insert(
+        me,
+        crate::census::ProcRow {
+            pid: me,
+            ppid: 1,
+            state: 'S',
+            elapsed_s: 1,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            command: "codex exec --json".to_string(),
+        },
+    );
+    crate::spawn_context::set_test_ancestry_table(Some(table));
+
+    let outcome = register_existing_session("codex", "sid-join");
+    assert!(outcome.is_ok(), "{outcome:?}");
+    register_session_row("claude", "sid-print", true).unwrap();
+    register_session_row("claude", "sid-plain", false).unwrap();
+
+    let registry = crate::state::load_registry(&AgentsHome::shared_registry_json()).unwrap();
+    let row = |sid: &str| {
+        registry
+            .entries
+            .iter()
+            .find(|e| e.harness_session_id.as_deref() == Some(sid))
+    };
+    let joined = row("sid-join").expect("row still present");
+    assert_eq!(joined.pid, Some(me));
+    assert_eq!(
+        joined.pid_start_time,
+        crate::process_probe::process_start_time(me)
+    );
+    assert_eq!(
+        row("sid-print")
+            .expect("the print run keeps its row")
+            .substrate
+            .as_deref(),
+        Some("headless")
+    );
+    assert_eq!(
+        row("sid-plain")
+            .expect("the plain session keeps its row")
+            .substrate,
+        None
+    );
+
+    crate::spawn_context::set_test_ancestry_table(None);
+    match saved_stamp {
+        Some(v) => std::env::set_var("FNO_SESSION_PID", v),
+        None => std::env::remove_var("FNO_SESSION_PID"),
+    }
+    match saved_agents {
+        Some(v) => std::env::set_var(crate::paths::HOME_ENV, v),
+        None => std::env::remove_var(crate::paths::HOME_ENV),
+    }
+}

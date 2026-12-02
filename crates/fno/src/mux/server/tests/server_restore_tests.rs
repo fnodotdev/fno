@@ -1,6 +1,7 @@
 //! (x-b64e) The restore test family: moved verbatim out of server.rs
 //! (file budget shrink). Parent helpers resolve through the glob.
 use super::*;
+use crate::restore_gate::{set_restore_registry_rows, RestoreRegistryRowsGuard};
 use crate::restore_gate::{set_restore_stale_ids, RestoreStaleIdsGuard};
 
 #[test]
