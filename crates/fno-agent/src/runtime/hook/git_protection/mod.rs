@@ -115,11 +115,15 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
     let mut script_refusal: Option<String> = None;
     let mut door_warnings: Vec<String> = Vec::new();
     let mut all_segs: Vec<Segment> = Vec::new();
+    // The script each of all_segs was read from; None for a typed segment.
+    let mut origins: Vec<Option<String>> = Vec::new();
     if let Some(segs) = &segments {
         all_segs.extend(segs.iter().cloned());
+        origins.resize(all_segs.len(), None);
         match script_gate::expand(command, segs, ctx) {
             Ok(extra) => {
                 all_segs.extend(extra.segments);
+                origins.extend(extra.origins.into_iter().map(Some));
                 door_warnings = extra.warnings;
             }
             Err(reason) => script_refusal = Some(reason.into()),
@@ -140,9 +144,17 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
         notice = Some(reason);
     }
 
-    let git_segs = match &segments {
-        Some(_) => git_gate::find_git_segments(&all_segs),
-        None if git_gate::mentions_git(command) => vec![command.to_string()],
+    let git_segs: Vec<(String, Option<&str>)> = match &segments {
+        Some(_) => all_segs
+            .iter()
+            .zip(&origins)
+            .flat_map(|(seg, origin)| {
+                git_gate::find_git_segments(std::slice::from_ref(seg))
+                    .into_iter()
+                    .map(move |g| (g, origin.as_deref()))
+            })
+            .collect(),
+        None if git_gate::mentions_git(command) => vec![(command.to_string(), None)],
         None => Vec::new(),
     };
     let has_approval = git_gate::fresh_marker(&git_gate::approval_flag(&ctx.home));
@@ -153,9 +165,12 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
     // gate's notice is remembered, and surfaces only when no gate refuses
     // (the closure notice keeps its head start over the debounce notice).
     let mut git_allows: Vec<(String, String)> = Vec::new();
-    for seg in &git_segs {
+    for (seg, origin) in &git_segs {
         match git_gate::evaluate(seg, has_approval, segments.is_some(), ctx) {
-            Some(git_gate::Decision::Deny(reason)) => return Verdict::Block(reason),
+            Some(git_gate::Decision::Deny(reason)) => {
+                let note = origin.map(script_gate::origin_note).unwrap_or_default();
+                return Verdict::Block(format!("{reason}{note}"));
+            }
             Some(git_gate::Decision::Warn(reason)) => {
                 if notice.is_none() {
                     notice = Some(reason);
