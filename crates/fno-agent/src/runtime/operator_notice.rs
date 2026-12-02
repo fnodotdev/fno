@@ -54,6 +54,11 @@ pub fn notify_operator(title: &str, body: &str, pointer: Option<&str>) -> bool {
         );
         if !err.is_empty() {
             eprintln!("fno-agent: operator notice: {err}");
+            record_notice_failure(&title, &err);
+        } else if code != 0 {
+            let reason = format!("exit {code}");
+            eprintln!("fno-agent: operator notice: {reason}");
+            record_notice_failure(&title, &reason);
         }
         let _ = code;
     });
@@ -73,8 +78,44 @@ pub fn notify_operator_confirmed(title: &str, body: &str, pointer: Option<&str>)
     let (code, err) = crate::notify_dispatch::send_notification(title, body, pointer.unwrap_or(""));
     if !err.is_empty() {
         eprintln!("fno-agent: operator notice: {err}");
+        record_notice_failure(title, &err);
+    } else if code != 0 {
+        let reason = format!("exit {code}");
+        eprintln!("fno-agent: operator notice: {reason}");
+        record_notice_failure(title, &reason);
     }
     code == 0
+}
+
+/// The failure row a dead send leaves behind: a final-lapse notice that
+/// dies at the dispatch left only an eprintln nobody reads, which is how
+/// alice's 2026-11-27 lapse went unreported. The send's own cfg!(test)
+/// refusal gates this too, so a test without `FNO_BIN` leaves no event
+/// rows behind.
+pub(crate) fn record_notice_failure(title: &str, err: &str) {
+    if cfg!(test) && std::env::var_os("FNO_BIN").is_none() {
+        return;
+    }
+    write_notice_failure(
+        &crate::paths::AgentsHome::from_env().events_jsonl(),
+        title,
+        err,
+    );
+}
+
+/// The event writer, split from the path resolution so a test drives a
+/// temp file.
+pub(crate) fn write_notice_failure(path: &Path, title: &str, err: &str) {
+    let emitter = crate::events::EventEmitter::new(path.to_path_buf(), "daemon");
+    if let Err(error) = emitter.emit(
+        "operator_notice_failed",
+        &serde_json::json!({
+            "title": title,
+            "error": err,
+        }),
+    ) {
+        eprintln!("fno-agent: notice-failure event write failed: {error}");
+    }
 }
 
 // ---------------------------------------------------------------------------

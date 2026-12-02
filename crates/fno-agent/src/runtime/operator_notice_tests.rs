@@ -23,6 +23,22 @@ fn sent_once(counter: &mut u32) -> impl FnOnce() -> bool + '_ {
 }
 
 #[test]
+fn a_failed_send_leaves_a_measurable_event_row() {
+    let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = temp_path("fail-event");
+    write_notice_failure(&path, "lead beat missed", "dispatch refused");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        text.contains("\"operator_notice_failed\""),
+        "the row names the event type: {text}"
+    );
+    assert!(
+        text.contains("lead beat missed"),
+        "the row carries the notice title: {text}"
+    );
+}
+
+#[test]
 fn same_token_dedupes_and_sends_nothing() {
     let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = temp_path("dedupe");
