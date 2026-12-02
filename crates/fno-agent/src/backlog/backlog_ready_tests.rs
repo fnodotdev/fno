@@ -90,13 +90,15 @@ fn a_user_only_tag_drops_the_pick_and_names_the_reason() {
         ..ReadyOpts::default()
     };
     let reply = select(&entries, &opts).expect("the selection answers");
+    let ids: Vec<&str> = reply
+        .rows
+        .iter()
+        .filter_map(|r| r.get("id"))
+        .filter_map(Value::as_str)
+        .collect();
     assert_eq!(
-        reply
-            .rows
-            .iter()
-            .filter_map(|r| r.get("id"))
-            .collect::<Vec<_>>(),
-        vec![json!("x-plain")],
+        ids,
+        vec!["x-plain"],
         "the tagged row never prints as a pick"
     );
     let drop = reply
