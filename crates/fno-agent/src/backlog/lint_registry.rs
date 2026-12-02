@@ -422,7 +422,21 @@ fn live_field_coverage(
             projected_dead: Vec::new(),
         };
     }
-    let persisted_names: Vec<String> = declared_row_names();
+    let persisted_names: Vec<String> = match declared_row_names() {
+        Ok(names) => names,
+        Err(reason) => {
+            return LiveReport {
+                status: "unmeasured".into(),
+                detail: format!("registry unreadable: {reason}"),
+                anchors: Value::Object(anchors),
+                contract_errors: contract.1.clone(),
+                persisted_total: total,
+                persisted_dead: Vec::new(),
+                projected_total: total,
+                projected_dead: Vec::new(),
+            };
+        }
+    };
     let projected_keys: Vec<String> = projected_row_keys(schema);
     let persisted_dead: Vec<String> = persisted_names
         .into_iter()
@@ -453,20 +467,23 @@ fn live_field_coverage(
 /// The persisted field names, from the RegistryEntry serde shape: read one
 /// live row's keys and fall back to the schema's stored block. The Python
 /// leg read its dataclass `fields()`; the row keys are the same surface.
-fn declared_row_names() -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+/// The read goes through the registry door: once the table imports the
+/// registry, the path is a fence directory and a plain file read fails on it.
+fn declared_row_names() -> Result<Vec<String>, String> {
     let home = AgentsHome::from_env();
-    let text = std::fs::read_to_string(home.registry_json()).unwrap_or_default();
-    if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) {
-        if let Some(first) = rows.first() {
-            if let Value::Object(map) = first {
-                for key in map.keys() {
-                    names.push(key.clone());
-                }
-            }
-        }
+    let path = home.registry_json();
+    let text = crate::runtime::registry_read::registry_text(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Value::Array(rows) = value else {
+        return Err(format!("{}: registry is not a row array", path.display()));
+    };
+    let mut names: Vec<String> = Vec::new();
+    if let Some(Value::Object(map)) = rows.first() {
+        names.extend(map.keys().cloned());
     }
-    names
+    Ok(names)
 }
 
 /// The projected keys: the schema's required + derived + rust_only +
