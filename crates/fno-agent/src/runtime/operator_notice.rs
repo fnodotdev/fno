@@ -54,6 +54,19 @@ pub fn notify_operator(title: &str, body: &str, pointer: Option<&str>) -> bool {
         );
         if !err.is_empty() {
             eprintln!("fno-agent: operator notice: {err}");
+            write_notice_failure(
+                &crate::paths::AgentsHome::from_env().events_jsonl(),
+                &title,
+                &err,
+            );
+        } else if code != 0 {
+            let reason = format!("exit {code}");
+            eprintln!("fno-agent: operator notice: {reason}");
+            write_notice_failure(
+                &crate::paths::AgentsHome::from_env().events_jsonl(),
+                &title,
+                &reason,
+            );
         }
         let _ = code;
     });
@@ -73,8 +86,36 @@ pub fn notify_operator_confirmed(title: &str, body: &str, pointer: Option<&str>)
     let (code, err) = crate::notify_dispatch::send_notification(title, body, pointer.unwrap_or(""));
     if !err.is_empty() {
         eprintln!("fno-agent: operator notice: {err}");
+        write_notice_failure(
+            &crate::paths::AgentsHome::from_env().events_jsonl(),
+            title,
+            &err,
+        );
+    } else if code != 0 {
+        let reason = format!("exit {code}");
+        eprintln!("fno-agent: operator notice: {reason}");
+        write_notice_failure(
+            &crate::paths::AgentsHome::from_env().events_jsonl(),
+            title,
+            &reason,
+        );
     }
     code == 0
+}
+
+/// The event writer, split from the path resolution so a test drives a
+/// temp file.
+pub(crate) fn write_notice_failure(path: &Path, title: &str, err: &str) {
+    let emitter = crate::events::EventEmitter::new(path.to_path_buf(), "daemon");
+    if let Err(error) = emitter.emit(
+        "operator_notice_failed",
+        &serde_json::json!({
+            "title": title,
+            "error": err,
+        }),
+    ) {
+        eprintln!("fno-agent: notice-failure event write failed: {error}");
+    }
 }
 
 // ---------------------------------------------------------------------------

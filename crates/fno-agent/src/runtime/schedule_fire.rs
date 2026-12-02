@@ -138,7 +138,14 @@ fn priority_rank(word: &str) -> Option<u8> {
 /// passes the axis (spawn_gate_lanes share_reading), so a missed
 /// scheduler never wedges the fire.
 pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
-    let mut argv = row.argv.clone();
+    // A row stored before the schedule-time refusal can carry a
+    // caller-relative anchor. It fires as an unshown thread, never a
+    // refusal: one refused fire would end an --every series.
+    let mut argv = if sched::relative_placement(&row.argv).is_some() {
+        sched::unshown_thread_argv(&row.argv)
+    } else {
+        row.argv.clone()
+    };
     let has_flag = |name: &str| {
         row.argv
             .iter()
@@ -350,10 +357,16 @@ fn fire_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc>) 
         }
         Err(_) => "fire subprocess failed".to_string(),
     };
+    let unshown = sched::relative_placement(&row.argv);
+    let reading = match unshown {
+        Some(why) => format!("started unshown as a thread ({why}); {reading}"),
+        None => reading,
+    };
     let fired = matches!(&output, Ok(out) if out.code == 0);
     if fired {
         // R9: the journal row below is the durable record of the fire.
-        sched::set_state(home, &row.id, sched::RowState::Fired, None).ok();
+        let note = unshown.map(|_| reading.as_str());
+        sched::set_state(home, &row.id, sched::RowState::Fired, note).ok();
         journal(home, KIND_FIRED, row, Some(reading.as_str()));
         if let sched::Trigger::Every { interval_secs } = &row.trigger {
             let next = row.fire_at_utc.unwrap_or(now) + chrono::Duration::seconds(*interval_secs);

@@ -454,12 +454,20 @@ fn default_true() -> bool {
 /// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
 /// the row as a guest while `squad` stays the one canonical home, plus
 /// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
-/// v136: `AgentRow.pr_status` (serde default), the serve's bounded pr-status
+/// v136: `ControlCommand::ThreadPane.origin` and
+/// `AgentLaunchRequest.open_as` (serde default), the pre-birth placement
+/// check and the composer's typed placement. `ClientMsg::ShellRun` and
+/// `ServerMsg::ShellRun` carry the composer's one-shot run; floor stays 58.
+/// v137: `AgentRow.pr_status` (serde default), the serve's bounded pr-status
 /// sweep projection; floor stays 58.
-/// v137: `PrStatusFact` adds `review_rounds` and `title` (serde default), the
+/// v138: `PrStatusFact` adds `review_rounds` and `title` (serde default), the
 /// review rounds spent and the PR's title, both optional and absent on rows
 /// whose door read printed none; floor stays 58.
-pub const PROTO_VERSION: u32 = 137;
+pub const PROTO_VERSION: u32 = 138;
+
+/// The first server that answers a thread placement check and reads a typed
+/// launch placement.
+pub const LAUNCH_PLACEMENT_PROTO: u32 = 136;
 
 /// The oldest wire version this build can speak. Bumps that only add commands or
 /// `#[serde(default)]` fields move `PROTO_VERSION`; a change to an existing
@@ -495,6 +503,7 @@ pub use observer::{ObserverHello, ObserverRow, ObserverVia};
 
 pub mod pane_input;
 pub mod pane_meta;
+pub mod shell_run;
 pub mod wire_messages;
 pub use wire_messages::{ClientMsg, ServerMsg};
 
@@ -608,7 +617,9 @@ pub enum MouseButton {
 }
 
 mod placement;
-pub use placement::{PanePlacement, PaneTarget, PlacementFallback, ResolvedPlacement, TabSel};
+pub use placement::{
+    PanePlacement, PaneTarget, PlacementFallback, ResolvedPlacement, TabSel, ThreadOrigin,
+};
 
 /// (v60) One member's line of a workspace-restore report. `outcome`
 /// is `resumed` | `focused` | `refused` | `planned`; `reason` is set exactly
@@ -880,6 +891,10 @@ pub enum ControlCommand {
         /// refused outright, exactly as it always was.
         #[serde(default)]
         placement: PanePlacement,
+        /// (v135) The caller, for the pre-birth check and for a worker on
+        /// another machine. Additive, so the floor does not move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<ThreadOrigin>,
     },
     /// Move the ONE existing viewer of a live pane-hosted worker INTO a portal
     /// seat, keeping its PTY (re-seat, never re-attach): the pane becomes a
@@ -1343,7 +1358,7 @@ pub struct AgentRow {
     /// fabricated zero. `#[serde(default)]` keeps a v102 reader wire-tolerant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_count: Option<u64>,
-    /// (v132) The raw token classes behind `session_tokens`: input, output,
+    /// (v133) The raw token classes behind `session_tokens`: input, output,
     /// cache read and cache write, summed over every model the session's
     /// transcript recorded. `None` before the first measurement; never a
     /// fabricated zero. `#[serde(default)]` keeps a v104 reader
@@ -1606,7 +1621,7 @@ pub struct AgentRow {
     /// when the cwd sits in no git repo or the server has not resolved it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
-    /// (v136) The PR's CI and review fact, composed by the serve's bounded
+    /// (v137) The PR's CI and review fact, composed by the serve's bounded
     /// pr-status sweep from the shared `fno do pr status` door. `None` = no
     /// fact yet: no PR, a failed read, or gh absent. Never a fabricated
     /// verdict. `#[serde(default)]` keeps a v133 reader wire-tolerant
@@ -1615,7 +1630,7 @@ pub struct AgentRow {
     pub pr_status: Option<PrStatusFact>,
 }
 
-/// (v136) One failing check the sweep's projection carries. The door's own
+/// (v137) One failing check the sweep's projection carries. The door's own
 /// field names (`check`, `step`, `first_error`), parsed once. `first_error`
 /// is the log's first error line, already truncated by the door's detail cap.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1627,10 +1642,10 @@ pub struct PrFailingCheck {
     pub first_error: String,
 }
 
-/// (v136) One PR's CI and review rollup: the sweep's projection of one
+/// (v137) One PR's CI and review rollup: the sweep's projection of one
 /// `fno do pr status` JSON line (the door's own field names, parsed once
 /// per read). The renderer ages the mark from `measured_at` and never
-/// invents a verdict the door did not print. v137 adds the PR title and
+/// invents a verdict the door did not print. v138 adds the PR title and
 /// the review rounds spent, both optional and absent on stale rows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1650,10 +1665,10 @@ pub struct PrStatusFact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_state: Option<String>,
     /// The review rounds spent at read time; None when the door printed
-    /// none (v137).
+    /// none (v138).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_rounds: Option<u32>,
-    /// The PR's title from the door's GitHub read; None when absent (v137).
+    /// The PR's title from the door's GitHub read; None when absent (v138).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Whether the verdict was settled at read time.
@@ -3603,7 +3618,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 137);
+        assert_eq!(PROTO_VERSION, 138);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

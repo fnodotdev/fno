@@ -149,7 +149,7 @@ session_cost_cents?: number | null, session_tokens?: number | null,
  */
 compaction_count?: number | null, 
 /**
- * (v132) The raw token classes behind `session_tokens`: input, output,
+ * (v133) The raw token classes behind `session_tokens`: input, output,
  * cache read and cache write, summed over every model the session's
  * transcript recorded. `None` before the first measurement; never a
  * fabricated zero. `#[serde(default)]` keeps a v104 reader
@@ -433,7 +433,7 @@ bindings?: Array<SessionBinding>,
  */
 project_root?: string | null, 
 /**
- * (v136) The PR's CI and review fact, composed by the serve's bounded
+ * (v137) The PR's CI and review fact, composed by the serve's bounded
  * pr-status sweep from the shared `fno do pr status` door. `None` = no
  * fact yet: no PR, a failed read, or gh absent. Never a fabricated
  * verdict. `#[serde(default)]` keeps a v133 reader wire-tolerant

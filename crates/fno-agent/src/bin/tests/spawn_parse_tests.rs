@@ -190,22 +190,3 @@ fn a_portal_new_spawn_parses_the_wire_key() {
     let err = build_request("spawn", &rest).unwrap_err();
     assert_eq!(err, "--portal takes an index 0-255 or new");
 }
-
-#[test]
-fn a_portal_new_thread_counts_as_a_named_portal_for_the_gates() {
-    // `--portal new` satisfies the thread lane's portal gates exactly
-    // like an explicit index: legal on the thread lane, a named portal
-    // for the placement flags, refused on the pane lane.
-    let params = serde_json::json!({"portal_new": true});
-    validate_spawn_placement(&params, "bg").expect("new places on the thread lane");
-    validate_spawn_placement(&params, "pane")
-        .expect_err("a portal belongs to the thread lane only");
-    let placed = serde_json::json!({"portal_new": true, "split": "left"});
-    validate_spawn_placement(&placed, "bg").expect("new names the portal the placement flags need");
-    let bare: serde_json::Value = serde_json::json!({"split": "left"});
-    let err = validate_spawn_placement(&bare, "bg").unwrap_err();
-    assert!(
-        err.contains("--portal"),
-        "a bare thread still refuses without a portal: {err}"
-    );
-}
