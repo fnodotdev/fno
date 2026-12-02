@@ -27,6 +27,26 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     assert!(failed.contains("protected branch 'main'"), "{failed}");
     let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
     assert!(!log.contains(" push"), "no git push ran: {log}");
+
+    // A renamed branch pushes to the open PR head, not the stale upstream.
+    // Local `feat-new` tracks `feat-old`; the open PR's head decides the
+    // target. Neither head open: refuse.
+    let cases: [(Vec<&str>, Option<&str>); 3] = [
+        (vec!["feat-new"], Some("feat-new")),
+        (vec!["feat-old"], Some("feat-old")),
+        (vec![], None),
+    ];
+    for (heads, want) in cases {
+        let repo = tempfile::tempdir().unwrap();
+        renamed_checkout(repo.path(), "feat-old", "feat-new");
+        let gh = open_prs_gh(repo.path(), &heads);
+        let got = push_target("git", gh.to_str().unwrap(), repo.path(), "feat-new");
+        match (want, got) {
+            (Some(target), Ok(pushed)) => assert_eq!(pushed, target),
+            (None, Err((code, _))) => assert_eq!(code, 3),
+            (want, got) => panic!("heads {heads:?}: want {want:?}, got {got:?}"),
+        }
+    }
 }
 
 /// A fake gh: green rust-ci check runs, an empty status read, a failed
@@ -361,26 +381,4 @@ fn open_prs_gh(dir: &std::path::Path, heads: &[&str]) -> PathBuf {
         "gh",
         &format!("#!/bin/sh\necho '[{}]'\n", rows.join(",")),
     )
-}
-
-#[test]
-fn a_renamed_branch_pushes_to_the_open_pr_head_not_the_stale_upstream() {
-    // Local branch renamed feat-old -> feat-new; the upstream still names
-    // feat-old. The open PR's head decides the target. Neither head open: refuse.
-    let cases: [(Vec<&str>, Option<&str>); 3] = [
-        (vec!["feat-new"], Some("feat-new")),
-        (vec!["feat-old"], Some("feat-old")),
-        (vec![], None),
-    ];
-    for (heads, want) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        renamed_checkout(dir.path(), "feat-old", "feat-new");
-        let gh = open_prs_gh(dir.path(), &heads);
-        let got = push_target("git", gh.to_str().unwrap(), dir.path(), "feat-new");
-        match (want, got) {
-            (Some(target), Ok(pushed)) => assert_eq!(pushed, target),
-            (None, Err((code, _))) => assert_eq!(code, 3),
-            (want, got) => panic!("heads {heads:?}: want {want:?}, got {got:?}"),
-        }
-    }
 }
