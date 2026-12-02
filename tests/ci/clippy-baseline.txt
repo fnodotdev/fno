@@ -15827,3 +15827,76 @@ crates/fno-agent/src/runtime/attention_http_tests.rs	clippy::indexing_slicing	as
 crates/fno-agent/src/runtime/attention_http_tests.rs	clippy::indexing_slicing	body["click"],
 crates/fno-agent/src/runtime/attention_http_tests.rs	clippy::indexing_slicing	let actions = body["actions"].as_array().unwrap();
 crates/fno-app/src/window.rs	clippy::too_many_lines	fn new_with_link(
+crates/fno-agent/src/backlog/epic_issue_tests.rs	clippy::indexing_slicing	json!({"title": "t", "state": "OPEN", "url": "u", "body": hub.bodies[n - 1]});
+crates/fno-agent/src/backlog/question_clear_tests.rs	clippy::indexing_slicing	assert!(result.lines[0].contains("already has decision d-existing1 with a different answer"));
+crates/fno-agent/src/backlog/rules_source_tests.rs	clippy::indexing_slicing	assert!(bodies[0].starts_with("id = \\"a\\""), "{}", bodies[0]);
+crates/fno-agent/src/backlog/rules_source_tests.rs	clippy::indexing_slicing	assert!(bodies[1].starts_with("id = \\"b\\""), "{}", bodies[1]);
+crates/fno-agent/src/backlog/store_remote_test_primary_tests.rs	clippy::indexing_slicing	Some("batch") => batch(connection, request["batch"]["steps"].as_array().unwrap()),
+crates/fno-agent/src/backlog/store_remote_test_primary_tests.rs	clippy::indexing_slicing	let results: Vec<Value> = request["requests"]
+crates/fno-agent/src/backlog/wave_tests.rs	clippy::indexing_slicing	fs::write(conflict_worktrees[0].join("a.txt"), "side one\\n").unwrap();
+crates/fno-agent/src/backlog/wave_tests.rs	clippy::indexing_slicing	fs::write(conflict_worktrees[1].join("a.txt"), "side two\\n").unwrap();
+crates/fno-agent/src/backlog/wave_tests.rs	clippy::indexing_slicing	fs::write(conflict_worktrees[1].join("dirty.txt"), "uncommitted\\n").unwrap();
+crates/fno-agent/src/backlog/wave_tests.rs	clippy::indexing_slicing	let base = fork[0].strip_prefix("B\\t").unwrap();
+crates/fno-agent/src/backlog/wave_tests.rs	clippy::indexing_slicing	let conflict_base = conflict_fork[0].strip_prefix("B\\t").unwrap();
+crates/fno-agent/src/backlog/you_threads_tests.rs	clippy::indexing_slicing	assert_eq!(items[1].reply_text, "Second answer part one.\\n\\nPart two.");
+crates/fno-agent/src/bin/tests/daemon_tests.rs	clippy::disallowed_methods	.output()
+crates/fno-agent/src/bin/tests/spawn_parse_tests.rs	clippy::indexing_slicing	assert_eq!(params["hand_off"], serde_json::json!(true));
+crates/fno-agent/src/bin/tests/spawn_parse_tests.rs	clippy::indexing_slicing	assert_eq!(params["promote"], serde_json::json!(["alpha"]));
+crates/fno-agent/src/gate/done_probe_tests.rs	clippy::indexing_slicing	assert!(body["reason"].as_str().unwrap().contains("exited 7"));
+crates/fno-agent/src/gate/done_probe_tests.rs	clippy::indexing_slicing	assert_eq!(body["passed"], false);
+crates/fno-agent/src/gate/done_probe_tests.rs	clippy::indexing_slicing	serde_json::from_str::<Value>(&json).unwrap()["passed"],
+crates/fno-agent/src/gate/loopcheck/primary_merge_tests.rs	clippy::indexing_slicing	rows[1].contains("\\"bbb\\""),
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	assert_eq!(shaped["coverage"], "covered");
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	assert_eq!(shaped["coverage"], "uncovered");
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	assert_eq!(shaped["review_state"], "reviewed");
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	assert_eq!(shaped["review_state"], "unreviewed");
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	assert_eq!(shaped["review_state"], *expected, "{}", row["name"]);
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	assert_eq!(shaped["reviewed_count"], 1);
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	data["range_tiling"] = json!({
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	data["rounds_exhausted"] = json!(spent);
+crates/fno-agent/src/gate/pr_status/shape_review_coverage_tests.rs	clippy::indexing_slicing	for row in table["rows"].as_array().unwrap() {
+crates/fno-agent/src/gate/pr_status/worktree_probe_tests.rs	clippy::disallowed_methods	.output()
+crates/fno-agent/src/gate/pr_status/worktree_probe_tests.rs	clippy::indexing_slicing	assert_eq!(reading["blocker"], WORKTREE_HEAD_MISMATCH, "{}", reading);
+crates/fno-agent/src/gate/worktree_line_tests.rs	clippy::disallowed_methods	.output()
+crates/fno-agent/src/runtime/attention_chat/mod_testkit_tests.rs	clippy::indexing_slicing	.map(|v| v["data"].clone())
+crates/fno-agent/src/runtime/attention_chat/mod_testkit_tests.rs	clippy::indexing_slicing	assert!(items[0].ready, "fixture question is ready");
+crates/fno-agent/src/runtime/attention_chat/mod_testkit_tests.rs	clippy::indexing_slicing	items[0].clone()
+crates/fno-agent/src/runtime/claim_cli/release_stamp_tests.rs	clippy::indexing_slicing	rows[0].get("ended_at").and_then(Value::as_str).is_some(),
+crates/fno-agent/src/runtime/daemon/recovery_guard_tests.rs	clippy::indexing_slicing	rows[0]["deferred_kind"] = json!("operator_request");
+crates/fno-agent/src/runtime/daemon/recovery_guard_tests.rs	clippy::indexing_slicing	rows[0]["merge_status"] = json!("merged");
+crates/fno-agent/src/runtime/daemon/recovery_guard_tests.rs	clippy::indexing_slicing	rows[0]["status"] = json!("deferred");
+crates/fno-agent/src/runtime/daemon/recovery_guard_tests.rs	clippy::indexing_slicing	rows[0]["status"] = json!("done");
+crates/fno-agent/src/runtime/daemon/recovery_guard_tests.rs	clippy::indexing_slicing	rows[0]["status"] = json!("in_progress");
+crates/fno-agent/src/runtime/events_tests.rs	clippy::indexing_slicing	assert!(l["data"]["size"].as_u64().unwrap() > crate::events_limits::max_data_bytes() as u64);
+crates/fno-agent/src/runtime/first_check_tests.rs	clippy::indexing_slicing	state::update_registry(&home.registry_json(), |r| r.entries[0].tool_calls = Some(1)).unwrap();
+crates/fno-agent/src/runtime/grant_tests.rs	clippy::indexing_slicing	answer["refusal"].as_str().map(str::to_string)
+crates/fno-agent/src/runtime/lead_checkin_posture_tests.rs	clippy::indexing_slicing	assert!(drifted[0]
+crates/fno-agent/src/runtime/mail_cli/send/project_demotion_tests.rs	clippy::indexing_slicing	.map(|p| door[p + 1].clone())
+crates/fno-agent/src/runtime/mail_cli/send/project_demotion_tests.rs	clippy::indexing_slicing	assert_eq!(door[pos + 1], LOCK_TIMEOUT_REASON);
+crates/fno-agent/src/runtime/mail_remote_tests.rs	clippy::indexing_slicing	assert_eq!(argv[9], "'exec fno \\"$@\\"'");
+crates/fno-agent/src/runtime/operator_turns_tests.rs	clippy::indexing_slicing	serde_json::from_str::<Value>(&std::fs::read_to_string(&scan).unwrap()).unwrap()["offset"]
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert!(!ts[0].leadless);
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert!(ts[1].leadless);
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(rows[0]["membership"], "unknown");
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(ts[0].members, ["e-1"]);
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(ts[0].project, "alpha");
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(ts[0].rung, 2);
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(ts[1].cwd, "/repo/alpha");
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(ts[1].project, "alpha");
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	assert_eq!(ts[1].rung, 1);
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	graph["entries"].as_array().unwrap(),
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	rows[0]["reason"]
+crates/fno-agent/src/runtime/resolve_tests.rs	clippy::indexing_slicing	v["schema_version"] = json!(crate::state::REGISTRY_SCHEMA_VERSION);
+crates/fno-agent/src/runtime/task_context_tests.rs	clippy::indexing_slicing	revalidate_request(&json!({"binding": value, "expect": expect, "root": root}))["reason"],
+crates/fno-agent/src/runtime/task_context_tests.rs	clippy::indexing_slicing	revalidate_request(&json!({"binding": value2, "expect": expect, "root": root}))["reason"],
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	assert!(rows[0].contains("holds\\tkeep\\t-\\tkeeper lane unreadable"));
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	assert!(rows[1].contains("holds\\tkeep\\t-\\tclaude session: rv socket map unreadable"));
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	assert_eq!(rows[7], "50\\tholds\\tkeep\\t-\\tno ps row\\t");
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	rows[2].starts_with("20\\tinert\\tretire\\tj1\\tclaude job j1 done, transcript silent 9000s"),
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	rows[3].starts_with("21\\tholds\\tkeep\\t-\\tclaude session: no rv socket join"),
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	rows[4].starts_with("30\\tinert\\tterminate\\t-\\tclaude tool shell"),
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	rows[5].starts_with("31\\tholds\\tkeep\\t-\\tunclassified: zsh"),
+crates/fno-agent/src/spawn/occupancy_classify_tests.rs	clippy::indexing_slicing	rows[6].starts_with("40\\tholds\\tkeep\\t-\\tunclassified: vim"),
+crates/fno-agent/src/spawn/route_slot_tests.rs	clippy::indexing_slicing	s["view_records"][0]["decision"] =
+crates/fno-agent/src/spawn/spawn_axes_tests.rs	clippy::indexing_slicing	assert!(out["messages"][0].as_str().unwrap().starts_with(
+crates/fno-agent/src/spawn/spawn_axes_tests.rs	clippy::indexing_slicing	out["suppressed"][0][3],

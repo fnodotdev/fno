@@ -65,9 +65,10 @@ fn any_other_code_or_lane_input_runs_every_lane() {
 
 #[test]
 fn a_changed_bundled_canonical_script_selects_the_freshness_check() {
-    // The 2026-09-28 specimen: scripts/validate-plan.sh is a source named
-    // in skill-bundles.yaml; skills/blueprint and skills/execute carry
-    // the destinations it drifted.
+    // The 2026-09-28 specimen (fixture-date-ok: names a real historical
+    // drift event, not a live fixture value): scripts/validate-plan.sh is a
+    // source named in skill-bundles.yaml; skills/blueprint and
+    // skills/execute carry the destinations it drifted.
     let watched = paths(&[
         "scripts/validate-plan.sh",
         "skills/blueprint/scripts/validate-plan.sh",
