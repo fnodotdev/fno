@@ -497,7 +497,22 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
     if episode.activity == 0 {
         episode.activity = tail.started_at.unwrap_or_default();
     }
-    if tail.activity > episode.activity {
+    // The nudge's own delivery writes the transcript: the accepted turn's
+    // harness rows advance tail.activity one pass behind the read, so the
+    // reset below would wipe read_stage on the very pass the read lands.
+    // Resolve the read first and take the contact as the new activity; a
+    // real advance after the read still resets on a later pass.
+    let mut read_confirmed = false;
+    if let Some((_, _, stage)) = episode.pending.as_ref() {
+        if tail.read {
+            episode.read_stage = *stage;
+            episode.pending = None;
+            read_confirmed = true;
+        }
+    }
+    if read_confirmed {
+        episode.activity = episode.activity.max(tail.activity);
+    } else if tail.activity > episode.activity {
         *episode = Episode {
             activity: tail.activity,
             ..Default::default()
@@ -517,19 +532,15 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
             Action::Recover
         };
     }
-    if let Some((_, _, stage)) = episode.pending.as_ref() {
-        if tail.read {
-            episode.read_stage = *stage;
-            episode.pending = None;
-        } else if fresh {
+    if episode.pending.is_some() {
+        if fresh {
             return Action::Wait;
-        } else {
-            return if episode.recovered {
-                Action::Help
-            } else {
-                Action::Recover
-            };
         }
+        return if episode.recovered {
+            Action::Help
+        } else {
+            Action::Recover
+        };
     }
     if !live {
         return Action::Wait;
@@ -1121,6 +1132,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                     if result.is_err() {
                         episode.recovery_reason = Some(reason.clone());
                         handoff = Some(reason);
+                        // The escalation intent persists with the state save
+                        // below, before the handoff runs: a failed owner
+                        // resolution must not re-decide this on a later pass.
+                        episode.escalated = true;
                     } else {
                         episode.recovery_reason = Some(reason.clone());
                         episode.pending = Some((marker, now, 3));
@@ -1140,6 +1155,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Help => {
+                    // Persisted with the save below, before the handoff: one
+                    // escalation attempt per episode, and the single error
+                    // row names the failure when the lead never gets it.
+                    episode.escalated = true;
                     handoff = Some(episode.recovery_reason.clone().unwrap_or_else(|| {
                         "worker stayed quiet after read-confirmed nudges".to_string()
                     }));
