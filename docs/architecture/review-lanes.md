@@ -21,7 +21,7 @@ Before the lane existed, this doc carried a load-bearing correction. The widespr
 
 One of these lanes is obligatory on a code payload. The stop gate (`crates/fno-agent/src/gate/loopcheck.rs`) and `fno do pr merge` enforce that obligation, not just this prose. A code PR that reaches the gate with no head-pinned `review_attestation` is held. The held reason names this harness's command. This doc is the lane menu, and the gate is the authority. Opt out with `config.review.self_review_required = false` only while the global claim-backed opt-out lease is live.
 
-Beside the lanes sits the person gate: `config.review.human` (never | ui | always, default ui). The lanes decide what the machines owe, and this key decides whether a person owes an approval. On `always`, the review-coverage gate (`covered_conjuncts` in `crates/fno-agent/src/gate/loopcheck/coverage_gate.rs`) demands a fresh APPROVED GitHub review by a login that is not the PR author. `fno do pr status` reads `ready: false` with that sentence on the receipt until one lands. The review-round cap does not discharge it. The satisfier reads the same human-approval verdicts the coverage row already classifies (fail-closed on authorship, a stale approval never satisfies). `never` and `ui` keep today's behavior, and `ui` is declared for a future in-UI approval surface.
+Beside the lanes sits the person gate: `config.review.human` (never | ui | always). The lanes decide what the machines owe, and this key decides whether a person owes an approval. On `ui` and `always`, the review-coverage gate (`covered_conjuncts` in `crates/fno-agent/src/gate/loopcheck/coverage_gate.rs`) demands a fresh APPROVED GitHub review by a login that is not the PR author. `fno do pr status` reads `ready: false` with that sentence on the receipt until one lands. The review-round cap does not discharge it. The satisfier reads the same human-approval verdicts the coverage row already classifies (fail-closed on authorship, a stale approval a different rule still satisfies) . `ui` demands the same approval, satisfied through the in-UI lane: a person runs `fno mux app approve <pr>` from the terminal (or approves on the PR's GitHub page). An absent key keeps today's stock-install behavior: no person gate.
 
 ## Merge-gating opt-out leases
 
@@ -39,7 +39,7 @@ A lane is how a review is triggered. This is about how WIDE it is allowed to be,
 
 `config.agents.provider_limits.<provider>` (renamed from `max_lanes`) is a `ProviderBudget` record. `lanes` caps concurrent spawned workers on that account, and `subagents` caps in-session fan-out. The built-in zai budget is `lanes = 8, subagents = 1`; a usage-limit 429 drops the following window cap by 2. A provider absent from the table is uncapped in both dimensions, which is what a dedicated account gets.
 
-`fno config assert-subagent-budget` (native in `crates/fno/src/config/config_cli/`) is the fan-out-neutral guard. Any skill that DECLARES a dispatch width in its text calls it before dispatching (`fno config assert-subagent-budget --width <n>`). A refusal names the provider, the width and the budget. The default review lane needs no such check - it runs inline and dispatches zero review subagents, so a budget of 1 costs it nothing. The retired panel's route-substitution branch is gone with the panel. Under that branch a low budget made `sigma` unavailable and resolved it to `code-review`. Now the lane IS the default on every harness. A configured `sigma` name is refused at init, and the refusal names the lane. The gate never consumes a name the route cannot produce.
+`fno config assert-subagent-budget` (native in `crates/fno/src/config/config_cli/`) is the fan-out-neutral guard. Any skill that DECLARES a dispatch width in its text calls it before dispatching (`fno config assert-subagent-budget --width <n>`). A refusal names the provider, the width and the budget. The default review lane calls it too, once, before Phase 1. If a claude session has the Workflow tool and a granted `Workflow(fno:panel)`, and the budget permits the angle count, the finders run as one workflow. Otherwise they run inline, and a budget of 1 costs nothing. Dedup, verify, cite-or-drop, carry-forward and the emit stay in the reviewing session, because the attestation must come from the session that holds the review-hold. The retired panel's route-substitution branch is gone with the panel. Under that branch a low budget made `sigma` unavailable and resolved it to `code-review`. Now the lane IS the default on every harness. A configured `sigma` name is refused at init, and the refusal names the lane. The gate never consumes a name the route cannot produce.
 
 One boundary stays, stated rather than papered over. A native subagent is a harness-internal Task call. fno never observes it. The guard is a DECLARATION check plus the skill text that carries it, not a hard cap on a native dispatch. Total prevention needs a harness hook that does not exist. Where fno routes the dispatch (spawn, the owned lane), the budget is a real cap.
 
@@ -382,6 +382,10 @@ Measured 2026-11-20 over local Claude transcripts: 7,300 runs of `emit-attestati
 
 Two shapes do deserve a denial. One writes the record and attests in the same command, as in `echo '[]' > findings.json && bash skills/review/scripts/emit-attestation.sh code-review --findings-file findings.json`. The other attests with no review run in the session. Write the findings with the Write tool, then run the one plain emit command.
 
+An honest emit can also be denied by shape alone: a compound wrapper. On 2026-12-01 a worker chained its emit as `cd <docs worktree> && fno do pr review-hold acquire ... && bash <abs-path>/emit-attestation.sh code-review ... 2>&1; echo "exit=$?"`. The classifier denied the whole chain (`automode-blocked`). The segments around the emit carry no allow rule. The harness judges the chain as one command. Neither the attestation allow rule nor the setup instruction reaches the emit inside it. The plain form passes. Measured the same day, a standalone `bash <abs-path>/emit-attestation.sh code-review --findings-file <path>` ran to the script's own verdict with no refusal. The gate messages (loop-check block, orienter, review skill) now teach the shape. Run the emit alone. No `cd`/`&&`/`;` wrapper. `--repo-root` names another checkout.
+
+The cross-repo arm carries a permission of its own: a live review hold on the target branch at the target head. The hold join keys on the harness session id in the caller manifest. A session closing a foreign docs pair has no caller manifest. The arm refuses before the hold check, and no event is emitted. The dispatch remedy cannot apply. Dispatching registers the hold only for a session whose manifest names it. The working door for that close is the ordinary form run from the paired worktree. Move the session into the worktree the foreign PR checks out, then run one plain emit command from inside it: `bash <abs-path>/emit-attestation.sh code-review --findings-file <path>`, no `--repo-root`. The form needs no manifest and no hold. The row journals into the paired repo's own space with an `UNJOINED` invocation id. It still counts for coverage: origin never gates coverage. Measured end to end on 2026-12-01: the same close that met the compound-wrapper denial above shipped its docs pair through this form.
+
 A denial means stop. Do not vary or wrap the command. Do not add a hook that emits for the lane. It hides the same self-certification from the classifier, the oversight it guards. The shipped `hooks/code-review-attest.sh` stays, because it reads a native review's own result. Report the literal refusal. The user, or a lead acting for the user, runs `bash skills/review/scripts/emit-attestation.sh code-review --findings-file <path>` from the worktree root, outside the classifier. Open the PR only after `fno do review prior-head --branch <branch> --head <sha>` prints the row for the reviewed head.
 
 On a clean pass (`pass` only when the classifier yields zero blocking findings), the fno review lane calls the script itself, from its emit step. `hooks/code-review-attest.sh` calls it for native code review on Claude and Codex too.
@@ -431,6 +435,18 @@ The emitter's copy of the rule is gone.
 
 The harness pins one body where it once held two in parity.
 
+## Review receipt at emit
+
+`fno do review read` serves the whole diff a review round must read and records a receipt. `fno doctor event emit -t review_attestation` refuses a clean `code-review` pass without one.
+
+The scope comes from git and the attestation journals, never from flags or the emit's data. A first round covers everything the branch changed against its merge base. When the newest attested head also has a receipt and is an ancestor, a later round starts there. Otherwise it starts at the merge base.
+
+The receipt names the session, the head, the base, the changed files and the sha256 of the scoped diff. The emit needs a receipt from the same session at the same head, and the sha256 must match a fresh computation. The emit's own `head_sha` and `branch` must also name the receipt's head and branch. A different session, an older head, a changed diff, a mismatched or missing claim, or a git failure refuses the pass. The round, flags, counts and execution context in the emit's data relax nothing.
+
+The check is harness-neutral. It reads no transcript, so Claude, Codex and opencode sessions meet the same rule.
+
+The limit is plain: a receipt proves the diff was served to the session. It does not prove the session read or understood it. A session that writes the receipt file by hand can also pass the check.
+
 ## Attestation origin: whose process rendered the verdict
 
 A local attestation records `attester_session_id`, the harness session of the
@@ -456,7 +472,7 @@ A match is strong evidence of self-attestation. A mismatch is weak evidence of a
 
 ## Reviewer context
 
-Each local `review_attestation` can carry `reviewer_context`. When the harness records a forked code-review context, the value is `fresh`. A positive same-context review tool result records `shared`. If no positive context marker exists, including Codex native review, the value is `unknown`. This field measures execution-context evidence, not who invoked the command. It does not affect coverage or merge policy.
+Each local `review_attestation` can carry `reviewer_context`. When the harness records a forked code-review context, the value is `fresh`. A positive same-context review tool result records `shared`. If no positive context marker exists, including Codex native review, the value is `unknown`. A cross-model peer review records `fresh`: the peer runs in its own session and never shares the builder's context. This field measures execution-context evidence, not who invoked the command. It does not affect the coverage count. At the merge gate it is not inert. A posture rung demanding an independent reviewer refuses a covered row with no reviewed fresh-context attestation at the head. One attestation lands, or the round budget is spent and the posture waives at the cap. A typed stamp is a claim the caller makes about the review's context. The hook-derived stamps are the stronger evidence. The Skill fork's `fresh` is measured. The 2026-11-26 canary probe found zero builder-transcript rows in the fork transcript. Its first row is `parentUuid:null`, with only the compiled skill prompt and the invocation args. The probe lives at `skills/review/scripts/probe-skill-fork-context.sh`.
 
 The origin is recorded, not gating.
 
@@ -493,7 +509,7 @@ Two rules are hard. Width is 1: `fno config assert-subagent-budget --width 1` ga
 
 The fresh row's provenance feeds the posture `independent` component, which rewards only a positive `reviewer_context=fresh` marker at the reviewed head. Coverage counting is unchanged: every `reviewed` verdict counts regardless of origin. Two readings are pinned. A fresh round runs FIRST-ROUND SCOPE. The reviewer never reads prior rounds' findings and never narrows to the incremental delta. The fresh marker therefore never rides a round that reviewed only part of the diff. And `execution_context=fork` names not-the-builder's-context. It never means an Agent-tool fork, which inherits the builder's whole conversation. The fresh dispatch is a subagent that starts empty.
 
-The per-harness picker is designed and pending: a `fresh_review` capability field on each harness row. Its designed readers are setup, for the install offer, and the lane, for the fresh-vs-self pick. None ships here. Until it lands, `--fresh` is explicit, and the fallback above is the whole wiring.
+Each harness row now carries a `fresh_review` field (`native`, `package`, or `none`) in `harness_capabilities.toml`. Its readers are still pending: setup, for the install offer, and the lane, for the fresh-vs-self pick. Until they land, `--fresh` is explicit, and the fallback above is the whole wiring.
 
 ## The pass condition and the four verdict states
 

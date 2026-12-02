@@ -53,6 +53,9 @@ pub(crate) mod de;
 #[path = "lead_checkin_prompt_parked.rs"]
 pub(crate) mod prompt_parked;
 
+#[path = "lead_checkin_review_board.rs"]
+mod review_board;
+
 #[path = "lead_checkin_rate_limits.rs"]
 mod rate_limits;
 
@@ -1115,9 +1118,9 @@ fn r_territory(cwd: &Path) -> Result<Value, String> {
     Ok(Value::Array(rows))
 }
 
-/// The state-root drift reading: undocumented top-level entries in the fno
-/// state root. A failed doc or root read is a READER FAILED line, never a
-/// silent zero (the unmeasured-state rule).
+/// The state-root drift reading: top-level entries of the fno state root that
+/// no keep row of the layout table carries. A failed root read is a READER
+/// FAILED line, never a silent zero (the unmeasured-state rule).
 fn r_state_root_drift() -> Result<Value, String> {
     let home = crate::paths::AgentsHome::from_env();
     let state_root = crate::reclaim::reclaim_state_root(&home);
@@ -1291,6 +1294,16 @@ fn collect_readings(
         let events_paths = events_paths.clone();
         move || Ok(rate_limits::reading(&events_paths))
     });
+    let h_law_fires = spawn_reading(beat_started, "law_fires", {
+        let events_paths = events_paths.clone();
+        let since = since.clone();
+        move || {
+            Ok(crate::law_at::fires_at_actions(
+                &events_paths,
+                since.as_deref(),
+            ))
+        }
+    });
     let h_laws = spawn_reading(beat_started, "laws", || crate::law_recheck::collect(true));
     let h_machine = spawn_reading(beat_started, "machine", {
         let events_paths = events_paths.clone();
@@ -1358,6 +1371,22 @@ fn collect_readings(
     });
     let h_parked = spawn_reading(beat_started, "parked", || r_parked());
     let h_prompt_parked = spawn_reading(beat_started, "prompt_parked", || prompt_parked::reading());
+    let h_review_board = spawn_reading(beat_started, "review_board", {
+        let (rows, scope, folded) = (rows.clone(), scope.clone(), folded.clone());
+        move || {
+            let members: std::collections::HashSet<String> = folded
+                .as_ref()
+                .ok()
+                .and_then(|f| f.pointer("/fold"))
+                .map(|f| de::parse::<de::FoldView>(f))
+                .unwrap_or_default()
+                .nodes
+                .iter()
+                .filter_map(|n| n.id.as_ref().and_then(Value::as_str).map(str::to_string))
+                .collect();
+            Ok(review_board::reading(&rows, &scope, &members))
+        }
+    });
     // The two input pseudos spawn with the leaves and await at their declared
     // positions: their graph scans overlap the leaf readers instead of
     // front-loading the beat's serial path.
@@ -1482,6 +1511,7 @@ fn collect_readings(
     h_layout.collect_into(&mut readings, beat_started);
     h_telemetry.collect_into(&mut readings, beat_started);
     h_rate_limits.collect_into(&mut readings, beat_started);
+    h_law_fires.collect_into(&mut readings, beat_started);
     h_laws.collect_into(&mut readings, beat_started);
     h_machine.collect_into(&mut readings, beat_started);
 
@@ -1533,10 +1563,11 @@ fn collect_readings(
     take_reading(&mut readings, beat_started, "quiet_workers", {
         let workers_payload = workers_payload.clone();
         let scope_ids = scope_ids.clone();
+        let cwd = cwd.clone();
         move || {
             let top = workers_payload.as_ref().ok();
             match (top, scope_ids.as_ref()) {
-                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids),
+                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids, &cwd),
                 (None, _) => Err("the workers reading failed; quiet workers are unreadable".into()),
                 (_, Err(e)) => Err(e.clone()),
             }
@@ -1579,6 +1610,7 @@ fn collect_readings(
     h_self_hold.collect_into(&mut readings, beat_started);
     h_parked.collect_into(&mut readings, beat_started);
     h_prompt_parked.collect_into(&mut readings, beat_started);
+    h_review_board.collect_into(&mut readings, beat_started);
 
     readings
 }
@@ -2111,6 +2143,15 @@ fn render_lines_with(
         }
         _ => {}
     }
+    match by_name("law_fires") {
+        Some(r) if !r.ok => lines.push(format!("READER FAILED law_fires: {}", r.error)),
+        Some(r) => {
+            if let Some(summary) = r.value.as_str() {
+                lines.push(format!("law fires at actions: {summary}"));
+            }
+        }
+        _ => {}
+    }
 
     match by_name("session_orders") {
         Some(r) if r.ok && !r.value.is_null() => {
@@ -2439,6 +2480,7 @@ fn render_lines_with(
     lines.extend(posture::lines(readings));
     lines.extend(peer_blocked::lines(readings));
     lines.extend(prompt_parked::lines(readings));
+    lines.extend(review_board::lines(readings));
     lines.extend(crate::backlog::attention_ledger::checkin_lines(readings));
 
     match failed("refusal_rate") {
@@ -2621,7 +2663,7 @@ fn render_lines_with(
                 .collect();
             let more = if count > 5 { ", ..." } else { "" };
             lines.push(format!(
-                "state_root_drift: {count} undocumented top-level entries: {}{more}",
+                "state_root_drift: {count} top-level entries the layout table does not keep: {}{more}",
                 entries.join(", ")
             ));
         }
@@ -3293,11 +3335,16 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     }
     let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
     let blueprint = readings.iter().find(|r| r.name == "blueprint" && r.ok);
+    let blueprint_error = readings
+        .iter()
+        .find(|r| r.name == "blueprint" && !r.ok)
+        .map(|r| r.error.as_str());
     crate::lead_checkin_pick::annotate(
         &mut data,
         blueprint.map(|r| &r.value),
         previous_data,
         pick.as_deref(),
+        blueprint_error,
     );
     let trend_dir = home.refusal_trend_dir();
     let trend_key = holder.as_deref().unwrap_or(&ctx.scope);
@@ -3537,678 +3584,9 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    mod watch_projection_tests {
-        include!("lead_checkin_watch_tests.rs");
-    }
-
-    include!("lead_checkin_readings_tests.rs");
-
-    include!("lead_checkin_attention_ledger_tests.rs");
-
-    /// A repo fixture whose escalations dir resolves deterministically through
-    /// the vault branch: `[project] id` names the project, `[obsidian]`
-    /// enabled+vault names the vault root under `home`.
-    fn escalations_fixture(dir_name: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let base =
-            std::env::temp_dir().join(format!("fno-checkin-esc-{dir_name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let repo = base.join("repo");
-        std::fs::create_dir_all(repo.join(".fno")).unwrap();
-        std::fs::write(
-            repo.join(".fno/config.toml"),
-            "[project]\nid = \"fno\"\n\n[obsidian]\nenabled = true\nvault = \"vault\"\n",
-        )
-        .unwrap();
-        let dir = base.join("vault/internal/fno/escalations");
-        std::fs::create_dir_all(&dir).unwrap();
-        (base, repo, dir)
-    }
-
-    /// HOME rides the fixture base for the duration of `f`, restored after.
-    fn with_fixture_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
-        let backup = std::env::var_os("HOME");
-        std::env::set_var("HOME", home);
-        let out = f();
-        match backup {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
-        out
-    }
-
-    #[test]
-    fn escalations_reading_names_overdue_defaults_and_unreadable_paths() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let (base, repo, dir) = escalations_fixture("overdue");
-        with_fixture_home(&base, || {
-            let past = "2026-09-01T00:00:00Z";
-            std::fs::write(
-                dir.join("20260901-0900-a.md"),
-                escalation_note("x-1", "money-security", "take-recommended", 2, past),
-            )
-            .unwrap();
-            std::fs::write(
-                dir.join("20260901-0901-b.md"),
-                escalation_note("x-2", "irreversible", "wait", 1, past),
-            )
-            .unwrap();
-            // Out of scope: counted and printed by neither.
-            std::fs::write(
-                dir.join("20260901-0902-c.md"),
-                escalation_note("x-outside", "money-security", "wait", 1, past),
-            )
-            .unwrap();
-            // A malformed note (take-recommended, no recommend) reads as a
-            // wait, never "take option 0".
-            let malformed = escalation_note("x-3", "money-security", "take-recommended", 2, past)
-                .replace("recommend: 2\n", "");
-            std::fs::write(dir.join("20260901-0903-d.md"), malformed).unwrap();
-            let folded = Ok(json!({
-                "fold": {"nodes": [{"id": "x-1"}, {"id": "x-2"}, {"id": "x-3"}]}
-            }));
-            let reading = r_escalations(&repo, &folded).unwrap();
-            assert_eq!(reading["open"], 3);
-            assert_eq!(reading["overdue"], 3);
-            let rows = reading["rows"].as_array().unwrap();
-            assert!(
-                rows.iter().any(|r| r["state"]
-                    .as_str()
-                    .unwrap()
-                    .contains("take option 2 and record it")),
-                "{rows:?}"
-            );
-            assert!(
-                rows.iter()
-                    .any(|r| r["state"].as_str().unwrap() == "overdue: waits (irreversible)"),
-                "{rows:?}"
-            );
-            assert!(
-                rows.iter()
-                    .any(|r| r["state"].as_str().unwrap() == "overdue: waits (on_silence wait)"),
-                "{rows:?}"
-            );
-            assert!(
-                !rows
-                    .iter()
-                    .any(|r| r["state"].as_str().unwrap().contains("option 0")),
-                "{rows:?}"
-            );
-            assert!(
-                !rows
-                    .iter()
-                    .any(|r| r["title"].as_str().unwrap().contains("outside")),
-                "out-of-scope notes print no row: {rows:?}"
-            );
-        });
-        let _ = std::fs::remove_dir_all(&base);
-
-        let (base, repo, dir) = escalations_fixture("unreadable");
-        with_fixture_home(&base, || {
-            std::fs::remove_dir_all(&dir).unwrap();
-            std::fs::write(&dir, "not a directory").unwrap();
-            let folded = Ok(json!({"fold": {"nodes": []}}));
-            let err = r_escalations(&repo, &folded).unwrap_err();
-            assert!(err.starts_with("unreadable ("), "{err}");
-        });
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// One escalation note's frontmatter plus stub sections.
-    fn escalation_note(
-        node: &str,
-        class: &str,
-        on_silence: &str,
-        recommend: usize,
-        deadline: &str,
-    ) -> String {
-        format!(
-            "---\nclass: {class}\nstatus: open\nnode: {node}\nraised_by: lead\nraised_at: 2026-09-01T00:00:00Z\ndeadline: {deadline}\nrecommend: {recommend}\non_silence: {on_silence}\n---\n# t\n\n## What is being decided\nd\n\n## Why it matters now\nw\n\n## Options\n1. A. What happens next: n.\n2. B. What happens next: m.\n\n## Recommendation\nr\n\n## If no answer by the deadline\nx\n"
-        )
-    }
-
-    /// The fixture payloads most render tests share, named once here.
-    fn board7() -> Value {
-        json!({"open_prs": 7, "free_claim_no_driver": 1, "blocked": 2, "blocked_on": []})
-    }
-    fn org4() -> Value {
-        json!({"active_nodes": 4, "total_nodes": 6, "rows": []})
-    }
-    fn cap_ok() -> Value {
-        json!({"footprint": "admit", "gate": "admit", "disagree": false, "unparsed_lines": 0})
-    }
-    fn workers3() -> Value {
-        json!({"live_workers": 3, "oldest_worker_seen": "90s w1"})
-    }
-
-    fn sample_readings(board: Value, org: Value, cap: Value, workers: Value) -> Vec<Reading> {
-        vec![
-            Reading::took("user_notes", Value::Null),
-            Reading::took("board", board),
-            Reading::took(
-                "blueprint",
-                json!({
-                    "running": 0,
-                    "ceiling": 1,
-                    "ceiling_source": "one per lead",
-                    "plans_ready": 0,
-                    "slots": 4,
-                    "starts": [],
-                    "skips": [],
-                }),
-            ),
-            Reading::took("escalations", json!({"open": 0, "overdue": 0})),
-            Reading::took("blocked_child", json!([{"node": "x-1"}])),
-            Reading::took("org", org),
-            Reading::took("territory", json!([])),
-            Reading::took("capacity", cap),
-            Reading::took("workers", workers),
-            Reading::took("subagents", json!({"held_idle": 0, "held": []})),
-            Reading::took(
-                "team",
-                json!({"total": 2, "splits": 0, "disagreements": 0, "anomalies": []}),
-            ),
-            Reading::took(
-                "refusal_rate",
-                json!({"rate": 0.05, "refused": 5, "total": 100, "window": 100}),
-            ),
-            Reading::took(
-                "wake_meter",
-                json!({"machine": 12, "user": 10, "ratio": 1.2, "over": false,
-                       "tokens_since": 0, "tokens_session": 0}),
-            ),
-            Reading::took("drain", json!(9)),
-            Reading::took("held", json!({"open": 0, "rows": []})),
-            Reading::took("watch_expiry", json!({"rows": []})),
-            Reading::took("answered", json!({"rows": []})),
-            Reading::took("quiet_workers", json!({"quiet": 0, "read": 0, "rows": []})),
-            Reading::took("main_ci", json!("green")),
-            Reading::took("control_plane", json!({"attention": []})),
-            Reading::took(
-                "self_hold",
-                json!({"clock_live": false, "clock_until": null, "delivery_policy": null}),
-            ),
-            Reading::took("parked", json!({"open": 0, "rows": []})),
-            Reading::took("boot_revival", json!({"failed": 0, "rows": []})),
-            Reading::took(
-                "operator_turns",
-                json!({"depth": 0, "oldest_age_s": null, "oldest_excerpt": null}),
-            ),
-        ]
-    }
-
-    /// Swap in the fixture row that carries `r.name`. A name the fixture
-    /// lacks fails the test rather than growing the set.
-    fn set_reading(readings: &mut [Reading], r: Reading) {
-        let i = readings
-            .iter()
-            .position(|x| x.name == r.name)
-            .unwrap_or_else(|| panic!("fixture has no {} reading", r.name));
-        readings[i] = r;
-    }
-
-    // AC2: the handoff signal reads the true beat-to-beat direction. Two
-    // consecutive rises trip it; one rise, flat, or falling does not; and the
-    // baseline advances with every measured beat, so beats whose row never
-    // journaled can never pin the comparison to a stale pair.
-    #[test]
-    fn refusal_rows() {
-        // Two rises: 0.05 -> 0.10 -> 0.20 trips the signal.
-        let mut data: Map<String, Value> = Map::new();
-        data.insert("refusal_rate".into(), json!(0.20));
-        mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.05, false)));
-        assert_eq!(data.get("refusal_rate_rising"), Some(&json!(true)));
-        assert_eq!(
-            data.get("refusal_rate_trend_unmeasured"),
-            Some(&json!(false))
-        );
-
-        // One rise only: 0.10 -> 0.10 -> 0.20 (flat, then up).
-        mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.10, false)));
-        assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-
-        // Falling into the current beat: 0.05 -> 0.30 -> 0.20.
-        mark_refusal_rate_trend(&mut data, Some((0.30, false)), Some((0.05, false)));
-        assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-
-        // Missing history reads unmeasured, never a false positive.
-        mark_refusal_rate_trend(&mut data, None, None);
-        assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-        assert_eq!(
-            data.get("refusal_rate_trend_unmeasured"),
-            Some(&json!(true))
-        );
-
-        // The filed defect: a falling series of unjournalled beats. Each
-        // beat's record advances the baseline, so the label follows the
-        // true direction instead of the same stale pair.
-        let dir = tempfile::tempdir().unwrap();
-        let trend = dir.path();
-        for (n, current) in [0.175, 0.165, 0.150].iter().enumerate() {
-            let (p1, p2) = crate::refusal_trend::priors(trend, "x-bbbb");
-            let mut data: Map<String, Value> = Map::new();
-            data.insert("refusal_rate".into(), json!(current));
-            mark_refusal_rate_trend(&mut data, p1, p2);
-            assert_eq!(
-                data.get("refusal_rate_rising"),
-                Some(&json!(false)),
-                "beat {n}: a falling series must not read RISING"
-            );
-            crate::refusal_trend::record(
-                trend,
-                "x-bbbb",
-                &format!("2026-09-15T10:0{n}:00Z"),
-                *current,
-                false,
-            );
-        }
-
-        let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
-        let mut data = build_data(&readings, "x-bbbb");
-        assert_eq!(data.get("refusal_rate"), Some(&json!(0.05)));
-        data.insert("refusal_rate_rising".into(), json!(true));
-        let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-        let line = lines
-            .iter()
-            .find(|l| l.starts_with("refusal_rate:"))
-            .unwrap();
-        assert_eq!(
-            line,
-            "refusal_rate: 5.0% (5/100 last 100 calls) - RISING (handoff signal)"
-        );
-
-        // A missing prior pair is stated on the line, never silently blank.
-        let mut data = build_data(&readings, "x-bbbb");
-        data.insert("refusal_rate_trend_unmeasured".into(), json!(true));
-        let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-        let line = lines
-            .iter()
-            .find(|l| l.starts_with("refusal_rate:"))
-            .unwrap();
-        assert_eq!(
-            line,
-            "refusal_rate: 5.0% (5/100 last 100 calls) - UNMEASURED (needs two prior beats)"
-        );
-
-        // A trend that crosses the machine-load discount reads unmeasured,
-        // never rising: the two rates count different refusal sets.
-        let mut data: Map<String, Value> = Map::new();
-        data.insert("refusal_rate".into(), json!(0.20));
-        data.insert("load_discounted".into(), json!(true));
-        mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.05, false)));
-        assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-        assert_eq!(
-            data.get("refusal_rate_trend_unmeasured"),
-            Some(&json!(true))
-        );
-
-        // While the discount holds, the line names it.
-        let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
-        let mut data = build_data(&readings, "x-bbbb");
-        data.insert("load_discounted".into(), json!(true));
-        let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-        let line = lines
-            .iter()
-            .find(|l| l.starts_with("refusal_rate:"))
-            .unwrap();
-        assert!(
-            line.contains("(load-free: timeouts and gate refusals dropped)"),
-            "the discount names itself: {line}"
-        );
-
-        // An unmeasured harness prints unmeasured, never a zero percent.
-        let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
-        let mut readings = readings;
-        set_reading(
-            &mut readings,
-            Reading::took(
-                "refusal_rate",
-                json!({"unmeasured": "no transcript store reader for harness pi"}),
-            ),
-        );
-        let data = build_data(&readings, "x-bbbb");
-        let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-        let line = lines
-            .iter()
-            .find(|l| l.starts_with("refusal_rate:"))
-            .unwrap();
-        assert_eq!(
-            line,
-            "refusal_rate: unmeasured (no transcript store reader for harness pi)"
-        );
-
-        // The pushback line renders beside the refusal rate.
-        let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
-        let mut readings = readings;
-        readings.push(Reading::took(
-            "pushback",
-            json!({
-                "asks": 3, "routes": 2, "answered_self": 1,
-                "escalated": 1, "overturned": 1, "score": 0.5,
-            }),
-        ));
-        let data = build_data(&readings, "x-bbbb");
-        let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-        let line = lines.iter().find(|l| l.starts_with("pushback:")).unwrap();
-        assert_eq!(
-            line,
-            "pushback: 1/2 routes overturned (1 self, 1 escalate, 3 asks) = 50.0%"
-        );
-
-        let mut data: Map<String, Value> = Map::new();
-        data.insert("refusal_rate_rising".into(), json!(true));
-        let change = derive_change(None, &data, "");
-        assert!(
-            change.starts_with("attention: refusal rate rising"),
-            "change: {change}"
-        );
-    }
-
-    /// An idle scope holding unplanned work is never "no change": the
-    /// derived line names the children and the free slots, and any leg
-    /// missing keeps the ordinary derivation. The baseline carries the full
-    /// diff-key set so the legs measure only the three scope keys.
-    #[test]
-    fn idle_scope_attention_and_the_held_park_stamp_read_their_derivations() {
-        let legs: [(&str, u64, u64, u64); 4] = [
-            ("attention", 0, 76, 4),
-            ("worker alive", 2, 76, 4),
-            ("queue clean", 0, 0, 4),
-            ("no free slot", 0, 76, 0),
-        ];
-        for (name, workers, children, slots) in legs {
-            let mut data = Map::new();
-            data.insert("scope_live_workers".into(), json!(workers));
-            data.insert("scope_idea_children".into(), json!(children));
-            data.insert("blueprint_slots".into(), json!(slots));
-            let previous = json!({
-                "open_prs": 3,
-                "free_claim_no_driver": 0,
-                "blocked": 1,
-                "escalations_open": 0,
-                "escalations_overdue": 0,
-                "owned_active": 2,
-                "live_workers": 9,
-                "undelivered": 0,
-                "held_open": 0,
-                "blueprint_running": 0,
-                "blueprint_ceiling": 4,
-            });
-            let expected = if name == "attention" {
-                "attention: scope idle with 76 unplanned idea children under its epics and 4 free build slots".to_string()
-            } else {
-                "no change".to_string()
-            };
-            assert_eq!(
-                derive_change(Some(&previous), &data, ""),
-                expected,
-                "leg {name}: {data:?}"
-            );
-        }
-        // The held-park stamp reads the same derived-state class: it fires
-        // only when every idle input read clean and questions hold the
-        // scope, and refuses on a busy board, live workers, or a failed
-        // held read. The attention fixtures pin FNO_AGENT_HOME so
-        // held_open_ids reads the same pages the beat's held reading did.
-        let _env = crate::law_match::scope_tests::DoorEnv::new();
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join(".fno").join("agents");
-        // attention_dir folds under the state root, the agents home's
-        // parent, so the index lands beside agents/, not inside it.
-        let attention = dir.path().join(".fno").join("state").join("attention");
-        std::fs::create_dir_all(&attention).unwrap();
-        let qdir = dir.path().join("questions");
-        std::fs::create_dir_all(&qdir).unwrap();
-        std::fs::write(
-            qdir.join("q-park-1.md"),
-            "---\nquestion_id: q-park-1\nstatus: open\nteam: x-bbbb\nasked_at: 2026-11-21T02:00:00Z\ntitle: hold\n---\nbody\n",
-        )
-        .unwrap();
-        let as_of = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        std::fs::write(
-            attention.join("items.json"),
-            format!(
-                "{{\"as_of\": {}, \"questions_dir\": \"{}\", \"items\": []}}",
-                as_of,
-                qdir.display()
-            ),
-        )
-        .unwrap();
-        let prior = std::env::var_os("FNO_AGENT_HOME");
-        std::env::set_var("FNO_AGENT_HOME", &home);
-        // Idle inputs: no PRs, no startable work, no live workers; two due
-        // and one quiet question hold the scope.
-        let mut readings = sample_readings(
-            json!({"open_prs": 0, "free_claim_no_driver": 0, "blocked": 0, "blocked_on": []}),
-            org4(),
-            cap_ok(),
-            json!({"live_workers": 0, "oldest_worker_seen": null}),
-        );
-        set_reading(
-            &mut readings,
-            Reading::took(
-                "blueprint",
-                json!({"running": 0, "ceiling": 1, "ceiling_source": "one per lead",
-                       "plans_ready": 0, "slots": 4, "starts": [], "skips": [],
-                       "target_ready": 0}),
-            ),
-        );
-        readings.push(Reading::took("scope_live_workers", json!(0)));
-        set_reading(
-            &mut readings,
-            Reading::took("held", json!({"open": 2, "quiet": 1, "rows": []})),
-        );
-        let data = build_data(&readings, "x-bbbb");
-        match prior {
-            Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
-            None => std::env::remove_var("FNO_AGENT_HOME"),
-        }
-        let beat = de::BeatData::snapshot(&data);
-        assert_eq!(beat.held_park, Some(true), "{:?}", beat.held_park);
-        assert_eq!(beat.held_park_open, Some(3));
-        assert_eq!(
-            beat.held_park_qs,
-            Some(vec!["q-park-1".to_string()]),
-            "the quiet question is in the stamped set"
-        );
-        // A busy board (open PRs) refuses the stamp; the fixture scope is
-        // never parked while PRs are open.
-        let busy = sample_readings(board7(), org4(), cap_ok(), workers3());
-        let data = build_data(&busy, "x-bbbb");
-        let beat = de::BeatData::snapshot(&data);
-        assert_eq!(beat.held_park, None, "open PRs hold the park off");
-        // A failed held read refuses the stamp even with idle inputs.
-        let mut unread = sample_readings(
-            json!({"open_prs": 0, "free_claim_no_driver": 0, "blocked": 0, "blocked_on": []}),
-            org4(),
-            cap_ok(),
-            json!({"live_workers": 0, "oldest_worker_seen": null}),
-        );
-        set_reading(&mut unread, Reading::failed("held", "arm down".into()));
-        let data = build_data(&unread, "x-bbbb");
-        let beat = de::BeatData::snapshot(&data);
-        assert_eq!(beat.held_park, None, "a failed held read stamps nothing");
-    }
-
-    fn pause_row(arm: &str) -> crate::tick_ledger::ArmStatus {
-        let mut r = crate::tick_ledger::ArmStatus {
-            arm: arm.to_string(),
-            scheduler: Some(crate::tick_ledger::SCHED_LAUNCHD.to_string()),
-            last_ts: Some("2026-09-17T22:30:00Z".to_string()),
-            age_s: Some(600),
-            acted: Some(0),
-            skip_reason: None,
-            detail: None,
-            interval_s: 900,
-            producer_evidence: crate::tick_ledger::ProducerEvidence::Observed,
-            stale: false,
-            failing: false,
-            failing_for_s: None,
-            cause: None,
-            line: String::new(),
-            repair: None,
-            heal: None,
-            upstream: None,
-            arm_key: None,
-            arm_value: None,
-            reader: None,
-            starved: false,
-            retries: Vec::new(),
-        };
-        r.cause = Some("fleet_stop".to_string());
-        r.line = format!(
-            "{} cause=fleet_stop (fleet incident stopped at generation 5: two cargo runs; \
-             held on purpose; wait for the breaker to clear)",
-            crate::tick_ledger::render_row(&r)
-        );
-        r
-    }
-
-    // AC9-HP: a paused tier leads the attention list with one breaker
-    // summary, and no line prescribes a refresh.
-    #[test]
-    fn pause_rows() {
-        use crate::loops_pause::DispatchPause;
-        let rows: Vec<crate::tick_ledger::ArmStatus> =
-            ["lead_wake", "watchdog", "pr_watch_merge", "notify_watch"]
-                .iter()
-                .map(|a| pause_row(a))
-                .collect();
-        let trace = crate::tick_ledger::TickTrace {
-            pause: Some(DispatchPause::FleetIncident {
-                generation: 5,
-                reason: "two cargo runs".to_string(),
-                holds: vec!["spawns".to_string(), "tests".to_string()],
-            }),
-            ..crate::tick_ledger::TickTrace::default()
-        };
-        let out = control_plane_attention(&rows, &trace, &[], 1800);
-        assert_eq!(out.len(), 1, "lines: {out:?}");
-        assert!(out[0].contains("generation 5"), "line: {}", out[0]);
-        assert!(
-            out[0].contains("fno agent incident status"),
-            "line: {}",
-            out[0]
-        );
-        assert!(
-            out[0].starts_with("4 arms paused on purpose:"),
-            "line: {}",
-            out[0]
-        );
-        // The reach is read, not claimed: holds from the record, and merges
-        // named as proceeding while they are not in the hold list.
-        assert!(
-            out[0].contains("the breaker holds spawns, tests"),
-            "line: {}",
-            out[0]
-        );
-        assert!(
-            out[0].contains("merges and loops proceed"),
-            "line: {}",
-            out[0]
-        );
-        assert!(
-            out.iter()
-                .all(|l| !l.contains("merges and dispatch are held")),
-            "the false claim must be gone: lines {out:?}"
-        );
-        assert!(
-            out.iter().all(|l| !l.contains("tick_overdue")),
-            "lines: {out:?}"
-        );
-        assert!(
-            out.iter().all(|l| !l.contains("pr watch refresh")),
-            "lines: {out:?}"
-        );
-
-        let rows: Vec<crate::tick_ledger::ArmStatus> = ["lead_wake", "watchdog"]
-            .iter()
-            .map(|a| pause_row(a))
-            .collect();
-        let trace = crate::tick_ledger::TickTrace {
-            pause: Some(DispatchPause::Manual {
-                state: "paused".to_string(),
-                detail: "loops paused by op".to_string(),
-            }),
-            ..crate::tick_ledger::TickTrace::default()
-        };
-        let out = control_plane_attention(&rows, &trace, &[], 1800);
-        assert_eq!(out.len(), 1, "lines: {out:?}");
-        assert!(
-            out[0].contains("loop dispatch is held; merges proceed"),
-            "line: {}",
-            out[0]
-        );
-        assert!(out[0].contains("fno do loops status"), "line: {}", out[0]);
-
-        let mut kw = crate::tick_ledger::ArmStatus {
-            arm: "lead_wake".to_string(),
-            scheduler: Some(crate::tick_ledger::SCHED_LAUNCHD.to_string()),
-            last_ts: Some("2026-09-17T22:30:00Z".to_string()),
-            age_s: Some(2400),
-            acted: Some(0),
-            skip_reason: None,
-            detail: None,
-            interval_s: 900,
-            producer_evidence: crate::tick_ledger::ProducerEvidence::Observed,
-            stale: true,
-            failing: false,
-            failing_for_s: None,
-            cause: None,
-            line: String::new(),
-            repair: None,
-            heal: None,
-            upstream: None,
-            arm_key: None,
-            arm_value: None,
-            reader: None,
-            starved: false,
-            retries: Vec::new(),
-        };
-        kw.cause = Some("tick_overdue".to_string());
-        kw.line = format!(
-            "{} cause=tick_overdue (no tick stamp inside 2x interval)",
-            crate::tick_ledger::render_row(&kw)
-        );
-        let rows = vec![kw];
-        let out =
-            control_plane_attention(&rows, &crate::tick_ledger::TickTrace::default(), &[], 1800);
-        assert_eq!(out.len(), 1, "lines: {out:?}");
-        assert!(out[0].starts_with("lead_wake"), "line: {}", out[0]);
-        assert!(out[0].contains("tick_overdue"), "line: {}", out[0]);
-    }
-}
+#[path = "lead_checkin_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod reader_budget_tests {
-    use super::*;
-
-    /// A child past its budget is killed and named: the error carries the
-    /// timeout and the call returns inside the budget, not at the child's own
-    /// exit. Parameterized budget so the test does not wait out 120s.
-    #[test]
-    fn run_capture_bounds_a_slow_child() {
-        let started = std::time::Instant::now();
-        let argv = [
-            std::ffi::OsString::from("sleep"),
-            std::ffi::OsString::from("10"),
-        ];
-        let err = run_capture_within(&argv, std::time::Duration::from_secs(1)).unwrap_err();
-        assert!(
-            err.contains("timed out after"),
-            "the timeout must be named: {err}"
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "the bound fired, not the child's own exit: {:?}",
-            started.elapsed()
-        );
-    }
-}
+#[path = "reader_budget_tests.rs"]
+mod reader_budget_tests;

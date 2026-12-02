@@ -55,22 +55,27 @@ fn qual_decl() -> serde_json::Value {
 }
 
 #[test]
+fn all_contracts_in_one_declaration() {
+    aggregate_folds_valid_grades_and_excludes_wrong_rev_and_legacy();
+    aggregate_refuses_when_the_bank_changed_since_the_pin();
+}
+
 fn aggregate_folds_valid_grades_and_excludes_wrong_rev_and_legacy() {
     let out = qualify_aggregate(&rows_text(), &qual_decl(), None, None, None);
     assert_eq!(out["qualified"], true);
     assert_eq!(out["valid_grades"], 1);
-    assert_eq!(out["passes"], 1);
     assert_eq!(out["attempts"]["graded"], 1);
+    assert_eq!(out["passes"], 1);
     assert_eq!(out["attempts"]["infrastructure"], 1);
     assert_eq!(out["excluded"]["wrong_rev"], 1);
     assert_eq!(out["excluded"]["legacy"], 1);
     assert_eq!(out["missing_tasks"], 0);
 }
 
-#[test]
 fn aggregate_refuses_when_the_bank_changed_since_the_pin() {
-    // A repo dir with no git metadata: the rev check cannot certify, so it
-    // refuses (the same fail-closed shape as an unreadable pin).
+    // A repo dir with no git metadata: the top-level rev check cannot
+    // certify, so it refuses (the same fail-closed shape as an unreadable
+    // pin).
     let tmp = tempfile::TempDir::new().unwrap();
     let out = qualify_aggregate(
         &rows_text(),

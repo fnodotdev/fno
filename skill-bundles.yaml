@@ -131,6 +131,11 @@ bundles:
       - source: skills/blueprint/code-index/providers/graphify.toml
         dest: code-index/providers/graphify.toml
 
+  - skill: review
+    files:
+      - source: scripts/lib/workflow-ready.sh
+        dest: scripts/lib/workflow-ready.sh
+
   - skill: setup
     files:
       - source: scripts/lib/code-index-detect.sh

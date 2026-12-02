@@ -1211,7 +1211,7 @@ pub(crate) fn hq_url(
         true => b.base.replace("127.0.0.1", host),
         false => b.base,
     };
-    Ok(format!("{base}/hq?t={}", b.token))
+    Ok(crate::web_core::bridge_url(&base, "/hq", "", &b.token))
 }
 
 /// Enter attaches, space peeks, `x` stops and `P` opens the portal picker.

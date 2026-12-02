@@ -63,6 +63,18 @@ link_real_hook() {
   chmod +x "$wt/hooks/worktree-salvage-ref.sh"
 }
 
+assert_origin_free_of_salvage_ref() {
+  # Give any wrongly-backgrounded push a bounded window, then require
+  # origin to hold no salvage ref for the named worktree.
+  local name="$1" seen="set"
+  for _ in 1 2 3 4 5; do
+    seen="$(git ls-remote "$remote" "refs/fno/salvage/$name")"
+    [[ -z "$seen" ]] || break
+    sleep 1
+  done
+  [[ -z "$seen" ]] || fail "the salvage ref reached origin without an explicit push"
+}
+
 remote="$SCRATCH/remote.git"
 canonical="$SCRATCH/canonical"
 git init --bare -q "$remote"
@@ -96,19 +108,11 @@ ref_out="$(git -C "$canonical" for-each-ref "refs/fno/salvage/$wt_name")"
 [[ -n "$ref_out" ]] || fail "no local salvage ref written for $wt_name"
 echo "$ref_out" | grep -q "$sha_attached" || fail "salvage ref does not point at the commit"
 
-# The mirror is off unless opted in by hand: give any wrongly-backgrounded
-# push a bounded window, then require origin to hold no salvage ref.
-unmirrored="set"
-for _ in 1 2 3 4 5; do
-  unmirrored="$(git ls-remote "$remote" "refs/fno/salvage/$wt_name")"
-  [[ -z "$unmirrored" ]] || break
-  sleep 1
-done
-[[ -z "$unmirrored" ]] || fail "mirror fired without an opt-in: the salvage ref reached origin"
+assert_origin_free_of_salvage_ref "$wt_name"
 
-echo "PASS: commit lands a local salvage ref and origin stays free of it without an opt-in"
+echo "PASS: commit lands a local salvage ref and origin stays free of it"
 
-# --- AC1b: repository opt-in enables the best-effort remote mirror --------
+# --- AC1b: the mirror key is inert; commits never reach a remote ----------
 
 git -C "$canonical" config --local fno.salvageRemoteMirror true
 opted_in="$SCRATCH/opted-in-wt"
@@ -118,34 +122,22 @@ git -C "$opted_in" config user.email t@t.co
 git -C "$opted_in" config user.name t
 echo mirror > "$opted_in/mirror.txt"
 git -C "$opted_in" add mirror.txt
-git -C "$opted_in" commit -q -m "opted-in mirror commit"
+git -C "$opted_in" commit -q -m "opted-in commit with mirror key true"
 sha_opted_in="$(git -C "$opted_in" rev-parse HEAD)"
 sleep 1
 
 opted_in_name="$(basename "$opted_in")"
-opted_in_remote_ref="$(git --git-dir="$remote" for-each-ref "refs/fno/salvage/$opted_in_name")"
-[[ -n "$opted_in_remote_ref" ]] || fail "explicit mirror opt-in did not write the remote salvage ref"
-echo "$opted_in_remote_ref" | grep -q "$sha_opted_in" \
-  || fail "opted-in remote salvage ref does not point at the commit"
+opted_in_local_ref="$(git -C "$canonical" for-each-ref "refs/fno/salvage/$opted_in_name")"
+[[ -n "$opted_in_local_ref" ]] || fail "mirror key true: no local salvage ref written for $opted_in_name"
+echo "$opted_in_local_ref" | grep -q "$sha_opted_in" \
+  || fail "mirror key true: local salvage ref does not point at the commit"
 
-echo "PASS: repository opt-in mirrors the salvage ref to origin"
+# The hook no longer reads the key, so the opt-in contract is gone: origin
+# must hold no salvage ref for this worktree either.
+assert_origin_free_of_salvage_ref "$opted_in_name"
+git -C "$canonical" config --local --unset fno.salvageRemoteMirror || true
 
-# --- AC1c: unsetting the mirror key keeps commits local-only --------------
-
-opted_out="$SCRATCH/opted-out-wt"
-git -C "$canonical" worktree add -q -b opted-out-branch "$opted_out" >/dev/null
-link_real_hook "$opted_out"
-git -C "$opted_out" config --local --unset fno.salvageRemoteMirror || true
-git -C "$opted_out" config user.email t@t.co
-git -C "$opted_out" config user.name t
-echo local > "$opted_out/local.txt"
-git -C "$opted_out" add local.txt
-git -C "$opted_out" commit -q -m "opted-out commit"
-sleep 1
-opted_out_ref="$(git ls-remote "$remote" "refs/fno/salvage/$(basename "$opted_out")")"
-[[ -z "$opted_out_ref" ]] || fail "unset mirror key still uploaded a salvage ref"
-
-echo "PASS: unsetting the mirror key keeps commits local-only"
+echo "PASS: the mirror key is inert; commits stay local with the key true"
 
 # --- AC2: a DETACHED worktree's commit survives its own removal ---------
 

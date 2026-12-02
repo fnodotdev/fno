@@ -596,7 +596,12 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
         let node = node_owned.clone();
         tokio::task::spawn_blocking(move || {
             if !crate::canonical_check::is_canonical_checkout(&requested) {
-                return Ok(requested);
+                // A non-canonical requested cwd passes through untouched; this
+                // call minted nothing, so the stamp reads false.
+                return Ok(crate::launch_workdir::NodeWorkdir {
+                    path: requested,
+                    created: false,
+                });
             }
             crate::launch_workdir::ensure_node_workdir(&requested, &node, "codex")
         })
@@ -604,34 +609,15 @@ async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Resul
         .map_err(|error| format!("node {node_owned}: launch-workdir join failed: {error}"))?
         .map_err(|reason| format!("node {node_owned}: {reason}"))?
     };
-    if !ensured.is_dir() {
+    if !ensured.path.is_dir() {
         return Err(format!(
             "node {node_owned}: target worktree disappeared before thread start: {}",
-            ensured.display()
+            ensured.path.display()
         ));
     }
-    Ok(ensured)
+    Ok(ensured.path)
 }
 
 #[cfg(test)]
-mod recovery_guard_tests {
-    use super::*;
-
-    #[test]
-    fn lead_recovery_guard_names_the_unfinished_binding_and_releases_on_done() {
-        let mut rows = vec![
-            json!({"id": "recovery-node", "slug": "codex-turn-that-ends-error-is", "status": "in_progress"}),
-        ];
-        assert_eq!(codex_lead_recovery_blocker(&rows), Some("recovery-node"));
-        rows[0]["status"] = json!("done");
-        assert_eq!(codex_lead_recovery_blocker(&rows), None);
-        rows[0]["status"] = json!("in_progress");
-        rows[0]["deferred_kind"] = json!("operator_request");
-        assert_eq!(codex_lead_recovery_blocker(&rows), Some("recovery-node"));
-        rows[0]["status"] = json!("deferred");
-        assert_eq!(codex_lead_recovery_blocker(&rows), Some("recovery-node"));
-        rows[0]["merge_status"] = json!("merged");
-        assert_eq!(codex_lead_recovery_blocker(&rows), None);
-        assert_eq!(codex_lead_recovery_blocker(&[]), None);
-    }
-}
+#[path = "recovery_guard_tests.rs"]
+mod recovery_guard_tests;

@@ -64,6 +64,8 @@ pub struct WriteAsk {
     pub sandbox: Option<Value>,
     pub alias: Option<String>,
     pub session: Option<String>,
+    /// The routine-work permission rules, empty unless the switch is on.
+    pub rules: crate::spawn::auto_approve::Rules,
 }
 
 pub struct WriteReceipt {
@@ -74,7 +76,11 @@ pub struct WriteReceipt {
 /// The payload bytes: `{"env": ...}` plus the optional sandbox block and the
 /// foreign-endpoint deny, keys inserted in sorted order so the content address
 /// is deterministic (Python wrote `json.dumps(payload, sort_keys=True)`).
-fn payload_bytes(env: &Map<String, Value>, sandbox: Option<&Value>) -> Vec<u8> {
+pub(crate) fn payload_bytes(
+    env: &Map<String, Value>,
+    sandbox: Option<&Value>,
+    rules: &crate::spawn::auto_approve::Rules,
+) -> Vec<u8> {
     let mut sorted_env = Map::new();
     let mut keys: Vec<&String> = env.keys().collect();
     keys.sort();
@@ -84,8 +90,18 @@ fn payload_bytes(env: &Map<String, Value>, sandbox: Option<&Value>) -> Vec<u8> {
     let mut root = Map::new();
     root.insert("env".to_string(), Value::Object(sorted_env));
     let deny = foreign_endpoint_tool_denies(env);
+    let mut permissions = Map::new();
     if !deny.is_empty() {
-        root.insert("permissions".to_string(), json!({"deny": deny}));
+        permissions.insert("deny".to_string(), json!(deny));
+    }
+    if !rules.allow.is_empty() {
+        permissions.insert("allow".to_string(), json!(rules.allow));
+    }
+    if !rules.ask.is_empty() {
+        permissions.insert("ask".to_string(), json!(rules.ask));
+    }
+    if !permissions.is_empty() {
+        root.insert("permissions".to_string(), Value::Object(permissions));
     }
     if let Some(sb) = sandbox {
         root.insert("sandbox".to_string(), sb.clone());
@@ -267,7 +283,7 @@ pub fn write(ask: &WriteAsk, cwd: &Path) -> Result<WriteReceipt, String> {
     let base = crate::state_layout::place_dir(&state, "route-settings")
         .ok_or_else(|| "route-settings is not a state-root dir".to_string())?;
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let payload = payload_bytes(&ask.env, ask.sandbox.as_ref());
+    let payload = payload_bytes(&ask.env, ask.sandbox.as_ref(), &ask.rules);
     let digest = digest_of(&payload);
     let digest_path = base.join(format!("{digest}.json"));
     write_atomic_0600(&digest_path, &payload, false)?;
@@ -352,7 +368,8 @@ pub fn publish_for_row(recorded: &str, session_id: &str) -> Option<String> {
 /// names neither overlay nor sandbox: a plain lane launch carries no
 /// settings file, but a write policy alone still owes the scrub floor. A
 /// non-empty `session` names the returned file `session-<id>.json` (the
-/// resume reader replays the recorded path verbatim).
+/// resume reader replays the recorded path verbatim). `node` is the child's
+/// node from the spawn payload, never the spawner's own env.
 pub fn write_composed(
     route_env: &Map<String, Value>,
     account_env: &Map<String, Value>,
@@ -360,25 +377,44 @@ pub fn write_composed(
     alias: Option<&str>,
     session: Option<&str>,
     cwd: &Path,
+    node: Option<&str>,
+    role: Option<&str>,
 ) -> Result<Option<String>, String> {
-    if route_env.is_empty() && account_env.is_empty() && sandbox.is_none() {
+    let rules = crate::spawn::auto_approve::rules_for(cwd, node, role);
+    let Some(env) = env_for_write(route_env, account_env, sandbox.is_some(), !rules.is_empty())
+    else {
         return Ok(None);
-    }
-    let spawn_env: Map<String, Value> = std::env::vars()
-        .map(|(k, v)| (k, Value::String(v)))
-        .collect();
-    let env = compose_env(route_env, account_env, &spawn_env);
+    };
     let receipt = write(
         &WriteAsk {
             env,
             sandbox,
             alias: alias.map(str::to_string),
             session: session.map(str::to_string),
+            rules,
         },
         cwd,
     )
     .map_err(|e| format!("lane settings: {e}"))?;
     Ok(Some(receipt.path.to_string_lossy().into_owned()))
+}
+
+/// The env a composed settings file carries, or `None` when the ask owes no
+/// file. Rules alone owe no scrub floor: a plain lane keeps its own auth env.
+fn env_for_write(
+    route_env: &Map<String, Value>,
+    account_env: &Map<String, Value>,
+    has_sandbox: bool,
+    has_rules: bool,
+) -> Option<Map<String, Value>> {
+    let plain = route_env.is_empty() && account_env.is_empty() && !has_sandbox;
+    if plain {
+        return has_rules.then(Map::new);
+    }
+    let spawn_env: Map<String, Value> = std::env::vars()
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
+    Some(compose_env(route_env, account_env, &spawn_env))
 }
 
 /// The write kind behind the spawn-overlay action (law d-fe66560a allows no
@@ -433,6 +469,7 @@ pub fn write_settings_kind(payload: &Value) -> Result<Value, String> {
         // The transport contract carries no session id today; a fresh
         // compose that knows one goes through write_composed.
         session: None,
+        rules: Default::default(),
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let receipt = write(&ask, &cwd)?;
@@ -445,233 +482,5 @@ pub fn write_settings_kind(payload: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The writer resolves its state root from the env (FNO_STATE_DIR, then
-    /// config, then $HOME/.fno); a test that writes pins it under the claims
-    /// env lock, so the sandbox never touches the real state root.
-    fn state_pin(
-        root: &Path,
-    ) -> (
-        std::sync::MutexGuard<'static, ()>,
-        Option<std::ffi::OsString>,
-    ) {
-        let guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let saved = std::env::var_os("FNO_STATE_DIR");
-        std::env::set_var("FNO_STATE_DIR", root);
-        (guard, saved)
-    }
-
-    fn state_restore(saved: Option<std::ffi::OsString>) {
-        match saved {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-    }
-
-    fn env_of(pairs: &[(&str, &str)]) -> Map<String, Value> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), json!(v)))
-            .collect()
-    }
-
-    /// The whole-host table the Python side pinned as
-    /// test_deny_matches_the_whole_host: a substring test got both ends wrong.
-    #[test]
-    fn the_deny_decision_parses_the_whole_host() {
-        let rows: Vec<(&str, bool)> = vec![
-            ("https://api.anthropic.com", false),
-            ("https://api.anthropic.com/v1", false),
-            ("HTTPS://API.ANTHROPIC.COM", false),
-            ("api.anthropic.com", false),
-            ("https://api.anthropic.com:443", false),
-            // A host that merely STARTS with Anthropic's is somebody else's.
-            ("https://api.anthropic.com.proxy.example", true),
-            ("https://evil.example/api.anthropic.com", true),
-            ("https://api.z.ai/api/anthropic", true),
-            ("", false),
-        ];
-        for (base_url, denied) in rows {
-            let got = foreign_endpoint_tool_denies(&env_of(&[("ANTHROPIC_BASE_URL", base_url)]));
-            assert_eq!(got.is_empty(), !denied, "{base_url}");
-        }
-    }
-
-    #[test]
-    fn the_alias_lands_at_lane_name_and_refuses_a_stranger() {
-        let root = tempfile::tempdir().unwrap();
-        let (guard, saved) = state_pin(root.path());
-        let ask = WriteAsk {
-            env: env_of(&[("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")]),
-            sandbox: None,
-            alias: Some("zai-flash".to_string()),
-            session: None,
-        };
-        let receipt = write(&ask, root.path()).unwrap();
-        let alias = receipt.alias_path.unwrap();
-        assert!(alias.ends_with("lane-zai-flash.json"));
-        assert_eq!(
-            std::fs::read(&alias).unwrap(),
-            std::fs::read(&receipt.path).unwrap()
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&alias).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        let bad = WriteAsk {
-            alias: Some("../escape".to_string()),
-            ..ask
-        };
-        assert!(write(&bad, root.path()).is_err());
-        state_restore(saved);
-        drop(guard);
-    }
-
-    /// The compose from raw overlays: the scrub floor, the account overlay
-    /// minus its config dir, the route winning the credential slot, and the
-    /// self-authed drop of the account secret the route does not name.
-    #[test]
-    fn the_compose_floors_overlays_and_drops_the_foreign_secret() {
-        let route_env = env_of(&[
-            ("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic"),
-            ("ANTHROPIC_AUTH_TOKEN", "zk-route"),
-            ("ANTHROPIC_MODEL", "glm-5.2"),
-        ]);
-        let account_env = env_of(&[
-            ("ANTHROPIC_API_KEY", "acct-key"),
-            ("CLAUDE_CONFIG_DIR", "/accounts/ccm"),
-            ("ANTHROPIC_LOG_LEVEL", "debug"),
-        ]);
-        let spawn_env = env_of(&[("ANTHROPIC_MODEL", "claude-opus-5-5")]);
-        let merged = compose_env(&route_env, &account_env, &spawn_env);
-        let as_str = |k: &str| merged.get(k).and_then(Value::as_str).expect(k).to_string();
-        // The route wins the credential slot; the account secret a
-        // self-authed route does not name is dropped, and the config dir
-        // never rides the file.
-        assert_eq!(
-            as_str("ANTHROPIC_BASE_URL"),
-            "https://api.z.ai/api/anthropic"
-        );
-        assert_eq!(as_str("ANTHROPIC_AUTH_TOKEN"), "zk-route");
-        assert!(!merged.contains_key("ANTHROPIC_API_KEY"));
-        assert!(!merged.contains_key("CLAUDE_CONFIG_DIR"));
-        assert_eq!(as_str("ANTHROPIC_LOG_LEVEL"), "debug");
-        assert_eq!(as_str("ANTHROPIC_MODEL"), "glm-5.2");
-        // The floor covers every scrub var; a key the overlays do not name
-        // stays at the floor's empty string.
-        assert_eq!(as_str("CLAUDE_CODE_OAUTH_TOKEN"), "");
-        assert_eq!(as_str("FNO_ROUTE_PROVIDER"), "");
-        assert_eq!(as_str("ANTHROPIC_DEFAULT_FABLE_MODEL"), "");
-    }
-
-    const SESSION_ID: &str = "3e7f0a47-3777-459d-9e8a-6304803bd2d1";
-
-    /// The session join: a write that names a session returns the
-    /// session-named path, lands the digest twin beside it with identical
-    /// bytes, and stamps 0600 on the twin.
-    #[test]
-    fn the_session_entry_lands_beside_its_digest_twin() {
-        let root = tempfile::tempdir().unwrap();
-        let (guard, saved) = state_pin(root.path());
-        let route_env = env_of(&[("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")]);
-        let path = write_composed(
-            &route_env,
-            &Map::new(),
-            None,
-            None,
-            Some(SESSION_ID),
-            root.path(),
-        )
-        .unwrap()
-        .unwrap();
-        let path = PathBuf::from(&path);
-        assert_eq!(
-            path.file_name().unwrap().to_string_lossy(),
-            format!("session-{SESSION_ID}.json")
-        );
-        let digest_twin = path
-            .parent()
-            .unwrap()
-            .read_dir()
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .find(|n| n.ends_with(".json") && !n.starts_with("session-"))
-            .expect("digest twin present");
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            std::fs::read(path.parent().unwrap().join(digest_twin)).unwrap()
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        state_restore(saved);
-        drop(guard);
-    }
-
-    /// A re-route of the same session replaces the twin with the new route;
-    /// the digest store keeps one file per payload.
-    #[test]
-    fn a_session_reroute_replaces_the_entry() {
-        let root = tempfile::tempdir().unwrap();
-        let (guard, saved) = state_pin(root.path());
-        let first = env_of(&[("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")]);
-        let second = env_of(&[("ANTHROPIC_BASE_URL", "https://api.anthropic.com")]);
-        let first_path = write_composed(
-            &first,
-            &Map::new(),
-            None,
-            None,
-            Some(SESSION_ID),
-            root.path(),
-        )
-        .unwrap()
-        .unwrap();
-        let path = write_composed(
-            &second,
-            &Map::new(),
-            None,
-            None,
-            Some(SESSION_ID),
-            root.path(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(first_path, path);
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert!(body.contains("api.anthropic.com"));
-        assert!(!body.contains("api.z.ai"));
-        state_restore(saved);
-        drop(guard);
-    }
-
-    /// The mint-side publish: a stranger id refuses, and a stale twin from an
-    /// earlier publish of the same id is replaced, never trusted. Writes land
-    /// beside `recorded`, so no state-root pin applies.
-    #[test]
-    fn publish_session_entry_refuses_a_stranger_and_replaces_a_stale_twin() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = dir.path().join("deadbeef01234567.json");
-        std::fs::write(&recorded, b"first").unwrap();
-        assert!(publish_session_entry(&recorded, "../escape").is_err());
-        assert!(publish_session_entry(&recorded, "short").is_err());
-        assert!(!dir
-            .path()
-            .join(format!("session-{SESSION_ID}.json"))
-            .exists());
-        let dest = publish_session_entry(&recorded, SESSION_ID).unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
-        std::fs::write(&recorded, b"second").unwrap();
-        let dest = publish_session_entry(&recorded, SESSION_ID).unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"second");
-    }
-}
+#[path = "route_settings_tests.rs"]
+mod tests;

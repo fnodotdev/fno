@@ -22,6 +22,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::org_board::s_str;
+
 // ---------------------------------------------------------------------------
 // The chokepoint: the dispatch, in-process
 // ---------------------------------------------------------------------------
@@ -352,7 +354,8 @@ pub fn run_notify_watch(
                     notes.push(format!("{key}:clear"));
                     continue;
                 }
-                let token = rows_token(queue.get("rows").and_then(Value::as_array));
+                let rows = queue.get("rows").and_then(Value::as_array);
+                let token = rows_token(rows);
                 let body = format!("{count} {label}. {pointer}");
                 let verdict = verdict_label(notify_signal_via(
                     &path,
@@ -373,6 +376,18 @@ pub fn run_notify_watch(
                 ));
                 acted += u64::from(verdict == "sent");
                 notes.push(format!("{key}:{verdict}"));
+                // The due lane rides the same queue read: no extra source.
+                if *key == "operator_question" {
+                    due_pass(
+                        &path,
+                        now,
+                        min_interval_s,
+                        rows,
+                        &mut acted,
+                        &mut notes,
+                        &mut |t, m| notify_operator_confirmed(t, m, Some("fno inbox outstanding")),
+                    );
+                }
             }
         }
     }
@@ -467,6 +482,106 @@ fn rows_token(rows: Option<&Vec<Value>>) -> String {
         h.update(b"\n");
     }
     format!("{:x}", h.finalize())
+}
+
+/// The open questions past their deadline: `(id, overdue days, question)`,
+/// oldest first. A row the fold stamped `quiet` (snoozed, or before its
+/// deadline) never enters; an unstamped row reads as due, which is also the
+/// honest answer for a row filed before the stamp existed - it is old.
+fn due_rows(rows: &[Value], now: i64) -> Vec<(String, u64, String)> {
+    let mut due: Vec<(String, u64, String)> = rows
+        .iter()
+        .filter(|r| s_str(r, "quiet").is_none())
+        .filter_map(|r| {
+            let id = s_str(r, "id")?.to_string();
+            let ts = s_str(r, "ts")?.to_string();
+            let question = s_str(r, "question")?.to_string();
+            match crate::attention::quiet_from(&ts, None, None, now) {
+                crate::attention::Quiet::Due { epoch } => Some((id, epoch, question)),
+                _ => None,
+            }
+        })
+        .collect();
+    due.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    due
+}
+
+/// sha256 over the `(id, window)` pairs - the set is the state, and the
+/// window count inside it makes each 24h window a new state, which is the
+/// whole re-delivery cadence.
+fn due_token(due: &[(String, u64, String)]) -> String {
+    let mut h = Sha256::new();
+    h.update(due.len().to_le_bytes());
+    for (id, epoch, _) in due {
+        h.update(id.as_bytes());
+        h.update(epoch.to_le_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// The notice body: the count, the three oldest by id with how long each
+/// has waited, and the answer pointer. The age is days since the ask, a
+/// number true for every question, never an overdue figure the lane cannot
+/// know for a question filed with its own deadline. The durable queue holds
+/// the rest.
+fn due_body(due: &[(String, u64, String)]) -> String {
+    let mut body = format!("{} question(s) overdue", due.len());
+    for (id, epoch, question) in due.iter().take(3) {
+        let excerpt: String = question.chars().take(60).collect();
+        body.push_str(&format!("; {id} asked {}d ago \"{excerpt}\"", epoch + 1));
+    }
+    let hidden = due.len().saturating_sub(3);
+    if hidden > 0 {
+        body.push_str(&format!("; and {hidden} more"));
+    }
+    body.push_str(". Answer: fno inbox outstanding");
+    body
+}
+
+/// The signal-store key of the due lane, at module scope so the tests can
+/// assert the forget without naming the string twice.
+const DUE_KEY: &str = "operator_question_due";
+
+/// The due re-delivery leg of the board lane. A question past its deadline
+/// sits silent in the row-set lane above (its rows never change), which is
+/// how filed asks vanished for days with no ruling. One notice per
+/// 24h window past the deadline, through the same dedupe state machine as
+/// every lane - the window count in the token is the whole cadence. An
+/// empty due set (or an unreadable one) forgets the key like any cleared
+/// lane. The rows arrive read: the caller already lifted them off the
+/// queue for the row-set token.
+fn due_pass(
+    path: &Path,
+    now: u64,
+    min_interval_s: u64,
+    rows: Option<&Vec<Value>>,
+    acted: &mut u64,
+    notes: &mut Vec<String>,
+    send: &mut dyn FnMut(&str, &str) -> bool,
+) {
+    let due = rows.map(|r| due_rows(r, now as i64)).unwrap_or_default();
+    if due.is_empty() {
+        forget_at(path, DUE_KEY);
+        notes.push(format!("{DUE_KEY}:clear"));
+        return;
+    }
+    let token = due_token(&due);
+    let body = due_body(&due);
+    const TITLE: &str = "operator: overdue questions";
+    const POINTER: &str = "fno inbox outstanding";
+    let verdict = verdict_label(notify_signal_via(
+        path,
+        now,
+        min_interval_s,
+        DUE_KEY,
+        &token,
+        TITLE,
+        &body,
+        Some(POINTER),
+        || send(TITLE, &body),
+    ));
+    *acted += u64::from(verdict == "sent");
+    notes.push(format!("{DUE_KEY}:{verdict}"));
 }
 
 /// Fold the shared reader's classified main-CI conclusion into
@@ -737,158 +852,5 @@ pub fn run_notify_watch_command(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::claims::test_env_lock;
-
-    fn temp_path(name: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "fno-operator-notice-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        p.set_extension("json");
-        p
-    }
-
-    fn sent_once(counter: &mut u32) -> impl FnOnce() -> bool + '_ {
-        move || {
-            *counter += 1;
-            true
-        }
-    }
-
-    #[test]
-    fn same_token_dedupes_and_sends_nothing() {
-        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let path = temp_path("dedupe");
-        let mut sends: u32 = 0;
-        assert!(matches!(
-            notify_signal_via(
-                &path,
-                1_000,
-                300,
-                "k",
-                "t1",
-                "T",
-                "B",
-                None,
-                sent_once(&mut sends)
-            ),
-            Verdict::Sent
-        ));
-        assert_eq!(sends, 1);
-        assert!(matches!(
-            notify_signal_via(
-                &path,
-                1_100,
-                300,
-                "k",
-                "t1",
-                "T",
-                "B",
-                None,
-                sent_once(&mut sends)
-            ),
-            Verdict::Deduped
-        ));
-        assert_eq!(sends, 1);
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn changed_token_inside_floor_is_held_not_dropped() {
-        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let path = temp_path("held");
-        let mut sends: u32 = 0;
-        notify_signal_via(
-            &path,
-            1_000,
-            3_600,
-            "k",
-            "t1",
-            "T",
-            "B",
-            None,
-            sent_once(&mut sends),
-        );
-        assert!(matches!(
-            notify_signal_via(
-                &path,
-                1_060,
-                3_600,
-                "k",
-                "t2",
-                "T",
-                "B",
-                None,
-                sent_once(&mut sends)
-            ),
-            Verdict::RateHeld
-        ));
-        assert_eq!(sends, 1, "held, not sent");
-        // The token was NOT written: the next pass after the floor reconsiders t2.
-        let store = load_store(&path);
-        assert_eq!(store["k"]["token"], "t1");
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn failed_send_rolls_back_so_the_next_pass_retries() {
-        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let path = temp_path("rollback");
-        assert!(matches!(
-            notify_signal_via(&path, 1_000, 300, "k", "t1", "T", "B", None, || false),
-            Verdict::SendFailed
-        ));
-        let store = load_store(&path);
-        assert!(
-            store.get("k").is_none(),
-            "no state for a notice that never left"
-        );
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn the_failure_body_names_the_failing_workflow_path() {
-        let body = main_ci_body(
-            "o/r",
-            11,
-            "failure",
-            &[".github/workflows/cli-ci.yml".to_string()],
-        );
-        assert!(
-            body.contains(".github/workflows/cli-ci.yml"),
-            "body must name the file: {body}"
-        );
-    }
-
-    #[test]
-    fn percent_encode_ref_keeps_a_slashed_branch_one_segment() {
-        assert_eq!(percent_encode_ref("main"), "main");
-        assert_eq!(percent_encode_ref("feature/x"), "feature%2Fx");
-        assert_eq!(percent_encode_ref("rel-1.2_3~4"), "rel-1.2_3~4");
-    }
-
-    #[test]
-    fn both_senders_refuse_under_unit_tests_without_a_pin() {
-        // The 2026-10-01 leak class: under cargo test, an unpinned FNO_BIN
-        // resolves to the real `fno` in the mux seam, and the in-process
-        // toast would reach the operator's screen. Both senders refuse.
-        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let bin = std::env::var_os("FNO_BIN");
-        std::env::remove_var("FNO_BIN");
-        let fired = notify_operator("T", "B", None);
-        let confirmed = notify_operator_confirmed("T", "B", None);
-        match bin {
-            Some(v) => std::env::set_var("FNO_BIN", v),
-            None => std::env::remove_var("FNO_BIN"),
-        }
-        assert!(!fired);
-        assert!(!confirmed);
-    }
-}
+#[path = "operator_notice_tests.rs"]
+mod tests;

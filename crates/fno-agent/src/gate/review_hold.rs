@@ -567,8 +567,12 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
         (Some(b), _) => (b.clone(), a.head.clone()),
         (None, Some(pr)) => {
             let Some((b, h, state)) = pr_head_ref_and_oid(&a.cwd, pr) else {
+                // Exit 4, never exit 0: the hook (the one automated consumer)
+                // discards this command's stderr, so a 0 here read as success
+                // to the reviewing session and the hold silently never
+                // existed. The reason still rides stderr.
                 return (
-                    0,
+                    4,
                     String::new(),
                     format!(
                         "review-hold: not registered on PR {pr}: the PR read failed; no hold rather than a guessed branch\n"
@@ -577,7 +581,7 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
             };
             if state != "OPEN" {
                 return (
-                    0,
+                    4,
                     String::new(),
                     format!(
                         "review-hold: not registered on PR {pr}: {state}; no hold rather than a guessed branch\n"
@@ -614,11 +618,17 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
         a.holder.as_deref().unwrap_or(""),
         &head,
         ttl,
-        hold_metadata(a, &flags),
+        // The RESOLVED head, not the --head flag: on the PR-number path the
+        // flag is empty while the GitHub read above answered the PR's real
+        // head, and the cross-repo emit's join filters on this metadata row.
+        hold_metadata(&head, a, &flags),
     );
     if !ok {
+        // Same refusal discipline as the PR paths above: held-by-other and
+        // claim-store errors refuse at exit 4 with the reason on stderr, so
+        // no consumer can mistake a missing hold for a taken one.
         return (
-            0,
+            4,
             String::new(),
             format!("review-hold: not registered on {branch}\n"),
         );
@@ -635,11 +645,17 @@ fn acquire_arm(a: &Args) -> (i32, String, String) {
     )
 }
 
-/// The acquire metadata row: head plus every optional telemetry leaf the
-/// caller passed, in the Python writer's exact key set.
-fn hold_metadata(a: &Args, flags: &Option<Vec<String>>) -> serde_json::Map<String, Value> {
+/// The acquire metadata row: the RESOLVED hold head (the --head flag on the
+/// branch path, the GitHub-answered PR head on the PR path) plus every
+/// optional telemetry leaf the caller passed, in the Python writer's exact
+/// key set.
+fn hold_metadata(
+    head: &str,
+    a: &Args,
+    flags: &Option<Vec<String>>,
+) -> serde_json::Map<String, Value> {
     let mut metadata = serde_json::Map::new();
-    metadata.insert("head_sha".into(), json!(a.head));
+    metadata.insert("head_sha".into(), json!(head));
     for (key, value) in [
         ("verb", &a.command), // verb-wording: allow (event metadata key)
         ("invocation_id", &a.invocation_id),
@@ -786,28 +802,5 @@ fn run_stdin_door() -> (i32, String, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ttl_clamps_into_claim_bounds() {
-        assert_eq!(resolve_ttl_ms(None), 90 * 60_000);
-        assert_eq!(resolve_ttl_ms(Some(0.0)), crate::claims::MIN_TTL_MS);
-        assert_eq!(resolve_ttl_ms(Some(1.0)), 60_000);
-        assert_eq!(resolve_ttl_ms(Some(1_000_000.0)), crate::claims::MAX_TTL_MS);
-        assert_eq!(
-            resolve_ttl_ms(Some(f64::NAN)),
-            DEFAULT_HOLD_TTL_MINUTES * 60_000
-        );
-    }
-
-    #[test]
-    fn flags_json_parses_and_refuses_non_strings() {
-        assert_eq!(
-            parse_flags_json(r#"["--verify-fixes"]"#),
-            Some(vec!["--verify-fixes".to_string()])
-        );
-        assert_eq!(parse_flags_json(r#"["--verify-fixes", 1]"#), None);
-        assert_eq!(parse_flags_json("not json"), None);
-    }
-}
+#[path = "review_hold_tests.rs"]
+mod tests;

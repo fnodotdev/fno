@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Application,
-    Bounds, ClipboardEntry, ClipboardItem, Context, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Global, InputHandler, KeyBinding, KeyDownEvent, Menu,
-    MenuItem, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollWheelEvent, Size, Subscription, Task, TitlebarOptions, UTF16Selection,
-    Window, WindowBounds, WindowOptions,
+    actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Bounds,
+    ClipboardEntry, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, Global, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollEvent, Size, Subscription, Task, TitlebarOptions, UTF16Selection, Window,
+    WindowBounds, WindowOptions,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1052,7 +1052,8 @@ impl Root {
                 let open = Action::OpenAnswer(item.id.clone());
                 div()
                     .absolute()
-                    .top(px(ui::TITLE_H + 24.0))
+                    // Below the Questions heading on the HQ board, never over it.
+                    .top(px(ui::TITLE_H + 44.0))
                     .right(px(12.0))
                     .w(px(420.0))
                     .flex()
@@ -1352,6 +1353,10 @@ impl Root {
     /// launch), then the panel's in-place refusals, then the door. The
     /// draft stays until the verdict lands.
     fn submit_launch(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = launch::typed_project(&self.launch.state.draft) {
+            self.add_project_path(path, cx);
+            return;
+        }
         if let Some(cmd) = launch::shell_command(&self.launch.state.draft) {
             self.run_shell_from_composer(cmd, cx);
             return;
@@ -2445,6 +2450,46 @@ impl Root {
         cx.notify();
     }
 
+    /// The composer's add-project row: register the picked folder in the
+    /// config off the UI loop, then open a workspace for it unless one already
+    /// roots there.
+    pub(super) fn add_project_path(&mut self, path: String, cx: &mut Context<Self>) {
+        let typed =
+            launch::typed_project(&self.launch.state.draft).as_deref() == Some(path.as_str());
+        let rooted = self.layout.squads.iter().any(|s| s.canonical_cwd == path);
+        cx.spawn(async move |this, cx| {
+            let added = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { fno::app_api::client::agent_launcher::add_project(&path) }
+                })
+                .await;
+            this.update(cx, |root, cx| match added {
+                Ok(project) => {
+                    // A refused add leaves the typed path in place to fix.
+                    if typed {
+                        root.launch.state.draft.select_all();
+                        root.launch.state.draft.replace_selection("");
+                    }
+                    if !rooted {
+                        root.send(ClientMsg::Command(Command::NewSquad {
+                            name: project.name.clone(),
+                            origin: Some(project.path.clone()),
+                            project: Some(project.id.clone()),
+                        }));
+                    }
+                    root.launch.state.refresh_config();
+                    root.launch.state.refresh_projects(&root.layout);
+                    root.say(format!("added project {}", project.name), cx);
+                }
+                Err(why) => root.say(format!("refused: {why}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Run `fno-agent` off the UI loop and say how it ended.
     fn run_agent_tool(&mut self, argv: Vec<String>, done: String, cx: &mut Context<Self>) {
         let bin = fno::app_api::digest_overlay::fno_agent_bin();
@@ -2684,7 +2729,9 @@ impl Root {
                 }
             }
             "enter" => self.launch.state.draft.replace_selection("\n"),
-            "tab" if self.launch.state.complete_skill() => {}
+            "tab"
+                if self.launch.state.complete_skill()
+                    || self.launch.state.complete_typed_path() => {}
             "escape" if self.launch.state.skill_close() => {}
             "up" | "down" if self.launch.state.skill_step(key.key == "down") => {}
             "backspace" => self.launch.state.draft.backspace(),
@@ -2734,7 +2781,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let Some(at) = self.composer_point(ev.position, window) else {
             return;
         };
@@ -2776,7 +2823,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let Some(at) = launch::caret_at(self, ev.position, window) else {
             return;
         };
@@ -3149,7 +3196,11 @@ impl Root {
                         }
                         self.send(ClientMsg::Command(Command::RenameSquad { squad: id, name }))
                     }
-                    None => self.send(ClientMsg::Command(Command::NewSquad { name, origin: None })),
+                    None => self.send(ClientMsg::Command(Command::NewSquad {
+                        name,
+                        origin: None,
+                        project: None,
+                    })),
                 }
             }
             "escape" => self.squad_field = None,
@@ -3359,10 +3410,40 @@ impl Root {
             keys::MuxAction::Rename => self.rename_open(cx),
             keys::MuxAction::RowMenu => self.row_menu_open(cx),
             keys::MuxAction::NextWaiting => self.focus_next_waiting(cx),
+            keys::MuxAction::Overlay(overlay) => self.open_overlay(overlay, window, cx),
             keys::MuxAction::Bell => {
                 alerts::beep();
                 let name = String::from_utf8_lossy(key).escape_debug().to_string();
                 self.say(format!("prefix {name}: no mux action is bound"), cx);
+            }
+        }
+    }
+
+    /// A fleet overlay chord: close the key sheet and palette, then open the
+    /// app's surface. A second go-to chord leaves the palette open.
+    fn open_overlay(
+        &mut self,
+        overlay: keys::Overlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        match overlay {
+            keys::Overlay::GoTo => {
+                cx.notify();
+                if self.goto.is_none() {
+                    self.toggle_goto(&GoTo, window, cx);
+                }
+            }
+            keys::Overlay::Inbox | keys::Overlay::Board => {
+                self.goto = None;
+                self.sheet = false;
+                let view = match overlay {
+                    keys::Overlay::Inbox => MainView::Inbox,
+                    _ => MainView::Orchestration,
+                };
+                self.show(view, cx);
+                cx.notify();
             }
         }
     }
@@ -3594,7 +3675,7 @@ impl Root {
     }
 
     fn on_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self.rename.as_ref().is_some_and(|r| r.inline) {
             self.rename = None;
             cx.notify();
@@ -3696,7 +3777,7 @@ impl Root {
         );
     }
 
-    fn on_wheel(&mut self, ev: &ScrollWheelEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, ev: &ScrollEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         let (x, y) = self.local(ev.position);
         let Some(hit) = mouse::hit(x, y, self.cell(), &self.grids()) else {
             return;
@@ -3732,7 +3813,7 @@ impl Root {
             .w_full()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
-            .on_scroll_wheel(cx.listener(Self::on_wheel))
+            .on_scroll(cx.listener(Self::on_wheel))
             .child(
                 canvas(
                     move |bounds, _, _| area.set(bounds),
@@ -4275,7 +4356,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::toggle_settings))
             // A click on a row, a tab or a view name lands on no focusable
             // element and would leave the window with no key focus.
-            .on_any_mouse_down(cx.listener(|root, _, window, _| window.focus(&root.focus)))
+            .on_any_mouse_down(cx.listener(|root, _, window, cx| window.focus(&root.focus, cx)))
             .on_mouse_move(cx.listener(Self::on_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
             .relative()
@@ -4456,7 +4537,7 @@ pub fn run(
     font_size: f32,
     restored: Option<super::app_state::AppState>,
 ) {
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
         cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
         cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
@@ -4465,6 +4546,7 @@ pub fn run(
             Menu {
                 name: "fno".into(),
                 items: vec![MenuItem::action("Settings…", OpenSettings)],
+                disabled: false,
             },
             Menu {
                 name: "Help".into(),
@@ -4472,6 +4554,7 @@ pub fn run(
                     MenuItem::action("Go to…", GoTo),
                     MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
                 ],
+                disabled: false,
             },
         ]);
         let window_bounds = initial_window_bounds(restored.as_ref(), cx);
@@ -4540,7 +4623,7 @@ pub fn run(
                         true
                     });
                     root.first_run = first_run;
-                    window.focus(&root.focus);
+                    window.focus(&root.focus, cx);
                     root.start_update(cx);
                     root
                 })
@@ -4551,7 +4634,7 @@ pub fn run(
             cx.quit();
             return;
         }
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
 }

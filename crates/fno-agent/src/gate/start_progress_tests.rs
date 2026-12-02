@@ -1,0 +1,104 @@
+use super::*;
+
+#[test]
+fn last_progress_line_reads_last_marker_missing_file_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("progress.txt");
+    std::fs::write(&path, "begin: a\n\nbegin: b\n").unwrap();
+    assert_eq!(last_progress_line(&path), Some("begin: b".to_string()));
+    let missing = dir.path().join("absent.txt");
+    assert_eq!(last_progress_line(&missing), None);
+}
+
+#[test]
+fn a_handover_row_joins_by_name_and_own_session() {
+    let named = RegistryEntry {
+        name: "t-w".into(),
+        harness_session_id: Some("sid-1".into()),
+        ..Default::default()
+    };
+    let other = RegistryEntry {
+        name: "lead-x".into(),
+        harness_session_id: Some("sid-2".into()),
+        ..Default::default()
+    };
+    let entries = vec![named, other];
+    assert!(handover_row_is_ours(&entries, "t-w", Some("sid-1")));
+    assert!(!handover_row_is_ours(&entries, "t-w", Some("sid-2")));
+    assert!(!handover_row_is_ours(&entries, "t-w", None));
+    assert!(!handover_row_is_ours(&entries, "absent", Some("sid-1")));
+    // A store adopt names its row after the bare session handle and the
+    // dispatch name rides the title: the label arm answers to it, and a
+    // foreign session under the same title still refuses.
+    let adopted = RegistryEntry {
+        name: "43763bf2".into(),
+        harness_title: Some("t-w".into()),
+        harness_session_id: Some("sid-1".into()),
+        ..Default::default()
+    };
+    assert!(handover_row_is_ours(&[adopted], "t-w", Some("sid-1")));
+    let foreign = RegistryEntry {
+        name: "9fcfd332".into(),
+        harness_title: Some("t-w".into()),
+        harness_session_id: Some("sid-2".into()),
+        ..Default::default()
+    };
+    assert!(!handover_row_is_ours(&[foreign], "t-w", Some("sid-1")));
+    // An old label kept as an alias resolves the same way.
+    let renamed = RegistryEntry {
+        name: "renamed-w".into(),
+        aliases: vec!["t-w".into()],
+        harness_session_id: Some("sid-1".into()),
+        ..Default::default()
+    };
+    assert!(handover_row_is_ours(&[renamed], "t-w", Some("sid-1")));
+    // A worker whose session id does not resolve joins by its own pid.
+    let pinned = RegistryEntry {
+        name: "t-w".into(),
+        pid: Some(8709),
+        ..Default::default()
+    };
+    assert!(handover_row_pid_is_ours(
+        &[pinned.clone()],
+        "t-w",
+        Some(8709)
+    ));
+    assert!(!handover_row_pid_is_ours(&[pinned.clone()], "t-w", Some(1)));
+    assert!(!handover_row_pid_is_ours(&[pinned.clone()], "t-w", None));
+    assert!(!handover_row_pid_is_ours(&[pinned], "absent", Some(8709)));
+}
+
+#[test]
+fn parent_check_reads_the_graph_row_parent_field() {
+    let row = json!({"id": "x-child1", "parent": "x-parent0"});
+    assert!(row_names_requester_as_child("x-parent0", Some(&row)));
+    assert!(!row_names_requester_as_child("x-other2", Some(&row)));
+    assert!(!row_names_requester_as_child("x-parent0", None));
+    let orphan = json!({"id": "x-child1"});
+    assert!(!row_names_requester_as_child("x-parent0", Some(&orphan)));
+}
+
+#[test]
+fn child_rebind_swaps_node_lines_and_keeps_everything_else() {
+    let manifest = "---\nfno_id: f\ninput: \"x-parent0\"\nplan_path: \"/plans/p.md\"\ncreated_at: '2026-10-28T00:00:00Z'\n---\n# Target Session State\n\ntarget_claim_key: \"node:x-parent0\"\ntarget_claim_holder: \"target-session:s-old\"\ntarget_claim_ttl: \"2h\"\ngraph_node_id: x-parent0\n";
+    let out = rebind_manifest_content_for_child(manifest, "x-child1", "target-session:s-new");
+    assert!(out.contains("input: \"x-child1\""), "{out}");
+    assert!(out.contains("plan_path: \"\""), "{out}");
+    assert!(out.contains("graph_node_id: x-child1"), "{out}");
+    assert!(out.contains("target_claim_key: \"node:x-child1\""), "{out}");
+    assert!(
+        out.contains("target_claim_holder: \"target-session:s-new\""),
+        "{out}"
+    );
+    assert!(
+        !out.contains("target_claim_ttl:"),
+        "the dropped ttl falls back to the gate default: {out}"
+    );
+    assert!(out.contains("fno_id: f"), "{out}");
+    assert!(out.contains("created_at"), "{out}");
+    assert!(
+        !out.contains("/plans/p.md"),
+        "the parent plan binding must drop: {out}"
+    );
+    assert!(!out.contains("x-parent0"), "{out}");
+}

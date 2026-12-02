@@ -235,6 +235,12 @@ pub(super) async fn mouse_pre_pass(
             feed_detail::mouse(view, rep, sock_w).await?;
             continue;
         }
+        // An open feed picker sits over the panel and owns the pointer the
+        // same way.
+        if view.feed.as_ref().is_some_and(|f| f.picker.is_some()) {
+            feed_view::picker_mouse(view, rep);
+            continue;
+        }
         // The questions view paints next and owns every cell it covers: off
         // the chip, a click reaches no pane and no sideline row under it.
         if view.question_detail.is_some() {
@@ -249,7 +255,7 @@ pub(super) async fn mouse_pre_pass(
             click_press(&rep, "file_viewer");
             continue;
         }
-        if view.bell.open {
+        if view.bell.open && !bell::revealed(view) {
             if bell::drag_mouse(view, rep.col, rep.kind) {
                 continue;
             }
@@ -272,6 +278,31 @@ pub(super) async fn mouse_pre_pass(
             }
             if !matches!(rep.kind, MouseKind::Move) {
                 bell::close(view);
+            }
+        }
+        if view.bell.open && bell::revealed(view) {
+            // The revealed panel answers its own clicks only: a direct
+            // touch adopts it (a real open), and everything else falls
+            // through to the panes beneath - no outside-close.
+            if bell::button_at(view, rep.row, rep.col) {
+                if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
+                    bell::adopt(view);
+                    apply_hit(view, ChromeHit::Bell(bell::Hit::Toggle), sock_w).await?;
+                }
+                continue;
+            }
+            if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
+                if bell::begin_drag(view, rep.col) {
+                    bell::adopt(view);
+                    continue;
+                }
+            }
+            if let Some(hit) = bell::hit(view, rep.row, rep.col) {
+                if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
+                    bell::adopt(view);
+                    apply_hit(view, hit, sock_w).await?;
+                }
+                continue;
             }
         }
         // US3: while the which-key modal is open, the mouse drives it
@@ -1059,6 +1090,12 @@ pub(super) async fn apply_hit(
         }
         ChromeHit::ToggleComposer => sideline::toggle_composer(view, sock_w).await?,
         ChromeHit::OpenDraft(squad) => sideline::open_draft(view, squad, sock_w).await?,
+        // The tab strip's close glyph arms the SAME confirm as the tab
+        // menu's close entry: one arm in confirm.rs, so the two doors
+        // cannot drift. No wire command moves until Enter commits.
+        ChromeHit::TabClose(tid) => {
+            arm_tab_close_confirm(view, tid);
+        }
         ChromeHit::Card(hit) => agent_launcher::card::card_hit(view, hit, sock_w).await?,
         ChromeHit::AddRemoteHost => remote_hosts::open_add(view),
         // US4: open the sideline MENU popup anchored at the clicked cell.
@@ -1068,6 +1105,7 @@ pub(super) async fn apply_hit(
         // Inspect first: the deep link is the view's own action, not the
         // click path that opened it.
         ChromeHit::OpenFeedDetail(item) => feed_detail::open_into(view, item),
+        ChromeHit::Feed(hit) => feed_view::apply_hit(view, hit),
         // The questions detail overlay: opens on the clicked question.
         ChromeHit::OpenQuestionDetail(id) => view.open_detail_on(&id),
         ChromeHit::OpenNode(id) => node_link::open(view, id).await,

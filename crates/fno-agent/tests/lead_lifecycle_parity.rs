@@ -10,6 +10,8 @@
 //! board's GraphQL read, so those lines follow this world's `gh` stub instead.
 //! A later hand edit added the check-in's `boot_revival` line and its coverage
 //! bump when that reading joined the render, after the old leg was gone.
+//! Another hand edit added the check-in's `pick:` line when a failed
+//! blueprint reading stopped dropping it.
 //!
 //! The temp root folds to `<ROOT>` (raw and canonical spellings) and its slug
 //! to `<ROOTSLUG>`. The check-in's control-plane rows name the host's service
@@ -90,7 +92,6 @@ fn world(events: &str) -> tempfile::TempDir {
     assert!(init.success());
     fs::copy(fixture("registry.json"), p.join("home/registry.json")).unwrap();
     fs::copy(fixture(events), p.join("project/events.jsonl")).unwrap();
-    fs::write(p.join("state/.path-migration-done"), "").unwrap();
     fs::write(
         p.join(".fno/config.toml"),
         "[work.workspaces.t]\nprojects = [{ name = \"fno\", path = \"/nonexistent\" }]\n",
