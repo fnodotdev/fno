@@ -477,8 +477,8 @@ pub(super) fn effective_argv_and_assignments(seg: &[String]) -> (Vec<String>, Ve
         }
         if SHELL_RUNNERS.contains(&base.as_str()) {
             let mut j = i + 1;
-            while j < n && !is_dash_c(&seg[j]) {
-                let Some(width) = runner_option_width(&seg[j]) else {
+            while let Some(tok) = seg.get(j).filter(|t| !is_dash_c(t)) {
+                let Some(width) = runner_option_width(tok) else {
                     break;
                 };
                 j += width;

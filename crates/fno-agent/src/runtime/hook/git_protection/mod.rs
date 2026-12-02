@@ -115,15 +115,14 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
     let mut script_refusal: Option<String> = None;
     let mut door_warnings: Vec<String> = Vec::new();
     let mut all_segs: Vec<Segment> = Vec::new();
-    // The script each of all_segs was read from; None for a typed segment.
-    let mut origins: Vec<Option<String>> = Vec::new();
+    // The script each read segment came from; the typed segments come first.
+    let mut script_origins: Vec<String> = Vec::new();
     if let Some(segs) = &segments {
         all_segs.extend(segs.iter().cloned());
-        origins.resize(all_segs.len(), None);
         match script_gate::expand(command, segs, ctx) {
             Ok(extra) => {
                 all_segs.extend(extra.segments);
-                origins.extend(extra.origins.into_iter().map(Some));
+                script_origins = extra.origins;
                 door_warnings = extra.warnings;
             }
             Err(reason) => script_refusal = Some(reason.into()),
@@ -144,16 +143,8 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
         notice = Some(reason);
     }
 
-    let git_segs: Vec<(String, Option<&str>)> = match &segments {
-        Some(_) => all_segs
-            .iter()
-            .zip(&origins)
-            .flat_map(|(seg, origin)| {
-                git_gate::find_git_segments(std::slice::from_ref(seg))
-                    .into_iter()
-                    .map(move |g| (g, origin.as_deref()))
-            })
-            .collect(),
+    let git_segs = match &segments {
+        Some(_) => git_segments_with_origin(&all_segs, &script_origins),
         None if git_gate::mentions_git(command) => vec![(command.to_string(), None)],
         None => Vec::new(),
     };
@@ -167,10 +158,7 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
     let mut git_allows: Vec<(String, String)> = Vec::new();
     for (seg, origin) in &git_segs {
         match git_gate::evaluate(seg, has_approval, segments.is_some(), ctx) {
-            Some(git_gate::Decision::Deny(reason)) => {
-                let note = origin.map(script_gate::origin_note).unwrap_or_default();
-                return Verdict::Block(format!("{reason}{note}"));
-            }
+            Some(git_gate::Decision::Deny(r)) => return Verdict::Block(r + &origin_tail(*origin)),
             Some(git_gate::Decision::Warn(reason)) => {
                 if notice.is_none() {
                     notice = Some(reason);
@@ -228,6 +216,34 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
         Some(reason) => Verdict::Warn(reason),
         None => Verdict::Allow,
     }
+}
+
+/// Each git segment with the script it was read from, so a refusal can name
+/// the script that holds the line it quotes. `script_origins` covers the
+/// read segments, which follow the typed ones in `segs`; a typed segment
+/// has no origin.
+fn git_segments_with_origin<'a>(
+    segs: &[Segment],
+    script_origins: &'a [String],
+) -> Vec<(String, Option<&'a str>)> {
+    let typed = segs.len().saturating_sub(script_origins.len());
+    segs.iter()
+        .enumerate()
+        .flat_map(|(at, seg)| {
+            let origin = at
+                .checked_sub(typed)
+                .and_then(|k| script_origins.get(k))
+                .map(String::as_str);
+            git_gate::find_git_segments(std::slice::from_ref(seg))
+                .into_iter()
+                .map(move |g| (g, origin))
+        })
+        .collect()
+}
+
+/// The refusal tail naming the script a refused line was read from.
+fn origin_tail(origin: Option<&str>) -> String {
+    origin.map(script_gate::origin_note).unwrap_or_default()
 }
 
 /// The block-only view the sibling gates' tests read: a refusal, or None to
