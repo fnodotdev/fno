@@ -1217,6 +1217,9 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // The question intake's journal write (the ask port): the durable half
     // of `fno inbox outstanding ask`.
     "operator_question",
+    // A failed operator-notice send (operator_notice.rs): the audit trail
+    // that one dispatch leg died, beside the operator_notice sibling.
+    "operator_notice_failed",
     // The probe daemon's per-pass row (question_probe.rs): probed count,
     // closed and unread counts, and the pass outcome.
     "question_probe",
