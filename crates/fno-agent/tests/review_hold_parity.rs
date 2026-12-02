@@ -414,6 +414,97 @@ fn pr_acquire_records_resolved_head() {
     );
 }
 
+/// The no-hold outcomes refuse audibly: exit 4 with the reason on stderr.
+/// The hook (the one automated consumer) discards this command's stderr and
+/// reads only the cap-refusal prefix, so exit 0 on these paths read as
+/// success to a reviewing session - the hold silently never existed and the
+/// emitter saw no flags.
+#[test]
+fn pr_acquire_read_failure_refuses_audibly() {
+    let fx = fixture("repo");
+    let (rc, out, err) = run(
+        &fx,
+        &["acquire", "41", "--holder", "review-session:s1"],
+        &[("FGH_MODE", "fail".into())],
+    );
+    assert_eq!(rc, 4, "a failed PR read must refuse, not no-op: {out}{err}");
+    assert!(
+        err.contains("not registered on PR 41: the PR read failed"),
+        "the refusal must name the read failure: {err}"
+    );
+}
+
+#[test]
+fn pr_acquire_closed_refuses_audibly() {
+    let fx = fixture("repo");
+    let (rc, out, err) = run(
+        &fx,
+        &["acquire", "41", "--holder", "review-session:s1"],
+        &[("FGH_MODE", "closed".into())],
+    );
+    assert_eq!(rc, 4, "a closed PR must refuse, not no-op: {out}{err}");
+    assert!(
+        err.contains("not registered on PR 41: CLOSED"),
+        "the refusal must name the state: {err}"
+    );
+}
+
+#[test]
+fn held_branch_acquire_refuses_audibly() {
+    let fx = fixture("repo");
+    let head = repo_head(&fx.repo);
+    seed_hold(&fx, 3_600_000);
+    let (rc, out, err) = run(
+        &fx,
+        &[
+            "acquire",
+            "--branch",
+            "feat/a",
+            "--head",
+            &head,
+            "--holder",
+            "review-session:s2",
+        ],
+        &[],
+    );
+    assert_eq!(rc, 4, "a held lane must refuse, not no-op: {out}{err}");
+    assert!(
+        err.contains("not registered on feat/a"),
+        "the refusal must name the branch: {err}"
+    );
+}
+
+/// The flags ride the hold's metadata - the attestation emitter's only read
+/// (skills/review/scripts/emit-attestation.sh resolves .metadata.flags): an
+/// acquire that takes the hold but drops the flags strands every
+/// --verify-fixes carve-out downstream.
+#[test]
+fn acquire_stamps_flags_where_the_emitter_reads() {
+    let fx = fixture("repo");
+    let head = repo_head(&fx.repo);
+    let (rc, out, err) = run(
+        &fx,
+        &[
+            "acquire",
+            "--branch",
+            "feat/a",
+            "--head",
+            &head,
+            "--holder",
+            "review-session:s1",
+            "--flags-json",
+            r#"["--verify-fixes"]"#,
+        ],
+        &[],
+    );
+    assert_eq!(rc, 0, "acquire failed: {out}{err}");
+    let (_rc, meta, _e) = run(&fx, &["metadata", "--branch", "feat/a"], &[]);
+    assert!(
+        meta.contains(r#""flags":["--verify-fixes"]"#),
+        "flags must ride the hold metadata the emitter reads; got: {meta}"
+    );
+}
+
 // ── the stdin JSON door (no argv) ────────────────────────────────────────────
 
 #[test]
