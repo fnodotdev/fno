@@ -806,7 +806,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
             Some(territory_name)
         }
         Some(name) => {
-            eprintln!("fno-agent day: --lead names no boundary kind (start|end)");
+            eprintln!("fno-agent day: --lead '{name}' names no boundary kind (start|end)");
             return 2;
         }
         _ => None,
