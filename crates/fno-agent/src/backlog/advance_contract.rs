@@ -360,22 +360,30 @@ mod tests {
         (s, dir)
     }
 
-    /// Hand-write an already-expired sentinel and prove it reads Stale.
+    /// Seed an already-expired sentinel through the store's own test seam:
     /// `acquire` validates TTL range (60s..24h), so a real acquire cannot
-    /// arm a past window; the record parses through the store's own
-    /// validator (schema_version 1, positive pid, TTL in the past).
+    /// arm a past window.
     fn arm_expired_sentinel(id: &str) {
         let path = crate::claims::claim_path(&format!("reconcile:{id}"), None).unwrap();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let text = format!(
-            "schema_version: 1\nkey: reconcile:{id}\nholder: reconcile-pending:{id}\n\
-             acquired_at: 1000000000000\npid: {}\nhost: sentinel-test-host\n\
-             expires_at: 1000000006000\n",
-            std::process::id()
+        crate::claim_store::seed_at_path(
+            &path,
+            &crate::claims::ClaimRecord {
+                schema_version: 1,
+                key: format!("reconcile:{id}"),
+                holder: format!("reconcile-pending:{id}"),
+                acquired_at: 1_000_000_000_000,
+                pid: Some(std::process::id() as i32),
+                host: "sentinel-test-host".to_string(),
+                pid_unavailable: false,
+                expires_at: Some(1_000_000_006_000),
+                reason: None,
+                harness: None,
+                session_id: None,
+                pid_provenance: None,
+                machine_id: None,
+                metadata: Default::default(),
+            },
         );
-        std::fs::write(&path, text).unwrap();
         assert_eq!(
             crate::claims::status(&format!("reconcile:{id}"), None).0,
             ClaimState::Stale,
