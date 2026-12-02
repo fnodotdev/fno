@@ -421,7 +421,9 @@ pub fn fold_day(inputs: &DayInputs) -> Result<Value, String> {
             now,
         );
         if let Some(name) = &inputs.lead {
-            report["lead"] = json!(name);
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("lead".to_string(), json!(name));
+            }
         }
         report
     });
@@ -641,7 +643,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
                 i += 2;
             }
             "--lead" if i + 1 < rest.len() => {
-                lead = Some(rest[i + 1].clone());
+                lead = rest.get(i + 1).cloned();
                 i += 2;
             }
             "--commit" => {
