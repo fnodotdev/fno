@@ -655,7 +655,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         }
     }
     let Some(kind) = kind else {
-        eprintln!("fno-agent day: --kind start|end is required");
+        eprintln!("fno-agent day: --kind start|end|away is required");
         return 2;
     };
     // The deleted Python relay expanded the journals; with no caller-supplied
@@ -704,6 +704,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
                     "completed_at",
                     "merge_status",
                     "sessions",
+                    "children",
                 ]
                 .into_iter()
                 .map(str::to_string)

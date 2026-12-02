@@ -93,7 +93,7 @@ fn scope_away_inputs_keeps_member_rows_and_passes_unresolvable_refs() {
 
 #[test]
 fn render_names_the_lead_in_the_header_and_stays_byte_identical_without() {
-    let with = render(&json!({"lead":"rebecca","window":{"from":"F","to":"T"},"away":{}}));
+    let with = render(&json!({"window":{"from":"F","to":"T"},"away":{"lead":"rebecca"}}));
     assert!(with.starts_with("# Away report for rebecca: F to T"));
     let without = render(&json!({"window":{"from":"F","to":"T"},"away":{}}));
     assert!(without.starts_with("# Away report: F to T"));

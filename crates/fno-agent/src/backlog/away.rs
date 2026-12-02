@@ -181,7 +181,6 @@ pub(crate) fn scope_away_inputs(
     decisions_raw: &mut String,
     territory: &Territory,
 ) {
-    entries.retain(|row| territory.holds_row(row));
     let id_project: HashMap<&str, &str> = entries
         .iter()
         .filter_map(|entry| {
@@ -190,6 +189,9 @@ pub(crate) fn scope_away_inputs(
             Some((id, project))
         })
         .collect();
+    // The id map is read BEFORE the retain: an ask whose node maps to a row
+    // the retain drops is provably out-of-territory, not unresolvable.
+    entries.retain(|row| territory.holds_row(row));
     asks.retain(|q| match q.node.as_deref() {
         None => true,
         Some(node) => territory.holds_ref(&id_project, Some(node)),
@@ -238,7 +240,7 @@ pub fn render(payload: &Value) -> String {
     let away = &payload["away"];
     let list = |key: &str| away[key].as_array().cloned().unwrap_or_default();
     let lead = payload
-        .get("lead")
+        .pointer("/away/lead")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let head = match lead {
