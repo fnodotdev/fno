@@ -1030,6 +1030,10 @@ mod tests {
             ("runtime/hook/save_session.rs", 1),
             ("runtime/state_layout_move.rs", 1),
             ("runtime/state_layout.rs", 1),
+            // the test-sibling copies of the claims restore and the
+            // state_layout chmod helper (package-size test motion)
+            ("runtime/org_board/claims_tests.rs", 1),
+            ("runtime/state_layout_tests.rs", 1),
         ];
         let allowed_counts: std::collections::HashMap<&str, usize> =
             ALLOWED.iter().copied().collect();
