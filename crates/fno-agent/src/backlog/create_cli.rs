@@ -1001,8 +1001,8 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
     if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &home).is_ok() {
         return;
     }
-    let _ = std::fs::remove_file(&tmp);
-    let _ = std::fs::write(&home, &body);
+    std::fs::remove_file(&tmp).ok();
+    std::fs::write(&home, &body).ok();
 }
 
 /// Every id a plan frontmatter names in the configured plans dir:
