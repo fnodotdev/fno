@@ -37,7 +37,11 @@ pub const GRACE_MS: i64 = 30 * 60 * 1000;
 pub const RECOVERY_BOUND_MS: i64 = 120 * 60 * 1000;
 /// The reader refuses a verdict older than this.
 pub const STALE_S: i64 = 900;
-const LANE: &str = "node-liveness";
+pub(crate) const LANE: &str = "node-liveness";
+/// The one instruction for clearing a lapsed reconcile-pending wait, shared
+/// by every node-liveness task producer so the wording cannot drift apart.
+pub(crate) const RECONCILE_RECOVERY_RUN: &str =
+    "re-run `fno backlog advance` on its merged blocker";
 const FILE: &str = "node-liveness.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,7 +412,7 @@ fn file_recovery(home: &AgentsHome, store: &Path, id: &str, v: &Verdict, f: &Fac
         return false;
     };
     let clear = if f.reconcile.is_some_and(|(_, held)| !held) {
-        "re-run `fno backlog advance` on its merged blocker".to_string()
+        RECONCILE_RECOVERY_RUN.to_string()
     } else {
         format!("/fno:target {id}")
     };
