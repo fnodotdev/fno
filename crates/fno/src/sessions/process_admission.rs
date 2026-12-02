@@ -14,7 +14,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(all(unix, not(feature = "client")))]
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
@@ -821,7 +821,7 @@ pub(crate) fn bootstrap_status(
     command.status()
 }
 
-#[cfg(all(unix, not(feature = "client")))]
+#[cfg(unix)]
 pub(crate) fn bootstrap_exec(command: &mut std::process::Command) -> io::Error {
     command.exec()
 }

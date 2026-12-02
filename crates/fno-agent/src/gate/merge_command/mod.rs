@@ -1023,7 +1023,7 @@ fn resolve_agents_bin() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("FNO_AGENT_BIN").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(v));
     }
-    crate::client_exe::current()
+    std::env::current_exe()
         .ok()
         .and_then(|exe| hop_client_bin(&exe))
 }
