@@ -15902,3 +15902,10 @@ crates/fno-agent/src/spawn/spawn_axes_tests.rs	clippy::indexing_slicing	assert!(
 crates/fno-agent/src/spawn/spawn_axes_tests.rs	clippy::indexing_slicing	out["suppressed"][0][3],
 crates/fno-agent/src/gate/review_invocation_owner.rs	clippy::indexing_slicing	assert_eq!(json["pr_number"], serde_json::json!(123));
 crates/fno-agent/tests/table_ownership.rs	clippy::indexing_slicing	&& (1..=index.min(3)).any(|back| lines[index - back].trim() == "#[cfg(test)]")
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(!territory.holds_row(&entries[3]));
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(territory.holds_row(&entries[0]));
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(territory.holds_row(&entries[1]));
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(territory.holds_row(&entries[2]));
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(territory.holds_row(&entries[4]));
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert_eq!(asks[1].id, "q-none");
+crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert_eq!(entries[0]["id"], json!("x-1"));
