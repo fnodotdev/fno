@@ -193,7 +193,9 @@ For each candidate, construct a JSON object and call the writer:
 # `git rev-parse --show-toplevel` returns the worktree path, which slash-encodes
 # to a different ~/.claude/projects/<dir> and splits memory across two dirs. The
 # common git-dir's parent is always the main worktree, so memory lands in one place.
-_CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
+# git under 2.31 echoes --path-format=absolute back as stdout's first line;
+# the plain read joined to the dir is the safe form on every git here.
+_CANON_ROOT="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)"
 MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | LC_ALL=C tr -c '[:alnum:]' '-')/memory"
 SESSION_ID=$(grep -E '^[[:space:]]*session_id:' .fno/target-state.md 2>/dev/null \
   | head -1 | sed 's/.*session_id:[[:space:]]*//' | tr -d '"')
