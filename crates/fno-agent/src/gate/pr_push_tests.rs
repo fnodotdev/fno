@@ -313,3 +313,74 @@ fn the_shrink_gate_enforces_the_configured_cap_and_an_unset_knob_allows_net_new_
     .map(str::to_string);
     assert_eq!(run_push(&argv), 0);
 }
+
+/// A checkout whose branch `local` was renamed from `upstream`. Git keeps
+/// the upstream config under the old name, so `@{u}` names origin/<upstream>.
+/// The fixture makes that remote-tracking ref exist.
+fn renamed_checkout(dir: &std::path::Path, upstream: &str, local: &str) {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", local]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "test"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&[
+        "update-ref",
+        &format!("refs/remotes/origin/{upstream}"),
+        "HEAD",
+    ]);
+    git(&["config", &format!("branch.{local}.remote"), "origin"]);
+    git(&[
+        "config",
+        &format!("branch.{local}.merge"),
+        &format!("refs/heads/{upstream}"),
+    ]);
+}
+
+/// A fake gh whose open-PR list has one row per name in `heads`.
+/// `open_pr_has_head` filters each row by `head.ref`, so one list answers
+/// every head probe.
+fn open_prs_gh(dir: &std::path::Path, heads: &[&str]) -> PathBuf {
+    let rows: Vec<String> = heads
+        .iter()
+        .map(|head| format!(r#"{{"head":{{"ref":"{head}"}}}}"#))
+        .collect();
+    write_exec(
+        dir,
+        "gh",
+        &format!("#!/bin/sh\necho '[{}]'\n", rows.join(",")),
+    )
+}
+
+#[test]
+fn a_renamed_branch_pushes_to_the_open_pr_head_not_the_stale_upstream() {
+    // Local branch renamed feat-old -> feat-new; the upstream still names
+    // feat-old. The open PR's head decides the target. Neither head open: refuse.
+    let cases: [(Vec<&str>, Option<&str>); 3] = [
+        (vec!["feat-new"], Some("feat-new")),
+        (vec!["feat-old"], Some("feat-old")),
+        (vec![], None),
+    ];
+    for (heads, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        renamed_checkout(dir.path(), "feat-old", "feat-new");
+        let gh = open_prs_gh(dir.path(), &heads);
+        let got = push_target("git", gh.to_str().unwrap(), dir.path(), "feat-new");
+        match (want, got) {
+            (Some(target), Ok(pushed)) => assert_eq!(pushed, target),
+            (None, Err((code, _))) => assert_eq!(code, 3),
+            (want, got) => panic!("heads {heads:?}: want {want:?}, got {got:?}"),
+        }
+    }
+}
