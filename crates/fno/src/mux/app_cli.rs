@@ -963,7 +963,7 @@ mod tests {
     #[test]
     fn notice_seed_ends_the_transcript_on_a_task_notification_row() {
         let root = std::env::temp_dir().join(format!("fno-notice-seed-{}", std::process::id()));
-        assert!(seed_transcript(&root, None, true));
+        assert!(seed_transcript(&root, None, true, None));
         let slug = crate::ui::transcript_tail::claude_project_slug(&root.join("code/checkout"));
         let file = root
             .join("transcripts")
