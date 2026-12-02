@@ -1171,6 +1171,15 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 .and_then(|_| std::fs::rename(tmp, &state_path))
                 .map_err(|e| e.to_string())?;
             if let Some(reason) = handoff {
+                // The ladder fires once per episode: persist the escalation
+                // before the owner lookup and the send, so a refused delivery
+                // journals once instead of re-deciding Help every tick.
+                episode.escalated = true;
+                let bytes = serde_json::to_vec(&episode).map_err(|e| e.to_string())?;
+                let tmp = dir.join(format!("{sid}.tmp"));
+                std::fs::write(&tmp, bytes)
+                    .and_then(|_| std::fs::rename(tmp, &state_path))
+                    .map_err(|e| e.to_string())?;
                 let scope = crate::burn_watch::node_owner(
                     Path::new(&entry.cwd),
                     &home.registry_json(),
@@ -1180,12 +1189,6 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 )
                 .ok_or_else(|| format!("no live team owner resolved for node {node}"))?;
                 help(entry, &scope, node, &reason)?;
-                episode.escalated = true;
-                let bytes = serde_json::to_vec(&episode).map_err(|e| e.to_string())?;
-                let tmp = dir.join(format!("{sid}.tmp"));
-                std::fs::write(&tmp, bytes)
-                    .and_then(|_| std::fs::rename(tmp, &state_path))
-                    .map_err(|e| e.to_string())?;
             }
             Ok(())
         })();
@@ -1241,3 +1244,7 @@ fn prune_salvage_refs(
 #[cfg(test)]
 #[path = "quiet_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "quiet_handoff_tests.rs"]
+mod handoff_tests;
