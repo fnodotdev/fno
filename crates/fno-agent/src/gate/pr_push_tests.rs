@@ -366,6 +366,14 @@ fn renamed_checkout(dir: &std::path::Path, upstream: &str, local: &str) {
         &format!("branch.{local}.merge"),
         &format!("refs/heads/{upstream}"),
     ]);
+    // Without a fetch refspec @{u} resolves to refs/heads/<upstream>, which
+    // push_target cannot map to origin, and the fixture would test nothing.
+    git(&["config", "remote.origin.url", "/nonexistent"]);
+    git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
 }
 
 /// A fake gh whose open-PR list has one row per name in `heads`.
