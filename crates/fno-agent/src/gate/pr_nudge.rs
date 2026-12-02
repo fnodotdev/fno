@@ -66,6 +66,11 @@ pub struct LadderState {
     /// file is dropped by `cleanup_state_files`.
     #[serde(default)]
     pub reassigned: bool,
+    /// The one operator ask for a green PR the merge authority alone holds
+    /// (no merge grant on the session). Sticky: a reply from the session
+    /// does not re-arm it, and only a read that shows the hold gone clears it.
+    #[serde(default)]
+    pub authority_escalated: bool,
 }
 
 /// What this pass does with one open-PR row.
@@ -121,11 +126,14 @@ pub fn decide(input: &NudgeInput) -> (NudgeAction, LadderState) {
     let mut input = input.clone();
     // 1. Reset: activity the ladder did not cause - a transcript write
     // newer than the last nudge - clears the budget. The session answered;
-    // it is driving again.
+    // it is driving again. An authority escalation stays spent: the session
+    // replying "I cannot merge" must not buy a second ask.
     if let (Some(activity), Some(nudged)) = (input.last_activity_at, input.state.last_nudge_at) {
         if activity > nudged {
             input.state.attempts = 0;
-            input.state.escalated = false;
+            if !input.state.authority_escalated {
+                input.state.escalated = false;
+            }
             input.state.undelivered = 0;
         }
     }
@@ -160,7 +168,24 @@ pub fn decide(input: &NudgeInput) -> (NudgeAction, LadderState) {
     // names itself at most once per hour. A settled red never parks: the
     // red-head rung above re-armed the budget, and the worker owns a fix.
     let parked = (input.run_terminated || input.pr_draft) && input.settled_green_open;
-    if input.merge_order_hold || input.merge_refused || parked {
+    if input.merge_order_hold {
+        return (NudgeAction::Pause, state);
+    }
+    // 3a. Authority-only hold: the PR is settled green and open, and the
+    // merge authority alone refuses it (no merge grant on this session).
+    // Nudging cannot change that, so the operator gets one ask with the
+    // grant command, and the ladder then waits. It is checked before the
+    // user-gate park, because the park's "a person decides" is this ask.
+    if input.merge_authority_only && input.settled_green_open {
+        if input.state.escalated {
+            return (NudgeAction::Wait, state);
+        }
+        let mut state = state;
+        state.escalated = true;
+        state.authority_escalated = true;
+        return (NudgeAction::Escalate, state);
+    }
+    if input.merge_refused || parked {
         return (NudgeAction::Pause, state);
     }
     // 4. Escalate: the budget is spent and the operator has not heard yet.
@@ -211,6 +236,9 @@ pub struct NudgeInput {
     /// A CI verdict word is also a refused blocker but the worker owns the
     /// next push, so only the authority codes hold.
     pub merge_refused: bool,
+    /// Every blocker on the merge decision is an authority code (no CI or
+    /// review blocker rides along). Implies `merge_refused`.
+    pub merge_authority_only: bool,
     /// The node's newest ledger run terminated with a Done* reason: the
     /// loop itself concluded, so a green PR owes the worker no drive order.
     pub run_terminated: bool,
@@ -428,7 +456,11 @@ pub fn apply(
         NudgeAction::Escalate => {
             let key = task_key(row);
             let marker = format!("pr-nudge: {key}");
-            let text = escalation_text(&marker, &row.session_id, state.undelivered);
+            let text = if state.authority_escalated {
+                authority_escalation_text(&marker, &row)
+            } else {
+                escalation_text(&marker, &row.session_id, state.undelivered)
+            };
             if let Err(e) = crate::fleet_task::file_once(
                 &crate::provider_cap::questions_path(home),
                 "pr-nudge",
@@ -645,6 +677,20 @@ fn dead_work_text(row: &OpenPrRow) -> String {
     )
 }
 
+/// The one ask for a green PR the merge authority holds. The session needs
+/// no nudge: the ruling is the operator's, so the text names the grant
+/// subject to rule on and the session it would unblock.
+fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
+    let pr = row.pr.map(|n| n.to_string()).unwrap_or_default();
+    format!(
+        "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
+         authority refuses it (no merge grant on this session). Nudges cannot \
+         clear that, so none will be sent. To let it merge, rule on the head: \
+         `fno backlog decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
+        sid = row.session_id,
+    )
+}
+
 /// The operator-ask text. Nudges that never landed are named as such, so
 /// "3 nudges drew no activity" cannot stand in for nudges the session never
 /// saw.
@@ -777,24 +823,29 @@ fn newest_run_terminal(cwd: &std::path::Path, node: &str) -> bool {
 /// carried: the authority fold's own codes name a run or posture that
 /// forbids the merge, so driving it repeats a refusal. A CI verdict word is
 /// also a refused blocker but the worker owns the next push, so only the
-/// authority codes hold. An unread status or a stripped follower row (no
-/// merge_decision key) reads false: fail toward today's behavior.
-fn authority_refusal_hold(status: &Result<Value, i32>) -> bool {
+/// authority codes hold. Returns `(refused, authority_only)`: `refused` when
+/// any blocker is an authority code, `authority_only` when every blocker is
+/// one. An unread status or a stripped follower row (no merge_decision key)
+/// reads `(false, false)`: fail toward today's behavior.
+fn authority_refusal(status: &Result<Value, i32>) -> (bool, bool) {
     const AUTHORITY_CODES: [&str; 3] = ["per_run_no_merge", "auto_merge_disabled", "posture_floor"];
     let Ok(payload) = status else {
-        return false;
+        return (false, false);
     };
-    payload
+    let Some(blockers) = payload
         .get("merge_decision")
         .and_then(|m| m.get("blockers"))
         .and_then(Value::as_array)
-        .is_some_and(|blockers| {
-            blockers.iter().any(|b| {
-                b.get("code")
-                    .and_then(Value::as_str)
-                    .is_some_and(|code| AUTHORITY_CODES.contains(&code))
-            })
-        })
+    else {
+        return (false, false);
+    };
+    let is_authority = |b: &Value| {
+        b.get("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| AUTHORITY_CODES.contains(&code))
+    };
+    let refused = blockers.iter().any(is_authority);
+    (refused, refused && blockers.iter().all(is_authority))
 }
 
 /// The nudge body: the order to drive, plus the PR's own verdict, head and
@@ -1158,6 +1209,7 @@ fn decide_with_read(
         busy: row.busy,
         red_head: None,
         merge_refused: false,
+        merge_authority_only: false,
         run_terminated,
         pr_draft: false,
         settled_green_open: false,
@@ -1178,7 +1230,14 @@ fn decide_with_read(
     if !input.merge_order_hold && due(&input) && row.pr.is_some() {
         let s = read_status(row, runner);
         input.red_head = s.as_ref().ok().and_then(settled_red_head);
-        input.merge_refused = authority_refusal_hold(&s);
+        (input.merge_refused, input.merge_authority_only) = authority_refusal(&s);
+        // A good read that no longer shows the authority hold (a grant
+        // landed, or the PR moved) lifts the one ask, so the ladder is armed
+        // again. An unreadable status never lifts it.
+        if s.is_ok() && !input.merge_authority_only && input.state.authority_escalated {
+            input.state.authority_escalated = false;
+            input.state.escalated = false;
+        }
         let tail = park_tail(&s);
         input.pr_draft = tail.as_ref().and_then(|t| t.draft).unwrap_or(false);
         input.settled_green_open = tail.is_some_and(|t| {
@@ -1270,6 +1329,44 @@ mod tests {
     /// declarations: the G3 net cap is 0.
     #[test]
     fn the_pause_predicates_hold_the_nudge() {
+        {
+            // A green PR held only by the merge authority (the run ended with
+            // --no-merge): one operator ask, then the ladder waits.
+            let held = |state: LadderState, activity: Option<i64>| crate::pr_nudge::NudgeInput {
+                state,
+                transcript_age_s: Some(1_000),
+                last_activity_at: activity,
+                merge_order_hold: false,
+                grace_secs: 900,
+                now: 1_900,
+                live: true,
+                busy: false,
+                red_head: None,
+                merge_refused: true,
+                merge_authority_only: true,
+                run_terminated: true,
+                pr_draft: false,
+                settled_green_open: true,
+            };
+            let (first, state) = decide(&held(LadderState::default(), None));
+            assert_eq!(first, NudgeAction::Escalate);
+            assert!(state.escalated && state.authority_escalated);
+            let (second, state) = decide(&held(state.clone(), None));
+            assert_eq!(second, NudgeAction::Wait);
+            // A reply from the session does not re-arm the ask.
+            let replied = LadderState {
+                last_nudge_at: Some(1_000),
+                ..state.clone()
+            };
+            let (third, _) = decide(&held(replied, Some(1_800)));
+            assert_eq!(third, NudgeAction::Wait);
+            // A CI or review blocker riding along keeps the plain pause.
+            let mixed = crate::pr_nudge::NudgeInput {
+                merge_authority_only: false,
+                ..held(LadderState::default(), None)
+            };
+            assert_eq!(decide(&mixed).0, NudgeAction::Pause);
+        }
         let hold = serde_json::json!({
             "reason": "main cli-ci red", "release_when": "main green",
             "review_on": "2099-01-01", "set_by": "lead"
@@ -1335,6 +1432,7 @@ mod tests {
                 busy: false,
                 red_head: None,
                 merge_refused: false,
+                merge_authority_only: false,
                 run_terminated,
                 pr_draft,
                 settled_green_open: green,
@@ -1669,6 +1767,7 @@ mod tests {
                 busy: false,
                 red_head: None,
                 merge_refused: false,
+                merge_authority_only: false,
                 run_terminated: false,
                 pr_draft: false,
                 settled_green_open: false,

@@ -262,8 +262,8 @@ use findings::{
 #[cfg(test)]
 pub(crate) use fire_history::emit_to_both_checked;
 use fire_history::{
-    append_loop_event, loop_check_rows, make_fingerprint, min_fire_gap_secs, read_last_row_fields,
-    read_prior_fires, woke_since_last_fire,
+    append_loop_event, make_fingerprint, min_fire_gap_secs, read_last_row_fields, read_prior_fires,
+    read_session_fires, woke_since_last_fire,
 };
 pub(crate) use fire_history::{emit_to_both, now_rfc3339_utc, observe_shadow_transition};
 pub(crate) use gh_read::read_pr_view_fields;
@@ -309,7 +309,8 @@ pub(crate) use self_review_floor::is_documentation_path;
 pub(crate) use self_review_floor::reviewer_entry;
 pub(crate) use self_review_floor::self_review_floor_applies;
 use self_review_floor::{
-    classify_payload_for_floor, floor_self_review, reviewer_invocation_for, REVIEW_ORDER,
+    classify_payload_for_floor, floor_self_review, review_order, reviewer_invocation_for,
+    EMIT_SHAPE,
 };
 #[cfg(test)]
 pub(crate) use settings::parse_settings;
@@ -1150,10 +1151,9 @@ pub(crate) fn decide_with_payload(
     let no_pr_fp =
         || generic.delivery_fingerprint(make_fingerprint(&head_sha, "none", "none", "none"));
     let observed_fp = no_pr_fp();
-    let fire_rows = loop_check_rows(&project_events);
+    let fires = read_session_fires(&project_events, &session_id);
     let (prior_fires, journal_streak, last_recorded_fp, streak_window) = read_prior_fires(
-        fire_rows.as_deref(),
-        &session_id,
+        fires.as_ref(),
         if generic_observed {
             Some(&observed_fp)
         } else {
@@ -1175,7 +1175,7 @@ pub(crate) fn decide_with_payload(
     } else {
         journal_streak
     };
-    let (last_pr_state, last_ci) = read_last_row_fields(fire_rows.as_deref(), &session_id);
+    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
     // A fire that does not run done() inherits the last recorded fingerprint,
     // so its row stays comparable with its neighbors; only done() can move it.
     let fingerprint = if generic_observed {
@@ -2358,9 +2358,12 @@ pub(crate) fn decide_with_payload(
                             hold_journals.push(home_journal);
                         }
                     }
+                    // held_gate reads the joined session rows; the join is
+                    // bounded by the newest-200 window the history carries.
+                    let held_rows = fires.as_ref().map(|f| f.newest_first.join("\n"));
                     match held_refusal::held_gate(
                         &hold_journals,
-                        fire_rows.as_deref(),
+                        held_rows.as_deref(),
                         &session_id,
                         node,
                         now,
@@ -2814,8 +2817,7 @@ pub(crate) fn decide_with_payload(
                     && !remoteless_pr
                     && harness_can_idle(author_harness.as_deref(), is_loop_run_child)
                 {
-                    let streak =
-                        fire_history::failed_read_streak(fire_rows.as_deref(), &session_id);
+                    let streak = fire_history::failed_read_streak(fires.as_ref(), &session_id);
                     let park_ms = watch_lease::gh_read_park_ms(streak);
                     let expires_at_ms =
                         now.timestamp_millis() + park_ms + watch_lease::WATCH_SLACK_MS;

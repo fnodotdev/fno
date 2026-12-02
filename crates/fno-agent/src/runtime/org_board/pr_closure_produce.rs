@@ -21,7 +21,9 @@ use crate::backlog::node_ref::is_wellformed_node_id;
 use crate::backlog::pr_link::{pr_number_from_url, repo_slug_from_url, stamp_ship_on_link};
 use crate::backlog::settings::graph_path;
 use crate::graph_get::external_backend_selected;
-use crate::graph_store::{mutate_rows, read_rows_strict, StoreError};
+use crate::graph_store::{
+    locked_mutate_snapshot, read_rows_strict, read_snapshot, MutateInput, StoreError,
+};
 use crate::node_branch::node_ids;
 
 type Leg = fn(&serde_json::Value) -> (i32, String, String);
@@ -435,27 +437,10 @@ pub(crate) fn leg_bind(payload: &serde_json::Value) -> (i32, String, String) {
     }
     let pr_number = pr_number_from_url(Some(url)).unwrap();
     let repo = repo_slug_from_url(Some(url));
-    // The alias map reads before the lock: the mutate closure can rerun on a
-    // conflict retry, and fs reads never belong inside the graph lock.
+    // The alias map reads before the lock: fs reads never belong inside the
+    // graph lock.
     let aliases = crate::backlog::pr_link::repo_alias_map(None);
-    let mut bound: Option<PrRowBindResult> = None;
-    let live = mutate_rows(&path, Duration::from_secs(30), None, None, |entries| {
-        bound = Some(bind_pr_rows(
-            entries,
-            &matched,
-            pr_number,
-            Some(url),
-            repo.as_deref(),
-            false,
-            false,
-            &aliases,
-        ));
-        Ok(true)
-    });
-    let bound = match live {
-        Ok(_) => bound.unwrap_or_else(|| refused(Some("the graph write failed".to_string()))),
-        Err(e) => refused(Some(format!("the graph write failed: {e}"))),
-    };
+    let bound = bind_on_graph(&path, &matched, pr_number, url, repo.as_deref(), &aliases);
     if bound.outcome == "bound" {
         for id in bound.bound_ids() {
             stamp_ship_on_link(&path, &id);
@@ -463,6 +448,96 @@ pub(crate) fn leg_bind(payload: &serde_json::Value) -> (i32, String, String) {
     }
     bind_envelope(&bound, &matched)
 }
+
+/// The graph write behind a bind. The whole-graph version moves on every write,
+/// and `mutate_rows` stamps it before it reads the rows. On a graph other
+/// sessions write every few seconds that read-to-publish window loses each
+/// attempt. One read transaction returns the version and the rows together,
+/// and the row-level publish refuses only when a row this bind touches moved.
+fn bind_on_graph(
+    path: &Path,
+    claimed: &[String],
+    pr_number: i64,
+    url: &str,
+    repo: Option<&str>,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> PrRowBindResult {
+    let attempt = || -> Result<PrRowBindResult, StoreError> {
+        let (version, snapshot) = read_snapshot(path)?;
+        let mut working = snapshot.rows.clone();
+        let result = bind_pr_rows(
+            &mut working,
+            claimed,
+            pr_number,
+            Some(url),
+            repo,
+            false,
+            false,
+            aliases,
+        );
+        if result.outcome != "bound" {
+            return Ok(result);
+        }
+        let input = MutateInput {
+            entries: working,
+            canonical_path: None,
+            base_version: version,
+            plan_rungs: None,
+        };
+        locked_mutate_snapshot(path, input, snapshot, Duration::from_secs(30))?;
+        // A shared-backlog machine flushes its outbox now, as `mutate_rows`
+        // did. The write is already kept in the outbox, so a transient flush
+        // failure re-flushes it instead of refusing the bind. A row a peer
+        // changed first is a conflict to retry, not a fault.
+        let mut flushed = crate::backlog_share::publish_after_write(path);
+        let mut pause = 1;
+        while let Err(refusal) = &flushed {
+            if crate::backlog_share::is_stale_row_refusal(refusal) || pause >= BIND_ATTEMPTS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50 * pause as u64));
+            pause += 1;
+            flushed = crate::backlog_share::publish_after_write(path);
+        }
+        if let Err(refusal) = flushed {
+            return Err(if crate::backlog_share::is_stale_row_refusal(&refusal) {
+                StoreError::Conflict
+            } else {
+                StoreError::Db(refusal.into())
+            });
+        }
+        Ok(result)
+    };
+    match retry_on_conflict(BIND_ATTEMPTS, attempt) {
+        Ok(result) => result,
+        Err(e) => refused(Some(format!("the graph write failed: {e}"))),
+    }
+}
+
+/// Runs `attempt` again while the graph moved under it (a version conflict or
+/// a busy lock), up to `attempts` tries in all. Any other error stops at once.
+fn retry_on_conflict<T>(
+    attempts: usize,
+    mut attempt: impl FnMut() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let mut tries = 1;
+    loop {
+        match attempt() {
+            Err(StoreError::Conflict | StoreError::LockTimeout(..)) if tries < attempts => {
+                eprintln!(
+                    "pr bind: the graph moved under the write; retrying (try {} of {attempts})",
+                    tries + 1
+                );
+                std::thread::sleep(Duration::from_millis(50 * tries as u64));
+                tries += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Tries a graph bind this many times before it names the conflict.
+const BIND_ATTEMPTS: usize = 5;
 
 /// The external-backend bind: the PR lands on the sidecar of the named id.
 /// No branch inference - an external id is never derived from a branch name.
@@ -750,30 +825,5 @@ fn leg_context(payload: &serde_json::Value) -> (i32, String, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_external_bind_records_the_pr_on_the_named_sidecar() {
-        let dir = tempfile::tempdir().unwrap();
-        let fake = crate::tracker::FakeTracker(&["o/r#1"]);
-        let url = "https://github.com/o/r/pull/7";
-        let (code, out, _) = bind_external(
-            &serde_json::json!({"url": url, "node": "o/r#1"}),
-            &fake,
-            dir.path(),
-        );
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("\"outcome\":\"bound\""), "{out}");
-        let got = crate::tracker::sidecar::load(dir.path(), "o/r#1").unwrap();
-        assert_eq!(got["pr_number"], serde_json::json!(7));
-        assert_eq!(got["pr_url"], serde_json::json!(url));
-
-        let (code, out, _) = bind_external(&serde_json::json!({"url": url}), &fake, dir.path());
-        assert_eq!(code, 1);
-        assert!(
-            out.contains("\"refused\"") && out.contains("--node"),
-            "{out}"
-        );
-    }
-}
+#[path = "pr_closure_produce_tests.rs"]
+mod tests;

@@ -504,6 +504,88 @@ jobs:
         if: env.check == '1'
         run: bash scripts/ci/clippy-check.sh crates/fno-app
 
+  macos-cfg:
+    name: cargo check the macOS cfg path (fno-agent + fno)
+    # Every ubuntu job cfgs the macos blocks out, so a cfg(macos)-only type
+    # error passes PR CI and reds main-binaries after the merge (2026-12-01:
+    # E0308/E0277 at src/runtime/pid.rs:430 and :517). A Linux cross-check
+    # cannot close that hole: ring is a direct dependency compiled for its
+    # target and rusqlite rides `bundled`, so both need an Apple C toolchain
+    # no Linux runner has. A macos-15 runner's host triple is
+    # aarch64-apple-darwin, so a plain check compiles the code the release
+    # build ships; the u32/i32 error class is target-independent, so
+    # x86_64-apple-darwin adds nothing. The gate mirrors the desktop job:
+    # macOS minutes ride only PRs and pushes that touch the runtime crates,
+    # and an app-only change skips (the desktop job owns that surface).
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check only when a runtime crate changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            files="$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')"
+          else
+            # Same shallow-checkout constraint as the desktop job: a push
+            # walks the pushed range through the compare API; compare caps
+            # its file list at 300, and a zero `before` names no range, so
+            # both cases check everything.
+            if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+              files="crates/"
+            else
+              files="$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --paginate --jq '.files[].filename')"
+              if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 300 ]; then
+                files="crates/"
+              fi
+            fi
+          fi
+          if printf '%s\n' "$files" | grep -vE '^crates/fno-app/' | grep -qE '^crates/'; then
+            echo "check=1" >> "$GITHUB_ENV"
+            echo "a runtime crate changed: checking"
+          else
+            echo "check=" >> "$GITHUB_ENV"
+            echo "no runtime crate changed: no macOS check this run"
+          fi
+
+      - name: Install stable Rust toolchain
+        if: env.check == '1'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry + build artifacts
+        if: env.check == '1'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/build
+            crates/fno-agent/target
+            crates/fno/target
+          # Key prefix of its own: no macOS job saves a cargo- prefix today,
+          # and a save key must never be a restore target of a bigger job
+          # (the asymmetry rule the stress job's comment records).
+          key: ${{ runner.os }}-moscfg-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-moscfg-
+
+      - name: cargo check (fno-agent)
+        if: env.check == '1'
+        working-directory: crates/fno-agent
+        run: cargo check --locked
+
+      - name: cargo check (fno)
+        if: env.check == '1'
+        working-directory: crates/fno
+        run: cargo check --locked
+
   release-version-math:
     name: release version math (sync-version + release-version)
     # The nightly stamps a .devN version through these scripts; a PEP 440
@@ -757,11 +839,12 @@ jobs:
         # vulnerability and no fixed upgrade exists. Drop the ignore when the
         # wormhole stack drops async-std.
         # RUSTSEC-2026-0620 (curve25519-dalek AVX-512 scalar-mult bug):
-        # 4.1.3 rides in through snow, spake2 and x25519-dalek. On 4.x the
-        # bad backend runs only on nightly with runtime AVX-512, and every
-        # release build uses the stable toolchain. No published snow,
-        # magic-wormhole or noise-rust-crypto accepts dalek 5. Drop the
-        # ignore when snow, spake2 and x25519-dalek reach dalek >=5.1.0.
+        # 4.1.3 rides in through spake2 0.4.0 and x25519-dalek 2.0.1. On
+        # 4.x the bad backend runs only on nightly with runtime AVX-512,
+        # and every release build uses the stable toolchain. snow 0.10.3
+        # takes dalek 5.1.0 beside the 4.1.3 those two still pin, so 4.x
+        # stays in the tree. Drop the ignore when spake2 and x25519-dalek
+        # reach dalek >=5.1.0 too.
         run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441 --ignore RUSTSEC-2026-0620
 
       - name: cargo audit (fno)

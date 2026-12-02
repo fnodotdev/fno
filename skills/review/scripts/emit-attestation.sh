@@ -61,6 +61,10 @@
 #               The arm is gated on dispatch evidence: a live review hold held
 #               by THIS session on the target branch at the target head. A
 #               session that did not dispatch the review cannot record it.
+#               A session with no caller manifest has no session id to join
+#               with and is refused the same way; that close runs the
+#               ordinary form from the paired worktree instead (an UNJOINED
+#               origin still counts for coverage).
 set -euo pipefail
 
 usage() {
@@ -350,10 +354,19 @@ if [[ -n "$repo_root_target" ]]; then
   # dispatched here. Without it a session that never reviewed the paired PR
   # could mint its coverage evidence from any checkout.
   if [[ -z "$harness_session_id" || "$harness_session_id" == "null" ]]; then
-    echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted" >&2
+    echo "emit-attestation: cross-repo emit cannot resolve this session's id (no harness_session_id in the caller manifest); the hold join is unprovable, so no event emitted. Remedy: run the ordinary form from the paired worktree instead, one plain command, no --repo-root (an UNJOINED origin still counts for coverage)" >&2
     exit 1
   fi
+  # The hold may register in EITHER repo's space: the sanctioned dispatch
+  # rides this session's own checkout (the hook's process cwd), while a
+  # chain-shaped dispatch or a docs-fork session registers from the TARGET
+  # checkout, whose space the caller-scoped list never scans: the claim list
+  # resolves to the cwd's repo space. Read both and let the filter below pick
+  # the live row this session holds.
   claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  target_claims_json="$(cd "$repo_root_target" && "${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null || true)"
+  claims_json="$(printf '%s\n%s\n' "$claims_json" "$target_claims_json" \
+    | jq -c -s 'add // []' 2>/dev/null || true)"
   held_claim="$(printf '%s' "$claims_json" | jq -c --arg holder "review-session:$harness_session_id" --arg key "review:branch:$branch" --arg head "$head_sha" '
     [ .[] | select(type == "object" and .holder == $holder and .key == $key
         and ((.expired // false) | not)
@@ -738,8 +751,14 @@ fi
 for _b in "${release_branches[@]}"; do
   [[ -n "$_b" && "$_b" != "HEAD" ]] || continue
   # Releasing the same name twice costs one no-op and says "no hold" the second
-  # time, which is cheaper than a dedup nobody reads.
+  # time, which is cheaper than a dedup nobody reads. The target-scoped second
+  # attempt mirrors the join read: a hold registered from the TARGET checkout
+  # lives in the target repo's space, which the caller-cwd release never
+  # reaches, and a hold left live reads as "review in flight" until its TTL.
   "${FNO:-fno}" do pr review-hold release --branch "$_b" >/dev/null 2>&1 || true
+  if [[ -n "$repo_root_target" ]]; then
+    (cd "$repo_root_target" && "${FNO:-fno}" do pr review-hold release --branch "$_b" >/dev/null 2>&1) || true
+  fi
 done
 
 # The one receipt: the verdict shown is the measured one on the classified

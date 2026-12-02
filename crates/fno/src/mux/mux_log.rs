@@ -93,7 +93,18 @@ pub fn server_init(path: &Path) -> std::io::Result<()> {
         .open(path)?;
     let _ = SERVER.set(path.to_owned());
     redirect_stderr(path, &file)?;
+    crate::debug_log::note_startup(
+        &crate::setup::state_layout::home_of(&home_dir().join(".fno"), "logs").join("debug.log"),
+        "fno mux",
+        &format!("server start pid {}", std::process::id()),
+    );
     Ok(())
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn redirect_stderr(path: &Path, file: &File) -> std::io::Result<()> {

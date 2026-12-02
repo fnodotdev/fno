@@ -258,8 +258,10 @@ CHILD_HEX="aabb1234"
 SBX4="$(make_init_sandbox t4)"
 touch "$SBX4/call-log"
 
-# Write a delegated event that names this session as the child
-cat > "$SBX4/space/events.jsonl" <<EOF
+# The delegated event lives in the typed store (the reader's answer). The raw
+# journal is empty, so only the reader can name this session as the child.
+touch "$SBX4/space/events.jsonl"
+cat > "$SBX4/journal-text.jsonl" <<EOF
 {"ts":"2026-06-05T12:00:00Z","type":"delegated","source":"target","data":{"node_id":"${INIT_NODE}","from_session":"20260605T110000Z-11111-ffffff","child_session":"${CHILD_HEX}","generation":2,"boundary":"blueprint-do"}}
 EOF
 
@@ -271,6 +273,7 @@ printf '0:2' > "$COUNTER_FILE"
 OUT4="$(
   run_init "$SBX4" "$INIT_NODE" "$INIT_SID" \
     ACQUIRE_RC_COUNTER_FILE="$COUNTER_FILE" \
+    FNO_TEST_JOURNAL_TEXT="$SBX4/journal-text.jsonl" \
     TARGET_CLAIM_WAIT_TIMEOUT=30 \
     TARGET_CLAIM_WAIT_INTERVAL=0
 )"
@@ -298,7 +301,7 @@ CHILD_HEX5="ccdd5678"
 SBX5="$(make_init_sandbox t5)"
 touch "$SBX5/call-log"
 
-cat > "$SBX5/space/events.jsonl" <<EOF
+cat > "$SBX5/journal-text.jsonl" <<EOF
 {"ts":"2026-06-05T12:00:00Z","type":"delegated","source":"target","data":{"node_id":"${INIT_NODE5}","from_session":"20260605T110000Z-11111-ffffff","child_session":"${CHILD_HEX5}","generation":2,"boundary":"blueprint-do"}}
 EOF
 
@@ -309,6 +312,7 @@ echo "1" > "$ALWAYS_FAIL_FILE"
 OUT5="$(
   run_init "$SBX5" "$INIT_NODE5" "$INIT_SID5" \
     ACQUIRE_RC_FILE="$ALWAYS_FAIL_FILE" \
+    FNO_TEST_JOURNAL_TEXT="$SBX5/journal-text.jsonl" \
     TARGET_CLAIM_WAIT_TIMEOUT=2 \
     TARGET_CLAIM_WAIT_INTERVAL=0
 )"
@@ -485,6 +489,37 @@ else
   echo "FAIL: T10: claim_held_by_other not found in target-state.md"
   fail=$((fail+1))
 fi
+
+# ---------------------------------------------------------------------------
+# Test 11: the raw journal is never the source. A delegated row that exists
+# only in events.jsonl (the reader answers nothing) is not a handoff: the
+# session falls through to the true-duplicate cancel.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- Test 11: raw-journal-only delegated row is not read -> cancel sentinel ---"
+INIT_NODE11="ab-00000011"
+INIT_SID11="aabb1111-0000-0000-0000-000000000007"
+CHILD_HEX11="aabb1111"
+
+SBX11="$(make_init_sandbox t11)"
+touch "$SBX11/call-log"
+
+cat > "$SBX11/space/events.jsonl" <<EOF
+{"ts":"2026-06-05T12:00:00Z","type":"delegated","source":"target","data":{"node_id":"${INIT_NODE11}","from_session":"20260605T110000Z-11111-ffffff","child_session":"${CHILD_HEX11}","generation":2,"boundary":"blueprint-do"}}
+EOF
+
+ALWAYS_FAIL11="$SBX11/always-fail"
+echo "1" > "$ALWAYS_FAIL11"
+
+OUT11="$(
+  run_init "$SBX11" "$INIT_NODE11" "$INIT_SID11" \
+    ACQUIRE_RC_FILE="$ALWAYS_FAIL11" \
+    TARGET_CLAIM_WAIT_TIMEOUT=2 \
+    TARGET_CLAIM_WAIT_INTERVAL=0
+)"
+
+check_file_exists "T11: .target-cancelled created (raw row ignored)" "$SBX11/space/.target-cancelled"
+check_not_contains "T11: no claim-wait started" "handoff successor detected" "$OUT11"
 
 # ---------------------------------------------------------------------------
 # Summary

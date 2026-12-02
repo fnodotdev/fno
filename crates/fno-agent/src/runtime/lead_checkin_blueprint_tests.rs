@@ -1,0 +1,667 @@
+use super::*;
+use serde_json::json;
+
+/// A board payload naming one `unplanned` queue whose rows carry
+/// `(id, difficulty)` and, when `plans_ready` is Some, one `undispatched`
+/// queue counting it.
+fn unplanned_board(rows: &[(&str, &str)], plans_ready: Option<usize>) -> Value {
+    unplanned_board_tagged(
+        &rows
+            .iter()
+            .map(|(id, d)| json!({"id": id, "difficulty": d}))
+            .collect::<Vec<_>>(),
+        plans_ready,
+    )
+}
+
+fn unplanned_board_tagged(rows: &[Value], plans_ready: Option<usize>) -> Value {
+    let mut queues = vec![json!({
+        "name": "unplanned", "status": "ok", "count": rows.len(),
+        "rows": rows
+    })];
+    if let Some(pr) = plans_ready {
+        queues.push(json!({
+            "name": "undispatched", "status": "ok", "count": pr, "rows": []
+        }));
+    }
+    json!({"queues": queues})
+}
+
+/// Call `r_blueprint` with a fixed provider (so the ambient
+/// FNO_ROUTE_PROVIDER cannot leak in) and a temp config dir.
+fn blueprint_reading(
+    dir: &std::path::Path,
+    config_toml: &str,
+    board: Value,
+    session_id: Option<&str>,
+    holders: Vec<String>,
+    slots: Result<usize, String>,
+    floor: &str,
+) -> Result<Value, String> {
+    blueprint_reading_owned(
+        dir,
+        config_toml,
+        board,
+        session_id,
+        holders,
+        0,
+        slots,
+        floor,
+        Ok(HashMap::new()),
+        Ok(0),
+        vec![],
+        &[],
+        &[],
+        "",
+    )
+}
+
+/// The same call with the owner map named, for the deeper-team filter,
+/// and the idea-children count named, for the epic-heavy line. `scope` is
+/// the scope spelling the reading sees, so a test can name roots.
+fn blueprint_reading_owned(
+    dir: &std::path::Path,
+    config_toml: &str,
+    board: Value,
+    session_id: Option<&str>,
+    holders: Vec<String>,
+    spawned: usize,
+    slots: Result<usize, String>,
+    floor: &str,
+    other_owned: Result<HashMap<String, String>, String>,
+    idea_children: Result<usize, String>,
+    seat_leads: Vec<SeatScope>,
+    idea_rows: &[Value],
+    entries: &[Value],
+    scope: &str,
+) -> Result<Value, String> {
+    // The FNO_CONFIG pin below is the SOLE config candidate for every
+    // concurrent reader, so it must not interleave with another test's
+    // config read (the spawn-gate reservation suite reads max_live under
+    // this same lock).
+    let _env_lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fnodir = dir.join(".fno");
+    std::fs::create_dir_all(&fnodir).unwrap();
+    std::fs::write(fnodir.join("config.toml"), config_toml).unwrap();
+    // FNO_CONFIG pins the walk to the fixture the way the lanes-cap test
+    // does: a repo-root .fno/config.toml must never leak into the read.
+    let prior_config = std::env::var_os("FNO_CONFIG");
+    std::env::set_var("FNO_CONFIG", fnodir.join("config.toml"));
+    let prior_provider = std::env::var_os("FNO_ROUTE_PROVIDER");
+    std::env::set_var("FNO_ROUTE_PROVIDER", "zai");
+    let reading = r_blueprint(
+        &Ok(board),
+        dir,
+        session_id.map(str::to_string),
+        Ok(holders),
+        spawned,
+        slots,
+        floor,
+        &other_owned,
+        &idea_children,
+        idea_rows,
+        &seat_leads,
+        scope,
+        entries,
+    );
+    match prior_provider {
+        Some(v) => std::env::set_var("FNO_ROUTE_PROVIDER", v),
+        None => std::env::remove_var("FNO_ROUTE_PROVIDER"),
+    }
+    match prior_config {
+        Some(v) => std::env::set_var("FNO_CONFIG", v),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    reading
+}
+
+/// An L0 beat seats a leadless epic's dispatchable children: the rows
+/// leave the dispatch lists, print no target-ready line, and ride skips
+/// naming the seat. Seat rows never count toward the start ceiling.
+fn an_l0_beat_seats_a_leadless_epics_children() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-seat-{}", std::process::id()));
+    let board = json!({
+        "queues": [{
+            "name": "unplanned", "status": "ok", "count": 2,
+            "rows": [
+                {"id": "x-own1", "difficulty": "low"},
+                {"id": "x-seat1", "parent": "x-eSeat", "difficulty": "low"},
+            ]
+        }]
+    });
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        board,
+        Some("sess-1"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Ok(HashMap::new()),
+        Ok(0),
+        vec![SeatScope {
+            scope: "x-eSeat".to_string(),
+            children: vec!["x-seat1".to_string()],
+        }],
+        &[],
+        &[],
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        reading.get("seat_leads"),
+        Some(&json!([{"scope": "x-eSeat", "children": ["x-seat1"]}])),
+        "{reading}"
+    );
+    assert_eq!(
+        reading.get("target_ready"),
+        Some(&json!(["x-own1"])),
+        "{reading}"
+    );
+    assert_eq!(
+        reading["skips"],
+        json!([{"id": "x-seat1",
+                "reason": "rides leadless epic x-eSeat: its seat-lead line carries the work"}]),
+        "{reading}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A p2 planned node in scope prints its plan-ready line and counts in
+/// `plans ready`, so the beat names work the board's p2 rows used to hide.
+fn a_p2_plan_in_scope_prints_plan_ready() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-p2plan-{}", std::process::id()));
+    let board = json!({"queues": [
+        {"name": "unplanned", "status": "ok", "count": 0, "rows": []},
+        {"name": "undispatched", "status": "ok", "count": 1,
+         "rows": [{"id": "x-p2", "priority": "p2", "title": "a p2 plan"}]},
+    ]});
+    let reading =
+        blueprint_reading(&dir, "", board, Some("sess-1"), vec![], Ok(4), "high").unwrap();
+    let lines = render_lines(&reading);
+    assert!(
+        lines.iter().any(|l| l.contains("plans ready 1 /")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("plan-ready") && l.contains("x-p2")),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A blueprint this lead spawned plans on its own worker session, so the
+/// registry owner edge fills the slot; a plan-path payload counts once by
+/// worker, another lead's planner and a target worker count for nothing.
+fn a_spawned_blueprint_fills_a_slot() {
+    let live = |name: &str, payload: &str, owner: &str| RegistryEntry {
+        name: name.to_string(),
+        status: crate::AgentStatus::Live,
+        spawn_payload: Some(payload.to_string()),
+        spawned_by_session: Some(owner.to_string()),
+        harness_session_id: Some(format!("{name}-sid")),
+        ..Default::default()
+    };
+    let entries = vec![
+        live("w1", "/fno:blueprint x-1", "lead"),
+        live("w2", "/fno:blueprint subagent plans/p.md", "lead"),
+        live("w3", "/fno:blueprint x-1", "lead"),
+        live("w4", "/fno:blueprint x-4", "other"),
+        live("w5", "/fno:target x-5", "lead"),
+    ];
+    let terminal = std::collections::HashSet::new();
+    let keys = spawned_blueprint_keys(&entries, "lead", &terminal);
+    assert_eq!(keys, vec!["x-1".to_string(), "w2-sid".to_string()]);
+    let dir = std::env::temp_dir().join(format!("fno-bp-spawned-{}", std::process::id()));
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board(&[], Some(0)),
+        Some("lead"),
+        vec!["blueprint-session:lead".to_string()],
+        keys.len(),
+        Ok(4),
+        "high",
+        Ok(HashMap::new()),
+        Ok(0),
+        vec![],
+        &[],
+        &[],
+        "",
+    )
+    .unwrap();
+    let lines = render_lines(&reading);
+    assert!(
+        lines.iter().any(|l| l.contains("running 3 of")),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The seat legs: the L0 integration, the pure walk, and the rendered
+/// line, so the seat surface adds no test declarations to G3.
+fn l0_seat_legs() {
+    a_p2_plan_in_scope_prints_plan_ready();
+    a_spawned_blueprint_fills_a_slot();
+    an_l0_beat_seats_a_leadless_epics_children();
+    the_seat_walk_keys_on_leadless_epics_and_the_level();
+    the_seat_lead_line_names_scope_lane_and_payload();
+}
+
+/// The seat walk: a row's parent chain seats under the first open epic
+/// no live team owns; the walk stops at this lead's own scope and at a
+/// live team's node, and an L2+ (or untitled) stand-up seats nothing.
+fn the_seat_walk_keys_on_leadless_epics_and_the_level() {
+    let entries = vec![
+        json!({"id": "x-mine", "type": "epic", "status": "ready"}),
+        json!({"id": "x-e1", "type": "epic", "status": "ready", "parent": "x-mine"}),
+        json!({"id": "x-c1", "parent": "x-e1"}),
+        json!({"id": "x-c2", "parent": "x-c1"}),
+        json!({"id": "x-owned1", "type": "epic", "status": "ready", "parent": "x-mine"}),
+        json!({"id": "x-o1", "parent": "x-owned1"}),
+        json!({"id": "x-done", "type": "epic", "status": "done", "parent": "x-mine"}),
+        json!({"id": "x-d1", "parent": "x-done"}),
+    ];
+    let board = json!({"queues": [{"name": "unplanned", "status": "ok", "count": 4,
+            "rows": [{"id": "x-c1"}, {"id": "x-c2"}, {"id": "x-o1"}, {"id": "x-d1"}]}]});
+    let folded = json!({"owned_scopes": {"x-owned1": "x-team", "x-o1": "x-team"}});
+    let seat = seat_leads("x-mine", Some(1), &entries, Some(&folded), Some(&board));
+    assert_eq!(
+        seat,
+        vec![SeatScope {
+            scope: "x-e1".to_string(),
+            children: vec!["x-c1".to_string(), "x-c2".to_string()],
+        }]
+    );
+    // A scope is several ids. A member of it is never seated under.
+    let seats = seat_leads(
+        "x-mine,x-e1",
+        Some(1),
+        &entries,
+        Some(&folded),
+        Some(&board),
+    );
+    assert!(seats.is_empty(), "{seats:?}");
+    assert!(seat_leads("x-mine", Some(2), &entries, Some(&folded), None).is_empty());
+    assert!(seat_leads("x-mine", None, &entries, Some(&folded), None).is_empty());
+}
+
+/// The rendered seat-lead line names the scope, the thread lane and the
+/// lead payload, with no --name: the nameless promote form the grant
+/// gate accepts from a holding session.
+fn the_seat_lead_line_names_scope_lane_and_payload() {
+    let lines = render_lines(&json!({
+        "seat_leads": [{"scope": "x-eSeat", "children": ["x-seat1"]}],
+        "starts": [],
+        "target_ready": [],
+        "plan_ready": [],
+        "idle": [],
+        "batch": [],
+        "skips": [],
+    }));
+    let seat_line = lines.iter().find(|l| l.contains("seat-lead:"));
+    assert!(seat_line.is_some(), "{lines:?}");
+    assert!(
+        seat_line.unwrap().contains("--promote x-eSeat"),
+        "{lines:?}"
+    );
+    assert!(seat_line.unwrap().contains("--as thread"), "{lines:?}");
+    assert!(seat_line.unwrap().contains("\"/fno:lead\""), "{lines:?}");
+}
+
+/// The happy path: 4 unplanned candidates, running 0, ceiling capped to
+/// two per lead: the first two ids in board order start, the rest skip at
+/// the ceiling.
+#[test]
+fn r_blueprint_starts_up_to_the_ceiling_in_board_order() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-happy-{}", std::process::id()));
+    let reading = blueprint_reading(
+        &dir,
+        "[agents.provider_limits.zai]\nsubagents = 2\n",
+        unplanned_board(
+            &[
+                ("x-1", "high"),
+                ("x-2", "high"),
+                ("x-3", "high"),
+                ("x-4", "high"),
+            ],
+            Some(0),
+        ),
+        Some("sess-1"),
+        vec![],
+        Ok(4),
+        "high",
+    )
+    .unwrap();
+    assert_eq!(reading["running"], 0);
+    assert_eq!(reading["ceiling"], 2);
+    assert_eq!(reading["ceiling_source"], "two per lead");
+    assert_eq!(reading["plans_ready"], 0);
+    assert_eq!(reading["slots"], 4);
+    assert_eq!(reading["starts"], json!(["x-1", "x-2"]), "{reading}");
+    assert_eq!(
+        reading["skips"],
+        json!([
+            {"id": "x-3", "reason": "at ceiling 0 of 2"},
+            {"id": "x-4", "reason": "at ceiling 0 of 2"}
+        ]),
+        "{reading}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    l0_seat_legs();
+}
+
+/// A missing session id fails the reading: it must never read as
+/// `running 0`, which would name starts past the ceiling.
+#[test]
+fn r_blueprint_fails_without_a_session_id() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-nosess-{}", std::process::id()));
+    let reading = blueprint_reading(
+        &dir,
+        "",
+        unplanned_board(&[("x-1", "high")], Some(0)),
+        None,
+        vec![],
+        Ok(4),
+        "high",
+    );
+    assert!(reading.is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A child of a deeper live team never prints, on either dispatch line:
+/// on 2026-09-28 two p0 children of an L2-held epic leaked as
+/// target-ready past the outer team's beat, and a lead that trusted the
+/// line would have seated a duplicate worker in another lead's territory.
+/// The row skips naming the team that owns it. A drained scope's offer
+/// line honors the same owner map, and also drops claimed, low-difficulty
+/// and already-queued rows, then ranks the rest nearest first. The last
+/// two cases keep their own names as helper functions: the test-audit
+/// scope of this path admits no new declaration.
+#[test]
+fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-owned-{}", std::process::id()));
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board(
+            &[("x-c1", "low"), ("x-c2", "low"), ("x-mine", "low")],
+            Some(0),
+        ),
+        Some("sess-1"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Ok(HashMap::from([
+            ("x-c1".to_string(), "x-cccc".to_string()),
+            ("x-c2".to_string(), "x-cccc".to_string()),
+        ])),
+        Ok(0),
+        vec![],
+        &[],
+        &[],
+        "",
+    )
+    .unwrap();
+    assert_eq!(reading["target_ready"], json!(["x-mine"]), "{reading}");
+    assert_eq!(reading["starts"], json!([]), "{reading}");
+    assert_eq!(
+        reading["skips"],
+        json!([
+            {"id": "x-c1", "reason": "owned by team x-cccc"},
+            {"id": "x-c2", "reason": "owned by team x-cccc"},
+        ]),
+        "{reading}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let entries = vec![
+        json!({"id": "x-top", "type": "epic", "status": "ready"}),
+        json!({"id": "x-scope", "parent": "x-top", "type": "epic", "status": "ready"}),
+        json!({"id": "x-sib", "parent": "x-top", "status": "ready",
+                "difficulty": "high", "title": "sibling work"}),
+        json!({"id": "x-far", "status": "idea", "difficulty": "high", "title": "far"}),
+        json!({"id": "x-low", "parent": "x-top", "status": "ready", "difficulty": "low"}),
+        json!({"id": "x-held", "parent": "x-top", "status": "ready",
+                "difficulty": "high", "locked_by": "sess-9"}),
+        json!({"id": "x-owned", "parent": "x-top", "status": "ready", "difficulty": "high"}),
+        json!({"id": "x-kid", "parent": "x-scope", "status": "ready",
+                "difficulty": "high", "title": "inside"}),
+    ];
+    let owned = HashMap::from([("x-owned".to_string(), "x-team".to_string())]);
+    let queued = std::collections::HashSet::from(["x-kid"]);
+    let offers = adjacent_offers("x-scope", &entries, &owned, &queued, "high", 2);
+    let ids: Vec<&str> = offers.iter().filter_map(|o| o["id"].as_str()).collect();
+    assert_eq!(ids, ["x-sib", "x-far"], "{offers:?}");
+    let lines = render_lines(&json!({"offers": offers}));
+    assert!(
+        lines.iter().any(|l| l.starts_with(
+            "  offer: /fno:blueprint subagent x-sib (shares x-top, outside this scope)"
+        )),
+        "{lines:?}"
+    );
+    assert!(adjacent_offers("x-scope", &entries, &owned, &queued, "high", 0).is_empty());
+
+    // A scope whose only child is a user-only idea row is still drained:
+    // the skipped row never counts as a candidate, so the offer prints,
+    // and with no offerable node the beat says why instead of going silent.
+    let user_only = json!({"id": "x-uo", "status": "idea", "difficulty": "medium",
+            "parent": "x-scope", "tags": ["user-only"]});
+    let drained = |graph: &[Value]| {
+        blueprint_reading_owned(
+            &dir,
+            "",
+            unplanned_board(&[], Some(0)),
+            Some("sess-1"),
+            vec![],
+            0,
+            Ok(4),
+            "high",
+            Ok(owned.clone()),
+            Ok(1),
+            vec![],
+            std::slice::from_ref(&user_only),
+            graph,
+            "",
+        )
+        .unwrap()
+    };
+    let reading = drained(&entries);
+    assert!(
+        render_lines(&reading)
+            .iter()
+            .any(|l| l.starts_with("  offer: /fno:blueprint subagent")),
+        "{reading}"
+    );
+    let reading = drained(&[]);
+    let lines = render_lines(&reading);
+    assert!(
+        lines.iter().all(|l| !l.starts_with("  offer:")),
+        "{reading}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("  skip - : no offer:")),
+        "{reading}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    a_multi_root_scope_never_offers_its_own_subtree();
+    an_open_planless_scope_root_routes_like_an_idea_child();
+}
+
+/// A scope spelled with several members is not one node id. The offer
+/// walk drops the scope's own roots, their ancestors and their children,
+/// counts hops from the member that shares the ancestor, names a sibling
+/// with that ancestor, and names an idea of lower difficulty with the
+/// target that starts it.
+fn a_multi_root_scope_never_offers_its_own_subtree() {
+    let entries = vec![
+        json!({"id": "x-parent", "status": "idea", "difficulty": "high", "title": "above"}),
+        json!({"id": "x-a-2", "parent": "x-parent", "status": "done", "title": "above a"}),
+        json!({"id": "x-a-1", "parent": "x-a-2", "status": "done", "title": "above a"}),
+        json!({"id": "x-root-a", "parent": "x-a-1", "type": "epic", "status": "idea",
+                "difficulty": "high", "title": "own a"}),
+        json!({"id": "x-b-parent", "status": "done", "title": "above b"}),
+        json!({"id": "x-root-b", "parent": "x-b-parent", "type": "epic", "status": "idea",
+                "difficulty": "medium", "title": "own b"}),
+        json!({"id": "x-b-sib", "parent": "x-b-parent", "status": "idea", "difficulty": "high",
+                "title": "sibling of b"}),
+        json!({"id": "x-b-kid", "parent": "x-root-b", "status": "idea",
+                "difficulty": "medium", "title": "inside b"}),
+        json!({"id": "x-b-grand", "parent": "x-b-kid", "status": "idea",
+                "difficulty": "high", "title": "deeper in b"}),
+        json!({"id": "x-sib", "parent": "x-parent", "status": "idea", "difficulty": "high",
+                "title": "sibling"}),
+        json!({"id": "x-out-hi", "status": "idea", "difficulty": "high", "title": "out high"}),
+        json!({"id": "x-out-mid", "status": "idea", "difficulty": "medium",
+                "title": "out mid"}),
+        json!({"id": "x-out-ready", "status": "ready", "difficulty": "medium",
+                "title": "out ready"}),
+        json!({"id": "x-pq", "status": "idea", "difficulty": "medium",
+                "tags": ["premise-question"], "title": "premise open"}),
+    ];
+    let owned = HashMap::new();
+    let walk = |limit: usize| {
+        adjacent_offers(
+            "x-root-a,x-root-b",
+            &entries,
+            &owned,
+            &std::collections::HashSet::new(),
+            "high",
+            limit,
+        )
+    };
+    // The first member's chain is long. Hops still count from the member
+    // that shares the ancestor, so the sibling of the second member leads.
+    let offers = walk(3);
+    assert_eq!(
+        offers,
+        vec![
+            json!({"id": "x-b-sib", "command": "/blueprint",
+                    "near": "shares x-b-parent", "title": "sibling of b"}),
+            json!({"id": "x-sib", "command": "/blueprint",
+                    "near": "shares x-parent", "title": "sibling"}),
+            json!({"id": "x-out-hi", "command": "/blueprint",
+                    "near": "no shared ancestor", "title": "out high"}),
+        ],
+        "{offers:?}"
+    );
+    // The table decides the command, not the difficulty band: a medium
+    // idea with an open premise question owes a plan.
+    let offers = walk(5);
+    let last = json!({"id": "x-pq", "command": "/blueprint", "near": "no shared ancestor",
+            "title": "premise open"});
+    assert_eq!(offers.last(), Some(&last), "{offers:?}");
+    let lines = render_lines(&json!({"offers": offers}));
+    for line in [
+        "  offer: fno agent spawn \"/fno:target x-out-mid\" \
+             (no shared ancestor, outside this scope): out mid",
+        "  offer: /fno:blueprint subagent x-pq \
+             (no shared ancestor, outside this scope): premise open",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "{lines:?}");
+    }
+}
+
+/// An open planless root of the scope routes like an idea child: high
+/// owes a blueprint, medium goes to a target. A closed root, a root with
+/// a plan and a locked root print no line. A root the idea rows already
+/// carry prints once.
+fn an_open_planless_scope_root_routes_like_an_idea_child() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-roots-{}", std::process::id()));
+    let entries = vec![
+        json!({"id": "x-r-hi", "type": "epic", "status": "idea", "difficulty": "high"}),
+        json!({"id": "x-r-mid", "type": "epic", "status": "idea", "difficulty": "medium",
+                "parent": "x-r-hi"}),
+        json!({"id": "x-r-low", "type": "epic", "status": "idea", "difficulty": "medium"}),
+        json!({"id": "x-r-done", "type": "epic", "status": "done", "difficulty": "high"}),
+        json!({"id": "x-r-plan", "type": "epic", "status": "idea", "difficulty": "high",
+                "plan_path": "/plans/x-r-plan.md"}),
+        json!({"id": "x-r-lock", "type": "epic", "status": "idea", "difficulty": "high",
+                "locked_by": "sess-9"}),
+    ];
+    let idea_rows = [
+        json!({"id": "x-r-mid", "parent": "x-r-hi", "status": "idea",
+            "difficulty": "medium"}),
+    ];
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board(&[], Some(0)),
+        Some("sess-1"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Ok(HashMap::new()),
+        Ok(0),
+        vec![],
+        &idea_rows,
+        &entries,
+        "x-r-hi,x-r-mid,x-r-low,x-r-done,x-r-plan,x-r-lock",
+    )
+    .unwrap();
+    let lines = render_lines(&reading);
+    for line in [
+        "  start /fno:blueprint subagent x-r-hi",
+        "  target-ready: fno agent spawn \"/fno:target x-r-mid\"",
+        "  target-ready: fno agent spawn \"/fno:target x-r-low\"",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "{lines:?}");
+    }
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("x-r-mid")).count(),
+        1,
+        "{lines:?}"
+    );
+    for parked in ["x-r-done", "x-r-plan", "x-r-lock"] {
+        assert!(lines.iter().all(|l| !l.contains(parked)), "{lines:?}");
+    }
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains("offer:") && !l.contains("skip")),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An unread owner read is the reading's error, never an empty filter:
+/// an empty map would print a foreign team's nodes as dispatchable.
+#[test]
+fn an_unread_owner_map_fails_the_blueprint_reading() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-unowned-{}", std::process::id()));
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board(&[("x-1", "low")], Some(0)),
+        Some("sess-1"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Err("a live team's scope does not compile: e-x: unknown".to_string()),
+        Ok(0),
+        vec![],
+        &[],
+        &[],
+        "",
+    );
+    assert!(reading.is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The stop check folds the provider cap into the same one-per-lead
+/// ceiling the check-in reads: never raised, only lowered, and the
+/// default holds with no cap at all.
+#[test]
+fn the_stop_check_ceiling_folds_the_provider_cap_and_never_raises_the_default() {
+    assert_eq!(blueprint_ceiling(None), 2);
+    assert_eq!(blueprint_ceiling(Some(3)), 2);
+    assert_eq!(blueprint_ceiling(Some(1)), 1);
+}

@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# tests/ci/test_release_publish_order.sh
+#
+# The publish-ordering law for stable releases: release.yml's publish job
+# ships the GitHub Release and the tap BEFORE the crates.io leg, and a
+# registry size refusal (413 Payload Too Large, the crates.io 10 MiB cap)
+# warns and names the skipped crate instead of failing the run. A crate
+# that pins a skipped sibling skips with its own warning, since cargo
+# cannot resolve a version the index does not hold. Every other publish
+# error still fails. The crates.io loop (scripts/release/publish-crates.sh)
+# runs against fake curl/cargo in a throwaway skeleton; release.yml is
+# only read.
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+root="$(pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fails=0
+check() {
+  if [ "$2" = "0" ]; then
+    echo "  ok: $1"
+  else
+    echo "  FAIL: $1"
+    fails=$((fails + 1))
+  fi
+}
+check_rc() { # check_rc <desc> <actual> <expected>
+  if [ "$2" -eq "$3" ]; then
+    echo "  ok: $1"
+  else
+    echo "  FAIL: $1 (got exit $2, want $3)"
+    fails=$((fails + 1))
+  fi
+}
+
+# ------------------------------------------------------------- AC1: step order
+rel_line="$(grep -n 'name: GitHub Release and tag' .github/workflows/release.yml | cut -d: -f1)"
+crates_line="$(grep -n 'name: crates.io (stable only)' .github/workflows/release.yml | cut -d: -f1)"
+[ -n "$rel_line" ] && [ -n "$crates_line" ]
+check "both publish step names appear in release.yml" $?
+[ "$rel_line" -lt "$crates_line" ]
+check "GitHub Release and tag precedes crates.io (stable only)" $?
+
+# --------------------------------------------------------- sandbox + fake bins
+# One skeleton reused by every scenario: the two release scripts the
+# publish leg calls are stubbed no-ops (they are tested elsewhere), and
+# the fake bins read FAIL_413 / FAIL_500 (space-separated crate names) so
+# each scenario reruns the same script unmodified.
+sb="$work/sandbox"
+mkdir -p "$sb/scripts/release" "$sb/crates/fno-mail" "$sb/crates/fno-proto" \
+  "$sb/crates/fno-agent" "$sb/crates/fno" "$sb/fakebin"
+cp scripts/release/publish-crates.sh "$sb/scripts/release/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$sb/scripts/release/sync-version.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$sb/scripts/release/check-publish-freshness.sh"
+printf '[package]\nname = "fno-mail"\nversion = "0.0.1"\n' > "$sb/crates/fno-mail/Cargo.toml"
+printf '[package]\nname = "fno-proto"\nversion = "0.0.1"\n' > "$sb/crates/fno-proto/Cargo.toml"
+printf '[package]\nname = "fno-agent"\nversion = "0.0.18"\nfno-mail = { path = "../fno-mail", version = "0.0.1" }\n' > "$sb/crates/fno-agent/Cargo.toml"
+printf '[package]\nname = "fno"\nversion = "0.0.18"\nfno-mail = { path = "../fno-mail", version = "0.0.1" }\nfno-proto = { path = "../fno-proto", version = "0.0.1" }\n' > "$sb/crates/fno/Cargo.toml"
+
+calls="$sb/cargo-calls.log"
+cat > "$sb/fakebin/curl" <<EOF
+#!/usr/bin/env bash
+url="\${*: -1}"
+crate_ver="\${url##*/crates/}"
+crate="\${crate_ver%%/*}"
+case " \${FAIL_413:-} \${FAIL_500:-} " in
+  *" \$crate "*) echo 404; exit 0 ;;
+esac
+case "\$url" in
+  */crates/fno-mail/*|*/crates/fno-proto/*) echo 200 ;;
+  *) echo 404 ;;
+esac
+EOF
+cat > "$sb/fakebin/cargo" <<EOF
+#!/usr/bin/env bash
+mp=""
+prev=""
+for a in "\$@"; do
+  [ "\$prev" = "--manifest-path" ] && mp="\$a"
+  prev="\$a"
+done
+crate="\$(basename "\$(dirname "\$mp")")"
+echo "\$crate" >> "$calls"
+case " \${FAIL_500:-} " in
+  *" \$crate "*)
+    echo "error: failed to publish \$crate v1 to registry at https://crates.io" >&2
+    echo "  the remote server responded with an error (status 500 Internal Server Error)" >&2
+    exit 1 ;;
+esac
+case " \${FAIL_413:-} " in
+  *" \$crate "*)
+    echo "    Uploading \$crate v1"
+    echo "error: failed to publish \$crate v1 to registry at https://crates.io" >&2
+    echo "  the remote server responded with an error (status 413 Payload Too Large): max upload size is: 10485760" >&2
+    exit 1 ;;
+esac
+echo "    Uploading \$crate v1"
+exit 0
+EOF
+chmod +x "$sb/fakebin/curl" "$sb/fakebin/cargo"
+
+# run_publish <outfile> <errfile>; the fake-bin dir rides PATH.
+run_publish() {
+  local out="$1" err="$2"
+  env PATH="$sb/fakebin:$PATH" \
+    CHANNEL=stable VERSION=0.0.18 TAG=v0.0.18 DRY_RUN=false \
+    CARGO_REGISTRY_TOKEN=fake-token CRATES_UA=test-agent \
+    bash "$sb/scripts/release/publish-crates.sh" >"$out" 2>"$err"
+}
+
+# ------------------------------ AC2: the 413 refusal warns and names the crate
+: > "$calls"
+FAIL_413="fno-agent" run_publish "$work/o" "$work/e"
+rc=$?
+check_rc "a 413 on fno-agent does not fail the run" "$rc" "0"
+grep -q "fno-agent 0.0.18 skipped" "$work/o" && grep -q "Payload Too Large" "$work/o"
+check "the warning names the skipped crate and the cause" $?
+grep -q "crates.io publish skipped: fno-agent" "$work/o"
+check "the summary names the skipped crate" $?
+grep -q "fno-mail 0.0.1 is already on crates.io - skipping" "$work/o"
+check "published siblings still probe as already-published skips" $?
+grep -q "^fno$" "$calls"
+check "fno still publishes after the fno-agent skip (it does not pin fno-agent)" $?
+[ "$(grep -c '^fno-agent$' "$calls")" = "1" ]
+check "fno-agent is attempted exactly once, then skipped" $?
+
+# --------------------- AC3: a crate pinning the skipped sibling skips cleanly
+: > "$calls"
+FAIL_413="fno-mail" run_publish "$work/o2" "$work/e2"
+rc=$?
+check_rc "a 413 on fno-mail does not fail the run" "$rc" "0"
+grep -q "fno-mail 0.0.1 skipped" "$work/o2"
+check "the 413 warning names fno-mail" $?
+grep -q "fno-agent 0.0.18 skipped: its pinned dependency fno-mail" "$work/o2"
+check "fno-agent skips with the dependency warning" $?
+grep -q "fno 0.0.18 skipped: its pinned dependency fno-mail" "$work/o2"
+check "fno skips with the dependency warning (it pins fno-mail too)" $?
+if grep -q "^fno-agent$" "$calls"; then
+  echo "  FAIL: a dependency-blocked crate must not reach cargo"
+  fails=$((fails + 1))
+else
+  echo "  ok: no cargo upload is attempted for the dependency-blocked crate"
+fi
+[ "$(grep -c . "$calls")" = "1" ]
+check "only the first crate reaches cargo before the dep skips" $?
+
+# ------------------------------------- AC4: every other failure still fails
+: > "$calls"
+FAIL_500="fno-mail" run_publish "$work/o3" "$work/e3"
+rc=$?
+check_rc "a non-size publish failure still fails the run" "$rc" "1"
+if grep -q "Payload Too Large" "$work/o3"; then
+  echo "  FAIL: no size-skip warning may appear on an unrelated failure"
+  fails=$((fails + 1))
+else
+  echo "  ok: no size-skip warning appears on an unrelated failure"
+fi
+grep -q "status 500 Internal Server Error" "$work/o3"
+check "the original failure text reaches the run log" $?
+
+if [ "$fails" -eq 0 ]; then
+  echo "test_release_publish_order: ALL PASS"
+fi
+exit "$fails"

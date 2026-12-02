@@ -1,0 +1,436 @@
+use super::*;
+use crate::authorized_merge::facts_from_pulls;
+use serde_json::json;
+
+fn facts(n: u64) -> PrFacts {
+    PrFacts {
+        number: n,
+        head_sha: "a".repeat(40),
+        head_ref: format!("feature/x-{n}"),
+        base_ref: "main".into(),
+        url: format!("https://github.com/o/r/pull/{n}"),
+        body: Some(String::new()),
+        state: "OPEN".into(),
+        armed: false,
+    }
+}
+
+#[test]
+fn facts_parse_from_the_status_projection() {
+    let payload = serde_json::json!({
+        "number": 9,
+        "headRefOid": "h",
+        "headRefName": "feature/x",
+        "baseRefName": "main",
+        "state": "OPEN",
+        "html_url": "https://github.com/o/r/pull/9",
+        "body": "b",
+        "auto_merge": Value::Null,
+    });
+    let f = facts_from_pulls(&payload, None).unwrap();
+    assert_eq!(f.number, 9);
+    assert_eq!(f.head_sha, "h");
+    assert_eq!(f.head_ref, "feature/x");
+    assert_eq!(f.base_ref, "main");
+    assert_eq!(f.state, "OPEN");
+    assert!(!f.armed);
+    // A projection older than the url/body fields refuses instead of
+    // guessing.
+    let old = serde_json::json!({"number": 9, "headRefOid": "h"});
+    assert!(facts_from_pulls(&old, None).is_err());
+}
+
+fn facts_with_base(f: &PrFacts, base: &str) -> PrFacts {
+    let mut f = f.clone();
+    f.base_ref = base.into();
+    f
+}
+
+#[test]
+fn lineage_contained_vs_uncontained() {
+    let f = facts_with_base(&facts(9), "release");
+    let (verdict, reason) = lineage_decision(
+        &f,
+        "main",
+        0,
+        "",
+        false,
+        true,
+        false,
+        "deadbeef",
+        Some(true),
+    );
+    assert_eq!(verdict, "stale");
+    assert!(reason.contains("already fully contained"));
+    let (verdict, _) = lineage_decision(
+        &f,
+        "main",
+        0,
+        "",
+        false,
+        true,
+        false,
+        "deadbeef",
+        Some(false),
+    );
+    assert_eq!(verdict, "ok");
+}
+
+#[test]
+fn hold_via_url_backref_refuses_with_fields() {
+    for (hold, guard) in [
+        (
+            json!({
+                "held": true, "reason": "awaiting ops",
+                "set_by": "lead", "release_when": "ops done", "review_on": "2026-10-06",
+            }),
+            "dispatch-hold:x-h1",
+        ),
+        (json!("malformed declaration"), "dispatch-hold-invalid:x-h1"),
+    ] {
+        let entries = vec![json!({
+            "id": "x-h1",
+            "project": "fno",
+            "cwd": "/repo",
+            "pr_number": 9,
+            "pr_url": "https://github.com/o/r/pull/9",
+            "dispatch_hold": hold,
+        })];
+        let root = Path::new("/repo");
+        let out = dispatch_hold_rows(root, &facts(9), &entries);
+        match out {
+            ProbeOutcome::Refused(text) => {
+                assert!(text.contains(guard), "{text}");
+                if guard == "dispatch-hold:x-h1" {
+                    assert!(text.contains("set_by=lead"));
+                }
+            }
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.md");
+    let hold = json!({"reason":"awaiting ops", "set_by":"lead", "release_when":"ops done", "review_on":"2026-10-06"});
+    for shape in [
+        "unavailable",
+        "own",
+        "ancestor",
+        "other binding",
+        "own malformed",
+    ] {
+        let mut child = json!({"id":"x-h1", "project":"fno", "cwd":"/repo", "status":"ready", "pr_number":9,
+                "pr_url":"https://github.com/o/r/pull/9", "plan_path":missing.to_string_lossy()});
+        let mut entries = Vec::new();
+        match shape {
+            "own" => {
+                child
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("dispatch_hold".into(), hold.clone());
+            }
+            "own malformed" => {
+                child
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("dispatch_hold".into(), json!("bad block"));
+            }
+            "ancestor" => {
+                child
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("parent".into(), json!("x-parent"));
+            }
+            _ => {}
+        }
+        entries.push(child);
+        if shape == "ancestor" {
+            entries.push(json!({"id":"x-parent", "dispatch_hold":hold.clone()}));
+        }
+        if shape == "other binding" {
+            entries.push(
+                json!({"id":"x-h2", "project":"fno", "cwd":"/repo", "pr_number":9,
+                "pr_url":"https://github.com/o/r/pull/9", "dispatch_hold":hold.clone()}),
+            );
+        }
+        let result = dispatch_hold_rows(Path::new("/repo"), &facts(9), &entries);
+        if shape == "unavailable" {
+            assert!(
+                matches!(result, ProbeOutcome::Inconclusive(_)),
+                "{shape}: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, ProbeOutcome::Refused(_)),
+                "{shape}: {result:?}"
+            );
+        }
+    }
+    for selector in [
+        "branch",
+        "trailer",
+        "bare",
+        "different URL",
+        "foreign project",
+    ] {
+        let mut entry =
+            json!({"id":"x-aaaa", "project":"fno", "cwd":"/repo", "dispatch_hold":hold.clone()});
+        let mut facts = facts(9);
+        match selector {
+            "branch" => facts.head_ref = "feature/x-aaaa-work".into(),
+            "trailer" => facts.body = Some("Fixes x-aaaa".into()),
+            "bare" => {
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("pr_number".into(), json!(9));
+            }
+            "different URL" => {
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("pr_number".into(), json!(9));
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("pr_url".into(), json!("https://github.com/o/r/pull/8"));
+            }
+            "foreign project" => {
+                facts.head_ref = "feature/x-aaaa-work".into();
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("project".into(), json!("other"));
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("cwd".into(), json!("/other"));
+            }
+            _ => unreachable!(),
+        }
+        let entries = [json!({"id":"x-own", "project":"fno", "cwd":"/repo"}), entry];
+        let result = dispatch_hold_rows(Path::new("/repo"), &facts, &entries);
+        let should_refuse = matches!(selector, "branch" | "trailer" | "bare");
+        assert_eq!(
+            matches!(result, ProbeOutcome::Refused(_)),
+            should_refuse,
+            "{selector}: {result:?}"
+        );
+        if !should_refuse {
+            assert_eq!(result, ProbeOutcome::Clear);
+        }
+    }
+    let mut ordered = facts(9);
+    ordered.head_ref = "feature/x-aaaa-work".into();
+    ordered.body = Some("Fixes x-bbbb".into());
+    let mut branch = hold.clone();
+    branch
+        .as_object_mut()
+        .unwrap()
+        .insert("reason".into(), json!("branch first"));
+    let entries = [
+        json!({"id":"x-cccc", "cwd":"/repo", "project":"fno", "pr_number":9, "pr_url":"https://github.com/o/r/pull/9", "dispatch_hold":hold.clone()}),
+        json!({"id":"x-bbbb", "cwd":"/repo", "project":"fno", "dispatch_hold":hold}),
+        json!({"id":"x-aaaa", "cwd":"/repo", "project":"fno", "dispatch_hold":branch}),
+    ];
+    // The unambiguous back-pointer owns the PR: the refusal carries the
+    // backref-owned node's hold with its fields, never the branch-named
+    // node's, the same precedence pr_binding_keys applies everywhere.
+    assert!(
+        matches!(dispatch_hold_rows(Path::new("/repo"), &ordered, &entries), ProbeOutcome::Refused(reason) if reason.contains("awaiting ops") && !reason.contains("branch first"))
+    );
+}
+
+/// The merge flow runs from the PR's worktree, and no row's cwd names a
+/// worktree. The project lookup then finds nothing, and that must never
+/// read as "no hold".
+#[test]
+fn hold_refuses_a_merge_run_from_a_worktree_no_row_names() {
+    let entries = vec![json!({
+        "id": "x-h7",
+        "project": "books",
+        "cwd": "/code/books",
+        "pr_number": 9,
+        "pr_url": "https://github.com/o/r/pull/9",
+        "dispatch_hold": {
+            "held": true, "reason": "awaiting ops",
+            "set_by": "lead", "release_when": "ops done", "review_on": "2026-10-06",
+        },
+    })];
+    let worktree = "/home/.fno/worktrees/books/x-h7";
+    let entry_refs: Vec<&Value> = entries.iter().collect();
+    assert_eq!(
+        crate::backlog_ready::detect_project(&entry_refs, worktree),
+        None
+    );
+    match dispatch_hold_rows(Path::new(worktree), &facts(9), &entries) {
+        ProbeOutcome::Refused(text) => assert!(text.contains("dispatch-hold:x-h7")),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("canonical");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null"
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "--quiet"]);
+    git(&["commit", "--allow-empty", "-m", "fixture"]);
+    git(&[
+        "worktree",
+        "add",
+        "--detach",
+        linked.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let canonical = repo.canonicalize().unwrap();
+    let entries = [
+        json!({"id":"x-home", "project":"fno", "cwd":canonical}),
+        json!({"id":"x-foreign", "project":"books", "cwd":"/foreign", "pr_number":9,
+                "dispatch_hold":{"reason":"foreign hold", "set_by":"lead", "release_when":"user ruling", "review_on":"2026-10-06"}}),
+    ];
+    assert_eq!(
+        dispatch_hold_rows(&linked, &facts(9), &entries),
+        ProbeOutcome::Clear
+    );
+}
+
+#[test]
+fn hold_refuses_when_bare_number_binding_is_ambiguous() {
+    let hold = json!({
+        "reason": "awaiting ops", "set_by": "lead",
+        "release_when": "ops done", "review_on": "2026-10-06",
+    });
+    let mut entries = vec![
+        json!({
+            "id": "x-h5", "project": "fno", "cwd": "/repo",
+            "pr_number": 9, "dispatch_hold": hold.clone(),
+        }),
+        json!({
+            "id": "x-h6", "project": "fno", "cwd": "/repo",
+            "pr_number": 9, "dispatch_hold": hold,
+        }),
+    ];
+    let out = dispatch_hold_rows(Path::new("/repo"), &facts(9), &entries);
+    assert!(
+        matches!(out, ProbeOutcome::Refused(ref text) if text.contains("dispatch-hold:x-h5")),
+        "{out:?}"
+    );
+    let mut foreign = vec![entries.first().unwrap().clone()];
+    foreign
+        .first_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("project".into(), json!("foreign"));
+    foreign
+        .first_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("cwd".into(), json!("/foreign"));
+    assert!(matches!(
+        dispatch_hold_rows(Path::new("/repo"), &facts(9), &foreign),
+        ProbeOutcome::Inconclusive(ref text) if text.contains("bare-number binding")
+    ));
+    foreign
+        .first_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("pr_url".into(), json!(facts(9).url));
+    assert!(matches!(
+        dispatch_hold_rows(Path::new("/repo"), &facts(9), &foreign),
+        ProbeOutcome::Refused(_)
+    ));
+    foreign
+        .first_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("pr_url");
+    foreign
+        .first_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("project");
+    foreign.push(json!({"id":"x-local", "project":"fno", "cwd":"/repo"}));
+    assert_eq!(
+        dispatch_hold_rows(Path::new("/repo"), &facts(9), &foreign),
+        ProbeOutcome::Clear
+    );
+    for entry in &mut entries {
+        entry.as_object_mut().unwrap().remove("dispatch_hold");
+    }
+    match dispatch_hold_rows(Path::new("/repo"), &facts(9), &entries) {
+        ProbeOutcome::Inconclusive(text) => {
+            assert!(text.contains("dispatch-hold-ambiguous"));
+            assert!(text.contains("refusing to assume unheld"));
+        }
+        other => panic!("expected Inconclusive, got {other:?}"),
+    }
+}
+
+/// The fake probe the merge-result verdict tests share: `git fetch` and
+/// `git merge-base` succeed, everything else cannot run.
+fn fetch_only_run(args: &[&str], _dir: &Path) -> Option<Run> {
+    let ok =
+        args.first() == Some(&"git") && matches!(args.get(1), Some(&"fetch") | Some(&"merge-base"));
+    ok.then(|| Run {
+        ok: true,
+        code: Some(0),
+        stdout: String::new(),
+        stderr: String::new(),
+    })
+}
+
+#[test]
+fn merge_result_verdict_unknown_when_facts_blank() {
+    let run = |args: &[&str], dir: &Path| fetch_only_run(args, dir);
+    let facts = PrFacts::default();
+    let (verdict, reason) = merge_result_verdict(Path::new("/repo"), &facts, &run);
+    assert_eq!(verdict, "unknown");
+    assert_eq!(reason, "merge-result probe could not read the PR base/head");
+}
+
+#[test]
+fn binding_slice_reads_candidate_ancestors_without_the_whole_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.db");
+    crate::graph_store::seed_rows(
+        &path,
+        &[
+            json!({"id": "x-child", "status": "ready", "parent": "x-epic",
+                   "cwd": "/repo", "project": "fno",
+                   "slug": "x-child", "title": "child", "type": "feature", "priority": "p2"}),
+            json!({"id": "x-epic", "status": "ready", "cwd": "/repo", "project": "fno",
+                   "slug": "x-epic", "title": "epic", "type": "feature", "priority": "p2"}),
+            json!({"id": "x-other", "status": "ready", "cwd": "/repo", "project": "fno",
+                   "slug": "x-other", "title": "other", "type": "feature", "priority": "p2"}),
+        ],
+    )
+    .unwrap();
+    let candidates = vec![json!({"id": "x-child"})];
+    let rows = read_binding_slice(&path, &candidates).unwrap();
+    let ids: Vec<&str> = rows.iter().filter_map(RowFacts::id_of).collect();
+    assert!(ids.contains(&"x-child"), "{ids:?}");
+    assert!(ids.contains(&"x-epic"), "{ids:?}");
+    assert!(!ids.contains(&"x-other"), "{ids:?}");
+}

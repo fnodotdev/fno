@@ -1070,6 +1070,94 @@ fn latency_stop_target_working() {
     );
 }
 
+/// The stop fire against an accumulated state store: 50k foreign-session
+/// loop_check rows in the store and a 2-segment bus of foreign rows on the
+/// bus, and the working fire still answers inside the working budget. This
+/// is the bound the 2026-11-30 cut exists to pin (fixture-date-ok: provenance date, not sample data): the loop-check fire
+/// history went session-scoped and the announce bus read went two-phase
+/// because materializing the whole store and bus per fire was most of the
+/// stop hook's wall time (measured 2026-11-30 from the hook latency log; fixture-date-ok: provenance date, not sample data).
+#[test]
+#[ignore]
+fn latency_stop_target_working_large_state() {
+    let manifest = format!(
+        "---\nfno_id: 20260915T190000Z-tg1-abcdef\nharness_session_id: {TARGET_SID}\nharness: claude\ncreated_at: 2026-09-15T19:00:00Z\nattended: true\nno_external: true\n---\n"
+    );
+    let b = bench();
+    let seed_path = b.events.parent().unwrap().join("events.jsonl.900001");
+    let now_iso = "2026-09-15T19:00:00.000Z";
+    let mut body = String::with_capacity(50_000 * 260);
+    for i in 0..50_000 {
+        let row = serde_json::json!({
+            "ts": now_iso,
+            "type": "loop_check",
+            "source": "hook",
+            "data": {
+                "session_id": "foreign-sess",
+                "fingerprint": format!("fp-{i}|none|none|none"),
+                "fires": 1,
+                "consecutive_unchanged": 1,
+                "decision": "allow",
+                "intent": "none",
+                "pr_state": "none",
+                "ci": "none",
+                "reviewed": false,
+            },
+        });
+        body.push_str(&row.to_string());
+        body.push('\n');
+    }
+    write(&seed_path, &body);
+    let bus_dir = PathBuf::from(b.env.get("FNO_BUS_DIR").expect("bench pins FNO_BUS_DIR"));
+    let bus_row = |kind: &str, i: usize| {
+        serde_json::json!({
+            "v": 1, "id": format!("{kind}-{i}"), "ts": now_iso,
+            "thread": "t", "from": "op", "to": "all",
+            "kind": kind, "to_kind": "session",
+            "from_session": "foreign-sess",
+            "meta": {"subject": "note",
+                     "expires_at": "2027-09-15T19:00:00.000Z",
+                     "audience": ["someone-else"]},
+            "body": "b"
+        })
+    };
+    for (name, kind) in [("messages.jsonl", "mail"), ("messages.jsonl.1", "mail")] {
+        let mut bus_body = String::with_capacity(3_000 * 260);
+        for i in 0..3_000 {
+            bus_body.push_str(&bus_row(kind, i).to_string());
+            bus_body.push('\n');
+        }
+        write(&bus_dir.join(name), &bus_body);
+    }
+    run_fixture(
+        "stop_target_working_large_state",
+        "hooks/target-stop-hook.sh",
+        &FixtureSpec {
+            payload: stop_payload(TARGET_SID, Some("Work continues.")),
+            manifest: &manifest,
+            claims: &[],
+            extra_env: &[],
+            // Same budget as the plain working fire: the large state must be
+            // nearly free after the session-scoped reads and the two-phase
+            // bus parse. Pre-cut this materializes 50k rows twice per fire
+            // plus the full bus, which reads red.
+            budget_p90_ms: 600.0,
+            ceiling_ms: 1200.0,
+            allowed_execs: &["bash", "fno-agent", "git"],
+            max_git: None,
+            normalize_runner: false,
+        },
+        |_code, stdout, stderr| {
+            let v: Value = serde_json::from_str(stdout)
+                .unwrap_or_else(|e| panic!("{stdout:?} not JSON: {e} ({stderr})"));
+            assert_eq!(
+                v["decision"], "block",
+                "the large-state fire still blocks the loop boundary: {stdout} {stderr}"
+            );
+        },
+    );
+}
+
 /// A watching fire on claude with a renewable claim lease: lease-only idle,
 /// no GitHub read. AC3-HP.
 #[test]

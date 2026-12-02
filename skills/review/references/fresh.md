@@ -4,7 +4,7 @@
 
 The default lane, run ONCE in a context that is not the builder's. One reviewer subagent executes [single-lane.md](single-lane.md) with only the diff and the plan's acceptance criteria, never the builder's reasoning. The dispatching session keeps ownership: it emits the head-pinned attestation, fixes the findings, and runs any `--verify-fixes`. Width is 1, always. The six-way panel stays retired.
 
-Why a fresh context: the building session grading its own diff shares every blind spot with the build. docs/architecture/review-lanes.md records the forked native review catching a silent data-loss bug that two in-session passes missed. `--fresh` is that lesson as an explicit flag: the user names the level of independence they want.
+Why a fresh context: the building session grading its own diff shares every blind spot with the build. [review-lanes.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/review-lanes.md) records the forked native review catching a silent data-loss bug that two in-session passes missed. `--fresh` is that lesson as an explicit flag: the user names the level of independence they want.
 
 Inputs from the router: a level, optional `--comment` and `--fix`, and an optional target. `--fresh` composes with both flags. Both stay BUILDER-side. The reviewer never fixes, never posts: `--fix` applies findings after the fresh round lands, and `--comment` posts through the existing hold-and-publish path.
 

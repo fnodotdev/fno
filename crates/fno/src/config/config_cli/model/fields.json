@@ -3978,6 +3978,7 @@
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
   "main_repair.auto_revert",
-  "main_repair.revert_after_minutes"
+  "main_repair.revert_after_minutes",
+  "debug"
  ]
 }
