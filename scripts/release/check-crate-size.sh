@@ -8,16 +8,20 @@
 # caught on the PR instead of stranding the change at release.
 #
 # Usage: check-crate-size.sh <crate-name> <crate-dir>
-#   <crate-dir> holds the manifest. The packaged .crate is searched in the
-#   layouts cargo actually writes:
-#     1. <crate-dir>/target/package/           (classic, no build-dir config)
-#     2. $CARGO_BUILD_BUILD_DIR/package/       (fno's own env override)
-#     3. $CARGO_HOME/build/*/*/package/        (this repo's .cargo/config.toml
-#        redirects the build dir outside the checkout:
+#   <crate-dir> holds the manifest. The packaged .crate is found by name:
+#     1. <crate-dir>/target/package/<name>-<version>.crate  (the classic and
+#        uplift location: cargo's own `package()` copies the finished archive
+#        there; plain `cargo package` always uplifts)
+#     2. any depth under the cargo build dirs. `cargo publish` builds the
+#        tarball as scratch (<build-dir>/package/tmp-crate/) and copies it
+#        into a tmp-registry overlay; the uplift does not run for publish.
+#        Searched: $CARGO_BUILD_BUILD_DIR, <crate-dir>/target, and
+#        $CARGO_HOME/build (this repo's .cargo/config.toml sets
 #        build-dir = "{cargo-cache-home}/build/{workspace-path-hash}",
-#        and cargo shards the hash into a two-char prefix dir). Several
-#        hashes can exist on a long-lived machine, so the newest match wins.
-#   A CI runner holds exactly one; a fresh checkout at a moved path holds none.
+#        sharded into a two-char prefix dir). Newest match wins: several
+#        workspace hashes can exist on a long-lived machine.
+#   The build-dir layout is internal to cargo and changed at 1.100, so the
+#   search is by artifact name at any depth, never by a fixed directory shape.
 set -euo pipefail
 
 # 9.5 MiB in bytes: half a MiB of headroom under the crates.io 10 MiB cap.
@@ -42,17 +46,22 @@ fi
 if [ ! -s "$crate_path" ]; then
   cargo_home="${CARGO_HOME:-$HOME/.cargo}"
   found=""
-  for candidate in "$cargo_home"/build/*/*/package/"$name-$ver.crate"; do
-    [ -s "$candidate" ] || continue
-    if [ -z "$found" ] || [ "$candidate" -nt "$found" ]; then found="$candidate"; fi
+  search_roots=("$dir/target" "$cargo_home/build")
+  [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && search_roots+=("$CARGO_BUILD_BUILD_DIR")
+  for root in "${search_roots[@]}"; do
+    [ -d "$root" ] || continue
+    while IFS= read -r candidate; do
+      [ -s "$candidate" ] || continue
+      if [ -z "$found" ] || [ "$candidate" -nt "$found" ]; then found="$candidate"; fi
+    done < <(find "$root" -type f -name "$name-$ver.crate" 2>/dev/null)
   done
   [ -n "$found" ] && crate_path="$found"
 fi
 if [ ! -s "$crate_path" ]; then
-  echo "refuse: no packaged .crate for $name $ver in any cargo layout:" >&2
-  echo "  $dir/target/package/$name-$ver.crate" >&2
-  [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && echo "  $CARGO_BUILD_BUILD_DIR/package/$name-$ver.crate" >&2
-  echo "  ${CARGO_HOME:-$HOME/.cargo}/build/*/*/package/$name-$ver.crate" >&2
+  echo "refuse: no packaged .crate for $name $ver under any cargo build root:" >&2
+  echo "  $dir/target" >&2
+  echo "  ${CARGO_HOME:-$HOME/.cargo}/build" >&2
+  [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && echo "  $CARGO_BUILD_BUILD_DIR" >&2
   echo "  cargo publish --dry-run must leave the .crate in one of them" >&2
   exit 1
 fi
