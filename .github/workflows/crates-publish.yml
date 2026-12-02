@@ -108,3 +108,8 @@ jobs:
             fi
           done
           cargo publish --dry-run --manifest-path "${{ matrix.dir }}/Cargo.toml" "${extra[@]}"
+      - name: Packaged size gate
+        # The dry run leaves the .crate in target/package. Refuse over 9.5
+        # MiB so the crates.io 10 MiB upload cap (413 at release publish) is
+        # caught here, on the PR, not at release.
+        run: bash scripts/release/check-crate-size.sh "${{ matrix.crate }}" "${{ matrix.dir }}"
