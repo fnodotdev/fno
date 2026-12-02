@@ -59,6 +59,17 @@ pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no local worktree on PR branch {branch}"))
 }
 
+/// The REST query for one PR number: pinned to the session node's repo row
+/// when one names the number (a docs twin reads its own repo, never the
+/// ambient same-number PR), else the ambient placeholder the gh read
+/// resolves at cwd.
+fn pulls_query(pinned: Option<&str>, pr: &str) -> String {
+    match pinned {
+        Some(slug) if !slug.trim().is_empty() => format!("repos/{slug}/pulls/{pr}"),
+        _ => format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
+    }
+}
+
 pub(crate) fn resolve_pr_with_timeout(
     cwd: &Path,
     pr: &str,
@@ -73,7 +84,8 @@ pub(crate) fn resolve_pr_with_timeout(
     {
         return Err(format!("invalid PR number: {pr}"));
     }
-    let query = format!("repos/{{owner}}/{{repo}}/pulls/{pr}");
+    let pinned = crate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.parse().unwrap_or(0));
+    let query = pulls_query(pinned.as_deref(), pr);
     let out = crate::loopcheck::bounded_read(
         OsStr::new(gh_bin),
         &["api", query.as_str(), "--jq", ".head.ref"],
