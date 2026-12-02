@@ -5,6 +5,7 @@
 //! goldens, which carry this report byte for byte on the states a fresh init
 //! lands in.
 
+use crate::gate::loopcheck::self_review_floor::EMIT_SHAPE;
 use crate::harness::{AsHarness, Harness};
 use crate::pid::Pid;
 use std::collections::BTreeMap;
@@ -1063,8 +1064,8 @@ fn self_review_clause(project_root: &Path) -> String {
         "self-review required for code ({harness}): run `{spelled} {level} \
          --comment` (the lane emits its own attestation; \
          `bash skills/review/scripts/emit-attestation.sh code-review` is the \
-         recovery path when emission fails); on refusal, report the literal \
-         refusal and stop"
+         recovery path when emission fails; {EMIT_SHAPE}); on refusal, report \
+         the literal refusal and stop"
     )
 }
 
@@ -1177,6 +1178,18 @@ pub fn report(project_root: &Path) -> String {
         .join("\n")
 }
 
+/// The one transport-vs-argv decision the door makes after reading stdin:
+/// payload bytes mean a `command_call` request; no value bytes mean a bare
+/// argv call inherited an empty pipe. `Some` carries the input to the
+/// transport parse; `None` renders the argv report.
+fn transport_payload(input: &str) -> Option<&str> {
+    if input.trim().is_empty() {
+        None
+    } else {
+        Some(input)
+    }
+}
+
 /// The `target-status` door, two modes. The transport shape reads one
 /// `command_call` payload on stdin (`{"root": path, "node": id?,
 /// "plan_path": path?}`) and prints `{"lines": [...]}` for the caller to
@@ -1197,7 +1210,15 @@ pub fn run_status(args: &[String]) -> i32 {
         eprintln!("target-status: stdin read failed");
         return 3;
     }
-    let req: serde_json::Value = match serde_json::from_str(&input) {
+    // An empty or whitespace pipe is a bare argv call, not a payload: the
+    // front door execs this door with inherited stdin, so an agent shell's
+    // bare `fno do target status` arrives here with zero bytes. Parsing
+    // them read an EOF and refused the door every non-TTY caller shares;
+    // a real command_call payload always carries a JSON value.
+    let Some(payload) = transport_payload(&input) else {
+        return run_status_argv(args);
+    };
+    let req: serde_json::Value = match serde_json::from_str(payload) {
         Ok(v) => v,
         Err(error) => {
             eprintln!("target-status: bad payload: {error}");
@@ -1277,124 +1298,13 @@ fn run_status_argv(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod marker_tests {
-    use super::marker_present;
-
-    #[test]
-    fn pr_number_marker_matches_without_lookaround() {
-        // The heading the boundary-reconcile step writes when Step 0 ran:
-        // the regex crate has no look-around, so the token boundary must be
-        // an alternation. `#34890` must NOT match `#3489`, and the heading
-        // may name the PR at end-of-line or before a separator. Blocker ids
-        // are the allowlisted synthetic pool (x-aaaa), not real nodes.
-        let text = "### x-aaaa landed via #3489 - boundary reconcile\n";
-        assert!(marker_present(text, "x-aaaa", Some(3489)));
-        // The keys are id OR pr (the python twin's contract): the id alone
-        // marks the blocker present, even when the query names another pr.
-        assert!(marker_present(text, "x-aaaa", Some(34890)));
-        // The pr token boundary, decided by the pr leg alone: #3489 does
-        // not satisfy a #34890 query when no id matches.
-        assert!(!marker_present(
-            "### x-bbbb landed via #3489 - boundary reconcile\n",
-            "x-aaaa",
-            Some(34890)
-        ));
-        assert!(marker_present("### #3489 landed\n", "x-none", Some(3489)));
-        // The heading must read as a landed marker: one without the word
-        // never matches, however it names the PR.
-        assert!(!marker_present("### #3489\n", "x-none", Some(3489)));
-    }
-}
+#[path = "marker_tests.rs"]
+mod marker_tests;
 
 #[cfg(test)]
-
-/// The verdict-flow contracts the deleted Python suite (`test_boundary.py`)
-/// pinned, re-homed beside the live port.
-mod boundary_flow_tests {
-    use super::evaluate_blocker;
-
-    fn done_entry(pr: i64) -> serde_json::Value {
-        serde_json::json!({
-            "id": "x-blk",
-            "status": "done",
-            "pr_number": pr,
-            "completed_at": "2026-07-02T09:12:12+00:00",
-        })
-    }
-
-    fn epoch() -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
-    }
-
-    #[test]
-    fn stale_when_the_doc_predates_the_blocker() {
-        let entry = done_entry(141);
-        let v = evaluate_blocker(Some(&entry), false, "x-blk", "# plan\n", epoch(), false).unwrap();
-        assert_eq!(v.verdict, "stale");
-        assert_eq!(v.pr_number, Some(141));
-        assert_eq!(v.blocker_id, "x-blk");
-    }
-
-    #[test]
-    fn a_marker_for_one_blocker_false_freshes_no_other() {
-        // The doc carries a marker (so its mtime bumped past this blocker's
-        // merge) but names a DIFFERENT blocker: the marker reconciles nothing
-        // but its own id, and mtime-fresh is untrustworthy on a marked doc,
-        // so the verdict biases stale.
-        let entry = serde_json::json!({
-            "id": "x-late",
-            "status": "done",
-            "pr_number": 200,
-            "completed_at": "2026-07-02T09:12:12+00:00",
-        });
-        let v = evaluate_blocker(
-            Some(&entry),
-            false,
-            "x-late",
-            "# plan\n### x-blk landed (PR #141)\n",
-            std::time::SystemTime::now(),
-            true,
-        )
-        .unwrap();
-        assert_eq!(v.verdict, "stale");
-    }
-}
+#[path = "boundary_flow_tests.rs"]
+mod boundary_flow_tests;
 
 #[cfg(test)]
-mod worktree_line_tests {
-    use super::worktree_line;
-
-    #[test]
-    fn names_the_real_branch_on_a_non_main_canonical_checkout() {
-        // Gap 13: any checkout that is not a linked worktree read as
-        // "canonical main". A plain repo is canonical too, so the line must
-        // keep the byte-exact main form there, and name the branch it
-        // actually sits on everywhere else.
-        let dir = tempfile::tempdir().unwrap();
-        let run = |args: &[&str]| {
-            std::process::Command::new("git")
-                .current_dir(dir.path())
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        run(&["init", "-q", "-b", "main"]);
-        run(&["config", "user.email", "t@example.com"]);
-        run(&["config", "user.name", "t"]);
-        std::fs::write(dir.path().join("f.txt"), "x").unwrap();
-        run(&["add", "."]);
-        run(&["commit", "-q", "-m", "init"]);
-        let main_line = worktree_line(dir.path(), Some("x-9"));
-        assert!(
-            main_line.contains("on canonical main -- create with: fno do target start x-9"),
-            "{main_line}"
-        );
-        run(&["checkout", "-q", "-b", "feature/x"]);
-        let branch_line = worktree_line(dir.path(), Some("x-9"));
-        assert!(
-            branch_line.starts_with("on canonical feature/x -- create with:"),
-            "{branch_line}"
-        );
-        assert!(!branch_line.contains("canonical main"), "{branch_line}");
-    }
-}
+#[path = "worktree_line_tests.rs"]
+mod worktree_line_tests;

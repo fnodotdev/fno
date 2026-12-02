@@ -1,8 +1,9 @@
-//! The `## Gate records` body section: consolidation, surface and
-//! decisions_acknowledged leave frontmatter (Obsidian properties cannot show
-//! nested maps) and land as one fenced YAML block under that fixed heading.
-//! One reader lifts those keys into the map every validator sees. A key still
-//! in frontmatter is legacy: it is read as today, and `lift` refuses the
+//! The `## Gate records` body section: the nested and list keys (the gate
+//! blocks, kill_criteria, done_probes, code_index, urls, session_ids and
+//! sources) leave frontmatter (Obsidian properties cannot show nested maps)
+//! and land as one fenced YAML block under that fixed heading. One reader
+//! lifts those keys into the map every validator sees. A key still in
+//! frontmatter is legacy: it is read as today, and `lift` refuses the
 //! both-places shape that would make two copies of one fact.
 
 use serde_json::{Map, Value};
@@ -13,7 +14,17 @@ pub const GATE_SECTION: &str = "Gate records";
 
 /// The only top-level keys the record fence may hold. Any other key refuses,
 /// naming this list.
-pub const GATE_KEYS: &[&str] = &["consolidation", "surface", "decisions_acknowledged"];
+pub const GATE_KEYS: &[&str] = &[
+    "consolidation",
+    "surface",
+    "decisions_acknowledged",
+    "kill_criteria",
+    "done_probes",
+    "code_index",
+    "urls",
+    "session_ids",
+    "sources",
+];
 
 /// A `## Gate records` defect. `BothPlaces` names the key twice-held and the
 /// command that fixes it; `UnknownKey` names the stranger in the fence.
@@ -132,6 +143,147 @@ pub fn body_records(text: &str) -> Result<Option<Map<String, Value>>, RecordsErr
     records_from_sections(&super::doc::extract_sections(text))
 }
 
+/// The raw inner text of the record fence, for the line readers that keep
+/// their own text-parity contract (kill-check, the probe parser). `None` when
+/// the section is absent or malformed; `body_records` names the defect.
+pub fn fence_text(text: &str) -> Option<String> {
+    let sections = super::doc::extract_sections(text);
+    let (_, body) = sections.iter().find(|(h, _)| h == GATE_SECTION)?;
+    fence_yaml(body).ok()
+}
+
+/// A string list from the record fence: `None` when the key is not there, a
+/// scalar as one item. Used by the stamp, which reads lists, not YAML.
+pub fn body_list(text: &str, key: &str) -> Result<Option<Vec<String>>, RecordsError> {
+    let Some(records) = body_records(text)? else {
+        return Ok(None);
+    };
+    Ok(records.get(key).map(|v| match v {
+        Value::String(s) if s.is_empty() => Vec::new(),
+        Value::String(s) => vec![s.clone()],
+        Value::Array(items) => items.iter().map(|i| super::doc::py_str(Some(i))).collect(),
+        _ => Vec::new(),
+    }))
+}
+
+/// `key:` plus one `  - item` line per item, each item a YAML-safe scalar.
+pub fn list_block(key: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        return format!("{key}: []");
+    }
+    let mut out = format!("{key}:");
+    for item in items {
+        let scalar = serde_yaml_ng::to_string(item)
+            .map(|t| t.trim_end().to_string())
+            .unwrap_or_else(|_| format!("{item:?}"));
+        out.push_str("\n  - ");
+        out.push_str(&scalar);
+    }
+    out
+}
+
+/// The top-level key of a fence line: `name:` at column 0.
+fn top_key(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once(':')?;
+    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(key)
+}
+
+/// The (opening, closing) line indexes of the record fence in `lines`,
+/// skipping a heading quoted inside another fence. `Ok(None)` when the body
+/// has no section.
+fn fence_span(lines: &[&str]) -> Result<Option<(usize, usize)>, RecordsError> {
+    let mut outer_fence: Option<String> = None;
+    let mut heading = None;
+    for (i, raw) in lines.iter().enumerate() {
+        let stripped = raw.trim();
+        if let Some(marker) = &outer_fence {
+            if stripped.starts_with(marker.as_str())
+                && stripped
+                    .chars()
+                    .all(|c| c == marker.chars().next().unwrap_or('`'))
+            {
+                outer_fence = None;
+            }
+            continue;
+        }
+        if stripped.starts_with("```") || stripped.starts_with("~~~") {
+            let first = stripped.chars().next().unwrap_or('`');
+            outer_fence = Some(stripped.chars().take_while(|&c| c == first).collect());
+            continue;
+        }
+        // The last heading wins, as in extract_sections: the fence every
+        // reader lifts is the one the writer edits.
+        if raw.starts_with("## ") && raw[3..].trim_end() == GATE_SECTION {
+            heading = Some(i);
+        }
+    }
+    let Some(h) = heading else {
+        return Ok(None);
+    };
+    let mut open = None;
+    for (i, raw) in lines.iter().enumerate().skip(h + 1) {
+        let stripped = raw.trim();
+        match open {
+            None if raw.starts_with("## ") => break,
+            None if stripped == "```yaml" => open = Some(i),
+            None => {}
+            Some(o) if stripped.starts_with("```") && stripped.chars().all(|c| c == '`') => {
+                return Ok(Some((o, i)));
+            }
+            Some(_) => {}
+        }
+    }
+    Err(RecordsError::Malformed(
+        "the section carries no closed ```yaml fence".into(),
+    ))
+}
+
+/// Replace each `key:` block inside the record fence, or append it at the
+/// fence end; a body with no section gains one at its end. Line-level, so
+/// every other block in the fence keeps its bytes. Each block is the full
+/// `key:` text (see `list_block`).
+pub fn set_blocks(body: &str, blocks: &[(&str, String)]) -> Result<String, RecordsError> {
+    let lines: Vec<&str> = body.lines().collect();
+    let Some((open, close)) = fence_span(&lines)? else {
+        let inner: Vec<&str> = blocks.iter().map(|(_, b)| b.as_str()).collect();
+        return Ok(format!(
+            "{}\n\n## {GATE_SECTION}\n\n```yaml\n{}\n```\n",
+            body.trim_end_matches('\n'),
+            inner.join("\n")
+        ));
+    };
+    let mut inner: Vec<String> = lines
+        .iter()
+        .skip(open + 1)
+        .take(close - open - 1)
+        .map(|l| l.to_string())
+        .collect();
+    for (key, block) in blocks {
+        let new_lines: Vec<String> = block.lines().map(str::to_string).collect();
+        match inner.iter().position(|l| top_key(l) == Some(*key)) {
+            Some(start) => {
+                let mut end = start + 1;
+                while inner.get(end).is_some_and(|l| top_key(l).is_none()) {
+                    end += 1;
+                }
+                while end > start + 1 && inner.get(end - 1).is_some_and(|l| l.trim().is_empty()) {
+                    end -= 1;
+                }
+                inner.splice(start..end, new_lines);
+            }
+            None => inner.extend(new_lines),
+        }
+    }
+    let mut out: Vec<String> = lines.iter().take(open + 1).map(|l| l.to_string()).collect();
+    out.extend(inner);
+    out.extend(lines.iter().skip(close).map(|l| l.to_string()));
+    let mut text = out.join("\n");
+    if body.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 /// Merge the body records into `frontmatter`, refusing a key held in both
 /// places. The result is what validators read; it is never a map writers
 /// re-emit.
@@ -165,36 +317,5 @@ pub fn lift_from_sections(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// AC1-ERR: both places, a stranger key, and a malformed fence refuse.
-    #[test]
-    fn both_places_unknown_key_and_malformed_fences_refuse() {
-        let both = "---\nstatus: ready\nconsolidation:\n  outcome: absorb\n---\n\n## Gate records\n\n```yaml\nconsolidation:\n  outcome: proceed_alone\n```\n";
-        let doc = super::super::doc::load_plan_text(both).unwrap();
-        let err = doc.validation_map().unwrap_err();
-        assert!(err.to_string().contains(
-            "consolidation is in both frontmatter and ## Gate records - run fno do plan migrate-keys --gate-records --apply"
-        ), "{err}");
-        let stranger = "---\nstatus: ready\n---\n\n## Gate records\n\n```yaml\nkill_criteria:\n  - name: x\n```\n";
-        let doc = super::super::doc::load_plan_text(stranger).unwrap();
-        assert!(matches!(
-            doc.validation_map(),
-            Err(RecordsError::UnknownKey(ref k)) if k == "kill_criteria"
-        ));
-        let malformed =
-            "---\nstatus: ready\n---\n\n## Gate records\n\n```text\nconsolidation: x\n```\n";
-        let doc = super::super::doc::load_plan_text(malformed).unwrap();
-        assert!(matches!(
-            doc.validation_map(),
-            Err(RecordsError::Malformed(_))
-        ));
-        // A `## Gate records` quoted inside another fence is body, not the
-        // section (this plan's own Changes block quotes the heading).
-        let quoted = "---\nstatus: ready\n---\n\n## Changes\n\n````md\n## Gate records\n\n```yaml\nconsolidation: x\n```\n````\n";
-        let doc = super::super::doc::load_plan_text(quoted).unwrap();
-        assert!(!doc.validation_map().unwrap().contains_key("consolidation"));
-        assert_eq!(body_records("---\n---\nno section\n").unwrap(), None);
-    }
-}
+#[path = "records_tests.rs"]
+mod tests;

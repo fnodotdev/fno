@@ -185,7 +185,7 @@ fn process_environment(pid: u32) -> Option<Vec<u8>> {
 
 /// The environment strings of a `KERN_PROCARGS2` buffer: an `i32` argc, the
 /// exec path, NUL padding, argc argv strings, then the environment to the end
-/// of the buffer. Mirrors `census::parse_procargs2`, which stops at argv.
+/// of the buffer. Mirrors `proc_table::parse_procargs2`, which stops at argv.
 #[cfg(target_os = "macos")]
 fn procargs2_env_region(buf: &[u8]) -> Option<Vec<u8>> {
     if buf.len() < 4 {
@@ -378,32 +378,5 @@ pub fn stamp_command_owner_lease(cmd: &mut std::process::Command, session: &str)
 }
 
 #[cfg(test)]
-mod lease_strip_tests {
-    use super::*;
-
-    /// A host spawned from a shell carrying a leaked lease must exec without
-    /// any of the three keys, keeping every other variable untouched.
-    #[test]
-    fn strip_owner_lease_removes_the_whole_inherited_lease() {
-        let mut cmd = std::process::Command::new("sh");
-        cmd.env("FNO_OWNER_PID", "24222");
-        cmd.env("FNO_OWNER_BIRTH", "12345");
-        cmd.env("FNO_OWNER_SESSION", "stale-shell");
-        cmd.env("PATH", "/bin");
-        strip_owner_lease(&mut cmd);
-        // get_envs keeps a removed key as (key, None) in the explicit delta;
-        // the child-exec contract is that no lease key carries a value.
-        for key in OWNER_LEASE_KEYS {
-            assert!(
-                !cmd.get_envs().any(|(k, v)| k == key && v.is_some()),
-                "{key} must not reach the child"
-            );
-        }
-        assert_eq!(
-            cmd.get_envs()
-                .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))
-                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned())),
-            Some("/bin".to_string())
-        );
-    }
-}
+#[path = "lease_strip_tests.rs"]
+mod lease_strip_tests;

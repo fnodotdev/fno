@@ -6,7 +6,7 @@
 #       [--hold] [--group <axis>] [--remote-pane] [--web [--web-port <port>]]
 #       [--hold] [--group <axis>] [--remote-pane] [--flat-pins] [--sort <col:dir>] [--layout list] [--lead-nesting] [--holds]
 #       [--install-card data|code] [--mod-pane review-ledger] [--app [--app-theme <theme>]]
-#       [--app-mode chat|terminal]
+#       [--app-mode chat|terminal] [--board-family]
 #
 # Builds a throwaway server in a temp state root: its own config, graph,
 # agent registry, view prefs and socket dir. It seeds invented backlog nodes,
@@ -82,11 +82,19 @@ FNO_DEMO_HOLDS=""
 FNO_DEMO_DND=""
 THEME_ARG=""
 FNO_DEMO_SORT=""
+# --feed-view <json> seeds the activity feed's saved table view (sort, group,
+# filters, folded groups), the shape `view_store::FeedViewPref` reads.
+FNO_DEMO_FEED_VIEW=""
 FNO_DEMO_LAYOUT=""
 FNO_DEMO_LEAD_NESTING=""
 # --second-workspace adds `notes` (open), `archive` (folded by hand) and `ledger`
 # (mostly exited, so it paints the live-only caret) beside the active `checkout`.
 FNO_DEMO_SECOND_WS=""
+# --board-family seeds the epic family a board-frame doc shot needs: parents,
+# children, one completed child, plus a details node carrying plan, PR, two
+# adoptable sessions and a comment, so the backlog views paint the full
+# detail panel without one live-system fact.
+BOARD_FAMILY=""
 # --install-card data|code runs a real `fno config plugins install` of a
 # throwaway local pack in the first pane, so the shot shows its consent card.
 INSTALL_CARD=""
@@ -105,6 +113,8 @@ for a in "$@"; do
     WEB_PORT="$a"
   elif [ "$PREV" = "--sort" ]; then
     FNO_DEMO_SORT="$a"
+  elif [ "$PREV" = "--feed-view" ]; then
+    FNO_DEMO_FEED_VIEW="$a"
   elif [ "$PREV" = "--layout" ]; then
     FNO_DEMO_LAYOUT="$a"
   elif [ "$PREV" = "--install-card" ]; then
@@ -122,10 +132,12 @@ for a in "$@"; do
     # dark and only the selection bar would invert.
     THEME_ARG="$a"
     ARGS+=("$a")
-  elif [ "$a" = "--window-size" ] || [ "$a" = "--group" ] || [ "$a" = "--web-port" ] || [ "$a" = "--sort" ] || [ "$a" = "--layout" ] || [ "$a" = "--install-card" ] || [ "$a" = "--app-theme" ] || [ "$a" = "--app-mode" ] || [ "$a" = "--mod-pane" ]; then
+  elif [ "$a" = "--window-size" ] || [ "$a" = "--group" ] || [ "$a" = "--web-port" ] || [ "$a" = "--sort" ] || [ "$a" = "--feed-view" ] || [ "$a" = "--layout" ] || [ "$a" = "--install-card" ] || [ "$a" = "--app-theme" ] || [ "$a" = "--app-mode" ] || [ "$a" = "--mod-pane" ]; then
     :
   elif [ "$a" = "--second-workspace" ]; then
     export FNO_DEMO_SECOND_WS=1
+  elif [ "$a" = "--board-family" ]; then
+    BOARD_FAMILY=1
   elif [ "$a" = "--lead-nesting" ]; then
     FNO_DEMO_LEAD_NESTING=1
   elif [ "$a" = "--flat-pins" ]; then
@@ -687,26 +699,59 @@ done
 
 # The graph shot needs a real family, a cross-project blocker and live nodes;
 # every other snapshot keeps the compact, unrelated work fixture above.
+# --board-family seeds the same family for a board-frame doc shoot (the web
+# backlog page and the detail panel).
 GRAPH_VIEW=""
 case " $* " in
   *" --view backlog-graph "*)
     GRAPH_VIEW=1
-    "$FNO" backlog update "${IDS[0]}" type=epic >/dev/null
-    "$FNO" backlog update "${IDS[1]}" parent="${IDS[0]}" "blocked_by+=${IDS[5]}" >/dev/null
-    "$FNO" backlog update "${IDS[2]}" parent="${IDS[0]}" >/dev/null
-    "$FNO" backlog update "${IDS[3]}" parent="${IDS[1]}" >/dev/null
-    "$FNO" backlog update "${IDS[4]}" parent="${IDS[0]}" >/dev/null
-    "$FNO" backlog done "${IDS[4]}" --force --reason "demo fixture includes one completed graph child" --note "demo fixture completed child" --skip-stamp >/dev/null
-    "$FNO" backlog update "${IDS[5]}" type=epic >/dev/null
     ;;
 esac
+if [ -n "$GRAPH_VIEW" ] || [ -n "$BOARD_FAMILY" ]; then
+  "$FNO" backlog update "${IDS[0]}" type=epic >/dev/null
+  "$FNO" backlog update "${IDS[1]}" parent="${IDS[0]}" "blocked_by+=${IDS[5]}" >/dev/null
+  "$FNO" backlog update "${IDS[2]}" parent="${IDS[0]}" >/dev/null
+  "$FNO" backlog update "${IDS[3]}" parent="${IDS[1]}" >/dev/null
+  "$FNO" backlog update "${IDS[4]}" parent="${IDS[0]}" >/dev/null
+  "$FNO" backlog done "${IDS[4]}" --force --reason "demo fixture includes one completed graph child" --note "demo fixture completed child" --skip-stamp >/dev/null
+  "$FNO" backlog update "${IDS[5]}" type=epic >/dev/null
+fi
+if [ -n "$BOARD_FAMILY" ]; then
+  # The mux board frames select the cursor card, the web board frame selects
+  # the details node: give the likely selections the detail content the
+  # backlog-usage captions name - plan path, PR, two registry-less sessions
+  # whose adopt commands paint, and a comment.
+  mkdir -p "$ROOT/code/checkout/plans"
+  "$FNO" backlog update "${IDS[2]}" 'plan_path=~/code/checkout/plans/cache-search.md' pr_url=https://github.com/demo/checkout/pull/414 pr_number=414 >/dev/null
+  printf -- '---\nstatus: ready\n---\n# Cache product search for 60 seconds\n' >"$ROOT/code/checkout/plans/cache-search.md"
+  "$FNO" backlog session add "${IDS[2]}" --phase review --harness claude --session-id "claude-b2c3d4e5f6a7" >/dev/null
+  "$FNO" backlog session add "${IDS[2]}" --phase ship --harness codex --session-id "codex-c3d4e5f6a7b8" >/dev/null
+  FNO_HARNESS_NAME=claude FNO_HARNESS_SESSION_ID="7d1e2f3a4b5c4d6e8f7081a2b3c4d5e6" "$FNO" backlog note "${IDS[2]}" "The 60-second cache keyed on the normalized query holds in the load test." -q >/dev/null 2>&1 || true
+  "$FNO" backlog session add "${IDS[0]}" --phase review --harness opencode --session-id "4a5b6c7d8e9fA0b1C2d3E4f5g6" >/dev/null
+  "$FNO" backlog session add "${IDS[0]}" --phase ship --harness claude --session-id "claude-c4d5e6f7a8b9" >/dev/null
+  FNO_HARNESS_NAME=claude FNO_HARNESS_SESSION_ID="7d1e2f3a4b5c4d6e8f7081a2b3c4d5e6" "$FNO" backlog note "${IDS[0]}" "Split the limit config between the middleware and the dashboard cards before the demo." -q >/dev/null 2>&1 || true
+  # The details node the web board frame selects: plan path, PR, two
+  # registry-less sessions whose adopt commands paint, and one comment, so
+  # the side panel shows every section the caption names.
+  id="$(FNO_DEMO_ID_SEED="node-details" "$FNO" backlog idea "Show webhook retries on the ops dashboard" -p p2 --audience internal --why "demo snapshot seeds its fleet" --done-means "demo node exists" --difficulty medium | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+  "$FNO" backlog update "$id" --set cwd='~/code/checkout' >/dev/null
+  "$FNO" backlog update "$id" project=payments parent="${IDS[0]}" 'plan_path=~/code/checkout/plans/webhook-retries.md' pr_url=https://github.com/demo/checkout/pull/413 pr_number=413 >/dev/null
+  "$FNO" backlog session add "$id" --phase execute --harness claude --session-id claude-b2c3d4e5f6a7 >/dev/null
+  "$FNO" backlog session add "$id" --phase review --harness codex --session-id codex-c3d4e5f6a7b8 >/dev/null
+  printf -- '---\nstatus: ready\n---\n# Show webhook retries on the ops dashboard\n' >"$ROOT/code/checkout/plans/webhook-retries.md"
+  FNO_HARNESS_NAME=claude FNO_HARNESS_SESSION_ID="7d1e2f3a4b5c4d6e8f7081a2b3c4d5e6" "$FNO" backlog note "$id" "Wire the retry counter into the ops dashboard cards; 60 a minute holds in the load test." -q >/dev/null 2>&1 || true
+fi
 
 # The three panes work the first three nodes: a claim moves each node to In
 # Progress, and a session row names the harness session its pane runs.
-SIDS=(7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6 0199a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b ses_3f9a1c2b7e4dA1b2C3d4E5f6g7)
+# Session ids stay off the 8-4-4-4-12 dash shape: the node detail paints
+# adopt commands with the full id, and the leak gate refuses any uuid-shaped
+# string in a changed image, invented or not. Dash-less hex is shape-silent
+# to the harness classifier, so one form serves claude, codex and opencode.
+SIDS=(7d1e2f3a4b5c4d6e8f7081a2b3c4d5e6 0199a1b2c3d47e5f8a6b7c8d9e0f1a2b 3f9a1c2b7e4dA1b2C3d4E5f6g7)
 HARNESSES=(claude codex opencode)
 if [ -n "$GRAPH_VIEW" ]; then
-  SIDS=(0199a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b 0199a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2c 0199a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2d)
+  SIDS=(0199a1b2c3d47e5f8a6b7c8d9e0f1a2b 0199a1b2c3d47e5f8a6b7c8d9e0f1a2c 0199a1b2c3d47e5f8a6b7c8d9e0f1a2d)
   HARNESSES=(codex codex codex)
 fi
 # The first backlog command migrates the store and publishes its tombstone AS
@@ -1547,19 +1592,47 @@ if [ -n "${FNO_DEMO_FLATPINS:-}" ]; then
   done
 fi
 
+# Feed rows across a day and a half, so the activity feed's time column
+# shows order and its harness, node and area columns carry real values:
+# spawns land in the agents journal, stalls in the main store journal. Both
+# ride the frozen clock, so a reshoot paints the same stamps.
+python3 - "$ROOT" "$FNO_AGENT_HOME" "${IDS[@]}" <<'PY'
+import json, os, sys, datetime
+root, agents_home, ids = sys.argv[1], sys.argv[2], sys.argv[3:]
+now = datetime.datetime.fromtimestamp(int(os.environ["FNO_DEMO_EPOCH"]), datetime.timezone.utc)
+def ts(mins):
+    return (now - datetime.timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M:%SZ")
+names = ["archer", "reviewer", "scout", "scribe", "planner", "wren"]
+harnesses = ["claude", "codex", "opencode"]
+os.makedirs(agents_home, exist_ok=True)
+with open(f"{agents_home}/events.jsonl", "a") as f:
+    for i in range(18):
+        f.write(json.dumps({"type": "agent_spawned", "ts": ts(30 + i * 97), "data": {
+            "name": names[i % len(names)], "harness": harnesses[i % 3],
+            "node": ids[i % len(ids)] if ids else None, "substrate": "pane"}}) + "\n")
+with open(f"{root}/.fno/events.jsonl", "a") as f:
+    for i in range(6):
+        f.write(json.dumps({"type": "worker_silent", "ts": ts(55 + i * 241), "data": {
+            "handle": names[(i + 2) % len(names)], "age_s": 600 + i * 120,
+            "harness": harnesses[(i + 1) % 3],
+            "node": ids[(i + 3) % len(ids)] if ids else None}}) + "\n")
+PY
+
 # --sort <column>:<direction> (for example age:descending) sets the
 # sideline's sort column, the way the sort control persists it.
 # --lead-nesting turns on the group-by-lead toggle the same way.
-if [ -n "${FNO_DEMO_SORT:-}" ] || [ -n "${FNO_DEMO_LEAD_NESTING:-}" ]; then
-  python3 - "$FNO_AGENT_HOME/mux-view.json" "${FNO_DEMO_SORT:-}" "${FNO_DEMO_LEAD_NESTING:-}" <<'PY'
+if [ -n "${FNO_DEMO_SORT:-}" ] || [ -n "${FNO_DEMO_LEAD_NESTING:-}" ] || [ -n "${FNO_DEMO_FEED_VIEW:-}" ]; then
+  python3 - "$FNO_AGENT_HOME/mux-view.json" "${FNO_DEMO_SORT:-}" "${FNO_DEMO_LEAD_NESTING:-}" "${FNO_DEMO_FEED_VIEW:-}" <<'PY'
 import json, os, sys
-path, spec, nesting = sys.argv[1:4]
+path, spec, nesting, feed_view = sys.argv[1:5]
 data = json.load(open(path)) if os.path.exists(path) else {}
 if spec:
     column, direction = spec.split(":")
     data["sort"] = {"column": column, "direction": direction}
 if nesting:
     data["group_by_lead"] = True
+if feed_view:
+    data["feed_view"] = json.loads(feed_view)
 json.dump(data, open(path, "w"))
 PY
 fi

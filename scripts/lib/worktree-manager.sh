@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/lib/worktree-manager.sh
 #
-# Unified worktree management for target / megawalk
+# Unified worktree management for target
 # and the cross-project pipeline. One source of truth for path conventions,
 # branch naming, setup caching, env-file copying, and cleanup semantics.
 #

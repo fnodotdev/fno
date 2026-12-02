@@ -139,7 +139,6 @@ tests/py/lint/test_dsplit.py	keep	dev-only live-contract test, run by the tests-
 tests/py/lint/test_execution_validation_wiring.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_review_skill_freshness.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_think_skill_size.py	keep	dev-only live-contract test, run by the tests-py job
-tests/py/megawalk/__init__.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/prod_tripwire.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/test_autonomy_registry_ci.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/test_node_claim_release_authority.py	keep	dev-only live-contract test, run by the tests-py job
@@ -196,3 +195,4 @@ tests/spec/test_impeccable_stages_validator.py	delete-by python-cli-retirement	p
 tests/spec/test_product_md_check.py	delete-by python-cli-retirement	pytest-only coverage of retired Python surfaces; goes with the Python test tree
 scripts/release/fno_launcher.py	keep	bridge wheel console script; hatchling force-includes it into the wheel; never on the user path
 scripts/release/hook-prompt-bench.py	keep	hook-latency controlled-load bench beside hookagg.py; CI only, never on the user path
+tests/py/lint/test_shell_store_isolation.py	keep	contract pin: a shell test that writes the backlog carries a store-isolation marker (state_dir recipe, docs/path-config.md)

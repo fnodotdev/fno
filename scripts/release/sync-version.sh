@@ -72,7 +72,7 @@ CRATE_MANIFESTS=(
 )
 
 # fno-app versions on its own line (its Cargo.toml is never stamped here), but
-# its lockfile pins fno and fno-agent, so each stamp refreshes that lock.
+# its lockfile pins fno by path, so each stamp refreshes that lock.
 LOCK_ONLY_MANIFESTS=(
   crates/fno-app/Cargo.toml
 )
@@ -144,9 +144,7 @@ for cf in "${CRATE_MANIFESTS[@]}"; do
   cargo update --manifest-path "$cf" -p "$c" --precise "${semver}" >/dev/null 2>&1 || true
 done
 for cf in "${LOCK_ONLY_MANIFESTS[@]}"; do
-  for dep in fno fno-agent; do
-    cargo update --manifest-path "$cf" -p "$dep" >/dev/null 2>&1 || true
-  done
+  cargo update --manifest-path "$cf" -p fno >/dev/null 2>&1 || true
 done
 
 # 3. JSON plugin / extension manifests. Every `"version"` key in each of these is

@@ -151,6 +151,68 @@ def find_leaks(before: set[Path], roots: list[tuple[Path, int]], markers: set[st
     return leaks
 
 
+def graph_store_leaks(db_path: Path, tokens: set[str]) -> list[str]:
+    """Rows in a live graph store carrying this session's markers.
+
+    find_leaks diffs PATHS: an in-place write into a store file that existed
+    before the session (the operator's graph.db) is invisible to it, at any
+    size. The probe reads the store's node rows instead and asks whether any
+    node text field carries a session token, so a fixture node that leaked
+    onto the real board names itself. Read-only (sqlite ro mode), never
+    deletes: another session's entries stay unblamed, and every token is
+    session-specific. A missing or unreadable store warns and passes.
+    """
+    if not db_path.is_file():
+        print(f"prod tripwire: no graph store at {db_path}; the store probe passes", file=sys.stderr)
+        return []
+    import sqlite3
+
+    escaped = {_like_escape(t) for t in tokens if t}
+    if not escaped:
+        return []
+    try:
+        connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        print(f"prod tripwire: store probe could not open {db_path} ({exc})", file=sys.stderr)
+        return []
+    hits: list[str] = []
+    try:
+        with connection:
+            for token in sorted(escaped):
+                pattern = f"%{token}%"
+                rows = connection.execute(
+                    "SELECT id, slug, title, cwd FROM nodes"
+                    " WHERE cwd LIKE ? ESCAPE '\\'"
+                    " OR title LIKE ? ESCAPE '\\'"
+                    " OR description LIKE ? ESCAPE '\\'"
+                    " OR slug LIKE ? ESCAPE '\\'"
+                    " OR completion_note LIKE ? ESCAPE '\\'"
+                    " OR plan_path LIKE ? ESCAPE '\\'",
+                    (pattern,) * 6,
+                ).fetchall()
+                for node_id, slug, title, cwd in rows:
+                    hits.append(
+                        f"{db_path} node {node_id} ({slug or title!r}): carries session token {token!r}"
+                        f" (cwd {cwd!r})"
+                    )
+    except sqlite3.Error as exc:
+        print(f"prod tripwire: store probe could not read {db_path} ({exc}); it passes", file=sys.stderr)
+        return []
+    finally:
+        connection.close()
+    return hits
+
+
+def _like_escape(token: str) -> str:
+    """Like-metacharacters in a session token are literal characters.
+
+    A basetemp path carries `_` (pytest-of-<user>) and the ESCAPE clause
+    makes % and _ literal, so a token never widens the match onto
+    unrelated rows. The backslash itself is escaped first.
+    """
+    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def resolve_real_plans_dir(real_env: dict[str, str], canonical: Path) -> Path | None:
     """The REAL plans dir, answered by the Rust binary under the real env.
 

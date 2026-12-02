@@ -489,35 +489,9 @@ fn sync_canonical(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod repo_refusal_tests {
-    use super::repo_refusal;
-
-    fn argv(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
-    }
-
-    #[test]
-    fn a_repo_that_differs_from_the_cwd_repo_is_refused() {
-        let tail = argv(&["52", "--repo", "footnote-sh/fno-web"]);
-        let refusal = repo_refusal("status", &tail, Some("fnodotdev/fno")).unwrap();
-        assert!(refusal.contains("footnote-sh/fno-web"));
-        assert!(refusal.contains("fnodotdev/fno"));
-    }
-}
+#[path = "repo_refusal_tests.rs"]
+mod repo_refusal_tests;
 
 #[cfg(test)]
-mod operand_tests {
-    use super::pr_operand;
-
-    fn argv(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
-    }
-
-    #[test]
-    fn a_bare_flag_value_never_reads_as_the_pr_operand() {
-        // The bare wait's common shape: the interval value is all digits and
-        // used to be read as PR 60, silently answering another PR.
-        let tail = argv(&["--until", "review", "--timeout", "5s", "--interval", "60"]);
-        assert_eq!(pr_operand(&tail), None);
-    }
-}
+#[path = "operand_tests.rs"]
+mod operand_tests;

@@ -12,6 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - crates/fno-agent/**
@@ -47,6 +49,42 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Restore cargo registry cache
+        # The dry run downloads every dependency .crate from crates.io,
+        # including the registry copies of fno-mail/fno-proto when the API
+        # check finds their versions published. Those downloads inflate the
+        # crates' public download counters on crates.io. Key the cache on
+        # the four crate lockfiles: a re-run on an unchanged lockfile
+        # downloads nothing, and a version bump misses the key exactly once
+        # before the new entry is warm.
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-crates-publish-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-crates-publish-
+      - name: Restore freshness tarball cache
+        # The freshness check fetches each published crate's tarball from the
+        # /download endpoint, and crates.io counts every serve as a public
+        # download. Key on the three crate manifests: unchanged versions hit
+        # the cache and download nothing; a version bump misses exactly once.
+        # File-level keys inside the dir are <name>-<version>.crate, so a
+        # restore-keys hit serving an older sibling set stays correct.
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fno-publish-freshness
+          key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-publish-freshness-
+      - name: Publish freshness
+        # The decoupled-version preflight: a crate whose tree changed while
+        # its manifest still reads a version crates.io has would be skipped
+        # by the release probe and strand that change off the registry.
+        env:
+          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
+        run: bash scripts/release/check-publish-freshness.sh
       - name: Dry-run package + verify
         # Explicit --manifest-path (never a cwd/glob resolution) so the stale
         # untracked pre-rename crate dir can never be packaged by mistake (AC5-FR).
@@ -70,3 +108,8 @@ jobs:
             fi
           done
           cargo publish --dry-run --manifest-path "${{ matrix.dir }}/Cargo.toml" "${extra[@]}"
+      - name: Packaged size gate
+        # The dry run leaves the .crate in target/package. Refuse over 9.5
+        # MiB so the crates.io 10 MiB upload cap (413 at release publish) is
+        # caught here, on the PR, not at release.
+        run: bash scripts/release/check-crate-size.sh "${{ matrix.crate }}" "${{ matrix.dir }}"

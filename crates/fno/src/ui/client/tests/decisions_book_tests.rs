@@ -2,6 +2,9 @@
 //! ids, and `[b]` toggles back to the flat table.
 
 use super::*;
+// The busy gate shares the decisions-panel family: same panel, same rows.
+#[path = "busy_panel_tests.rs"]
+mod busy_panel_tests;
 
 fn book_row(
     id: &str,

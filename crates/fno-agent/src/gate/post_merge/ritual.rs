@@ -921,13 +921,22 @@ impl Ritual {
         None
     }
 
-    /// Sidecar-derived node id(s) for this PR when reconcile closed nothing:
-    /// the dominant path closes + stamps the node at the ship gate, so
-    /// `.closed[]` is empty and the scan recovers repo-scoped.
-    fn recover_node_for_pr(&self) -> Vec<String> {
+    /// Node id(s) for this PR when reconcile closed nothing: the dominant path
+    /// closes + stamps the node at the ship gate, so `.closed[]` is empty and
+    /// the scan recovers repo-scoped. A PR binding wins. Failing that, the
+    /// head branch names the node (a node closed without a PR link still
+    /// ships through its branch).
+    fn recover_node_for_pr(&mut self) -> Vec<String> {
         let home = crate::paths::AgentsHome::from_env();
         let slug = self.resolve_origin_slug();
-        crate::merge_reap::pr_node_ids(&home, self.pr, slug.as_deref())
+        let bound = crate::merge_reap::pr_node_ids(&home, self.pr, slug.as_deref());
+        if !bound.is_empty() {
+            return bound;
+        }
+        let (_, head_ref, _) = self.merged_state();
+        head_ref
+            .map(|b| crate::merge_reap::branch_node_ids(&home, &b))
+            .unwrap_or_default()
     }
 
     /// Persist one merge-triggered cleanup request before deferring: the
@@ -1077,6 +1086,9 @@ impl Ritual {
             };
             self.step("judgment", SKIPPED, &format!("reason={reason}; {inputs}"));
             return;
+        }
+        if self.node_ids.iter().all(|n| n.is_empty()) {
+            self.node_ids = self.recover_node_for_pr();
         }
         if self.node_ids.iter().all(|n| n.is_empty()) {
             self.step(
@@ -1584,80 +1596,5 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::LegRun;
-    use super::Ritual;
-
-    /// Every judgment spawn failure names its cause in the receipt, never a
-    /// bare "spawn-failed": the front door's diagnostic line for a nonzero
-    /// exit, the timeout, the refusal text, or a named marker when nothing
-    /// printed.
-    #[test]
-    fn judgment_failure_detail_names_the_cause() {
-        let refusal = LegRun {
-            code: 2,
-            stdout: String::new(),
-            stderr: concat!(
-                "fno agent spawn: slot skip lane claude-opus-5-5 capacity=unknown (on_unknown=skip)\n",
-                "fno agent spawn: every configured lane reads capacity unknown (on_unknown=skip)\n",
-                "fno agent spawn: refusing; no worker launched\n",
-            )
-            .to_string(),
-            timed_out: false,
-            spawn_error: None,
-        };
-        let detail = Ritual::judgment_failure_detail(&refusal, "deferred=0 files=1 lines=250");
-        assert!(
-            detail.starts_with("spawn-failed: exit=2 "),
-            "detail: {detail}"
-        );
-        assert!(
-            detail.contains("every configured lane reads capacity unknown"),
-            "detail: {detail}"
-        );
-        assert!(
-            detail.ends_with("; deferred=0 files=1 lines=250"),
-            "detail: {detail}"
-        );
-        assert!(
-            !detail.contains("refusing; no worker launched"),
-            "the epilogue names nothing: {detail}"
-        );
-
-        let timed_out = LegRun {
-            code: 124,
-            stdout: String::new(),
-            stderr: String::new(),
-            timed_out: true,
-            spawn_error: None,
-        };
-        assert_eq!(
-            Ritual::judgment_failure_detail(&timed_out, "files=1"),
-            "spawn-failed: timeout; files=1"
-        );
-
-        let refused_leg_run = LegRun {
-            code: 1,
-            stdout: String::new(),
-            stderr: String::new(),
-            timed_out: false,
-            spawn_error: Some("PR 42 binds no node; no pm-r worker spawned".to_string()),
-        };
-        assert_eq!(
-            Ritual::judgment_failure_detail(&refused_leg_run, "files=1"),
-            "spawn-failed: PR 42 binds no node; no pm-r worker spawned; files=1"
-        );
-
-        let silent = LegRun {
-            code: 1,
-            stdout: String::new(),
-            stderr: String::new(),
-            timed_out: false,
-            spawn_error: None,
-        };
-        assert_eq!(
-            Ritual::judgment_failure_detail(&silent, "files=1"),
-            "spawn-failed: exit=1 no diagnostic printed; files=1"
-        );
-    }
-}
+#[path = "ritual_tests.rs"]
+mod tests;

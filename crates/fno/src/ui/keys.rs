@@ -711,6 +711,12 @@ pub enum Event {
     /// Cycle the sideline agents view's group-by axis: workspace -> team ->
     /// cwd -> status -> harness (prefix+W). Persisted like the density.
     CycleAgentGroup,
+    /// Cycle the machine band filter: all machines -> each host in band
+    /// order -> all (prefix+@). Inert while the `other machines` layer is
+    /// off; the notice says why. Persists in mux-view.json like the group.
+    /// Composes with the group axis, so machine + workspace reads as one
+    /// filtered view.
+    CycleMachineFilter,
     /// Show or hide the card's `node · PR` header row (prefix+Y). The header
     /// shows at every width now; this is the operator's off switch.
     ToggleCardHead,
@@ -1768,6 +1774,13 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
             CycleAgentGroup,
             Global,
             "group agents by workspace, lead, cwd, status, harness, or none",
+        ),
+        b(
+            b'@',
+            "cycle-machine-filter",
+            CycleMachineFilter,
+            Global,
+            "filter the machine bands: all machines, then each host",
         ),
         b(
             b'Y',

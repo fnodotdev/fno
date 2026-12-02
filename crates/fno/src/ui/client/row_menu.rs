@@ -100,6 +100,16 @@ pub(super) enum MenuAction {
     /// [`View::open_row_menu`] only when another workspace exists,
     /// so the entry never offers a move with no destination.
     MoveToWorkspace,
+    /// Show this row as a GUEST in another workspace (v135): a
+    /// display reference rendered in that section while the row keeps its
+    /// canonical squad. Opens the workspace picker; the picked id rides
+    /// `Command::GuestAgent` with the row's `reach_key()`. Nothing moves.
+    /// Appended only when another workspace exists, like [`MenuAction::MoveToWorkspace`].
+    ShowInWorkspace,
+    /// Remove this row's guest reference from the section the menu was
+    /// opened on (the undo of [`MenuAction::ShowInWorkspace`]). The squad is
+    /// the viewed workspace when it holds the guest, else the row's first.
+    UnguestHere,
     /// Focus an existing pane-hosted row.
     Focus,
     /// Open the read-only peek overlay.
@@ -153,6 +163,10 @@ pub(super) enum MenuAction {
     /// Copy the row's full harness session id to the clipboard. Built only
     /// for a row that carries one.
     CopySessionId,
+    /// Copy the row's label (its name). Every agent row has one.
+    CopyName,
+    /// Copy the node id the row works. Built only for a row bound to a node.
+    CopyNodeId,
     /// Rename a sideline row's registry LABEL - opens the shared rename
     /// overlay on `RenameTarget::Agent`. Built only for a non-external,
     /// unambiguous agent row.
@@ -298,9 +312,7 @@ pub(super) fn build_row_menu(agent: &AgentRow, anchor: Anchor) -> RowMenu {
             &[MenuAction::PortalAt(None)],
         );
         add(entry("◉", "Peek"), &[MenuAction::Peek]);
-        if agent.harness_session_id.is_some() {
-            add(entry("⧉", "Copy session ID"), &[MenuAction::CopySessionId]);
-        }
+        add_copy_section(&mut add, agent);
         return RowMenu {
             popup: Popup::new(rows, anchor),
             target: MenuTarget::Agent(AgentIdent::of(agent)),
@@ -405,7 +417,6 @@ pub(super) fn build_row_menu(agent: &AgentRow, anchor: Anchor) -> RowMenu {
     // The id and the pin are session facts, so only a row with a session id
     // offers them.
     if agent.harness_session_id.is_some() {
-        add(entry("⧉", "Copy session ID"), &[MenuAction::CopySessionId]);
         let (glyph, label) = if agent.pinned {
             (super::sideline::PIN_OUTLINE, "Unpin")
         } else {
@@ -440,10 +451,33 @@ pub(super) fn build_row_menu(agent: &AgentRow, anchor: Anchor) -> RowMenu {
     if !agent.external {
         add(entry("✎", "Rename"), &[MenuAction::RenameAgent]);
     }
+    add_copy_section(&mut add, agent);
     RowMenu {
         popup: Popup::new(rows, anchor),
         target: MenuTarget::Agent(AgentIdent::of(agent)),
         actions,
+    }
+}
+
+/// The Copy section closes every agent row menu: a rule, a `Copy` header,
+/// then the name, the node id (only on a row bound to a node) and the session
+/// id (only on a row that carries one). It sits apart from the commands that
+/// act on the row, so a copy never reads as one of them.
+fn add_copy_section(add: &mut impl FnMut(PopupRow, &[MenuAction]), agent: &AgentRow) {
+    let copy = |label: &str| PopupRow::Entry {
+        glyph: "⧉".into(),
+        label: label.into(),
+        hint: String::new(),
+        enabled: true,
+    };
+    add(PopupRow::Rule, &[]);
+    add(PopupRow::Header("Copy".into()), &[]);
+    add(copy("Copy name"), &[MenuAction::CopyName]);
+    if agent.node.as_deref().is_some_and(|n| !n.is_empty()) {
+        add(copy("Copy node id"), &[MenuAction::CopyNodeId]);
+    }
+    if agent.harness_session_id.is_some() {
+        add(copy("Copy session ID"), &[MenuAction::CopySessionId]);
     }
 }
 
@@ -639,6 +673,48 @@ mod tests {
         a.pane_id = None;
         a.attach_id = Some("deadbee2".into());
         a
+    }
+
+    #[test]
+    fn the_copy_section_holds_name_node_and_session_id_after_the_commands() {
+        // The copy items close the menu under a `Copy` header. A row with a
+        // node and a session offers all three; a bare row offers only the
+        // name.
+        let mut row = paneless_row();
+        row.node = Some("demo-node".into());
+        row.harness_session_id = Some("sid-0123".into());
+        let menu = build_row_menu(&row, test_anchor());
+        let header = menu
+            .popup
+            .rows
+            .iter()
+            .position(|r| matches!(r, PopupRow::Header(h) if h == "Copy"))
+            .expect("the menu has a Copy section");
+        assert!(
+            matches!(
+                menu.popup.rows.get(header.saturating_sub(1)),
+                Some(PopupRow::Rule)
+            ),
+            "a rule sets the section apart"
+        );
+        let tail: Vec<&str> = menu
+            .popup
+            .rows
+            .iter()
+            .skip(header + 1)
+            .filter_map(|r| match r {
+                PopupRow::Entry { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tail, ["Copy name", "Copy node id", "Copy session ID"]);
+        let mut bare = paneless_row();
+        bare.node = None;
+        bare.harness_session_id = None;
+        let menu = build_row_menu(&bare, test_anchor());
+        assert!(offers(&menu, "Copy name"));
+        assert!(!offers(&menu, "Copy node id"));
+        assert!(!offers(&menu, "Copy session ID"));
     }
 
     #[test]
@@ -1002,20 +1078,9 @@ pub(super) async fn execute_row_menu_action(
             return Ok(());
         }
         (MenuTarget::Tab(tid), MenuAction::TabClose) => {
-            let Some((_, _, tab)) = view.find_tab(tid) else {
-                view.set_notice("tab is no longer here".into());
-                return Ok(());
-            };
-            // A confirm owns the bottom row; a too-short terminal refuses
-            // rather than arm an invisible prompt (same gate as stop/remove).
-            if view.term.0 < MIN_ROWS_FOR_STATUS {
-                view.set_notice("terminal too short for the confirm prompt".into());
-                return Ok(());
-            }
-            view.open_confirm(ConfirmAction {
-                action: ConfirmKind::CloseTab { tab: tid },
-                label: tab.name.clone(),
-            });
+            // The strip's two faces arm the SAME confirm through the same
+            // helper in confirm.rs: resolve, gate, arm.
+            arm_tab_close_confirm(view, tid);
             return Ok(());
         }
         // A menu is built for exactly one target kind, so a crossed pair can only
@@ -1242,6 +1307,48 @@ pub(super) async fn execute_row_menu_action(
                 None => view.set_notice("this row has no session id to pin".into()),
             }
         }
+        MenuAction::ShowInWorkspace => {
+            // (v135) The picked workspace gains a display reference;
+            // the row keeps its canonical squad. The picker carries the row's
+            // reach_key; the commit sends GuestAgent. The picker re-reads the
+            // destination list at open (recomputed at execute, like the move).
+            if !wire_version::server_has_guests(view.server_proto) {
+                server_skew::offer_server_restart(view, "show a row in another workspace");
+                return Ok(());
+            }
+            let dsts = view.move_dst_squads(a.squad);
+            if dsts.is_empty() {
+                view.set_notice("no other workspace to show it in".into());
+            } else {
+                view.open_move_pick(MoveSrc::Guest { key: a.reach_key() }, dsts);
+            }
+        }
+        MenuAction::UnguestHere => {
+            // (v135) Drop the guest ref from the section the menu
+            // was opened on: the viewed workspace when it holds the guest,
+            // else the row's first. The canonical row is untouched.
+            if !wire_version::server_has_guests(view.server_proto) {
+                server_skew::offer_server_restart(view, "stop showing a row here");
+                return Ok(());
+            }
+            let squad = if a.guest_of.contains(&view.layout.active_squad) {
+                view.layout.active_squad
+            } else {
+                a.guest_of
+                    .first()
+                    .copied()
+                    .expect("menu built only on a guested row")
+            };
+            write_msg(
+                sock_w,
+                &ClientMsg::Command(Command::UnguestAgent {
+                    key: a.reach_key(),
+                    squad,
+                }),
+            )
+            .await
+            .map_err(|e| format!("unguest send failed: {e}"))?;
+        }
         MenuAction::Focus => match (a.pane_id, a.remote.clone()) {
             (Some(pid), _) => write_msg(sock_w, &ClientMsg::Command(Command::FocusPane(pid)))
                 .await
@@ -1273,6 +1380,11 @@ pub(super) async fn execute_row_menu_action(
         MenuAction::CopySessionId => match a.harness_session_id.clone() {
             Some(sid) => super::feed_detail::copy_value(view, sid),
             None => view.set_notice("this row has no session id yet".into()),
+        },
+        MenuAction::CopyName => super::feed_detail::copy_value(view, a.name.clone()),
+        MenuAction::CopyNodeId => match a.node.clone().filter(|n| !n.is_empty()) {
+            Some(node) => super::feed_detail::copy_value(view, node),
+            None => view.set_notice("this row has no node id yet".into()),
         },
         MenuAction::ReleaseHold => {
             // The by-session release command (mail_hold.rs `--release`): the
@@ -1374,10 +1486,9 @@ pub(super) async fn execute_row_menu_action(
             });
         }
         MenuAction::Peek => {
-            let idx = view
-                .display_rows()
-                .iter()
-                .position(|r| matches!(r, DisplayRow::Agent(x) if target.matches(x)));
+            let idx = view.display_rows().iter().position(
+                |r| matches!(r, DisplayRow::Agent(x) | DisplayRow::Guest(x) if target.matches(x)),
+            );
             match idx {
                 Some(idx) => {
                     fetch_peek(view, idx, a.name.clone(), sock_w).await?;
@@ -1455,7 +1566,9 @@ pub(super) async fn execute_row_menu_action(
             view.row_slot = view
                 .display_rows()
                 .iter()
-                .position(|r| matches!(r, DisplayRow::Agent(row) if row.name == a.name));
+                .position(|r| {
+                    matches!(r, DisplayRow::Agent(row) | DisplayRow::Guest(row) if row.name == a.name)
+                });
             // The confirm pref arms the overlay; the default (off)
             // dispatches the SAME command the confirm would commit, so the two
             // paths cannot disagree about what a gesture sends. The
@@ -1785,6 +1898,29 @@ impl View {
             });
             menu.actions.push(MenuAction::MoveToWorkspace);
         }
+        // (v135) The guest commands. Show in workspace opens the same
+        // workspace picker the move entry uses, but nothing moves: the picked
+        // workspace gains a display reference and the row keeps its home.
+        // Stop showing here removes the reference from the section the menu
+        // was opened on. Each appends only when it can act.
+        if a.remote.is_none() && !self.move_dst_squads(a.squad).is_empty() {
+            menu.popup.rows.push(PopupRow::Entry {
+                glyph: "\u{2295}".into(),
+                label: "Show in workspace".into(),
+                hint: String::new(),
+                enabled: true,
+            });
+            menu.actions.push(MenuAction::ShowInWorkspace);
+        }
+        if !a.guest_of.is_empty() {
+            menu.popup.rows.push(PopupRow::Entry {
+                glyph: "\u{2298}".into(),
+                label: "Stop showing here".into(),
+                hint: String::new(),
+                enabled: true,
+            });
+            menu.actions.push(MenuAction::UnguestHere);
+        }
         menu
     }
 
@@ -1851,9 +1987,12 @@ impl View {
         let pick = match self.display_rows().get(i) {
             // A card's detail and metrics lines are the agent row's own
             // span, so the menu opens from any line of the card.
-            Some(DisplayRow::Agent(a) | DisplayRow::CardDetail(a) | DisplayRow::CardMetrics(a)) => {
-                Some(Pick::Menu(Box::new(self.agent_menu(a, anchor))))
-            }
+            Some(
+                DisplayRow::Agent(a)
+                | DisplayRow::Guest(a)
+                | DisplayRow::CardDetail(a)
+                | DisplayRow::CardMetrics(a),
+            ) => Some(Pick::Menu(Box::new(self.agent_menu(a, anchor)))),
             Some(DisplayRow::Sel(row)) if row.tab.is_none() => self
                 .squad_section(row.squad)
                 .map(|(key, label)| Pick::Section(key, label, Some(row.squad))),

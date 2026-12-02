@@ -97,7 +97,10 @@ pub fn parse_transcript_entries(line: &str) -> Vec<TranscriptEntry> {
 
 /// Read and parse a JSONL transcript.
 pub fn read_transcript(path: &Path) -> Result<Vec<TranscriptEntry>, std::io::Error> {
-    let content = std::fs::read_to_string(path)?;
+    parse_transcript_text(&std::fs::read_to_string(path)?)
+}
+
+fn parse_transcript_text(content: &str) -> Result<Vec<TranscriptEntry>, std::io::Error> {
     if content.trim().is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -113,6 +116,33 @@ pub fn read_transcript(path: &Path) -> Result<Vec<TranscriptEntry>, std::io::Err
         })?;
     }
     Ok(content.lines().flat_map(parse_transcript_entries).collect())
+}
+
+/// Bytes of transcript tail the resume classifier reads. Only the newest calls
+/// can still be in flight, so the head of a large transcript is never parsed.
+pub const TAIL_WINDOW_BYTES: u64 = 512 * 1024;
+
+/// Read and parse the last `window` bytes of a JSONL transcript. A window that
+/// starts mid-line drops that partial first line; a whole-file window behaves
+/// like `read_transcript`.
+pub fn read_transcript_tail(
+    path: &Path,
+    window: u64,
+) -> Result<Vec<TranscriptEntry>, std::io::Error> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(window);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let body = match (start > 0, text.find('\n')) {
+        (true, Some(i)) => &text[i + 1..],
+        (true, None) => "",
+        (false, _) => &text[..],
+    };
+    parse_transcript_text(body)
 }
 
 /// Classify tool calls by pairing each recorded `tool_use` with a later result.
@@ -254,60 +284,5 @@ pub fn discover_transcript_in(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tool_use(id: &str, name: &str) -> TranscriptEntry {
-        TranscriptEntry::AssistantToolUse {
-            id: id.to_string(),
-            name: name.to_string(),
-            at: None,
-        }
-    }
-
-    fn result(id: &str) -> TranscriptEntry {
-        TranscriptEntry::ToolResult {
-            tool_use_id: id.to_string(),
-        }
-    }
-
-    #[test]
-    fn unanswered_tool_is_unknown_and_names_tool() {
-        let outcome = classify_interrupted(&[tool_use("tool-1", "Bash")]);
-        assert_eq!(
-            outcome,
-            InterruptedCallOutcome::Unknown {
-                name: "Bash".to_string()
-            }
-        );
-        let paragraph = resume_paragraph(&outcome).expect("unknown has guidance");
-        assert!(paragraph.contains("`Bash`"));
-        assert!(paragraph.contains("first verify external state or ask the user"));
-        assert!(paragraph.contains("Do not retry blindly."));
-    }
-
-    #[test]
-    fn answered_tools_are_retry_safe() {
-        let outcome = classify_interrupted(&[tool_use("tool-1", "Bash"), result("tool-1")]);
-        assert_eq!(outcome, InterruptedCallOutcome::NothingInFlight);
-        assert_eq!(
-            resume_paragraph(&outcome).as_deref(),
-            Some("No tool call was left in flight; resuming this unit is retry-safe.")
-        );
-    }
-
-    #[test]
-    fn malformed_transcript_is_not_treated_as_retry_safe() {
-        let path = std::env::temp_dir().join(format!(
-            "fno-interrupt-malformed-{}-{}.jsonl",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::write(&path, "not-json\n").unwrap();
-        assert!(read_transcript(&path).is_err());
-        std::fs::remove_file(path).ok();
-    }
-}
+#[path = "interrupt_classify_tests.rs"]
+mod tests;
