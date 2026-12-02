@@ -713,18 +713,25 @@ mod tests {
         let mut scanned_calls = 0usize;
         for file in &files {
             let text = std::fs::read_to_string(file).expect("read source file");
+            let file_name = file.file_name().unwrap().to_string_lossy();
             // Production code only: truncate at the first `#[cfg(test)]` that
             // gates a test MODULE. Tests live at the bottom by Rust convention,
             // so test fixtures like `.emit("tick")` are excluded. An item-level
             // `#[cfg(test)]` higher up (a test seam const or fn) is not a
             // boundary: truncating there would hide every production emit
             // after it, which is exactly what backlog_share.rs's
-            // `route_to_primary` seam did to this scan.
-            let prod = match test_module_boundary(&text) {
-                Some(i) => &text[..i],
-                None => &text[..],
+            // `route_to_primary` seam did to this scan. A test-sibling module
+            // carries no boundary marker in its own file: it is cfg(test)
+            // through its parent's #[path] decl, so it holds no production
+            // line at all.
+            let prod = if file_name.ends_with("_tests.rs") {
+                ""
+            } else {
+                match test_module_boundary(&text) {
+                    Some(i) => &text[..i],
+                    None => &text[..],
+                }
             };
-            let file_name = file.file_name().unwrap().to_string_lossy();
             for (kind, line) in scan_emit_kinds(prod) {
                 scanned_calls += 1;
                 production_kinds.insert(kind.clone());
