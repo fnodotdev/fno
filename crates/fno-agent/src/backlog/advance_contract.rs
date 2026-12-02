@@ -333,7 +333,6 @@ mod tests {
     use super::*;
     use crate::claims::{test_env_lock, AcquireOpts, AcquireOutcome, ClaimState, EnvVarGuard};
     use crate::paths::HOME_ENV;
-    use std::time::Duration;
 
     /// Pin claims, agents home and the events journal into one temp sandbox.
     /// Guards are declared before the lock so the env restores while the env
@@ -361,21 +360,22 @@ mod tests {
         (s, dir)
     }
 
-    /// Arm a sentinel that has already expired, and prove the fixture did.
+    /// Hand-write an already-expired sentinel and prove it reads Stale.
+    /// `acquire` validates TTL range (60s..24h), so a real acquire cannot
+    /// arm a past window; the record parses through the store's own
+    /// validator (schema_version 1, positive pid, TTL in the past).
     fn arm_expired_sentinel(id: &str) {
-        let o = AcquireOpts {
-            ttl_ms: Some(1),
-            ..Default::default()
-        };
-        match crate::claims::acquire(
-            &format!("reconcile:{id}"),
-            &format!("reconcile-pending:{id}"),
-            o,
-        ) {
-            AcquireOutcome::Acquired(_) => {}
-            other => panic!("fixture sentinel acquire failed: {other:?}"),
+        let path = crate::claims::claim_path(&format!("reconcile:{id}"), None).unwrap();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(25));
+        let text = format!(
+            "schema_version: 1\nkey: reconcile:{id}\nholder: reconcile-pending:{id}\n\
+             acquired_at: 1000000000000\npid: {}\nhost: sentinel-test-host\n\
+             expires_at: 1000000006000\n",
+            std::process::id()
+        );
+        std::fs::write(&path, text).unwrap();
         assert_eq!(
             crate::claims::status(&format!("reconcile:{id}"), None).0,
             ClaimState::Stale,
