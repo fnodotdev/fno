@@ -420,4 +420,4 @@ pub(crate) fn thread_ask(
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)] // asserts index fixed-size fake replies
 #[path = "opencode_permission_tests.rs"]
-mod tests;
+pub(crate) mod tests;

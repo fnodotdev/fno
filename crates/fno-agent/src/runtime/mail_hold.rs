@@ -1254,4 +1254,4 @@ pub fn run_mail_hold(args: &[String]) -> i32 {
 
 #[cfg(test)]
 #[path = "mail_hold_tests.rs"]
-mod tests;
+pub(crate) mod tests;

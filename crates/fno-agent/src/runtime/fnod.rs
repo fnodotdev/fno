@@ -328,4 +328,4 @@ pub(crate) fn tail(text: &str, max: usize) -> &str {
 
 #[cfg(test)]
 #[path = "fnod_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -340,4 +340,4 @@ impl Probes for RealProbes {
 
 #[cfg(test)]
 #[path = "mod_fake_tests.rs"]
-mod fake;
+pub(super) mod fake;

@@ -307,7 +307,7 @@ pub(crate) fn read_thread(daemon_dir: &Path, short: &str) -> Result<String, Stri
 /// against bytes on a real socket. It never touches a live session.
 #[cfg(test)]
 #[path = "thread_dialog_fake_tests.rs"]
-mod fake;
+pub(crate) mod fake;
 
 #[cfg(test)]
 #[path = "thread_dialog_tests.rs"]

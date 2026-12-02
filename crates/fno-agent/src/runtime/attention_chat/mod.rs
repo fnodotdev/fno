@@ -726,7 +726,7 @@ fn save(path: &Path, state: &ChatState) {
 
 #[cfg(test)]
 #[path = "mod_testkit_tests.rs"]
-mod testkit;
+pub(crate) mod testkit;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]

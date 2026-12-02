@@ -53,6 +53,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
     echo "self-test: the canary caller must fail" >&2
     exit 1
   fi
+  rm "$tmp/crates/x/src/b.rs"
   printf 'fn t() { let _ = attach_for_frames(V, r, &req); }\n' > "$tmp/crates/x/src/b_tests.rs"
   scan "$tmp" >/dev/null || { echo "self-test: a test sibling must pass" >&2; exit 1; }
   echo "check-control-sock-writers: self-test ok"

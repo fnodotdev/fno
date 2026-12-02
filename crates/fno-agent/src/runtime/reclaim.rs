@@ -1584,4 +1584,4 @@ fn run_reclaim_lanes(
 
 #[cfg(test)]
 #[path = "reclaim_tests.rs"]
-mod tests;
+pub(crate) mod tests;

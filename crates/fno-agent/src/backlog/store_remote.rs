@@ -740,7 +740,7 @@ pub fn share_backlog() -> Result<Option<Remote>, String> {
 
 #[cfg(test)]
 #[path = "store_remote_test_primary_tests.rs"]
-mod test_primary;
+pub(crate) mod test_primary;
 
 #[cfg(test)]
 #[path = "store_remote_tests.rs"]
