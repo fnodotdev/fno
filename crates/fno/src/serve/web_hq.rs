@@ -872,6 +872,7 @@ mod tests {
         board.record(
             Err("no fleet".into()),
             Err("q".into()),
+            None,
             &Inputs::default(),
             1,
             &[],
@@ -889,6 +890,7 @@ mod tests {
         board.record(
             Err("no fleet".into()),
             Err("q".into()),
+            None,
             &Inputs::default(),
             2,
             &[],
