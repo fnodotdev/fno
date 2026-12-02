@@ -453,7 +453,10 @@ fn an_upsert_over_a_seeded_row_keeps_the_seed_and_substrate() {
     let fresh = fixture_entry("2026-12-02T20:30:00Z");
     upsert_adopted_row(&path, fresh).unwrap();
     let reg = crate::state::load_registry(&path).unwrap();
-    let row = &reg.entries[0];
+    let row = reg
+        .entries
+        .first()
+        .expect("the born row survives the upsert");
     assert_eq!(
         row.spawn_payload.as_deref(),
         Some("/fno:target x-4f5b - load verify-footnotes"),
@@ -473,7 +476,8 @@ fn an_upsert_over_a_seedless_row_stays_seedless() {
     upsert_adopted_row(&path, fresh).unwrap();
     let reg = crate::state::load_registry(&path).unwrap();
     assert_eq!(
-        reg.entries[0].spawn_payload, None,
+        reg.entries.first().and_then(|r| r.spawn_payload.as_deref()),
+        None,
         "the refresh mint owns the field when the birth recorded none"
     );
 }
