@@ -340,6 +340,62 @@ pub fn gather_team() -> Value {
     gather_team_at(std::env::current_dir().ok().as_deref())
 }
 
+/// Per-scope beat age in seconds, the same fold the wake arm reads
+/// (`previous_beat_with_source` over the team's journals), so the board's
+/// stale read and the ladder answer from one source. An unreadable fold
+/// degrades to an empty map: the role rows keep their stored status word
+/// and `stale` stays false - a degraded read never invents stale.
+pub(crate) fn beat_ages_at(cwd: Option<&Path>) -> std::collections::BTreeMap<String, i64> {
+    let anchor = cwd.unwrap_or_else(|| Path::new("."));
+    let home = crate::paths::AgentsHome::from_env();
+    let registry = home.registry_json();
+    let Ok(teams) = crate::territory::live_teams(&registry) else {
+        return std::collections::BTreeMap::new();
+    };
+    let workspace_roots = crate::territory::workspace_paths(anchor);
+    let now = chrono::Utc::now().timestamp();
+    let mut out = std::collections::BTreeMap::new();
+    for team in &teams {
+        let workspace_root = crate::runtime::lead_wake::scope_members(&team.scope)
+            .next()
+            .and_then(|key| workspace_roots.get(key))
+            .map(|root| Path::new(root.as_str()));
+        let beat = crate::lead_history::previous_beat_with_source(
+            &crate::runtime::lead_wake::team_beat_journals(&home, &registry, team, workspace_root),
+            &team.scope,
+            team.holder_session.as_deref(),
+            false,
+        )
+        .ok();
+        if let Some(ts) = beat
+            .as_ref()
+            .and_then(|b| b.row.as_ref())
+            .and_then(|r| r.get("ts"))
+            .and_then(Value::as_str)
+            .and_then(crate::tick_ledger::parse_rfc3339_unix)
+        {
+            out.insert(team.scope.clone(), now - ts);
+        }
+    }
+    out
+}
+
+/// The served stale verdict for one role: past two check-in intervals the
+/// role's beat has stopped - the same threshold the wake ladder escalates
+/// at (lead_wake.rs `second_line`), so the board and the escalation agree
+/// on "stopped" (D1054: computed at read time, nothing stored). No beat
+/// journaled is neither stale nor aged: nothing has been missed.
+pub(crate) fn stale_verdict(
+    now: i64,
+    beat_ts: Option<i64>,
+    interval_secs: i64,
+) -> (bool, Option<i64>) {
+    match beat_ts {
+        Some(ts) => (now - ts > 2 * interval_secs, Some(now - ts)),
+        None => (false, None),
+    }
+}
+
 /// The same gather anchored at an explicit cwd, for in-process callers whose
 /// config root is not the process cwd. `None` is what a failed
 /// `current_dir` meant before this split: no anchor.
@@ -374,6 +430,11 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
     let by_id = graph_index_at(cwd, &epic_ids);
     let past_by_scope =
         past_leads_by_scope(&crate::paths::AgentsHome::from_env().team_names_json());
+    // The served stale read: one beat fold per gather, the same journals
+    // the wake arm reads, the ladder's own two-interval threshold.
+    let checkin = crate::lead_verdict_inputs::checkin_interval_secs(cwd.unwrap_or(Path::new(".")));
+    let beat_ages = beat_ages_at(cwd);
+    let now = chrono::Utc::now().timestamp();
     let mut roles: Vec<Value> = Vec::new();
     let mut held: Vec<String> = Vec::new();
     for row in &live {
@@ -401,10 +462,16 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
         entry.insert("agree".into(), json!(agree));
         entry.insert("reason".into(), json!(reason));
         entry.extend(manifest_limb(scope, row));
+        let (stale, beat_age) = match scope.and_then(|s| beat_ages.get(s)) {
+            Some(&age) => stale_verdict(now, Some(now - age), checkin),
+            None => (false, None),
+        };
         let past = scope
             .and_then(|s| past_by_scope.get(crate::territory::canonical_scope(s).as_str()))
             .map(|list| filter_current_holder(list, &row.name));
         entry.insert("past_leads".into(), past.unwrap_or_default().into());
+        entry.insert("stale".into(), json!(stale));
+        entry.insert("beat_age_s".into(), json!(beat_age));
         roles.push(Value::Object(entry));
         if let Some(s) = scope.filter(|s| !s.trim().is_empty()) {
             held.push(s.to_string());
@@ -653,13 +720,18 @@ fn fmt_row(e: &Value) -> String {
     } else {
         String::new()
     };
+    let status_cell = if truthy(e.get("stale")) {
+        "stale".to_string()
+    } else {
+        py_str(e.get("status"))
+    };
     format!(
         "{:<16} {:<5} {:<20} {:<16} {:<14} {:<20} {:<4} {:<8}{reason}",
         py_str(e.get("scope")),
         py_str(e.get("level")),
         py_str(e.get("holder")),
         py_str(e.get("grantor")),
-        py_str(e.get("status")),
+        status_cell,
         past_cell(e),
         agree,
         py_str(e.get("role_source")),
