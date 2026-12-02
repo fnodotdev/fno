@@ -57,3 +57,7 @@ Docs: fno-web#<n>
 ```
 
 When a user-surface PR carries no such line, the merge door holds docs_line_missing. The line must name a doc: a PR ref such as `fno-web#<n>`, a URL, or a file path. A value like `Docs: owed` names no doc and counts as missing. The escape is `Docs: none, <reason>` with a reason. A held merge is not an escalation. Add the line and re-run the merge command.
+
+## Merging the paired PR
+
+The paired PR merges through the merge door, never by hand. Run `fno do pr merge <n>` with the fno-web checkout as the working directory. Do not read the checks with jq first. A commit status row carries its result in `state` and has no `conclusion` key. A jq read of `conclusion` reports every status green, a failed one included. The door reads both keys and fails closed.

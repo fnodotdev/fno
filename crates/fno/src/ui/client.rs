@@ -1142,7 +1142,9 @@ use meter::spawn_meter_sampler;
 
 mod confirm;
 
-pub(crate) use confirm::{remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX};
+pub(crate) use confirm::{
+    arm_tab_close_confirm, remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX,
+};
 
 // The needs overlay's projection + render, moved out of this file (file
 // budget); the feed overlay answers its own question from its own module and
@@ -1304,6 +1306,11 @@ enum MoveSrc {
     Folder {
         squad: u64,
         folders: Vec<String>,
+    },
+    /// (v135) The guest picker's payload: the row's `reach_key()`.
+    /// The picked squad rides the commit; nothing moves.
+    Guest {
+        key: String,
     },
 }
 
@@ -2359,6 +2366,11 @@ impl View {
             // shared with the navigator's goto so a click and a keyboard jump
             // never diverge on what an agent's action is.
             DisplayRow::Agent(a) => Some(agent_hit(a, self.layout.active_squad)),
+            // (v135) A guest row maps to the SAME canonical pane the
+            // Agent arm reaches: focus for a pane-hosted row, attach for a
+            // paneless one, revival for an exited resumable one. The display
+            // ref adds a second door to the one pane, never a second pane.
+            DisplayRow::Guest(a) => Some(agent_hit(a, self.layout.active_squad)),
             // A `~` header cycles its own view state, exactly like a squad
             // name row: inert to the selector, clickable.
             // The pinned Needs input header has no fold state: a click closes it.
@@ -3576,6 +3588,9 @@ async fn attach_and_run(
         org_board::maybe_kick(&mut view, &org_tx);
         messages_view::maybe_kick(&mut view, &messages_tx);
         bell::maybe_kick(&mut view, &bell_tx);
+        // Busy mode shows the decisions side panel: the gate runs beside
+        // the kick, every frame.
+        bell::apply_busy_gate(&mut view);
         // a queued board write command runs off the UI loop too.
         if let Some(action) = view
             .backlog_board

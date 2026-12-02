@@ -74,6 +74,18 @@ impl View {
                 hit: Some(TabHit::Tab(t.id)),
                 role: SpanRole::Tab,
             });
+            // The close glyph: the row menu's own entry leads with this mark
+            // ("✕ Close"), so the strip speaks the menu's vocabulary. Its own
+            // span, never part of the label: a click on it must arm the close
+            // confirm, not select the tab, and the hit carries the same stable
+            // id the label carries so the confirm can never retarget.
+            spans.push(TabSpan {
+                text: " ✕".to_string(),
+                flags: cell_flags::DIM,
+                fg: Color::Default,
+                hit: Some(TabHit::Close(t.id)),
+                role: SpanRole::TabClose,
+            });
         }
         spans.push(TabSpan {
             text: " + ".to_string(),
@@ -117,30 +129,53 @@ impl View {
             return full;
         };
         let (plus, label) = (plus.clone(), full[0].clone());
-        let tabs: Vec<TabSpan> = full[1..full.len() - 1].to_vec();
+        // A tab packs as ONE group: its label plus its trailing close glyph. A
+        // label whose close did not fit would read as a tab you cannot close,
+        // and every count, anchor and counter hit below speaks in tabs, not
+        // spans - the group index IS the tab index. The middle run opens with
+        // the squad label, which the scroll region pins beside the wordmark:
+        // it never packs, never counts, and still paints.
+        let mut middle = full
+            .iter()
+            .skip(1)
+            .take(full.len().saturating_sub(2))
+            .cloned();
+        let squad_span = middle.next().filter(|s| s.role == SpanRole::Squad);
+        let mut groups: Vec<(TabSpan, Option<TabSpan>)> = Vec::new();
+        while let Some(s) = middle.next() {
+            if s.role != SpanRole::Tab {
+                continue;
+            }
+            let close = middle.next().filter(|c| c.role == SpanRole::TabClose);
+            groups.push((s, close));
+        }
+        let group_w = |g: &(TabSpan, Option<TabSpan>)| {
+            span_w(&g.0) + g.1.as_ref().map(|c| span_w(c)).unwrap_or(0)
+        };
         let avail = width
             .saturating_sub(span_w(&label))
-            .saturating_sub(span_w(&plus));
+            .saturating_sub(span_w(&plus))
+            .saturating_sub(squad_span.as_ref().map(|s| span_w(s)).unwrap_or(0));
         // `‹12 ` / ` 12›`: two glyph columns plus the count's digits.
         let marker_w = |n: usize| n.to_string().chars().count() + 2;
         // Pack forward from `start`, always reserving room for the counter that
-        // will be needed at each edge, and return one past the last span that
+        // will be needed at each edge, and return one past the last group that
         // fits. Reserving inside the loop (not after it) is what keeps the right
         // counter from being the thing that overflows the strip.
         let fit_end = |start: usize| -> usize {
             let mut used = if start > 0 { marker_w(start) } else { 0 };
             let mut end = start;
-            while end < tabs.len() {
-                let rest_after = tabs.len() - end - 1;
+            while let Some(g) = groups.get(end) {
+                let rest_after = groups.len() - end - 1;
                 let reserve = if rest_after > 0 {
                     marker_w(rest_after)
                 } else {
                     0
                 };
-                if used + span_w(&tabs[end]) + reserve > avail {
+                if used + group_w(g) + reserve > avail {
                     break;
                 }
-                used += span_w(&tabs[end]);
+                used += group_w(g);
                 end += 1;
             }
             end
@@ -152,19 +187,20 @@ impl View {
             .find(|s| s.id == self.layout.active_squad)
             .map(|s| s.active_tab)
             .unwrap_or(0)
-            .min(tabs.len().saturating_sub(1));
+            .min(groups.len().saturating_sub(1));
         // The smallest window that still contains the active tab AND one tab of
         // lookahead past it. Minimal scrolling means stepping back with
         // `prefix+p` does not yank a strip that already showed the target; the
         // lookahead means stepping forward with `prefix+n` slides the strip by
         // one instead of jumping it on every single press.
-        let target = (active + 1).min(tabs.len().saturating_sub(1));
+        let target = (active + 1).min(groups.len().saturating_sub(1));
         let mut start = 0usize;
         while start < active && fit_end(start) <= target {
             start += 1;
         }
-        let end = fit_end(start).max(start + 1).min(tabs.len());
+        let end = fit_end(start).max(start + 1).min(groups.len());
         let mut out = vec![label];
+        out.extend(squad_span);
         if start > 0 {
             out.push(TabSpan {
                 text: format!("\u{2039}{start} "),
@@ -172,18 +208,27 @@ impl View {
                 fg: Color::Default,
                 // Clicking the counter selects the nearest tab it is hiding, so
                 // the strip walks toward the hidden end one click at a time.
-                hit: tabs[start - 1].hit,
+                // The carrier is always a label's hit, never a close glyph's: a
+                // walk-back click must never close a tab.
+                hit: groups.get(start - 1).and_then(|g| g.0.hit),
                 role: SpanRole::OverflowLeft(start),
             });
         }
-        out.extend(tabs[start..end].iter().cloned());
-        if end < tabs.len() {
+        if let Some(window) = groups.get(start..end) {
+            for g in window {
+                out.push(g.0.clone());
+                if let Some(c) = &g.1 {
+                    out.push(c.clone());
+                }
+            }
+        }
+        if end < groups.len() {
             out.push(TabSpan {
-                text: format!(" {}\u{203a}", tabs.len() - end),
+                text: format!(" {}\u{203a}", groups.len() - end),
                 flags: cell_flags::DIM,
                 fg: Color::Default,
-                hit: tabs[end].hit,
-                role: SpanRole::OverflowRight(tabs.len() - end),
+                hit: groups.get(end).and_then(|g| g.0.hit),
+                role: SpanRole::OverflowRight(groups.len() - end),
             });
         }
         out.push(plus);

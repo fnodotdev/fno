@@ -196,6 +196,7 @@ fn new_core(
         client_count: client_count_tx,
         seen: HashSet::new(),
         attached: HashMap::new(),
+        guests: HashMap::new(),
         worker_pane: HashMap::new(),
         worker_session_pane: HashMap::new(),
         held_workers: HashMap::new(),

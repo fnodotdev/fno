@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "fno"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "axum",
  "blake3",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "fno-mail"
-version = "0.1.1"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "serde",

@@ -84,6 +84,13 @@
      }
     },
     {
+     "name": "allow_rules",
+     "default": {
+      "default": true,
+      "roles": {}
+     }
+    },
+    {
      "name": "sandbox",
      "default": {
       "on_unavailable": "refuse"
@@ -982,6 +989,19 @@
     }
    ]
   },
+  "AllowRulesBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "default",
+     "default": true
+    },
+    {
+     "name": "roles",
+     "default": {}
+    }
+   ]
+  },
   "UserBlock": {
    "extra": "ignore",
    "fields": [
@@ -1300,6 +1320,10 @@
      "default": 2
     },
     {
+     "name": "min_reviewers",
+     "default": 1
+    },
+    {
      "name": "carry_interdiff_lines",
      "default": 100
     },
@@ -1364,6 +1388,10 @@
     },
     {
      "name": "invocations",
+     "default": null
+    },
+    {
+     "name": "context",
      "default": null
     }
    ]
@@ -3581,6 +3609,8 @@
   "user.timezone",
   "user.working_hours",
   "user.auto_approve_routine",
+  "allow_rules.default",
+  "allow_rules.roles",
   "join.sandbox",
   "sandbox.on_unavailable",
   "sandbox.provider",
@@ -3655,6 +3685,7 @@
   "review.github_approval_satisfies",
   "review.human",
   "review.max_rounds",
+ "review.min_reviewers",
   "review.carry_interdiff_lines",
   "review.invocation_ttl_minutes",
   "review.nonblocking_categories",
@@ -3947,6 +3978,7 @@
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
   "main_repair.auto_revert",
-  "main_repair.revert_after_minutes"
+  "main_repair.revert_after_minutes",
+  "debug"
  ]
 }

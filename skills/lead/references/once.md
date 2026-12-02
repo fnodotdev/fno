@@ -105,7 +105,7 @@ The spawn shape is the skill invocation itself: claude `/fno:target`, codex `$fn
 
 **Succession happens at spawn too, but it is explicit.** A lead stepping down that spawns a successor over its OWN scope must pass `--hand-off`. Without it, the spawn is refused and the caller keeps its role. With it, the vacate and stamp land in one registry write, so the scope is never doubly ruled and never briefly unruled. It has to happen while you still lead - a session that has already exited spawns nothing. A transferred successor can return the role with `fno agent hq promote --reclaim`, which uses the recorded grantor and creates no session. An attended shell can also move a role between two LIVE sessions without spawning anyone. Re-scope the incumbent first with `fno agent hq promote <incumbent> --scope <other territory>`, which frees the old scope in the same write. Then promote the newcomer over it. The order is the non-obvious half. Promoting the newcomer first is refused with the incumbent named and the same three remedies spelled out.
 
-Relocation is possible but is not a one-flag move: `fno mux layout apply` rebinds a bound live pane into a target tab with its PTY intact, and it requires a full template or spec plus that template's whole slot set, not a lone `--slot`. If you genuinely must join a mission workspace a superior already opened, read [mux-layout-templates](../../../docs/architecture/mux-layout-templates.md) and apply a real shape. Do it once at promotion before teammates exist, never mid-wave with an org arranged around you.
+Relocation is possible but is not a one-flag move. `fno mux layout apply` rebinds a bound live pane into a target tab with its PTY intact. It requires a full template or spec plus that template's whole slot set, not a lone `--slot`. If you genuinely must join a mission workspace a superior already opened, read [mux-layout-templates](https://github.com/fnodotdev/fno/blob/main/docs/architecture/mux-layout-templates.md) and apply a real shape. Do it once at promotion before teammates exist, never mid-wave with an org arranged around you.
 
 What a lead actually requires is a frontier-class model at high reasoning effort, in a session that can run many steps.
 How you spell that depends on your provider, so take the requirement and not this line's defaults.
@@ -117,7 +117,7 @@ There is a rot-proof abstraction for this: set the node's work-difficulty band w
 It is not a spawn-time flag; set it on the node before titling, and the grid fires at spawn when no model or provider is pinned.
 
 The band is an intrinsic property of the work (expected time, edge cases, unknowns), not a quality-tier hint about models.
-- **Substrate** defaults to `pane`, which works on every provider and is the right answer here. `thread` is the persistent continuation lane; the capability rows and refusals are maintained in `docs/architecture/thread-lanes.md`. The retired `bg` spelling refuses with a redirect to `thread`. `headless` is a one-shot and does **not** fit a multi-step lead, whatever the provider.
+- **Substrate** defaults to `pane`, which works on every provider and is the right answer here. `thread` is the persistent continuation lane. The capability rows and refusals are maintained in [thread-lanes.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/thread-lanes.md). The retired `bg` spelling refuses with a redirect to `thread`. `headless` is a one-shot and does **not** fit a multi-step lead, whatever the provider.
 
 **Authority for the worker you role.**
 `--yolo` means "full auto, no gates", and the *skill* surface translates it per provider: through `/fno:agent spawn` it maps to `--permission-mode bypassPermissions` on claude, while codex gets its literal bypass flag.
@@ -167,7 +167,7 @@ Make capture part of each tick. Run `fno inbox operator status`. Disposition eve
 
 A captured decision uses `chat_attested`, never `operator`. This is honest attribution, not a downgrade. The ack records the user's request. It does not grant authority to the agent.
 
-**Dispatch.** `fno agent spawn --name <n> "<payload>" --model <m> --as pane|thread|headless` starts a worker (the retired `bg` spelling refuses with a redirect to `thread`). A claude worker can also launch by its own `claude --bg` line: see [Launch a worker](../../agent/SKILL.md#launch-a-worker).
+**Dispatch.** `fno agent spawn --name <n> --model <m> --as pane|thread|headless "<payload>"` starts a worker (the retired `bg` spelling refuses with a redirect to `thread`). A claude worker can also launch by its own `claude --bg` line: see [Launch a worker](../../agent/SKILL.md#launch-a-worker).
 
 The payload decides what it does: free text is a verbatim **seed** (it opens a session, it does NOT build), a resolved node id is a **build**, a leading `/command` is **passthrough**, and `--handoff <doc>` hands an in-flight thread to a fresh context.
 `fno backlog advance --epic <id>` is the graph-driven fan-out and needs `config.auto_continue.enabled`.
@@ -438,7 +438,7 @@ read -r -d '' payload <<'CLAUSE' || true   # read -d '' exits 1 at EOF; absorb i
 Take node <id> through <phase command: /fno:think, /fno:blueprint, or /fno:target>.
 <minion clause - paste verbatim from references/minion-clause.md>
 CLAUSE
-fno agent spawn --name <node-name> "$payload" --substrate pane --at current --split <dir> --effort <e>
+fno agent spawn --name <node-name> --substrate pane --at current --split <dir> --effort <e> "$payload"
 ```
 
 - **Anchor to your own pane, do not aim at the workspace.** `--workspace <name> --split <dir>` splits that workspace's *focused* pane, and focus is shared mutable state: another client can move it between the moment you build the command and the moment the server runs it, landing your teammate in a different tab from you. `--at current` pins the new pane to the calling pane - yours - by resolving `FNO_PANE`, so the org accretes around the lead by construction rather than by hoping focus held. It is strict: if the anchor is gone or the split cannot fit, it refuses rather than minting a tab somewhere else, and the `--json` receipt reports the server-committed anchor and tab so you read where it actually landed. It requires `--split` and `--substrate pane`, and it only works from inside a mux pane.
@@ -550,7 +550,7 @@ A session with no role over the scope does not lead. It runs no check-in, spawns
 
 An empty org chart on a machine that shares its backlog means no role on this machine. Roles, the registry, mail and questions stay on one machine. A lead on another machine cannot grant a role here. The grant comes from a lead on this machine. Mail that lead, and never hand the user a grant line.
 
-If `fno backlog get <scope>` finds no node, this machine's backlog does not hold the scope. The steps to share it are in [a node on a second machine](../../../docs/architecture/multiplayer.md#a-node-on-a-second-machine).
+If `fno backlog get <scope>` finds no node, this machine's backlog does not hold the scope. The steps to share it are in [a node on a second machine](https://github.com/fnodotdev/fno/blob/main/docs/architecture/multiplayer.md#a-node-on-a-second-machine).
 
 ## Splits, conflicts, and a missing grant
 

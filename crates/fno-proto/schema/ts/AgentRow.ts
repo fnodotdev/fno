@@ -17,7 +17,15 @@ import type { ShellActivity } from "./ShellActivity";
  * (both `None`/`false` - a plain row). `squad` is the squad the row renders
  * under; `None` is the catch-all for rows whose cwd matches no squad.
  */
-export type AgentRow = { squad: number | null, name: string, 
+export type AgentRow = { squad: number | null, 
+/**
+ * (v135) The squads showing this row as a GUEST: a display
+ * reference rendered in a second workspace's sideline while `squad`
+ * stays the one canonical home. Membership never moves and a guest key
+ * is never a reap key. Empty (the default) serializes nothing, so an
+ * ungued row is byte-identical to today's wire.
+ */
+guest_of?: Array<number>, name: string, 
 /**
  * (v63) The harness axis, verbatim from the registry row
  * (`claude`, `codex`, ...). `None` for a bare pane. The lane-color
@@ -425,7 +433,7 @@ bindings?: Array<SessionBinding>,
  */
 project_root?: string | null, 
 /**
- * (v134) The PR's CI and review fact, composed by the serve's bounded
+ * (v136) The PR's CI and review fact, composed by the serve's bounded
  * pr-status sweep from the shared `fno do pr status` door. `None` = no
  * fact yet: no PR, a failed read, or gh absent. Never a fabricated
  * verdict. `#[serde(default)]` keeps a v133 reader wire-tolerant

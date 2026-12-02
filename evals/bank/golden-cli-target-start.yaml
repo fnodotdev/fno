@@ -4,7 +4,7 @@ id: golden-cli-target-start
 tier: capability
 grade:
   - kind: exit
-    command: "fno do target start 2>&1 | grep -Fq 'fno do target start <node'"
+    command: "fno do target start 2>&1 | tee \"${FNO_EVALS_PROBE_OUT:-/dev/null}\" | grep -Fq 'fno do target start <node'"
     expect: 0
 timeout_minutes: 5
 tags: [golden]

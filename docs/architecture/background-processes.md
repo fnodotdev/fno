@@ -80,6 +80,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `orphan_reap` | `daemon` | `fno-agent-daemon` | reaps confirmed orphaned test binaries, mux servers, and any lease-carrying process whose owner process died | 300 s |
 | `retire` | `daemon` | `fno-agent-daemon` | retires finished work | 300 s |
 | `machine_watch` | `daemon` | `fno-agent-daemon` | watches sustained machine footprint | 300 s |
+| `remote_control_watch` | `daemon` | `fno-agent-daemon` | journals Remote Control bridge-connection drops and regains on claude processes with the machine load at that moment | 60 s |
 | `claude_restart_watch` | `daemon` | `fno-agent-daemon` | revives claude thread workers whose job identity a Claude daemon restart moved, through boot revival's revive door | 120 s |
 | `arm_watch` | `daemon` | `fno-agent-daemon` | pages the operator when arms stay broken past the threshold | 300 s |
 | `lead_settle` | `daemon` | `fno-agent-daemon` | mails the owning lead when a covered PR settles green or its node closes | 300 s |
@@ -110,3 +111,5 @@ Every arm's report-freshness contract (source, bookmark, re-check, send-confirm,
 ## Stopping things safely
 
 A launchd agent is stopped by its uninstall command or `launchctl bootout`, never by killing the tick pid mid-phase. The next fire is already scheduled. The daemon is restarted, never killed, because workers survive a graceful restart. A keeper is never killed by hand while its child lives. A pty keeper kill ends the session. A store keeper ends by idle exit or `fno agent session restart`.
+
+To keep the daemon down for a window (a data dump, a switchover), run `fno agent restart --hold "<reason>"`. It writes `daemon.hold` in the agents home, then stops the daemon. While that file exists, `ensure_daemon` refuses to start one. The daemon binary also exits clean at boot. So no client command and no launchd relaunch revives it. The `--if-down` and `--if-drifted` gates stay quiet under a hold. `fno agent restart --release` removes the file and starts the daemon. A plain SIGTERM holds nothing: the next client command starts a new daemon in seconds.

@@ -472,8 +472,39 @@ fn fork(req: &Request, parent: &Value, scope: &str, cwd: &Path) -> Receipt {
              ({command}). {id} stays open with its own PR and plan.",
             born.id
         ),
-        next: Some(format!("fno do target start {} --no-merge", born.id)),
+        next: Some(fork_remedy(&born.id, parent_granted(cwd, &id))),
     }
+}
+
+/// The remedy line for a forked child. `--no-merge` stays unless the parent
+/// run holds a resolved merge grant, so a granted lead is not handed a refusal.
+fn fork_remedy(child: &str, parent_granted: bool) -> String {
+    if parent_granted {
+        format!("fno do target start {child}")
+    } else {
+        format!("fno do target start {child} --no-merge")
+    }
+}
+
+/// Whether the parent run's manifest records a resolved grant. fork() cannot
+/// see the parent's flags, so it reads the parent's own manifest. A refused
+/// or `--no-merge` parent records `approved: false`. A missing, unbound or
+/// unreadable manifest reads as not granted, so a child never merges on a guess.
+fn parent_granted(cwd: &Path, parent: &str) -> bool {
+    let Some(dir) = crate::paths::space_dir_opt(cwd) else {
+        return false;
+    };
+    let path = dir.join("worktrees").join(parent).join("target-state.md");
+    std::fs::read_to_string(path).is_ok_and(|text| manifest_grants(&text, parent))
+}
+
+/// The grant a manifest records for `parent`: bound to that node, approved,
+/// and not an explicit `--no-merge` carrier.
+fn manifest_grants(text: &str, parent: &str) -> bool {
+    let field = |key: &str| super::birth::scan_md_field(text, key);
+    field("graph_node_id").as_deref() == Some(parent)
+        && field("auto_merge_approved").as_deref() == Some("true")
+        && field("auto_merge_source").as_deref() != Some("flag-no-merge")
 }
 
 impl Receipt {
@@ -584,125 +615,5 @@ pub fn run(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(id: &str, extra: Value) -> Value {
-        let mut v = json!({"id": id, "status": "in_review"});
-        for (k, val) in extra.as_object().unwrap() {
-            v[k] = val.clone();
-        }
-        v
-    }
-
-    #[test]
-    fn follow_up_binding_reads_scope_delivery_and_adoption_proof() {
-        let rows = vec![
-            row(
-                "x-aaaa",
-                json!({"pr_number": 2868, "plan_path": "/p/plan.md"}),
-            ),
-            row("x-bbbb", json!({})),
-        ];
-        // Scope is the prose beside the node, modifiers and spellings dropped.
-        assert_eq!(
-            scope_of(
-                "beast mode x-aaaa watch-expiry recovery only",
-                "x-aaaa",
-                &rows
-            ),
-            Some("watch-expiry recovery only".into())
-        );
-        assert_eq!(scope_of("xaaaa", "x-aaaa", &rows), None);
-        assert_eq!(scope_of("L --no-merge x-aaaa \"\"", "x-aaaa", &rows), None);
-        // A modifier word inside the prose is scope, not a modifier.
-        assert_eq!(
-            scope_of("x-aaaa clean up roots", "x-aaaa", &rows),
-            Some("clean up roots".into())
-        );
-
-        // Delivered: a PR is bound and the node is not closed.
-        assert!(is_delivered(&rows[0]));
-        assert!(!is_delivered(&rows[1]));
-        assert!(!is_delivered(&row(
-            "x-d0ne",
-            json!({"pr_number": 1, "completed_at": "t"})
-        )));
-
-        // Adoption needs an OPEN PR whose head is this worktree's branch.
-        let open = PrFact {
-            state: "OPEN".into(),
-            head_ref: "feature/a".into(),
-        };
-        let merged = PrFact {
-            state: "MERGED".into(),
-            head_ref: "feature/a".into(),
-        };
-        assert!(adoption_proven(Some(&open), Some("feature/a")));
-        assert!(!adoption_proven(Some(&open), Some("feature/b")));
-        assert!(!adoption_proven(Some(&merged), Some("feature/a")));
-        assert!(!adoption_proven(None, Some("feature/a")));
-        assert!(!adoption_proven(Some(&open), None));
-
-        // Retry dedupe: same parent, source and normalized scope; a set-aside
-        // child or a different scope stays distinct.
-        let child = row(
-            "x-cccc",
-            json!({"parent": "x-aaaa", "source_node_id": "x-aaaa",
-            "details": "watch-expiry  recovery only"}),
-        );
-        assert!(is_follow_up_of(
-            &child,
-            "x-aaaa",
-            "watch-expiry recovery only"
-        ));
-        assert!(!is_follow_up_of(&child, "x-aaaa", "another scope"));
-        let shelved = row(
-            "x-dddd",
-            json!({"parent": "x-aaaa", "source_node_id": "x-aaaa",
-            "details": "watch-expiry recovery only", "superseded_by": "x-9"}),
-        );
-        assert!(!is_follow_up_of(
-            &shelved,
-            "x-aaaa",
-            "watch-expiry recovery only"
-        ));
-
-        // The child copies identity fields, never the parent's plan or PR.
-        let args = child_args(&rows[0], "watch-expiry recovery only");
-        assert_eq!(args.parent.as_deref(), Some("x-aaaa"));
-        assert_eq!(args.source_node.as_deref(), Some("x-aaaa"));
-        assert_eq!(args.details.as_deref(), Some("watch-expiry recovery only"));
-        assert!(args.title.starts_with("Follow-up to x-aaaa: "));
-        // A parent with no why still births its child, and a named why carries.
-        assert_eq!(args.why.as_deref(), Some("watch-expiry recovery only"));
-        let named = row("x-eeee", json!({"why": "keep the fleet busy"}));
-        assert_eq!(
-            child_args(&named, "some scope").why.as_deref(),
-            Some("keep the fleet busy")
-        );
-
-        // Source resolution: exactly one confirmed id, else no node.
-        let req = |input: &str| Request {
-            input: input.into(),
-            node: None,
-            plan_path: None,
-            phase: Phase::Init,
-            allow_in_review: false,
-        };
-        assert_eq!(
-            resolve_source(&req("x-aaaa more"), &rows).map(id_of),
-            Some("x-aaaa".into())
-        );
-        assert!(resolve_source(&req("x-aaaa x-bbbb"), &rows).is_none());
-        assert!(resolve_source(&req("fix the login bug"), &rows).is_none());
-
-        // Exit codes the hook reads.
-        let mut r = receipt("forked", "new_child", Some("x-aaaa"));
-        assert_eq!(r.exit_code(), 3);
-        r.verdict = "refused";
-        assert_eq!(r.exit_code(), 1);
-        r.verdict = "adopt";
-        assert_eq!(r.exit_code(), 0);
-    }
-}
+#[path = "target_binding_tests.rs"]
+mod tests;

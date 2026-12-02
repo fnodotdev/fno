@@ -314,6 +314,9 @@ enum Role {
     /// native in-process against the events journals. The tail passes
     /// through byte-verbatim, help included.
     ReviewPriorHead(Vec<OsString>),
+    /// `fno do review read <tail>`: serve the scoped diff and record the
+    /// session's receipt, native in-process.
+    ReviewRead(Vec<OsString>),
     /// `fno do review --help` (and the alias's): the native usage, printed
     /// here because no Python leg remains to list the five leaves.
     ReviewHelp,
@@ -533,7 +536,7 @@ enum Role {
     BoardRender(Vec<String>),
     /// `fno --help [--all]`: the root menu.
     RootHelp(bool),
-    /// `fno --version`: `fno <crate version>`.
+    /// `fno --version`: the same rev line `fno version` prints.
     RootVersion,
     /// A group menu (`fno config`, `fno do --help`, ...), already rendered.
     GroupHelp(String),
@@ -1153,6 +1156,17 @@ fn classify_plan_family(
     Some((&["plan-cli"], tail, None))
 }
 
+/// `fno do runbook <anything>`: the whole group rides the runbook-cli door,
+/// the receipt door a runbook spawn's agent runs every step through.
+fn classify_runbook_family(
+    args: &[OsString],
+) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+    if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "runbook" {
+        return None;
+    }
+    Some((&["runbook-cli"], args.get(2..)?.to_vec(), None))
+}
+
 /// `fno do phase <anything>` and the deprecated bare `fno phase <anything>`:
 /// the whole group claims (kill-check is the group's one command, and it
 /// strips its own name from the tail), so the bare spelling's leaf sits one
@@ -1293,6 +1307,18 @@ fn classify_review_prior_head(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(rest.to_vec())
 }
 
+/// `fno do review read <tail>`: the receipt command, claimed by the same
+/// literal three-token prefix as its siblings.
+fn classify_review_read(args: &[OsString]) -> Option<Vec<OsString>> {
+    let [root, group, action, rest @ ..] = args else {
+        return None;
+    };
+    if root.to_str()? != "do" || group.to_str()? != "review" || action.to_str()? != "read" {
+        return None;
+    }
+    Some(rest.to_vec())
+}
+
 /// `fno do review <tail>` and the root alias `fno review <tail>`: the
 /// assurance root claims native when the tail names no leaf. Only the FIRST
 /// tail token names a leaf (a leaf spelled later is a flag value, exactly as
@@ -1310,7 +1336,14 @@ fn classify_review_root(args: &[OsString]) -> Option<(bool, bool, Vec<OsString>)
         };
     if matches!(
         tail.first().and_then(|a| a.to_str()),
-        Some("classify" | "post-dispositions" | "invocations" | "resolve-level" | "prior-head")
+        Some(
+            "classify"
+                | "post-dispositions"
+                | "invocations"
+                | "resolve-level"
+                | "prior-head"
+                | "read"
+        )
     ) {
         return None;
     }
@@ -1595,6 +1628,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         .or_else(|| classify_state_family(args))
         .or_else(|| classify_phase_family(args))
         .or_else(|| classify_plan_family(args))
+        .or_else(|| classify_runbook_family(args))
         .or_else(|| classify_pr_stub_manifest(args))
         .or_else(|| classify_bare_stub_manifest(args))
     {
@@ -1617,6 +1651,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     if let Some(rest) = classify_review_prior_head(args) {
         return Role::ReviewPriorHead(rest);
+    }
+    if let Some(rest) = classify_review_read(args) {
+        return Role::ReviewRead(rest);
     }
     if let Some((alias, help, rest)) = classify_review_root(args) {
         if help {
@@ -1968,6 +2005,21 @@ fn main() {
     fno::legacy_env::adopt();
     fno::chokepoint_events::install();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno::debug_log::enabled() {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
+        fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
+    }
     // Under the sandbox pin no store exists to open: the loop's commands
     // forward as typed ops and the rest refuse, before any door runs.
     if let Some(code) = fno::sandbox_door::run(&args) {
@@ -2163,7 +2215,9 @@ fn run_root_role(role: Role, args: &[OsString]) -> ControlFlow<(), Role> {
             fno::cli_usage::exit(0);
         }
         Role::RootVersion => {
-            println!("fno {}", env!("CARGO_PKG_VERSION"));
+            // Parity with `fno version` and `fno-agent --version`: the bare
+            // flag answers the same rev-carrying line.
+            fno::version::print_version(false);
             fno::cli_usage::exit(0);
         }
         Role::GroupHelp(menu) => {
@@ -2598,6 +2652,7 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::ReviewPriorHead(rest) => fno::cli_usage::exit(fno::review_prior_head::run(&rest)),
+        Role::ReviewRead(rest) => fno::cli_usage::exit(fno::review_read::run(&rest)),
         Role::ReviewHelp => {
             println!(
                 "usage: fno do review [--assess-assurance] [--policy-size S] [--risk-surface X]"
@@ -2609,6 +2664,9 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             println!("  classify <args>                   the findings classifier");
             println!("  invocations <action>              parse, join, reserve, emit, settle");
             println!("  prior-head [--branch B] [--head H]  the prior reviewed head read");
+            println!(
+                "  read                              serve the round's diff, record a receipt"
+            );
             fno::cli_usage::exit(0)
         }
         Role::ReviewPolicyAssess(rest) => fno::cli_usage::exit(fno_agent_exec(
@@ -2982,6 +3040,10 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["do", "plan", "validate", "p.md"]), false),
             Role::TargetFamily(&["plan-cli"], os(&["validate", "p.md"]), None)
+        );
+        assert_eq!(
+            decide_role(&os(&["do", "runbook", "close", "r.jsonl"]), false),
+            Role::TargetFamily(&["runbook-cli"], os(&["close", "r.jsonl"]), None)
         );
         assert!(!matches!(
             decide_role(&os(&["plan", "validate", "p.md"]), false),

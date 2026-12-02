@@ -572,7 +572,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         .child(
             column("board-next")
                 .w(px(NEXT_W))
-                .flex_shrink()
+                .flex_shrink_1()
                 .min_w(px(NEXT_MIN_W))
                 .child(next_column(root)),
         )
@@ -615,6 +615,7 @@ mod tests {
         b.record(
             Ok(json!({ "machines": [] })),
             Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
             &Inputs::default(),
             1,
             &[],
@@ -637,6 +638,7 @@ mod tests {
         b.record(
             Ok(json!({ "machines": [] })),
             Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
             &inputs,
             1,
             &[],
@@ -650,6 +652,7 @@ mod tests {
         b.record(
             Err("org unreachable".into()),
             Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
             &Inputs::default(),
             1,
             &[],

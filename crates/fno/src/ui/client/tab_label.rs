@@ -96,6 +96,11 @@ pub(super) fn condense_to_width(spans: &mut Vec<TabSpan>, width: usize) {
         // counted. Its hit comes along: it is now the nearest hidden tab, and
         // the counter is what walks the strip back to it.
         let dropped = spans.remove(i);
+        // A label's close glyph goes with it: it marks the same hidden tab,
+        // and a counter inheriting it would close a tab on a walk-back click.
+        if matches!(spans.get(i), Some(s) if s.role == SpanRole::TabClose) {
+            spans.remove(i);
+        }
         match spans.get_mut(i) {
             Some(counter) if matches!(counter.role, SpanRole::OverflowRight(_)) => {
                 let SpanRole::OverflowRight(n) = counter.role else {
@@ -153,12 +158,19 @@ pub(super) enum SpanRole {
     OverflowRight(usize),
     /// The `+`: the only mouse route to a new tab.
     NewTab,
+    /// A tab's trailing close glyph. Its own role, never `Tab`: the condense
+    /// and counter walks read `Tab` to mean "a label I may shrink, drop or
+    /// count", and a close affordance must not be counted as a hidden tab.
+    TabClose,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum TabHit {
     Tab(TabId),
     NewTab,
+    /// The close glyph after one tab. Carries the same stable id the label
+    /// carries, so the confirm it arms can never retarget.
+    Close(TabId),
 }
 
 /// A named tab's visible label width in the tab bar / sideline;

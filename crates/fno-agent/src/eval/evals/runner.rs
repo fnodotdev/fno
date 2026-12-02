@@ -59,6 +59,141 @@ pub fn evals_enabled() -> bool {
     }
 }
 
+/// One evals run per machine: the run slot is an exclusive std file lock on
+/// `<history dir>/evals-gate/run.lock`, held for the process lifetime. A
+/// second run queues here instead of stacking its fixture git steps on the
+/// first's, which drove the gate machine to load 82-92 on 16 cores when the
+/// head and main runs overlapped. The kernel frees the slot when the holder
+/// dies, so no TTL applies.
+pub struct RunSlot {
+    /// The open fd IS the lock: the slot is held while this file stays open,
+    /// and the kernel releases it on close or process death. The field is
+    /// never read by name; that is the design.
+    #[allow(dead_code)]
+    file: std::fs::File,
+}
+
+pub(crate) fn run_slot_path() -> std::path::PathBuf {
+    let history = super::history_path();
+    history
+        .parent()
+        .map(|p| p.join("evals-gate"))
+        .unwrap_or_else(|| history.clone())
+        .join("run.lock")
+}
+
+fn slot_holder_pid(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .next()
+        .and_then(|l| l.trim().parse().ok())
+}
+
+/// Take the machine's evals run slot, queueing behind the holder if one
+/// lives. Held until the returned slot drops, at `run_command` scope.
+pub(crate) fn acquire_run_slot() -> RunSlot {
+    let path = run_slot_path();
+    if let Some(slot) = RunSlot::try_acquire(&path) {
+        return slot;
+    }
+    RunSlot::acquire_blocking(&path)
+}
+
+fn stamp_run_slot(file: &mut std::fs::File) {
+    use std::io::Write as _;
+    // A failed stamp never blocks the run: the pid line only feeds the queue
+    // message, so every failure degrades to one visible cause line.
+    if let Err(e) = file.set_len(0) {
+        eprintln!("machine evals slot: pid stamp failed ({e})");
+        return;
+    }
+    if let Err(e) = writeln!(file, "{}", std::process::id()) {
+        eprintln!("machine evals slot: pid stamp failed ({e})");
+        return;
+    }
+    if let Err(e) = file.flush() {
+        eprintln!("machine evals slot: pid stamp failed ({e})");
+    }
+}
+
+impl RunSlot {
+    /// Take the slot if it is free and the lockfile inode still matches the
+    /// canonical path: a delete between open and lock would otherwise mint a
+    /// second lock on a new inode, and two runs would hold two "slots". None
+    /// when another holder blocks or the inode swapped under us.
+    fn try_acquire(path: &std::path::Path) -> Option<RunSlot> {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .read(true)
+            .open(path)
+            .ok()?;
+        // try_lock: a held slot reads as "someone else is running", never as
+        // a hang; the blocking path below is the queue.
+        if file.try_lock().is_err() {
+            return None;
+        }
+        if !same_inode(&file, path) {
+            return None;
+        }
+        stamp_run_slot(&mut file);
+        Some(RunSlot { file })
+    }
+
+    /// Block until the holder exits, naming it first so a queued run reads
+    /// in the log as queued, never as a hang. `File::lock` retries EINTR
+    /// internally, and every failure here degrades to a cause line plus a
+    /// bounded retry, never a panic: the arm kills a wedged run by pid, and
+    /// a backtrace is a cause the tick cannot act on.
+    fn acquire_blocking(path: &std::path::Path) -> RunSlot {
+        let holder = slot_holder_pid(path)
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        eprintln!("machine evals slot held by pid {holder}; queuing");
+        loop {
+            if let Some(slot) = RunSlot::try_acquire(path) {
+                eprintln!("machine evals slot acquired");
+                return slot;
+            }
+            // Held, or the lockfile swapped: wait on a blocking lock of the
+            // current file, then re-try the take.
+            let waited = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .read(true)
+                .open(path);
+            let wait = match waited {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("machine evals slot: run.lock unopenable ({e}); retrying");
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue;
+                }
+            };
+            if let Err(e) = wait.lock() {
+                eprintln!("machine evals slot: run.lock unlockable ({e}); retrying");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            // The lock freed (or never blocked): loop and re-try the take.
+        }
+    }
+}
+
+/// The open fd names the same file the canonical path names: an unlink
+/// between another holder's exit and our stamp would otherwise leave two
+/// processes each holding an flock on a different inode.
+fn same_inode(file: &std::fs::File, path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
 /// The run's checkout ref resolved to a sha; a missing ref grades as a
 /// failure, never a crash.
 fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
@@ -112,6 +247,7 @@ fn make_disposable_worktree(
     ref_name: &str,
     tag: &str,
 ) -> Result<std::path::PathBuf, String> {
+    let _git_step = git_step_lock();
     let base = evals_worktree_base();
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     let pid = std::process::id();
@@ -148,7 +284,19 @@ fn apply_overlay(dir: &std::path::Path, overlay_ref: &str) -> Result<String, Str
     commit_all(dir, "evals: overlay golden fixtures")
 }
 
+/// Serialises this process's fixture git steps across `--workers` threads:
+/// the sealed-tree `git add -A -f` and commits are CPU-heavy, and running
+/// them N threads wide stacks load the machine run slot already confines
+/// to one process. Poison-tolerant: a panicking worker must not wedge the
+/// others' prep forever.
+static GIT_STEP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn git_step_lock() -> std::sync::MutexGuard<'static, ()> {
+    GIT_STEP_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    let _git_step = git_step_lock();
     // A run started from a git hook inherits these, and they would turn this
     // `git add` and commit on the real repo.
     let out = std::process::Command::new("git")
@@ -223,6 +371,7 @@ pub(super) fn extract_ref(
     paths: &[&str],
     dest: &std::path::Path,
 ) -> Result<(), String> {
+    let _git_step = git_step_lock();
     use std::process::{Command, Stdio};
     let mut archive = Command::new("git")
         .args(["archive", "--format=tar", ref_name])
@@ -372,6 +521,7 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
 }
 
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
+    let _git_step = git_step_lock();
     let _ = std::process::Command::new("git")
         .args(["worktree", "remove", "--force"])
         .arg(path)
@@ -447,6 +597,9 @@ fn sweep_sealed_trees(base: &std::path::Path) -> usize {
     };
     let mut removed = 0usize;
     for entry in entries.flatten() {
+        if is_persistent_fixture(&entry.path()) {
+            continue;
+        }
         if !owner_alive(&entry.path().display().to_string())
             && std::fs::remove_dir_all(entry.path()).is_ok()
         {
@@ -471,6 +624,9 @@ fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
             continue;
         };
         if !wt.contains(&evals_base.display().to_string()) {
+            continue;
+        }
+        if is_persistent_fixture(std::path::Path::new(wt)) {
             continue;
         }
         if owner_alive(wt) {
@@ -637,6 +793,7 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 /// the whole checkout. None when git cannot say, which compare reads as
 /// unknown.
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
+    let _git_step = git_step_lock();
     let git = |args: &[&str], index: Option<&std::path::Path>| {
         let mut cmd = std::process::Command::new("git");
         cmd.args(args).current_dir(workdir);
@@ -977,12 +1134,148 @@ fn seat_harness<'a>(
         .or(worker_provider)
 }
 
+/// Whether the task's grade runs cargo: an `exit` command naming cargo, or
+/// the `tests` kind. Only cargo parks at the fleet tests-hold, so only
+/// these grades gate on it; a grep or file-exists grade stays honest
+/// during a stop.
+fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
+    task.grade.iter().any(|c| {
+        c.kind == "tests"
+            || (c.kind == "exit" && c.command.as_deref().is_some_and(|s| s.contains("cargo")))
+    })
+}
+
+/// The persistent fixture tree a plain grade-only cargo task reuses across
+/// attempts: the name pins the task and the checked sha, because a stable
+/// path with untouched mtimes is what keeps cargo's fingerprints valid from
+/// one attempt to the next. The disposable tree's churn is why the suite
+/// never graded warm.
+fn fixture_tree_name(task_id: &str, sha: &str) -> String {
+    let short: String = sha.chars().take(8).collect();
+    format!("fixture-{task_id}-{short}")
+}
+
+/// A persistent evals fixture: a `fixture-` name AND the persistent marker,
+/// because no owner pid can be parsed from the name and a task whose own id
+/// starts with `fixture-` must still have its disposable trees swept.
+fn is_persistent_fixture(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return false;
+    };
+    name.starts_with("fixture-")
+        && std::fs::read_to_string(path.join(".fno-evals-tree"))
+            .map(|c| c.starts_with("persistent"))
+            .unwrap_or(false)
+}
+
+/// Reuse-or-create the persistent fixture at *dir*. An existing tree resets
+/// to *sha* in place: `reset --hard` touches only files whose content
+/// differs, so identical sources keep their mtimes and the previous
+/// attempt's compiled artifacts stay valid. A fresh path checks out once.
+/// Returns false when the tree cannot be prepared and the caller must fall
+/// back to the disposable worktree. Best-effort, the task's other sha trees
+/// are pruned, so a moved ref leaves exactly one live fixture.
+fn prepare_fixture_tree(
+    repo_root: &std::path::Path,
+    base: &std::path::Path,
+    dir: &std::path::Path,
+    task_id: &str,
+    sha: &str,
+) -> bool {
+    if std::fs::create_dir_all(base).is_err() {
+        // No base, no fixture: the run falls back to the disposable tree.
+        return false;
+    }
+    let mut prepared = false;
+    if dir.join(".git").exists() {
+        prepared = git_in(dir, &["reset", "--hard", sha]).is_ok();
+        if !prepared {
+            // A corrupt or deregistered tree recovers through a full
+            // recreate, never a failed grade.
+            remove_worktree(repo_root, dir);
+        }
+    }
+    if !prepared {
+        let _git_step = git_step_lock();
+        prepared = std::process::Command::new("git")
+            .args(["worktree", "add", "--detach"])
+            .arg(dir)
+            .arg(sha)
+            .current_dir(repo_root)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !prepared {
+            // Stale registration or junk left at the path: prune and clear,
+            // then one retry before giving up to the disposable tree.
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "prune"])
+                .current_dir(repo_root)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            drop(std::fs::remove_dir_all(dir));
+            prepared = std::process::Command::new("git")
+                .args(["worktree", "add", "--detach"])
+                .arg(dir)
+                .arg(sha)
+                .current_dir(repo_root)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+        }
+    }
+    if !prepared {
+        return false;
+    }
+    // Junk removal is best-effort: a failed clean leaves junk files, the
+    // grade stays honest, and the next prepare retries.
+    drop(git_in(dir, &["clean", "-fd"]));
+    // A missing marker only costs warmth: the sweeps may then reap the tree
+    // and the next run rebuilds it.
+    drop(std::fs::write(
+        dir.join(".fno-evals-tree"),
+        "persistent evals fixture\n",
+    ));
+    prune_stale_fixtures(repo_root, base, dir, task_id);
+    true
+}
+
+/// Remove the task's fixture trees other than *keep*, best-effort: each is
+/// a registered worktree, so removal also clears its registration.
+fn prune_stale_fixtures(
+    repo_root: &std::path::Path,
+    base: &std::path::Path,
+    keep: &std::path::Path,
+    task_id: &str,
+) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    let prefix = format!("fixture-{task_id}-");
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // The exact fixture shape: the prefix plus the 8-char sha. A bare
+        // prefix match would prune a sibling task whose id extends this one
+        // ("a" would match "a-b"), and that task's grade could be running
+        // in the tree right now.
+        if !name.starts_with(&prefix) || name.len() != prefix.len() + 8 {
+            continue;
+        }
+        if entry.path() == keep {
+            continue;
+        }
+        remove_worktree(repo_root, &entry.path());
+    }
+}
+
 /// The run loop: per (repeat, attempt): fresh disposable worktree ->
 /// optional worker -> mechanical grade -> history row -> worktree removed.
 /// Every attempt persists with a unique identity and structured
 /// observations; the native verdict labels it graded/infrastructure/
 /// unavailable/ungraded. A repeat whose attempt 0 is not graded gets one
-/// attempt 1; a config refusal (`gate_blocked`) is not retried.
+/// attempt 1; a gate refusal (`gate_blocked`: config off, or the fleet
+/// tests-stop holding a cargo grade) is not retried.
 pub fn run_task(
     task: &super::bank::TaskSpec,
     repo_root: &std::path::Path,
@@ -1039,6 +1332,23 @@ pub fn run_task(
         let mut lane_fields: Option<serde_json::Value> = None;
         let mut grade_base = checkout_ref.clone();
         let golden = task.golden.is_some();
+        // A plain grade-only cargo task reuses one persistent fixture tree,
+        // so a repeat grade compiles nothing: the stable path and untouched
+        // mtimes keep cargo's fingerprints valid across attempts. Worker,
+        // golden and overlay runs keep disposable trees: a worker mutates
+        // the tree for its grade and an overlay commits onto it.
+        let persist =
+            !golden && task.prompt.is_none() && overlay_rev.is_none() && grades_through_cargo(task);
+        let fixture = if persist {
+            git_rev(repo_root, &checkout_ref).and_then(|sha| {
+                let base = evals_worktree_base();
+                let dir = base.join(fixture_tree_name(&task.id, &sha));
+                prepare_fixture_tree(repo_root, &base, &dir, &task.id, &sha).then_some(dir)
+            })
+        } else {
+            None
+        };
+        let persisted = fixture.is_some();
         if golden {
             let overlay = overlay_rev.as_deref().or(overlay_ref);
             match sealed_base(&std::env::temp_dir(), &home_dir()).and_then(|base| {
@@ -1060,6 +1370,10 @@ pub fn run_task(
                     workdir = Some(dir);
                 }
             }
+        } else if let Some(dir) = fixture {
+            // The persistent fixture is already at *sha*: no overlay runs
+            // here, so the grade grades exactly the checked-out tree.
+            workdir = Some(dir);
         } else {
             match make_disposable_worktree(repo_root, &checkout_ref, &task.id) {
                 Err(e) => {
@@ -1115,7 +1429,22 @@ pub fn run_task(
             if !gate_blocked && (spawned || task.prompt.is_none()) {
                 tree = tree_hash(dir);
             }
-            if reason.is_empty() {
+            if (reason.is_empty() || worker_timed_out) && grades_through_cargo(task) {
+                // A fleet tests-stop parks cargo at the door fail-closed; a
+                // parked grade burns its timeout and reads as a failed grade
+                // for a suite that never ran. Record no grade instead. The
+                // timeout arm takes the same door: grading a timed-out
+                // worker must not run a parked suite either.
+                if let Some(line) = crate::gate::fleet_incident::tests_hold_line() {
+                    reason = line;
+                    gate_blocked = true;
+                }
+            }
+            // A timed-out worker still grades: the sanctioned answer itself
+            // arms a background watcher that holds the run to its wall, and
+            // the artifact it sealed is what the grader reads. A stall with
+            // no grader verdict stays a failed grade (classify).
+            if reason.is_empty() || (worker_timed_out && !gate_blocked) {
                 let o = super::grading::grade(task, dir, Some(&grade_base));
                 if !o.passed {
                     reason = o.reason();
@@ -1135,7 +1464,7 @@ pub fn run_task(
             });
             if golden {
                 let _ = std::fs::remove_dir_all(dir);
-            } else {
+            } else if !persisted {
                 remove_worktree(repo_root, dir);
             }
             if outcome.as_ref().is_some_and(|o| o.passed) {
@@ -1281,203 +1610,5 @@ fn now_iso() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lane_account_check_refuses_a_foreign_harness_account() {
-        let lane = LaneRow {
-            name: "hf-opencode".into(),
-            harness: "opencode".into(),
-            account: "zai".into(),
-            ..LaneRow::default()
-        };
-        let err = lane_account_check(&lane, &[]).unwrap_err();
-        assert!(
-            err.contains("registered opencode account"),
-            "refusal names the harness: {err}"
-        );
-        // A registered id passes for the same harness.
-        assert!(lane_account_check(&lane, &["zai"]).is_ok());
-    }
-
-    #[test]
-    fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
-        assert!(spawn_exit_timed_out(124, "claude -p timed out after 60.0s"));
-        assert!(spawn_exit_timed_out(12, "opencode run timed out after 60s"));
-        assert!(!spawn_exit_timed_out(12, "registry read failed: gone"));
-        assert!(!spawn_exit_timed_out(1, "timed out"));
-
-        let stall = json!({"obs": {
-            "fixture_prepared": true, "worker_required": true, "worker_started": true,
-            "worker_timed_out": true, "grader_ran": false,
-        }});
-        let verdict = crate::eval_attempt::classify(&stall, None);
-        assert_eq!((verdict.status, verdict.graded), ("graded", Some(false)));
-        assert!(!verdict.retryable);
-
-        let refused = json!({"obs": {
-            "fixture_prepared": true, "worker_required": true, "worker_started": false,
-            "worker_timed_out": true, "grader_ran": false,
-        }});
-        assert_eq!(
-            crate::eval_attempt::classify(&refused, None).status,
-            "unavailable",
-            "an old row with no started worker keeps its verdict"
-        );
-    }
-
-    #[test]
-    fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
-        let d = tempfile::tempdir().unwrap();
-        let base = tempfile::tempdir().unwrap();
-        let repo = d.path().canonicalize().unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .current_dir(&repo)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}");
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-        git(&["init", "-q"]);
-        std::fs::create_dir_all(repo.join(OVERLAY_PATH)).unwrap();
-        std::fs::create_dir_all(repo.join("evals/bank")).unwrap();
-        std::fs::write(repo.join(OVERLAY_PATH).join("f.py"), "old").unwrap();
-        std::fs::write(repo.join("evals/bank/g.yaml"), "expected: x").unwrap();
-        std::fs::write(repo.join("AGENTS.md"), "rules").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "old"]);
-        let old = git(&["rev-parse", "HEAD"]);
-        std::fs::write(repo.join(OVERLAY_PATH).join("f.py"), "new").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "new"]);
-        let new = git(&["rev-parse", "HEAD"]);
-
-        let (tree, head) = make_sealed_tree(
-            &repo,
-            &old,
-            Some(new.as_str()),
-            None,
-            "golden-x",
-            base.path(),
-        )
-        .unwrap();
-
-        let in_tree = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&tree)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}");
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-        assert!(tree.join(".git").is_dir());
-        assert_eq!(in_tree(&["rev-list", "--count", "HEAD"]), "1");
-        assert_eq!(in_tree(&["rev-parse", "HEAD"]), head);
-        assert_eq!(in_tree(&["remote"]), "");
-        assert_eq!(in_tree(&["status", "--porcelain"]), "");
-        assert!(!tree.join(".git/objects/info/alternates").exists());
-        assert!(!tree.join("evals/bank").exists());
-        assert_eq!(
-            std::fs::read_to_string(tree.join(OVERLAY_PATH).join("f.py")).unwrap(),
-            "new",
-            "the overlay ref wins"
-        );
-        let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
-        assert!(!config.contains(repo.to_str().unwrap()), "{config}");
-    }
-
-    #[test]
-    fn a_sealed_base_inside_home_refuses() {
-        let home = tempfile::tempdir().unwrap();
-        let err = sealed_base(&home.path().join("tmp"), home.path()).unwrap_err();
-        assert!(err.contains("inside the home dir"), "{err}");
-        let elsewhere = tempfile::tempdir().unwrap();
-        assert!(sealed_base(elsewhere.path(), home.path()).is_ok());
-    }
-
-    #[test]
-    fn a_lane_model_crosses_the_fence_as_minus_m() {
-        let lane = LaneRow {
-            name: "fn".into(),
-            harness: "footnote".into(),
-            model: "glm-5.3-flash".into(),
-            ..Default::default()
-        };
-        let argv = spawn_argv(
-            "n",
-            "/tmp/wt",
-            60,
-            Some("footnote"),
-            Some(&lane),
-            "run it",
-            &[],
-        );
-        let fence = argv.iter().position(|a| a == "--").unwrap();
-        assert_eq!(
-            argv[fence - 1],
-            "run it",
-            "the prompt sits before the fence"
-        );
-        assert_eq!(&argv[fence + 1..fence + 3], &["-m", "glm-5.3-flash"]);
-        // The unattended footnote lane runs bypassed like every other lane
-        // door: the mode rides the fence so the launch spec carries it.
-        assert_eq!(
-            &argv[fence + 3..fence + 5],
-            &["--permission-mode", "bypassPermissions"]
-        );
-        // The model rides for claude too: a claude lane whose model stays
-        // behind falls back to the CLI's own default, which put opus on a
-        // target lane.
-        let claude_lane = LaneRow {
-            name: "c".into(),
-            harness: "claude".into(),
-            model: "claude-sonnet-5".into(),
-            ..Default::default()
-        };
-        let argv = spawn_argv(
-            "n",
-            "/tmp/wt",
-            60,
-            Some("claude"),
-            Some(&claude_lane),
-            "p",
-            &[],
-        );
-        let fence = argv.iter().position(|a| a == "--").unwrap();
-        // claude spells it --model and exits 1 on `-m`.
-        assert_eq!(&argv[fence + 1..fence + 3], &["--model", "claude-sonnet-5"]);
-        assert!(!argv.contains(&"-m".to_string()));
-        // A routed claude lane already carries its model: nothing crosses.
-        let routed = LaneRow {
-            name: "z".into(),
-            harness: "claude".into(),
-            model: "glm-5.3-flash[1m]".into(),
-            route: "zai/glm-5.3-flash[1m]".into(),
-            ..Default::default()
-        };
-        let argv = spawn_argv("n", "/tmp/wt", 60, Some("claude"), Some(&routed), "p", &[]);
-        assert!(!argv.contains(&"--model".to_string()));
-        assert!(!argv.contains(&"-m".to_string()));
-        // The mode is footnote-only too: another harness's lane never carries
-        // it (each door owns its own unattended posture).
-        assert!(!argv.contains(&"--permission-mode".to_string()));
-        // A footnote lane with no model still gets the fence for the mode.
-        let bare = LaneRow {
-            name: "fn2".into(),
-            harness: "footnote".into(),
-            ..Default::default()
-        };
-        let argv = spawn_argv("n", "/tmp/wt", 60, Some("footnote"), Some(&bare), "p", &[]);
-        let fence = argv.iter().position(|a| a == "--").unwrap();
-        assert_eq!(
-            &argv[fence + 1..fence + 3],
-            &["--permission-mode", "bypassPermissions"]
-        );
-        assert!(!argv.contains(&"-m".to_string()));
-    }
-}
+#[path = "runner_tests.rs"]
+mod tests;

@@ -267,6 +267,29 @@ fn composer_replays_the_goldens() {
             .collect();
         assert_eq!(stderr, expected_lines, "{name}: stderr");
     }
+
+    // A failed StatusContext is a real red; the docs-pair shape a hand-rolled
+    // jq conclusion read misreports as green. The row shape is the
+    // projection's (context key, uppercased state, no conclusion key). A
+    // non-coverage failure reads red; a failed fno/review-coverage status
+    // drops out of the generic CI filter, and zero real check-runs never
+    // reads green.
+    for (rollup, expected) in [
+        (
+            vec![
+                json!({"context": "docs-build", "state": "FAILURE"}),
+                json!({"context": "vercel", "state": "SUCCESS"}),
+            ],
+            ("red", 1),
+        ),
+        (
+            vec![json!({"context": "fno/review-coverage", "state": "FAILURE"})],
+            ("unknown", 3),
+        ),
+    ] {
+        let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
+    }
 }
 
 /// A cancelled run whose jobs started after the passing run's jobs must not

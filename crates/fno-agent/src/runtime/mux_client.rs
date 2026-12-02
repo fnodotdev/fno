@@ -124,13 +124,5 @@ pub(crate) fn pane_read(session: Option<&str>, pane: u64) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn socket_path_refuses_names_that_escape_the_dir() {
-        assert_eq!(socket_in("/m", "main"), Some(PathBuf::from("/m/main.sock")));
-        assert_eq!(socket_in("/m", "../x"), None);
-        assert_eq!(socket_in("/m", ""), None);
-    }
-}
+#[path = "mux_client_tests.rs"]
+mod tests;

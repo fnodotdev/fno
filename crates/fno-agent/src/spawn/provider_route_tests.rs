@@ -1,0 +1,102 @@
+use super::*;
+
+#[test]
+fn caller_pinned_block_overlays_the_builtin_preset() {
+    let block: toml::Table = toml::from_str(
+        "[providers.zai]\n\
+             base_url = \"https://project.example/anthropic\"\n\
+             api_key_env = \"PROJECT_ZAI_KEY\"\n",
+    )
+    .expect("block parses");
+    let record = record_from_block(&block, "zai").expect("zai resolves");
+    assert_eq!(record.protocol, Protocol::Anthropic);
+    assert_eq!(
+        record.base_url.as_deref(),
+        Some("https://project.example/anthropic")
+    );
+    assert_eq!(record.api_key_env.as_deref(), Some("PROJECT_ZAI_KEY"));
+    // The preset's cheap background tier survives a partial override.
+    assert_eq!(
+        record
+            .tier_models
+            .get(&TierAlias::Haiku)
+            .map(String::as_str),
+        Some("glm-4.7")
+    );
+    // A non-builtin vendor needs a record, and a one-key record takes
+    // the rest from the reach table.
+    assert!(record_from_block(&block, "openrouter").is_none());
+    let block: toml::Table =
+        toml::from_str("[providers.openrouter]\napi_key_env = \"OPENROUTER_API_KEY\"\n")
+            .expect("block parses");
+    let record = record_from_block(&block, "openrouter").expect("openrouter resolves");
+    assert_eq!(record.protocol, Protocol::Anthropic);
+    assert_eq!(
+        record.base_url.as_deref(),
+        Some("https://openrouter.ai/api")
+    );
+}
+
+#[test]
+fn block_extra_env_replaces_the_stack_read() {
+    let block: toml::Table =
+        toml::from_str("[extra_env]\nCLAUDE_CODE_TIMEOUT = \"600\"\n").expect("block parses");
+    let env_get = |_key: &str| Some("zk-secret".to_string());
+    match claude_route_with(
+        Some(&block),
+        Path::new("/nonexistent-fno-cwd"),
+        "zai",
+        "glm-5.3",
+        &RouteCtx::Peer("zai".to_string()),
+        &env_get,
+    ) {
+        ClaudeRoute::Routed { env, .. } => assert_eq!(
+            env.get("CLAUDE_CODE_TIMEOUT").map(String::as_str),
+            Some("600")
+        ),
+        ClaudeRoute::Skipped { notices } => {
+            panic!("zai with a key routes: {notices:?}")
+        }
+    }
+}
+
+#[test]
+fn anthropic_with_no_record_runs_the_native_lane() {
+    let block = toml::Table::new();
+    match claude_route_with(
+        Some(&block),
+        Path::new("/nonexistent-fno-cwd"),
+        "anthropic",
+        "claude-opus-5-5",
+        &RouteCtx::Peer("anthropic".to_string()),
+        &|_key: &str| None,
+    ) {
+        ClaudeRoute::Routed { env, notices, .. } => {
+            assert!(notices.is_empty(), "{notices:?}");
+            assert!(!env.contains_key("ANTHROPIC_BASE_URL"), "{env:?}");
+            assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"), "{env:?}");
+            for k in MODEL_ENV_KEYS {
+                assert_eq!(env.get(k).map(String::as_str), Some("claude-opus-5-5"));
+            }
+        }
+        ClaudeRoute::Skipped { notices } => panic!("anthropic is native: {notices:?}"),
+    }
+    // A bare tier alias never rides the env: the settings env reaches the
+    // API verbatim and "opus" is not a model id there (the 2026-11-17
+    // unrecognized_model launch death). The argv pin carries the alias and
+    // the CLI resolves it natively, so the env answer is empty.
+    match claude_route_with(
+        Some(&block),
+        Path::new("/nonexistent-fno-cwd"),
+        "anthropic",
+        "opus",
+        &RouteCtx::Peer("anthropic".to_string()),
+        &|_key: &str| None,
+    ) {
+        ClaudeRoute::Routed { env, notices, .. } => {
+            assert!(notices.is_empty(), "{notices:?}");
+            assert!(env.is_empty(), "{env:?}");
+        }
+        ClaudeRoute::Skipped { notices } => panic!("anthropic is native: {notices:?}"),
+    }
+}
