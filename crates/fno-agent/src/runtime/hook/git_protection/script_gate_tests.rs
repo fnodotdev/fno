@@ -36,10 +36,19 @@ fn a_push_hidden_in_a_script_file_is_refused() {
         "bash < build.sh",
         "sh build.sh",
         "zsh build.sh",
+        // An option's value is never the script path.
+        "bash -o pipefail build.sh",
+        "bash -euo pipefail build.sh",
+        // An interactive shell ignores -n, so the lines still run.
+        "bash -n -i build.sh",
     ] {
         let refusal = judge_with(&bash(cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
         assert!(
             refusal.contains("BLOCKED: Direct push to protected branch"),
+            "{cmd}: {refusal}"
+        );
+        assert!(
+            refusal.contains("comes from the script `build.sh`"),
             "{cmd}: {refusal}"
         );
     }
@@ -68,6 +77,8 @@ fn a_push_fed_to_a_bare_runner_by_heredoc_is_refused() {
         "bash <<'EOF'\ngit push origin main\nEOF",
         "sh <<EOF\ngit push origin main\nEOF",
         "bash -s <<'EOF'\ngit push origin main\nEOF",
+        // A bare `-` ends the options and reads stdin; it is no script path.
+        "bash - <<'EOF'\ngit push origin main\nEOF",
         "bash <<<'git push origin main'",
     ] {
         let refusal = judge_with(&bash(cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
@@ -254,6 +265,15 @@ fn an_empty_or_inert_script_allows() {
     let fake = feature(dir.path());
     let c = ctx(dir.path(), &fake);
     assert_eq!(judge_with(&bash("bash build.sh"), &c), None, "inert script");
+    // A noexec run reads the script and executes nothing, push or not.
+    std::fs::write(dir.path().join("push.sh"), "git push origin main\n").unwrap();
+    for cmd in [
+        "bash -n push.sh",
+        "bash -xn push.sh",
+        "bash -o noexec push.sh",
+    ] {
+        assert_eq!(judge_with(&bash(cmd), &c), None, "{cmd}");
+    }
 }
 
 #[test]
