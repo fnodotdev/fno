@@ -26,6 +26,8 @@ _WT_LIFECYCLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "${_WT_LIFECYCLE_DIR}/git-common-dir.sh" ]]; then
     # shellcheck source=/dev/null
     source "${_WT_LIFECYCLE_DIR}/git-common-dir.sh"
+else
+    fno_git_common_dir() { :; }
 fi
 if [[ -f "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh" ]]; then
     # shellcheck source=/dev/null
