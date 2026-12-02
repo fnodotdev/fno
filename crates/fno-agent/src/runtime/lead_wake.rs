@@ -169,6 +169,43 @@ pub(crate) fn plan_wakes<'a>(
     out
 }
 
+/// The user-board escalation a stopped lead owes: the durable leg the
+/// terminal state was missing. The toast ladder stays one notice per
+/// lapse (the wake mail's promise); a lead that never checks in again
+/// used to produce zero further activity after its final receipt while
+/// `fno agent hq` kept printing its row live.
+pub(crate) enum EscalationAction {
+    File,
+    Clear,
+}
+
+/// One scope's reconcile verdict from the maps the pass already folded.
+/// `File` only when a receipt pins the current beat AND sits at or past
+/// the second line - the terminal state `plan_wakes` `continue`s through.
+/// Every other readable state clears: a receipt older than the beat (or
+/// none) means no wake pins this beat, so a standing row is a previous
+/// episode's residue. The mid-episode window (a receipt past the beat but
+/// under the second line) also reads `Clear`; no row can exist there
+/// because filing happens only at the terminal state, and a stray one
+/// re-files at the line anyway.
+pub(crate) fn escalation_action(
+    wake_receipt: Option<i64>,
+    last_beat: i64,
+    beat_secs: i64,
+) -> EscalationAction {
+    let second_line = last_beat + 2 * beat_secs + WAKE_AFTER_SECS;
+    match wake_receipt {
+        Some(w) if w > last_beat && w >= second_line => EscalationAction::File,
+        _ => EscalationAction::Clear,
+    }
+}
+
+/// The user-board subject the escalation files and clears under: one stop
+/// episode per scope, deduped by the store scan, never by a counter.
+pub(crate) fn stale_marker(scope: &str) -> String {
+    format!("lead-wake-stale:{scope}")
+}
+
 fn mins(secs: i64) -> i64 {
     secs / 60
 }
@@ -423,6 +460,88 @@ fn emit_receipt(
     }
 }
 
+/// File the stopped-lead escalation through the machine-writer door, the
+/// same envelope shape the respawn ceiling question uses
+/// (lead_wake_triggers.rs): one user-board `operator_question` keyed by
+/// the marker subject. Rung-less, so it lands on the user's board
+/// directly; the board lanes do the rest - `fno inbox outstanding` lists
+/// it, the notify arm pages on the row-set change, and the due lane
+/// re-pages daily while it sits unanswered.
+fn file_stale_escalation(
+    home: &AgentsHome,
+    team: &Team,
+    last_beat: i64,
+    idle_secs: i64,
+    beat_secs: i64,
+    root: &str,
+) -> String {
+    let marker = stale_marker(&team.scope);
+    let question = format!(
+        "[{marker}] Lead wake: {} (L{} {}) journaled no check-in for {}m (last beat \
+         {}, beat {}m); the second missed beat's operator notice already went out \
+         and the ladder is silent from here. Look at the lead or its territory. \
+         The row clears when the lead checks in: fno agent hq checkin.",
+        team.holder,
+        team.level,
+        short_scope(&team.scope),
+        mins(idle_secs),
+        iso_stamp(last_beat),
+        mins(beat_secs),
+    );
+    let mut data = serde_json::Map::new();
+    data.insert("question".into(), serde_json::json!(question));
+    data.insert("subject".into(), serde_json::json!(marker));
+    data.insert("cwd".into(), serde_json::json!(root));
+    data.insert(
+        "ask".into(),
+        serde_json::json!("look at the stopped lead or hand its territory on"),
+    );
+    crate::identity::stamp_person(&mut data);
+    let envelope = serde_json::json!({
+        "ts": iso_stamp(now_epoch()),
+        "type": "operator_question",
+        "source": "daemon",
+        "data": data,
+    });
+    let index = crate::provider_cap::questions_path(home);
+    match crate::numbers::mint::file_question(envelope, home.events_jsonl(), index) {
+        Ok(_) => format!("escalated {} to the user board", team.scope),
+        Err(error) => format!("the {} escalation could not be raised: {error}", team.scope),
+    }
+}
+
+/// Close the stop escalation once no receipt pins the beat. A raw append
+/// of the closed event, not the clear door: the daemon is the row's
+/// asker, and the asker-withdraws-its-own rule is the door's own
+/// authority - there is no human answer to record and no lead rung to
+/// wake.
+fn clear_stale_escalation(home: &AgentsHome, qid: &str, scope: &str) -> String {
+    let mut data = serde_json::Map::new();
+    data.insert("question_id".into(), serde_json::json!(qid));
+    data.insert(
+        "reason".into(),
+        serde_json::json!(format!("lead {scope} checked in; the stop episode is over")),
+    );
+    crate::identity::stamp_person(&mut data);
+    let envelope = serde_json::json!({
+        "ts": iso_stamp(now_epoch()),
+        "type": "operator_question_closed",
+        "source": "daemon",
+        "data": data,
+    });
+    let index = crate::provider_cap::questions_path(home);
+    match crate::question_intake::append_question_event(&envelope, &home.events_jsonl(), &index) {
+        Ok(()) => format!("cleared the {} stop escalation", scope),
+        Err((_, line)) => format!("the {} escalation clear failed: {line}", scope),
+    }
+}
+
+fn iso_stamp(epoch: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
 /// One pass: read the live teams, fold each lead's last beat and wake
 /// receipt, wake what is past the line, and report the outcome.
 pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, String> {
@@ -584,6 +703,63 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             }
         }
     }
+    // The stopped-lead board reconcile, every pass: the user-board
+    // escalation keyed `lead-wake-stale:<scope>` exists exactly while the
+    // ladder sits in its terminal state, and closes once no receipt pins
+    // the beat. The scan dedupes, so a repeat pass files nothing; the
+    // close leans on the asker-withdraws-its-own rule - the daemon is the
+    // row's asker, so no door authority rides this write.
+    let questions_index = crate::provider_cap::questions_path(home);
+    let mut reconciled = false;
+    match crate::outstanding::read_open_questions(&questions_index) {
+        Ok(open) => {
+            for team in &teams {
+                let Some(Some(last)) = beats.get(&team.scope) else {
+                    continue;
+                };
+                let receipt = wakes.get(&team.scope).copied();
+                let marker = stale_marker(&team.scope);
+                match escalation_action(receipt, *last, beat_secs) {
+                    EscalationAction::File => {
+                        if open
+                            .iter()
+                            .any(|q| q.subject.as_deref() == Some(marker.as_str()))
+                        {
+                            continue;
+                        }
+                        let root = scope_members(&team.scope)
+                            .next()
+                            .and_then(|key| workspace_roots.get(key))
+                            .cloned()
+                            .unwrap_or_else(|| config_cwd.display().to_string());
+                        notes.push(file_stale_escalation(
+                            home,
+                            team,
+                            *last,
+                            now - last,
+                            beat_secs,
+                            &root,
+                        ));
+                        reconciled = true;
+                    }
+                    EscalationAction::Clear => {
+                        let Some(row) = open
+                            .iter()
+                            .find(|q| q.subject.as_deref() == Some(marker.as_str()))
+                        else {
+                            continue;
+                        };
+                        notes.push(clear_stale_escalation(home, &row.id, &team.scope));
+                        reconciled = true;
+                    }
+                }
+            }
+        }
+        Err(error) => notes.push(format!("escalation scan unreadable: {error}")),
+    }
+    if reconciled {
+        skip_reason = None;
+    }
     // The refill-respawn leg: which lead that left its board is woken this
     // beat. One writer of the `lead_wake` row now carries both the
     // overdue-beat wake and the refill respawn.
@@ -636,9 +812,9 @@ fn journal_root(
 
 /// The journals for one team's beat lookup: the shared pair, the holder
 /// row's project journal, and the workspace journal the scope names. The
-/// check-in emitter journals where its caller points it - the Python lead
-/// CLI passes `--emit-path <space>/events.jsonl` - so the shared pair
-/// stopped seeing the rows (2026-09-17). The registry row is keyed on the
+/// check-in emitter journals where its caller points it (`cli/lead_route.rs`
+/// through the client doors), so the shared pair stopped seeing the rows
+/// (2026-09-17). The registry row is keyed on the
 /// holder session id, never the mutable row name (law d-e952ed19). The
 /// holder row's cwd is what the session registered from, so a resume from
 /// a stranger dir folds a journal nobody writes beats to; the workspace
@@ -649,7 +825,7 @@ fn journal_root(
 /// degrades. An unreadable registry degrades to the shared pair and says
 /// so on stderr: the receipt's `beat_journal` records the same fact, but
 /// the daemon log is where a broken registry gets noticed.
-fn team_beat_journals(
+pub(crate) fn team_beat_journals(
     home: &AgentsHome,
     registry_path: &Path,
     team: &Team,
