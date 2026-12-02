@@ -486,8 +486,20 @@ fn bind_on_graph(
         };
         locked_mutate_snapshot(path, input, snapshot, Duration::from_secs(30))?;
         // A shared-backlog machine flushes its outbox now, as `mutate_rows`
-        // did. A row a peer changed first is a conflict to retry, not a fault.
-        if let Err(refusal) = crate::backlog_share::publish_after_write(path) {
+        // did. The write is already kept in the outbox, so a transient flush
+        // failure re-flushes it instead of refusing the bind. A row a peer
+        // changed first is a conflict to retry, not a fault.
+        let mut flushed = crate::backlog_share::publish_after_write(path);
+        let mut pause = 1;
+        while let Err(refusal) = &flushed {
+            if crate::backlog_share::is_stale_row_refusal(refusal) || pause >= BIND_ATTEMPTS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50 * pause as u64));
+            pause += 1;
+            flushed = crate::backlog_share::publish_after_write(path);
+        }
+        if let Err(refusal) = flushed {
             return Err(if crate::backlog_share::is_stale_row_refusal(&refusal) {
                 StoreError::Conflict
             } else {
