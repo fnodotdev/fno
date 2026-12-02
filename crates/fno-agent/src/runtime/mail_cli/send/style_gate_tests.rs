@@ -58,16 +58,22 @@ fn an_arm_s_send_door_lands_its_escalation_names_daemon_and_a_session_s_body_sti
         )
     };
     let count = |body: &str| crate::backlog::style_check::word_count(body);
-    let frame = count(&compose(""));
-    assert!(
-        frame <= 83,
-        "the escalation frame alone grew past the pinned 83-word refusal: {frame}"
-    );
-    let filler = (0..83 - frame)
-        .map(|i| format!("w{i}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let body = compose(&filler);
+    let words = |n: usize| {
+        (0..n)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut n = 83usize.saturating_sub(count(&compose("")));
+    let mut body = compose(&words(n));
+    while count(&body) < 83 {
+        n += 1;
+        body = compose(&words(n));
+    }
+    while count(&body) > 83 && n > 0 {
+        n -= 1;
+        body = compose(&words(n));
+    }
     assert_eq!(
         count(&body),
         83,

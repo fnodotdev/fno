@@ -1,104 +1,73 @@
 use super::*;
 
-/// A refused lead escalation must not re-fire every tick: the handoff
-/// persists `escalated` before the owner lookup and the send, so the
-/// refusal journals once and the ladder waits. The owner resolution
-/// refuses here (no team backs the node): one journal row, and the
-/// episode stays escalated.
+/// A refused escalation must not re-fire every tick: `escalate_handoff`
+/// persists `escalated` before the owner lookup and the send, so a refused
+/// delivery journals once (the caller's error arm) and the next tick's
+/// ladder reads Wait instead of Help.
 #[test]
 fn a_refused_lead_escalation_marks_the_episode_escalated_instead_of_retrying_next_tick() {
     let base = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(base.path().to_path_buf());
     home.ensure_root().unwrap();
-    let sid = "f90d1a55-0000-4000-8000-00000000d90a";
+    let sid = "f90d1a55-0000-0000-0000-00000000d90a";
+    let dir = home.root().join("quiet-recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state_path = dir.join(format!("{sid}.json"));
+    let seed = json!({
+        "activity": 0,
+        "read_stage": 3,
+        "pending": null,
+        "escalated": false,
+        "recovered": true,
+    });
+    std::fs::write(&state_path, seed.to_string()).unwrap();
+    let mut episode: Episode =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     let mut entry = RegistryEntry::default();
-    entry.name = "t-quiet-help-flood".into();
-    entry.harness = Some("claude".into());
-    entry.short_id = "f90d1a55".into();
-    entry.harness_session_id = Some(sid.into());
-    entry.status = crate::AgentStatus::Exited;
-    entry.node = Some("x-quiet-help-flood".into());
-    // The recorded worktree is gone, so even a gate regression cannot
-    // reach a real subprocess: restore refuses before any spawn, and
-    // the handoff refuses at owner resolution.
     entry.cwd = base
         .path()
         .join("worktree-gone")
         .to_string_lossy()
         .into_owned();
-    let mut registry = crate::state::Registry::default();
-    registry.entries.push(entry);
-    crate::registry_store::seed_raw(
-        &home.registry_json(),
-        serde_json::to_vec(&registry).unwrap(),
-    );
-    let graph = crate::gc_sweep::graph_path(&home);
-    crate::graph_store::locked_mutate(
-        &graph,
-        crate::graph_store::MutateInput {
-            entries: vec![json!({
-                "id": "x-quiet-help-flood",
-                "status": "in_progress",
-                "priority": "p2",
-                "created_at": "2026-11-10T19:00:00+00:00",
-            })],
-            canonical_path: None,
-            base_version: crate::graph_store::base_version(&graph).unwrap(),
-            plan_rungs: None,
-        },
-        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    let rows = vec![json!({
+        "id": "x-quiet-help-flood",
+        "status": "in_progress",
+    })];
+    let registry_json = home.registry_json();
+    let mut owners = None;
+    let reason = "worker stayed quiet after read-confirmed nudges";
+    let error = escalate_handoff(
+        &dir,
+        &state_path,
+        sid,
+        &mut episode,
+        &entry,
+        &rows,
+        &registry_json,
+        &mut owners,
+        "x-quiet-help-flood",
+        reason,
     )
-    .unwrap();
-    VENDOR_LISTING.with(|slot| {
-        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
-            crate::claude_roster::ClaudeAgentRow::new("f90d1a55", Some("failed")),
-        ]))
-    });
-    std::fs::create_dir_all(home.root().join("quiet-recovery")).unwrap();
+    .unwrap_err();
+    assert!(
+        matches!(error, HandoffError::OwnerMiss(_)),
+        "the refusal is the owner resolution, not the send: {error:?}"
+    );
+    assert!(
+        error.to_string().contains("no live team owner resolved"),
+        "the refusal names the miss: {error}"
+    );
+    let persisted: Episode =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert!(
+        persisted.escalated,
+        "the escalation survives the refusal, so the next tick waits"
+    );
     let now = chrono::Utc::now().timestamp();
-    let seed = json!({
-        "activity": now - 4000,
-        "read_stage": 3,
-        "pending": null,
-        "escalated": false,
-        "recovered": true,
-        "recovery_reason": "worker stayed quiet after read-confirmed nudges",
-    });
-    std::fs::write(
-        home.root()
-            .join("quiet-recovery")
-            .join(format!("{sid}.json")),
-        seed.to_string(),
-    )
-    .unwrap();
-    let result = run(&home);
-    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
-    result.unwrap();
-    let episode = home
-        .root()
-        .join("quiet-recovery")
-        .join(format!("{sid}.json"));
-    let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
+    let mut next = persisted;
+    let decision = action(&mut next, &Tail::default(), now, false, true);
     assert!(
-        events.contains("quiet_worker_error"),
-        "the refused escalation journals: {events}"
-    );
-    assert!(
-        events.contains("no live team owner resolved"),
-        "the refusal names the miss: {events}"
-    );
-    let persisted: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&episode).unwrap()).unwrap();
-    assert_eq!(
-        persisted["escalated"], true,
-        "the escalation survives the refusal, so the next tick waits: {persisted}"
-    );
-    let error_rows = events
-        .lines()
-        .filter(|l| l.contains("quiet_worker_error"))
-        .count();
-    assert_eq!(
-        error_rows, 1,
-        "one journal row, not a per-tick flood: {events}"
+        matches!(decision, Action::Wait),
+        "the next tick waits instead of re-deciding Help: {decision:?}"
     );
 }

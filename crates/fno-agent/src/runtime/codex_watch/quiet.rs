@@ -610,6 +610,46 @@ fn help(entry: &RegistryEntry, scope: &str, node: &str, reason: &str) -> Result<
     }
 }
 
+/// The ways an escalation handoff fails. The caller journals the Display
+/// message either way.
+#[derive(Debug, thiserror::Error)]
+enum HandoffError {
+    #[error("no live team owner resolved for node {0}")]
+    OwnerMiss(String),
+    #[error("{0}")]
+    SendRefused(String),
+}
+
+/// The escalation handoff: the ladder fires once per episode. The
+/// escalation persists before the owner lookup and the send, so a refused
+/// delivery journals once instead of re-deciding Help every tick; the
+/// caller's error arm does the journaling.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn escalate_handoff(
+    dir: &Path,
+    state_path: &Path,
+    sid: &str,
+    episode: &mut Episode,
+    entry: &RegistryEntry,
+    rows: &[Value],
+    registry_json: &Path,
+    owners: &mut Option<std::collections::HashMap<String, String>>,
+    node: &str,
+    reason: &str,
+) -> Result<(), HandoffError> {
+    episode.escalated = true;
+    let bytes =
+        serde_json::to_vec(episode).map_err(|e| HandoffError::SendRefused(e.to_string()))?;
+    let tmp = dir.join(format!("{sid}.tmp"));
+    std::fs::write(&tmp, bytes)
+        .and_then(|_| std::fs::rename(tmp, state_path))
+        .map_err(|e| HandoffError::SendRefused(e.to_string()))?;
+    let scope =
+        crate::burn_watch::node_owner(Path::new(&entry.cwd), registry_json, rows, owners, node)
+            .ok_or_else(|| HandoffError::OwnerMiss(node.to_string()))?;
+    help(entry, &scope, node, reason).map_err(|e| HandoffError::SendRefused(e.to_string()))
+}
+
 fn send_recovery(entry: &RegistryEntry, sid: &str, text: &str) -> Result<(), String> {
     let (code, out, error) = command(
         &[
@@ -1171,24 +1211,19 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 .and_then(|_| std::fs::rename(tmp, &state_path))
                 .map_err(|e| e.to_string())?;
             if let Some(reason) = handoff {
-                // The ladder fires once per episode: persist the escalation
-                // before the owner lookup and the send, so a refused delivery
-                // journals once instead of re-deciding Help every tick.
-                episode.escalated = true;
-                let bytes = serde_json::to_vec(&episode).map_err(|e| e.to_string())?;
-                let tmp = dir.join(format!("{sid}.tmp"));
-                std::fs::write(&tmp, bytes)
-                    .and_then(|_| std::fs::rename(tmp, &state_path))
-                    .map_err(|e| e.to_string())?;
-                let scope = crate::burn_watch::node_owner(
-                    Path::new(&entry.cwd),
-                    &home.registry_json(),
+                escalate_handoff(
+                    &dir,
+                    &state_path,
+                    sid,
+                    &mut episode,
+                    entry,
                     &rows,
+                    &home.registry_json(),
                     &mut owners,
                     node,
+                    &reason,
                 )
-                .ok_or_else(|| format!("no live team owner resolved for node {node}"))?;
-                help(entry, &scope, node, &reason)?;
+                .map_err(|e| e.to_string())?;
             }
             Ok(())
         })();
