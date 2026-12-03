@@ -1778,13 +1778,16 @@ fn stamp_held_merged(
         };
         let Some(entry) = entries
             .iter_mut()
-            .find(|e| e.get("id").and_then(Value::as_str) == Some(node_id.as_str()))
+            .find(|e| RowFacts::id_of(e) == Some(node_id.as_str()))
         else {
             continue;
         };
-        let open = entry.get("completed_at").map_or(true, Value::is_null);
-        let unset = entry.get("merge_status").map_or(true, Value::is_null);
-        let own_pr = entry.get("pr_number").and_then(Value::as_i64) == Some(record.pr_number);
+        let Some(facts) = RowFacts::of(entry) else {
+            continue;
+        };
+        let open = !facts.completed_at().is_set();
+        let unset = !facts.merge_status().is_set();
+        let own_pr = facts.pr_number().as_i64() == Some(record.pr_number);
         if open && unset && own_pr {
             entry
                 .as_object_mut()
