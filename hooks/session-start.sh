@@ -356,6 +356,16 @@ fi
 #    daemons at PPID 1 are real findings and reprinting them every session is
 #    how a hook gets disabled. A broken scan still speaks, always.
 orphan_content=""
+# The one shared git-common-dir reader (scripts/lib/git-common-dir.sh): the
+# old inline flagged read broke on git under 2.31, which echoes the flag back
+# as stdout's first line. A missing lib degrades to the empty
+# read, the same answer a failed read gave.
+if [[ -f "${PLUGIN_ROOT}/scripts/lib/git-common-dir.sh" ]]; then
+    # shellcheck source=scripts/lib/git-common-dir.sh
+    source "${PLUGIN_ROOT}/scripts/lib/git-common-dir.sh" 2>/dev/null || true
+else
+    fno_git_common_dir() { :; }
+fi
 orphan_lib="${PLUGIN_ROOT}/scripts/lib/with-timeout.sh"
 if command -v fno >/dev/null 2>&1 && [[ -d .fno && -f "$orphan_lib" ]]; then
     # Shared on purpose: it throttles a MACHINE-wide scan of every process,
@@ -366,7 +376,7 @@ if command -v fno >/dev/null 2>&1 && [[ -d .fno && -f "$orphan_lib" ]]; then
     # and an unguarded command substitution in an assignment takes the WHOLE
     # hook down with it. The suite caught exactly that - session-start returned
     # 128 and injected nothing.
-    orphan_root=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    orphan_root=$(fno_git_common_dir 2>/dev/null || true)
     orphan_root=${orphan_root:+$(dirname "$orphan_root")}
     orphan_stamp="${orphan_root:-.}/.fno/.orphan-sweep-stamp"
     orphan_now=$(date +%s 2>/dev/null || echo 0)

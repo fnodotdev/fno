@@ -173,12 +173,7 @@ fn section(s: &mut String, heading: &str, body: Option<&str>) {
 /// The question page as markdown, the shape the backlog board's renderer
 /// turns into the detail pane's lines: title and meta, the context sections,
 /// the numbered options (the recommended one marked), and the answer line.
-fn question_page(
-    item: &crate::needs_overlay::QuestionItem,
-    d: &Detail,
-    now: u64,
-    w: usize,
-) -> String {
+fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64) -> String {
     let mut s = String::new();
     let title = if item.title.is_empty() {
         "(no title)"
@@ -285,21 +280,14 @@ fn question_page(
             s.push_str(&format!("{body}\n\n"));
         }
     }
-    // The notes input lives in the page: directly under
-    // the question body, above `## why asked`, pre-wrapped so every line
-    // keeps the blockquote bar, with the cursor block riding the text.
+    // The notes input lives in the page: directly under the question body,
+    // above `## why asked`, as one body-text line. The user's own words are
+    // not secondary content, so they ride the Item token: the blockquote
+    // path paints Meta, the dim slot a dark ground renders under 3:1. The
+    // painter wraps the paragraph; the cursor block rides the text.
     if let Some(text) = d.free.as_deref() {
         s.push_str("## notes\n\n");
-        let mut wrapped = Vec::new();
-        node_detail::wrap_line(
-            &format!("\u{276f} {text}\u{258f}"),
-            w.saturating_sub(2).max(8),
-            &mut wrapped,
-        );
-        for line in &wrapped {
-            s.push_str(&format!("> {line}\n"));
-        }
-        s.push('\n');
+        s.push_str(&format!("\u{276f} {text}\u{258f}\n\n"));
     }
     section(&mut s, "why asked", item.blocked_because.as_deref());
     section(
@@ -382,7 +370,7 @@ fn question_page(
 
 /// The question page's rendered lines at the detail pane's width.
 fn page_lines(d: &Detail, w: usize, now: u64) -> Vec<crate::text_style::TLine> {
-    super::node_detail::backlog_md::md_lines(&question_page(d.item(), d, now, w), w)
+    super::node_detail::backlog_md::md_lines(&question_page(d.item(), d, now), w)
 }
 
 /// The page's wrapped width: the framed pane's text width at any terminal.
@@ -1703,7 +1691,7 @@ mod tests {
         let fold = stored_fold();
         let q = fold.items[0].clone();
         let d = Detail::open(&fold, "q-b4d63b60").unwrap();
-        let page = question_page(&q, &d, 0, 80);
+        let page = question_page(&q, &d, 0);
         assert!(!page.contains("NOT RECORDED"), "{page}");
         for want in [
             "class taste",
@@ -1735,7 +1723,7 @@ mod tests {
         q.audience = Some("customer:solo-founder".into());
         let fold = fold_with(vec![q]);
         let d = Detail::open(&fold, "q-b4d63b60").unwrap();
-        let page = question_page(fold.items.first().expect("fold has a row"), &d, 0, 80);
+        let page = question_page(fold.items.first().expect("fold has a row"), &d, 0);
         assert!(
             page.contains("customer:solo-founder"),
             "scope chip missing from:\n{page}"
@@ -1748,8 +1736,41 @@ mod tests {
         unscoped.audience = None;
         let fold2 = fold_with(vec![unscoped]);
         let d2 = Detail::open(&fold2, "q-b4d63b60").unwrap();
-        let page2 = question_page(fold2.items.first().expect("fold has a row"), &d2, 0, 80);
+        let page2 = question_page(fold2.items.first().expect("fold has a row"), &d2, 0);
         assert!(page2.contains("audience?"), "{page2}");
+    }
+
+    /// The typed and saved note lines ride the body token (Item): the
+    /// notes input stopped riding the blockquote path, whose Meta slot a
+    /// dark ground renders under 3:1.
+    #[test]
+    fn notes_text_paints_the_body_token() {
+        use crate::text_style::TextStyle;
+        let fold = stored_fold();
+        let mut d = Detail::open(&fold, "q-b4d63b60").unwrap();
+        d.free = Some("where will this send to?".into());
+        let typed = page_lines(&d, 80, 0)
+            .into_iter()
+            .find(|l| l.text.contains("where will this send to?"))
+            .expect("the typed note line renders");
+        assert_eq!(
+            typed.default_role,
+            TextStyle::Item,
+            "typed note text rides the body token, never the dim slot: {:?}",
+            typed.default_role
+        );
+        d.free = None;
+        d.notes = Some("where will this send to?".into());
+        let saved = page_lines(&d, 80, 0)
+            .into_iter()
+            .find(|l| l.text.starts_with("notes: where will this send to?"))
+            .expect("the saved note line renders");
+        assert_eq!(
+            saved.default_role,
+            TextStyle::Item,
+            "saved note text rides the body token, never the dim slot: {:?}",
+            saved.default_role
+        );
     }
 
     #[test]
@@ -1808,7 +1829,7 @@ mod tests {
         q.cost_if_wrong = Some("the allowance drops".into());
         q.meanwhile = Some("stops".into());
         let d = Detail::open(&fold_with(vec![q.clone()]), "q-1").unwrap();
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         for want in [
             "title for q-1",
             "why asked",
@@ -1836,17 +1857,17 @@ mod tests {
         q.blocked_because = None;
         q.unknowns = None;
         let d = Detail::open(&fold_with(vec![q.clone()]), "q-2").unwrap();
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         assert!(!page.contains("NOT RECORDED"), "{page}");
         assert!(!page.contains("## not thought through"), "{page}");
 
         let q = item("q-1", true);
         let mut d = Detail::open(&fold_with(vec![q.clone()]), "q-1").unwrap();
         d.sel = Some(2);
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         assert!(page.contains("2. wide  [selected]"));
         d.sel = Some(0);
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         assert!(page.contains("0. none of these  [selected]"));
     }
 
@@ -1877,7 +1898,7 @@ mod tests {
         q.on_silence = Some("proceed".into());
         q.deadline = Some("2026-10-30T09:00:00Z".into());
         let d = Detail::open(&fold_with(vec![q.clone()]), "q-o").unwrap();
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         for want in [
             "asked by t-one (w1)",
             "via tomas",
@@ -1895,7 +1916,7 @@ mod tests {
         // sections print nothing.
         let bare = item("q-bare", true);
         let d = Detail::open(&fold_with(vec![bare.clone()]), "q-bare").unwrap();
-        let page = question_page(&bare, &d, 0, 60);
+        let page = question_page(&bare, &d, 0);
         assert!(!page.contains("NOT RECORDED"), "{page}");
         assert!(!page.contains("## tried"), "{page}");
         assert!(!page.contains("via "), "no lead named: {page}");
@@ -1911,7 +1932,7 @@ mod tests {
             host: Some("u".into()),
         });
         let d = Detail::open(&fold_with(vec![same.clone()]), "q-same").unwrap();
-        let page = question_page(&same, &d, 0, 60);
+        let page = question_page(&same, &d, 0);
         assert!(page.contains("asked by w1"), "no duplicated handle: {page}");
         assert!(!page.contains("(w1"), "parens dropped: {page}");
     }

@@ -135,6 +135,10 @@ bundles:
     files:
       - source: scripts/lib/workflow-ready.sh
         dest: scripts/lib/workflow-ready.sh
+      # git-common-dir.sh: the one shell git-common-dir reader, bundled so
+      # sibling-roots.sh stays self-contained on git under 2.31.
+      - source: scripts/lib/git-common-dir.sh
+        dest: scripts/lib/git-common-dir.sh
 
   - skill: setup
     files:

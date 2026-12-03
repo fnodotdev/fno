@@ -70,6 +70,6 @@ demo_beat "fno do plan validate $PLAN"
 demo_beat "fno do plan parse $PLAN"
 
 # 5. The execution strategy skeleton a blueprint drafts.
-demo_beat "fno-agent plan-cli mutate $PLAN --draft"
+demo_beat "fno agent internal target plan-cli mutate $PLAN --draft"
 
 demo_note "link, validate, parse, draft: the plan contract the execute phase reads before a file is touched."

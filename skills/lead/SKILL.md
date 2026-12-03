@@ -52,7 +52,7 @@ With `--once` the role rules one wave and expires. Run Who runs this and On titl
 
 ## Arm the beat
 
-Read the beat before arming anything: `fno-agent harness-beat` prints `beat: <beat> (<source>)`. The key `agents.<harness>.beat` defaults to `auto`, which reads this harness's capability row. A user sets the key only to override the row. Arm what the line names, and never branch on the harness name:
+Read the beat before arming anything: `fno agent internal harness beat` prints `beat: <beat> (<source>)`. The key `agents.<harness>.beat` defaults to `auto`, which reads this harness's capability row. A user sets the key only to override the row. Arm what the line names, and never branch on the harness name:
 
 - `loop`: inject the native `/loop` as the cheap heartbeat (below).
 - `goal`: use provider-backed goal actions, never raw prompt-line `/goal` or `/loop`. Read effective readiness and require a positive `provider_goal` receipt plus a separate positive `stop` receipt. The verified provider goal is the primary continuation state, and Stop proves a different boundary. Every goal wake runs the check-in body below.
@@ -85,7 +85,7 @@ A waiting-on-you line rests on a read in the same turn: `gh run view`, `gh pr vi
 
 A report that names a PR, run or node state re-reads that state in the same turn and prints the read time. `green at 14:32Z` is a claim this beat verified. A state claim with no read this turn is a stale claim. Correct it or drop it.
 
-Before you forward visual work, set the worker's shot beside the user's reference and list the differences you see. Forward the comparison and the shot, never the bare shot. The user's recorded words are the reference: `fno backlog find --notes "Visual Log: Change"` reads them newest first.
+Before you forward visual work, set the worker's shot beside the user's reference and list the differences you see. Forward the comparison and the shot, never the bare shot. The forward names the shot by its absolute path or attaches the file. A repo-relative path through the vault symlink is not a real path to the user. The user's recorded words are the reference: `fno backlog find --notes "Visual Log: Change"` reads them newest first.
 
 A report of a fix names the process that must restart before the user sees it. Name the holder (the daemon, the installed plugin, the shell, a pane) and the step that restarts it. Without that line, a merged fix reads as still happening, and the user re-reports it.
 
