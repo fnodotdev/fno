@@ -95,6 +95,7 @@ The assets here are node data, pane frames, transcripts, answer authority, board
 - **A click needs your consent.** Only your own direct local request writes a row.
 - **A board act is owner-local.** Rank, upvote and launch need a loopback bind and a loopback Host. A forwarding header refuses the act. So do a tailnet login and an Origin that is not the page itself. An invite of any role cannot act.
 - **A launch needs a confirm.** The confirm shows what runs and on which machine. A framed page cannot hide the confirm, because every served page refuses framing.
+- **A link starts nothing.** `fno://` and board links navigate or prefill. The parser is closed to keys beyond `launch` and `machine`. No link carries a token, cwd, prompt or argv. A pane link routes inside the mux, never to the OS opener. Another app that claims `fno://` learns no secret from a link.
 
 These limits remain:
 

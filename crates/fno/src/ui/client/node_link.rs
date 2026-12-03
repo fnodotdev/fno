@@ -81,3 +81,59 @@ pub(super) fn open_detail(view: &mut View, id: String) {
         });
     }
 }
+
+/// A valid `fno://` link clicked in a pane. It only navigates or prefills:
+/// no Enter is pressed, a kept draft stays, and the OS opener is never
+/// called. A link naming another machine opens detail only, because the
+/// opener never runs a worker on a machine it was not asked about.
+pub(super) async fn open_fno_link(
+    view: &mut View,
+    link: crate::fno_link::FnoLink,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+) {
+    use crate::fno_link::{FnoLink, Launch};
+    let link = match link {
+        FnoLink::Node(n) => n,
+        FnoLink::Item(id) => {
+            view.set_notice(format!("question link {id}: open it from the Needs view"));
+            return;
+        }
+    };
+    let here = crate::agents_view::demo_hostname();
+    let elsewhere = link.machine.as_deref().filter(|m| {
+        let (m, h) = (m.to_ascii_lowercase(), here.to_ascii_lowercase());
+        m != h && Some(m.as_str()) != h.split('.').next()
+    });
+    let Some(launch) = link.launch.filter(|_| elsewhere.is_none()) else {
+        open_detail(view, link.id.clone());
+        view.set_notice(match elsewhere {
+            Some(m) => format!("{} is on {m}; this mux is {here}: detail only", link.id),
+            None => format!("{}: opened from a link", link.id),
+        });
+        return;
+    };
+    if view.backlog_board.is_none() {
+        // The board gathers off-loop; the prefill needs its inputs.
+        open_detail(view, link.id.clone());
+        view.set_notice(format!(
+            "{}: the board is loading; open the link again",
+            link.id
+        ));
+        return;
+    }
+    let command = match launch {
+        Launch::Target => "target",
+        Launch::Blueprint => "blueprint",
+    };
+    super::backlog_board::prefill_launch(view, sock_w, link.id.clone(), command).await;
+    let landed = view
+        .launcher
+        .as_ref()
+        .is_some_and(|l| l.draft.node.as_deref() == Some(link.id.as_str()));
+    if landed {
+        view.set_notice(format!(
+            "{}: prefilled from a link; Enter launches",
+            link.id
+        ));
+    }
+}
