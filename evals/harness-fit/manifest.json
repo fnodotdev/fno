@@ -174,5 +174,31 @@
     "smoke": "one attempt on replay-x-5baf before any paid footnote attempt: lane_status ok, usage_source footnote-transcript, and the footnote transcript header carries permission_mode bypassPermissions",
     "scorer": "score_run1.py excludes unverified identity rows, counted by reason, as Scope and limits already said; the published Run 1 record holds no unverified rows, so no earlier number moves",
     "spend": "before the lane, spent dollars plus the smoke cost per attempt times 30 (10 tasks times 3 repeats) must stay under the 200 USD ceiling, Amendment 1's stop rule"
+  },
+  "amendment_17": {
+    "declared_at": "2026-12-03T18:00:00Z",
+    "scope": "the orchestrator-effect arms: one harness bare against the same harness under fno target, Terminal-Bench 2 through Harbor; before any orchestrator-effect trial; no Run 0 or Run 1 row changes",
+    "arms": ["claude-code-bare", "claude-code-fno", "opencode-bare", "opencode-fno"],
+    "fixed": "each fno arm is its lane's bare config with only the adapter (fno_target_agent) and the FNO_HOME env row swapped: model glm-5.3-flash, claude effort high on Claude Code 2.1.286, opencode on the zai-coding-plan provider, timeout multiplier 1.0 for every arm (a gated arm's planning counts against its budget), 4 concurrent trials, the Amendment 11 load rule and the Amendment 13 rate-limit test",
+    "pre_run": "every arm installs git when the image lacks it, then runs git init plus one commit on branch task with no remote, unless the workdir already holds .git; pre-run.txt records init, existing or no-git, and the export carries it on each row",
+    "fno": "the fno arms run the linux-x64 release tarball at fno_tag, checked against its published sha256, and the plugin tree from the same tag; FNO_HOME/config.toml sets worktree.policy never so target edits the graded workdir; claude-code-fno passes --plugin-dir and prompts /fno:target <instruction>; opencode-fno runs fno config plugin install opencode and passes --command fno:target",
+    "fno_tag": "v0.0.18",
+    "ci": "simulated by local gates (D3716): the container has no GitHub remote, so a gated run ends on plan, inline review and local done probes; the result is labelled plan + review + local probe gates",
+    "outcome": "per lane, the paired pass delta fno minus bare in points, with tokens and list-price dollars per pass, printed by fno doctor evals report --compare oe-<lane>-bare --to oe-<lane>-fno over the export_history.py rows",
+    "sample": "89 tasks x 3 passes x 4 arms = 1,068 trials; Stage A is pass 1 of every arm (356 trials); Stage B adds passes 2 and 3",
+    "power": {
+      "sd_basis": "sd 0.46 of paired per-task deltas, Run 0 opencode against claude-code (12 + 7 discordant of 88)",
+      "formula": "mdd = 2.80 x sd / sqrt(passes x tasks), evals_power.rs",
+      "lanes": {
+        "claude": {"tasks": 89, "mdd_points_1_pass": 13.7, "mdd_points_3_passes": 7.9},
+        "opencode": {"tasks": 89, "mdd_points_1_pass": 13.7, "mdd_points_3_passes": 7.9}
+      },
+      "note": "passes within a task correlate, so 7.9 is a floor; the report's measured line decides"
+    },
+    "order": "within each pass the four arms run in a seeded order (seed 17), the same order the README states",
+    "smoke": "one trial per arm on terminal-bench/adaptive-rejection-sampler before Stage A; a fno smoke passes when pre-run.txt reads tree=init or tree=existing and the agent log shows fno:target ran; a failed smoke stops its lane",
+    "ceiling_usd": null,
+    "ceiling_basis": "D3717: no spend ceiling; the z.ai GLM account is a coding plan, not API-billed",
+    "rate_limit": "the shared coding plan's rate limit is the binding cost: a 1302 trial is excluded under Amendment 13 and retried once under Amendment 12"
   }
 }
