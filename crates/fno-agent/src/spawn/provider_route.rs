@@ -549,6 +549,24 @@ fn model_pin_env(model: &str) -> BTreeMap<String, String> {
     env
 }
 
+/// The zai lane bills every call by the tokens it re-reads, so a worker
+/// compacts at 150K: a 200K window times a 75 percent trigger. A worker
+/// starts near 106K tokens, so a lower trigger would compact every turn. The
+/// 800000 backstop `model_pin_env` gives a `[1m]` model is far past 150K.
+/// This pair replaces it, and `model_routing.extra_env` still overrides both.
+fn zai_compact_env() -> [(String, String); 2] {
+    [
+        (
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            "200000".to_string(),
+        ),
+        (
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+            "75".to_string(),
+        ),
+    ]
+}
+
 /// [`claude_route`] with a caller-pinned routing block. When a Python caller
 /// holds settings a repository settings file owns (`dispatch` hands the
 /// account repository's `model_routing` over), the block rides the payload
@@ -636,6 +654,9 @@ pub fn claude_route_with(
         };
     }
     let mut env = model_pin_env(model);
+    if provider.eq_ignore_ascii_case("zai") {
+        env.extend(zai_compact_env());
+    }
     env.insert("ANTHROPIC_BASE_URL".to_string(), base_url.clone());
     env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), key);
     for (alias, tier_model) in &record.tier_models {
