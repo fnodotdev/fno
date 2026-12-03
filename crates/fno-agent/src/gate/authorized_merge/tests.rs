@@ -2348,7 +2348,9 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         },
     );
     assert!(matches!(merged, Outcome::Merged { .. }), "{merged:?}");
-    // Preview keeps the warning: pr status is a read receipt.
+    // Preview folds the same hold as a blocker (x-11fa parity): pr
+    // status no longer reads ready for a PR the merge door holds. The
+    // warning stays so the receipt still renders it.
     let preview_fake = fake_with_body("## Summary\n");
     let preview_facts = preview_fake.facts.clone().unwrap();
     let preview = preview_walk(
@@ -2360,10 +2362,14 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         &preview_facts,
     );
     match preview {
-        PreviewVerdict::Go { warnings, .. } => {
+        PreviewVerdict::Blocked { blockers, warnings } => {
+            assert!(
+                blockers.iter().any(|b| b.code == "docs_line_missing"),
+                "{blockers:?}"
+            );
             assert!(warnings.iter().any(|w| w.code == "docs_line_missing"));
         }
-        other => panic!("preview held an undocumented surface: {other:?}"),
+        other => panic!("preview passed a PR the merge door holds: {other:?}"),
     }
     // An empty changed-file answer lists no user surface, so the merge
     // lands with no docs warning at all.
@@ -2381,6 +2387,122 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
             .iter()
             .any(|w| w.code.starts_with("docs_")),
         "{unknown:?}"
+    );
+}
+
+#[test]
+fn status_folds_docs_hold() {
+    // AC2-HP: a PR the merge door holds on docs reads Blocked in the
+    // preview walk, with the same code as the blocker, so compose reads
+    // ready:false. AC2-ERR: the admit arm - a body Docs line keeps the
+    // preview clean (the changed-doc-file escape from Change 1 is the
+    // docs gate's own test).
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("crates/fno/src/ui/client")).unwrap();
+    let _pins = [crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        temp.path().join("missing-config.toml").to_str().unwrap(),
+    )];
+    let route = (
+        "/files".to_string(),
+        "skills/example/SKILL.md\n".to_string(),
+    );
+    let fake_with_body = |body: &'static str| {
+        let mut fake = clean();
+        fake.facts = Some(PrFacts {
+            body: Some(body.to_string()),
+            ..open_facts()
+        });
+        fake.gh_routes = vec![route.clone()];
+        fake
+    };
+    let held_facts = {
+        let f = fake_with_body("## Summary\n");
+        f.facts.clone().unwrap()
+    };
+    let preview = preview_walk(
+        &fake_with_body("## Summary\n"),
+        &Request {
+            cwd: repo.clone(),
+            ..request(Effect::Preview)
+        },
+        &held_facts,
+    );
+    match preview {
+        PreviewVerdict::Blocked { blockers, warnings } => {
+            assert!(
+                blockers.iter().any(|b| b.code == "docs_line_missing"),
+                "{blockers:?}"
+            );
+            assert!(warnings.iter().any(|w| w.code == "docs_line_missing"));
+        }
+        other => panic!("preview passed a PR the merge door holds: {other:?}"),
+    }
+    // The admit arm: a Docs line clears the same diff in preview.
+    let clear_facts = {
+        let f = fake_with_body("## Summary\nDocs: fno-web#9\n");
+        f.facts.clone().unwrap()
+    };
+    let clean_preview = preview_walk(
+        &fake_with_body("## Summary\nDocs: fno-web#9\n"),
+        &Request {
+            cwd: repo,
+            ..request(Effect::Preview)
+        },
+        &clear_facts,
+    );
+    match clean_preview {
+        PreviewVerdict::Go { warnings, .. } => {
+            assert!(!warnings.iter().any(|w| w.code.starts_with("docs_")));
+        }
+        other => panic!("a Docs line must not block preview: {other:?}"),
+    }
+}
+
+#[test]
+fn hold_releases_self_slot() {
+    // AC3-HP: the slot the PR took in its stale-retest attempt does not
+    // survive a later hold. AC3-ERR: the slot-machinery retest hold
+    // keeps its lease (the marker pins it), and the release is
+    // holder-matched.
+    let mut fake = Fake {
+        ci_base: Some(ProbeOutcome::Refused("ci_base_stale: 3 behind".to_string())),
+        merge_result: Some(ProbeOutcome::Inconclusive(
+            "merge result unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    let mut req = request(Effect::Merge);
+    req.require_checks = true;
+
+    // Attempt 1: the retest hold takes the slot and keeps it on purpose.
+    let first = run(&fake, &req);
+    assert_eq!(first.word(), "held", "{first:?}");
+    assert!(
+        first.detail().contains("now holds the merge slot"),
+        "{first:?}"
+    );
+    assert_eq!(*fake.slot.borrow(), Some(7));
+    assert!(first.keeps_slot(), "the retest hold keeps its lease");
+
+    // Attempt 2: the same PR now holds on the docs gate. The lease
+    // frees at once instead of starving the queue for the TTL.
+    fake.facts = Some(PrFacts {
+        body: Some("## Summary\n".to_string()),
+        ..open_facts()
+    });
+    fake.gh_routes = vec![(
+        "/files".to_string(),
+        "skills/example/SKILL.md\n".to_string(),
+    )];
+    let second = run(&fake, &req);
+    assert_eq!(second.word(), "held", "{second:?}");
+    assert!(!second.detail().contains("merge slot"), "{second:?}");
+    assert_eq!(
+        *fake.slot.borrow(),
+        None,
+        "a non-slot hold frees the lease at once"
     );
 }
 
