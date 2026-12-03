@@ -843,6 +843,12 @@ fn home_root_refusal_in(home: &Path, abs: &Path, session_id: &str) -> Option<Str
     if abs.parent() != Some(home) || abs.exists() {
         return None;
     }
+    if abs
+        .file_name()
+        .is_some_and(|n| keeplisted(&n.to_string_lossy()))
+    {
+        return None;
+    }
     let jd = jobdir_for(&ambient_cfg(), session_id);
     Some(format!(
         "{} would create a new file directly in the home root ({}). Scratch belongs in this session's job dir: {jd}.",
