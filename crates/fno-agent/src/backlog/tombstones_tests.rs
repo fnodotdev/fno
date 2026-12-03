@@ -11,6 +11,11 @@ fn a_removed_name_teaches_its_replacement_and_an_unknown_name_does_not() {
         release.contains("`fno backlog release` was removed. Use `fno backlog unclaim`"),
         "{release}"
     );
+    let search = refusal_text(&argv(&["search", "rename"]));
+    assert!(
+        search.contains("`fno backlog search` was removed. Use `fno backlog find <text>`"),
+        "{search}"
+    );
     let gone = refusal_text(&argv(&["schedule"]));
     assert!(gone.contains("was removed. nothing - "), "{gone}");
     let unknown = refusal_text(&argv(&["frobnicate", "x-1"]));
