@@ -622,3 +622,70 @@ fn worker_phase(stub: &str, markers: &str, detached: bool) {
         ),
     );
 }
+
+fn merged_record(node: &str, pr: i64) -> MergeDriftRecord {
+    MergeDriftRecord {
+        node_id: node.into(),
+        plan_path: None,
+        pr_number: pr,
+        pr_url: None,
+        pr_state: "MERGED".into(),
+        merged_at: Some("2026-12-03T00:00:00Z".into()),
+        error: None,
+        session_id: None,
+        cwd: None,
+        merge_sha: None,
+        changed_files: vec![],
+        files_truncated: false,
+        closure_claims: vec![],
+        error_kind: None,
+        remedy: None,
+    }
+}
+
+#[test]
+fn a_held_merged_node_gets_the_merge_stamp_and_stays_open() {
+    let mut rows = vec![
+        json!({"id": "n-1", "status": "in_review", "pr_number": 5}),
+        json!({"id": "n-2", "status": "in_review", "pr_number": 6}),
+        json!({"id": "n-3", "status": "in_review", "pr_number": 7}),
+        json!({"id": "n-4", "status": "in_review", "pr_number": 99}),
+    ];
+    let records: Vec<_> = [("n-1", 5), ("n-2", 6), ("n-3", 7), ("n-4", 8)]
+        .iter()
+        .map(|(n, pr)| merged_record(n, *pr))
+        .collect();
+    let held: Vec<HeldRow> = vec![
+        (
+            "n-1".into(),
+            "docs pair open".into(),
+            "promise_unmet".into(),
+        ),
+        (
+            "n-2".into(),
+            "a child is open".into(),
+            "epic_children_open".into(),
+        ),
+        ("n-3".into(), "reopened".into(), "reopen_held".into()),
+        (
+            "n-4".into(),
+            "not its primary PR".into(),
+            "promise_unmet".into(),
+        ),
+    ];
+    let stamped = stamp_held_merged(&mut rows, &records, &held);
+    assert_eq!(stamped, vec!["n-1", "n-2"]);
+    assert_eq!(rows[0]["merge_status"], "merged");
+    assert_eq!(rows[0]["status"], "in_review");
+    assert!(rows[0].get("completed_at").is_none());
+    assert_eq!(rows[1]["merge_status"], "merged");
+    assert!(
+        rows[2].get("merge_status").is_none(),
+        "a reopen hold never re-stamps"
+    );
+    assert!(
+        rows[3].get("merge_status").is_none(),
+        "a foreign PR never stamps"
+    );
+    assert!(stamp_held_merged(&mut rows, &records, &held).is_empty());
+}

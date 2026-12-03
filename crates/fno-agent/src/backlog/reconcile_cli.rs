@@ -437,6 +437,10 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         }
     }
 
+    // The gates below shrink `sweep.closeable`; a held node still has a
+    // merged PR, so its stamp is owed from the full set.
+    let merged_records = sweep.closeable.clone();
+
     // The promise gate + reopen guard partition the closeable set.
     let (gated, mut promise_held, promise_warnings, reopen_expired) =
         promise_gate_leg(&sweep.closeable, &entries, args.json_out, &mut stderr_log);
@@ -529,6 +533,9 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             .map(|c| c.held_recheck.clone())
             .unwrap_or_default(),
     );
+    if !args.dry_run {
+        stamp_held_merges(graph_path, &merged_records, &promise_held, &mut stderr_log);
+    }
     let post_entries = match read_rows(graph_path) {
         Ok(rows) => rows,
         Err(_) => entries.clone(),
@@ -1743,6 +1750,77 @@ fn route_outside_merge_look(record: &MergeDriftRecord, repo: &str) {
             blocker.code, blocker.detail
         ),
         None => {}
+    }
+}
+
+/// Hold outcomes that keep a merged PR's node open without disputing the
+/// merge. `reopen_held` is absent on purpose: a deliberate reopen clears
+/// `merge_status`, and re-stamping it would undo the reopen.
+const MERGE_STAMP_HOLDS: [&str; 3] = ["promise_unmet", "promise_unknown", "epic_children_open"];
+
+/// Stamp `merge_status = merged` on the open nodes a hold kept from closing.
+/// The PR merged, so the quiet watch must read the node closed to its worker
+/// even while a docs pair or an open child keeps the node itself open. Only
+/// the node's own primary PR stamps, and only while `merge_status` is unset.
+/// Returns the stamped node ids.
+fn stamp_held_merged(
+    entries: &mut [Value],
+    records: &[MergeDriftRecord],
+    held: &[HeldRow],
+) -> Vec<String> {
+    let mut stamped = Vec::new();
+    for (node_id, _, outcome) in held {
+        if !MERGE_STAMP_HOLDS.contains(&outcome.as_str()) {
+            continue;
+        }
+        let Some(record) = records.iter().find(|r| &r.node_id == node_id) else {
+            continue;
+        };
+        let Some(entry) = entries
+            .iter_mut()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(node_id.as_str()))
+        else {
+            continue;
+        };
+        let open = entry.get("completed_at").map_or(true, Value::is_null);
+        let unset = entry.get("merge_status").map_or(true, Value::is_null);
+        let own_pr = entry.get("pr_number").and_then(Value::as_i64) == Some(record.pr_number);
+        if open && unset && own_pr {
+            entry
+                .as_object_mut()
+                .expect("row is an object")
+                .insert("merge_status".into(), Value::String("merged".into()));
+            stamped.push(node_id.clone());
+        }
+    }
+    stamped
+}
+
+/// Persist `stamp_held_merged` in one locked mutation. A failure is named on
+/// stderr and never changes the reconcile exit: the next pass retries.
+fn stamp_held_merges(
+    graph_path: &Path,
+    records: &[MergeDriftRecord],
+    held: &[HeldRow],
+    stderr_log: &mut Vec<String>,
+) {
+    if !held
+        .iter()
+        .any(|h| MERGE_STAMP_HOLDS.contains(&h.2.as_str()))
+    {
+        return;
+    }
+    let published = graph_store::mutate_rows(
+        graph_path,
+        std::time::Duration::from_secs(60),
+        None,
+        None,
+        |entries| Ok(!stamp_held_merged(entries, records, held).is_empty()),
+    );
+    if let Err(e) = published {
+        stderr_log.push(format!(
+            "warning: the held-merge stamp failed: {e}; the next reconcile retries it"
+        ));
     }
 }
 
