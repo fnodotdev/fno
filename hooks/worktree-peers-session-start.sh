@@ -34,6 +34,15 @@ if [[ -f "$WT_HELPER" ]]; then
   source "$WT_HELPER"
 fi
 
+# The one shared git-common-dir reader (see scripts/lib/git-common-dir.sh):
+# the flagged rev-parse this hook replaced broke on git under 2.31, which
+# echoes the flag back as stdout's first line. Missing lib
+# degrades to an empty read, which reads as not-canonical below.
+if [[ -f "$SCRIPT_DIR/../scripts/lib/git-common-dir.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/../scripts/lib/git-common-dir.sh"
+fi
+
 # Evaluate the predicate once in machine mode. Empty output means no fresh peer
 # (self-only, stale, missing identity, missing/malformed dir).
 obs="$(bash "$SCRIPT_DIR/helpers/worktree-live-peers.sh" --machine 2>/dev/null || true)"
@@ -256,7 +265,7 @@ fi
 checkout_lines=()
 top="$(git -C "${CLAUDE_PROJECT_DIR:-$PWD}" rev-parse --show-toplevel 2>/dev/null)"
 if [[ -n "$top" ]] \
-  && [[ "$(git -C "$top" rev-parse --absolute-git-dir 2>/dev/null)" == "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]] \
+  && [[ "$(git -C "$top" rev-parse --absolute-git-dir 2>/dev/null)" == "$(fno_git_common_dir "$top")" ]] \
   && command -v fno-agent >/dev/null 2>&1 \
   && command -v jq >/dev/null 2>&1; then
   # The probe's exit code carries the answer (124 reads as behind-unknown),

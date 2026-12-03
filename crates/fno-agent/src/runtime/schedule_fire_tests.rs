@@ -69,3 +69,36 @@ fn the_fire_argv_reenters_with_force_and_scheduler() {
         .windows(2)
         .any(|w| w == ["agents".to_string(), "spawn".to_string()]));
 }
+
+#[test]
+fn a_caller_relative_row_fires_as_an_unshown_thread() {
+    let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+    for (argv, relative) in [
+        ("w1 hi --from current", true),
+        ("w1 hi --from=current", true),
+        ("w1 hi -x right", true),
+        ("w1 hi --split=down --portal new", true),
+        ("w1 hi -x right --portal 2", false),
+        ("w1 hi -x right --tab 3", false),
+        ("w1 hi -x right --from w2", false),
+        ("w1 hi --portal 2", false),
+        ("w1 hi -- --from current", false),
+    ] {
+        assert_eq!(
+            sched::relative_placement(&words(argv)).is_some(),
+            relative,
+            "{argv}"
+        );
+    }
+    assert_eq!(
+        sched::unshown_thread_argv(&words(
+            "--as pane w1 hi -x right --tab=3 --machine m2 -- -x up"
+        )),
+        words("--as thread w1 hi --machine m2 -- -x up")
+    );
+    let mut row = sample_row(Trigger::Every { interval_secs: 60 });
+    row.argv = words("w1 hi --from current -x left");
+    let argv = fire_argv(&row);
+    assert!(argv.windows(2).any(|w| w == ["--as", "thread"]));
+    assert!(!argv.iter().any(|t| t == "--from" || t == "-x"));
+}

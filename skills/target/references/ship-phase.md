@@ -49,7 +49,7 @@ That merge goes through the door too: `fno do pr merge <n>` run in the fno-web c
 A PR that touches a paint path holds for the user's look. Run the design critic first, so the user judges taste, not defects. Do these steps in this order:
 
 1. Shoot main and the PR head under the dark and the light theme. Save the shots in the vault `mux` folder as `<node>-*.png`. Link the shots in the PR body by their absolute path, or deliver the file. A path that resolves only inside the checkout answers nothing.
-2. Run `fno-agent visual critique-prep <node>`. It pairs the shots and writes `<node>-critique.json` at the PR head.
+2. Run `fno agent internal target visual critique-prep <node>`. It pairs the shots and writes `<node>-critique.json` at the PR head.
 3. Reach for `fno:design-critic` on the node, as [toolbag.md](toolbag.md) shows. On Claude, the `fno:design-critic` agent loads it. Codex and opencode load the skill directly, because they cannot run a plugin agent type. It fills the findings against [mux-design-system.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/mux-design-system.md).
 4. Fix every `high` finding. Push, then shoot again, run prep again and run the critic again at the new head.
 5. When no `high` finding stays open, stop. The `visual_approval` gate files the look page itself and lists what the critic checked and left.
