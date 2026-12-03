@@ -262,18 +262,20 @@ Three refusals stay distinct, because "your pane is gone", "nobody is watching",
 | Running, but no non-passive client attached | 19 | `no attached client to move` |
 | No reachable mux session | 1 | `cannot reach session <name>` |
 
-A node link has two forms: `fno://node/<id>` and the board link `<board base>/backlog?node=<id>`.
-Both take `launch=target` or `launch=blueprint`, and `machine=<fleet name>`.
-A link only navigates or prefills. The parser has no "started" result, and a link never carries a token, cwd, prompt, harness, model, account or permission mode.
-The parser refuses userinfo, a port, a fragment, an empty or repeated key, an unknown key, a percent escape, a space, a control character and any link over 256 bytes.
-`fno-remote://` stays the pairing offer, and the parser refuses it.
-`link.rs` `OPENABLE_SCHEMES` stays at http and https.
-A pane click on a valid `fno://` link routes inside the mux and never reaches the OS opener.
-A plain link opens node detail. A launch link opens the composer with the command and node filled in and unsent, and it keeps a draft you already hold.
-A link that names another machine opens detail only.
-The web board reads `launch=` the same way. It opens the confirm after the node loads and posts nothing.
-A copied board link has no token. A browser that holds no token shows a page with no backlog and the line "Open the board from fno".
-The desktop app handler arrives with its own change. Until then `fno://` has no registered handler on the OS, and the board link is the fallback.
+A node link has two forms: `fno://node/<id>` and the board link `<board base>/backlog?node=<id>`. Both take `launch=target|blueprint` and `machine=<fleet name>`. The rules:
+
+- A link only navigates or prefills. The parser has no "started" result.
+- A link never carries a token, cwd, prompt, harness, model, account or permission mode.
+- The parser refuses userinfo, a port, a fragment, an empty key, a repeated key and an unknown key.
+- It also refuses a percent escape, a space, a control character and any link over 256 bytes.
+- `fno-remote://` stays the pairing offer, and the parser refuses it.
+- `link.rs` `OPENABLE_SCHEMES` stays at http and https.
+- A pane click on a valid `fno://` link routes inside the mux and never reaches the OS opener.
+- A plain link opens node detail. A launch link opens the composer unsent and keeps a draft you hold.
+- A link that names another machine opens detail only.
+- The web board reads `launch=` the same way. It opens the confirm after the node loads and posts nothing.
+- A copied board link has no token. A browser with no token shows no backlog and says "Open the board from fno".
+- The desktop handler arrives with its own change. Until then the OS registers no `fno://` handler, so the board link is the fallback.
 
 ## Why the asymmetries exist
 
