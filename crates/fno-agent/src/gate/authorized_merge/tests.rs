@@ -2468,7 +2468,7 @@ fn docs_hold_parity_slot_release_and_paint_skip() {
     // The docs surface arms at this cwd (the client tree), so the
     // second attempt's docs hold can fire; the default cwd carries no
     // armed surface and the walk would merge past the gate.
-    let mut req = Request {
+    let req = Request {
         cwd: repo.clone(),
         require_checks: true,
         ..request(Effect::Merge)
