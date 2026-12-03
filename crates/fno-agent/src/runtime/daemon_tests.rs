@@ -1057,6 +1057,36 @@ pub(super) fn seed_stream_row(home: &AgentsHome, name: &str, short_id: &str) {
 }
 
 #[test]
+fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
+    let home = short_home("headlessexit");
+    seed_stream_row(&home, "once-run", "abc12346");
+    state::update_registry(&home.registry_json(), |r| {
+        let e = &mut r.entries[0];
+        e.substrate = Some("headless".into());
+        e.status = state::AgentStatus::Exited;
+        e.result = Some(state::HeadlessResult::Finished);
+    })
+    .unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let req = Request::new(1, "agent.list", json!({}));
+    let response = list_rows::handle_list_with_truth(
+        &ctx,
+        &req,
+        per_handle(|_handle| {
+            let mut p = probe("working").unwrap();
+            p.reachability = Some("unreachable".into());
+            p.basis = Some("process-gone".into());
+            Some(p)
+        }),
+    );
+    let result = response.result().unwrap();
+    let row = &result["agents"][0];
+    assert_eq!(row["status"], "exited");
+    assert_eq!(row["result"], "finished");
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
 fn list_row_key_set_matches_shared_contract() {
     assert_dnd_follows_the_hold_store();
     const CONTRACT: &str = include_str!(concat!(

@@ -203,6 +203,15 @@ where
                 Some(tail) => crate::synthetic_tail::status_override(rendered_status, tail.why),
                 None => rendered_status,
             };
+            // A one-shot whose parent stamped its exit is over, not orphaned:
+            // its pid is gone by design, so the probe's falsifier would
+            // otherwise paint the finished run as a lost one.
+            let rendered_status = if e.is_headless_once() && e.status == state::AgentStatus::Exited
+            {
+                "exited"
+            } else {
+                rendered_status
+            };
             // The whole reachability triple, not just the verdict that
             // `rendered_status` above was picked from. That rendered word says
             // WHAT the row is; the triple says which question was answered and
@@ -497,6 +506,8 @@ where
                     // then read identically, which is the confusion a reader
                     // cannot recover from.
                     "substrate": e.substrate,
+                    // Why a one-shot headless run ended; null on every other row.
+                    "result": e.result,
                     // Team (US9): the compact descriptor plus the raw fields, so a
                     // minion can resolve who to escalate to.
                     "role": team,
