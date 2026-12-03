@@ -115,6 +115,18 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
     };
     let open: HashSet<u64> = [7].into();
     let reads = [ready(7, "abc")];
+    let sights: HashMap<u64, Sight> = reads
+        .iter()
+        .map(|read| {
+            (
+                read.pr,
+                Sight {
+                    order_id: None,
+                    row_live: false,
+                },
+            )
+        })
+        .collect();
     let mut pass = |now: i64| {
         run_repo(
             &home,
@@ -122,7 +134,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
             "o/r",
             Some(&open),
             &reads,
-            &HashMap::new(),
+            &sights,
             &leads,
             &mut deliver,
             &mut phone,
