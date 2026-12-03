@@ -1361,8 +1361,12 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
         Some(Some(reason)) => ProbeOutcome::Refused(reason.clone()),
         None => probes.dispatch_hold(cwd, facts),
     };
-    if let Some(reason) = dispatch_hold_outcome.fail_closed() {
-        blockers.push(Blocker::held("dispatch_hold", reason));
+    match dispatch_hold_outcome {
+        ProbeOutcome::Refused(reason) => blockers.push(Blocker::held("dispatch_hold", reason)),
+        ProbeOutcome::Inconclusive(reason) => {
+            blockers.push(Blocker::unknown("dispatch_hold_unreadable", reason))
+        }
+        ProbeOutcome::Clear => {}
     }
     if let Some(reason) = probes.pr_hold(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("pr_hold", reason));
