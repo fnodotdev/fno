@@ -21,11 +21,83 @@ on:
       - crates/fno-mail/**
       - crates/fno-proto/**
       - .github/workflows/crates-publish.yml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse: cargo publish --dry-run, no upload, no pin follow"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# The leaf door (node x-aa46): one dispatch publishes the self-versioned
+# crates whose manifest versions are not on crates.io yet, without an fno
+# release. It sits behind the same release-environment approval as the
+# stable leg (crates.io uploads are permanent, so the one click stays the
+# only path), and a dry_run=true dispatch rehearses with --dry-run. After a
+# real publish, bump-leaf-pins.sh rides the published versions onto the
+# dependents' pin lines and opens the pin PR; it arms NO auto-merge, because
+# main's ruleset requires the ci-required aggregate and a GITHUB_TOKEN PR
+# fires no CI events - the operator merges by hand.
 jobs:
+  publish-leaves:
+    name: publish leaves (one approval click)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The workflow-level group keys on run_id for dispatch events, so it
+    # would not serialize two rapid dispatches; a publish in flight is never
+    # cancelled, and a queued one would hit the registry's already-exists
+    # skip anyway - this group only keeps the races orderly.
+    concurrency:
+      group: publish-leaves-${{ github.ref || github.run_id }}
+      cancel-in-progress: false
+    environment: release
+    permissions:
+      contents: write # the pin-follow branch
+      pull-requests: write # the pin-follow PR
+      statuses: write # the stacked-base-guard stamp
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run || false }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore cargo registry cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-crates-publish-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-crates-publish-
+      - name: Restore freshness tarball cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fno-publish-freshness
+          key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-publish-freshness-
+      - name: Publish freshness
+        env:
+          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
+        run: bash scripts/release/check-publish-freshness.sh
+      - name: Publish leaves
+        id: publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
+          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
+        run: bash scripts/release/publish-crates.sh --leaves
+      - name: Ride pins onto dependents
+        if: ${{ !cancelled() && inputs.dry_run != true && steps.publish.outcome == 'success' }}
+        run: bash scripts/release/bump-leaf-pins.sh
+
   dry-run:
     name: cargo publish --dry-run (${{ matrix.crate }})
     if: github.event_name == 'pull_request'
