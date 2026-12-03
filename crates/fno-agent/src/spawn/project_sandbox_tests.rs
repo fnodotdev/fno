@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn codex_login_verdict_reads_stderr_text() {
+    assert_eq!(classify_codex_login("Not logged in\n", false), "logged_out");
+    assert_eq!(
+        classify_codex_login("Logged in using ChatGPT\n", true),
+        "logged_in"
+    );
+    assert_eq!(classify_codex_login("boom", false), "unknown");
+}
+
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     crate::claims::test_env_lock()
         .lock()
