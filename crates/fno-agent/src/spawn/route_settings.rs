@@ -89,6 +89,7 @@ pub(crate) fn payload_bytes(
     }
     let mut root = Map::new();
     root.insert("env".to_string(), Value::Object(sorted_env));
+    root.insert("autoMemoryEnabled".to_string(), Value::Bool(false));
     let deny = foreign_endpoint_tool_denies(env);
     let mut permissions = Map::new();
     if !deny.is_empty() {
