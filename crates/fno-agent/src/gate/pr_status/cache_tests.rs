@@ -508,7 +508,7 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
             probe: CaseProbe::zero_call("pending row"),
             want_code: Some(3),
             want_calls: 0,
-            want_cached: false,
+            want_cached: true,
         },
     ];
     for (i, case) in serve_cases.into_iter().enumerate() {
