@@ -13,6 +13,7 @@ pub const HARNESS_SESSION_MARKERS: &[(&str, &str)] = &[
     ("GEMINI_SESSION_ID", "gemini"),
     ("OPENCODE_SESSION_ID", "opencode"),
     ("PI_SESSION_ID", "pi"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
 ];
 
 pub const LEGACY_HARNESS_SESSION_MARKERS: &[(&str, &str)] = &[("CLAUDE_SESSION_ID", "claude")];

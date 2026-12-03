@@ -438,3 +438,46 @@ fn launch_edge_turns_an_operator_guess_into_the_launchers_child() {
     apply_launch_edge(dir.path(), "no-such-session", &mut bare);
     assert_eq!(bare.origin.as_deref(), Some("operator"));
 }
+
+#[test]
+fn an_upsert_over_a_seeded_row_keeps_the_seed_and_substrate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("registry.json");
+    let mut born = fixture_entry("2026-12-02T20:00:00Z");
+    born.spawn_payload = Some("/fno:target x-4f5b - load verify-footnotes".into());
+    born.substrate = Some("thread".into());
+    crate::state::update_registry(&path, |reg| reg.entries.push(born)).unwrap();
+    // The refresh mint observed nothing about the seed; the upsert must not
+    // erase what the birth recorded (the erasure held parked workers
+    // as attended).
+    let fresh = fixture_entry("2026-12-02T20:30:00Z");
+    upsert_adopted_row(&path, fresh).unwrap();
+    let reg = crate::state::load_registry(&path).unwrap();
+    let row = reg
+        .entries
+        .first()
+        .expect("the born row survives the upsert");
+    assert_eq!(
+        row.spawn_payload.as_deref(),
+        Some("/fno:target x-4f5b - load verify-footnotes"),
+        "a refresh must not erase the recorded seed"
+    );
+    assert_eq!(row.substrate.as_deref(), Some("thread"));
+}
+
+#[test]
+fn a_refresh_wins_the_seed_when_the_birth_recorded_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("registry.json");
+    let born = fixture_entry("2026-12-02T20:00:00Z");
+    crate::state::update_registry(&path, |reg| reg.entries.push(born)).unwrap();
+    let mut fresh = fixture_entry("2026-12-02T20:30:00Z");
+    fresh.spawn_payload = Some("stale".into());
+    upsert_adopted_row(&path, fresh).unwrap();
+    let reg = crate::state::load_registry(&path).unwrap();
+    assert_eq!(
+        reg.entries.first().and_then(|r| r.spawn_payload.as_deref()),
+        Some("stale"),
+        "the carry preserves only a birth-recorded seed; a seedless birth keeps the refresh's own value"
+    );
+}

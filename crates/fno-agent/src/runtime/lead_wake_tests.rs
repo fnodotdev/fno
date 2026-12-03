@@ -194,6 +194,47 @@ fn the_wake_ladder_and_the_parked_gate_walk_together() {
     assert!(park_beat_text(PARK_HEARTBEAT_SECS).contains("held-park heartbeat"));
 }
 
+#[test]
+fn a_stopped_lead_escalates_to_the_user_board_and_a_fresh_beat_clears_it() {
+    let beat = 3300;
+    let last = 1_000_000_000;
+    // First lapse: no receipt pins the beat, so any standing row clears.
+    assert!(matches!(
+        escalation_action(None, last, beat),
+        EscalationAction::Clear
+    ));
+    // Woken once, waiting inside the second beat's grace: no row is owed,
+    // and a lingering one clears (no row can exist here anyway).
+    assert!(matches!(
+        escalation_action(Some(last + 400), last, beat),
+        EscalationAction::Clear
+    ));
+    // The second missed beat in a row is past its grace: the board row is
+    // owed, and every later pass owes the same one (the dedupe lives in
+    // the store scan, not in the verdict).
+    let second_line = last + 2 * beat + WAKE_AFTER_SECS;
+    assert!(matches!(
+        escalation_action(Some(second_line + 300), last, beat),
+        EscalationAction::File
+    ));
+    assert!(
+        matches!(
+            escalation_action(Some(second_line + 90_000), last, beat),
+            EscalationAction::File
+        ),
+        "a lead silent for days is still the terminal state; the row stays owed"
+    );
+    // The lead checks in: the receipt predates the new beat, so the
+    // episode is over and the row clears even though the arm missed the
+    // fresh window.
+    assert!(matches!(
+        escalation_action(Some(last - 500), last, beat),
+        EscalationAction::Clear
+    ));
+    // The marker the store keys on is stable per scope.
+    assert_eq!(stale_marker("x-aaa"), "lead-wake-stale:x-aaa");
+}
+
 fn write_beat_manifest(path: &Path, scope: &str, harness: &str, session: &str) {
     // fno_id is non-empty: the manifest parser refuses a frontmatter
     // block without one, so the fixture must carry a real-shaped id.

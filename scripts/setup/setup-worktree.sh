@@ -49,6 +49,14 @@ fi
 # Resolve worktree root (where we are linking INTO). Default to cwd.
 WORKTREE="${WORKTREE:-$(pwd)}"
 
+# Warn, never fail, when the canonical checkout's internal/ is a real folder.
+# Vault writes made there miss Obsidian (2026-10-23). The vault path is config,
+# not something this script can know, so it names the remedy and `fno doctor`
+# (vault link issue) gives the exact link target. Exit status is untouched.
+if [[ -d "$CANONICAL/internal" && ! -L "$CANONICAL/internal" ]]; then
+  echo "setup-worktree: warning: $CANONICAL/internal is a real directory, not a link to the vault; run 'fno doctor' for the relink step" >&2
+fi
+
 # Refuse the whole script when the two roots are one directory, BEFORE the
 # mkdir and every link helper. Not a check inside link_file/link_dir: when
 # the roots coincide the script is a no-op at best and destructive at worst,

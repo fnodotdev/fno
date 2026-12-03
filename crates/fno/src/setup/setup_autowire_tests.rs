@@ -128,4 +128,43 @@ fn auto_wire_pure_contracts_hold() {
         parse_opencode_receipt(r#"{"status": "failed"}"#),
         Outcome::Failed("0 file(s) (footnote ?) -> ?".into())
     );
+
+    // A CLI-only install (the release tarball ships binaries only) carries
+    // no plugin tree: the pi wire materializes the embedded copy into the
+    // install assets, and a tree copy still wins when one exists.
+    let pi_root = std::env::temp_dir().join(format!("fno-autowire-pi-{}", std::process::id()));
+    let asset = pi_root.join("install/assets/pi/footnote.ts");
+    let treeless = std::path::Path::new("/nonexistent/fno-pi-tree/footnote.ts");
+    assert_eq!(pi_extension_src_at(treeless, &asset), Some(asset.clone()));
+    assert_eq!(
+        std::fs::read(&asset).unwrap(),
+        PI_EXTENSION_EMBEDDED.as_bytes()
+    );
+    // A stale asset copy refreshes to the shipped bytes.
+    std::fs::write(&asset, "// stale\n").unwrap();
+    assert_eq!(pi_extension_src_at(treeless, &asset), Some(asset.clone()));
+    assert_eq!(
+        std::fs::read(&asset).unwrap(),
+        PI_EXTENSION_EMBEDDED.as_bytes()
+    );
+    // An unwritable asset home keeps the failure honest rather than guessing.
+    std::fs::write(pi_root.join("file"), "x").unwrap();
+    assert_eq!(
+        pi_extension_src_at(treeless, &pi_root.join("file").join("footnote.ts")),
+        None
+    );
+    std::fs::remove_dir_all(&pi_root).ok();
+    // The plugin tree keeps precedence over the materialized copy.
+    let tree = pi_root.join("tree").join("footnote.ts");
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    std::fs::write(&tree, "// tree\n").unwrap();
+    assert_eq!(pi_extension_src_at(&tree, &asset), Some(tree.clone()));
+    std::fs::remove_dir_all(&pi_root).ok();
+
+    // The vendored copy stays byte-identical to the repo asset; the repo
+    // file is the one edit source (the state-root TSV pattern).
+    assert_eq!(
+        PI_EXTENSION_EMBEDDED,
+        include_str!("../../../../cli/src/fno/setup/assets/pi/footnote.ts")
+    );
 }

@@ -7,6 +7,13 @@
   launch.py resume <arm>    rerun a job's RuntimeError trials (Docker down)
   launch.py spend           list-price USD of every job
 
+Orchestrator-effect arms (Amendment 17): claude-code-bare, claude-code-fno,
+opencode-bare, opencode-fno.
+
+  launch.py plan <arm>        print the job config a run would send; no key, no job
+  launch.py smoke <arm>       one-task smoke, job harness-fit-oe-smoke-<arm>
+  launch.py full <arm> <k>    pass k (1-3) over 89 tasks, job harness-fit-oe-<arm>-p<k>
+
 Run through `uv run --with pyyaml`. The key comes from ~/.fno/.env (ZAI_API_KEY).
 Resolved configs are 0600 and stay in the run workspace.
 """
@@ -28,7 +35,10 @@ CLAUDE_MODEL = f"{MODEL}[1m]"
 CLAUDE_VERSION = "2.1.286"  # Amendment 11: the Run 1 pin, in the Run 0 container too
 ZAI_ANTHROPIC = "https://api.z.ai/api/anthropic"
 ZAI_OPENAI = "https://api.z.ai/api/coding/paas/v4"
-ARMS = ["claude-code", "opencode", "pi", "terminus-2", "zcode", "footnote"]
+OE_ARMS = ["claude-code-bare", "claude-code-fno", "opencode-bare", "opencode-fno"]
+ARMS = ["claude-code", "opencode", "pi", "terminus-2", "zcode", "footnote", *OE_ARMS]
+OE_PASSES = 3
+FNO_ENV = ["FNO_HOME=/tmp/fno-home"]
 PROJECTION_FACTOR = 3
 TASKS = 89
 
@@ -48,6 +58,14 @@ def zai_key() -> str:
 
 def agent(arm: str, key: str) -> tuple[dict, list[str]]:
     """Return (agent config, container env rows) for one arm."""
+    if arm in OE_ARMS:
+        # Amendment 17: the lane's stock config with only the adapter and the
+        # fno env rows swapped, so the orchestrator is the one difference.
+        lane, mode = arm.rsplit("-", 1)
+        cfg, env = agent(lane, key)
+        cls = {"claude-code": "ClaudeCode", "opencode": "OpenCode"}[lane]
+        cfg = {**cfg, "import_path": f"fno_target_agent:{'Fno' if mode == 'fno' else 'Bare'}{cls}"}
+        return cfg, env + (FNO_ENV if mode == "fno" else [])
     if arm == "claude-code":
         env = [f"ANTHROPIC_BASE_URL={ZAI_ANTHROPIC}", f"ANTHROPIC_AUTH_TOKEN={key}", "API_TIMEOUT_MS=600000"]
         # Amendment 10: Claude Code takes the 1M context window from the `[1m]` suffix.
@@ -138,12 +156,52 @@ def unmask(config: Path, key: str) -> int:
     return n
 
 
-def run(mode: str, arm: str) -> int:
+def job_config(mode: str, arm: str, key: str, k: int = 1) -> dict:
+    agent_cfg, env_rows = agent(arm, key)
+    if arm in OE_ARMS:
+        job = f"harness-fit-oe-smoke-{arm}" if mode == "smoke" else f"harness-fit-oe-{arm}-p{k}"
+    else:
+        job = f"harness-fit-{'smoke2' if mode == 'smoke' else 'run0'}-{arm}"
+    dataset = {"name": "terminal-bench/terminal-bench-2"}
+    if mode == "smoke":
+        dataset["task_names"] = [SMOKE_TASK]
+    return {
+        "job_name": job, "jobs_dir": str(RUNS), "n_attempts": 1,
+        "n_concurrent_trials": 1 if mode == "smoke" else concurrency(),
+        "timeout_multiplier": 1.0, "agent_setup_timeout_multiplier": 3.0,
+        "environment": {"type": "docker", "force_build": False, "delete": True, "env": env_rows},
+        "agents": [agent_cfg], "datasets": [dataset],
+    }
+
+
+def plan(arm: str) -> int:
+    """The config a pass-1 run would send, with a placeholder key: no key read, no job."""
+    print(yaml.safe_dump(job_config("full", arm, "ZAI-KEY-PLACEHOLDER"), sort_keys=False), end="")
+    return 0
+
+
+def oe_gate(manifest: dict) -> str | None:
+    """Why a full orchestrator-effect pass may not start, or None."""
+    a17 = manifest.get("amendment_17")
+    if not a17:
+        return "Amendment 17 is not in manifest.json"
+    if "ceiling_usd" not in a17:
+        return "amendment_17.ceiling_usd is unset; it needs the D3717 ruling"
+    return None
+
+
+def run(mode: str, arm: str, k: int = 1) -> int:
     manifest = json.loads(MANIFEST.read_text())
     prices, ceiling = manifest["prices"], manifest["ceiling_usd"]
+    if arm in OE_ARMS and mode == "full":
+        why = oe_gate(manifest)
+        if why:
+            print(f"STOP: {why}; {arm} not started")
+            return 3
     key = zai_key()
-    agent_cfg, env_rows = agent(arm, key)
-    if mode == "full":
+    if mode == "full" and arm in OE_ARMS:
+        print(f"ceiling check: none ({manifest['amendment_17']['ceiling_basis']})")
+    elif mode == "full":
         spent = sum(spend(prices).values()) + pilot_spend(manifest)
         smoke = RUNS / f"harness-fit-smoke2-{arm}" / "result.json"
         # Harbor undercounts some arms (opencode drops reasoning tokens), so the
@@ -154,17 +212,8 @@ def run(mode: str, arm: str) -> int:
         if spent + projection >= ceiling:
             print(f"STOP: ceiling {ceiling} would be passed; {arm} not started")
             return 3
-    job = f"harness-fit-{'smoke2' if mode == 'smoke' else 'run0'}-{arm}"
-    dataset = {"name": "terminal-bench/terminal-bench-2"}
-    if mode == "smoke":
-        dataset["task_names"] = [SMOKE_TASK]
-    cfg = {
-        "job_name": job, "jobs_dir": str(RUNS), "n_attempts": 1,
-        "n_concurrent_trials": 1 if mode == "smoke" else concurrency(),
-        "timeout_multiplier": 1.0, "agent_setup_timeout_multiplier": 3.0,
-        "environment": {"type": "docker", "force_build": False, "delete": True, "env": env_rows},
-        "agents": [agent_cfg], "datasets": [dataset],
-    }
+    cfg = job_config(mode, arm, key, k)
+    job = cfg["job_name"]
     out = WS / "resolved" / f"{job}.yaml"
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     out.write_text(yaml.safe_dump(cfg, sort_keys=False))
@@ -184,6 +233,16 @@ def main(argv: list[str]) -> int:
         # continue: Harbor reruns only trials with no result or a CancelledError; every result stands.
         flt = ["-f", "RuntimeError"] if argv[0] == "resume" else []
         return subprocess.call([*HARBOR, "jobs", "resume", "-p", str(job), *flt], env=host_env(key, argv[1]), cwd=WS)
+    if len(argv) >= 2 and argv[0] in ("plan", "smoke", "full") and argv[1] not in ARMS:
+        print(f"unknown arm {argv[1]!r}; arms: {ARMS}")
+        return 2
+    if len(argv) == 2 and argv[0] == "plan":
+        return plan(argv[1])
+    if argv[:1] == ["full"] and len(argv) >= 2 and argv[1] in OE_ARMS:
+        if len(argv) != 3 or argv[2] not in {str(k) for k in range(1, OE_PASSES + 1)}:
+            print(f"full {argv[1]} needs a pass number 1-{OE_PASSES}")
+            return 2
+        return run("full", argv[1], int(argv[2]))
     if len(argv) != 2 or argv[0] not in ("smoke", "full"):
         print(__doc__)
         return 2

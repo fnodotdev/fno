@@ -994,6 +994,16 @@ fn now_unix() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// A daemon arm's escalation rides the control pass uncapped. Only a
+/// process with no agent identity keeps origin `scheduler` or `recovery`
+/// (`enforce_origin_floor` downgrades every session's declared origin to
+/// `peer`), so an agent session naming itself an arm stays capped: the
+/// name alone never grants the skip.
+pub(crate) fn daemon_arm_escalation_uncapped(sender: &str, origin: Option<&str>) -> bool {
+    crate::system_sender::is_system_sender(sender)
+        && matches!(origin, Some("scheduler") | Some("recovery"))
+}
+
 /// An ordinary body
 /// reserves nothing; a `control:` body charges the control ledger.
 /// `pub(crate)`: the reply leaf reserves its control-body budget here.

@@ -20,7 +20,7 @@ Spawn the reader once, on the thread lane:
 fno agent spawn --as thread --name visual-log-reader --account makers "/fno:visual-log-reader"
 ```
 
-`--account makers` pins the account that owns the 3 Visual Log pages (D3385). Unpinned, the reader authenticates its page reads against the machine's active claude account. On 2026-11-28 18:42Z a flip to another org re-scoped the live reader mid-beat, and every page read refused until the pin existed. A machine without the makers record refuses the spawn and names `fno config accounts`. Register the record with its own config dir first: `fno-agent spawn-overlay accounts register makers -H claude --config-dir ~/.claude-makers`.
+`--account makers` pins the account that owns the 3 Visual Log pages (D3385). Unpinned, the reader authenticates its page reads against the machine's active claude account. On 2026-11-28 18:42Z a flip to another org re-scoped the live reader mid-beat, and every page read refused until the pin existed. A machine without the makers record refuses the spawn and names `fno config accounts`. Register the record with its own config dir first: `fno agent admit overlay accounts register makers -H claude --config-dir ~/.claude-makers`.
 
 The daemon revives a dead reader. `worker_wake` resumes proven-dead sessions. `claude_restart_watch` re-binds a claude job the daemon restart moved. `fno mux workspace restore` brings a reader back through the claude revive plan after a reboot or a killed mux server. A member already live is focused, never spawned twice.
 

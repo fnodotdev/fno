@@ -44,7 +44,7 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// The local HEAD sha, free: the zero-network tick's head guard. The wait
+/// The local HEAD sha, free: the cache tick's head guard. The wait
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
 fn local_head_sha(cwd: &Path) -> Option<String> {
@@ -450,15 +450,18 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             }
         }
         prev_hold_live = hold_live;
-        // The zero-network tick: a young row minted for the local HEAD
-        // answers with no gh call - the head guard is the sha local git
-        // read for free. A miss (no row, expired, a pushed head) falls to
-        // the network path below, same as today.
+        // The cache tick: a young row minted for the local HEAD answers
+        // with no gh call - the head guard is the sha local git read for
+        // free. One exception: a settled-plateau serve re-checks the head's
+        // newest run (one conditional listing read, a 304 when unchanged),
+        // so a row minted before a same-head re-fire cannot replay its
+        // green. A miss (no row, expired, a pushed head) falls to the
+        // network path below, same as today.
         if let Some(sha) = local_head_sha(cwd) {
-            if let Some((code, payload, lines)) =
+            if let Some((code, payload, lines, calls)) =
                 super::cache::fresh_tick(cwd, pr, Some(&sha), slug_override.as_deref())
             {
-                return (code, payload, lines, 0);
+                return (code, payload, lines, calls);
             }
         }
         // No hold gate on the head read: the route chain answers through a

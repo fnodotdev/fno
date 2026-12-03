@@ -1200,6 +1200,8 @@ pub(crate) const AMBIENT_IDENTITY_NAMES: &[&str] = &[
     "GEMINI_SESSION_ID",
     "OPENCODE_SESSION_ID",
     "PI_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
     "CLAUDE_SESSION_ID",
     "CLAUDECODE",
     "CLAUDECODE_SESSION_ID",
@@ -1242,6 +1244,8 @@ pub(crate) const AMBIENT_IDENTITY_FAMILIES: &[(&str, &str)] = &[
     ("GEMINI_SESSION_ID", "gemini"),
     ("OPENCODE_SESSION_ID", "opencode"),
     ("PI_SESSION_ID", "pi"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+    ("ANTIGRAVITY_AGENT", "agy"),
     ("CLAUDE_SESSION_ID", "claude"),
     ("CLAUDECODE", "claude"),
     ("CLAUDECODE_SESSION_ID", "claude"),
@@ -2121,6 +2125,15 @@ impl Drop for EnvVarGuard {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn agy_conversation_marker_resolves_to_agy() {
+        let get = |k: &str| (k == "ANTIGRAVITY_CONVERSATION_ID").then(|| "conv-1".to_string());
+        assert_eq!(
+            resolve_identity_from(get),
+            (Some("conv-1".into()), Some("agy".into()))
+        );
+    }
 
     mod support;
 

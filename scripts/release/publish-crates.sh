@@ -2,34 +2,57 @@
 # Publish the release's crates to crates.io. Called by release.yml's
 # "crates.io (stable only)" step; dry_run=true rehearses with --dry-run.
 #
-# Ordering law: this leg runs LAST in the publish job. The GitHub Release,
-# the binaries and the tap are the user-facing artifacts, so a registry
-# refusal must never block them. A size refusal (413 Payload Too Large,
-# the crates.io 10 MiB cap) warns and names the skipped crate instead of
-# failing the run: the crate stays off the registry for that release and
+# Modes:
+#   (no flag)  The stable-release leg: stamps fno via sync-version.sh and
+#              publishes all four crates, fno included.
+#   --leaves   The leaf door (crates-publish.yml's publish-leaves job): no
+#              stamp, no VERSION, freshness in PR mode, and the loop covers
+#              the three self-versioned crates only - fno's version is the
+#              release number, so it never publishes outside a release.
+#
+# Ordering law: this leg runs LAST in the stable publish job. The GitHub
+# Release, the binaries and the tap are the user-facing artifacts, so a
+# registry refusal must never block them. A size refusal (413 Payload Too
+# Large, the crates.io 10 MiB cap) warns and names the skipped crate instead
+# of failing the run: the crate stays off the registry for that release and
 # a dependent crate that pins it is skipped with its own warning, since
 # cargo cannot resolve a version the index does not hold. Every other
 # failure still fails the run.
 #
-# Env: CHANNEL, VERSION, DRY_RUN come from the job; CARGO_REGISTRY_TOKEN,
+# Env: CHANNEL, VERSION, DRY_RUN come from the stable job; CARGO_REGISTRY_TOKEN,
 # CRATES_UA and FRESHNESS_CACHE_DIR from the step.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
-# The step's `if: env.CHANNEL == 'stable'` guard owns the channel check.
-version="${VERSION:?VERSION is required}"
+mode="stable"
+if [ "${1:-}" = "--leaves" ]; then
+  mode="leaves"
+fi
+
+# The stable step's `if: env.CHANNEL == 'stable'` guard owns the channel
+# check; leaf mode never touches the release number, so no VERSION.
+version=""
+if [ "$mode" = "stable" ]; then
+  version="${VERSION:?VERSION is required}"
+fi
 dry_run="${DRY_RUN:-false}"
 
-# Main's manifests can lag a shipped stable, so publish the version the
-# resolve job printed: a workspace-only stamp, never committed.
-bash scripts/release/sync-version.sh "$version"
-# The decoupled-version preflight: a crate whose tree changed while its
-# manifest still reads a version crates.io has would be skipped by the
-# probe below and strand that change off the registry. It runs after the
-# stamp, so fno reads its release number here.
-bash scripts/release/check-publish-freshness.sh --include-fno
+if [ "$mode" = "stable" ]; then
+  # Main's manifests can lag a shipped stable, so publish the version the
+  # resolve job printed: a workspace-only stamp, never committed.
+  bash scripts/release/sync-version.sh "$version"
+  # The decoupled-version preflight: a crate whose tree changed while its
+  # manifest still reads a version crates.io has would be skipped by the
+  # probe below and strand that change off the registry. It runs after the
+  # stamp, so fno reads its release number here.
+  bash scripts/release/check-publish-freshness.sh --include-fno
+else
+  # The leaf preflight keeps PR mode: the changed-tree-on-published-version
+  # refusal covers the self-versioned crates, and fno is out of scope.
+  bash scripts/release/check-publish-freshness.sh
+fi
 
 # crates.io uploads are permanent: a version already there is an idempotent
 # skip, so a re-run after a partial publish never retries. Each crate
@@ -39,7 +62,12 @@ bash scripts/release/check-publish-freshness.sh --include-fno
 # resolver lives in fno-proto's homes module, so no separate homes crate
 # publishes.
 skipped=""
-for pair in "fno-mail:crates/fno-mail" "fno-proto:crates/fno-proto" "fno-agent:crates/fno-agent" "fno:crates/fno"; do
+if [ "$mode" = "stable" ]; then
+  pairs="fno-mail:crates/fno-mail fno-proto:crates/fno-proto fno-agent:crates/fno-agent fno:crates/fno"
+else
+  pairs="fno-mail:crates/fno-mail fno-proto:crates/fno-proto fno-agent:crates/fno-agent"
+fi
+for pair in $pairs; do
   name="${pair%%:*}"
   dir="${pair#*:}"
   ver="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "${dir}/Cargo.toml")"

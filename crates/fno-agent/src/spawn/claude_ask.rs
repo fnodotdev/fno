@@ -986,6 +986,45 @@ pub fn build_argv(
     argv
 }
 
+/// The claude session's own plugin root when it names a real plugin, else the
+/// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
+/// claude hook reads.
+pub(crate) fn claude_plugin_root() -> Option<std::path::PathBuf> {
+    std::env::var_os("CLAUDE_PLUGIN_ROOT")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
+        .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+}
+
+/// The flags that start a worker with the fno plugin and the project's own
+/// files, and nothing from the user's home: no user settings, skills, agents
+/// or MCP servers. `--bare` would also drop hooks and OAuth, so it is not
+/// used. Measured first-call input: 65.8K to 32.2K on a pane worker and
+/// 82.6K to 49.1K on a `--bg` thread worker. A passthrough that already names
+/// a flag keeps its own value. Auto memory rides the settings file
+/// (`autoMemoryEnabled`), because a second `--settings` would replace the
+/// route's.
+pub(crate) fn blank_slate_tokens(
+    passthrough: &[String],
+    plugin: Option<&std::path::Path>,
+) -> Vec<String> {
+    let has = |flag: &str| passthrough.iter().any(|t| t == flag);
+    let mut out = Vec::new();
+    if !has("--setting-sources") {
+        out.extend(["--setting-sources".to_string(), "project,local".to_string()]);
+    }
+    if !has("--strict-mcp-config") {
+        out.push("--strict-mcp-config".to_string());
+    }
+    if let Some(dir) = plugin.filter(|_| !has("--plugin-dir")) {
+        out.extend([
+            "--plugin-dir".to_string(),
+            dir.to_string_lossy().into_owned(),
+        ]);
+    }
+    out
+}
+
 /// True iff the message must be sent via stdin (exceeds the argv threshold).
 pub fn use_stdin_for(message: &str) -> bool {
     message.len() > ARGV_OVERFLOW_THRESHOLD
@@ -1689,6 +1728,8 @@ pub fn bg_create(
         effort,
         flags,
     );
+    let blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    argv.splice(4..4, blank);
     // The serving `claude --bg` session is forked by the claude daemon with
     // the DAEMON's own env, so the env scrub below never reaches it. An
     // incoherent inherited model env floats a --settings floor instead - the
@@ -1750,7 +1791,7 @@ pub fn bg_create(
         // already folds the scrub floor, and both file writers fold fno's
         // command rules (D3653).
         argv.splice(4..4, ["--settings".to_string(), slot.to_string()]);
-    } else if !overlay_routes && (!floor.is_empty() || !rules.is_empty()) {
+    } else if !overlay_routes {
         // The plain unrouted lane owns no settings file yet, so this floor
         // file is where fno's command rules ride (D3653) beside the model
         // floor. A rules-only file (an empty floor) writes when the config

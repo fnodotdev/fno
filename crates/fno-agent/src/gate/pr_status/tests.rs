@@ -251,6 +251,7 @@ fn composer_replays_the_goldens() {
             platform_incident: Value::Null,
             ci_tier_keeper: Value::Null,
             ci_unmeasured: Value::Null,
+            runs_fingerprint: Value::Null,
         };
         let (code, payload, stderr) = crate::pr_status::compose::compose_payload(&inputs);
         assert_eq!(
@@ -330,6 +331,7 @@ fn a_cancelled_run_never_kicks_a_passing_run_off_the_slot() {
         platform_incident: Value::Null,
         ci_tier_keeper: Value::Null,
         ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
     };
     let (code, payload, stderr) = crate::pr_status::compose::compose_payload(&inputs);
     assert_eq!(code, 0);
@@ -382,6 +384,7 @@ fn an_in_flight_rerun_reads_ready_false_even_before_the_merge_state_arrives() {
         platform_incident: Value::Null,
         ci_tier_keeper: Value::Null,
         ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
     };
     let (code, payload, _stderr) = crate::pr_status::compose::compose_payload(&inputs);
     assert_eq!(code, 2, "an in-flight rerun reads pending");

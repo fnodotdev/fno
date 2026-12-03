@@ -207,8 +207,9 @@ FIX="$TMP/repo"; mkdir -p "$FIX/scripts/ci" "$FIX/scripts/lib"
 git -C "$FIX" init -q
 git -C "$FIX" config user.email t@t.t; git -C "$FIX" config user.name t
 cp "$PREFLIGHT_SRC" "$FIX/scripts/ci/preflight.sh"
-# The lib dir ships the one helper preflight sources.
+# The lib dir ships the helpers preflight sources.
 cp "$REPO_ROOT/scripts/lib/events-validate.sh" "$FIX/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/git-common-dir.sh" "$FIX/scripts/lib/"
 # Tracker gate stubs: the real gates need the full cli project and a live
 # registry; this fixture exercises preflight's orchestration (verdicts,
 # receipts, locks), so the gates stub green and honor POISON like the uv stub.
