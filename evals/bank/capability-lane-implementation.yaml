@@ -7,13 +7,13 @@
 id: capability-lane-implementation
 tier: capability
 prompt: |
-  Add a new module `cli/src/fno/evals/lane_probe.py` with exactly one public
+  Add a new module `tests/py/lane_probe.py` with exactly one public
   function:
 
       def lane_probe(n: int) -> int:
           """Return n doubled. Raise ValueError for a negative n."""
 
-  Add a test at `tests/py/unit/test_lane_probe.py` covering: a positive
+  Add a test at `tests/py/unit/test_lane_probe.py` that imports it with `from lane_probe import lane_probe`, covering: a positive
   input doubles correctly, zero returns zero, and a negative input raises
   `ValueError`. Match the surrounding test style (plain `pytest`, no new
   dependencies). Commit your work.
@@ -22,7 +22,7 @@ grade:
     command: "uv run --with pytest --with pytest-timeout --with pyyaml --with psutil pytest tests/py/unit/test_lane_probe.py -q"
     expect: 0
   - kind: grep
-    path: "cli/src/fno/evals/lane_probe.py"
+    path: "tests/py/lane_probe.py"
     pattern: "def lane_probe"
 timeout_minutes: 15
 tags: [lane-qualification, implementation]
