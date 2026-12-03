@@ -806,14 +806,15 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
             cmd.arg("--chat").arg(DEMO_CHAT_SESSION);
         }
     }
-    if let Some(find) = find {
-        cmd.arg("--shot-find").arg(find);
-    }
-    if let Some(tap) = args.tap.as_deref() {
-        cmd.arg("--shot-tap").arg(tap);
-    }
-    if let Some(ui) = args.ui.as_deref() {
-        cmd.arg("--shot-ui").arg(ui);
+    for (flag, value) in [
+        ("--shot-find", find),
+        ("--shot-tap", args.tap.as_deref()),
+        ("--shot-ui", args.ui.as_deref()),
+        ("--shot-keys", args.keys.as_deref()),
+    ] {
+        if let Some(value) = value {
+            cmd.arg(flag).arg(value);
+        }
     }
     match cmd.status() {
         Ok(s) => s.code().unwrap_or(1),

@@ -49,6 +49,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let empty_chat = opts.empty_chat || first_run == Some(crate::FirstRunShot::KeyCard);
     let cmd = opts.cmd;
     let tap = opts.tap;
+    let keys = opts.keys.clone();
     let ui = opts.ui;
     let sheet = opts.sheet;
     let draft = opts.draft.clone();
@@ -156,7 +157,7 @@ pub fn run(opts: ShotOptions) -> i32 {
             // composited at visible occlusion), so the refresh presents
             // for real. The optional tap posts after the settle so the
             // fold it opens presents before the capture.
-            if !settle_then_tap(cx, &handle, w, tap, ui).await {
+            if !settle_then_tap(cx, &handle, w, tap, ui, keys.as_deref()).await {
                 eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
                 remove_pin_dir(&pin_dir());
                 cx.update(|app| app.quit());
@@ -408,9 +409,21 @@ async fn settle_then_tap(
     w: *mut AnyObject,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
+    keys: Option<&str>,
 ) -> bool {
     if !wait_settled(cx, handle).await {
         return false;
+    }
+    // The keys land after the settle, so the pane already holds the
+    // window's full width (the first render sent the Resize); the capture
+    // waits for the pane's output to go quiet.
+    if let Some(script) = keys {
+        wait_frames_quiet(cx, handle).await;
+        handle
+            .update(cx, |root, _, cx| root.shot_keys(script, cx))
+            .ok();
+        wait_frames_quiet(cx, handle).await;
+        handle.update(cx, |_, window, _| window.refresh()).ok();
     }
     // The overlay opens through the same Root method a click calls.
     if let Some(ui) = ui {
@@ -443,6 +456,62 @@ async fn settle_then_tap(
             .await;
     }
     true
+}
+
+/// How long the frame count must hold still for a pane to count as quiet.
+const KEYS_QUIET: Duration = Duration::from_millis(600);
+
+/// The longest the pane may keep painting before the capture goes ahead.
+const KEYS_BUDGET: Duration = Duration::from_secs(15);
+
+/// Poll until no pane frame has landed for [`KEYS_QUIET`], or the budget runs out.
+async fn wait_frames_quiet(
+    cx: &mut gpui::AsyncApp,
+    handle: &gpui::WindowHandle<crate::window::Root>,
+) {
+    let deadline = std::time::Instant::now() + KEYS_BUDGET;
+    let mut last = None;
+    let mut since = std::time::Instant::now();
+    while std::time::Instant::now() < deadline {
+        let Ok(frames) = handle.update(cx, |root, _, _| root.frame_count) else {
+            return;
+        };
+        if last != Some(frames) {
+            last = Some(frames);
+            since = std::time::Instant::now();
+        } else if since.elapsed() >= KEYS_QUIET {
+            return;
+        }
+        cx.background_executor().timer(SETTLE_POLL).await;
+    }
+}
+
+/// The bytes a `--shot-keys` script types: a literal `\n` escape or a real
+/// newline is Enter (a terminal's carriage return), `\t` is Tab, `\\` is
+/// one backslash, anything else passes through.
+pub(crate) fn key_bytes(script: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(script.len());
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mapped = match (c, chars.peek()) {
+            ('\\', Some('n')) => Some('\r'),
+            ('\\', Some('t')) => Some('\t'),
+            ('\\', Some('\\')) => Some('\\'),
+            ('\n', _) => {
+                out.push(b'\r');
+                continue;
+            }
+            _ => None,
+        };
+        match mapped {
+            Some(m) => {
+                chars.next();
+                out.extend_from_slice(m.to_string().as_bytes());
+            }
+            None => out.extend_from_slice(c.to_string().as_bytes()),
+        }
+    }
+    out
 }
 
 /// Poll until the board has read every feed and the chat's event count
@@ -787,5 +856,12 @@ mod tests {
         drop(PinGuard(dir.clone()));
         assert!(!root.exists());
         assert_eq!(pin_dir().file_name().and_then(|n| n.to_str()), Some("demo"));
+    }
+
+    #[test]
+    fn key_script_escapes_become_terminal_bytes() {
+        assert_eq!(key_bytes("ls\\n"), b"ls\r");
+        assert_eq!(key_bytes("a\nb\\tc\\\\"), b"a\rb\tc\\");
+        assert_eq!(key_bytes("echo \\x"), b"echo \\x");
     }
 }

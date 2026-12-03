@@ -266,6 +266,9 @@ pub struct Root {
     /// A shot window paints the durable surface only: server notices are a
     /// transient corner toast that would photobomb a still frame.
     pub(super) shot: bool,
+    /// Frames applied so far: a shot that typed keys waits for it to hold
+    /// still before the capture.
+    pub(super) frame_count: u64,
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
@@ -476,6 +479,7 @@ impl Root {
             notice_failed: false,
             notice_gen: 0,
             shot: false,
+            frame_count: 0,
             shot_empty_chat: false,
             closed: None,
             offer: None,
@@ -1960,6 +1964,7 @@ impl Root {
         for event in batch {
             match event {
                 Event::Frame(id, frame) => {
+                    self.frame_count += 1;
                     newest.insert(id, frame);
                 }
                 Event::Layout(l) => {
@@ -2356,6 +2361,11 @@ impl Root {
             // phase scrolls the pane back through a real frame.
             crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
         }
+    }
+
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.pane_input(crate::shot::key_bytes(script), cx);
     }
 
     /// `--shot-ui`, after the first phase had time to land.
@@ -4711,6 +4721,9 @@ pub(super) fn root_for_shot(
     });
     root.update(cx, |root, _| {
         root.shot = true;
+        // The warmed driver attach carried a stub grid, not this window's:
+        // an unequal size makes the first render send the real Resize.
+        root.sent_size = (0, 0);
         root.toast_on_first_read = true;
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {
