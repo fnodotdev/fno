@@ -375,6 +375,12 @@ fn the_check_side_helpers_parse_and_refuse() {
         Some(toml::Value::String("standard".into()))
     );
     assert_eq!(proposal_token("a\u{7}b"), None);
+    // The board is rewritten on every backlog change, so setup proposes the
+    // state root, never the synced vault.
+    assert_eq!(
+        render_path_proposal().value,
+        "~/.fno/render/{project}/backlog.html"
+    );
     // The workspace-list reader passes a missing key and a real array
     // through and refuses every other hand-set shape, so setup never
     // overwrites a hand-set value with its own array.
