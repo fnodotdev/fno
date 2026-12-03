@@ -15,7 +15,7 @@ prints the paired delta, its interval and the `smallest detectable N points`
 line. Grading, exclusions and token folding reuse score_run0.trial_row
 (Amendments 2, 11 and 13). A trial with no usage writes `usage: null`, never
 zero. `pre_run` carries the tree path the shared pre-run step took
-(init, existing or no-git), so each arm's count of each path is countable.
+(init, init-failed, existing or no-git), so each arm's count of each path is countable.
 """
 from __future__ import annotations
 
@@ -37,11 +37,11 @@ def cohort(lane: str, mode: str, selftest: bool = False) -> str:
     return f"oe-{'selftest-' if selftest else ''}{LANES[lane]}-{mode}"
 
 
-def row(*, experiment_id: str, task: str, passed: bool | None, repeat: int, excluded: str | None,
+def row(*, experiment_id: str, task: str, passed: bool, repeat: int, excluded: str | None,
         usage: dict | None, ts: str | None, duration_s: float | None, pre_run: str | None) -> dict:
     return {
         "experiment_id": experiment_id, "variant": "orchestrator-effect", "task_id": task,
-        "status": "graded" if passed is not None else "error", "pass": bool(passed),
+        "status": "graded", "pass": passed,
         "excluded_reason": excluded, "repeat_index": repeat, "ts": ts, "duration_s": duration_s,
         "requested_model": MODEL, "usage": usage, "pre_run": pre_run,
     }
@@ -75,7 +75,9 @@ def export(runs: Path) -> list[dict]:
             usage = ({"input": max(tok["input"] - tok["cache_read"], 0), "output": tok["output"],
                       "cache_read": tok["cache_read"]} if t["measured"] else None)
             rows.append(row(experiment_id=cohort(lane, mode), task=t["task"],
-                            passed=None if t["reward"] is None and not t["excluded"] else t["passed"],
+                            # Run 0 rule: a trial with no reward (an agent timeout) is a graded
+                            # fail unless an exclusion names it, so a slow arm is never flattered.
+                            passed=t["passed"],
                             repeat=int(k) - 1, excluded=t["excluded"], usage=usage,
                             ts=d.get("finished_at"), duration_s=duration(d), pre_run=pre_run_path(trial)))
     return rows

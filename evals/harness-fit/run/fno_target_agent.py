@@ -48,7 +48,7 @@ GIT_INIT = (
     "elif ! command -v git >/dev/null 2>&1; then echo tree=no-git; "
     "else git init -q -b task && git add -A && "
     "git -c user.name=eval -c user.email=eval@localhost commit -q --allow-empty -m base && "
-    "echo tree=init; fi"
+    "echo tree=init || echo tree=init-failed; fi"
 )
 
 
