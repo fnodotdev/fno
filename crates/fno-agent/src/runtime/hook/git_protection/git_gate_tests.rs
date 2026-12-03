@@ -42,6 +42,10 @@ fn a_push_to_a_protected_branch_is_refused_in_every_spelling() {
             refusal.contains("BLOCKED: Direct push to protected branch"),
             "{cmd}: {refusal}"
         );
+        assert!(
+            refusal.starts_with("🚫 BLOCKED:") && !refusal.contains(['╔', '║', '╚']),
+            "{cmd}: the first line is a plain reason: {refusal}"
+        );
     }
     let state = std::fs::read_to_string(state_file(&c.home)).unwrap();
     assert!(state.contains("last_blocked_command"), "{state}");
