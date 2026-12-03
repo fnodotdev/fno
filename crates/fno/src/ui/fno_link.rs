@@ -339,20 +339,20 @@ mod tests {
             ("fno://node/fno-a3f9", node("fno-a3f9", None, None)),
             ("fno://node/x-15", node("x-15", None, None)),
             (
-                "fno://node/x-fdc8?launch=target",
-                node("x-fdc8", Some(Launch::Target), None),
+                "fno://node/fno-a3f9?launch=target",
+                node("fno-a3f9", Some(Launch::Target), None),
             ),
             (
-                "fno://node/x-fdc8?launch=blueprint",
-                node("x-fdc8", Some(Launch::Blueprint), None),
+                "fno://node/fno-a3f9?launch=blueprint",
+                node("fno-a3f9", Some(Launch::Blueprint), None),
             ),
             (
-                "fno://node/x-fdc8?machine=imac-2",
-                node("x-fdc8", None, Some("imac-2")),
+                "fno://node/fno-a3f9?machine=imac-2",
+                node("fno-a3f9", None, Some("imac-2")),
             ),
             (
-                "fno://node/x-fdc8?launch=target&machine=imac-2",
-                node("x-fdc8", Some(Launch::Target), Some("imac-2")),
+                "fno://node/fno-a3f9?launch=target&machine=imac-2",
+                node("fno-a3f9", Some(Launch::Target), Some("imac-2")),
             ),
             ("fno://item/q-77", FnoLink::Item("q-77".into())),
         ];

@@ -173,9 +173,9 @@ mod tests {
             ("fno-file:", Route::Web),
             ("https://example.com/a", Route::Web),
             (
-                "fno://node/x-fdc8?launch=target",
+                "fno://node/fno-a3f9?launch=target",
                 Route::Link(crate::fno_link::FnoLink::Node(crate::fno_link::NodeLink {
-                    id: "x-fdc8".into(),
+                    id: "fno-a3f9".into(),
                     launch: Some(crate::fno_link::Launch::Target),
                     machine: None,
                 })),
