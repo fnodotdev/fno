@@ -690,7 +690,7 @@ impl Blockers {
         let git = rep.get("git_version").cloned().unwrap_or(Value::Null);
         if git.get("verdict").and_then(Value::as_str) == Some("old") {
             blockers.push(format!(
-                "git {} is under 2.31: shell hooks take its echoed --path-format flag as a repo root. Fix: upgrade git.",
+                "git {} is under 2.31: internal readers still take its echoed --path-format flag as a repo root. Fix: upgrade git.",
                 git.get("version").and_then(Value::as_str).unwrap_or("?")
             ));
         }

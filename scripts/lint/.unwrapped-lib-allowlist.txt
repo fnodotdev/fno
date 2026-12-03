@@ -5,6 +5,7 @@
 common.sh
 config.sh
 flock.sh
+git-common-dir.sh
 events.sh
 events-validate.sh
 # Sourced by scripts/lib/events.sh and the hook emitters for the shared
