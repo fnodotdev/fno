@@ -366,7 +366,7 @@ mod tests {
             ("https://example.com/", Refusal::Scheme),
             ("FNO://node/x-1", Refusal::Scheme),
             ("fno-remote://pair/abc", Refusal::Pairing),
-            (&long, Refusal::TooLong),
+            (long.as_str(), Refusal::TooLong),
             ("fno://node/x-1 ", Refusal::BadChar),
             ("fno://node/x-1\n", Refusal::BadChar),
             ("fno://node/x-\u{202e}1", Refusal::BadChar),
