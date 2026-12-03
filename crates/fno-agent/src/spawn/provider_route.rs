@@ -550,9 +550,10 @@ fn model_pin_env(model: &str) -> BTreeMap<String, String> {
 }
 
 /// The zai lane bills every call by the tokens it re-reads, so a worker
-/// compacts at 80K: a 200K window times a 40 percent trigger. The 800000
-/// backstop `model_pin_env` gives a `[1m]` model is far past that. This pair
-/// replaces it, and `model_routing.extra_env` still overrides both.
+/// compacts at 150K: a 200K window times a 75 percent trigger. A worker
+/// starts near 106K tokens, so a lower trigger would compact every turn. The
+/// 800000 backstop `model_pin_env` gives a `[1m]` model is far past 150K.
+/// This pair replaces it, and `model_routing.extra_env` still overrides both.
 fn zai_compact_env() -> [(String, String); 2] {
     [
         (
@@ -561,7 +562,7 @@ fn zai_compact_env() -> [(String, String); 2] {
         ),
         (
             "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
-            "40".to_string(),
+            "75".to_string(),
         ),
     ]
 }

@@ -102,7 +102,7 @@ fn anthropic_with_no_record_runs_the_native_lane() {
 }
 
 #[test]
-fn the_zai_route_compacts_at_80k_and_anthropic_keeps_the_backstop() {
+fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
     let env_of = |block: &toml::Table, provider: &str, model: &str| match claude_route_with(
         Some(block),
         Path::new("/nonexistent-fno-cwd"),
@@ -119,7 +119,7 @@ fn the_zai_route_compacts_at_80k_and_anthropic_keeps_the_backstop() {
     let none = toml::Table::new();
     let zai = env_of(&none, "zai", "glm-5.3-flash[1m]");
     assert_eq!(zai.get(window).map(String::as_str), Some("200000"));
-    assert_eq!(zai.get(pct).map(String::as_str), Some("40"));
+    assert_eq!(zai.get(pct).map(String::as_str), Some("75"));
     let other = env_of(&none, "anthropic", "claude-opus-5-5[1m]");
     assert_eq!(other.get(window).map(String::as_str), Some("800000"));
     assert!(!other.contains_key(pct), "{other:?}");
