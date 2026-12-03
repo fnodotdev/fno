@@ -42,6 +42,8 @@ evals/fixtures/stage-tasks/review-decorative-test/test_clamp.py	keep	harbor task
 evals/fixtures/stage-tasks/review-swallowed-error/loader.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/drive_run0.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/drive_run1.py	keep	harbor task data the eval harness runs, not fno code
+evals/harness-fit/run/export_history.py	keep	harbor task data the eval harness runs, not fno code
+evals/harness-fit/run/fno_target_agent.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/footnote_agent.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/launch.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/loadlog.py	keep	harbor task data the eval harness runs, not fno code
