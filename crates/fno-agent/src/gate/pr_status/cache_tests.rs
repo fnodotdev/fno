@@ -311,7 +311,7 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
                 "total_count": 2,
                 "workflow_runs": [
                     {"id": 100, "run_started_at": "2026-12-01T10:00:00Z"},
-                    {"id": 46622230142, "run_started_at": "2026-12-01T10:04:00Z"},
+                    {"id": 46622230142i64, "run_started_at": "2026-12-01T10:04:00Z"},
                 ],
             }),
             None,
@@ -448,7 +448,7 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
                 json!({
                     "workflow_runs": [
                         {"id": 100, "run_started_at": "2026-12-01T10:00:00Z"},
-                        {"id": 46622230142, "run_started_at": "2026-12-01T10:04:00Z"},
+                        {"id": 46622230142i64, "run_started_at": "2026-12-01T10:04:00Z"},
                     ],
                 })
                 .to_string(),
