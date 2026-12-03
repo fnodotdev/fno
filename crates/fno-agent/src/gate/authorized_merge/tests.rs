@@ -2345,7 +2345,7 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         },
     );
     assert!(matches!(merged, Outcome::Merged { .. }), "{merged:?}");
-    // Preview folds the same hold as a blocker (x-11fa parity): pr
+    // Preview folds the same hold as a blocker (door parity): pr
     // status no longer reads ready for a PR the merge door holds. The
     // warning stays so the receipt still renders it.
     let preview_fake = fake_with_body("## Summary\n");

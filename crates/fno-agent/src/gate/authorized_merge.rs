@@ -272,7 +272,7 @@ impl Outcome {
     /// point is the lease: the PR waits out its own rebased CI while
     /// others queue behind it. The three walk sites' reasons carry the
     /// marker below; every other Err outcome of the walk frees a
-    /// self-held lease at once (x-11fa), and the test pins the marker
+    /// self-held lease at once, and the test pins the marker
     /// into the walk's literals by running each hold.
     fn keeps_slot(&self) -> bool {
         matches!(
@@ -728,7 +728,7 @@ fn decide_observed<P: Probes>(
 ) -> Result<Authorized, Outcome> {
     let mut warnings = Vec::new();
     decide_with_warnings(probes, request, observed_head, &mut warnings).map_err(|mut outcome| {
-        // x-11fa: a merge attempt that ends without merging frees the
+        // A merge attempt that ends without merging frees the
         // slot it took in an earlier attempt, instead of starving the
         // queue until the TTL. The three slot-machinery holds keep the
         // lease on purpose (`keeps_slot`), an Arm keeps its lease until
@@ -1435,7 +1435,7 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
     if let Some(blocker) = visual_hold {
         blockers.push(blocker);
     }
-    // Preview parity with the merge door (x-11fa): the docs hold is not
+    // Preview parity with the merge door: the docs hold is not
     // a read receipt. The warning stays so the receipt still renders it;
     // the blocker is what `fno do pr status` ready reads, and it names
     // the same gate the merge door holds on at the docs arm below.

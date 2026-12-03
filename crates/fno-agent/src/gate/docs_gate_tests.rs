@@ -176,7 +176,7 @@ fn the_blocker_holds_an_undocumented_surface_and_names_both_skills() {
 #[test]
 fn changed_doc_file_satisfies_gate() {
     // AC1-HP: a PR whose changed surface file IS the doc (an .mdx under
-    // fno-sh-docs, the x-f56c specimen) owes no body token; demanding a
+    // fno-sh-docs, the filed docs-only specimen) owes no body token; demanding a
     // Docs line naming the changed doc itself is circular. AC1-ERR: the
     // escape is the doc files only, so a non-doc surface file holds
     // alone, and the docs-tree paint list is what arms the surface here
