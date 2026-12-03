@@ -22,6 +22,7 @@ pub enum Route {
     Sender(String),
     Handle(String),
     File(PathBuf, Option<u32>),
+    Link(crate::fno_link::FnoLink),
     Web,
 }
 
@@ -43,6 +44,9 @@ pub fn route(url: &str) -> Route {
     }
     if let Some((path, line)) = crate::link::file_uri_parts(url) {
         return Route::File(path, line);
+    }
+    if let Ok(link) = crate::fno_link::parse(url) {
+        return Route::Link(link);
     }
     Route::Web
 }
@@ -91,6 +95,8 @@ pub enum RoutedKind {
     /// The sender handle a `fno-sender:` URI named; the open-session
     /// chooser lands on the row carrying it.
     Sender(String),
+    /// A valid `fno://` link: detail or an unsent launch prefill.
+    Link(crate::fno_link::FnoLink),
 }
 
 pub struct Routed {
@@ -105,6 +111,7 @@ pub fn start(url: &str, link_tx: LinkTx) -> Option<Routed> {
         Route::Message(id) => RoutedKind::Message(id),
         Route::Handle(name) => RoutedKind::Handle(name),
         Route::Sender(handle) => RoutedKind::Sender(handle),
+        Route::Link(link) => RoutedKind::Link(link),
         r => {
             let url = url.to_string();
             tokio::task::spawn_blocking(move || {
@@ -128,12 +135,18 @@ pub fn start(url: &str, link_tx: LinkTx) -> Option<Routed> {
 
 /// Land a routed UI-loop leg: open the message, filter Messages to the
 /// clicked handle, or open the sender's session chooser. The caller repaints.
-pub fn finish(routed: Routed, view: &mut super::View) {
+pub async fn finish(
+    routed: Routed,
+    view: &mut super::View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<(), String> {
     match routed.kind {
         RoutedKind::Message(id) => super::messages_view::open_message(view, id),
         RoutedKind::Handle(name) => super::messages_view::open_handle(view, name),
         RoutedKind::Sender(handle) => super::open_chooser::open_for_session(view, &handle),
+        RoutedKind::Link(link) => super::node_link::open_fno_link(view, link, sock_w).await?,
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,6 +173,16 @@ mod tests {
             ("fno-file:/has space.md", Route::Web),
             ("fno-file:", Route::Web),
             ("https://example.com/a", Route::Web),
+            (
+                "fno://node/x-fdc8?launch=target",
+                Route::Link(crate::fno_link::FnoLink::Node(crate::fno_link::NodeLink {
+                    id: "x-fdc8".into(),
+                    launch: Some(crate::fno_link::Launch::Target),
+                    machine: None,
+                })),
+            ),
+            ("fno://node/x-1?cwd=/tmp", Route::Web),
+            ("fno-remote://pair/abc", Route::Web),
         ] {
             assert_eq!(route(url), want, "{url}");
         }

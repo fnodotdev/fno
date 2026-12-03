@@ -2287,12 +2287,30 @@ pub(crate) async fn launch_target(
     view: &mut View,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<(), String> {
-    let (id, cwd, busy) = {
+    let id = {
         let b = view
             .backlog_board
             .as_ref()
             .expect("board open while its keys fold");
-        let Some(id) = edit_target(b) else {
+        edit_target(b)
+    };
+    match id {
+        Some(id) => prefill_launch(view, sock_w, id, "target").await,
+        None => Ok(()),
+    }
+}
+
+/// The unsent launcher prefill for node `id` and lifecycle `command`
+/// (`target` or `blueprint`), shared by the `t` key and a launch link.
+/// Nothing spawns here, and no Enter is pressed.
+pub(crate) async fn prefill_launch(
+    view: &mut View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+    id: String,
+    command: &str,
+) -> Result<(), String> {
+    let (cwd, busy) = {
+        let Some(b) = view.backlog_board.as_ref() else {
             return Ok(());
         };
         // No gathered inputs yet: the card flags and the node's cwd are
@@ -2301,12 +2319,11 @@ pub(crate) async fn launch_target(
             view.set_notice("the board is still loading".to_string());
             return Ok(());
         };
-        let nv = backlog_model::node(inputs, &id);
-        let busy = nv
-            .as_ref()
-            .map(|n| n.card.claimed || n.card.live)
-            .unwrap_or(false);
-        (id, nv.and_then(|n| n.cwd), busy)
+        let Some(nv) = backlog_model::node(inputs, &id) else {
+            view.set_notice(format!("no node {id} on this board"));
+            return Ok(());
+        };
+        (nv.cwd, nv.card.claimed || nv.card.live)
     };
     if busy {
         view.set_notice(format!(
@@ -2320,7 +2337,7 @@ pub(crate) async fn launch_target(
     }
     if let Err(e) = agent_launcher::open_with(
         view,
-        format!("/fno:target {id}"),
+        format!("/fno:{command} {id}"),
         cwd.as_deref(),
         id.clone(),
     ) {

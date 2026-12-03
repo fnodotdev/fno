@@ -245,6 +245,38 @@ pub fn parse(s: &str) -> Result<FnoLink, Refusal> {
     }
 }
 
+/// Every valid `fno://` link in a line of pane text, as half-open CHAR
+/// ranges. A candidate runs to the next space or control character, gives
+/// back trailing sentence punctuation, and counts only when [`parse`]
+/// accepts it, so hostile or malformed text stays plain text.
+pub fn find_links(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let scheme: Vec<char> = SCHEME.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + scheme.len() <= chars.len() {
+        if chars[i..i + scheme.len()] != scheme[..] {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < chars.len() && !chars[end].is_whitespace() && !chars[end].is_control() {
+            end += 1;
+        }
+        while end > i && ".,;:!?'\")]}".contains(chars[end - 1]) {
+            end -= 1;
+        }
+        let candidate: String = chars[i..end].iter().collect();
+        if parse(&candidate).is_ok() {
+            out.push((i, end));
+            i = end;
+        } else {
+            i += scheme.len();
+        }
+    }
+    out
+}
+
 /// Parse the board form: `<base>/backlog?node=<id>[&launch=..][&machine=..]`.
 /// `base` is the board's own origin (for example `http://127.0.0.1:7788`),
 /// matched byte for byte; a link to any other origin is refused.
@@ -387,6 +419,8 @@ mod tests {
             parse_board(BASE, &format!("{BASE}/backlog?node=x-1")).map(|n| n.id),
             Ok("x-1".into())
         );
+        let line = "see fno://node/x-1?launch=target. then fno://node/X-1 and fno://item/q-2)";
+        assert_eq!(find_links(line), vec![(4, 32), (58, 72)], "{line}");
         let board_refused: Vec<(String, Refusal)> = vec![
             ("http://evil.test/backlog?node=x-1".into(), Refusal::Host),
             (format!("{BASE}/other?node=x-1"), Refusal::Path),
