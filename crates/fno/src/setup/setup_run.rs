@@ -406,8 +406,8 @@ pub const STEPS: &[Step] = &[
         id: "render-path",
         layer: Layer::Global,
         kind: Kind::Approve,
-        question: "Render one backlog board per project into the Obsidian vault?",
-        effect: "writes backlog.render_path = ~/<vault>/{project}/backlog/backlog.html when the vault is on and the key is unset",
+        question: "Render one backlog board per project under ~/.fno/render?",
+        effect: "writes backlog.render_path = ~/.fno/render/{project}/backlog.html when the vault is on and the key is unset",
     },
     Step {
         id: "review-merge",
@@ -1253,7 +1253,7 @@ fn step_backlog_prefix(exe: &Path, root: &Path, rep: &mut Report) {
 }
 
 /// The obsidian-driven `backlog.render_path` proposal: global scope, the
-/// vault-templated board path, refused shapes the writer already rejects.
+/// state-root board path, refused shapes the writer already rejects.
 fn propose_render_path(skips: &mut Vec<String>) -> Option<Proposal> {
     let doc = global_render_path_config();
     let enabled = doc
@@ -1276,12 +1276,7 @@ fn propose_render_path(skips: &mut Vec<String>) -> Option<Proposal> {
         skips.push("render-path: backlog.render_path is set; setup never overwrites it".into());
         return None;
     }
-    let vault = doc
-        .as_ref()
-        .and_then(|d| d.obsidian.as_ref())
-        .and_then(|o| o.vault.as_deref())
-        .filter(|s| !s.is_empty())?;
-    Some(render_path_proposal(vault))
+    Some(render_path_proposal())
 }
 
 /// The global config deserialized once at its boundary, down to the two
@@ -1295,7 +1290,6 @@ struct RenderPathGlobalConfig {
 #[derive(serde::Deserialize)]
 struct RenderPathObsidian {
     enabled: Option<bool>,
-    vault: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1309,19 +1303,15 @@ fn global_render_path_config() -> Option<RenderPathGlobalConfig> {
     toml::from_str(&text).ok()
 }
 
-fn render_path_proposal(vault: &str) -> Proposal {
-    let root = vault.strip_suffix('/').unwrap_or(vault);
-    let rooted = if root.starts_with('~') || root.starts_with('/') {
-        root.to_string()
-    } else {
-        format!("~/{root}")
-    };
+/// The board is rewritten on every backlog change (tens of MB per render), so
+/// it lives under the state root, never in a synced vault.
+fn render_path_proposal() -> Proposal {
     Proposal {
         id: "render-path".into(),
         key: "backlog.render_path".into(),
-        value: format!("{rooted}/{{project}}/backlog/backlog.html"),
+        value: "~/.fno/render/{project}/backlog.html".into(),
         scope: "global".into(),
-        reason: "one board per workspace project, rendered by the daemon into the vault".into(),
+        reason: "one board per workspace project, rendered by the daemon under ~/.fno, off the synced vault".into(),
         source: "default",
     }
 }

@@ -724,22 +724,27 @@ impl Pane {
             // cells carrying the SAME anchor, soft wraps included.
             let uri = h.uri().to_string();
             let anchor = h.clone();
-            return crate::link::is_openable(&uri).then(|| LinkSpan {
-                uri,
-                cells: self.osc8_span_cells(point, &anchor),
-            });
+            return (crate::link::is_openable(&uri) || crate::fno_link::parse(&uri).is_ok()).then(
+                || LinkSpan {
+                    uri,
+                    cells: self.osc8_span_cells(point, &anchor),
+                },
+            );
         }
         let (text, points) = line?;
         let idx = points.iter().position(|p| *p == point)?;
         if let Some((start, end)) = crate::link::find_urls(&text)
             .into_iter()
+            .chain(crate::fno_link::find_links(&text))
             .find(|&(a, b)| idx >= a && idx < b)
         {
             let uri: String = text.chars().skip(start).take(end - start).collect();
-            return crate::link::is_openable(&uri).then(|| LinkSpan {
-                uri,
-                cells: self.visible_cells(&points[start..end]),
-            });
+            return (crate::link::is_openable(&uri) || crate::fno_link::parse(&uri).is_ok()).then(
+                || LinkSpan {
+                    uri,
+                    cells: self.visible_cells(&points[start..end]),
+                },
+            );
         }
         let hit = crate::link::find_paths(&text, Path::new(cwd))
             .into_iter()

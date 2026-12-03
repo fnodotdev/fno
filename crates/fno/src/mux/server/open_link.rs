@@ -87,7 +87,8 @@ impl Core {
             || crate::link::is_sender_uri(&url)
             || crate::link::is_message_uri(&url)
             || crate::link::is_handle_uri(&url)
-            || crate::link::is_file_uri(&url))
+            || crate::link::is_file_uri(&url)
+            || crate::fno_link::parse(&url).is_ok())
         {
             return;
         }

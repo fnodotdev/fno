@@ -6,6 +6,10 @@
 //! `Docs: none, <reason>` escape. The text names the two skills that
 //! write and check the doc (fno-doc-writing, asd-ste100).
 //!
+//! A changed doc file is its own Docs line: when the diff itself carries a
+//! `.md`/`.mdx` surface file, the PR changed the doc, so a body token
+//! naming it is circular and the gate passes without one.
+//!
 //! A user surface is `merge.visual_paint_paths` (read live, so a project's
 //! render surface counts) plus the built-in list below. The built-in list
 //! names footnote's own layout, so it arms only where the mux client tree
@@ -208,6 +212,12 @@ pub fn docs_blocker(files: Option<&[String]>, body: &str, cwd: &Path, pr: u64) -
     if touched.is_empty() {
         return None;
     }
+    // A changed doc file is its own Docs line. The obligation is the
+    // PR's, and a diff that carries the doc itself has met it; a diff
+    // with no doc file still holds.
+    if touched.iter().any(|f| is_doc_file(f)) {
+        return None;
+    }
     Some(Blocker {
         code: "docs_line_missing".to_string(),
         class: BlockerClass::Held,
@@ -216,6 +226,13 @@ pub fn docs_blocker(files: Option<&[String]>, body: &str, cwd: &Path, pr: u64) -
             missing_doc_text(&touched)
         ),
     })
+}
+
+/// The extensions `value_points_at_doc` accepts as a doc token, shared
+/// with the changed-doc-file escape in `docs_blocker` and the visual
+/// gate's doc-file exemption.
+pub(crate) fn is_doc_file(path: &str) -> bool {
+    path.ends_with(".md") || path.ends_with(".mdx")
 }
 
 /// The merge-side gate: the PR's own body plus its changed files, read

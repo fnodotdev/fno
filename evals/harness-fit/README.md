@@ -195,7 +195,7 @@ Run 1 gains a fifth lane, `harness-fit-footnote`, and the observe door learns to
 - Effort. The footnote lane carries no effort key. The spawn refuses `--effort` for footnote: the harness has no reasoning-effort surface. Effort is therefore the provider default for footnote and opencode alike. Opencode's `--effort high` never reached the model either. Claude Code's high effort does not bind this comparison. The gate compares footnote against opencode.
 - Baseline. The comparison reuses the recorded iMac opencode rows. It never re-runs opencode. Run 1: opencode accepted 2 of 30 scored attempts (`results/run-1.md`). Run 0: opencode passed 56 of the 88 tasks both arms graded (`results/decision.md`). Host opencode was 1.18.33, recorded through 2026-10-03. When a footnote run starts more than 30 days after 2026-10-03, re-run the opencode smoke to check the endpoint.
 - Gate arithmetic. footnote minus opencode, in points, on paired tasks. PASS needs a difference of at least -15.0. The paired 95% bootstrap interval prints beside it (4,000 resamples, seed 272, as run-1.md does). An arm under 20 graded attempts fires nothing (Scope and limits). When the user picks Run 0 as the bank, the same -15.0 band applies to the Terminal-Bench 2 rates.
-- Smoke. One attempt on `replay-x-c911` before any paid footnote attempt. The history row must read `lane_status: ok` with `usage_source: footnote-transcript`. The footnote transcript header must carry `permission_mode: bypassPermissions`. A smoke that fails makes no spend.
+- Smoke. One attempt on `replay-x-5baf` before any paid footnote attempt. The history row must read `lane_status: ok` with `usage_source: footnote-transcript`. The footnote transcript header must carry `permission_mode: bypassPermissions`. A smoke that fails makes no spend.
 - Spend. Before the lane, spent dollars plus the smoke cost per attempt times 30 must stay under the $200 ceiling. That is 10 tasks times 3 repeats, Amendment 1's stop rule. One approval covers the smoke and the full lane. The operator still rules on the spend.
 - Scorer. `score_run1.py` now excludes unverified identity rows, counted by reason, as Scope and limits already said. The published Run 1 record holds no unverified rows, so no earlier number moves.
 
@@ -208,6 +208,10 @@ The replay bank graded a dead runtime. The Python `cli/tests` tree is gone. The 
 - Two grade-only goldens re-based on the live bank join the bank: `hf-golden-target-start` and `hf-golden-pr-status`. Their fixture is HEAD, so they grade current Rust on every future run and never a deleted tree. They carry the `golden` tag. The PR gate excludes them, and a lane run does not.
 - `bank/cohorts.yaml` is new. Each lane cohort (`harness-fit-<lane>`) declares the same five members. The members are the two goldens plus the three pure-Rust replay tasks (`replay-x-5baf`, `replay-x-861c`, `replay-x-f188`). Those three stay gradeable by inspection. Their sha-restore plus `cargo test` mechanic is unchanged. A re-run waits for the test freeze to lift.
 - The lane command is unchanged: `run1.sh` still passes `--cohort harness-fit-<lane>`, now validated against the new split.
+
+## Amendment 16 (2026-12-03, the dead replays leave the bank)
+
+The five demoted replay tasks (`replay-x-1018`, `replay-x-71e9`, `replay-x-a23c`, `replay-x-a8f3`, `replay-x-c911`) graded only the deleted `cli/tests` tree. Their yaml files are deleted under ruling D3806. No recorded row changes. The smoke target moves from `replay-x-c911` to `replay-x-5baf`, a cohort member whose grade still runs.
 
 ## Scope and limits
 

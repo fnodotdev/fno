@@ -796,6 +796,28 @@ fn abort_fold_leaves_a_conflicted_worktree_as_found() {
     assert_eq!(abort_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT), None);
     assert_eq!(git(&["status", "--porcelain"], &wt), "", "clean again");
     assert_eq!(git(&["rev-parse", "HEAD"], &wt), head, "HEAD unmoved");
+    // The other arm's undo: a clean tree has no merge, so it stays quiet.
+    assert_eq!(
+        undo_unfinished_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT),
+        None
+    );
+    // A push killed mid-fold leaves the same conflict behind; the undo clears it.
+    let again = git_run(
+        &[id, ["merge", "--no-edit", "main"].as_slice()].concat(),
+        &wt,
+    )
+    .unwrap();
+    assert!(!again.status.success(), "the refold must conflict again");
+    assert_eq!(git(&["status", "--porcelain"], &wt), "UU f.txt\n");
+    assert_eq!(
+        undo_unfinished_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT),
+        None
+    );
+    assert_eq!(
+        git(&["status", "--porcelain"], &wt),
+        "",
+        "the undo leaves it clean"
+    );
     // The other arm: with no merge in progress git refuses, and the helper says so.
     assert!(abort_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT).is_some());
 }

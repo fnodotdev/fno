@@ -12798,7 +12798,7 @@ crates/fno/src/ui/client/questions.rs	clippy::let_underscore_must_use	let _ = tx
 crates/fno/src/ui/client/questions.rs	clippy::let_underscore_must_use	let _ = tx.send(crate::needs_overlay::archive(ids).await);
 crates/fno/src/ui/client/questions.rs	clippy::let_underscore_must_use	let _ = tx.send(crate::needs_overlay::clear_settled().await);
 crates/fno/src/ui/client/questions.rs	clippy::let_underscore_must_use	let _ = tx.send(fold);
-crates/fno/src/ui/client/questions.rs	clippy::too_many_lines	fn question_page(
+crates/fno/src/ui/client/questions.rs	clippy::too_many_lines	fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64) -> String {
 crates/fno/src/ui/client/questions.rs	clippy::too_many_lines	pub(super) async fn detail_keys(
 crates/fno/src/ui/client/region_focus.rs	clippy::too_many_lines	pub(super) async fn mouse_pre_pass(
 crates/fno/src/ui/client/release_check.rs	clippy::indexing_slicing	.args(&argv[1..])

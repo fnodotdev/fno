@@ -294,7 +294,7 @@ fn shot_session(opts: &ShotOptions) -> Option<String> {
             .then(|| format!("shot-no-server-{}", std::process::id()))
     });
     if session.is_none() {
-        eprintln!("fno-app --shot: needs --session <name> of a throwaway world; the default session is the user's live mux");
+        eprintln!("fno-app --shot: needs --session <name> of a throwaway world; the default session is the user's live mux. Use `fno mux app shot`: it builds an isolated world and ends its keepers. A server you start by hand restores the user's real squads and leaves its keepers behind");
     }
     session
 }

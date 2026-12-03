@@ -172,3 +172,35 @@ fn the_blocker_holds_an_undocumented_surface_and_names_both_skills() {
         "{text}"
     );
 }
+
+#[test]
+fn changed_doc_file_satisfies_gate() {
+    // AC1-HP: a PR whose changed surface file IS the doc (an .mdx under
+    // fno-sh-docs, the filed docs-only specimen) owes no body token; demanding a
+    // Docs line naming the changed doc itself is circular. AC1-ERR: the
+    // escape is the doc files only, so a non-doc surface file holds
+    // alone, and the docs-tree paint list is what arms the surface here
+    // (a checkout with no mux client tree and an fno-sh-docs/ dir).
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("fno-sh-docs/guides")).unwrap();
+    let _pins = [crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        temp.path().join("missing-config.toml").to_str().unwrap(),
+    )];
+    let doc_only = paths(&["fno-sh-docs/guides/choose-your-reviewer.mdx"]);
+    assert!(docs_blocker(Some(&doc_only), "## Summary\n", &repo, 332).is_none());
+    // A doc beside a non-doc surface file satisfies the same line: the
+    // obligation is the PR's Docs line, and the diff contains the doc.
+    let mixed = paths(&[
+        "fno-sh-docs/guides/choose-your-reviewer.mdx",
+        "fno-sh-docs/assets/shot.png",
+    ]);
+    assert!(docs_blocker(Some(&mixed), "## Summary\n", &repo, 332).is_none());
+    // No doc file in the diff: the hold stands with the same contract.
+    let code_only = paths(&["fno-sh-docs/assets/shot.png"]);
+    let held = docs_blocker(Some(&code_only), "## Summary\n", &repo, 332)
+        .expect("a non-doc surface file holds");
+    assert_eq!(held.code, "docs_line_missing");
+    assert!(matches!(held.class, BlockerClass::Held));
+}

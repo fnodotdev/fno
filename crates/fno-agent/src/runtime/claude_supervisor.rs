@@ -181,12 +181,13 @@ fn route_carriers_to_strip(
     if !is_claude || !daemon_hosted {
         return Vec::new();
     }
-    // CLAUDE_CODE_AUTO_COMPACT_WINDOW: the route injects it for every [1m]
-    // model even when extra_env does not name it.
+    // The compact window and trigger: the route injects the window for every
+    // [1m] model and both for zai, even when extra_env does not name them.
     let mut keys: Vec<String> = [
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
         crate::codex_route::ROUTE_PROVIDER_ENV,
     ]
     .into_iter()

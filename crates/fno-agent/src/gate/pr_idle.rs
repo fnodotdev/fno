@@ -4,7 +4,13 @@
 //! Each pass lists every open PR of every registry repo. It skips drafts
 //! and PRs whose body names a merge hold. It reads each other PR through
 //! the status door, so a read rides the shared status cache and the account
-//! poller instead of new GitHub calls. The status `ready` verdict answers
+//! poller instead of new GitHub calls. For each PR the status door would
+//! clock, the pass also reads its issue-comment thread through the etag
+//! door (a 304 still costs the request; the door saves the body) and
+//! matches the same order words the body matcher carries: a live
+//! do-not-merge order there records the documented `pr-hold` row, so the
+//! merge door and the GitHub label hold the PR too, and the alarm carries
+//! no clock while the order stands. The status `ready` verdict answers
 //! one question only: does the merge decision list a blocker. Missing review
 //! coverage and a missing `Docs:` line are warnings there, though the merge
 //! door holds on the Docs line and review law holds on coverage. The alarm
@@ -16,14 +22,18 @@
 //! when no live scope covers the repo - to the live workers registered in
 //! the repo, and the operator gets a phone notice; at 6 hours both are
 //! raised again. A new head, a read that is held, not ready or not green, a
-//! closed PR or a PR its body holds resets it.
+//! closed PR or a PR its body holds resets it. A sighted order is held by
+//! its recorded row, not by the comment text: the consumed order id keeps
+//! its own file beside the clock, so the stale comment never re-records a
+//! released hold and the PR alarms again once the row releases. The cursor
+//! file only dies when the PR leaves the open set.
 //! Contract: docs/architecture/pr-heal.md, "The idle-PR alarm".
 
 use crate::paths::AgentsHome;
 use crate::state;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -113,10 +123,91 @@ fn notice(slug: &str, pr: u64, age_ms: i64, level: u8) -> String {
     )
 }
 
+/// One PR's comment sight, gathered by the pass. `order_id: None` is a
+/// fetched thread with no order (the clock runs); the map's absent key is a
+/// failed comments read (no new clock starts). `row_live` matters only for
+/// a sighted order: a live hold row makes the alarm quiet even in the
+/// window where the status cache still answers ready.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sight {
+    order_id: Option<i64>,
+    row_live: bool,
+}
+
+/// The cursor file one PR's consumed order id lives at. It sits beside the
+/// clock file on purpose: the not-ready and held branches remove the clock
+/// but must keep the cursor, or a released hold would re-record from its
+/// stale comment. Only the closed-PR sweep removes it.
+fn order_file(home: &AgentsHome, slug: &str, pr: u64) -> PathBuf {
+    dir(home).join(format!("{}-{pr}-order.json", stem(slug)))
+}
+
+#[derive(Serialize, Deserialize)]
+struct OrderCursor {
+    hold_comment_id: i64,
+}
+
+fn order_cursor(home: &AgentsHome, slug: &str, pr: u64) -> i64 {
+    std::fs::read(order_file(home, slug, pr))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<OrderCursor>(&b).ok())
+        .map(|c| c.hold_comment_id)
+        .unwrap_or(0)
+}
+
+/// The comment sight holds a PR the way a body hold does: no clock starts
+/// and an existing one drops while the order stands. A consumed order over
+/// a released row is a withdrawal, and that PR clocks again; the row is
+/// the withdrawal signal, never the comment text a stale thread keeps
+/// forever. A PR with no sight keeps what it has: no new clock starts, the
+/// same arm an unreadable status answer takes. Returns true when the pass
+/// must skip this PR: the sight holds it.
+fn sight_step(
+    home: &AgentsHome,
+    slug: &str,
+    read: &Read,
+    sight: &Sight,
+    path: &std::path::Path,
+    runner: crate::burn_watch::Runner<'_>,
+    first_error: &mut Option<String>,
+) -> bool {
+    let Some(order_id) = sight.order_id else {
+        // Fetched clean: the clock runs.
+        return false;
+    };
+    let mut cursor = order_cursor(home, slug, read.pr);
+    let consumed = order_id <= cursor;
+    if !consumed {
+        if !sight.row_live {
+            if let Some(e) = record_comment_hold(&mut *runner, slug, read.pr, order_id) {
+                first_error.get_or_insert(e);
+            }
+        }
+        cursor = order_id;
+        if let Err(e) = state::write_json_atomic(
+            &order_file(home, slug, read.pr),
+            &OrderCursor {
+                hold_comment_id: cursor,
+            },
+        )
+        .map_err(|e| e.to_string())
+        {
+            first_error.get_or_insert(e);
+        }
+    }
+    if !consumed || sight.row_live {
+        std::fs::remove_file(path).ok();
+        return true;
+    }
+    false
+}
+
 /// Fold one repo's reads into its clocks and deliver every alarm that is due.
 /// `open` is the set of PRs the pass may read, or None when the listing was
 /// unreadable: only a clean listing drops the clock of a PR that left the
-/// set. `recipients` is the routed session list from [`route_recipients`],
+/// set. `sights` carries the comment sight for each clock-worthy PR; a PR
+/// with no entry had no readable sight this pass and starts no new clock.
+/// `recipients` is the routed session list from [`route_recipients`],
 /// not every live lead.
 pub(crate) fn run_repo(
     home: &AgentsHome,
@@ -124,6 +215,7 @@ pub(crate) fn run_repo(
     slug: &str,
     open: Option<&HashSet<u64>>,
     reads: &[Read],
+    sights: &HashMap<u64, Sight>,
     recipients: &[String],
     runner: crate::burn_watch::Runner<'_>,
     phone: &mut dyn FnMut(&str, &str, Option<&str>) -> bool,
@@ -135,6 +227,20 @@ pub(crate) fn run_repo(
         let path = file(home, slug, read.pr);
         if !read.ready || !read.green || read.held {
             let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let Some(sight) = sights.get(&read.pr) else {
+            continue;
+        };
+        if sight_step(
+            home,
+            slug,
+            read,
+            sight,
+            &path,
+            &mut *runner,
+            &mut first_error,
+        ) {
             continue;
         }
         let mut seen: Seen = std::fs::read(&path)
@@ -193,10 +299,18 @@ pub(crate) fn run_repo(
         let prefix = format!("{}-", stem(slug));
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let pr = name
-                .strip_prefix(&prefix)
+            let rest = name.strip_prefix(&prefix);
+            // The cursor file dies with the PR: a closed PR loses its
+            // consumed order, and a reopen starts fresh.
+            let pr = rest
                 .and_then(|rest| rest.strip_suffix(".json"))
-                .and_then(|n| n.parse::<u64>().ok());
+                .and_then(|n| n.parse::<u64>().ok())
+                .or_else(|| {
+                    rest.and_then(|rest| {
+                        rest.strip_suffix("-order.json")
+                            .and_then(|n| n.parse::<u64>().ok())
+                    })
+                });
             if pr.is_some_and(|pr| !open.contains(&pr)) {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -354,6 +468,78 @@ fn names_merge_hold(body: &str) -> bool {
         .any(|order| text.contains(order))
 }
 
+/// One row of the issue-comment listing the sight reads.
+#[derive(Deserialize)]
+struct CommentRow {
+    id: i64,
+    body: Option<String>,
+}
+
+/// The newest order-bearing comment id in one fetched thread, or None when
+/// the thread names no order. The words are the body matcher's, so a
+/// comment and a body spell a hold the same way. The listing arrives as
+/// slurped pages, so the rows flatten through the same helper the open-PR
+/// listing uses.
+fn newest_order_id(pages: Vec<Value>) -> Option<i64> {
+    crate::heal_sweep::pull_rows(&pages)
+        .into_iter()
+        .filter_map(|p| serde_json::from_value::<CommentRow>(p).ok())
+        .filter(|row| names_merge_hold(row.body.as_deref().unwrap_or("")))
+        .map(|row| row.id)
+        .max()
+}
+
+/// Whether a live hold row already stands for this PR, so the sight consumes
+/// a fresh order without recording a duplicate. The read rides the decisions
+/// cache in process; any unreadable arm reads as live, the fail-closed
+/// direction a notification system owes its readers.
+fn live_hold_row(slug: &str, pr: u64) -> bool {
+    let args = crate::pr_admission::hold_read_args(slug, pr);
+    let bytes = match crate::backlog::decisions_cache::payload(&args) {
+        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Some(bytes),
+        _ => None,
+    };
+    crate::pr_admission::held(bytes.as_deref()).map_or(true, |hold| hold.is_some())
+}
+
+/// Record the documented pr-hold row for one sighted order, through the
+/// same runner seam the mail path uses. `--scope` and `--why` are
+/// door-mandatory (measured: the door refuses without either). None is a
+/// recorded hold; Some carries the failure (R6: the string-error result
+/// type is shrink-only in this crate, so this helper answers an option).
+fn record_comment_hold(
+    runner: crate::burn_watch::Runner<'_>,
+    slug: &str,
+    pr: u64,
+    order_id: i64,
+) -> Option<String> {
+    let argv: Vec<String> = [
+        "fno",
+        "backlog",
+        "decide",
+        &format!("pr-hold:{slug}#{pr}"),
+        &format!(
+            "do not merge this pull request: comment {order_id} orders it; recorded by the idle alarm"
+        ),
+        "--scope",
+        "internal",
+        "--why",
+        "the idle alarm sighted a live do-not-merge order in the PR's comment thread",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let (code, _out, err) = runner(&argv, "");
+    if code == 0 {
+        None
+    } else {
+        Some(format!(
+            "PR {pr}: the hold record exited {code}: {}",
+            err.trim()
+        ))
+    }
+}
+
 pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
     let teams: Vec<crate::territory::Team> =
         match crate::territory::live_teams(&home.registry_json()) {
@@ -391,6 +577,43 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
             .iter()
             .filter_map(|pr| status_read(root, *pr))
             .collect();
+        // The comment sight, gathered only for the reads the alarm would
+        // clock: the newest order-bearing comment id through the etag door
+        // (the path must be literalized first, or the { in it never
+        // qualifies), and whether a hold row already stands.
+        let mut sights: HashMap<u64, Sight> = HashMap::new();
+        for read in &reads {
+            if !read.ready || !read.green || read.held {
+                continue;
+            }
+            let comments_path = crate::pr_push::literalize(
+                root,
+                &format!(
+                    "repos/{{owner}}/{{repo}}/issues/{}/comments?per_page=100",
+                    read.pr
+                ),
+            );
+            match crate::pr_push::gh_api_pages_conditional("gh", root, &comments_path) {
+                Ok(pages) => {
+                    let order_id = newest_order_id(pages);
+                    sights.insert(
+                        read.pr,
+                        Sight {
+                            order_id,
+                            row_live: if order_id.is_some() {
+                                live_hold_row(&slug, read.pr)
+                            } else {
+                                false
+                            },
+                        },
+                    );
+                }
+                Err(e) => {
+                    first_error
+                        .get_or_insert(format!("{slug}: PR {} comments read failed: {e}", read.pr));
+                }
+            }
+        }
         let mut phone = crate::operator_notice::notify_operator_confirmed;
         let project = crate::backlog::create_cli::detect_project(root);
         let recipients = route_recipients(&teams, project.as_deref(), root, &registry);
@@ -400,6 +623,7 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
             &slug,
             Some(&open),
             &reads,
+            &sights,
             &recipients,
             &mut crate::burn_watch::run_command,
             &mut phone,

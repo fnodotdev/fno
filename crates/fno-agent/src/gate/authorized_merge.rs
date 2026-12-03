@@ -33,6 +33,9 @@ const MERGE_SLOT_TTL_MS: i64 = 60 * 60 * 1000;
 /// The receipt text derives its minute count from here, so a retuned TTL
 /// never leaves the wording stale.
 const MERGE_SLOT_TTL_MINUTES: i64 = MERGE_SLOT_TTL_MS / 60_000;
+/// The marker the three slot-machinery holds carry in their reason so
+/// `Outcome::keeps_slot` can spare the lease they exist to keep.
+const SLOT_HOLD_MARKER: &str = "holds the merge slot";
 
 /// What the caller wants to happen once the decision clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +266,19 @@ impl Outcome {
         };
         *warnings = evidence;
         self
+    }
+
+    /// True when the hold is one of the slot-machinery waits whose whole
+    /// point is the lease: the PR waits out its own rebased CI while
+    /// others queue behind it. The three walk sites' reasons carry the
+    /// marker below; every other Err outcome of the walk frees a
+    /// self-held lease at once, and the test pins the marker
+    /// into the walk's literals by running each hold.
+    fn keeps_slot(&self) -> bool {
+        matches!(
+            self,
+            Outcome::Held { reason, .. } if reason.contains(SLOT_HOLD_MARKER)
+        )
     }
 
     pub fn to_json(&self) -> Value {
@@ -711,8 +727,40 @@ fn decide_observed<P: Probes>(
     observed_head: &mut Option<String>,
 ) -> Result<Authorized, Outcome> {
     let mut warnings = Vec::new();
-    decide_with_warnings(probes, request, observed_head, &mut warnings)
-        .map_err(|outcome| outcome.with_warnings(warnings))
+    decide_with_warnings(probes, request, observed_head, &mut warnings).map_err(|outcome| {
+        // A merge attempt that ends without merging frees the
+        // slot it took in an earlier attempt, instead of starving the
+        // queue until the TTL. The three slot-machinery holds keep the
+        // lease on purpose (`keeps_slot`), an Arm keeps its lease until
+        // the merge lands, and only a Merge-effect attempt that ends
+        // here frees one. A faulted facts or holder read keeps the
+        // slot: fail-open, for the same reason the eviction read is.
+        if !outcome.keeps_slot() {
+            release_self_slot_on_err(probes, request);
+        }
+        outcome.with_warnings(warnings)
+    })
+}
+
+/// The holder-matched release behind `decide_observed`'s Err arm. The
+/// facts re-read names the slot's base_ref; a held merge has already
+/// paid many reads, so one more on this cold path is noise.
+fn release_self_slot_on_err<P: Probes>(probes: &P, request: &Request) {
+    if request.effect != Effect::Merge {
+        return;
+    }
+    let Some(pr) = request.pr else {
+        return;
+    };
+    let cwd = request.cwd.as_path();
+    let Ok(facts) = probes.pr_facts(cwd, request.pr) else {
+        return;
+    };
+    if let Ok(Some(holder)) = probes.slot_holder(cwd, &facts.base_ref) {
+        if holder == pr {
+            probes.release_slot(cwd, &facts.base_ref, pr);
+        }
+    }
 }
 
 fn decide_with_warnings<P: Probes>(
@@ -915,8 +963,9 @@ fn decide_with_warnings<P: Probes>(
     // A user-surface PR with no `Docs:` line holds the merge door through
     // the warning process_warnings already computed, so a decline that
     // surfaces late keeps outranking it and an unreadable changed-file
-    // list (docs_surface_unknown) never holds. Preview never reaches this
-    // arm: `fno do pr status` stays a read receipt.
+    // list (docs_surface_unknown) never holds. Preview folds the same
+    // hold as a blocker (the parity arm in preview_walk), so
+    // `fno do pr status` never reads ready for a PR the merge door holds.
     if request.effect == Effect::Merge {
         if let Some(docs) = warnings.iter().find(|w| w.code == "docs_line_missing") {
             return Err(Outcome::Held {
@@ -1385,6 +1434,13 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
     let (mut warnings, visual_hold) = process_warnings(probes, request, facts, checks);
     if let Some(blocker) = visual_hold {
         blockers.push(blocker);
+    }
+    // Preview parity with the merge door: the docs hold is not
+    // a read receipt. The warning stays so the receipt still renders it;
+    // the blocker is what `fno do pr status` ready reads, and it names
+    // the same gate the merge door holds on at the docs arm below.
+    if let Some(docs) = warnings.iter().find(|w| w.code == "docs_line_missing") {
+        blockers.push(Blocker::held("docs_line_missing", docs.detail.clone()));
     }
 
     // (7b) the ported gates, always in preview (the effect path runs them
