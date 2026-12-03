@@ -676,7 +676,9 @@ exit 1
     }
     h.type_bytes(b"\x1b[<0;100;7M\x1b[<0;100;7m");
     h.type_bytes(b"portal stopped\r");
-    let preview = h.wait_screen(15, |s| s.contains("review GitHub issue"));
+    let preview = h.wait_screen(15, |s| {
+        s.contains("review GitHub issue") && s.lines().any(|line| line.contains('┌'))
+    });
     let lines: Vec<_> = preview.lines().collect();
     let border = lines
         .iter()
