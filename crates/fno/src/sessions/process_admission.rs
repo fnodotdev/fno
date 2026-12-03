@@ -824,7 +824,7 @@ pub struct BoundedOutput {
 }
 
 #[cfg(unix)]
-fn keep_capped<R: std::io::Read>(mut pipe: Option<R>, name: &str) -> Vec<u8> {
+fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
     let mut kept: Vec<u8> = Vec::new();
     let Some(mut pipe) = pipe else {
         return kept;
