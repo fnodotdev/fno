@@ -124,7 +124,7 @@
       "id_mode": "hex",
       "staleness_days": 21,
       "epic_max_open_children": null,
-      "max_open_ideas": 25,
+      "max_open_ideas": 400,
       "render_targets": [],
       "render_default": true,
       "page_reload_s": 60
@@ -1102,7 +1102,7 @@
     },
     {
      "name": "max_open_ideas",
-     "default": 25
+     "default": 400
     },
     {
      "name": "render_targets",

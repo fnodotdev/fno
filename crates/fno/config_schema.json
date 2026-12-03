@@ -724,7 +724,7 @@
       "title": "Epic Max Open Children"
      },
      "max_open_ideas": {
-      "default": 25,
+      "default": 400,
       "minimum": 0,
       "title": "Max Open Ideas",
       "type": "integer"
@@ -5111,11 +5111,11 @@
    "path": "backlog.max_open_ideas",
    "label": "Max open ideas per scope",
    "type": "int",
-   "default": 25,
+   "default": 400,
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 25; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.",
+   "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 400; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.",
    "edit": "editor"
   },
   {
