@@ -500,3 +500,22 @@ fn the_prereqs_checks_report_pass_and_fail() {
         "curl -LsSf https://astral.sh/uv/install.sh | sh"
     );
 }
+
+#[test]
+fn the_wiring_timeout_row_builds_with_its_rerun_fix() {
+    // The stopped-child row resolves like its wiring_failed sibling: read
+    // what folded in, then rerun once the wedged call is gone. This pins
+    // the code in CODES; row() panics on a code the table does not carry.
+    let r = row(
+        "needs_human",
+        "wiring_timeout",
+        "harness-wiring: auto-wire ran past 40m and was stopped".into(),
+    );
+    assert_eq!(r.list, "needs_human");
+    assert_eq!(r.code, "wiring_timeout");
+    assert!(
+        r.fix.contains("rerun `fno config setup run`"),
+        "the wiring_timeout fix names the rerun: {}",
+        r.fix
+    );
+}

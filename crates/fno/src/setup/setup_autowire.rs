@@ -12,11 +12,10 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use serde_json::Value;
 
-use crate::process_admission::{std_command, std_spawn};
+use crate::process_admission::{output_with_timeout, std_command};
 
 /// The marketplace the integrations install from. The catalog on main pins
 /// the fno entry to the release tag with its sha, so the bare add serves
@@ -70,15 +69,27 @@ pub fn outcome_line(label: &str, outcome: &Outcome) -> String {
 /// carries the command and its stderr so a summary line names what failed.
 type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
 
+/// The most one harness-wiring subprocess may run. Every command here can
+/// touch the network (a marketplace clone, a plugin download), and one
+/// wedged call parked the whole auto-wire run and its `setup run` parent
+/// for hours. 120s covers a depth-1 clone on a slow link; a wedged
+/// call dies as that harness's FAILED line instead of holding the run.
+const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
+
 fn real_run(argv: &[&str]) -> Result<String, String> {
     let mut cmd = std_command(argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = std_spawn(&mut cmd)
-        .and_then(|child| child.wait_with_output())
+    if let Some(rest) = argv.get(1..) {
+        cmd.args(rest);
+    }
+    let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
         .map_err(|e| format!("{}: {e}", argv[0]))?;
+    if bounded.timed_out {
+        return Err(format!(
+            "timed out after {SUBPROCESS_TIMEOUT_SECS}s: {}",
+            argv.join(" ")
+        ));
+    }
+    let out = bounded.output;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
@@ -174,45 +185,23 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
 
 // --- gemini -----------------------------------------------------------------
 
-/// `gemini extensions install` asks a y/n consent prompt with no bypass flag
-/// (the command layer hard-codes consent on). With stdin at EOF it exits 0
-/// having installed NOTHING, so this leg must feed the answer itself instead
-/// of running through the nulled-stdin `real_run`.
-fn gemini_install(argv: &[&str]) -> Outcome {
-    use std::io::Write as _;
-    let mut cmd = std_command(argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = match std_spawn(&mut cmd) {
-        Ok(child) => child,
-        Err(e) => return Outcome::Failed(format!("{}: {e}", argv[0])),
-    };
-    // std ignores SIGPIPE, so a child that exits before reading the answer
-    // only surfaces here as an ignored EPIPE; the 2-byte answer fits the
-    // pipe buffer either way, and the exit status below decides the leg.
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(b"y\n");
-    }
-    let out = match child.wait_with_output() {
-        Ok(out) => out,
-        Err(e) => return Outcome::Failed(format!("{}: {e}", argv[0])),
-    };
-    if out.status.success() {
-        Outcome::Installed(String::new())
-    } else {
-        Outcome::Failed(exit_error(argv, &out))
-    }
-}
-
 fn gemini_wire(run: Run) -> Outcome {
     if let Ok(list) = run(&["gemini", "extensions", "list"]) {
         if list.contains("footnote") {
             return Outcome::Already(String::new());
         }
     }
-    gemini_install(&["gemini", "extensions", "install", REPO_URL])
+    // The install command layer hard-codes its y/n consent prompt on, with no
+    // bypass flag, and at EOF stdin it exits 0 having installed NOTHING
+    // (gemini-cli 0.7.0: piped `y` installs, /dev/null stdin no-ops). The
+    // answer rides a printf pipe inside the command, so the bounded
+    // nulled-stdin runner still feeds it; the pipeline's status is gemini's
+    // own, which is what the leg decides on.
+    let install = format!("printf 'y\\n' | gemini extensions install {REPO_URL}");
+    match run(&["sh", "-c", install.as_str()]) {
+        Ok(_) => Outcome::Installed(String::new()),
+        Err(e) => Outcome::Failed(e),
+    }
 }
 
 // --- codex ------------------------------------------------------------------
