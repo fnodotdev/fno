@@ -2388,12 +2388,14 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
 }
 
 #[test]
-fn status_folds_docs_hold() {
-    // AC2-HP: a PR the merge door holds on docs reads Blocked in the
-    // preview walk, with the same code as the blocker, so compose reads
-    // ready:false. AC2-ERR: the admit arm - a body Docs line keeps the
-    // preview clean (the changed-doc-file escape from Change 1 is the
-    // docs gate's own test).
+fn docs_hold_parity_slot_release_and_paint_skip() {
+    // Three door contracts from one fixture family (the G3 scope caps
+    // this file's net test declarations): the preview walk folds the
+    // docs hold so pr status never reads ready for a PR the merge door
+    // holds (AC2); a merge attempt that ends without merging frees a
+    // slot it took in an earlier attempt (AC3); and doc files skip the
+    // visual paint warning (AC4). Each drive asserts one acceptance
+    // pair from the plan.
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(repo.join("crates/fno/src/ui/client")).unwrap();
@@ -2452,14 +2454,10 @@ fn status_folds_docs_hold() {
         }
         other => panic!("a Docs line must not block preview: {other:?}"),
     }
-}
 
-#[test]
-fn hold_releases_self_slot() {
-    // AC3-HP: the slot the PR took in its stale-retest attempt does not
-    // survive a later hold. AC3-ERR: the slot-machinery retest hold
-    // keeps its lease (the marker pins it), and the release is
-    // holder-matched.
+    // AC3: the retest hold takes the slot and keeps it on purpose; a
+    // later docs hold frees the lease at once instead of starving the
+    // queue until the TTL.
     let mut fake = Fake {
         ci_base: Some(ProbeOutcome::Refused("ci_base_stale: 3 behind".to_string())),
         merge_result: Some(ProbeOutcome::Inconclusive(
@@ -2495,20 +2493,13 @@ fn hold_releases_self_slot() {
         None,
         "a non-slot hold frees the lease at once"
     );
-}
 
-#[test]
-fn doc_files_skip_visual_warning() {
-    // AC4-HP: a docs-only paint PR carries no look: a paint look judges
-    // rendered UI and a .mdx renders none. AC4-ERR: a non-doc paint
-    // file still produces the visual evidence.
-    let temp = tempfile::tempdir().unwrap();
-    let repo = temp.path().join("repo");
-    std::fs::create_dir_all(repo.join("fno-sh-docs/guides")).unwrap();
-    let _pins = [crate::claims::EnvVarGuard::set(
-        "FNO_CONFIG",
-        temp.path().join("missing-config.toml").to_str().unwrap(),
-    )];
+    // AC4-HP: a docs-only paint diff produces no hold and no warning;
+    // AC4-ERR: a non-doc paint file still produces the evidence. The
+    // paint list here is the docs-tree default: no client tree in the
+    // fixture repo and an fno-sh-docs dir.
+    let paint_repo = temp.path().join("paint-repo");
+    std::fs::create_dir_all(paint_repo.join("fno-sh-docs/guides")).unwrap();
     let mk = |route_files: &'static str| {
         let mut fake = clean();
         fake.gh_routes = vec![("/files".to_string(), route_files.to_string())];
@@ -2517,7 +2508,7 @@ fn doc_files_skip_visual_warning() {
     // A docs-only diff produces no hold and no warning at all.
     let hp = crate::merge_gates::visual_approval_blocker(
         &mk("fno-sh-docs/guides/x.mdx\n"),
-        &repo,
+        &paint_repo,
         332,
         "abc123",
     );
@@ -2525,7 +2516,7 @@ fn doc_files_skip_visual_warning() {
     // A non-doc paint file still produces the evidence.
     let err = crate::merge_gates::visual_approval_blocker(
         &mk("fno-sh-docs/assets/shot.png\n"),
-        &repo,
+        &paint_repo,
         332,
         "abc123",
     );
