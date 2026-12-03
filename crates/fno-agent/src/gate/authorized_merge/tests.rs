@@ -2443,7 +2443,7 @@ fn docs_hold_parity_slot_release_and_paint_skip() {
     let clean_preview = preview_walk(
         &fake_with_body("## Summary\nDocs: fno-web#9\n"),
         &Request {
-            cwd: repo,
+            cwd: repo.clone(),
             ..request(Effect::Preview)
         },
         &clear_facts,
@@ -2465,8 +2465,14 @@ fn docs_hold_parity_slot_release_and_paint_skip() {
         )),
         ..clean()
     };
-    let mut req = request(Effect::Merge);
-    req.require_checks = true;
+    // The docs surface arms at this cwd (the client tree), so the
+    // second attempt's docs hold can fire; the default cwd carries no
+    // armed surface and the walk would merge past the gate.
+    let mut req = Request {
+        cwd: repo.clone(),
+        require_checks: true,
+        ..request(Effect::Merge)
+    };
 
     // Attempt 1: the retest hold takes the slot and keeps it on purpose.
     let first = run(&fake, &req);
