@@ -235,8 +235,8 @@ impl Palette {
         }
     }
 
-    /// The fill of the You bubble: `raised`, or the ink under an inverse
-    /// theme. Text on it takes [`Palette::on_you`].
+    /// The fill of the You bubble: `raised`, or the ink under a theme that
+    /// inverts it. Text on it takes [`Palette::on_you`].
     pub fn you_fill(&self) -> u32 {
         if self.you_inverse {
             self.fg
@@ -245,9 +245,9 @@ impl Palette {
         }
     }
 
-    /// The palette for the text, links and facts inside the You bubble. An
-    /// inverse theme swaps the ground in for the ink and walks the quiet
-    /// levels off the fill until they read 4.5:1 and 3:1.
+    /// The palette for the text, links and facts inside the You bubble. A
+    /// theme that inverts the bubble swaps the ground in for the ink and
+    /// walks the quiet levels off the fill until they read 4.5:1 and 3:1.
     pub fn on_you(&self) -> Palette {
         if !self.you_inverse {
             return *self;
@@ -380,11 +380,11 @@ mod tests {
         }
     }
 
-    /// The inverse twins fill the You bubble with the ink and read 7:1 on it;
-    /// every other theme keeps `raised`.
+    /// The two brand themes fill the You bubble with the ink and read 7:1 on
+    /// it; every other theme keeps `raised`.
     #[test]
-    fn the_you_bubble_inverts_only_under_the_inverse_twins() {
-        for name in ["footnote-inverse", "footnote-inverse-paper"] {
+    fn the_you_bubble_inverts_only_under_the_brand_themes() {
+        for name in ["footnote-superscript", "footnote-paper"] {
             let p = Palette::from_theme(&Theme::from_name(name).0);
             let (on, fill) = (p.on_you(), p.you_fill());
             assert_eq!(fill, p.fg, "{name}");
@@ -392,7 +392,7 @@ mod tests {
             assert!(contrast(on.muted, fill) >= 4.5, "{name}: muted");
             assert!(contrast(on.faint, fill) >= 3.0, "{name}: faint");
         }
-        let p = Palette::from_theme(&Theme::from_name("footnote-superscript").0);
+        let p = Palette::from_theme(&Theme::from_name("catppuccin").0);
         assert_eq!(p.you_fill(), p.raised);
         assert_eq!(p.on_you().fg, p.fg);
     }
