@@ -220,6 +220,137 @@ fn ladder_requires_reads_resets_on_items_and_recovers_unfinished_death() {
 }
 
 #[test]
+fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() {
+    let mut e = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut t = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    assert_eq!(action(&mut e, &t, 1000, true, false), Action::Nudge(1));
+    e.pending = Some(("marker".into(), 1000, 1));
+    // The accepted nudge turn writes harness rows beside the marker line,
+    // so the tail's activity advances past the episode's on the read pass.
+    t.activity = 1050;
+    t.read = true;
+    assert_eq!(
+        action(&mut e, &t, 1060, true, false),
+        Action::Wait,
+        "a read-confirmed nudge resolves its pending and waits out the window"
+    );
+    assert_eq!(
+        e.read_stage, 1,
+        "the read credit survives the delivery's own activity advance"
+    );
+    assert_eq!(e.pending, None);
+    assert_eq!(
+        action(&mut e, &t, 2850, true, false),
+        Action::Nudge(2),
+        "the next nudge is stage 2, not a stage-1 repeat"
+    );
+    // Real output after the read still opens a fresh episode.
+    t.activity = 2900;
+    assert_eq!(action(&mut e, &t, 2901, true, false), Action::Wait);
+    assert_eq!(
+        e.read_stage, 0,
+        "real work after the read resets the ladder"
+    );
+}
+
+#[test]
+fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let sid = "9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c77";
+    let mut entry = RegistryEntry::default();
+    entry.name = "t-quiet-help-once".into();
+    entry.harness = Some("claude".into());
+    entry.short_id = "9f1c2a44".into();
+    entry.harness_session_id = Some(sid.into());
+    entry.status = crate::AgentStatus::Exited;
+    entry.node = Some("x-quiet-help-once".into());
+    // The recorded worktree is gone, so restore and salvage refuse before
+    // any spawn and the handoff refuses at owner resolution: the pass can
+    // reach the help mail through no real subprocess.
+    entry.cwd = base
+        .path()
+        .join("worktree-gone")
+        .to_string_lossy()
+        .into_owned();
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(entry);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let graph = crate::gc_sweep::graph_path(&home);
+    crate::graph_store::locked_mutate(
+        &graph,
+        crate::graph_store::MutateInput {
+            entries: vec![json!({
+                "id": "x-quiet-help-once",
+                "status": "in_progress",
+                "priority": "p2",
+                "created_at": "2026-12-01T19:00:00+00:00",
+            })],
+            canonical_path: None,
+            base_version: crate::graph_store::base_version(&graph).unwrap(),
+            plan_rungs: None,
+        },
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    )
+    .unwrap();
+    // A gone transcript reads Tail::default(), whose zero activity would
+    // hold the ladder at its activity-0 guard forever; seed the episode
+    // with a past activity so the dead branch reaches Recover.
+    let quiet_dir = home.root().join("quiet-recovery");
+    std::fs::create_dir_all(&quiet_dir).unwrap();
+    let seeded = Episode {
+        activity: 86400,
+        ..Default::default()
+    };
+    std::fs::write(
+        quiet_dir.join(format!("{sid}.json")),
+        serde_json::to_vec(&seeded).unwrap(),
+    )
+    .unwrap();
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    for _ in 0..3 {
+        run(&home).unwrap();
+    }
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(
+        events.contains("quiet_worker_recovery"),
+        "the pass reached the recover arm: {events}"
+    );
+    assert_eq!(
+        events.matches("quiet_worker_error").count(),
+        1,
+        "the failed handoff errors once, then the persisted escalation holds: {events}"
+    );
+    let bytes = std::fs::read(
+        home.root()
+            .join("quiet-recovery")
+            .join(format!("{sid}.json")),
+    )
+    .unwrap();
+    let episode: Episode = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        episode.escalated,
+        "the escalation intent persists with the state save, not after the handoff"
+    );
+    assert!(episode.recovered, "the recover pass ran before the help");
+}
+
+#[test]
 fn closed_node_stops_an_idle_worker_instead_of_resuming_it() {
     let superseded = json!({"id": "x-1", "status": "in_progress", "superseded_by": "x-2"});
     assert_eq!(closed(&superseded), Some("superseded"));
@@ -318,7 +449,7 @@ fn the_vendor_stopped_word_stands_in_for_a_missing_stop_record() {
 #[test]
 fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
     let base = tempfile::tempdir().unwrap();
-    let home = AgentsHome::at(base.path().to_path_buf());
+    let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "2645b710-862f-463a-9959-fe3c21690ffc";
     let mut entry = RegistryEntry::default();
