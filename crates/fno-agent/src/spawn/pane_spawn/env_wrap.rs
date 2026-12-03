@@ -28,7 +28,7 @@ pub(crate) fn qos_wrap_for(ctx: &PaneContext, argv: Vec<String>) -> Vec<String> 
 /// startup, so the strip is lossless; an inherited marker is how a codex
 /// worker spawned from a claude parent resolves as the wrong harness for
 /// life. Order is the Python tuple's order - the goldens pin it byte-equal.
-pub const AMBIENT_IDENTITY_ENV: [&str; 21] = [
+pub const AMBIENT_IDENTITY_ENV: [&str; 23] = [
     "FNO_HARNESS_NAME",
     "FNO_HARNESS_SESSION_ID",
     "CODEX_THREAD_ID",
@@ -37,6 +37,8 @@ pub const AMBIENT_IDENTITY_ENV: [&str; 21] = [
     "GEMINI_SESSION_ID",
     "OPENCODE_SESSION_ID",
     "PI_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
     "CLAUDE_SESSION_ID",
     "CLAUDECODE",
     "CLAUDECODE_SESSION_ID",
