@@ -161,7 +161,7 @@ pub(crate) fn env_table(manifest: &Manifest) -> (Vec<(String, String)>, Vec<Stri
 /// owner-pid family, the auth-scoped keychain override, the OAuth token, and
 /// the roster override. An inherited one stamps the live session into the
 /// sandbox store or points the sandbox at the live login.
-const UNSET_KEYS: [&str; 28] = [
+const UNSET_KEYS: [&str; 30] = [
     "FNO_SERVER",
     "FNO_SESSION",
     "FNO_PANE",
@@ -180,6 +180,8 @@ const UNSET_KEYS: [&str; 28] = [
     "OPENCODE_SESSION_ID",
     "PI_SESSION_ID",
     "PI_SESSION_FILE",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
     "HERMES_SESSION_ID",
     "TARGET_SESSION_ID",
     "FNO_HARNESS_NAME",

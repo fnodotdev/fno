@@ -261,6 +261,8 @@ detect_provider() {
     echo "opencode"
   elif [[ "${PI_SESSION_ID:-}" == *[![:space:]]* ]]; then
     echo "pi"
+  elif [[ "${ANTIGRAVITY_CONVERSATION_ID:-}" == *[![:space:]]* ]]; then
+    echo "agy"
   elif [[ -n "${CODEX_PLUGIN_ROOT:-}" ]]; then
     echo "codex"
   elif [[ -n "${GEMINI_PROJECT_DIR:-}" ]]; then
