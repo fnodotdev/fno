@@ -3002,6 +3002,9 @@ impl Root {
             if key.cmd || matches!(key.key, "escape" | "q") {
                 self.pr_sheet = None;
                 cx.notify();
+                // A cmd key closes and runs, like the key sheet's own arm:
+                // esc and q are consumed, cmd falls through to its action.
+                return !key.cmd;
             } else if key.key == "o" {
                 if let Some(url) = sheet.url.as_deref() {
                     if fno::link::is_openable(url) {

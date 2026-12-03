@@ -63,6 +63,11 @@ fn attempts() -> &'static Mutex<HashMap<Key, Instant>> {
     ATTEMPTS.get_or_init(Default::default)
 }
 
+fn seen() -> &'static Mutex<HashMap<Key, Instant>> {
+    static SEEN: OnceLock<Mutex<HashMap<Key, Instant>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -78,6 +83,9 @@ pub(super) fn row_fact(cwd: &str, pr: Option<u64>) -> Option<PrStatusFact> {
     let key = (cwd.to_string(), pr);
     if let Ok(mut set) = wanted().lock() {
         set.insert(key.clone());
+    }
+    if let Ok(mut map) = seen().lock() {
+        map.insert(key.clone(), Instant::now());
     }
     facts().lock().ok().and_then(|f| f.get(&key).cloned())
 }
@@ -116,6 +124,9 @@ async fn sweep_once() {
     gc_facts();
     if let (Ok(wanted), Ok(mut attempts)) = (wanted().lock(), attempts().lock()) {
         gc_attempts(&wanted, &mut attempts);
+    }
+    if let (Ok(mut wanted), Ok(seen)) = (wanted().lock(), seen().lock()) {
+        gc_wanted(&mut wanted, &seen);
     }
 }
 
@@ -168,6 +179,20 @@ fn apply_read(key: Key, fact: Option<PrStatusFact>) {
 /// the bound tests without a door.
 fn gc_attempts(wanted: &HashSet<Key>, attempts: &mut HashMap<Key, Instant>) {
     attempts.retain(|k, _| wanted.contains(k));
+}
+
+/// How fresh a row assembly must be for a key to stay wanted: ten minutes
+/// without any row naming the key retires it, so a departed PR stops
+/// spending the read budget.
+const SEEN_TTL: Duration = Duration::from_secs(600);
+
+/// Drop wanted keys no row has assembled within [`SEEN_TTL`]. Without
+/// this, the wanted set only grows: a departed row's `(cwd, pr)` stays
+/// due forever and each dead key costs one door read per [`RETRY_EVERY`],
+/// so churn slowly starves live rows' refresh past [`REFRESH_AFTER_S`].
+/// Free so the eviction tests without a door.
+fn gc_wanted(wanted: &mut HashSet<Key>, seen: &HashMap<Key, Instant>) {
+    wanted.retain(|k| seen.get(k).is_some_and(|at| at.elapsed() < SEEN_TTL));
 }
 
 /// Keep the map bounded: when over [`FACTS_CAP`], drop the stalest facts.
@@ -429,5 +454,20 @@ mod tests {
         gc_attempts(&wanted, &mut attempts);
         assert!(attempts.contains_key(&keep));
         assert!(!attempts.contains_key(&gone));
+    }
+
+    #[test]
+    fn a_key_no_row_assembles_retires_and_a_fresh_assembly_keeps_it() {
+        let key = ("gc".to_string(), 9);
+        // Never assembled: the eviction drops it from the wanted set.
+        let mut wanted: HashSet<Key> = [key.clone()].into_iter().collect();
+        gc_wanted(&mut wanted, &HashMap::new());
+        assert!(!wanted.contains(&key));
+        // A row assembly stamps the seen map, and the key survives.
+        assert!(row_fact("gc", Some(9)).is_none());
+        let seen = seen().lock().unwrap().clone();
+        let mut wanted: HashSet<Key> = [key.clone()].into_iter().collect();
+        gc_wanted(&mut wanted, &seen);
+        assert!(wanted.contains(&key));
     }
 }
