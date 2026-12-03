@@ -383,7 +383,10 @@ const SIGNATURES: &[Signature] = &[
         resolve: |c| {
             let ids = pytest_nodeids(c.log);
             let shown: Vec<String> = ids.iter().take(PYTEST_REPRO_CAP).cloned().collect();
-            let mut repro = format!("cd cli && uv run pytest {}", shown.join(" "));
+            let mut repro = format!(
+                "uv run --with pytest --with pytest-timeout --with pyyaml --with psutil pytest {}",
+                shown.join(" ")
+            );
             if ids.len() > shown.len() {
                 repro.push_str(&format!(
                     "  # and {} more; the log lists them all",
