@@ -250,31 +250,21 @@ pub fn parse(s: &str) -> Result<FnoLink, Refusal> {
 /// back trailing sentence punctuation, and counts only when [`parse`]
 /// accepts it, so hostile or malformed text stays plain text.
 pub fn find_links(text: &str) -> Vec<(usize, usize)> {
-    if !text.contains(SCHEME) {
-        return Vec::new();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let scheme: Vec<char> = SCHEME.chars().collect();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i + scheme.len() <= chars.len() {
-        if chars[i..i + scheme.len()] != scheme[..] {
-            i += 1;
-            continue;
-        }
-        let mut end = i;
-        while end < chars.len() && !chars[end].is_whitespace() && !chars[end].is_control() {
-            end += 1;
-        }
-        while end > i && ".,;:!?'\")]}".contains(chars[end - 1]) {
-            end -= 1;
-        }
-        let candidate: String = chars[i..end].iter().collect();
-        if parse(&candidate).is_ok() {
-            out.push((i, end));
-            i = end;
+    let mut from = 0;
+    while let Some(rel) = text.get(from..).and_then(|t| t.find(SCHEME)) {
+        let start = from + rel;
+        let tail = text.get(start..).unwrap_or_default();
+        let run = tail
+            .find(|c: char| c.is_whitespace() || c.is_control())
+            .map_or(tail, |n| tail.get(..n).unwrap_or_default());
+        let link = run.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', ')', ']', '}']);
+        if parse(link).is_ok() {
+            let first = text.get(..start).unwrap_or_default().chars().count();
+            out.push((first, first + link.chars().count()));
+            from = start + link.len();
         } else {
-            i += scheme.len();
+            from = start + SCHEME.len();
         }
     }
     out
