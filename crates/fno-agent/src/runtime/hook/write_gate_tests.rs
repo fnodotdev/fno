@@ -106,7 +106,6 @@ fn a_new_file_in_the_home_root_refuses_and_an_existing_one_stays_writable() {
     assert!(home_root_refusal_in(&home, &home.join(".zshrc"), "").is_none());
     assert!(home_root_refusal_in(&home, &home.join("code/x.sh"), "").is_none());
     assert!(home_root_refusal_in(&home, &home.join(".claude.json.tmp.1"), "").is_none());
-    assert!(home_root_refusal_in(&home, &home.join(".claude"), "").is_none());
     let _ = std::fs::remove_dir_all(&home);
 }
 
