@@ -2294,10 +2294,10 @@ pub(crate) async fn launch_target(
             .expect("board open while its keys fold");
         edit_target(b)
     };
-    match id {
-        Some(id) => prefill_launch(view, sock_w, id, "target").await,
-        None => Ok(()),
+    if let Some(id) = id {
+        prefill_launch(view, sock_w, id, "target").await;
     }
+    Ok(())
 }
 
 /// The unsent launcher prefill for node `id` and lifecycle `command`
@@ -2308,20 +2308,20 @@ pub(crate) async fn prefill_launch(
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
     id: String,
     command: &str,
-) -> Result<(), String> {
+) {
     let (cwd, busy) = {
         let Some(b) = view.backlog_board.as_ref() else {
-            return Ok(());
+            return;
         };
         // No gathered inputs yet: the card flags and the node's cwd are
         // unreadable, so no prefill can be trusted.
         let Some(inputs) = b.inputs.as_ref() else {
             view.set_notice("the board is still loading".to_string());
-            return Ok(());
+            return;
         };
         let Some(nv) = backlog_model::node(inputs, &id) else {
             view.set_notice(format!("no node {id} on this board"));
-            return Ok(());
+            return;
         };
         (nv.cwd, nv.card.claimed || nv.card.live)
     };
@@ -2329,11 +2329,13 @@ pub(crate) async fn prefill_launch(
         view.set_notice(format!(
             "{id} is already being worked; open its session instead"
         ));
-        return Ok(());
+        return;
     }
     close_board(view);
-    if !super::sideline::show_composer(view, sock_w).await? {
-        return Ok(());
+    match super::sideline::show_composer(view, sock_w).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return view.set_notice(e),
     }
     if let Err(e) = agent_launcher::open_with(
         view,
@@ -2342,12 +2344,11 @@ pub(crate) async fn prefill_launch(
         id.clone(),
     ) {
         view.set_notice(e);
-        return Ok(());
+        return;
     }
     if cwd.as_deref().unwrap_or_default().is_empty() {
         view.set_notice(format!("{id} records no project path; pick the project"));
     }
-    Ok(())
 }
 
 /// `A`: ask the lead for a blueprint. The lead is the model's

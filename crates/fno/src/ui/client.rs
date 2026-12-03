@@ -3922,11 +3922,7 @@ async fn attach_and_run(
                     if let Some(routed) =
                         crate::client::open_link::start(&url, link_tx.clone())
                     {
-                        if let Err(e) =
-                            crate::client::open_link::finish(routed, &mut view, &mut sock_w).await
-                        {
-                            break Err(e);
-                        }
+                        crate::client::open_link::finish(routed, &mut view, &mut sock_w).await;
                         if let Err(e) = compositor.draw(&view.compose()) {
                             break Err(format!("draw: {e}"));
                         }

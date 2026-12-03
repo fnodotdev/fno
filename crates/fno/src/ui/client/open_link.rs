@@ -139,14 +139,13 @@ pub async fn finish(
     routed: Routed,
     view: &mut super::View,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
-) -> Result<(), String> {
+) {
     match routed.kind {
         RoutedKind::Message(id) => super::messages_view::open_message(view, id),
         RoutedKind::Handle(name) => super::messages_view::open_handle(view, name),
         RoutedKind::Sender(handle) => super::open_chooser::open_for_session(view, &handle),
-        RoutedKind::Link(link) => super::node_link::open_fno_link(view, link, sock_w).await?,
+        RoutedKind::Link(link) => super::node_link::open_fno_link(view, link, sock_w).await,
     }
-    Ok(())
 }
 
 #[cfg(test)]

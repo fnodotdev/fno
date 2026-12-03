@@ -90,13 +90,13 @@ pub(super) async fn open_fno_link(
     view: &mut View,
     link: crate::fno_link::FnoLink,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
-) -> Result<(), String> {
+) {
     use crate::fno_link::{FnoLink, Launch};
     let link = match link {
         FnoLink::Node(n) => n,
         FnoLink::Item(id) => {
             view.set_notice(format!("question link {id}: open it from the Needs view"));
-            return Ok(());
+            return;
         }
     };
     let here = crate::agents_view::demo_hostname();
@@ -110,7 +110,7 @@ pub(super) async fn open_fno_link(
             Some(m) => format!("{} is on {m}; this mux is {here}: detail only", link.id),
             None => format!("{}: opened from a link", link.id),
         });
-        return Ok(());
+        return;
     };
     if view.backlog_board.is_none() {
         // The board gathers off-loop; the prefill needs its inputs.
@@ -119,13 +119,13 @@ pub(super) async fn open_fno_link(
             "{}: the board is loading; open the link again",
             link.id
         ));
-        return Ok(());
+        return;
     }
     let command = match launch {
         Launch::Target => "target",
         Launch::Blueprint => "blueprint",
     };
-    super::backlog_board::prefill_launch(view, sock_w, link.id.clone(), command).await?;
+    super::backlog_board::prefill_launch(view, sock_w, link.id.clone(), command).await;
     let landed = view
         .launcher
         .as_ref()
@@ -136,5 +136,4 @@ pub(super) async fn open_fno_link(
             link.id
         ));
     }
-    Ok(())
 }
