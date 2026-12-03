@@ -13,13 +13,13 @@ prompt: |
       def lane_probe(n: int) -> int:
           """Return n doubled. Raise ValueError for a negative n."""
 
-  Add a test at `cli/tests/unit/test_lane_probe.py` covering: a positive
+  Add a test at `tests/py/unit/test_lane_probe.py` covering: a positive
   input doubles correctly, zero returns zero, and a negative input raises
   `ValueError`. Match the surrounding test style (plain `pytest`, no new
   dependencies). Commit your work.
 grade:
   - kind: exit
-    command: "cd cli && uv run pytest tests/unit/test_lane_probe.py -q"
+    command: "uv run --with pytest --with pytest-timeout --with pyyaml --with psutil pytest tests/py/unit/test_lane_probe.py -q"
     expect: 0
   - kind: grep
     path: "cli/src/fno/evals/lane_probe.py"
