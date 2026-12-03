@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::process_admission::output_with_timeout;
+
 /// The step rows the chat skill asks through `--list --json` and the
 /// terminal asks one by one. `act` steps may write config through
 /// `fno config set`; `report` steps only ever print a command; `human`
@@ -742,14 +744,16 @@ fn config_set_split(
     }
     let keys = pairs.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(" ");
     let mut cmd = std::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let out = cmd
-        .spawn()
-        .and_then(|c| c.wait_with_output())
+    cmd.args(&argv[1..]);
+    let bounded = output_with_timeout(&mut cmd, CONFIG_SET_TIMEOUT_SECS)
         .map_err(|e| (format!("fno config set {keys}: {e}"), false))?;
+    if bounded.timed_out {
+        return Err((
+            format!("`fno config set {keys}` timed out after {CONFIG_SET_TIMEOUT_SECS}s"),
+            true,
+        ));
+    }
+    let out = bounded.output;
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err((
@@ -766,6 +770,23 @@ fn config_set_split(
         Ok(crate::model_catalog::state_dir().join("config.toml"))
     }
 }
+
+/// The most the whole auto-wire child may run. Each subprocess it spawns is
+/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), and the
+/// fullest PATH shape makes 15 such calls, so 40 minutes covers the worst
+/// legal run; a longer one is a wedge that outlived its own bound, and the
+/// parent stops the child's whole group and keeps the finished lines
+/// (one real pair ran 2h53m this way).
+const AUTO_WIRE_TIMEOUT_SECS: u64 = 2400;
+/// A local config write through the sibling binary; generous for a file
+/// edit, so a stuck sibling still cannot park the step.
+const CONFIG_SET_TIMEOUT_SECS: u64 = 60;
+/// `gh auth status` reaches the network; a wedged probe dies inside 30s
+/// and the step stays a needs-human row.
+const GH_PROBE_TIMEOUT_SECS: u64 = 30;
+/// A version probe against a local toolchain; bound it so a stuck shim
+/// cannot park the contributor step.
+const TOOL_PROBE_TIMEOUT_SECS: u64 = 30;
 
 /// Fold one auto-wire outcome line into the report. The command's lines are
 /// stable human text pinned by its own tests: `Label: installed`,
@@ -799,20 +820,20 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
 /// The gh login probe: authenticated is skipped, otherwise the step is the
 /// report's one needs-human row, because login opens a browser.
 fn step_gh_auth(rep: &mut Report) {
-    let out = std::process::Command::new("gh")
-        .arg("auth")
-        .arg("status")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.arg("auth").arg("status");
+    let read = output_with_timeout(&mut cmd, GH_PROBE_TIMEOUT_SECS);
+    match read {
+        Ok(b) if !b.timed_out && b.output.status.success() => {
             rep.skipped
                 .push("gh-auth: gh is already authenticated".into());
         }
-        Ok(o) => {
-            let detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        Ok(b) => {
+            let detail = if b.timed_out {
+                format!("timed out after {GH_PROBE_TIMEOUT_SECS}s")
+            } else {
+                String::from_utf8_lossy(&b.output.stderr).trim().to_string()
+            };
             let message = format!(
                 "gh-auth: run `gh auth login` - login opens a browser; without it fno stays local-only (no PR, no review, no merge){}",
                 if detail.is_empty() { String::new() } else { format!(" ({detail})") }
@@ -3140,14 +3161,24 @@ pub fn run(tail: &[OsString]) -> i32 {
         }
         match (step.layer, step.id) {
             (Layer::Global, "harness-wiring") => {
-                let out = std::process::Command::new(&exe)
-                    .args(["config", "setup", "auto-wire"])
-                    .stdin(std::process::Stdio::null())
-                    .output();
-                match out {
-                    Ok(o) => {
-                        for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args(["config", "setup", "auto-wire"]);
+                match output_with_timeout(&mut cmd, AUTO_WIRE_TIMEOUT_SECS) {
+                    Ok(bounded) => {
+                        // The lines the child printed before the deadline are
+                        // finished outcome lines, so they fold like any other.
+                        for line in String::from_utf8_lossy(&bounded.output.stdout).lines() {
                             fold_wire_line(line, &mut rep);
+                        }
+                        if bounded.timed_out {
+                            let message = format!(
+                                "harness-wiring: auto-wire ran past {}m and was stopped; \
+                                 its finished lines are folded into this report",
+                                AUTO_WIRE_TIMEOUT_SECS / 60,
+                            );
+                            rep.rows
+                                .push(row("needs_human", "wiring_timeout", message.clone()));
+                            rep.needs_human.push(message);
                         }
                     }
                     Err(e) => rep.needs_human.push(format!(
@@ -3195,11 +3226,12 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Project, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Project, "merge-queue") => step_merge_queue(&exe, &root, &mut rep),
             (Layer::Contributor, "cargo-toolchain") => {
-                let v = std::process::Command::new("cargo")
-                    .arg("--version")
-                    .output()
+                let mut cmd = std::process::Command::new("cargo");
+                cmd.arg("--version");
+                let v = output_with_timeout(&mut cmd, TOOL_PROBE_TIMEOUT_SECS)
                     .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+                    .filter(|b| !b.timed_out)
+                    .map(|b| String::from_utf8_lossy(&b.output.stdout).trim().to_string());
                 rep.skipped.push(format!(
                     "cargo-toolchain: {}",
                     v.unwrap_or_else(
