@@ -407,27 +407,25 @@ enum Action {
 /// Fold the terminal reading into the ladder verdict: a finished run's
 /// nudge, resume and help become a one-shot skip (one `quiet_worker_skip`
 /// per new reason, persisted in the episode), and a revival clears the
-/// persisted reason so a later finalization emits again. Stop passes
-/// through: freeing a finished seat is not a request against the pool.
+/// persisted reason so a later finalization emits again. The `Some` side of
+/// the pair names the reason to emit now. Stop passes through: freeing a
+/// finished seat is not a request against the pool.
 fn terminal_hold(
     decision: Action,
     terminal: Option<&str>,
     skip: &mut Option<String>,
-    emit: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Action, String> {
+) -> (Action, Option<String>) {
     match (terminal, decision) {
         (Some(reason), Action::Nudge(_) | Action::Recover | Action::Help) => {
-            if skip.as_deref() != Some(reason) {
-                emit(reason)?;
-            }
+            let emit_now = (skip.as_deref() != Some(reason)).then(|| reason.to_string());
             *skip = Some(reason.to_string());
-            Ok(Action::Wait)
+            (Action::Wait, emit_now)
         }
         (None, decision) => {
             *skip = None;
-            Ok(decision)
+            (decision, None)
         }
-        (_, decision) => Ok(decision),
+        (_, decision) => (decision, None),
     }
 }
 
@@ -467,14 +465,14 @@ fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option
     let mut best: Option<((i64, i64), String)> = None;
     for row in evidence.iter().filter(|row| {
         row.session_id.as_deref() == Some(sid)
-            || row.data.get("codex_thread_id").and_then(Value::as_str) == Some(sid)
+            || row.data.pointer("/codex_thread_id").and_then(Value::as_str) == Some(sid)
     }) {
         let key = (row.ts_ms, row.seq);
         match row.kind.as_str() {
             "termination" | "mission_complete" => {
                 let reason = row
                     .data
-                    .get("reason")
+                    .pointer("/reason")
                     .and_then(Value::as_str)
                     .filter(|reason| !reason.is_empty())
                     .map(str::to_string)
@@ -1146,20 +1144,17 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // still passes through, freeing a finished seat is not a request
             // against the pool.
             let terminal = terminal_run(&watches, sid);
-            let decision = terminal_hold(
-                decision,
-                terminal.as_deref(),
-                &mut episode.terminal_skip,
-                |reason| {
-                    emitter
-                        .emit(
-                            "quiet_worker_skip",
-                            &json!({"session_id": sid, "node": node,
-                        "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
-                        )
-                        .map_err(|e| e.to_string())
-                },
-            )?;
+            let (decision, skip_reason) =
+                terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
+            if let Some(reason) = skip_reason {
+                emitter
+                    .emit(
+                        "quiet_worker_skip",
+                        &json!({"session_id": sid, "node": node,
+                    "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             // A worker blocked on a provider quota wall reads exactly like a
             // stuck one: silent transcript, failing tail. Every nudge, resume
             // and help mail is one more rejected request against the shared

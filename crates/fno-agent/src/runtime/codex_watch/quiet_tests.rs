@@ -1035,17 +1035,17 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
         activity: 100,
         ..Default::default()
     };
+    let (decision, skip_reason) = terminal_hold(
+        action(&mut episode, &tail, 4000, true, false),
+        terminal_run(&watching, sid).as_deref(),
+        &mut episode.terminal_skip,
+    );
     assert_eq!(
-        terminal_hold(
-            action(&mut episode, &tail, 4000, true, false),
-            terminal_run(&watching, sid).as_deref(),
-            &mut episode.terminal_skip,
-            |_| Ok(()),
-        )
-        .unwrap(),
+        decision,
         Action::Nudge(1),
         "the admit arm: an un-finalized quiet worker is still nudged"
     );
+    assert_eq!(skip_reason, None, "no skip fires without a terminal row");
 }
 
 #[test]
@@ -1075,54 +1075,45 @@ fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
 
 #[test]
 fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
-    let mut calls: Vec<String> = Vec::new();
-    let mut emit = |reason: &str| {
-        calls.push(reason.to_string());
-        Ok(())
-    };
     let mut skip = None;
     // Pass one: the finished run's stage-1 nudge becomes a skip, emitted once.
-    let decision = terminal_hold(Action::Nudge(1), Some("DonePRGreen"), &mut skip, |r| {
-        emit(r)
-    })
-    .unwrap();
+    let (decision, emit_now) = terminal_hold(Action::Nudge(1), Some("DonePRGreen"), &mut skip);
     assert_eq!(decision, Action::Wait, "the nudge holds on a finished run");
-    assert_eq!(calls, ["DonePRGreen"], "the first pass emits the reason");
+    assert_eq!(
+        emit_now.as_deref(),
+        Some("DonePRGreen"),
+        "the first pass names the reason to emit"
+    );
     // Pass two over the same verdict is silent.
-    let decision =
-        terminal_hold(Action::Recover, Some("DonePRGreen"), &mut skip, |r| emit(r)).unwrap();
+    let (decision, emit_now) = terminal_hold(Action::Recover, Some("DonePRGreen"), &mut skip);
     assert_eq!(decision, Action::Wait, "the resume holds too");
     assert_eq!(
-        calls,
-        ["DonePRGreen"],
+        emit_now, None,
         "an unchanged hold emits nothing on later passes"
     );
     // A revival clears the persisted reason and the ladder acts again.
-    let decision = terminal_hold(Action::Nudge(1), None, &mut skip, |r| emit(r)).unwrap();
+    let (decision, emit_now) = terminal_hold(Action::Nudge(1), None, &mut skip);
     assert_eq!(decision, Action::Nudge(1), "a revived session climbs again");
+    assert_eq!(emit_now, None);
     assert_eq!(skip, None, "the revival clears the persisted reason");
     // A second finalization under a new reason emits again.
-    let decision = terminal_hold(Action::Help, Some("NoProgress"), &mut skip, |r| emit(r)).unwrap();
+    let (decision, emit_now) = terminal_hold(Action::Help, Some("NoProgress"), &mut skip);
     assert_eq!(decision, Action::Wait);
     assert_eq!(
-        calls,
-        ["DonePRGreen", "NoProgress"],
+        emit_now.as_deref(),
+        Some("NoProgress"),
         "each new terminal reason emits exactly once"
     );
     // Seat hygiene passes through untouched: a closed node still stops.
     let mut stop_skip = None;
-    let decision = terminal_hold(
-        Action::Stop("done"),
-        Some("DonePRGreen"),
-        &mut stop_skip,
-        |r| emit(r),
-    )
-    .unwrap();
+    let (decision, emit_now) =
+        terminal_hold(Action::Stop("done"), Some("DonePRGreen"), &mut stop_skip);
     assert_eq!(
         decision,
         Action::Stop("done"),
         "freeing a finished seat is not a request against the pool"
     );
+    assert_eq!(emit_now, None, "the pass-through names no skip");
     assert_eq!(
         stop_skip, None,
         "the pass-through leaves the skip state alone"
