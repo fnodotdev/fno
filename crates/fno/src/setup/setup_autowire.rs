@@ -93,15 +93,21 @@ fn real_run(argv: &[&str]) -> Result<String, String> {
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    Err(exit_error(argv, &out))
+}
+
+/// The failure half of a captured run: stderr detail, falling back to stdout,
+/// inside the summary-line shape every wire renders.
+fn exit_error(argv: &[&str], out: &std::process::Output) -> String {
     let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if detail.is_empty() {
         detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
     }
-    Err(format!(
+    format!(
         "`{}` exited {}: {detail}",
         argv.join(" "),
         out.status.code().unwrap_or(-1)
-    ))
+    )
 }
 
 pub(crate) fn on_path(name: &str) -> bool {
@@ -185,7 +191,14 @@ fn gemini_wire(run: Run) -> Outcome {
             return Outcome::Already(String::new());
         }
     }
-    match run(&["gemini", "extensions", "install", REPO_URL]) {
+    // The install command layer hard-codes its y/n consent prompt on, with no
+    // bypass flag, and at EOF stdin it exits 0 having installed NOTHING
+    // (gemini-cli 0.7.0: piped `y` installs, /dev/null stdin no-ops). The
+    // answer rides a printf pipe inside the command, so the bounded
+    // nulled-stdin runner still feeds it; the pipeline's status is gemini's
+    // own, which is what the leg decides on.
+    let install = format!("printf 'y\\n' | gemini extensions install {REPO_URL}");
+    match run(&["sh", "-c", install.as_str()]) {
         Ok(_) => Outcome::Installed(String::new()),
         Err(e) => Outcome::Failed(e),
     }
