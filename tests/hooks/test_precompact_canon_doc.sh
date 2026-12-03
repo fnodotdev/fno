@@ -380,7 +380,7 @@ cat > "$FAKE_BIN/fno" <<'FAKE'
 #!/usr/bin/env bash
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
 case "$*" in
-  *"agents internal registry-json"*)
+  *"agents internal registry json"*)
     echo '[{"session_id":"c35abbca-bd2d-4407-8365-cf468baa7eea","role_level":2,"role_scope":"x-9e1e-fixture","name":"lead-fixture"}]'
     ;;
   *"backlog epic status x-9e1e-fixture"*)
@@ -444,7 +444,7 @@ cat > "$PORTFOLIO_BIN/fno" <<'FAKE'
 #!/usr/bin/env bash
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
 case "$*" in
-  *"agents internal registry-json"*)
+  *"agents internal registry json"*)
     echo '[{"session_id":"c35abbca-bd2d-4407-8365-cf468baa7eea","role_level":2,"role_scope":"x-epic-a,x-epic-b","name":"lead-fixture"}]'
     ;;
   *"backlog epic status x-epic-a"*)
@@ -485,7 +485,7 @@ cat > "$LIVENESS_BIN/fno" <<'FAKE'
 #!/usr/bin/env bash
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
 case "$*" in
-  *"agents internal registry-json"*)
+  *"agents internal registry json"*)
     echo '[
       {"session_id":"c35abbca-bd2d-4407-8365-cf468baa7eea","role_level":2,"role_scope":"x-9e1e-fixture","name":"lead-fixture"},
       {"spawned_by_session":"c35abbca-bd2d-4407-8365-cf468baa7eea","name":"alive-child","status":"live","liveness":"alive"},
@@ -721,7 +721,7 @@ cat > "$FAIL_BIN/fno" <<'FAKE'
 #!/usr/bin/env bash
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
 case "$*" in
-  *"agents internal registry-json"*)
+  *"agents internal registry json"*)
     exit 127
     ;;
   *)
@@ -737,7 +737,7 @@ FAIL_ERR="$TMP/fail-err.txt"
 printf '{"trigger":"manual","custom_instructions":"%s"}' "$FAIL_DOC" \
   | env PATH="$FAIL_BIN:$PATH" CLAUDE_CODE_SESSION_ID="$SID" \
     bash "$HOOK" >/dev/null 2>"$FAIL_ERR" || true
-if grep -q "registry-json exited 127" "$FAIL_ERR"; then
+if grep -q "registry json exited 127" "$FAIL_ERR"; then
   pass "failed read: one stderr line names the hook and the exit code (AC6-ERR)"
 else
   fail "failed read: no stderr line naming the exit code"
