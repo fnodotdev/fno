@@ -2314,10 +2314,7 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         "FNO_CONFIG",
         temp.path().join("missing-config.toml").to_str().unwrap(),
     )];
-    let route = (
-        "/files".to_string(),
-        "skills/example/SKILL.md\n".to_string(),
-    );
+    let route = ("/files".to_string(), "cli/src/fno/ship.py\n".to_string());
     let fake_with_body = |body: &str| {
         let mut fake = clean();
         fake.facts = Some(PrFacts {
@@ -2404,10 +2401,7 @@ fn status_folds_docs_hold() {
         "FNO_CONFIG",
         temp.path().join("missing-config.toml").to_str().unwrap(),
     )];
-    let route = (
-        "/files".to_string(),
-        "skills/example/SKILL.md\n".to_string(),
-    );
+    let route = ("/files".to_string(), "cli/src/fno/ship.py\n".to_string());
     let fake_with_body = |body: &'static str| {
         let mut fake = clean();
         fake.facts = Some(PrFacts {
@@ -2492,10 +2486,7 @@ fn hold_releases_self_slot() {
         body: Some("## Summary\n".to_string()),
         ..open_facts()
     });
-    fake.gh_routes = vec![(
-        "/files".to_string(),
-        "skills/example/SKILL.md\n".to_string(),
-    )];
+    fake.gh_routes = vec![("/files".to_string(), "cli/src/fno/ship.py\n".to_string())];
     let second = run(&fake, &req);
     assert_eq!(second.word(), "held", "{second:?}");
     assert!(!second.detail().contains("merge slot"), "{second:?}");
