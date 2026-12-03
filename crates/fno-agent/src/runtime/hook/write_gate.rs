@@ -827,6 +827,30 @@ fn clutter_note(abs: &Path, roots: &[Root], state: &Root, session_id: &str) -> O
     state_root_note(abs, state, session_id)
 }
 
+/// A refusal when ABS would CREATE a new top-level entry directly in the home
+/// root. Agents left probe scripts, logs and backups there. An existing entry
+/// stays writable: editing a person's own dotfile is lawful.
+fn home_root_refusal(abs: &Path, session_id: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
+    home_root_refusal_in(
+        &physicalize(Path::new(home.trim_end_matches('/'))),
+        abs,
+        session_id,
+    )
+}
+
+fn home_root_refusal_in(home: &Path, abs: &Path, session_id: &str) -> Option<String> {
+    if abs.parent() != Some(home) || abs.exists() {
+        return None;
+    }
+    let jd = jobdir_for(&ambient_cfg(), session_id);
+    Some(format!(
+        "{} would create a new file directly in the home root ({}). Scratch belongs in this session's job dir: {jd}.",
+        abs.display(),
+        home.display()
+    ))
+}
+
 /// The state-root half of `clutter_note`, so the mkdir family can take the
 /// state-root scoping without the config-dir branch (the mkdir ruling keeps
 /// mkdir lawful in the Claude config dir). A write whose FIRST segment under
@@ -881,6 +905,9 @@ fn config_section(p: &Payload, _cwd: &Path) -> Sec {
             let Some(abs) = abs_of(&p.file_path, &p.cwd) else {
                 return Sec::Allow;
             };
+            if let Some(reason) = home_root_refusal(&abs, sd) {
+                return Sec::Block(reason);
+            }
             match clutter_note(&abs, &roots, &state, sd) {
                 Some(note) => Sec::Warn(note),
                 None => Sec::Allow,
@@ -998,6 +1025,9 @@ fn config_bash_arm(
         for caps in re.captures_iter(cmd) {
             let token = caps.get(*grp).map(|m| m.as_str()).unwrap_or("");
             if let Some(abs) = abs_of(token, payload_cwd) {
+                if let Some(reason) = home_root_refusal(&abs, session_id) {
+                    return Sec::Block(reason);
+                }
                 if let Some(note) = clutter_note(&abs, roots, state, session_id) {
                     return Sec::Warn(note);
                 }

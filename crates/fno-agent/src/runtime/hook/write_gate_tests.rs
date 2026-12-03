@@ -94,6 +94,21 @@ fn a_write_under_a_missing_state_root_folder_warns_and_proceeds() {
 }
 
 #[test]
+fn a_new_file_in_the_home_root_refuses_and_an_existing_one_stays_writable() {
+    let home =
+        physicalize(&std::env::temp_dir().join(format!("fno-home-root-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("code")).unwrap();
+    std::fs::write(home.join(".zshrc"), b"\n").unwrap();
+    let r = home_root_refusal_in(&home, &home.join("probe.sh"), "")
+        .expect("a new top-level file must refuse");
+    assert!(r.contains("job dir"), "refusal text: {r}");
+    assert!(home_root_refusal_in(&home, &home.join(".zshrc"), "").is_none());
+    assert!(home_root_refusal_in(&home, &home.join("code/x.sh"), "").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn an_fd_dup_and_a_quoted_heredoc_body_are_not_writes() {
     let dir = std::env::temp_dir().join(format!("fno-write-gate-dup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
