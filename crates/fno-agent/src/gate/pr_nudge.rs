@@ -820,15 +820,20 @@ fn newest_run_terminal(cwd: &std::path::Path, node: &str) -> bool {
 }
 
 /// The merge-authority hold, read from the receipt the status read already
-/// carried: the authority fold's own codes name a run or posture that
-/// forbids the merge, so driving it repeats a refusal. A CI verdict word is
+/// carried: the authority fold's own codes name a run, posture or author
+/// that forbids the merge, so driving it repeats a refusal. A CI verdict word is
 /// also a refused blocker but the worker owns the next push, so only the
 /// authority codes hold. Returns `(refused, authority_only)`: `refused` when
 /// any blocker is an authority code, `authority_only` when every blocker is
 /// one. An unread status or a stripped follower row (no merge_decision key)
 /// reads `(false, false)`: fail toward today's behavior.
 fn authority_refusal(status: &Result<Value, i32>) -> (bool, bool) {
-    const AUTHORITY_CODES: [&str; 3] = ["per_run_no_merge", "auto_merge_disabled", "posture_floor"];
+    const AUTHORITY_CODES: [&str; 4] = [
+        "per_run_no_merge",
+        "auto_merge_disabled",
+        "posture_floor",
+        "outside_pr",
+    ];
     let Ok(payload) = status else {
         return (false, false);
     };
@@ -1366,6 +1371,17 @@ mod tests {
                 ..held(LadderState::default(), None)
             };
             assert_eq!(decide(&mixed).0, NudgeAction::Pause);
+        }
+        {
+            // An outside-PR refusal holds like any authority code; a CI
+            // blocker riding along keeps the plain pause.
+            let status =
+                |blockers: Value| Ok(serde_json::json!({"merge_decision": {"blockers": blockers}}));
+            let outside = serde_json::json!([{"code": "outside_pr"}]);
+            assert_eq!(authority_refusal(&status(outside.clone())), (true, true));
+            let mut both = outside.as_array().unwrap().clone();
+            both.push(serde_json::json!({"code": "ci_red"}));
+            assert_eq!(authority_refusal(&status(both.into())), (true, false));
         }
         let hold = serde_json::json!({
             "reason": "main cli-ci red", "release_when": "main green",
