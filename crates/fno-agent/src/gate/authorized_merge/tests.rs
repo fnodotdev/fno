@@ -1510,6 +1510,38 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
     }
 }
 
+#[test]
+fn a_crashed_dispatch_hold_probe_is_not_read_as_a_hold() {
+    // A real hold keeps its code; an unreadable probe fails closed under its
+    // own code, so a reader can tell a crashed probe from a declared hold.
+    let held = Fake {
+        dispatch_hold: Some(ProbeOutcome::Refused(
+            "dispatch_hold: held by tgt-x".to_string(),
+        )),
+        ..clean()
+    };
+    let crashed = Fake {
+        dispatch_hold: Some(ProbeOutcome::Inconclusive(
+            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    let blockers = |fake: &Fake| preview_blockers(fake, &preview_request(7));
+    let class_of = |fake: &Fake, code: &str| {
+        blockers(fake)
+            .into_iter()
+            .find(|b| b.code == code)
+            .map(|b| b.class)
+    };
+    assert_eq!(class_of(&held, "dispatch_hold"), Some(BlockerClass::Held));
+    assert_eq!(class_of(&held, "dispatch_hold_unreadable"), None);
+    assert_eq!(
+        class_of(&crashed, "dispatch_hold_unreadable"),
+        Some(BlockerClass::Unknown)
+    );
+    assert_eq!(class_of(&crashed, "dispatch_hold"), None);
+}
+
 /// The lead check-in's red token, stubbed: the run name and the sha it
 /// failed on. A stub verdict, never a live merge.
 fn red_main() -> Value {
