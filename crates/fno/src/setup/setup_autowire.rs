@@ -82,15 +82,21 @@ fn real_run(argv: &[&str]) -> Result<String, String> {
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    Err(exit_error(argv, &out))
+}
+
+/// The failure half of a captured run: stderr detail, falling back to stdout,
+/// inside the summary-line shape every wire renders.
+fn exit_error(argv: &[&str], out: &std::process::Output) -> String {
     let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if detail.is_empty() {
         detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
     }
-    Err(format!(
+    format!(
         "`{}` exited {}: {detail}",
         argv.join(" "),
         out.status.code().unwrap_or(-1)
-    ))
+    )
 }
 
 pub(crate) fn on_path(name: &str) -> bool {
@@ -172,32 +178,32 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
 /// (the command layer hard-codes consent on). With stdin at EOF it exits 0
 /// having installed NOTHING, so this leg must feed the answer itself instead
 /// of running through the nulled-stdin `real_run`.
-fn gemini_install(argv: &[&str]) -> Result<String, String> {
+fn gemini_install(argv: &[&str]) -> Outcome {
     use std::io::Write as _;
     let mut cmd = std_command(argv[0]);
     cmd.args(&argv[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = std_spawn(&mut cmd).map_err(|e| format!("{}: {e}", argv[0]))?;
+    let mut child = match std_spawn(&mut cmd) {
+        Ok(child) => child,
+        Err(e) => return Outcome::Failed(format!("{}: {e}", argv[0])),
+    };
+    // std ignores SIGPIPE, so a child that exits before reading the answer
+    // only surfaces here as an ignored EPIPE; the 2-byte answer fits the
+    // pipe buffer either way, and the exit status below decides the leg.
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(b"y\n");
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    let out = match child.wait_with_output() {
+        Ok(out) => out,
+        Err(e) => return Outcome::Failed(format!("{}: {e}", argv[0])),
+    };
     if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        Outcome::Installed(String::new())
+    } else {
+        Outcome::Failed(exit_error(argv, &out))
     }
-    let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if detail.is_empty() {
-        detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    }
-    Err(format!(
-        "`{}` exited {}: {detail}",
-        argv.join(" "),
-        out.status.code().unwrap_or(-1)
-    ))
 }
 
 fn gemini_wire(run: Run) -> Outcome {
@@ -206,10 +212,7 @@ fn gemini_wire(run: Run) -> Outcome {
             return Outcome::Already(String::new());
         }
     }
-    match gemini_install(&["gemini", "extensions", "install", REPO_URL]) {
-        Ok(_) => Outcome::Installed(String::new()),
-        Err(e) => Outcome::Failed(e),
-    }
+    gemini_install(&["gemini", "extensions", "install", REPO_URL])
 }
 
 // --- codex ------------------------------------------------------------------
