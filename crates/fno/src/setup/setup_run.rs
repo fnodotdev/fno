@@ -748,7 +748,9 @@ fn config_set_split(
     }
     let keys = pairs.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(" ");
     let mut cmd = std::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..]);
+    if let Some(rest) = argv.get(1..) {
+        cmd.args(rest);
+    }
     let bounded = output_with_timeout(&mut cmd, CONFIG_SET_TIMEOUT_SECS)
         .map_err(|e| (format!("fno config set {keys}: {e}"), false))?;
     if bounded.timed_out {

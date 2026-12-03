@@ -837,7 +837,9 @@ fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
             Ok(n) => {
                 if kept.len() < BOUNDED_KEEP_BYTES {
                     let room = BOUNDED_KEEP_BYTES - kept.len();
-                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                    if let Some(fresh) = chunk.get(..n.min(room)) {
+                        kept.extend_from_slice(fresh);
+                    }
                 } else if !named {
                     named = true;
                     eprintln!(

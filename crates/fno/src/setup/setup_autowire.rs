@@ -78,7 +78,9 @@ const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
 
 fn real_run(argv: &[&str]) -> Result<String, String> {
     let mut cmd = std_command(argv[0]);
-    cmd.args(&argv[1..]);
+    if let Some(rest) = argv.get(1..) {
+        cmd.args(rest);
+    }
     let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
         .map_err(|e| format!("{}: {e}", argv[0]))?;
     if bounded.timed_out {
