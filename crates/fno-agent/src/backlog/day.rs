@@ -31,6 +31,9 @@ pub struct DayInputs {
     pub since: Option<String>,
     /// Open operator questions, read once by the IO layer for the away report.
     pub asks: Vec<super::outstanding::Question>,
+    /// `--lead <name>` for the away report: the resolved lead's display name,
+    /// stamped into the report header and used to scope the fold inputs.
+    pub lead: Option<String>,
 }
 
 fn parse_ts(raw: &str) -> Option<DateTime<FixedOffset>> {
@@ -410,13 +413,19 @@ pub fn fold_day(inputs: &DayInputs) -> Result<Value, String> {
     }
     let id = boundary_id(&inputs.kind, now);
     let away = (inputs.kind == "away").then(|| {
-        super::away::fold_away(
+        let mut report = super::away::fold_away(
             &inputs.graph_entries,
             &inputs.decisions_raw,
             &inputs.asks,
             from,
             now,
-        )
+        );
+        if let Some(name) = &inputs.lead {
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("lead".to_string(), json!(name));
+            }
+        }
+        report
     });
     Ok(json!({
         "away": away,
@@ -609,6 +618,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
     let mut event_paths = Vec::new();
     let mut commit = false;
     let mut since = None;
+    let mut lead: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -632,6 +642,10 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
                 since = rest.get(i + 1).cloned();
                 i += 2;
             }
+            "--lead" if i + 1 < rest.len() => {
+                lead = rest.get(i + 1).cloned();
+                i += 2;
+            }
             "--commit" => {
                 commit = true;
                 i += 1;
@@ -643,7 +657,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         }
     }
     let Some(kind) = kind else {
-        eprintln!("fno-agent day: --kind start|end is required");
+        eprintln!("fno-agent day: --kind start|end|away is required");
         return 2;
     };
     // The deleted Python relay expanded the journals; with no caller-supplied
@@ -677,8 +691,8 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         }
     };
     let decisions_path = state_dir.join("decisions.jsonl");
-    let decisions_raw = crate::event_store::journal_text(&decisions_path, &[]);
-    let graph_entries = crate::graph_store::read_rows_where(
+    let mut decisions_raw = crate::event_store::journal_text(&decisions_path, &[]);
+    let mut graph_entries = crate::graph_store::read_rows_where(
         &graph_path(home),
         &crate::backlog::RowQuery {
             fields: Some(
@@ -692,6 +706,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
                     "completed_at",
                     "merge_status",
                     "sessions",
+                    "children",
                 ]
                 .into_iter()
                 .map(str::to_string)
@@ -732,7 +747,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
             Err(_) => (None, "unreadable".to_string()),
         }
     };
-    let asks = if kind == "away" {
+    let mut asks = if kind == "away" {
         match super::outstanding::read_open_questions(&questions_path) {
             Ok(asks) => asks,
             Err(error) => {
@@ -742,6 +757,61 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         }
     } else {
         Vec::new()
+    };
+    // The away report scopes to one lead's territory when --lead names a
+    // registry lead: resolve, filter the fold inputs before the pure fold,
+    // and stamp the lead name for the header. Refusals are exit 2.
+    let lead = match lead.as_deref() {
+        Some(name) if kind == "away" => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let projects = crate::org_board::project_map(&cwd).unwrap_or_default();
+            let registry = match crate::state::load_registry(&home.registry_json()) {
+                Ok(registry) => registry,
+                Err(error) => {
+                    eprintln!("fno-agent day: registry unreadable: {error}");
+                    return 2;
+                }
+            };
+            let territory_name;
+            match crate::agent_ref::resolve(
+                &registry.entries,
+                crate::agent_ref::Key::Name(name),
+                |_| true,
+            ) {
+                crate::agent_ref::Join::One(entry) => {
+                    let members = crate::loop_lead::canonical_members(
+                        entry.role_scope.as_deref().unwrap_or(""),
+                        &projects,
+                    );
+                    if members.is_empty() {
+                        eprintln!("fno-agent day: lead '{name}' carries an empty territory (role_scope is unset or blank)");
+                        return 2;
+                    }
+                    let territory = super::away::lead_territory(&members, &graph_entries);
+                    super::away::scope_away_inputs(
+                        &mut graph_entries,
+                        &mut asks,
+                        &mut decisions_raw,
+                        &territory,
+                    );
+                    territory_name = entry.name.clone();
+                }
+                crate::agent_ref::Join::None => {
+                    eprintln!("fno-agent day: no lead named '{name}' in the registry");
+                    return 2;
+                }
+                crate::agent_ref::Join::Ambiguous => {
+                    eprintln!("fno-agent day: '{name}' matches more than one registry row; name it exactly");
+                    return 2;
+                }
+            }
+            Some(territory_name)
+        }
+        Some(name) => {
+            eprintln!("fno-agent day: --lead '{name}' names no boundary kind (start|end)");
+            return 2;
+        }
+        _ => None,
     };
     let input = DayInputs {
         kind,
@@ -761,6 +831,7 @@ pub fn run_day(rest: &[String], home: &crate::paths::AgentsHome) -> i32 {
         questions_path: questions_path.display().to_string(),
         since,
         asks,
+        lead,
     };
     match fold_day(&input) {
         Ok(payload) => {
@@ -933,102 +1004,5 @@ fn commit_boundary(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn inputs(kind: &str, now: &str, questions: &str) -> DayInputs {
-        DayInputs {
-            kind: kind.to_string(),
-            now: now.to_string(),
-            questions_raw: questions.to_string(),
-            questions_state: "read".to_string(),
-            questions_path: "questions.jsonl".to_string(),
-            ..DayInputs::default()
-        }
-    }
-
-    #[test]
-    fn prior_boundary_limits_completed_work_to_the_interval() {
-        let mut input = inputs(
-            "start",
-            "2026-09-10T18:00:00Z",
-            r#"{"ts":"2026-09-10T08:00:00Z","type":"day_boundary","source":"operator","data":{"kind":"end","boundary_id":"day-end-old","cutoff":"2026-09-10T08:00:00Z"}}"#,
-        );
-        input.graph_entries = vec![
-            json!({"id":"x-in","title":"inside","completed_at":"2026-09-10T09:00:00Z"}),
-            json!({"id":"x-out","title":"outside","completed_at":"2026-09-10T07:00:00Z"}),
-        ];
-        input.decisions_raw = r#"{"ts":"2026-09-10T10:00:00Z","type":"decision_retracted","data":{"target_decision_id":"d-x","reason":"r","authority_source":"chat_attested","retracted_by":"testf4c6","quote":"drop it"}}"#.to_string();
-        let payload = fold_day(&input).unwrap();
-        assert_eq!(payload["completed"]["count"], json!(1));
-        assert_eq!(payload["window"]["from"], json!("2026-09-10T08:00:00Z"));
-        assert_eq!(payload["prior_boundary_id"], json!("day-end-old"));
-        let retraction = &payload["retractions"][0];
-        assert_eq!(retraction["target"], json!("d-x"));
-        assert_eq!(retraction["quote"], json!("drop it"));
-        assert_eq!(retraction["authority_source"], json!("chat_attested"));
-    }
-
-    #[test]
-    fn same_kind_on_same_local_day_reuses_the_saved_boundary() {
-        let input = inputs(
-            "start",
-            "2026-09-10T12:00:00Z",
-            r#"{"ts":"2026-09-10T08:00:00Z","type":"day_boundary","source":"operator","data":{"kind":"start","boundary_id":"day-start-saved","cutoff":"2026-09-10T08:00:00Z","featured":["q-1"]}}"#,
-        );
-        let payload = fold_day(&input).unwrap();
-        assert_eq!(payload["reused"], json!(true));
-        assert_eq!(payload["boundary_id"], json!("day-start-saved"));
-    }
-
-    #[test]
-    fn render_names_the_first_action_within_twelve_lines() {
-        let input = inputs(
-            "start",
-            "2026-09-10T12:00:00Z",
-            r#"{"ts":"2026-09-10T08:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-1","question":"pick the runner"}}"#,
-        );
-        let payload = fold_day(&input).unwrap();
-        let text = render(&payload);
-        let first = text.lines().next().unwrap();
-        assert!(first.starts_with("Start: answer q-1"), "{first}");
-        assert!(first.contains("pick the runner"), "{first}");
-        assert!(text.lines().count() <= 12, "{text}");
-    }
-
-    #[test]
-    fn boundary_event_line_names_required_keys_and_counts_only() {
-        let payload = json!({
-            "boundary_id": "day-end-20260920-ab12",
-            "kind": "end",
-            "reused": false,
-            "cutoff": "2026-09-20T18:05:00+00:00",
-            "prior_boundary_id": null,
-            "completed": {"count": 3, "items": []},
-            "questions": {"open": 5, "opened": 2, "closed": 1, "featured": ["q-1"], "first_ask": "why"},
-            "retractions": [],
-            "window": {"from": "2026-09-20T08:00:00+00:00", "to": "2026-09-20T18:05:00+00:00", "label": "since previous boundary"}
-        });
-        let line = boundary_event_line(&payload).unwrap();
-        let event: Value = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(event["type"], json!("day_boundary"));
-        assert_eq!(event["source"], json!("target"));
-        let data = &event["data"];
-        assert_eq!(data["boundary_id"], json!("day-end-20260920-ab12"));
-        assert_eq!(data["kind"], json!("end"));
-        assert_eq!(data["featured"].as_array().unwrap().len(), 1);
-        assert!(data.get("title").is_none(), "the row never carries titles");
-        assert!(line.ends_with('\n'));
-    }
-
-    #[test]
-    fn fold_refuses_a_kind_outside_start_and_end() {
-        let input = inputs("noon", "2026-09-10T12:00:00Z", "");
-        let error = fold_day(&input).unwrap_err();
-        assert!(
-            error.contains("--kind must be start, end or away"),
-            "{error}"
-        );
-    }
-}
+#[path = "day_tests.rs"]
+mod tests;

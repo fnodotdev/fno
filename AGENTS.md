@@ -33,14 +33,6 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-### Run the scoped test-delta before a push that adds a test
-
-The guards workflow runs test-delta with `--scopes docs/test-audit/scopes.tsv`. Without it a test passes that scope G3 refuses: cap 0, and a `path_regex` that matches `plan`, `lead`, `review` and `pr_` anywhere.
-
-specimens: `docs/test-audit/scopes.tsv:8`, `crates/fno-agent/src/gate/pr_push.rs:1624`
-graduates-to: The push and create doors run no scoped test-delta, so a G3 over-cap fails only in CI
-added: 2026-11-24
-
 ## Repository
 
 ```
@@ -61,12 +53,13 @@ footnote/
 
 - **Worktrees:** worktree-first for all repo work. `claude --worktree <name>` is intercepted by `hooks/worktree-setup.sh`. After creation run `bash scripts/setup/setup-worktree.sh`. Full contract: [docs/architecture/worktree-mechanics.md](docs/architecture/worktree-mechanics.md) (Placement).
 - **Search:** prefer `rg` / Grep over `grep -r` (descends into nested worktrees). Scope any `grep -r` to a path. Load-bearing sweep: `RIPGREP_CONFIG_PATH= rg -uu`, never a bare `rg -uu` (`-u` ignores files, not globs).
+- **CI wait:** one watcher per wait: `fno do pr wait <pr> --until settled`. Never `gh pr checks --watch` or a `gh pr view` loop: they spend shared quota. Contract: skills/target/SKILL.md.
 - **Prose style:** a paragraph is ONE physical line. A newline starts the next block. House style, and the gate: [docs/style-rules.md](docs/style-rules.md).
 - **Flags, not env prefixes:** agents invoke `fno do <command> --flag`, never `ENV_VAR=x fno do <command>`. A knob with only an env var gets its missing flag filed.
 - **File budget:** a file over 5,000 lines is shrink-only. A new `.py` file lands only in an allowed home such as `tests/py`. Product code goes in `crates/`. `scripts/ci/check-file-budget.sh` enforces both at push.
 - **Large files:** a source file over 1,000 lines gets read the exact range, edit, re-read, and a test count proved with `rg -c '#\[test\]'` (or `def test_`) before and after.
 - **Rust rules:** [docs/rust-style.md](docs/rust-style.md), R1 to R17. Parse JSON once into a typed struct and return typed errors. `scripts/ci/check-value-reads.sh` holds `.get("field")` and `Result<_, String>` shrink-only per crate.
-- **Test value:** Pre-push runs no local build or test (decision D3323). The checks are `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, and `fno doctor lint style` on changed markdown. CI builds and tests. New tests pass test-audit and replace tests guarding no distinct contract. The suite is shrink-only at a net cap of 22 (`fno-agent test-delta --max-net 22`). pr create refuses a code PR with no cut and no `Audited owners:` line.
+- **Test value:** Pre-push runs no local build or test (decision D3323). The checks are `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, and `fno doctor lint style` on changed markdown. CI builds and tests. New tests pass test-audit and replace tests guarding no distinct contract. The suite is shrink-only at a net cap of 22 (`fno agent internal target test-delta --max-net 22`). pr create refuses a code PR with no cut and no `Audited owners:` line.
 - **Multi-CLI:** skills are portable. Orchestration needs per-CLI hook config. See `docs/HARNESSES.md`, `docs/architecture/multi-cli-hooks.md`, `docs/SKILL-COMPAT-MATRIX.md`.
 
 ## Commands
@@ -103,11 +96,11 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 
 ## Execution & looping
 
-**Waves + executors.** Plans declare waves in their `## Execution Strategy`. `fno-agent wave ready` lists the dispatchable tasks. Executor resolves via task block -> plan frontmatter -> surface inference: `do`/`tdd` (archer, default) or `impeccable` (frontend-executor). [executor-resolution](skills/execute/references/executor-resolution.md).
+**Waves + executors.** Plans declare waves in their `## Execution Strategy`. `fno agent internal target wave ready` lists the dispatchable tasks. Executor resolves via task block -> plan frontmatter -> surface inference: `do`/`tdd` (archer, default) or `impeccable` (frontend-executor). [executor-resolution](skills/execute/references/executor-resolution.md).
 
 **Looping.**
-- *In-session:* `hooks/target-stop-hook.sh` shims `fno-agent loop-check`, deciding stop/allow from external truth only: `<promise>` intent, done() reads (PR exists, CI green, every `config.review.required_bots` bot reviewed with no unaddressed blocking finding, and either no open finding or the configured rounds spent), any plan-declared `done_probes`, a backstop fingerprint, and budget. Terminal-allow invokes `fno-agent finalize` (idempotent).
-- *Cross-session:* `fno-agent loop run` drives `--driver target`, stopping on a `TerminationReason` (DonePRGreen, DoneAdvisory, DoneDelivery, NoWork, Budget, NoProgress, Interrupted). [unified-loop](docs/architecture/unified-loop.md).
+- *In-session:* `hooks/target-stop-hook.sh` shims `fno agent loop check`, deciding stop/allow from external truth only: `<promise>` intent, done() reads (PR exists, CI green, every `config.review.required_bots` bot reviewed with no unaddressed blocking finding, and either no open finding or the configured rounds spent), any plan-declared `done_probes`, a backstop fingerprint, and budget. Terminal-allow invokes `fno agent loop finalize` (idempotent).
+- *Cross-session:* `fno agent loop run` drives `--driver target`, stopping on a `TerminationReason` (DonePRGreen, DoneAdvisory, DoneDelivery, NoWork, Budget, NoProgress, Interrupted). [unified-loop](docs/architecture/unified-loop.md).
 - Distress: `<help reason="..." evidence="...">...</help>`. Cancel target: `/fno:cancel-target` (attributed). Lead: `fno agent hq cancel --scope <scope>`. Subprocess agents return `RESULT: BLOCKED`.
 - Shared iteration protocol: do ONE thing -> verify mechanically -> keep or discard -> repeat ([iteration-loop](skills/target/references/iteration-loop.md)).
 
@@ -163,7 +156,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 - **`fno agent fleet feed`** - one ordered projection of questions.jsonl + the graph store. Rows carry the node id + session id the mux `prefix+e` overlay deep-links through. [activity-feed](docs/architecture/activity-feed.md).
 - **`fno whoami` / `fno whoami status`** - read-only self-introspection; run when confused after compaction.
 - **`fno do target start <node>`** - one-command worktree cold-start (ensure off `origin/main` -> `target init`), idempotent. [target-start-command](docs/architecture/target-start-command.md).
-- **Spawn lane** - `fno agent spawn --as thread|pane|headless|cloud`, default `thread`. A pane needs `--as pane`: placement flags, an uncarried `--` fence and a thread-less harness refuse without it. A thread is persistent and shows through a **portal** ([portals](docs/architecture/portals.md)). `cloud` is the remote lane ([cloud-substrate](docs/architecture/cloud-substrate.md)).
+- **Spawn lane** - `fno agent spawn --as thread|pane|headless|cloud`, default `thread`. In-pane callers seat a right split. A pane needs `--as pane`: an uncarried `--` fence and a thread-less harness refuse without it. Placement flags open a portal. A thread is persistent and shows through a **portal** ([portals](docs/architecture/portals.md)). `cloud` is the remote lane ([cloud-substrate](docs/architecture/cloud-substrate.md)).
 - **`fno mux workspace restore`** - one command resumes a session's workers through their harness's resume form after reboot or server kill. Every member it cannot bring back is named with the reason. [workspace-restore](docs/architecture/workspace-restore.md).
 - **Pane keeper** - every pane's pty master lives in a keeper, not the server. A fresh server re-adopts the same pid; kill-server refuses an unkept pane. `fno mux pane keeper list` reads survivors. The page answers why, not the daemon. [pane-keeper](docs/architecture/pane-keeper.md).
 - **watchdog** - transcript-truth wake/reroute/reap; dry run, `--apply`/`--apply-all`. [fleet-watchdog](docs/architecture/fleet-watchdog.md)
@@ -181,7 +174,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 - **Skill:** `skills/<name>/SKILL.md` (+ optional `references/`, `scripts/`). **Agent:** `agents/<name>.md` with frontmatter.
 - **Skills ship together:** the fno skills load each other by name at runtime. `skills/target/references/toolbag.md` lists them. No skill refs `${REPO_ROOT}/scripts/`. Script reuse is build-time through `skill-bundles.yaml` and `fno doctor bundle`. The `bundle check` action gates freshness.
 - **TDD:** failing test -> red -> minimal code -> green -> verify -> atomic commit.
-- **Testing:** `fno-agent wave ready --help`, then `./scripts/validate-test-first.sh`.
+- **Testing:** `fno agent internal target wave ready --help`, then `./scripts/validate-test-first.sh`.
 
 ## Deep-dive docs
 

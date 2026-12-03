@@ -35,6 +35,10 @@ pub(crate) mod completion;
 pub use crate::shell_init::shell_init;
 mod graft_slot;
 mod harness_command;
+
+pub(crate) mod selector;
+use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
+
 mod pane_prepare;
 mod pane_shot;
 pub(crate) mod pane_submit;
@@ -55,7 +59,6 @@ use std::time::{Duration, Instant};
 use crate::server::lifecycle_target;
 use crate::server::lifecycle_target::pane_table_host;
 
-pub(crate) use crate::mux_rows::{pid_from_sidecar, read_wire_version};
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
@@ -76,7 +79,9 @@ pub use crate::cli_args::{BlockAnnotateArgs, BlockPipeArgs, MuxCommon};
 mod block_args;
 pub mod kill_policy;
 mod pane_args;
+mod pane_host_list;
 mod pane_keeper_list;
+mod session_ls;
 use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
 use pane_args::resolve_run_cwd;
@@ -90,7 +95,7 @@ pub use server_axis::{
 };
 
 /// What one socket probe learned.
-enum Probe {
+pub(crate) enum Probe {
     /// The server answered `Query`.
     Live {
         clients: u32,
@@ -161,183 +166,12 @@ fn probe(sock: &Path) -> Probe {
     Probe::Unqueryable
 }
 
-/// One enumerated session: its name and what a probe learned. Shared by
-/// `ls` and the pre-attach picker (Locked 8) so both see the same live/stale
-/// verdict from the same code.
-struct SessionRow {
-    name: String,
-    probe: Probe,
-    /// The wire version the server stamped in its `.ver` sidecar, or
-    /// `None` when absent (a pre-sidecar server, i.e. an older build). Only
-    /// meaningful for a `Live` row.
-    wire_version: Option<u32>,
-}
-
-impl SessionRow {
-    fn is_live(&self) -> bool {
-        matches!(self.probe, Probe::Live { .. })
-    }
-
-    /// A LIVE server this client cannot attach to. Floor-admitting
-    /// binaries ([`proto::FLOOR_SINCE_PROTO`] and newer) accept any client at
-    /// or above their floor, so a sidecar at or above that generation is
-    /// compatible, including a newer server. Older sidecars predate the
-    /// floor: those binaries gate attach with `client_proto == PROTO_VERSION`
-    /// and refuse this client outright, so they read as stale (spared while
-    /// they hold panes, auto-healed when pane-less). A missing sidecar
-    /// (`None`) also predates the floor. Non-live rows are never "wire
-    /// stale" (they are dead/wedged).
-    fn wire_stale(&self) -> bool {
-        self.is_live()
-            && self
-                .wire_version
-                .is_none_or(|version| version < proto::FLOOR_SINCE_PROTO)
-    }
-}
-
-/// Enumerate `*.sock` stems in the mux dir, sorted. `Err` is an unreadable dir
-/// the caller must distinguish from "no sessions" (a permissions/IO error must
-/// never read as empty); `NotFound` returns an empty list (no session ever
-/// started here, AC6-FR). A graph keeper's `<graph>.store.sock` sibling is never a session: probing it with a mux frame reads as unreachable and poisons the fold (the e2e sandboxes put the graph inside the mux dir). Shared by `ls`/picker, `doctor` and the sweep so all see the same session set, and each heals a dead server's leftover files ([`dead_session::heal_if_dead`]).
-fn session_names() -> Result<Vec<String>, String> {
-    let dir = proto::mux_dir();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let p = e.path();
-            let is_session = p.extension().and_then(|x| x.to_str()) == Some("sock")
-                && !p.to_string_lossy().ends_with(".store.sock");
-            let name = p.file_stem()?.to_string_lossy().into_owned();
-            (is_session && !dead_session::heal_if_dead(&name, &p)).then_some(name)
-        })
-        .collect();
-    names.sort();
-    Ok(names)
-}
-
-/// Enumerate sessions and probe each (`Query`/`Info`) for the live/stale verdict
-/// `ls` and the picker render.
-fn session_rows() -> Result<Vec<SessionRow>, String> {
-    let dir = proto::mux_dir();
-    Ok(session_names()?
-        .into_iter()
-        .map(|name| {
-            let sock = dir.join(format!("{name}.sock"));
-            let probe = probe(&sock);
-            let wire_version = read_wire_version(&sock);
-            SessionRow {
-                name,
-                probe,
-                wire_version,
-            }
-        })
-        .collect())
-}
-
-/// One `fno mux ls --json` row. The `state` string is the stable contract
-/// `fno agent restart --mux` reads (a `wedged` row is what makes restart report a
-/// non-zero exit); a wedged row also carries its `log` path so the operator can
-/// find the stuck server. Pure, so the state contract is unit-testable.
-fn session_row_json(row: &SessionRow) -> serde_json::Value {
-    let stale = row.wire_stale();
-    let SessionRow {
-        name,
-        probe,
-        wire_version,
-    } = row;
-    match probe {
-        Probe::Live {
-            clients,
-            squads,
-            panes,
-        } => serde_json::json!({
-            "session": name, "state": "live",
-            "clients": clients, "squads": squads, "panes": panes,
-            // `stale` = live but on a wire this client cannot attach
-            // to. Restart policy may auto-restart a pane-less server, but
-            // spares live-pane servers. `wire_version` is null for a
-            // pre-sidecar (older) server.
-            "stale": stale, "wire_version": wire_version,
-            // change 4: the census classifies the mux server's build
-            // from this pid; null when the sidecar is absent or unparseable.
-            "pid": pid_from_sidecar(name),
-        }),
-        Probe::Unqueryable => serde_json::json!({ "session": name, "state": "unqueryable" }),
-        Probe::Wedged => {
-            let log = proto::socket_path(name)
-                .map(|p| p.with_extension("log").display().to_string())
-                .unwrap_or_default();
-            serde_json::json!({ "session": name, "state": "wedged", "log": log })
-        }
-        Probe::Stale => serde_json::json!({ "session": name, "state": "stale" }),
-        Probe::Unprobeable(e) => {
-            serde_json::json!({ "session": name, "state": "unprobeable", "error": e })
-        }
-    }
-}
-
-/// `fno mux ls`: one row per `*.sock` in the mux dir. A proven-dead session
-/// is healed away first; a stale row left is one that proof refused. Exits 0
-/// even when every row is stale or unqueryable; only "no sessions" is
-/// distinguishable by text, not exit code, so scripts can `grep`.
-pub fn ls(json: bool) -> i32 {
-    let rows = match session_rows() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("fno: {e}");
-            return EXIT_ERROR;
-        }
-    };
-    // Any config warning recorded during resolution reaches stderr via
-    // main.rs's exit_mux wrapper, which covers every non-TUI mux command.
-    if json {
-        // Stable per-row envelope: `state` is always present; live rows carry
-        // the counts. An empty listing is `[]` (never the "no sessions" prose).
-        let arr: Vec<_> = rows.iter().map(session_row_json).collect();
-        println!("{}", serde_json::Value::Array(arr));
-        return EXIT_OK;
-    }
-    if rows.is_empty() {
-        println!("no sessions");
-        return EXIT_OK;
-    }
-    for row in &rows {
-        let stale = row.wire_stale();
-        let SessionRow { name, probe, .. } = row;
-        match probe {
-            Probe::Live {
-                clients,
-                squads,
-                panes,
-            } => {
-                // An incompatible live server is flagged with the fix
-                // that actually applies: plain restart auto-heals a pane-less
-                // one; a server holding panes needs the --mux lever.
-                let tail = if stale {
-                    if *panes > 0 {
-                        " [incompatible wire - spared; `fno agent restart --mux` restarts it]"
-                    } else {
-                        " [incompatible wire - `fno agent restart` auto-heals it]"
-                    }
-                } else {
-                    ""
-                };
-                println!("{name}: {clients} clients, {squads} workspaces, {panes} panes{tail}")
-            }
-            probe => {
-                if let Some(text) = tab_prune::row_text(name, probe) {
-                    println!("{text}");
-                }
-            }
-        }
-    }
-    EXIT_OK
-}
+// The session-listing cluster moved to session_ls (file-budget: mux_cli.rs
+// is over the 5,000-line cap and shrink-only). The re-exports keep every
+// existing caller path working: main.rs, the sibling modules that glob
+// super::*, and the tests.
+pub use session_ls::ls;
+pub(crate) use session_ls::{session_names, session_row_json, session_rows, SessionRow};
 
 // ---------------------------------------------------------------------------
 // Pre-attach session picker (US5, Locked 8)
@@ -1325,6 +1159,7 @@ fn gather_checks() -> Vec<Check> {
     checks.push(clipboard_check(crate::clipboard::available_tool()));
     checks.push(doctor::squad_store_check());
     checks.push(doctor::shot_pin_check());
+    checks.push(orphan_app::doctor_check());
     checks.push(doctor::board_scope_check());
     checks.extend(doctor::store_checks());
     checks
@@ -1572,31 +1407,29 @@ fn unreachable_notice(unreachable: &[tab_prune::UnreachableSession]) -> String {
 /// [--dead-only] [--include-used-shells] [--shot-pins] [--json]`: remove squads
 /// whose every recorded origin is gone and which host no live member or pane.
 /// `--shot-pins` limits the removal to the `fno-shot-pin-*` workspaces
-/// screenshot runs leave behind, and skips the tab fold.
-/// Named squads require `--include-named`. The predicate is
-/// re-evaluated under the store lock against fresh fs state, and the receipt is
-/// built from the locked closure's actual removals - never the pre-lock
-/// candidate list (AC1-UI). `--dry-run` writes nothing. `--tabs-only` runs the
-/// tab fold alone and leaves every squad row and member record untouched;
-/// `--dead-only` reaps dead members alone and removes no squad row; together
-/// (with `--include-used-shells`) they run every half EXCEPT the
-/// squad-row pass, so the sweep modal's "both" can never remove a squad row
-/// the modal never offered to remove.
+/// screenshot runs leave behind, skips the tab fold, and stops orphaned
+/// fno-app attaches (ppid 1, `--session` argv) via Quit/SIGTERM/SIGKILL.
+/// Named squads require `--include-named`. The predicate is re-evaluated under
+/// the store lock against fresh fs state, and the receipt is built from the
+/// locked closure's actual removals - never the pre-lock candidate list
+/// (AC1-UI). `--dry-run` writes nothing. `--tabs-only` runs the tab fold alone
+/// and leaves every squad row and member record untouched; `--dead-only` reaps
+/// dead members alone and removes no squad row; together (with
+/// `--include-used-shells`) they run every half EXCEPT the squad-row pass, so
+/// the sweep modal's "both" can never remove a squad row the modal never offered.
 ///
-/// `--include-used-shells` is the one OPT-IN tab-fold widening: a tab of
-/// spent bare shells (every pane `cmd: None`, no `fno_id`, idle now) closes
-/// only under it. Without it the receipt still counts them
-/// (`tabs_used_shells`) and splits every kept tab by reason. `tabs_close_named`
-/// names each tab closed (or, on dry-run, to close).
+/// `--include-used-shells` is the one OPT-IN tab-fold widening: a tab of spent
+/// bare shells (every pane `cmd: None`, no `fno_id`, idle now) closes only
+/// under it; without it the receipt still counts them (`tabs_used_shells`),
+/// splits every kept tab by reason, and `tabs_close_named` names each tab, dry run included.
 ///
-/// An orphaned worker tab (its stored member judged Dead) closes under the
-/// DEFAULT flags, ahead of the pristine test. So does a spawned-name pane
-/// (`unresolved:spawned-name`) once the evidence fold judges that name dead.
-///
-/// The tab arm folds surplus pristine tabs; the squad arm decides store rows,
-/// and a live pane protects a squad's row inside the grace window. The server
-/// de-persists a squad whose last tab closes, so the tab arm never touches a
-/// workspace's only tab: it would delete the row the squad arm just kept.
+/// An orphaned worker tab (its stored member judged Dead) or a spawned-name
+/// pane (`unresolved:spawned-name`, once the evidence fold judges it dead)
+/// closes under the DEFAULT flags, ahead of the pristine test. The tab arm
+/// folds surplus pristine tabs; the squad arm decides store rows; a live pane
+/// protects a squad's row inside the grace window; the server de-persists a
+/// squad whose last tab closes, so the tab arm never touches a workspace's
+/// only tab: it would delete the row the squad arm just kept.
 fn squad_prune(args: &[OsString]) -> i32 {
     let mut dry_run = false;
     let mut include_named = false;
@@ -1658,9 +1491,8 @@ fn squad_prune(args: &[OsString]) -> i32 {
     // and reaps their dead members like any survivor's: one wrapped verdict,
     // so the locked pass needs no second shape.
     let decide = |sq: &crate::squad_store::StoredSquad| {
-        // `--shot-pins` removes only what a screenshot run left behind. Every
-        // other workspace stays, though a prune still reaps its members whose
-        // own identity the evidence proves dead.
+        // `--shot-pins` removes only what a screenshot run left behind; other
+        // workspaces stay, though a prune still reaps members it proves dead.
         if shot_pins && !crate::squad_store::is_shot_pin_squad(sq) {
             return crate::squad_store::PruneDecision::Keep;
         }
@@ -1674,9 +1506,8 @@ fn squad_prune(args: &[OsString]) -> i32 {
         }
     };
 
-    // Both paths produce the same receipt type. Dry-run builds it from a
-    // read-only load (no lock, no write); the real run builds it from the
-    // locked closure's actual removals (AC1-UI).
+    // Both paths produce the same receipt type: dry-run builds it from a
+    // read-only load; the real run, from the locked closure's removals (AC1-UI).
     let (
         removed,
         kept_unknown,
@@ -1695,9 +1526,8 @@ fn squad_prune(args: &[OsString]) -> i32 {
         };
         // `applied` tracks an APPLY run, not the store pass alone: the tab arm
         // above may have really closed tabs while the store pass was refused,
-        // and reporting that run as a dry run would un-close them in prose.
-        // The refusal still rides `notice`, so no reader mistakes "pruned 0"
-        // for an evaluated zero.
+        // and calling that run a dry run would un-close them in prose. The
+        // refusal still rides `notice`, so "pruned 0" never reads as evaluated.
         (
             Vec::new(),
             loaded.squads.len(),
@@ -1759,10 +1589,9 @@ fn squad_prune(args: &[OsString]) -> i32 {
 
     // `load()` can quarantine a corrupt store, drop malformed members, or fail
     // to read it at all before we see any of it. Reporting "no changes written"
-    // while staying silent about that is a lie in the one direction a dry run
-    // must never lie: the read itself already touched the filesystem. It rides
-    // the receipt as well as stderr, because a scripted caller captures stdout
-    // and would otherwise get the silent version.
+    // while silent about that is a lie in the one direction a dry run must
+    // never lie: the read itself already touched the filesystem. It rides the
+    // receipt as well as stderr: a scripted caller captures stdout only.
     if let Some(notice) = &notice {
         eprintln!("fno mux workspace prune: {notice}");
     }
@@ -1771,6 +1600,7 @@ fn squad_prune(args: &[OsString]) -> i32 {
     // file just written, so the next persist cannot undo the pass.
     let reload = prune_sync::reload_live_sessions(scope.sweep_store && !dry_run, &answered_names);
     let probed = answered_names.len() + unreachable.len();
+    let stops = orphan_app::stop_pass(shot_pins, dry_run);
     if json {
         prune_sync::render_prune_json(
             &removed,
@@ -1786,9 +1616,11 @@ fn squad_prune(args: &[OsString]) -> i32 {
             &unreachable,
             notice.as_deref(),
             &reload,
+            &stops,
         );
     } else {
         let command = if applied { "pruned" } else { "would prune" };
+        orphan_app::print_receipt(&stops, dry_run);
         for sq in &removed {
             println!(
                 "{command} {} origins={} members={} - {}",
@@ -1816,6 +1648,7 @@ fn squad_prune(args: &[OsString]) -> i32 {
             && removed.is_empty()
             && tab_outcome.closed == 0
             && members_reaped == 0
+            && orphan_app::none_stopped(&stops)
         {
             println!("nothing to prune");
         } else if !applied {
@@ -2024,6 +1857,11 @@ pub enum PaneCmd {
         /// `--fno-id <id>`: filter the listing to panes hosting this
         /// fno session id (client-side over `PaneInfo.fno_id`).
         fno_id: Option<String>,
+        /// `--all`: the host-wide list. Every session's server is asked
+        /// for its pane table, and a session whose server did not answer
+        /// falls back to its keeper sockets. No session resolves, because
+        /// the answer must cover panes whose server is dead.
+        all: bool,
     },
     Read {
         pane: u64,
@@ -2137,7 +1975,7 @@ fn parse_dir(s: &str, flag: &str) -> Result<Dir, String> {
 /// (explicit form of a bare integer) | `name:<s>` | a bare integer (the
 /// 1-based ordinal the UI shows as `·N`; convenience only - ordinals renumber
 /// when tabs close) | any other bare word (a tab Name).
-fn parse_tab_sel(s: &str) -> Result<TabSel, String> {
+pub(crate) fn parse_tab_sel(s: &str) -> Result<TabSel, String> {
     if let Some(n) = s.strip_prefix("id:") {
         return parse_u64(n, "--tab id:").map(TabSel::Id);
     }
@@ -2187,6 +2025,16 @@ pub fn pane(op: crate::cli_args::PaneOp, env_session: Option<&str>) -> i32 {
     // survived the server's death - so it never touches session resolution.
     if let PaneCmd::KeeperList { json, stale_after } = parsed.cmd {
         return pane_keeper_list(json, stale_after);
+    }
+    // The host-wide list answers for panes whose server is DEAD, so it
+    // fans out itself and never resolves a host session - the same
+    // no-server early return the keeper read above uses.
+    if let PaneCmd::Ls { all: true, fno_id } = parsed.cmd {
+        return pane_host_list::pane_host_list(
+            parsed.json,
+            fno_id.as_deref(),
+            parsed.session.as_deref(),
+        );
     }
     // focus by selector or picker resolves the HOST session from the
     // registry row: FNO_SESSION names the session you sit in, not the one the
@@ -2805,216 +2653,6 @@ fn layout_graft_cli(
     )
 }
 
-/// One ambiguity-refusal line's worth of a candidate: exactly what
-/// the operator needs to disambiguate - the name to retype, the pane it
-/// hosts, and how stale the row is.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Candidate {
-    name: String,
-    pane: Option<(String, u64)>,
-    /// Seconds since the row's freshest activity stamp; `None` = unstamped.
-    age_s: Option<u64>,
-}
-
-/// What shared selector resolution decided.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Resolution {
-    Found(Box<crate::agents_view::RegistryAgent>),
-    Ambiguous(Vec<Candidate>),
-    NotFound,
-}
-
-/// The dedup key for "same candidate": the durable identity, else the name
-/// (every registry row carries a name). Two rows sharing a key are one agent
-/// listed twice, not an ambiguity.
-fn candidate_key(a: &crate::agents_view::RegistryAgent) -> &str {
-    a.effective_identity().unwrap_or(a.name.as_str())
-}
-
-fn ambiguity_candidates(
-    tier: &[&crate::agents_view::RegistryAgent],
-    now: u64,
-    distinguish_panes: bool,
-) -> Vec<Candidate> {
-    let mut seen: Vec<(String, Option<(String, u64)>)> = Vec::new();
-    let mut candidates = Vec::new();
-    for a in tier {
-        let key = candidate_key(a).to_string();
-        let pane = a.mux.clone();
-        let dedup = (
-            key.clone(),
-            distinguish_panes.then(|| pane.clone()).flatten(),
-        );
-        if seen.contains(&dedup) {
-            continue;
-        }
-        seen.push(dedup);
-        candidates.push(Candidate {
-            name: a.name.clone(),
-            pane,
-            age_s: a.updated_at.map(|t| now.saturating_sub(t)),
-        });
-    }
-    candidates
-}
-
-/// The one selector resolver shared by `view`, `pane focus` and `where`
-/// (Locked Decision 2: a resolver wired into one door is the
-/// decorative-guard pitfall). Tiers, first non-empty tier wins; ambiguity
-/// inside the winning tier refuses and never falls through to a looser tier.
-///
-/// 1. Exact: the assembled name, or either session-id spelling.
-/// 2. Prefix: a session-id prefix - the rule `where` shipped with, unchanged.
-/// 3. Substring over the name, case-insensitive - the tier that makes a node
-///    id or slug resolve, because the name is the only node carrier the
-///    registry row has.
-pub(crate) fn resolve_selector(
-    rows: &[crate::agents_view::RegistryAgent],
-    selector: &str,
-    now: u64,
-) -> Resolution {
-    let mut tier: Vec<&crate::agents_view::RegistryAgent> = rows
-        .iter()
-        .filter(|a| {
-            a.name == selector
-                || a.session_id.as_deref() == Some(selector)
-                || a.harness_session_id.as_deref() == Some(selector)
-        })
-        .collect();
-    if tier.is_empty() {
-        tier = rows
-            .iter()
-            .filter(|a| {
-                a.session_id
-                    .as_deref()
-                    .is_some_and(|v| v.starts_with(selector))
-                    || a.harness_session_id
-                        .as_deref()
-                        .is_some_and(|v| v.starts_with(selector))
-            })
-            .collect();
-    }
-    if tier.is_empty() {
-        let needle = selector.to_lowercase();
-        tier = rows
-            .iter()
-            .filter(|a| a.name.to_lowercase().contains(&needle))
-            .collect();
-    }
-    if tier.is_empty() {
-        return Resolution::NotFound;
-    }
-    let mut keys: Vec<&str> = tier.iter().map(|a| candidate_key(a)).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    if keys.len() > 1 {
-        // One line per DISTINCT candidate - dedup by the same identity key the
-        // ambiguity count used, never by name: two identities can share a
-        // name, and printing "matches 1 agents" while refusing is a lie.
-        return Resolution::Ambiguous(ambiguity_candidates(&tier, now, false));
-    }
-    let live_pane_refs: Vec<(String, u64)> = tier
-        .iter()
-        .filter(|a| !a.exited)
-        .filter_map(|a| a.mux.clone())
-        .collect();
-    let mut distinct_live_pane_refs = live_pane_refs.clone();
-    distinct_live_pane_refs.sort_unstable();
-    distinct_live_pane_refs.dedup();
-    let has_paneless_live_row = tier.iter().any(|a| !a.exited && a.mux.is_none());
-    let has_any_pane_ref = tier.iter().any(|a| a.mux.is_some());
-    let stale_pane_refs_disagree = tier
-        .iter()
-        .filter(|a| a.exited)
-        .filter_map(|a| a.mux.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        > 1;
-    if distinct_live_pane_refs.len() > 1
-        || (distinct_live_pane_refs.is_empty() && has_paneless_live_row && has_any_pane_ref)
-        || stale_pane_refs_disagree
-    {
-        return Resolution::Ambiguous(ambiguity_candidates(&tier, now, true));
-    }
-    // One identity, possibly several rows. No writer clears `mux` on exit, so
-    // an exited spelling can carry a stale pane ref: prefer a LIVE pane-hosted
-    // row, then any pane-hosted row (the exited flag lies in both
-    // directions), then whatever is left - a paneless duplicate never masks
-    // the live pane.
-    let row = tier
-        .iter()
-        .find(|a| !a.exited && a.mux.is_some())
-        .or_else(|| tier.iter().find(|a| a.mux.is_some()))
-        .unwrap_or(&tier[0]);
-    Resolution::Found(Box::new((*row).clone()))
-}
-
-/// The refusal listing: one line per candidate.
-fn print_candidates(command: &str, selector: &str, candidates: &[Candidate]) {
-    eprintln!(
-        "{command}: ambiguous selector {selector:?} matches {} agents",
-        candidates.len()
-    );
-    for c in candidates {
-        let pane = c
-            .pane
-            .as_ref()
-            .map_or_else(|| "-".to_string(), |(s, p)| format!("{s}:{p}"));
-        let age = c.age_s.map_or_else(|| "-".to_string(), |a| format!("{a}s"));
-        eprintln!("  {}  pane {pane}  updated {age} ago", c.name);
-    }
-}
-
-/// Read the agent registry into derived rows. The shared head of
-/// every selector door; a read failure is EXIT_REGISTRY_UNAVAILABLE, never a
-/// silent "not found" (the rule `where` already shipped with).
-pub(crate) fn registry_rows_or(
-    command: &str,
-) -> Result<(Vec<crate::agents_view::RegistryAgent>, u64), i32> {
-    let raw = match crate::registry_read::registry_text(&crate::agents_view::registry_path()) {
-        Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("{command}: no agent registry");
-            return Err(EXIT_REGISTRY_UNAVAILABLE);
-        }
-        Err(e) => {
-            eprintln!("{command}: registry unreadable: {e}");
-            return Err(EXIT_REGISTRY_UNAVAILABLE);
-        }
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    match crate::agents_view::derive_rows(&raw, now) {
-        Some(rows) => Ok((rows, now)),
-        None => {
-            eprintln!("{command}: registry malformed");
-            Err(EXIT_REGISTRY_UNAVAILABLE)
-        }
-    }
-}
-
-/// Resolve a selector to one row, printing the refusal and its exit code on
-/// any non-Found outcome.
-fn resolve_row_or_print(
-    command: &str,
-    selector: &str,
-) -> Result<crate::agents_view::RegistryAgent, i32> {
-    let (rows, now) = registry_rows_or(command)?;
-    match resolve_selector(&rows, selector, now) {
-        Resolution::Found(row) => Ok(*row),
-        Resolution::Ambiguous(candidates) => {
-            print_candidates(command, selector, &candidates);
-            Err(EXIT_AMBIGUOUS)
-        }
-        Resolution::NotFound => {
-            eprintln!("{command}: no agent matches {selector:?}");
-            Err(EXIT_NOT_FOUND)
-        }
-    }
-}
-
 /// Connect to one session's server and move the attached viewer to a pane
 /// the shared tail of `view` and `pane focus`. `render: false`
 /// performs the move without printing the receipt - for a caller that has
@@ -3430,41 +3068,6 @@ fn location_lookup(
     render_reply(reply, json, false, None)
 }
 
-/// Resolve a selector to an agent row, falling through to the tab-location
-/// branch when the agent resolver returns NotFound: the shared head
-/// of `view` and `where`. Ambiguity keeps its own refusal; registry failures
-/// keep their own exit class.
-#[allow(clippy::too_many_arguments)]
-fn resolve_row_or_location(
-    command: &str,
-    selector: &str,
-    workspace: Option<&str>,
-    session_flag: Option<&str>,
-    env_session: Option<&str>,
-    json: bool,
-    focus: bool,
-    url: bool,
-) -> Result<crate::agents_view::RegistryAgent, i32> {
-    let (rows, now) = registry_rows_or(command)?;
-    match resolve_selector(&rows, selector, now) {
-        Resolution::Found(row) => Ok(*row),
-        Resolution::Ambiguous(candidates) => {
-            print_candidates(command, selector, &candidates);
-            Err(EXIT_AMBIGUOUS)
-        }
-        Resolution::NotFound => Err(location_lookup(
-            command,
-            selector,
-            workspace,
-            session_flag,
-            env_session,
-            json,
-            focus,
-            url,
-        )),
-    }
-}
-
 /// `fno mux view <selector> [--url] [--fzf] [--json]`: point the
 /// operator's view at the pane hosting an agent, selected by what a person
 /// remembers - the node id or slug inside the minted name - rather than a
@@ -3575,6 +3178,7 @@ mod doctor;
 mod doctor_boundary;
 #[cfg(not(test))]
 mod doctor_squads;
+mod orphan_app;
 /// `fno mux where <fno_id>`: resolve an fno session id to its live
 /// location. Reads the registry to find the hosting mux session, connects to
 /// THAT session's socket, and rounds-trips one `PaneWhere`. The three failure
@@ -3604,36 +3208,23 @@ pub fn where_(args: &[OsString], env_session: Option<&str>) -> i32 {
         return EXIT_USAGE;
     };
 
-    // Read the registry to locate the hosting mux session. A read failure is
+    // Shared selector resolution, then the node tier on a miss. `where`
+    // keeps its own exit codes for not-found and not-pane-hosted; an
+    // ambiguous family is its own code, so a script can tell a typo from a
+    // family (Locked Decision 3). The registry read failure stays
     // REGISTRY_UNAVAILABLE, never a silent "not found" (Locked Decision 4).
-    let (rows, now) = match registry_rows_or("fno mux where") {
-        Ok(r) => r,
+    let row = match resolve_row_or_location(
+        "fno mux where",
+        &fno_id,
+        workspace.as_deref(),
+        session_flag.as_deref(),
+        env_session,
+        json,
+        false,
+        false,
+    ) {
+        Ok(row) => row,
         Err(code) => return code,
-    };
-    // Shared selector resolution. `where` keeps its own exit codes for not-found
-    // and not-pane-hosted; an ambiguous family is its own code, so a script can
-    // tell a typo from a family (Locked Decision 3).
-    let row = match resolve_selector(&rows, &fno_id, now) {
-        Resolution::Found(row) => *row,
-        Resolution::Ambiguous(candidates) => {
-            print_candidates("fno mux where", &fno_id, &candidates);
-            return EXIT_AMBIGUOUS;
-        }
-        // No agent matches: the selector may be a tab LOCATION - an
-        // ordinal, id, or name the operator read off the screen. `where`
-        // reports the occupants without moving any client.
-        Resolution::NotFound => {
-            return location_lookup(
-                "fno mux where",
-                &fno_id,
-                workspace.as_deref(),
-                session_flag.as_deref(),
-                env_session,
-                json,
-                false,
-                false,
-            );
-        }
     };
     // The probe the server matches on. The server's matcher knows session-id
     // spellings only, never names (identity_exact/identity_prefix, server.rs),
@@ -3701,7 +3292,7 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
     // `pane ls --fno-id` filters the listing client-side over the
     // reply's PaneInfo.fno_id, so capture the filter before `cmd` is consumed.
     let ls_fno_id = match &cmd {
-        PaneCmd::Ls { fno_id } => fno_id.clone(),
+        PaneCmd::Ls { fno_id, .. } => fno_id.clone(),
         _ => None,
     };
     // `pane run` self-spawns a server for a script-only session (AC1-EDGE);
@@ -5190,118 +4781,6 @@ mod tests {
             assert_eq!(&pane_args(tokens).unwrap_err(), expected, "{tokens:?}");
         }
     }
-    // -- shared selector resolution --------------------------------
-
-    fn reg_row(name: &str, session_id: Option<&str>) -> crate::agents_view::RegistryAgent {
-        crate::agents_view::RegistryAgent {
-            name: name.to_string(),
-            cwd: "/x".into(),
-            session_id: session_id.map(str::to_string),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn resolve_selector_three_tiers_and_refusals() {
-        // Tier 3 substring over the name: the tier that makes a node id and a
-        // slug resolve, because change 3 puts both in the minted name.
-        let rows = vec![
-            reg_row("t-x919-sentinel-arms-glm53", Some("aaaa1111")),
-            reg_row("sweep-storm-fix", Some("bbbb2222")),
-        ];
-        match resolve_selector(&rows, "x919", 0) {
-            Resolution::Found(r) => assert_eq!(r.name, "t-x919-sentinel-arms-glm53"),
-            other => panic!("expected Found, got {other:?}"),
-        }
-        // A slug fragment resolves the same way, case-insensitively.
-        match resolve_selector(&rows, "Sentinel", 0) {
-            Resolution::Found(r) => assert_eq!(r.name, "t-x919-sentinel-arms-glm53"),
-            other => panic!("expected Found, got {other:?}"),
-        }
-        // Ambiguity inside the winning tier refuses - never falls through to a
-        // looser tier, never picks a winner.
-        let rows2 = vec![
-            reg_row("sweep-storm-fix", Some("aaaa1111")),
-            reg_row("sweep-night-build", Some("bbbb2222")),
-        ];
-        match resolve_selector(&rows2, "sweep", 0) {
-            Resolution::Ambiguous(c) => {
-                assert_eq!(c.len(), 2, "one line per candidate");
-                assert!(c.iter().any(|x| x.name == "sweep-storm-fix"));
-            }
-            other => panic!("expected Ambiguous, got {other:?}"),
-        }
-        // A row listed twice is ONE candidate (same effective identity).
-        let dup = vec![
-            reg_row("finish-925", Some("aaaa1111")),
-            reg_row("finish-925", Some("aaaa1111")),
-        ];
-        assert!(matches!(
-            resolve_selector(&dup, "finish", 0),
-            Resolution::Found(_)
-        ));
-        // Tier 1 exact: the name, or either session-id spelling.
-        assert!(matches!(
-            resolve_selector(&rows, "sweep-storm-fix", 0),
-            Resolution::Found(_)
-        ));
-        assert!(matches!(
-            resolve_selector(&rows, "aaaa1111", 0),
-            Resolution::Found(_)
-        ));
-        // Tier 2 prefix: the rule `where` shipped with, unchanged.
-        assert!(matches!(
-            resolve_selector(&rows, "aaaa", 0),
-            Resolution::Found(_)
-        ));
-        // No match at any tier.
-        assert_eq!(
-            resolve_selector(&rows, "zzz-nothing", 0),
-            Resolution::NotFound
-        );
-    }
-
-    #[test]
-    fn resolve_selector_duplicate_identity_tie_breaks() {
-        // One identity, two rows: the pane-hosted spelling wins so a paneless
-        // duplicate never masks the live pane.
-        let mut paneless = reg_row("wake-cac9965a", Some("aaaa1111"));
-        paneless.mux = None;
-        let mut hosted = reg_row("wake-cac9965a", Some("aaaa1111"));
-        hosted.mux = Some(("work".into(), 7));
-        match resolve_selector(&[paneless, hosted.clone()], "cac9965a", 0) {
-            Resolution::Found(r) => assert_eq!(r.mux, Some(("work".to_string(), 7))),
-            other => panic!("expected Found, got {other:?}"),
-        }
-        assert!(hosted.mux.is_some());
-
-        // No writer clears `mux` on exit, so an exited row can carry a dead
-        // pane ref: a live pane-hosted spelling of the same identity wins.
-        let mut dead = reg_row("t-x919-finish", Some("aaaa1111"));
-        dead.exited = true;
-        dead.mux = Some(("work".into(), 12));
-        let mut live = reg_row("t-x919-finish", Some("aaaa1111"));
-        live.mux = Some(("work".into(), 13));
-        match resolve_selector(&[dead, live], "finish", 0) {
-            Resolution::Found(r) => {
-                assert!(!r.exited);
-                assert_eq!(r.mux, Some(("work".to_string(), 13)));
-            }
-            other => panic!("expected Found, got {other:?}"),
-        }
-
-        // A live paneless row and an exited row disagree about the mux ref.
-        // The stale ref is not a safe fallback: selecting it can address a
-        // different worker after the pane id was reused.
-        let paneless = reg_row("t-x919-finish", Some("aaaa1111"));
-        let mut stale = reg_row("t-x919-finish", Some("aaaa1111"));
-        stale.exited = true;
-        stale.mux = Some(("work".into(), 12));
-        match resolve_selector(&[paneless, stale], "finish", 0) {
-            Resolution::Ambiguous(candidates) => assert_eq!(candidates.len(), 2),
-            other => panic!("expected Ambiguous, got {other:?}"),
-        }
-    }
     fn pane_row(name: &str, session: &str, pane: u64) -> PaneRow {
         PaneRow {
             name: name.to_string(),
@@ -5310,7 +4789,6 @@ mod tests {
             age_s: None,
         }
     }
-
     #[test]
     fn filter_picker_step_filters_moves_and_selects() {
         let rows = vec![
@@ -5359,48 +4837,6 @@ mod tests {
 
     // -- pre-attach picker (US5) -------------------------------------------
 
-    fn live(name: &str) -> SessionRow {
-        SessionRow {
-            name: name.into(),
-            probe: Probe::Live {
-                clients: 1,
-                squads: 2,
-                panes: 3,
-            },
-            // A live server on the current wire (not stale).
-            wire_version: Some(proto::PROTO_VERSION),
-        }
-    }
-
-    fn stale(name: &str) -> SessionRow {
-        SessionRow {
-            name: name.into(),
-            probe: Probe::Stale,
-            wire_version: None,
-        }
-    }
-
-    fn wedged(name: &str) -> SessionRow {
-        SessionRow {
-            name: name.into(),
-            probe: Probe::Wedged,
-            wire_version: None,
-        }
-    }
-
-    #[test]
-    fn mux_ls_json_state_contract() {
-        // The `state` string is the contract `fno agent restart --mux` reads; a wedged
-        // row is what flips restart to a non-zero exit, split from the
-        // (still-live) unqueryable old-build row.
-        assert_eq!(session_row_json(&live("s"))["state"], "live");
-        assert_eq!(session_row_json(&stale("s"))["state"], "stale");
-        let w = session_row_json(&wedged("s"));
-        assert_eq!(w["state"], "wedged");
-        assert!(w.get("log").is_some(), "a wedged row carries its log path");
-        // A wedged row is NOT live: it must never be auto-attached.
-        assert!(!wedged("s").is_live());
-    }
     #[test]
     fn mux_pick_key_decoding() {
         let mut esc = Vec::new();
@@ -5441,6 +4877,26 @@ mod tests {
             pick_keys_from_read(&mut esc, b"\x1bx"),
             vec![PickKey::Esc, PickKey::Char(b'x')]
         );
+    }
+    // SessionRow fixtures for the picker tests below; the definitions moved
+    // to session_ls with the listing, and these tests kept their own copies.
+    fn live(name: &str) -> SessionRow {
+        SessionRow {
+            name: name.into(),
+            probe: Probe::Live {
+                clients: 1,
+                squads: 2,
+                panes: 3,
+            },
+            wire_version: None,
+        }
+    }
+    fn stale(name: &str) -> SessionRow {
+        SessionRow {
+            name: name.into(),
+            probe: Probe::Stale,
+            wire_version: None,
+        }
     }
     #[test]
     fn mux_picker_enter_attaches_live_bells_on_stale() {
@@ -5628,7 +5084,10 @@ mod tests {
             ParsedPane {
                 session: None,
                 json: false,
-                cmd: PaneCmd::Ls { fno_id: None }
+                cmd: PaneCmd::Ls {
+                    fno_id: None,
+                    all: false
+                }
             }
         );
         assert_eq!(
@@ -5727,8 +5186,19 @@ mod tests {
                 .cmd,
             PaneCmd::Ls {
                 fno_id: Some("abc123".into()),
+                all: false,
             }
         );
+        // AC: `--all` parses on ls; on any other pane command it is a
+        // usage error, so a typo cannot widen the listing silently.
+        assert_eq!(
+            parse_pane_args(&op_of("ls"), &os(&["--all"])).unwrap().cmd,
+            PaneCmd::Ls {
+                fno_id: None,
+                all: true,
+            }
+        );
+        assert!(parse_pane_args(&op_of("send"), &os(&["5", "--text", "x", "--all"])).is_err());
 
         // AC2-HP: `run --tab id:10 --at 2 --split down -- <argv>`.
         let p = parse_pane_args(

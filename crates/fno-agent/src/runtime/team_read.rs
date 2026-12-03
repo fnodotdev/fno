@@ -340,6 +340,63 @@ pub fn gather_team() -> Value {
     gather_team_at(std::env::current_dir().ok().as_deref())
 }
 
+/// Per-scope beat age in seconds, the same fold the wake arm reads
+/// (`previous_beat_with_source` over the team's journals), so the board's
+/// stale read and the ladder answer from one source. An unreadable fold
+/// degrades to an empty map: the role rows keep their stored status word
+/// and `stale` stays false - a degraded read never invents stale.
+pub(crate) fn beat_ages_at(cwd: Option<&Path>) -> std::collections::BTreeMap<String, i64> {
+    let anchor = cwd.unwrap_or_else(|| Path::new("."));
+    let home = crate::paths::AgentsHome::from_env();
+    let registry = home.registry_json();
+    let Ok(teams) = crate::territory::live_teams(&registry) else {
+        return std::collections::BTreeMap::new();
+    };
+    let workspace_roots = crate::territory::workspace_paths(anchor);
+    let now = chrono::Utc::now().timestamp();
+    let mut out = std::collections::BTreeMap::new();
+    for team in &teams {
+        let workspace_root = crate::runtime::lead_wake::scope_members(&team.scope)
+            .next()
+            .and_then(|key| workspace_roots.get(key))
+            .map(|root| Path::new(root.as_str()));
+        let beat = crate::lead_history::previous_beat_with_source(
+            &crate::runtime::lead_wake::team_beat_journals(&home, &registry, team, workspace_root),
+            &team.scope,
+            team.holder_session.as_deref(),
+            false,
+        )
+        .ok();
+        if let Some(ts) = beat
+            .as_ref()
+            .and_then(|b| b.row.as_ref())
+            .and_then(|r| r.pointer("/ts"))
+            .and_then(Value::as_str)
+            .and_then(crate::tick_ledger::parse_rfc3339_unix)
+            .and_then(|t| i64::try_from(t).ok())
+        {
+            out.insert(team.scope.clone(), now - ts);
+        }
+    }
+    out
+}
+
+/// The served stale verdict for one role: past two check-in intervals the
+/// role's beat has stopped - the same threshold the wake ladder escalates
+/// at (lead_wake.rs `second_line`), so the board and the escalation agree
+/// on "stopped" (D1054: computed at read time, nothing stored). No beat
+/// journaled is neither stale nor aged: nothing has been missed.
+pub(crate) fn stale_verdict(
+    now: i64,
+    beat_ts: Option<i64>,
+    interval_secs: i64,
+) -> (bool, Option<i64>) {
+    match beat_ts {
+        Some(ts) => (now - ts > 2 * interval_secs, Some(now - ts)),
+        None => (false, None),
+    }
+}
+
 /// The same gather anchored at an explicit cwd, for in-process callers whose
 /// config root is not the process cwd. `None` is what a failed
 /// `current_dir` meant before this split: no anchor.
@@ -374,6 +431,11 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
     let by_id = graph_index_at(cwd, &epic_ids);
     let past_by_scope =
         past_leads_by_scope(&crate::paths::AgentsHome::from_env().team_names_json());
+    // The served stale read: one beat fold per gather, the same journals
+    // the wake arm reads, the ladder's own two-interval threshold.
+    let checkin = crate::lead_verdict_inputs::checkin_interval_secs(cwd.unwrap_or(Path::new(".")));
+    let beat_ages = beat_ages_at(cwd);
+    let now = chrono::Utc::now().timestamp();
     let mut roles: Vec<Value> = Vec::new();
     let mut held: Vec<String> = Vec::new();
     for row in &live {
@@ -401,10 +463,16 @@ pub fn gather_team_at(cwd: Option<&std::path::Path>) -> Value {
         entry.insert("agree".into(), json!(agree));
         entry.insert("reason".into(), json!(reason));
         entry.extend(manifest_limb(scope, row));
+        let (stale, beat_age) = match scope.and_then(|s| beat_ages.get(s)) {
+            Some(&age) => stale_verdict(now, Some(now - age), checkin),
+            None => (false, None),
+        };
         let past = scope
             .and_then(|s| past_by_scope.get(crate::territory::canonical_scope(s).as_str()))
             .map(|list| filter_current_holder(list, &row.name));
         entry.insert("past_leads".into(), past.unwrap_or_default().into());
+        entry.insert("stale".into(), json!(stale));
+        entry.insert("beat_age_s".into(), json!(beat_age));
         roles.push(Value::Object(entry));
         if let Some(s) = scope.filter(|s| !s.trim().is_empty()) {
             held.push(s.to_string());
@@ -653,13 +721,18 @@ fn fmt_row(e: &Value) -> String {
     } else {
         String::new()
     };
+    let status_cell = if truthy(e.pointer("/stale")) {
+        "stale".to_string()
+    } else {
+        py_str(e.pointer("/status"))
+    };
     format!(
         "{:<16} {:<5} {:<20} {:<16} {:<14} {:<20} {:<4} {:<8}{reason}",
         py_str(e.get("scope")),
         py_str(e.get("level")),
         py_str(e.get("holder")),
         py_str(e.get("grantor")),
-        py_str(e.get("status")),
+        status_cell,
         past_cell(e),
         agree,
         py_str(e.get("role_source")),
@@ -840,113 +913,5 @@ pub fn render_team_with(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_epic_rung_needs_a_readable_graph() {
-        assert_eq!(
-            agreement(Some(2), Some("x-a"), None),
-            (None, Some("graph unreadable".to_string()))
-        );
-        let mut by_id = HashMap::new();
-        by_id.insert("x-a".to_string(), json!({"type": "epic", "status": "done"}));
-        assert_eq!(
-            agreement(Some(2), Some("x-a"), Some(&by_id)).1.unwrap(),
-            "'x-a' status is 'done' (terminal)"
-        );
-    }
-
-    #[test]
-    fn past_leads_lists_bound_terms_oldest_first_with_sessions() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("team_names.json");
-        let entry = |name: &str,
-                     kind: &str,
-                     ts: &str,
-                     session: Option<&str>|
-         -> crate::team_names::NameHistoryEntry {
-            crate::team_names::NameHistoryEntry {
-                name: name.to_string(),
-                scope: "epic-x".to_string(),
-                session: session.map(str::to_string),
-                kind: kind.to_string(),
-                ts: ts.to_string(),
-                host: None,
-            }
-        };
-        for (name, kind, ts, sid) in [
-            ("rowan", "bound", "2026-09-01T00:00:00Z", Some("sid-rowan")),
-            // A drawn-but-unbound name never led.
-            ("wren", "drawn", "2026-09-02T00:00:00Z", Some("sid-wren")),
-            (
-                "lenore",
-                "bound",
-                "2026-09-03T00:00:00Z",
-                Some("sid-lenore"),
-            ),
-        ] {
-            crate::team_names::history_append(&store, entry(name, kind, ts, sid)).unwrap();
-        }
-        let map = past_leads_by_scope(&store);
-        let past = map
-            .iter()
-            .find(|(scope, _)| scope.as_str() == "epic-x")
-            .map(|(_, list)| list)
-            .expect("epic-x carries past leads");
-        assert_eq!(
-            past.len(),
-            2,
-            "a drawn-but-unbound name never led: {past:?}"
-        );
-        let rowan = past.first().expect("rowan bound first");
-        assert_eq!(rowan.pointer("/name"), Some(&json!("rowan")));
-        assert_eq!(rowan.pointer("/session"), Some(&json!("sid-rowan")));
-        let lenore = past.get(1).expect("lenore bound second");
-        assert_eq!(lenore.pointer("/name"), Some(&json!("lenore")));
-        // The table cell renders the names oldest-first.
-        assert_eq!(past_cell(&json!({"past_leads": past})), "rowan, lenore");
-        // The current holder's own bound row drops out.
-        let past = filter_current_holder(past, "Lenore");
-        assert_eq!(past.len(), 1);
-        let rowan = past.first().expect("rowan remains");
-        assert_eq!(rowan.pointer("/name"), Some(&json!("rowan")));
-    }
-
-    #[test]
-    fn team_read_scoped_graph_rows() {
-        let _env_lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        struct RestoreStateDir(Option<std::ffi::OsString>);
-        impl Drop for RestoreStateDir {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("FNO_STATE_DIR", value),
-                    None => std::env::remove_var("FNO_STATE_DIR"),
-                }
-            }
-        }
-        let root = tempfile::tempdir().unwrap();
-        let _restore = RestoreStateDir(std::env::var_os("FNO_STATE_DIR"));
-        std::env::set_var("FNO_STATE_DIR", root.path());
-        let graph = crate::backlog::settings::graph_path_at(Some(root.path()));
-        crate::graph_store::seed_rows(
-            &graph,
-            &[
-                json!({"id":"x-epic", "type":"epic", "status":"ready"}),
-                json!({"id":"x-feature", "type":"feature", "status":"ready"}),
-            ],
-        )
-        .unwrap();
-
-        let rows =
-            graph_index_at(Some(root.path()), &["x-epic".to_string()]).expect("graph is readable");
-
-        assert_eq!(rows.len(), 1);
-        assert!(rows.contains_key("x-epic"));
-        assert!(graph_index_at(Some(root.path()), &[])
-            .expect("empty scope still reads the graph")
-            .is_empty());
-    }
-}
+#[path = "team_read_tests.rs"]
+mod tests;

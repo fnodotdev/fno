@@ -206,17 +206,40 @@ fn parse_scopes(text: &str) -> Result<Vec<Scope>, ScopeTableError> {
     Ok(scopes)
 }
 
+/// One scope key's net over the diff, with the files whose added
+/// declarations landed in it. A refusal names them: a path rule matches
+/// substrings (`pr_`, `eval`) a worker cannot see from the key alone, and
+/// the file list is what the worker edits to pay the cap.
+struct ScopeNet {
+    key: String,
+    net: i64,
+    cap: Option<i64>,
+    add_files: Vec<String>,
+}
+
 /// Net declarations per scope key, in table order, over a unified=0 diff.
-fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<(String, i64, Option<i64>)> {
-    let mut nets: Vec<(String, i64, Option<i64>)> = Vec::new();
+/// Repeated keys share one net; adds attribute to the `+++ b/` path.
+fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<ScopeNet> {
+    let mut nets: Vec<ScopeNet> = Vec::new();
     for scope in scopes {
-        if !nets.iter().any(|(key, _, _)| key == &scope.key) {
-            nets.push((scope.key.clone(), 0, scope.cap));
+        if !nets.iter().any(|n| n.key == scope.key) {
+            nets.push(ScopeNet {
+                key: scope.key.clone(),
+                net: 0,
+                cap: scope.cap,
+                add_files: Vec::new(),
+            });
         }
     }
     let mut owner: Option<usize> = None;
     let mut ext = "";
+    let mut file = "";
     for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            if path != "/dev/null" {
+                file = path;
+            }
+        }
         if let Some(path) = line
             .strip_prefix("--- a/")
             .or_else(|| line.strip_prefix("+++ b/"))
@@ -227,7 +250,7 @@ fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<(String, i64, Option<i64>)> {
                 .find(|s| {
                     s.path.is_match(path) && !s.exclude.as_ref().is_some_and(|x| x.is_match(path))
                 })
-                .and_then(|s| nets.iter().position(|(key, _, _)| key == &s.key));
+                .and_then(|s| nets.iter().position(|n| n.key == s.key));
             continue;
         }
         let (step, source) = match line.as_bytes().first() {
@@ -237,20 +260,46 @@ fn scope_nets(diff: &str, scopes: &[Scope]) -> Vec<(String, i64, Option<i64>)> {
         };
         if let Some(entry) = owner.and_then(|i| nets.get_mut(i)) {
             if declaration_bucket(ext, source.trim_start()).is_some() {
-                entry.1 += step;
+                entry.net += step;
+                if step == 1 && entry.add_files.last().map(String::as_str) != Some(file) {
+                    entry.add_files.push(file.to_string());
+                }
             }
         }
+    }
+    for entry in &mut nets {
+        entry.add_files.sort();
+        entry.add_files.dedup();
     }
     nets
 }
 
-fn scope_markdown(nets: &[(String, i64, Option<i64>)]) -> String {
+fn scope_markdown(nets: &[ScopeNet]) -> String {
     let mut out = String::from("| Scope | Net | Cap |\n|---|---:|---:|");
-    for (key, net, cap) in nets {
-        let cap = cap.map_or("-".to_string(), |c| c.to_string());
-        out.push_str(&format!("\n| {key} | {net:+} | {cap} |"));
+    for net in nets {
+        let cap = net.cap.map_or("-".to_string(), |c| c.to_string());
+        out.push_str(&format!("\n| {} | {:+} | {} |", net.key, net.net, cap));
     }
     out
+}
+
+/// One over-cap refusal line, shared by the CLI and the doors: names the
+/// scope, the cap, and the files that added into it.
+fn scope_refusal_line(net: &ScopeNet, base: &str) -> String {
+    let files = if net.add_files.is_empty() {
+        String::new()
+    } else {
+        format!(" Added into {}: {}.", net.key, net.add_files.join(", "))
+    };
+    format!(
+        "scope {} nets {:+} test declarations against {}, over its cap {}. Pay for each new test by deleting one in {} that guards no contract of its own.{}",
+        net.key,
+        net.net,
+        base,
+        net.cap.map_or_else(String::new, |c| c.to_string()),
+        net.key,
+        files
+    )
 }
 
 pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, String> {
@@ -275,6 +324,9 @@ pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, Stri
 #[derive(Debug, PartialEq, Eq)]
 pub enum ShrinkGate {
     OverCap(String),
+    /// The scope table itself is malformed: a cap that cannot be read is
+    /// never read as no cap, and CI would refuse the same branch later.
+    Table(String),
     Diff(String),
 }
 
@@ -343,6 +395,54 @@ pub fn shrink_only_gate(
         )));
     }
     Ok(())
+}
+
+/// The scope table the push and create doors read; the guards workflow
+/// passes the same path to `--scopes`.
+const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
+
+/// The scoped test-delta gate the push and create doors share with CI: nets
+/// per scope over the committed `{base}...{head}` diff, refused when a scope
+/// exceeds its cap (`docs/test-audit/scopes.tsv`). A repo with no table
+/// never opted in, so the gate is absent there. A malformed table refuses:
+/// a cap that cannot be read is never read as no cap, and CI would refuse
+/// the same branch one full round later. The refusal carries the scope
+/// table and the files that added into the over-cap scope.
+pub fn scoped_gate(git_bin: &str, dir: &Path, base: &str, head: &str) -> Result<(), ShrinkGate> {
+    let table = dir.join(SCOPES_TABLE);
+    let text = match std::fs::read_to_string(&table) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(ShrinkGate::Diff(format!(
+                "cannot read {}: {err}",
+                table.display()
+            )))
+        }
+    };
+    let scopes = parse_scopes(&text).map_err(|err| {
+        ShrinkGate::Table(format!(
+            "scope table {} refused: {err}. Fix the table, then retry: the guards workflow reads the same file and would refuse this branch in CI.",
+            table.display()
+        ))
+    })?;
+    let diff = diff_range(git_bin, dir, &format!("{base}...{head}")).map_err(ShrinkGate::Diff)?;
+    let nets = scope_nets(&diff, &scopes);
+    let over: Vec<&ScopeNet> = nets
+        .iter()
+        .filter(|n| n.cap.is_some_and(|cap| n.net > cap))
+        .collect();
+    if over.is_empty() {
+        return Ok(());
+    }
+    let mut message = over
+        .iter()
+        .map(|net| scope_refusal_line(net, base))
+        .collect::<Vec<_>>()
+        .join("\n");
+    message.push('\n');
+    message.push_str(&scope_markdown(&nets));
+    Err(ShrinkGate::OverCap(message))
 }
 
 /// `fno-agent test-delta --base <ref>` prints test declaration changes on
@@ -419,11 +519,9 @@ pub fn run_test_delta(args: &[String]) -> i32 {
     if let Some(scopes) = scopes {
         let nets = scope_nets(&diff, &scopes);
         println!("{}", scope_markdown(&nets));
-        for (key, net, cap) in &nets {
-            if let Some(cap) = cap.filter(|cap| net > cap) {
-                eprintln!(
-                    "test-delta: scope {key} nets {net:+} test declarations against {base}, over its cap {cap}. Pay for each new test by deleting one in {key} that guards no contract of its own."
-                );
+        for net in &nets {
+            if net.cap.is_some_and(|cap| net.net > cap) {
+                eprintln!("test-delta: {}", scope_refusal_line(net, base));
                 refused = true;
             }
         }
@@ -650,240 +748,5 @@ pub fn owners_gate(body: &str, owners: &[String], cuts: u64) -> Result<(), Strin
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_added_removed_and_net_test_declarations_by_language() {
-        let diff = concat!(
-            "+++ b/tests/test_added.py\n",
-            "--- a/tests/test_added.py\n",
-            "+def test_new_case():\n",
-            "-def test_old_case():\n",
-            // A `# T<digit>` comment in a Python file is prose, never a shell
-            // case: the matcher scopes every language to its own extension.
-            "+# T3 in a python file is prose, not a shell case\n",
-            "+++ b/tests/lib.rs\n",
-            "--- a/tests/lib.rs\n",
-            "+#[test]\n",
-            "+#[tokio::test]\n",
-            "+#[tokio::test(flavor = \"multi_thread\")]\n",
-            "-#[test]\n",
-            "+++ b/tests/suite.sh\n",
-            "--- a/tests/suite.sh\n",
-            "+@test \"shell case\" {\n",
-            "+# T2: a new numbered case in a shell suite\n",
-            "-test_old_shell() {\n",
-            "-test_old_shell_two() {\n",
-            "-# T1: a Notification payload with a message yields one recorded call\n",
-            "-# T13 (x-f209): FNO_SERVER carries the server axis now\n",
-            "+not_a_test() {\n",
-            "+prose mentions T3 without a header, never counts\n",
-            // A deleted Python file: only its `--- a/` header names it.
-            "--- a/tests/test_gone.py\n",
-            "+++ /dev/null\n",
-            "-def test_gone_case():\n",
-        );
-        let delta = TestDelta::from_diff(diff);
-        assert_eq!(
-            delta.python,
-            LanguageDelta {
-                added: 1,
-                removed: 2
-            }
-        );
-        assert_eq!(
-            delta.rust,
-            LanguageDelta {
-                added: 3,
-                removed: 1
-            }
-        );
-        // The shell side counts declarations AND numbered case headers on
-        // both sides: 1 bats + 1 case header added, 2 fns + 2 case headers
-        // removed. The prose line without a `# ` prefix never counts.
-        assert_eq!(
-            delta.shell,
-            LanguageDelta {
-                added: 2,
-                removed: 4
-            }
-        );
-        assert!(delta
-            .markdown()
-            .contains("| **Total** | **6** | **7** | **-1** |"));
-        // The cap spans all three languages: the ported shell deletions pay
-        // for the Rust additions, so a port nets to its true delta.
-        assert_eq!(over_cap(&delta, 0), None);
-        let growth_only_rust = TestDelta {
-            rust: LanguageDelta {
-                added: 2,
-                removed: 0,
-            },
-            shell: LanguageDelta {
-                added: 0,
-                removed: 2,
-            },
-            ..Default::default()
-        };
-        assert_eq!(over_cap(&growth_only_rust, 0), None);
-        let plain_growth = TestDelta {
-            rust: LanguageDelta {
-                added: 2,
-                removed: 0,
-            },
-            ..Default::default()
-        };
-        assert_eq!(over_cap(&plain_growth, 1), Some(2));
-        // The census and the owner mapping guard the same branch diff, so
-        // they run under this one declaration: the suite is shrink-only and
-        // this branch nets to zero.
-        checks_census_paths_touches_and_cuts();
-        checks_owner_mapping_report_and_gate();
-        checks_scope_caps();
-    }
-
-    fn checks_scope_caps() {
-        let table = "key\tpath_regex\texclude_regex\tmax_net\n\
-            # comment\n\
-            G4\t^crates/fno/\t-\t-\n\
-            G1\t\\.py$\t^cli/src/fno/\t-\n\
-            G3\treview|merge\t-\t0\n\
-            G2\t^crates/\t-\t-\n";
-        let scopes = parse_scopes(table).unwrap();
-        // A G3 add with no G3 cut refuses; the first matching row wins, so
-        // a review path under crates/fno/ is G4 and never counts as G3.
-        let add = "+++ b/crates/a/src/review.rs\n+#[test]\n\
-            +++ b/crates/fno/src/review.rs\n+#[test]\n";
-        let nets = scope_nets(add, &scopes);
-        assert_eq!(nets.first(), Some(&("G4".to_string(), 1, None)));
-        assert_eq!(nets.get(2), Some(&("G3".to_string(), 1, Some(0))));
-        assert!(scope_markdown(&nets).contains("| G3 | +1 | 0 |"));
-        // A cut in the same scope pays for the add; a deleted file counts
-        // under its `--- a/` path; an uncapped scope may grow.
-        let paid = "+++ b/crates/a/src/review.rs\n+#[test]\n\
-            --- a/crates/a/src/merge.rs\n+++ /dev/null\n-#[test]\n-#[test]\n\
-            +++ b/crates/a/src/spawn.rs\n+#[test]\n";
-        let nets = scope_nets(paid, &scopes);
-        assert_eq!(nets.get(2).map(|n| n.1), Some(-1));
-        assert_eq!(nets.get(3), Some(&("G2".to_string(), 1, None)));
-        // A bad row refuses the whole table rather than reading as no cap.
-        let err = parse_scopes("G3\treview\t-\tnone\n").err().unwrap();
-        assert_eq!(err.line, 1);
-        assert!(err.to_string().contains("not an integer"));
-        assert!(parse_scopes("# only comments\n").is_err());
-        let err = parse_scopes("G1\ta\t-\t-\nG1\tb\t-\t3\n").err().unwrap();
-        assert_eq!(err.line, 2);
-    }
-
-    fn checks_census_paths_touches_and_cuts() {
-        let diff = concat!(
-            "diff --git a/crates/x/src/lib.rs b/crates/x/src/lib.rs\n",
-            "--- a/crates/x/src/lib.rs\n",
-            "+++ b/crates/x/src/lib.rs\n",
-            "+pub fn fresh() {}\n",
-            "-#[test]\n",
-            "-fn old_case() {}\n",
-            "diff --git a/cli/tests/unit/test_thing.py\n",
-            "--- a/cli/tests/unit/test_thing.py\n",
-            "+++ b/cli/tests/unit/test_thing.py\n",
-            "+def test_new():\n",
-            "-def test_gone():\n",
-            "diff --git a/docs/note.md b/docs/note.md\n",
-            "--- a/docs/note.md\n",
-            "+++ b/docs/note.md\n",
-            "+- prose, not code\n",
-            "diff --git a/new.py b/new.py\n",
-            "--- /dev/null\n",
-            "+++ b/new.py\n",
-            "+def test_brand_new():\n",
-        );
-        let census = census(diff);
-        assert!(census.changed.contains(&"crates/x/src/lib.rs".to_string()));
-        assert!(census.changed.contains(&"docs/note.md".to_string()));
-        assert_eq!(
-            census.test_files_touched,
-            vec!["cli/tests/unit/test_thing.py".to_string()]
-        );
-        assert_eq!(
-            census.cuts_by_file,
-            vec![
-                ("crates/x/src/lib.rs".to_string(), 1),
-                ("cli/tests/unit/test_thing.py".to_string(), 1),
-            ]
-        );
-        assert_eq!(census.total_cuts(), 2);
-        // Path conventions: a tests segment, a test_*.py / conftest.py
-        // basename, a *_test.rs name. Inline Rust tests stay production
-        // paths; the owner rule reaches them instead.
-        assert!(is_test_path("cli/tests/unit/test_thing.py"));
-        assert!(is_test_path("tests/conftest.py"));
-        assert!(is_test_path("crates/x/tests/journey.rs"));
-        assert!(is_test_path("suites/launch_test.rs"));
-        assert!(!is_test_path("cli/src/fno/pr/cli.py"));
-        assert!(!is_test_path("crates/x/src/lib.rs"));
-    }
-
-    fn checks_owner_mapping_report_and_gate() {
-        let dir = tempfile::tempdir().unwrap();
-        let py_tests = vec![
-            "cli/tests/unit/test_pr_cli.py".to_string(),
-            "cli/tests/unit/test_cli.py".to_string(),
-            // A sibling package's suite never owns this module: the parent
-            // prefix is exact, not a suffix wildcard.
-            "cli/tests/unit/test_agent_cli.py".to_string(),
-            "test_other.py".to_string(),
-        ];
-        assert_eq!(
-            owner_test_files("cli/src/fno/pr/cli.py", &py_tests, dir.path()),
-            vec![
-                "cli/tests/unit/test_cli.py".to_string(),
-                "cli/tests/unit/test_pr_cli.py".to_string(),
-            ]
-        );
-        assert!(owner_test_files("cli/src/fno/done/closer.py", &py_tests, dir.path()).is_empty());
-        let src = dir.path().join("crates/x/src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(
-            src.join("lib.rs"),
-            "pub fn f() {}\n#[cfg(test)]\nmod tests {}\n",
-        )
-        .unwrap();
-        assert_eq!(
-            owner_test_files("crates/x/src/lib.rs", &[], dir.path()),
-            vec!["crates/x/src/lib.rs".to_string()]
-        );
-        std::fs::write(src.join("plain.rs"), "pub fn g() {}\n").unwrap();
-        assert!(owner_test_files("crates/x/src/plain.rs", &[], dir.path()).is_empty());
-        let integration = dir.path().join("crates/x/tests");
-        std::fs::create_dir_all(&integration).unwrap();
-        std::fs::write(integration.join("plain.rs"), "").unwrap();
-        assert_eq!(
-            owner_test_files("crates/x/src/plain.rs", &[], dir.path()),
-            vec!["crates/x/tests/plain.rs".to_string()]
-        );
-        // The report and the gate are one census contract: the diff touch
-        // or cut is audit evidence, else the body line or nothing.
-        let owners = vec!["t/a_test.py".to_string(), "t/b_test.py".to_string()];
-        assert_eq!(
-            owners_report(&owners, &[], &[("t/a_test.py".to_string(), 2)]),
-            Some("Audited owners: t/a_test.py (cut 2), t/b_test.py (no cut)".to_string())
-        );
-        assert_eq!(
-            owners_report(&owners, &["t/other.py".to_string()], &[]),
-            Some("Owner tests unaudited: t/a_test.py t/b_test.py".to_string())
-        );
-        assert_eq!(owners_report(&[], &[], &[]), None);
-        assert!(owners_gate("body", &owners, 1).is_ok());
-        assert!(owners_gate("body", &[], 0).is_ok());
-        assert!(owners_gate(
-            "x\nAudited owners: t/a_test.py (no cut: kept, distinct contracts)\n",
-            &owners,
-            0
-        )
-        .is_ok());
-        let err = owners_gate("no cuts, no line", &owners, 0).unwrap_err();
-        assert!(err.contains("no test declaration was cut"), "{err}");
-        assert!(err.contains("t/a_test.py"), "{err}");
-    }
-}
+#[path = "test_delta_tests.rs"]
+mod tests;

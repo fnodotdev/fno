@@ -12,7 +12,7 @@
 /// list against that set, so a new command cannot land without a `--help` entry
 ///.
 pub const CLIENT_COMMAND_USAGE: &[&str] = &[
-    "spawn <name> [prompt] [-H <harness>] [--route <provider/model|lane>] [--as pane|thread|headless|cloud] [--machine <host>] [-s <squad>] [-x left|right|up|down] [--cwd <dir>|--fresh|--here] [--force] [--no-wait] [--max <n>] [--when <time>] [--every <interval>] [--on <command>] [--grace <duration>] [--list-scheduled] [--cancel-scheduled <id>] [--runbook <file>] [--rehearse]  # a schedule flag queues the spawn for the daemon to fire through the gate at that time; local, named-zone or UTC time, both shown on every echo; --runbook makes the runbook file the prompt and writes a run file under the agents home, --rehearse skips its irreversible steps [+flag=<value> harness args folded to their -- spelling like the composer's + picker; a +token with a non-flag body stays prompt text; nothing folds after the fence] [--] [everything after the prompt is harness argv, never parsed; a spawn-owned flag there refuses with the corrected line; unowned flags before the prompt pass in the --flag=value form only] | --argv -- <cmd...>",
+    "spawn <name> [prompt] [-H <harness>] [--route <provider/model|lane>] [--as pane|thread|headless|cloud] [--machine <host>] [-s <squad>] [--tab <N|name|new>] [--portal N|new] [-x|--split left|right|up|down] [--from <portal N|worker|current>] [--cwd <dir>|--fresh|--here] [--force] [--no-wait] [--max <n>] [--when <time>] [--every <interval>] [--on <command>] [--grace <duration>] [--list-scheduled] [--cancel-scheduled <id>] [--runbook <file>] [--rehearse]  # a schedule flag queues the spawn for the daemon to fire through the gate at that time; local, named-zone or UTC time, both shown on every echo; --runbook makes the runbook file the prompt and writes a run file under the agents home, --rehearse skips its irreversible steps [+flag=<value> harness args folded to their -- spelling like the composer's + picker; a +token with a non-flag body stays prompt text; nothing folds after the fence] [--] [everything after the prompt is harness argv, never parsed; a spawn-owned flag there refuses with the corrected line; unowned flags before the prompt pass in the --flag=value form only] | --argv -- <cmd...>",
     "ask <name> <message> [--cwd <dir>|--fresh|--here] [--answer allow_once|deny]",
     "list [--all] [--status <writing|quiet|parked|orphaned|refused|unknown|signed_out|harness_error>] [--progress <advancing|awaiting-operator|parked|refused|unknown>]",
     "status",
@@ -123,6 +123,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "lead-checkin" => Some("fno agent checkin-raw - The check-in body over explicit scope and event paths."),
         "lead-history" => Some("fno agent history-raw - The check-in readback over explicit scope and event paths."),
         "lead-rundown" => Some("fno agent rundown-raw - The rundown page renderer over explicit inputs."),
+        "journal-text" => Some("fno agent journal-text - The typed events reader: committed rows of --type from --journal."),
         "mcp" => Some("fno agent mcp - MCP sidecar client commands."),
         "orphans" => Some("fno agent orphans - Processes that outlived whatever started them."),
         "org-fold" => Some("fno agent org chart fold - The role scope fold."),
@@ -150,80 +151,5 @@ pub fn command_help(command: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use regex::Regex;
-
-    /// the + form the node shipped shows in the one line a user reads
-    #[test]
-    fn the_spawn_usage_line_names_the_plus_form() {
-        let line = command_usage("spawn").expect("spawn has a usage line");
-        assert!(
-            line.contains("+flag=<value>"),
-            "the usage line names the + form: {line}"
-        );
-        assert!(
-            line.contains("nothing folds after the fence"),
-            "the usage line states the byte-exact payload rule: {line}"
-        );
-    }
-
-    /// every flag loop-check's parser accepts appears in its help
-    /// body. This is the gate that retires the class: --driver was
-    /// load-bearing, accepted, and absent from the one place a user can
-    /// look, and nothing caught that. The gate reads parse_args's own
-    /// source, so a new flag cannot land undocumented.
-    #[test]
-    fn loop_check_help_covers_every_accepted_flag() {
-        let source = include_str!("../gate/loopcheck/args.rs");
-        let start = source
-            .find("fn parse_args(")
-            .expect("parse_args not found in loopcheck/args.rs");
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").expect("parse_args has no closing brace")];
-
-        let flag = Regex::new(r#"try_flag_value\(arg, "(--[\w-]+)"|arg == "(--[\w-]+)""#).unwrap();
-        let mut flags: Vec<&str> = Vec::new();
-        for caps in flag.captures_iter(body) {
-            let f = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .expect("one alternation matched")
-                .as_str();
-            if !flags.contains(&f) {
-                flags.push(f);
-            }
-        }
-        // Positive control: the extraction must find the known flags, so a
-        // broken scan fails loudly instead of passing on an empty set.
-        assert!(
-            flags.contains(&"--state"),
-            "scan missed --state; extraction is broken: {flags:?}"
-        );
-        assert!(
-            flags.contains(&"--driver"),
-            "scan missed --driver; extraction is broken: {flags:?}"
-        );
-        assert!(
-            flags.len() >= 16,
-            "unexpectedly few flags scanned: {flags:?}"
-        );
-
-        for f in &flags {
-            assert!(
-                LOOP_CHECK_USAGE.contains(f),
-                "loop-check accepts {f} but LOOP_CHECK_USAGE never names it"
-            );
-        }
-        // The contract words the node asked for, beyond the flag spellings.
-        // Whitespace-normalized: the const line-wraps its prose.
-        let one_line: String = LOOP_CHECK_USAGE
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(command_help("loop-check").is_some());
-        assert!(one_line.contains("target (the default)"));
-        assert!(one_line.contains("target manifest"));
-        assert!(one_line.contains("lead manifest"));
-    }
-}
+#[path = "usage_tests.rs"]
+mod tests;

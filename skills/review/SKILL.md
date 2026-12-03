@@ -31,7 +31,7 @@ This is a **router**, not a monolith. It parses the first argument as a mode, an
 
 ## Review-cap gate
 
-The round budget is `review.max_rounds` (default 2), counted across the whole life of the PR. One reviewed head is one round, pass or fail. Read it with `fno do pr status <n>`. When it reads `rounds_exhausted: true`, the review phase is complete. Request no review and emit no attestation. Decline what you do not fix with a recorded reason, and merge on green CI. Open findings stay in the PR conversation. When it reads null, the gate has no row at this head yet: run `fno-agent review-coverage --cwd . --pr <n>` and read again.
+The round budget is `review.max_rounds` (default 2), counted across the whole life of the PR. One reviewed head is one round, pass or fail. Read it with `fno do pr status <n>`. When it reads `rounds_exhausted: true`, the review phase is complete. Request no review and emit no attestation. Decline what you do not fix with a recorded reason, and merge on green CI. Open findings stay in the PR conversation. When it reads null, the gate has no row at this head yet: run `fno agent loop review-coverage --cwd . --pr <n>` and read again.
 
 A moved head does not by itself owe a round. A rebase whose code delta is unchanged carries the attestation. A fix commit, or a rebase that resolved conflicts, can leave coverage uncovered. Then the stop gate or `fno do pr status` names the owed round, inside the budget. Never copy an earlier verdict onto a new head. An attestation certifies a review that ran, and each new head it lands on spends a round.
 
@@ -100,6 +100,8 @@ The grammar is `[level] [--comment] [--fix] [--fresh] [<pr#>|<branch>|<path>]`, 
 
 > When any target token survives this step, export it as `REVIEW_TARGET` for the empty-diff guard below. A PR number resolves to its head ref here (`gh pr view <n> --json headRefName -q .headRefName`), so a PR named from a worktree that is not the PR's checkout is still inspected at its own head. A bare invocation leaves `REVIEW_TARGET` empty.
 
+> A numeric PR target resolves in the repo the session node pins for that number, not the ambient origin. The session's manifest rows carry cross-repo PRs, a docs pair under a `Docs:` line. A number that exists in both repos reads the wrong PR unpinned. When the pinned row names a foreign repo, run the same read as `gh pr view <n> -R <slug>`. The worktree resolver pins the same way. When no local worktree of this repo carries the branch, the resolver refuses. For a foreign pair that refusal is the cue to enter the paired docs worktree and rerun the lane from inside it. The emit needs no dispatch hold from there.
+
 > For a numeric PR target, resolve the local checkout with `bash "${SKILL_DIR}/scripts/resolve-pr-worktree.sh" "$REVIEW_TARGET"` and enter the returned path before Phase 0. If the PR branch has no listed worktree, stop with that refusal; reading source files from the caller's checkout would review a different tree. This also makes the later attestation measure the same branch and HEAD.
 
 ## Step 2: the default mode (the fno review lane)
@@ -145,7 +147,7 @@ fi
 
 ### 2b. Run the lane
 
-Load [single-lane.md](references/single-lane.md) and execute it in full, in this context, with the resolved level, flags, and target. The lane runs inline as ordinary tool calls: mechanical checks, finder angles, dedup, three-state verify, cite-or-drop, carry-forward, then the classified emit. It dispatches ZERO review subagents and fires no native review command. The panel that used to run here is retired, and the six specialist hunter agents remain individually invocable by their own names. The lane checks changed prose and PR-body figures against the Claims section of `fno:verify-footnotes`.
+Load [single-lane.md](references/single-lane.md) and execute it in full, in this context, with the resolved level, flags, and target. The lane runs inline as ordinary tool calls: mechanical checks, finder angles, dedup, three-state verify, cite-or-drop, carry-forward, then the classified emit. Its finders run as one `/fno:panel` workflow on a granted claude session (`finders: workflow`). Everywhere else they run inline (`finders: inline`). It fires no native review command. The panel that used to run here is retired, and the six specialist hunter agents remain individually invocable by their own names. The lane checks changed prose and PR-body figures against the Claims section of `fno:verify-footnotes`.
 
 ### 2f. Run the lane fresh (`--fresh`)
 
@@ -159,7 +161,7 @@ The second thing you run after a code review: a different CLASS of evidence, wit
 bash "${SKILL_DIR}/scripts/validate-prove-it.sh" <report-file>
 ```
 
-The validator REFUSES a PASS whose Steps list carries no marked probe. A happy-path replay is not a verification. It also REFUSES a PASS whose `### Claims` section is missing or carries a claim row with no `CMD:`, an unproven claim nobody checked. FAIL, BLOCKED, and SKIP pass through untouched, because they carry no verdict on the change. prove-it is the Done section of `fno:verify-footnotes` in runtime form: a claim with no command is a claim nobody checked. prove-it emits no attestation of its own. A PASS satisfies a declared `done_probe`, a FAIL is a blocking finding, and BLOCKED/SKIP read as unanswered. An ad-hoc report saved under the audited plan's `.artifacts/` gets a reader through `fno-agent prove-it-verdicts`. It notes an open FAIL on the node and holds its close.
+The validator REFUSES a PASS whose Steps list carries no marked probe. A happy-path replay is not a verification. It also REFUSES a PASS whose `### Claims` section is missing or carries a claim row with no `CMD:`, an unproven claim nobody checked. FAIL, BLOCKED, and SKIP pass through untouched, because they carry no verdict on the change. prove-it is the Done section of `fno:verify-footnotes` in runtime form: a claim with no command is a claim nobody checked. prove-it emits no attestation of its own. A PASS satisfies a declared `done_probe`, a FAIL is a blocking finding, and BLOCKED/SKIP read as unanswered. An ad-hoc report saved under the audited plan's `.artifacts/` gets a reader through `fno agent loop prove-it`. It notes an open FAIL on the node and holds its close.
 
 ## Step 2c: cleanup mode (apply-or-skip terminus)
 
@@ -206,7 +208,7 @@ The event is pinned to the current HEAD; if a new commit lands afterward, the de
   - Codex triggers on a `Stop` payload with a readable structured completion. Both hooks require an object-valued findings array equal to `[]`.
   - Either hook's clean pass is refused at emit unless this session ran `fno do review read` at that head. Run it before the native review, or a clean pass will not attest.
   - The Codex attester runs before `target-stop-hook.sh`. No second step is needed.
-  - If the lane is unavailable or a clean review's hook failed, recover with `skills/review/scripts/emit-attestation.sh code-review`. Confirm the attestation before promising.
+  - If the lane is unavailable or a clean review's hook failed, recover with `skills/review/scripts/emit-attestation.sh code-review`. Run it as one plain command, never inside a `cd`, `&&`, or `echo` wrapper, and `--repo-root` names another checkout. Confirm the attestation before promising.
   - Never use recovery to attest over findings.
   - A separate session can emit the same label. Its origin is `other_session`, not `self_attested`. See the attestation-origin section in the review-lanes architecture doc.
   - User decision bars spawning a reviewer session. It costs a lane and adds only another session ID. Run the lane inline instead.
@@ -265,4 +267,4 @@ A probe is an *observation* - one that mutates the repo races the session's own 
 
 ## Multi-CLI
 
-Claude-Code primary. All modes need `fno` and `gh`/`git`. Peer mode additionally needs the `fno agent` daemon for the `codex`/`gemini` one-shot lane. Research mode needs the Task/Agent tool to dispatch its roster. `--fresh` needs one subagent dispatch ([fresh.md](references/fresh.md) records the not-reviewed fallback). If a dependency is missing, the mode fails loud and reports it - it never fakes a review.
+Claude-Code primary. All modes need `fno` and `gh`/`git`. Peer mode additionally needs the `fno agent` daemon for the `codex`/`gemini` one-shot lane. Research mode needs the Workflow tool (with a grant) or the Task/Agent tool to dispatch its roster. `--fresh` needs one subagent dispatch ([fresh.md](references/fresh.md) records the not-reviewed fallback). If a dependency is missing, the mode fails loud and reports it - it never fakes a review.

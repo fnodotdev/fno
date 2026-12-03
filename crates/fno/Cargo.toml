@@ -4,7 +4,7 @@ name = "fno"
 # stamped by scripts/release/sync-version.sh. crates/fno-agent versions on its
 # own and bumps only when it changes; the updater proves a download by this
 # crate's version (release_install.rs). Protocol compat is PROTO_VERSION.
-version = "0.0.17"
+version = "0.0.18"
 edition = "2021"
 # The mux pulls in tokio + rio-vt + portable-pty, so this crate no
 # longer targets the old pure-std 1.74 floor. 1.89 matched fno-agent (the
@@ -56,7 +56,9 @@ default = ["full"]
 # web bridge, no session-bundle transfer and no PDF viewer. `full` adds those
 # three and is what the binary builds.
 app = [
-    "dep:fno-proto",
+    "fno-proto/async",
+    "fno-proto/vt",
+    "fno-proto/feed",
     "dep:rio-vt",
     "dep:crossterm",
     "dep:ratatui-core",
@@ -87,15 +89,14 @@ pdf = ["app", "dep:hayro"]
 full = ["app", "web", "transfer", "pdf"]
 
 [dependencies]
-# The one class-home resolver (cache/data/state precedence + platform
-# defaults): pure std, so it joins the light set a contract build already
-# carries. Both binaries link it; neither binary links the other. A caret
-# range: the crate versions on its own, as fno-mail does.
-fno-homes = { path = "../fno-homes", version = "0.1" }
-# The mail protocol core: the hold store the sideline marks read. A caret
-# range, as in fno-agent: fno-mail versions on its own.
-fno-mail = { path = "../fno-mail", version = "0.1" }
-fno-proto = { path = "../fno-proto", version = "0.2.4", features = ["async", "vt", "feed"], optional = true }
+# The mail protocol core: the hold store the sideline marks read. The
+# registry line restarts at 0.0.x, where a caret range pins the patch:
+# dependents ride one exact version.
+fno-mail = { path = "../fno-mail", version = "0.0.1" }
+# The wire contract plus the homes module (the one class-home resolver):
+# unconditional now, because its base (serde + serde_json) already sits in
+# the light set a contract build carries.
+fno-proto = { path = "../fno-proto", version = "0.0.2" }
 # `fno mux serve --web`: the read-only web bridge's HTTP + WebSocket
 # surface. axum handles the untrusted-input HTTP parsing and WS handshake so
 # the web-facing bridge does not hand-roll that security-sensitive code.

@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 use super::outstanding::Question;
 
@@ -96,6 +97,116 @@ pub fn fold_away(
     })
 }
 
+/// The member set one lead's stored team scope expands to: row-id members
+/// are epic territories (descendants join through `children`, cycle-safe);
+/// the rest are project names, alias-normalized by `canonical_members`.
+pub(crate) struct Territory {
+    projects: HashSet<String>,
+    ids: HashSet<String>,
+}
+
+impl Territory {
+    /// A row holds when its id is a member-or-descendant id, or its project
+    /// is a member project.
+    fn holds_row(&self, row: &Value) -> bool {
+        text(row, "id").is_some_and(|id| self.ids.contains(id))
+            || text(row, "project").is_some_and(|p| self.projects.contains(p))
+    }
+
+    /// An ask or ruling is in-territory when its node/subject resolves to a
+    /// member-or-descendant id, or to a row whose project is a member
+    /// project. Unresolvable references stay visible (conservative).
+    fn holds_ref(&self, id_project: &HashMap<String, String>, node: Option<&str>) -> bool {
+        match node {
+            None => true,
+            Some(node) if self.ids.contains(node) => true,
+            Some(node) => match id_project.get(node) {
+                Some(project) => self.projects.contains(project.as_str()),
+                None => true,
+            },
+        }
+    }
+}
+
+/// Expand one stored team scope's member set to a territory: members that
+/// name a row are epic territories (descendants join through `children`,
+/// cycle-safe); the rest are project names, alias-normalized already by
+/// `canonical_members`.
+pub(crate) fn lead_territory(members: &HashSet<String>, entries: &[Value]) -> Territory {
+    let ids_by_id: HashMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|entry| text(entry, "id").map(|id| (id, entry)))
+        .collect();
+    let mut territory = Territory {
+        projects: HashSet::new(),
+        ids: HashSet::new(),
+    };
+    let mut queue: Vec<&str> = Vec::new();
+    for member in members {
+        if ids_by_id.contains_key(member.as_str()) {
+            queue.push(member.as_str());
+        } else {
+            territory.projects.insert(member.clone());
+        }
+    }
+    while let Some(id) = queue.pop() {
+        if !territory.ids.insert(id.to_string()) {
+            continue;
+        }
+        if let Some(entry) = ids_by_id.get(id) {
+            let kids = entry.pointer("/children").and_then(Value::as_array);
+            for kid in kids.into_iter().flatten() {
+                let kid_id = kid.as_str().or_else(|| text(kid, "id"));
+                if let Some(kid_id) = kid_id {
+                    queue.push(kid_id);
+                }
+            }
+        }
+    }
+    territory
+}
+
+/// Keep only the rows, asks and rulings inside `territory`; unresolvable
+/// references pass through so a morning report never silently loses a row
+/// the user must tackle.
+pub(crate) fn scope_away_inputs(
+    entries: &mut Vec<Value>,
+    asks: &mut Vec<Question>,
+    decisions_raw: &mut String,
+    territory: &Territory,
+) {
+    let id_project: HashMap<String, String> = entries
+        .iter()
+        .filter_map(|entry| {
+            let id = text(entry, "id")?;
+            let project = text(entry, "project")?;
+            Some((id.to_string(), project.to_string()))
+        })
+        .collect();
+    // The id map is read BEFORE the retain: an ask whose node maps to a row
+    // the retain drops is provably out-of-territory, not unresolvable.
+    entries.retain(|row| territory.holds_row(row));
+    asks.retain(|q| match q.node.as_deref() {
+        None => true,
+        Some(node) => territory.holds_ref(&id_project, Some(node)),
+    });
+    let kept: Vec<&str> = decisions_raw
+        .lines()
+        .filter(|line| {
+            let Ok(row) = serde_json::from_str::<Value>(line.trim()) else {
+                return true;
+            };
+            let subject = text(&row, "subject")
+                .or_else(|| row.pointer("/data/subject").and_then(Value::as_str));
+            match subject {
+                Some(subject) => territory.holds_ref(&id_project, Some(subject)),
+                None => true,
+            }
+        })
+        .collect();
+    *decisions_raw = kept.join("\n");
+}
+
 fn section(out: &mut Vec<String>, title: &str, rows: &[Value], line: impl Fn(&Value) -> String) {
     out.push(format!("## {title} ({})", rows.len()));
     if rows.is_empty() {
@@ -119,17 +230,35 @@ fn s<'a>(row: &'a Value, key: &str) -> &'a str {
 pub fn render(payload: &Value) -> String {
     let away = &payload["away"];
     let list = |key: &str| away[key].as_array().cloned().unwrap_or_default();
-    let mut out = vec![format!(
-        "# Away report: {} to {}",
-        payload
-            .pointer("/window/from")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-        payload
-            .pointer("/window/to")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    )];
+    let lead = payload
+        .pointer("/away/lead")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let head = match lead {
+        Some(name) => format!(
+            "# Away report for {name}: {} to {}",
+            payload
+                .pointer("/window/from")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            payload
+                .pointer("/window/to")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        ),
+        None => format!(
+            "# Away report: {} to {}",
+            payload
+                .pointer("/window/from")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            payload
+                .pointer("/window/to")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        ),
+    };
+    let mut out = vec![head];
     section(&mut out, "Waiting on you", &list("waiting"), |q| {
         let action = if s(q, "action").is_empty() {
             s(q, "question")
@@ -163,42 +292,5 @@ pub fn render(payload: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn report_keeps_window_rows_and_the_exact_ask() {
-        let at = |raw: &str| DateTime::parse_from_rfc3339(raw).unwrap();
-        let entries = vec![
-            json!({"id":"x-1","title":"in","completed_at":"2026-11-26T03:00:00Z","pr_number":7,"pr_url":"u","merge_status":"merged"}),
-            json!({"id":"x-2","title":"old","completed_at":"2026-11-20T03:00:00Z","pr_number":6}),
-            json!({"id":"x-3","title":"begun","status":"in_progress","sessions":[{"started_at":"2026-11-26T04:00:00Z"}]}),
-        ];
-        let ask = Question {
-            id: "q-1".into(),
-            ask: Some("run fno do pr merge 9".into()),
-            ..Question::default()
-        };
-        let decisions = r#"{"type":"operator_decision","ts":"2026-11-26T05:00:00Z","data":{"decision_id":"D1","subject":"x-1","decision":"ship"}}"#;
-        let out = fold_away(
-            &entries,
-            decisions,
-            &[ask],
-            at("2026-11-26T00:00:00Z"),
-            at("2026-11-26T09:00:00Z"),
-        );
-        assert_eq!(
-            out.pointer("/merged")
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(1)
-        );
-        assert_eq!(out.pointer("/closed/0/node"), Some(&json!("x-1")));
-        assert_eq!(out.pointer("/started/0/node"), Some(&json!("x-3")));
-        assert_eq!(out.pointer("/rulings/0/id"), Some(&json!("D1")));
-        assert_eq!(
-            out.pointer("/waiting/0/action"),
-            Some(&json!("run fno do pr merge 9"))
-        );
-    }
-}
+#[path = "away_tests.rs"]
+mod tests;

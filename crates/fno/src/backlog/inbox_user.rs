@@ -152,21 +152,30 @@ pub fn classify_inbox_approvals(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(argv)
 }
 
-/// Classify `fno inbox day start|end`: the argv for `fno-agent day --kind
-/// <k> --commit`. Only the two boundary words claim; anything else forwards,
-/// where Python answers a group it no longer mounts with its own usage
-/// refusal.
+/// Classify `fno inbox day start|end|away`: the argv for `fno-agent day --kind
+/// <k> [--commit]`. The two boundary words claim exactly three arguments;
+/// `away` claims three or more and forwards the trailing args (the away
+/// report's `--lead` scoping rides them), where Python answers a group it no
+/// longer mounts with its own usage refusal.
 pub fn classify_inbox_day(args: &[OsString]) -> Option<Vec<OsString>> {
-    if args.len() != 3 || args[0].to_str()? != "inbox" || args[1].to_str()? != "day" {
+    if args.len() < 3
+        || args.first().and_then(|a| a.to_str()) != Some("inbox")
+        || args.get(1).and_then(|a| a.to_str()) != Some("day")
+    {
         return None;
     }
-    let kind = args[2].to_str()?;
+    let kind = args.get(2).and_then(|a| a.to_str())?;
     if !matches!(kind, "start" | "end" | "away") {
         return None;
     }
     let mut argv = vec![OsString::from("--kind"), OsString::from(kind)];
     if kind != "away" {
+        if args.len() != 3 {
+            return None;
+        }
         argv.push(OsString::from("--commit"));
+    } else {
+        argv.extend(args.iter().skip(3).cloned());
     }
     Some(argv)
 }
@@ -539,5 +548,19 @@ mod tests {
         assert!(classify_inbox_day(&mk(&["inbox", "day"])).is_none());
         assert!(classify_inbox_day(&mk(&["inbox", "day", "nope"])).is_none());
         assert!(classify_inbox_day(&mk(&["inbox", "day", "start", "--json"])).is_none());
+        assert_eq!(
+            classify_inbox_day(&mk(&["inbox", "day", "away"])),
+            Some(mk(&["--kind", "away"]))
+        );
+        assert_eq!(
+            classify_inbox_day(&mk(&["inbox", "day", "away", "--lead", "rebecca"])),
+            Some(mk(&["--kind", "away", "--lead", "rebecca"]))
+        );
+        assert_eq!(
+            classify_inbox_day(&mk(&[
+                "inbox", "day", "away", "--lead", "rebecca", "--json"
+            ])),
+            Some(mk(&["--kind", "away", "--lead", "rebecca", "--json"]))
+        );
     }
 }

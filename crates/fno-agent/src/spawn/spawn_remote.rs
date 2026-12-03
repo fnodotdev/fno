@@ -141,7 +141,46 @@ fn parent_edge_args(session: Option<&str>) -> Vec<String> {
 }
 
 /// Binary-direct entry from `fno-agent spawn-remote <tail...>`, where the
-/// tail is the spawn argv after the command word.
+/// tail is the spawn argv after the command word. This road skips the
+/// client's placement relay, so a thread's placement refuses before the hop:
+/// the far host would open the portal in its own mux.
+pub fn run_direct(args: &[String]) -> i32 {
+    let local_host = crate::name_ledger::local_bus_host();
+    if let Ok(plan) = spawn_plan(args, &local_host) {
+        if !plan.same_host {
+            if let Some(flag) = thread_placement_flag(args) {
+                eprintln!(
+                    "fno agent spawn: {flag} places the worker in this machine's mux; \
+                     spell the host as --machine {} with a plain --name",
+                    plan.host
+                );
+                return 2;
+            }
+        }
+    }
+    run(args)
+}
+
+/// The first caller-side placement flag of a spawn tail that is not a pane.
+fn thread_placement_flag(args: &[String]) -> Option<&str> {
+    let mut found = None;
+    let mut words = args.iter().map(String::as_str).take_while(|w| *w != "--");
+    while let Some(word) = words.next() {
+        let (flag, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(flag, value)| (flag, Some(value)));
+        if matches!(flag, "--as" | "--substrate") {
+            if inline.or_else(|| words.next()) == Some("pane") {
+                return None;
+            }
+        } else if crate::spawn_place::THREAD_STRIP.contains(&flag) && found.is_none() {
+            found = Some(flag);
+        }
+    }
+    found
+}
+
+/// The relay itself, also the client's after it stripped the placement.
 pub fn run(args: &[String]) -> i32 {
     let local_host = crate::name_ledger::local_bus_host();
     let plan = match spawn_plan(args, &local_host) {
@@ -179,171 +218,5 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // One table-style declaration: the CI delta caps new test declarations.
-    #[test]
-    fn spawn_relay_plans_its_shapes() {
-        // Cross-host: the ssh argv runs the remote machine's own front door
-        // with the @host part stripped and every other word in order.
-        let plan = spawn_plan(
-            &[
-                "--name".to_string(),
-                "quinlan@mbp3".to_string(),
-                "fix".to_string(),
-                "it".to_string(),
-            ],
-            "mac2",
-        )
-        .expect("plans");
-        assert!(!plan.same_host);
-        assert_eq!(plan.host, "mbp3");
-        let line = crate::mail_remote::ssh_argv(&plan.host, &plan.words).join(" ");
-        assert!(line.contains("'agents' 'spawn'"));
-        assert!(line.contains("'--name' 'quinlan'"));
-        assert!(
-            !line.contains("'quinlan@mbp3'"),
-            "the host part never rides"
-        );
-        // `@host` alone mints remotely: the flag disappears, no @ rides.
-        let plan = spawn_plan(
-            &["--name".to_string(), "@mbp3".to_string(), "hi".to_string()],
-            "mac2",
-        )
-        .expect("plans");
-        assert!(!plan.words.contains(&"--name".to_string()));
-        assert!(!plan.words.iter().any(|w| w.contains('@')));
-        // Same-host: the stripped words carry no @, so the forward cannot
-        // re-enter this relay.
-        let plan = spawn_plan(
-            &[
-                "--name".to_string(),
-                "q@MBP3.local".to_string(),
-                "hi".to_string(),
-            ],
-            "mbp3",
-        )
-        .expect("plans");
-        assert!(plan.same_host);
-        assert!(!plan.words.iter().any(|w| w.contains('@')));
-        assert!(plan.words.contains(&"q".to_string()));
-        // A second plain --name rides untouched beside the cross-host one.
-        let plan = spawn_plan(
-            &[
-                "--name".to_string(),
-                "q@mbp3".to_string(),
-                "--name".to_string(),
-                "plain".to_string(),
-            ],
-            "mac2",
-        )
-        .expect("plans");
-        assert!(
-            !plan.same_host,
-            "the @-name carries the address; the plain one rides"
-        );
-        assert!(plan.words.contains(&"q".to_string()));
-        assert!(plan.words.contains(&"plain".to_string()));
-        // The typer equals spelling parses the same as the bare form.
-        let plan =
-            spawn_plan(&["--name=q@mbp3".to_string(), "hi".to_string()], "mac2").expect("plans");
-        assert!(!plan.same_host);
-        assert!(plan.words.contains(&"q".to_string()));
-        assert!(!plan.words.iter().any(|w| w.contains('@')));
-        // Each refusal shape: no @ name, a double @, empty host, bare @,
-        // missing value.
-        assert!(spawn_plan(&["hi".to_string()], "x").is_err());
-        assert!(spawn_plan(&["--name".to_string(), "q@a@b".to_string()], "x").is_err());
-        assert!(spawn_plan(&["--name".to_string(), "q@".to_string()], "x").is_err());
-        assert!(spawn_plan(&["--name".to_string(), "@".to_string()], "x").is_err());
-        assert!(spawn_plan(&["--name".to_string()], "x").is_err());
-        // --machine pins the host and keeps the default name: the flag and
-        // its value are stripped and the relayed words carry no name, so the
-        // remote slug mint answers.
-        let plan = spawn_plan(
-            &[
-                "--machine".to_string(),
-                "mbp3".to_string(),
-                "fix".to_string(),
-                "it".to_string(),
-            ],
-            "mac2",
-        )
-        .expect("plans");
-        assert!(!plan.same_host);
-        assert_eq!(plan.host, "mbp3");
-        assert!(plan.words.contains(&"fix".to_string()));
-        assert!(!plan.words.contains(&"--machine".to_string()));
-        assert!(!plan.words.iter().any(|w| w.contains('@')));
-        // --machine beside a plain --name is legal: the name rides, the pin
-        // carries the host.
-        let plan = spawn_plan(
-            &[
-                "--machine".to_string(),
-                "mbp3".to_string(),
-                "--name".to_string(),
-                "quinlan".to_string(),
-                "hi".to_string(),
-            ],
-            "mac2",
-        )
-        .expect("plans");
-        assert!(!plan.same_host);
-        assert_eq!(plan.host, "mbp3");
-        assert!(plan.words.contains(&"quinlan".to_string()));
-        assert!(plan.words.contains(&"--name".to_string()));
-        assert!(!plan.words.contains(&"--machine".to_string()));
-        // The typer equals spelling pins the same way.
-        let plan =
-            spawn_plan(&["--machine=mbp3".to_string(), "hi".to_string()], "mac2").expect("plans");
-        assert_eq!(plan.host, "mbp3");
-        // Each --machine refusal shape: duplicate pin, @-bearing or empty
-        // value, missing value, and --machine beside an @-name.
-        assert!(spawn_plan(&["--machine".to_string()], "x").is_err());
-        assert!(spawn_plan(&["--machine".to_string(), "a@b".to_string()], "x").is_err());
-        assert!(spawn_plan(
-            &[
-                "--machine".to_string(),
-                "mbp3".to_string(),
-                "--name".to_string(),
-                "q@mbp3".to_string()
-            ],
-            "x"
-        )
-        .is_err());
-    }
-
-    // One table-style declaration: the CI delta caps new test declarations.
-    #[test]
-    fn the_relay_carries_a_resolved_parent_edge_over_the_hop() {
-        // A resolved session rides as the explicit argument, sh-quoted into
-        // the remote line so the far front door parses it.
-        let mut words = spawn_plan(
-            &[
-                "--name".to_string(),
-                "quinlan@mbp3".to_string(),
-                "hi".to_string(),
-            ],
-            "mac2",
-        )
-        .expect("plans")
-        .words;
-        words.extend(parent_edge_args(Some(" s-parent ")));
-        let line = crate::mail_remote::ssh_argv("mbp3", &words).join(" ");
-        assert!(line.contains("'--spawned-by' 's-parent'"));
-        // No resolved session adds no words: the relay stays byte-verbatim
-        // and the remote row keeps its refusal reason.
-        let mut plain = spawn_plan(
-            &["--name".to_string(), "@mbp3".to_string(), "hi".to_string()],
-            "mac2",
-        )
-        .expect("plans")
-        .words;
-        let before = plain.clone();
-        plain.extend(parent_edge_args(None));
-        assert_eq!(plain, before);
-        // An empty or whitespace session is no edge.
-        assert!(parent_edge_args(Some("  ")).is_empty());
-    }
-}
+#[path = "spawn_remote_tests.rs"]
+mod tests;

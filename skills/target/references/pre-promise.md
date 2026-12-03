@@ -2,9 +2,9 @@
 
 **Load when:** the pipeline appears done and target is preparing to emit `<promise>`.
 
-The mechanical session side-effects (the ledger session-record, plan stamp/graduate, and the end-of-session handoff artifact) are NO LONGER part of this sequence. They re-home into `fno-agent finalize`, which the stop-hook shim runs on the terminal-allow boundary so they fire in EVERY mode (attended, autonomous, megawalk worker) even when the agent's context compacted before reaching pre-promise (control-plane step 6). You do not run cost calculation, ledger writes, plan stamping, or handoff generation by hand anymore.
+The mechanical session side-effects (the ledger session-record, plan stamp/graduate, and the end-of-session handoff artifact) are NO LONGER part of this sequence. They re-home into `fno agent loop finalize`, which the stop-hook shim runs on the terminal-allow boundary so they fire in EVERY mode (attended, autonomous, megawalk worker) even when the agent's context compacted before reaching pre-promise (control-plane step 6). You do not run cost calculation, ledger writes, plan stamping, or handoff generation by hand anymore.
 
-What remains here is the advisory judgment work only the agent can decide (memory pass, deferrals capture), plus the cross-project recap, the pre-promise self-check, and the promise output. None of these gate `<promise>`: completion authority is the three external reads (PR + CI + reviews) plus the budget ceiling, decided by `fno-agent loop-check`. A skipped advisory step never blocks the promise and never re-opens the loop.
+What remains here is the advisory judgment work only the agent can decide (memory pass, deferrals capture), plus the cross-project recap, the pre-promise self-check, and the promise output. None of these gate `<promise>`: completion authority is the three external reads (PR + CI + reviews) plus the budget ceiling, decided by `fno agent loop check`. A skipped advisory step never blocks the promise and never re-opens the loop.
 
 ## Cross-Project Ship Recap (recap-only, dedup against earlier sends)
 
@@ -115,7 +115,7 @@ if [[ -n "${NODE_ID:-}" && "$NODE_ID" != "null" && -n "${PR_NUMBER:-}" ]]; then
 fi
 ```
 
-The loop-check command (`fno-agent loop-check`) will verify the world independently: PR exists for HEAD + CI green + reviewed. A premature promise does not close the loop - it blocks with the failing read named, and the session continues until the world catches up or the backstop fires.
+The loop-check command (`fno agent loop check`) will verify the world independently: PR exists for HEAD + CI green + reviewed. A premature promise does not close the loop - it blocks with the failing read named, and the session continues until the world catches up or the backstop fires.
 
 **Required-bot quota early warning (advisory).** When a review gate would wait on a `config.review` required bot, a cached-quota check surfaces a coming wedge now instead of letting the gate hang silently for hours. Run it just before the promise; it is read-only, fail-open, and never gates:
 
@@ -182,16 +182,21 @@ None of this bars a REAL, source-verified fact. Examples: a bug fixed at a cited
 For each candidate, construct a JSON object and call the writer:
 
 ```bash
-# Memory dir uses Claude's slash-encoded full-path scheme so the same
-# recipe works for any project, not just this one. MUST match the
+# Memory dir uses Claude's path-encoding scheme so the same recipe works
+# for any project, not just this one. Claude encodes EVERY non-alphanumeric
+# byte as '-', dots included: a worktree path /x/.fno/w keys to -x--fno-w,
+# so a slash-only sed misses the dir. The encoder below is the verified tr
+# recipe from scripts/memory/read-count-hook.sh. MUST match the
 # post-merge pass recipe in skills/ship/references/check.md so both checkpoints
 # land entries in the same directory.
 # Resolve the CANONICAL repo root, NOT the worktree: from a conductor worktree
 # `git rev-parse --show-toplevel` returns the worktree path, which slash-encodes
 # to a different ~/.claude/projects/<dir> and splits memory across two dirs. The
 # common git-dir's parent is always the main worktree, so memory lands in one place.
-_CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
-MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | sed 's|/|-|g')/memory"
+# git under 2.31 echoes --path-format=absolute back as stdout's first line;
+# the plain read joined to the dir is the safe form on every git here.
+_CANON_ROOT="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)"
+MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | LC_ALL=C tr -c '[:alnum:]' '-')/memory"
 SESSION_ID=$(grep -E '^[[:space:]]*session_id:' .fno/target-state.md 2>/dev/null \
   | head -1 | sed 's/.*session_id:[[:space:]]*//' | tr -d '"')
 
@@ -202,7 +207,7 @@ SESSION_ID=$(grep -E '^[[:space:]]*session_id:' .fno/target-state.md 2>/dev/null
 # transcript's line count at write time - an honest "as of this line"
 # pointer. Swap in the justifying turn's line number when you know it.
 # The writer refuses a candidate without it.
-TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | sed 's|/|-|g')/${SESSION_ID}.jsonl"
+TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | LC_ALL=C tr -c '[:alnum:]' '-')/${SESSION_ID}.jsonl"
 EVIDENCE="${SESSION_ID}:$(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0)"
 
 CANDIDATE=$(jq -n \
@@ -344,7 +349,7 @@ Output the completion promise when the pipeline is done. Choose the variant that
 <promise>MISSION COMPLETE: all tasks done, tests passing, docs generated, PR #42 merged.</promise>
 
 # outcome: held (checks not green yet; retry when green - there is no queued
-# outcome,: only fno-agent finalize arms GitHub's native queue)
+# outcome,: only fno agent loop finalize arms GitHub's native queue)
 <promise>MISSION COMPLETE: all tasks done, tests passing, docs generated, PR #42 green; merge held for checks.</promise>
 
 # outcome: failed

@@ -379,7 +379,6 @@ echo "--- Rust: no plan-status reader ---"
 EXPECTED_RUST_PLAN_READERS="crates/fno-agent/src/backlog/create_cli.rs
 crates/fno-agent/src/backlog/decompose.rs
 crates/fno-agent/src/backlog/intake.rs
-crates/fno-agent/src/backlog/plan_carry.rs
 crates/fno-agent/src/backlog/promise.rs
 crates/fno-agent/src/backlog/session_cli.rs
 crates/fno-agent/src/backlog/update_cli.rs
@@ -393,7 +392,6 @@ crates/fno-agent/src/gate/delivery_completion.rs
 crates/fno-agent/src/gate/kill_criteria.rs
 crates/fno-agent/src/gate/loopcheck/plan_fidelity.rs
 crates/fno-agent/src/gate/merge_architect.rs
-crates/fno-agent/src/gate/merge_hold.rs
 crates/fno-agent/src/gate/surface_check.rs
 crates/fno-agent/src/gate/verify_advise.rs
 crates/fno-agent/src/runtime/hook/diff_budget.rs
@@ -411,6 +409,9 @@ crates/fno-agent/src/runtime/observer/mod.rs"
 # apply to it.
 # plan_carry.rs reads a plan body only to hash it and copy it across hosts;
 # it never parses frontmatter, so the shelling rule does not apply to it.
+# The plan-reading code of plan_carry.rs and merge_hold.rs now lives in
+# their *_tests.rs siblings (package-size test motion), so the detector
+# finds it there and both parents dropped out of this list.
 # scoreboard/plan_join.rs reads plan frontmatter (ACs, probes, ownership) to
 # score plan fidelity for the scoreboard and the plan-fidelity gate; it never
 # extracts a plan status, so the shelling rule does not apply to it.
@@ -479,6 +480,7 @@ actual=$(
         fi
     done <<EOF
 $(git ls-files -- 'crates/**/*.rs' 2>/dev/null | grep -v '/tests/' \
+    | grep -v '_tests\.rs$' \
     | grep -vF "$RUST_PLAN_DOC_WRITER_DIR" | LC_ALL=C sort || true)
 EOF
 )

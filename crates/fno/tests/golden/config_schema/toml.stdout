@@ -27,6 +27,8 @@ done_probes = []
 loops = {}
 # Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}.
 status_sinks = []
+# While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup.
+debug = false
 # Settings schema version; managed by fno, not hand-set.
 schema_version = 1
 
@@ -289,6 +291,8 @@ github_approval_satisfies = true
 # human = <unset>   # optional; no default
 # The maximum number of review rounds (default 2): a PR gets AT MOST this many reviews and never waits for a round to come back clean. Two means two, counted across the whole life of the PR. A round is one reviewed HEAD. Two verdicts at one unchanged head are one round. A cap whose size depends on how a reviewer batches its output is not a cap. A pass is a round like any verdict: it still satisfies coverage, but it refunds nothing. At this many rounds the review phase is complete: the PR merges on green CI and open findings stay in the PR conversation - nothing is filed to the backlog and no finding class holds the PR past its own budget. CI failures, lint failures and rebases are not rounds. One review stays the floor, so an unreviewed PR is still uncovered. Validated at parse: at least 1.
 max_rounds = 2
+# The reviewer-count floor (default 1 = today's read): the gate holds a green PR whose review evidence counts fewer reviewers or rounds than this, and the receipt names the shortfall (review.min_reviewers: 2 required, 1 found). The count is the coverage row's reviewed_count (reviewer verdicts max spent rounds); a stamped row never clears the merge gate either. Absent reads 1, so a stock install is byte-identical. A value below 1, or one that does not parse, fails the gate closed and names the floor - a floor that silently does nothing is a gate the operator believes is raised while it is not.
+min_reviewers = 1
 # How many interdiff lines a rebase or fix commit may add while a verdict from the older head still counts as a review of the new one (default 100, the threshold of the attestation decision D1050 (d-608344c1)). The measure is the multiset symmetric difference of the two PR-code patches against the base, never a direct head-to-head diff, so base movement contributes nothing. UNDER the bound carries; at or over it, or with an unreadable patch on either side, the verdict is stale and a fresh round is owed. 0 disables the arm.
 carry_interdiff_lines = 100
 # How long after a review dispatch (a sent review_invocation row) with no answering attestation the settle sweep declares the attempt lost and emits one lost attestation row for it (default 15), so the gate reads a named refusal instead of waiting on silence. The doctor report runs the sweep; it is idempotent, so re-running adds nothing.

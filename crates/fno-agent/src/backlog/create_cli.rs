@@ -636,7 +636,11 @@ pub(crate) fn mint_node_id(
     let prefix = super::settings::resolved_node_id_prefix()
         .map_err(|e| format!("node id mint refused: {e}"))?;
     if super::settings::node_id_sequential() {
-        return mint_sequential_node_id(existing, &prefix).map_err(|e| e.to_string());
+        // Sequential ids also join the pool, so the pool holds every id this
+        // binary minted whichever mode minted it.
+        let minted = mint_sequential_node_id(existing, &prefix).map_err(|e| e.to_string())?;
+        record_id_tombstone(&minted);
+        return Ok(minted);
     }
     let width = super::settings::node_id_hex_width();
     let archive_ids = archived_id_pool();
@@ -962,6 +966,25 @@ fn record_id_tombstone(id: &str) {
 
 fn record_id_tombstone_in(dir: &Path, id: &str) {
     let (home, _legacy) = id_tombstone_paths(dir);
+    let Some(parent) = home.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        eprintln!("fno-agent: id-tombstone dir missing for {id}");
+        return;
+    }
+    // The read-modify-write holds the pool's lock. Without it, two mints that
+    // each read the pool before either wrote drop one id on the second rename.
+    let _lock = match crate::graph_store::BoundedLock::acquire(
+        &home,
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    ) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("fno-agent: id-tombstone lock failed for {id}: {e}");
+            return;
+        }
+    };
     let mut ids = load_id_tombstones_in(dir);
     let inserted = ids.insert(id.to_string());
     if !inserted {
@@ -971,19 +994,15 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
         eprintln!("fno-agent: id-tombstone serialize failed for {id}");
         return;
     };
-    let Some(parent) = home.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        eprintln!("fno-agent: id-tombstone dir missing for {id}");
-        return;
-    }
-    // Write-then-rename so a crash mid-write never truncates the pool.
-    let tmp = PathBuf::from(format!("{}.tmp", home.display()));
+    // Write-then-rename so a crash mid-write never truncates the pool. The
+    // temp name carries the pid: a shared name lets two writers interleave
+    // bytes into one file before the rename.
+    let tmp = home.with_extension(format!("json.tmp.{}", std::process::id()));
     if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &home).is_ok() {
         return;
     }
-    let _ = std::fs::write(&home, &body);
+    std::fs::remove_file(&tmp).ok();
+    std::fs::write(&home, &body).ok();
 }
 
 /// Every id a plan frontmatter names in the configured plans dir:
@@ -2145,265 +2164,8 @@ fn parse_blocker_list_args(values: &[String]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_demo_seed_mints_the_same_tail_on_every_call_and_differs_across_seeds() {
-        let _lock = crate::claims::test_env_lock();
-        let _guard = crate::claims::EnvVarGuard::set("FNO_DEMO_ID_SEED", "demo-seed-a");
-        let a1 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        let a2 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        assert_eq!(a1, a2, "one seed, one tail: the frames compare reads it");
-        assert!(a1.starts_with("ab-"));
-        let _guard_b = crate::claims::EnvVarGuard::set("FNO_DEMO_ID_SEED", "demo-seed-b");
-        let b = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        assert_ne!(a1, b, "a distinct seed mints a distinct tail");
-        // Unset: the mint returns to OS entropy, so two calls differ (a 64-bit
-        // collision is not a thing a test waits on).
-        let _unset = crate::claims::EnvVarGuard::unset("FNO_DEMO_ID_SEED");
-        let r1 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        let r2 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        assert_ne!(r1, r2, "no seed, real entropy");
-    }
-
-    #[test]
-    fn unreadable_config_refuses_the_mint() {
-        let _lock = crate::claims::test_env_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("broken.toml");
-        std::fs::write(&cfg, "backlog.id_prefix = [ not toml").unwrap();
-        let _guard = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
-        let err = mint_node_id(&Default::default()).unwrap_err();
-        assert!(err.contains("node id mint refused"), "{err}");
-        assert!(err.contains("broken.toml"), "{err}");
-    }
-
-    #[test]
-    fn the_receipt_carries_the_number_only_when_minted() {
-        let hash_only = Born {
-            id: "x-aaaa".into(),
-            reused: None,
-            number: None,
-        };
-        assert!(receipt_json(&hash_only, "t").get("number").is_none());
-        let minted = Born {
-            id: "x-aaaa".into(),
-            reused: None,
-            number: Some("x-5555".into()),
-        };
-        assert_eq!(receipt_json(&minted, "t")["number"], "x-5555");
-    }
-
-    /// The intake stamp's both arms: a caller whose canonical repo
-    /// root matches a work-map entry's repo stamps the CONFIGURED checkout;
-    /// no match keeps the caller root.
-    #[test]
-    fn the_default_arm_stamps_the_configured_checkout_on_a_repo_match() {
-        let pairs = vec![
-            ("footnote".to_string(), "/repo/footnote".to_string()),
-            ("web".to_string(), "/other/web".to_string()),
-        ];
-        let repo_of = |p: &Path| {
-            if p.starts_with("/repo") {
-                Some(PathBuf::from("/repo"))
-            } else {
-                p.starts_with("/other").then(|| PathBuf::from("/other"))
-            }
-        };
-        // The filer stood in a retired clone of the same repo.
-        let got = configured_checkout_for_in(Some(PathBuf::from("/repo")), &pairs, &repo_of);
-        assert_eq!(
-            got,
-            Some(("footnote".to_string(), "/repo/footnote".to_string())),
-            "a repo match stamps the configured checkout"
-        );
-        // A caller inside the configured checkout itself: unchanged.
-        let got = configured_checkout_for_in(Some(PathBuf::from("/repo")), &pairs, &repo_of);
-        assert_eq!(
-            got,
-            Some(("footnote".to_string(), "/repo/footnote".to_string()))
-        );
-        // No repo identity at all (missing checkout, bare dir): the caller
-        // root stays.
-        let got = configured_checkout_for_in(None, &pairs, &repo_of);
-        assert_eq!(got, None);
-    }
-
-    #[test]
-    fn a_per_create_prefix_parses_and_the_mint_gate_refuses_a_bad_word() {
-        let tail: Vec<String> = ["fix the gate", "--prefix", "Go"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let parsed = match parse(&tail) {
-            ParsedAdd::Args(args) => args,
-            ParsedAdd::Refusal { message, .. } => panic!("parse refused: {message}"),
-            ParsedAdd::Help => panic!("help"),
-        };
-        assert_eq!(parsed.prefix.as_deref(), Some("go"));
-        assert!(
-            !node_ref::valid_prefix_word("Bad-Prefix"),
-            "the word gate holds the id shape"
-        );
-        let mint = mint_node_id_prefixed(&Default::default(), "Bad-Prefix").unwrap_err();
-        assert!(mint.contains("invalid prefix"), "{mint}");
-    }
-
-    #[test]
-    fn sequential_mode_names_every_other_project_on_its_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("graph.db");
-        rusqlite::Connection::open(&db)
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE nodes (id TEXT, project TEXT);
-                 INSERT INTO nodes VALUES ('t-aaaa','mine'),('t-bbbb','etl'),
-                 ('t-cccc','web'),('tx-dddd','other'),('t-eeee',NULL);",
-            )
-            .unwrap();
-        assert_eq!(sequential_prefix_owners(&db, "t-", "mine"), ["etl", "web"]);
-        assert!(sequential_prefix_owners(&db, "tx", "other").is_empty());
-    }
-
-    #[test]
-    fn tombstone_round_trip_and_mint_exclusion() {
-        let dir = tempfile::tempdir().unwrap();
-        record_id_tombstone_in(dir.path(), "x-6666");
-        record_id_tombstone_in(dir.path(), "x-6666");
-        record_id_tombstone_in(dir.path(), "x-7777");
-        let loaded = load_id_tombstones_in(dir.path());
-        assert_eq!(
-            loaded,
-            std::collections::BTreeSet::from(["x-6666".to_string(), "x-7777".to_string()])
-        );
-        // The pool lives under db/ now: the legacy top-level spelling stays
-        // untouched and the db/ copy holds the pool.
-        assert!(dir.path().join("db/id-tombstones.json").exists());
-        assert!(!dir.path().join("id-tombstones.json").exists());
-        // A legacy file a not-yet-migrated root still holds reads as a
-        // fallback, and a record writes only the db/ copy.
-        std::fs::write(dir.path().join("id-tombstones.json"), b"[\"x-8888\"]").unwrap();
-        let loaded = load_id_tombstones_in(dir.path());
-        assert_eq!(
-            loaded,
-            std::collections::BTreeSet::from([
-                "x-6666".to_string(),
-                "x-7777".to_string(),
-                "x-8888".to_string()
-            ])
-        );
-        record_id_tombstone_in(dir.path(), "x-9999");
-        let db_copy = std::fs::read_to_string(dir.path().join("db/id-tombstones.json")).unwrap();
-        for id in ["x-6666", "x-7777", "x-8888", "x-9999"] {
-            assert!(db_copy.contains(id), "the db/ copy holds {id}");
-        }
-        let legacy_bytes = std::fs::read(dir.path().join("id-tombstones.json")).unwrap();
-        assert_eq!(
-            legacy_bytes, b"[\"x-8888\"]",
-            "the legacy bytes are unchanged"
-        );
-        // The exclusion gate is deterministic only at saturation: with every
-        // id of the width excluded, the mint must refuse rather than emit a
-        // colliding id.
-        let all: std::collections::BTreeSet<String> =
-            (0..=0xffff).map(|i| format!("x-{i:04x}")).collect();
-        let err = mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[&all], "x", 4)
-            .unwrap_err();
-        assert!(err.contains("exhaustion"), "mint refused: {err}");
-    }
-
-    #[test]
-    fn mint_refuses_when_the_legacy_archive_db_holds_every_id() {
-        // The exclusion gate is deterministic only at saturation: with every
-        // id of the width held only in the archive db, the mint must refuse
-        // rather than emit an id a dead node already carries.
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("db")).unwrap();
-        let conn = rusqlite::Connection::open(dir.path().join("db/graph-archive.db")).unwrap();
-        let mut batch = String::from(
-            "CREATE TABLE entries (\
-                 id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL, row TEXT NOT NULL);\nBEGIN;\n",
-        );
-        for i in 0..=0xffff {
-            batch.push_str(&format!(
-                "INSERT INTO entries VALUES ('x-{i:04x}', {i}, '{{}}');\n"
-            ));
-        }
-        batch.push_str("COMMIT;");
-        conn.execute_batch(&batch).unwrap();
-        drop(conn);
-        let pool = archived_id_pool_in(dir.path());
-        assert_eq!(pool.len(), 0x1_0000);
-        let err = mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[&pool], "x", 4)
-            .unwrap_err();
-        assert!(err.contains("exhaustion"), "mint refused: {err}");
-    }
-
-    #[test]
-    fn a_minted_tail_never_reads_as_a_node_number() {
-        // At width 4 about 15% of the space is all-digit tails, so 10,000
-        // draws meet the guard many times; every returned id keeps a letter.
-        for _ in 0..10_000 {
-            let id =
-                mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[], "x", 4).unwrap();
-            assert!(
-                id[2..].bytes().any(|b| matches!(b, b'a'..=b'f')),
-                "minted an all-digit tail: {id}"
-            );
-        }
-        // Every letter-bearing id excluded, only all-digit tails remain:
-        // the mint must refuse rather than return one.
-        let letter_bearing: std::collections::BTreeSet<String> = (0..=0xffff)
-            .map(|i| format!("x-{i:04x}"))
-            .filter(|id| id[2..].bytes().any(|b| matches!(b, b'a'..=b'f')))
-            .collect();
-        let err = mint_node_id_with_prefix(
-            &std::collections::BTreeSet::new(),
-            &[&letter_bearing],
-            "x",
-            4,
-        )
-        .unwrap_err();
-        assert!(err.contains("exhaustion"), "mint refused: {err}");
-    }
-
-    #[test]
-    fn a_user_action_node_without_a_runbook_path_refuses() {
-        let tmp = tempfile::tempdir().unwrap();
-        let runbook = tmp.path().join("docs/runbook.md");
-        std::fs::create_dir_all(runbook.parent().unwrap()).unwrap();
-        std::fs::write(&runbook, "steps").unwrap();
-        let _guard = crate::claims::EnvVarGuard::set("FNO_REPO_ROOT", tmp.path().to_str().unwrap());
-        // A #jc node citing no path: refused.
-        let none: &[String] = &[];
-        assert!(
-            refuse_unrunbooked_user_node("record the demo #jc", Some("do the thing"), none)
-                .is_err()
-        );
-        // Assigned to the user by tag, no #jc and no path: refused.
-        let user_only = ["user-only".to_string()];
-        assert!(
-            refuse_unrunbooked_user_node("record the demo", Some("do it"), &user_only).is_err()
-        );
-        // A #jc node citing the existing runbook: passes.
-        assert!(refuse_unrunbooked_user_node(
-            "record the demo #jc",
-            Some("steps live in docs/runbook.md"),
-            none,
-        )
-        .is_ok());
-        // A #jc node citing a path that does not exist: refused.
-        assert!(refuse_unrunbooked_user_node(
-            "record the demo #jc",
-            Some("steps live in docs/missing.md"),
-            none,
-        )
-        .is_err());
-        // A plain node without the marker: never gated.
-        assert!(refuse_unrunbooked_user_node("internal refactor", Some("no marker"), none).is_ok());
-    }
-}
+#[path = "create_cli_tests.rs"]
+mod tests;
 
 fn parse_blocker_list(value: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();

@@ -39,7 +39,7 @@ A lane is how a review is triggered. This is about how WIDE it is allowed to be,
 
 `config.agents.provider_limits.<provider>` (renamed from `max_lanes`) is a `ProviderBudget` record. `lanes` caps concurrent spawned workers on that account, and `subagents` caps in-session fan-out. The built-in zai budget is `lanes = 8, subagents = 1`; a usage-limit 429 drops the following window cap by 2. A provider absent from the table is uncapped in both dimensions, which is what a dedicated account gets.
 
-`fno config assert-subagent-budget` (native in `crates/fno/src/config/config_cli/`) is the fan-out-neutral guard. Any skill that DECLARES a dispatch width in its text calls it before dispatching (`fno config assert-subagent-budget --width <n>`). A refusal names the provider, the width and the budget. The default review lane needs no such check - it runs inline and dispatches zero review subagents, so a budget of 1 costs it nothing. The retired panel's route-substitution branch is gone with the panel. Under that branch a low budget made `sigma` unavailable and resolved it to `code-review`. Now the lane IS the default on every harness. A configured `sigma` name is refused at init, and the refusal names the lane. The gate never consumes a name the route cannot produce.
+`fno config assert-subagent-budget` (native in `crates/fno/src/config/config_cli/`) is the fan-out-neutral guard. Any skill that DECLARES a dispatch width in its text calls it before dispatching (`fno config assert-subagent-budget --width <n>`). A refusal names the provider, the width and the budget. The default review lane calls it too, once, before Phase 1. If a claude session has the Workflow tool and a granted `Workflow(fno:panel)`, and the budget permits the angle count, the finders run as one workflow. Otherwise they run inline, and a budget of 1 costs nothing. Dedup, verify, cite-or-drop, carry-forward and the emit stay in the reviewing session, because the attestation must come from the session that holds the review-hold. The retired panel's route-substitution branch is gone with the panel. Under that branch a low budget made `sigma` unavailable and resolved it to `code-review`. Now the lane IS the default on every harness. A configured `sigma` name is refused at init, and the refusal names the lane. The gate never consumes a name the route cannot produce.
 
 One boundary stays, stated rather than papered over. A native subagent is a harness-internal Task call. fno never observes it. The guard is a DECLARATION check plus the skill text that carries it, not a hard cap on a native dispatch. Total prevention needs a harness hook that does not exist. Where fno routes the dispatch (spawn, the owned lane), the budget is a real cap.
 
@@ -139,7 +139,7 @@ See [mail-live-inject](mail-live-inject.md) for what it resolves and why the Sto
 
 A mux-hosted session injects via `fno mux pane send --raw`, regardless of harness. A mux-hosted Codex session is therefore a real prompt-line lane. It can fire `/compact`, `/review`, or any other TUI command the Codex parser accepts. `--raw` is required here: a bare send now wraps the payload in an `<fno_mail>` envelope, and an enveloped slash command is text rather than a command.
 
-A Claude daemon session injects via the `fno-agent mail-inject` Rust binary (`cli/src/fno/agents/dispatch.py`).
+A Claude daemon session injects via the `fno agent internal mail inject` Rust binary (`cli/src/fno/agents/dispatch.py`).
 
 A Codex app-server thread has no prompt line. The Python front door routes the exact commands `/review` and `/code-review` to the structured `review/start` RPC. It refuses every other raw payload, naming the app-server constraint and the wrapped-send or mux alternatives.
 
@@ -150,7 +150,7 @@ Other non-keystroke daemon lanes keep the generic refusal. A slash submitted thr
 The `mail-inject` binary remains reachable directly for scripting against a Claude daemon session outside the Python CLI, where its STDIN form suits a pipe:
 
 ```bash
-printf '/code-review <level> --comment' | fno-agent mail-inject --harness claude --session <full-session-uuid>
+printf '/code-review <level> --comment' | fno agent internal mail inject --harness claude --session <full-session-uuid>
 ```
 
 It reads the turn text from STDIN and enforces the brevity cap for a direct binary call. The raw lane itself is capped in Python at the `fno agent mail send --raw` front door. The binary holds the same ceiling for callers that bypass it.
@@ -164,7 +164,7 @@ It delivers over the daemon `control.sock` to a live `claude --bg` session, so t
 
 The binary's `mail-inject --harness codex` mode submits text through `turn/start`. It is the wrapped-mail transport, not a raw command transport, because the Codex app-server has no slash parser.
 
-The structured Codex expert door is `fno-agent review-start --session <thread-id> --target <uncommittedChanges|baseBranch:branch|commit:sha|custom:instructions> --delivery inline`.
+The structured Codex expert door is `fno agent internal pr review-start --session <thread-id> --target <uncommittedChanges|baseBranch:branch|commit:sha|custom:instructions> --delivery inline`.
 
 That direct command takes an already-structured target rather than a raw payload. The exact-command allowlist stays Python-only at the raw-payload door, so no second raw-payload door opens in Rust.
 
@@ -179,7 +179,7 @@ Do not conclude the lane is absent from an empty `--help` or an empty Python-tre
 
 ## The target ship loop and findings
 
-The target ship step runs the review round before the PR opens. The default round is `/fno:review <size> --comment` (Codex `$fno:review <size> --comment`) on the final local HEAD, invoked in the target session itself: no mail, no paste, no turn boundary. Size is medium under 300 changed lines, high above, xhigh for risky surfaces. With no PR yet, `--comment` holds the findings on branch and HEAD in the `review_attestation` journal row. Once the PR opens, `fno do pr publish-review` posts them as one PR comment, and `fno-agent finalize` re-runs that post as a backstop. The inline lane surfaces findings and emits a head-pinned attestation. A rebase with an unchanged code delta carries the attestation. Other HEAD changes require another review. Fixes take a new review while the round budget lasts. The flow uses no lead, daemon stream, or external reader. The ledger is machine-local, so another machine cannot read the attestation.
+The target ship step runs the review round before the PR opens. The default round is `/fno:review <size> --comment` (Codex `$fno:review <size> --comment`) on the final local HEAD, invoked in the target session itself: no mail, no paste, no turn boundary. Size is medium under 300 changed lines, high above, xhigh for risky surfaces. With no PR yet, `--comment` holds the findings on branch and HEAD in the `review_attestation` journal row. Once the PR opens, `fno do pr publish-review` posts them as one PR comment, and `fno agent loop finalize` re-runs that post as a backstop. The inline lane surfaces findings and emits a head-pinned attestation. A rebase with an unchanged code delta carries the attestation. Other HEAD changes require another review. Fixes take a new review while the round budget lasts. The flow uses no lead, daemon stream, or external reader. The ledger is machine-local, so another machine cannot read the attestation.
 
 ## Worker self-review
 
@@ -382,6 +382,10 @@ Measured 2026-11-20 over local Claude transcripts: 7,300 runs of `emit-attestati
 
 Two shapes do deserve a denial. One writes the record and attests in the same command, as in `echo '[]' > findings.json && bash skills/review/scripts/emit-attestation.sh code-review --findings-file findings.json`. The other attests with no review run in the session. Write the findings with the Write tool, then run the one plain emit command.
 
+An honest emit can also be denied by shape alone: a compound wrapper. On 2026-12-01 a worker chained its emit as `cd <docs worktree> && fno do pr review-hold acquire ... && bash <abs-path>/emit-attestation.sh code-review ... 2>&1; echo "exit=$?"`. The classifier denied the whole chain (`automode-blocked`). The segments around the emit carry no allow rule. The harness judges the chain as one command. Neither the attestation allow rule nor the setup instruction reaches the emit inside it. The plain form passes. Measured the same day, a standalone `bash <abs-path>/emit-attestation.sh code-review --findings-file <path>` ran to the script's own verdict with no refusal. The gate messages (loop-check block, orienter, review skill) now teach the shape. Run the emit alone. No `cd`/`&&`/`;` wrapper. `--repo-root` names another checkout.
+
+The cross-repo arm carries a permission of its own: a live review hold on the target branch at the target head. The hold join keys on the harness session id in the caller manifest. A session closing a foreign docs pair has no caller manifest. The arm refuses before the hold check, and no event is emitted. The dispatch remedy cannot apply. Dispatching registers the hold only for a session whose manifest names it. The working door for that close is the ordinary form run from the paired worktree. Move the session into the worktree the foreign PR checks out, then run one plain emit command from inside it: `bash <abs-path>/emit-attestation.sh code-review --findings-file <path>`, no `--repo-root`. The form needs no manifest and no hold. The row journals into the paired repo's own space with an `UNJOINED` invocation id. It still counts for coverage: origin never gates coverage. Measured end to end on 2026-12-01: the same close that met the compound-wrapper denial above shipped its docs pair through this form.
+
 A denial means stop. Do not vary or wrap the command. Do not add a hook that emits for the lane. It hides the same self-certification from the classifier, the oversight it guards. The shipped `hooks/code-review-attest.sh` stays, because it reads a native review's own result. Report the literal refusal. The user, or a lead acting for the user, runs `bash skills/review/scripts/emit-attestation.sh code-review --findings-file <path>` from the worktree root, outside the classifier. Open the PR only after `fno do review prior-head --branch <branch> --head <sha>` prints the row for the reviewed head.
 
 On a clean pass (`pass` only when the classifier yields zero blocking findings), the fno review lane calls the script itself, from its emit step. `hooks/code-review-attest.sh` calls it for native code review on Claude and Codex too.
@@ -559,7 +563,7 @@ The producer is now reachable from every path that can reach the gate.
 | `fno do pr status <n>` | yes | reads through the same recompute-then-read helper |
 | `fno do pr coverage-check <n>` without `--recompute` | no by default; `--recompute` yes | the row is read as-is, never added to; `--recompute` shells the producer, same as `fno do pr merge` |
 | `finalize`'s auto-merge arm | not added, by decision | reached only from a terminal-allow, which implies `run_done` already ran this fire, and a failed arm leaves a green reviewed PR for a human |
-| a human running the command by hand | yes | `fno-agent review-coverage --cwd <dir> [--pr <n>] [--head <sha>]` |
+| a human running the command by hand | yes | `fno agent loop review-coverage --cwd <dir> [--pr <n>] [--head <sha>]` |
 
 The table is asserted, not trusted. `crates/fno-agent/tests/review_coverage_paths.rs` runs the Rust-drivable rows. It holds the safe-direction row to its reason. When a new call site reads `review_coverage` without joining the table, it fails. The command's payload is pinned equal to `run_done`'s by `review_coverage_command.rs`, on the whole data object.
 
@@ -575,7 +579,7 @@ The local `review_coverage` event is the computed verdict. The `fno/review-cover
 
 ### Zero rows vs a frozen streak: the discriminator
 
-Two symptoms read alike and are different defects. Count `loop_check` rows in the worktree's own `.fno/events.jsonl`. Zero rows means the producer never ran there. A manual `fno-agent review-coverage --cwd <worktree>` settles it. Rows present with `consecutive_unchanged` frozen below `MUTE_PROBE_N` is the streak-gated shape the merge recompute makes moot.
+Two symptoms read alike and are different defects. Count `loop_check` rows in the worktree's own `.fno/events.jsonl`. Zero rows means the producer never ran there. A manual `fno agent loop review-coverage --cwd <worktree>` settles it. Rows present with `consecutive_unchanged` frozen below `MUTE_PROBE_N` is the streak-gated shape the merge recompute makes moot.
 
 ## The bot identity: posting a verdict GitHub can count
 

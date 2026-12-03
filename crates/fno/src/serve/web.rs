@@ -51,6 +51,7 @@ pub(crate) use crate::web_core::{
 pub(crate) use crate::web_core::{print_pane_url, LiveBridge};
 pub(crate) const HQ_PAGE: &str = include_str!("web_hq.html");
 const TRACE_PAGE: &str = include_str!("web_trace.html");
+const TEAM_LOADER: &str = include_str!("web_team_loader.html");
 /// The browser drives nothing, so anything it sends is dropped - but cap it so
 /// a hostile client cannot OOM the bridge with one giant frame.
 const INBOUND_WS_CAP: usize = 64 * 1024;
@@ -643,14 +644,13 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
     // `::1` count, `0.0.0.0`, `::` and a tailscale address do not.
     let writable = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
     println!(
-        "fno mux web ({}): http://{host}:{}/?t={}",
+        "fno mux web ({}): {}",
         if writable {
             "backlog writes on, loopback only"
         } else {
             "read-only"
         },
-        args.port,
-        token
+        crate::web_core::bridge_url(&format!("http://{host}:{}", args.port), "/", "", &token)
     );
     if wide {
         println!(
@@ -725,6 +725,7 @@ fn router(state: AppState) -> Router {
         .route("/hq/answer/{id}", post(hq_answer))
         .route("/hq/mine.json", get(hq_mine))
         .route("/hq/mine/look", post(hq_mine_look))
+        .route("/hq/mine/do", post(hq_mine_do))
         .route("/command", get(command_redirect))
         .route("/command/model.json", get(command_model_redirect))
         .route("/command/answer/{id}", post(command_answer_redirect))
@@ -785,6 +786,10 @@ fn refused(r: &crate::web_invites::Refusal) -> Response {
     )
 }
 
+/// Headers a forwarding proxy adds. Any one marks a request as proxied,
+/// whatever its Host says.
+const PROXY_HEADERS: [&str; 3] = ["x-forwarded-for", "x-forwarded-host", "forwarded"];
+
 /// The facts of one request that the invite decision reads.
 pub(crate) fn caller_of(
     headers: &HeaderMap,
@@ -799,9 +804,7 @@ pub(crate) fn caller_of(
         // A proxy can rewrite Host, but tailscale serve and every common
         // reverse proxy add a forwarding header, so one of those marks the
         // request as proxied whatever Host says.
-        loopback_host: !["x-forwarded-for", "x-forwarded-host", "forwarded"]
-            .iter()
-            .any(|h| headers.contains_key(*h))
+        loopback_host: !PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
             && headers
                 .get(header::HOST)
                 .and_then(|h| h.to_str().ok())
@@ -886,6 +889,13 @@ fn scope_hq_model(
     let Some(waiting) = obj.get_mut("waiting") else {
         return model;
     };
+    // The MINE lane is the operator's own list, never node-scoped content,
+    // so a scoped viewer sees none of it - the same arm that refuses their
+    // board acts on the write doors.
+    if let Some(map) = waiting.as_object_mut() {
+        map.remove("mine");
+        map.remove("mine_error");
+    }
     for key in ["questions", "prs", "next"] {
         let Some(items) = waiting
             .get_mut(key)
@@ -1134,8 +1144,7 @@ pub(crate) fn bind_addr(bind: &str, port: u16) -> String {
 // ---------------------------------------------------------------------------
 
 async fn page() -> impl IntoResponse {
-    let body = PAGE.replacen("<!--fno-nav-->", &nav_fragment(NavPage::Live), 1);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body)
+    html_response(PAGE.replacen("<!--fno-nav-->", &nav_fragment(NavPage::Live), 1))
 }
 
 #[derive(serde::Deserialize)]
@@ -1143,24 +1152,36 @@ struct WsQuery {
     t: Option<String>,
 }
 
-async fn backlog(Query(q): Query<WsQuery>, State(st): State<AppState>) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+async fn backlog(
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if page_token(q.t.as_deref(), &st.token) == PageAuth::Wrong {
         return unauthorized();
     }
-    // The page's write controls exist only when the serving bridge can
-    // write: one string replace, no second page.
+    // The page's write controls exist only when this request could write:
+    // the same guard the act route runs, read per request, so a proxied
+    // viewer sees the reason instead of a control that refuses. The machine
+    // name is what a launch confirm shows.
     let page = house(BACKLOG_PAGE);
-    let page = if st.writable {
-        page.replacen("<body>", "<body data-writable=\"true\">", 1)
-    } else {
-        page
+    let body = match write_guard(&headers, st.writable) {
+        Ok(()) => format!(
+            "<body data-writable=\"true\" data-machine=\"{}\">",
+            super::web_agent::xml_escape(&crate::agents_view::demo_hostname())
+        ),
+        Err((_, why)) => format!(
+            "<body data-write-off=\"{}\">",
+            super::web_agent::xml_escape(&why)
+        ),
     };
+    let page = page.replacen("<body>", &body, 1);
     html_response(with_nav(&page, NavPage::Backlog))
 }
 
 /// `GET /hq`: the HQ page; it reads `/hq/model.json`.
 async fn hq(Query(q): Query<WsQuery>, State(st): State<AppState>) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+    if page_token(q.t.as_deref(), &st.token) == PageAuth::Wrong {
         return unauthorized();
     }
     html_response(with_nav(&house(HQ_PAGE), NavPage::Hq))
@@ -1203,7 +1224,7 @@ struct TraceQuery {
 
 /// `GET /trace`: the trace page for one node; it reads `/trace/model.json`.
 async fn trace(Query(q): Query<TraceQuery>, State(st): State<AppState>) -> Response {
-    if !token_ok(q.t.as_deref(), &st.token) {
+    if page_token(q.t.as_deref(), &st.token) == PageAuth::Wrong {
         return unauthorized();
     }
     html_response(with_nav(&house(TRACE_PAGE), NavPage::Hq))
@@ -1247,11 +1268,17 @@ async fn trace_model(
     }
 }
 
+/// Every served page refuses to be framed (so a leaked URL cannot be laid
+/// under another site's click) and sends no referrer (so the token in its
+/// URL never leaves in a link click).
 fn html_response(body: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
         ],
         body,
     )
@@ -1264,10 +1291,16 @@ async fn team(
     Extension(grants): Extension<Grants>,
     headers: HeaderMap,
 ) -> Response {
-    let authorized = token_ok(q.t.as_deref(), &st.token);
+    // The rundown is a private file, not a shell: with no token in the
+    // request the loader fetches it with the tab's token and writes it in.
+    match page_token(q.t.as_deref(), &st.token) {
+        PageAuth::Wrong => return unauthorized(),
+        PageAuth::Absent => return html_response(with_nav(TEAM_LOADER, NavPage::Team)),
+        PageAuth::Valid => {}
+    }
     // The chart is org-wide: refuse a scoped viewer before any marker write,
     // so their visit never triggers a render they cannot read.
-    if authorized && read_scope(&headers, &st, &grants).is_scoped() {
+    if read_scope(&headers, &st, &grants).is_scoped() {
         return plain_status(
             StatusCode::FORBIDDEN,
             "scoped invites read a node-scoped fold; the rundown chart is machine-wide",
@@ -1279,16 +1312,14 @@ async fn team(
     // An unfaithful root is never written through: the republish would pass
     // the fallback as `--out` and overwrite the global page with this
     // project's org data.
-    if st.rundown_republish && team_needs_republish(authorized, modified, SystemTime::now()) {
+    if st.rundown_republish && team_needs_republish(modified, SystemTime::now()) {
         start_team_republish(&st.rundown_html);
     }
     // Option A (ruling recorded on the node): the daemon arm renders only
     // after a viewer was served the page, so an authorized serve stamps
     // the sibling marker the arm reads. Best effort: a failed stamp just
     // means the arm's next render waits for another serve.
-    if authorized {
-        let _ = std::fs::write(served_marker(&st.rundown_html), b"");
-    }
+    let _ = std::fs::write(served_marker(&st.rundown_html), b"");
     let notice = if st.rundown_republish {
         "fno agent hq chart rundown (a render has started; reload in about a minute)"
     } else {
@@ -1463,16 +1494,17 @@ async fn hq_decisions(
 
 async fn refresh_hq(st: AppState) {
     let inputs = model_inputs(&st).await;
-    let (fleet, questions) = tokio::join!(
+    let (fleet, questions, mine) = tokio::join!(
         crate::client::org_seats::read_fleet(),
-        crate::needs_overlay::questions_now()
+        crate::needs_overlay::questions_now(),
+        crate::needs_overlay::mine_now()
     );
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     let agents = layout_agents(&st.snap).unwrap_or_default();
     st.hq
         .board()
         .await
-        .record(fleet, questions, &inputs, measured_at, &agents);
+        .record(fleet, questions, mine, &inputs, measured_at, &agents);
 }
 
 /// `GET /backlog/model.json`: the whole board as JSON behind the token.
@@ -1614,35 +1646,31 @@ fn names_loopback(authority: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The ruling's write guards, in order: the bridge must be bound to
-/// loopback, the request's Host must name loopback (DNS-rebinding guard),
-/// and the Origin header, when the browser sent one, must be an http URL
-/// on loopback (cross-site guard; the value `null` included). Host must
-/// always pass; Origin only when sent.
+/// The write guards, in order. Board acts are owner-local: the bridge must
+/// be bound to loopback, no proxy or tailnet identity header may be present
+/// (tailscale serve keeps a loopback Host, so Host alone cannot tell), the
+/// Host must name loopback (DNS-rebinding guard), and a sent Origin must be
+/// this very page (cross-site and cross-port guard; `null` included).
 fn write_guard(headers: &HeaderMap, writable: bool) -> Result<(), (StatusCode, String)> {
+    let deny = |why: &str| Err((StatusCode::FORBIDDEN, why.to_string()));
     if !writable {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "the bridge is read-only: it is not bound to loopback".into(),
-        ));
+        return deny("the bridge is read-only: it is not bound to loopback");
     }
-    let host = headers
+    if caller_of(headers, writable).login.is_some()
+        || PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
+    {
+        return deny("write refused: this request came through a proxy; board acts run only on the machine that serves the board");
+    }
+    let Some(host) = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .filter(|h| names_loopback(h));
-    if host.is_none() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "write refused: Host does not name loopback".into(),
-        ));
-    }
+        .filter(|h| names_loopback(h))
+    else {
+        return deny("write refused: Host does not name loopback");
+    };
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
-        let ok = origin.strip_prefix("http://").is_some_and(names_loopback);
-        if !ok {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "write refused: Origin does not name loopback".into(),
-            ));
+        if origin.strip_prefix("http://") != Some(host) {
+            return deny("write refused: Origin is not this page");
         }
     }
     Ok(())
@@ -1759,22 +1787,35 @@ fn plan_act(inputs: &backlog_model::Inputs, act: &Act) -> Result<Planned, (Statu
 }
 
 /// The effect half of `POST /backlog/act`: a planned command argv runs through
-/// the shared shell-out; a launch runs the mux's own dispatch door and
-/// carries its notice back. The launch arm's ok fact is `true`: the door
-/// reports refusals through its notice text.
-async fn run_planned(_st: &AppState, id: &str, planned: Planned) -> (bool, String) {
-    match planned {
-        Planned::Command(argv) => crate::backlog_write::run_command(&argv, None).await,
-        Planned::Dispatch { plan } => {
-            let notice = crate::server::agent_launch::run_dispatch_one(Some(id), None, plan).await;
-            (true, notice)
+/// the shared shell-out; a launch runs the mux's own dispatch door. The 200
+/// body is `ok` and the notice, plus `state` and `name` for a launch: `ok` is
+/// true only when a worker was born, and an unknown outcome never retries.
+async fn run_planned(_st: &AppState, id: &str, planned: Planned) -> serde_json::Value {
+    use crate::dispatch_launch::{DispatchKind, LaunchOutcome};
+    let plan = match planned {
+        Planned::Command(argv) => {
+            let (ok, notice) = crate::backlog_write::run_command(&argv, None).await;
+            return serde_json::json!({ "ok": ok, "notice": notice });
         }
-    }
-}
-
-/// The 200 body: the command's exit fact and its own last line.
-fn act_response(ok: bool, notice: &str) -> Response {
-    json_response(&serde_json::json!({ "ok": ok, "notice": notice }))
+        Planned::Dispatch { plan } => plan,
+    };
+    let kind = if plan {
+        DispatchKind::Plan
+    } else {
+        DispatchKind::Target
+    };
+    let report = crate::server::agent_launch::run_dispatch_one(Some(id), None, kind).await;
+    let (state, name) = match &report.outcome {
+        LaunchOutcome::Launched { name, .. } => ("launched", Some(name.as_str())),
+        LaunchOutcome::Refused(_) => ("refused", None),
+        LaunchOutcome::Unknown(_) => ("unknown", None),
+    };
+    serde_json::json!({
+        "ok": state == "launched",
+        "state": state,
+        "name": name.filter(|n| !n.is_empty()),
+        "notice": report.notice,
+    })
 }
 
 /// `POST /backlog/act?t=<token>`: guards, then the pure plan, then the
@@ -1783,7 +1824,6 @@ fn act_response(ok: bool, notice: &str) -> Response {
 async fn backlog_act(
     Query(q): Query<WsQuery>,
     State(st): State<AppState>,
-    Extension(grants): Extension<Grants>,
     headers: HeaderMap,
     Json(body): Json<Act>,
 ) -> Response {
@@ -1793,24 +1833,13 @@ async fn backlog_act(
     if !token_ok(q.t.as_deref(), &st.token) {
         return unauthorized();
     }
-    // write_guard reads Host and Origin, both of which tailscale serve
-    // rewrites or omits for a proxied caller, so it does not see the
-    // invite: an act on any node would undo the read scoping. A scoped
-    // viewer acts from their CLI session, never this bridge.
-    if read_scope(&headers, &st, &grants).is_scoped() {
-        return plain_status(
-            StatusCode::FORBIDDEN,
-            "scoped invites read a node-scoped fold; board acts run from the local machine",
-        );
-    }
     let id = body.id().to_string();
     let inputs = model_inputs(&st).await;
     let planned = match plan_act(&inputs, &body) {
         Ok(p) => p,
         Err((code, msg)) => return plain_status(code, &msg),
     };
-    let (ok, notice) = run_planned(&st, &id, planned).await;
-    act_response(ok, &notice)
+    json_response(&run_planned(&st, &id, planned).await)
 }
 
 /// `POST /ui/click`: one click or tap a served page reports, as the control's
@@ -1938,6 +1967,101 @@ async fn hq_answer(
     }
 }
 
+/// `POST /hq/mine/do`: one MINE lane mutation (done, drop or add) from the
+/// page, the same guarded-subprocess shape as the answer door - the browser
+/// byte never touches the mux socket, and the CLI stays the one writer.
+/// `done` and `drop` address a row the page already shows (`MineItem.n`), so
+/// an index the cache does not hold is refused, never guessed; `add` carries
+/// the text. The invite resolves on the row's node chain exactly as an
+/// answer's does.
+#[derive(serde::Deserialize)]
+struct MineDoBody {
+    action: String,
+    n: Option<usize>,
+    text: Option<String>,
+}
+
+async fn hq_mine_do(
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<MineDoBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if !st.writable {
+        return plain_status(
+            StatusCode::FORBIDDEN,
+            "the bridge is read-only: it is not bound to loopback",
+        );
+    }
+    if !token_ok(q.t.as_deref(), &st.token) {
+        return unauthorized();
+    }
+    if let Err(msg) = crate::web_answer::same_origin(&headers) {
+        return plain_status(StatusCode::FORBIDDEN, msg);
+    }
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(_) => return plain_status(
+            StatusCode::BAD_REQUEST,
+            "the body is JSON: action done|drop|add, an index n for done and drop, or text for add",
+        ),
+    };
+    let (mutation, node) = match body.action.as_str() {
+        "done" | "drop" => {
+            let Some(n) = body.n else {
+                return plain_status(
+                    StatusCode::BAD_REQUEST,
+                    "done and drop carry the row index n",
+                );
+            };
+            // The page only offers a row it already holds, so the cache
+            // answers the index. A question the cache has not seen yet takes
+            // one fold read; the lane takes none - a blind write against a
+            // row the page never rendered is refused.
+            let node = match st.hq.mine_node(n).await {
+                Some(node) => node,
+                None => return plain_status(StatusCode::NOT_FOUND, "no such mine row"),
+            };
+            let mutation = if body.action == "done" {
+                crate::needs_overlay::MineMutation::Toggle(n)
+            } else {
+                crate::needs_overlay::MineMutation::Drop(n)
+            };
+            (mutation, node)
+        }
+        "add" => {
+            let text = match body.text.as_deref().map(str::trim) {
+                Some(t) if !t.is_empty() => t.to_string(),
+                _ => return plain_status(StatusCode::BAD_REQUEST, "add carries text"),
+            };
+            (crate::needs_overlay::MineMutation::Add(text), None)
+        }
+        _ => return plain_status(StatusCode::BAD_REQUEST, "action is done, drop or add"),
+    };
+    let inputs = model_inputs(&st).await;
+    let chain = crate::web_answer::chain_of(&inputs.rows, node.as_deref());
+    // Read again after the last wait: the gate's read predates the body.
+    let grants = st.invites.read();
+    // mine_mutate names no person (the CLI stamps its own), so the decision
+    // here only gates: an Editor on the row's chain passes, anyone else
+    // reads the refusal.
+    if let Err(r) = crate::web_invites::decide(
+        &caller_of(&headers, st.writable),
+        grants.list(),
+        Some(&chain),
+        crate::web_invites::Role::Editor,
+    ) {
+        return refused(&r);
+    }
+    match crate::needs_overlay::mine_mutate(mutation).await {
+        Ok(()) => {
+            tokio::spawn(refresh_hq(st.clone()));
+            json_response(&serde_json::json!({ "recorded": true }))
+        }
+        Err(msg) => plain_status(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+    }
+}
+
 /// The gathered inputs, cached under [`backlog_model::REGATHER_AFTER`] while
 /// the store version holds; the lock is held for the whole call so one
 /// gather runs at a time. A gather with a failed source read is returned
@@ -2017,6 +2141,24 @@ fn token_ok(supplied: Option<&str>, expected: &str) -> bool {
     supplied.is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
 }
 
+/// A page route's token reading. The page shells hold no data, so a request
+/// with no token gets the shell and the nav script supplies the tab's token
+/// to the data routes. A wrong token (a stale bookmark) still fails loudly.
+#[derive(Debug, PartialEq)]
+enum PageAuth {
+    Absent,
+    Valid,
+    Wrong,
+}
+
+fn page_token(supplied: Option<&str>, expected: &str) -> PageAuth {
+    match supplied {
+        None | Some("") => PageAuth::Absent,
+        t if token_ok(t, expected) => PageAuth::Valid,
+        Some(_) => PageAuth::Wrong,
+    }
+}
+
 /// Republish-on-read: a render costs about a minute, so the bridge serves the
 /// current file at once and starts ONE background render when the page is
 /// stale. `team()` checks; this spawns through the fleet admission gate.
@@ -2024,13 +2166,10 @@ const TEAM_REPUBLISH_AFTER: Duration = Duration::from_secs(300);
 const TEAM_REPUBLISH_TIMEOUT: Duration = Duration::from_secs(300);
 static TEAM_REPUBLISHING: AtomicBool = AtomicBool::new(false);
 
-/// Pure staleness verdict: unauthorized reads start nothing, a missing file
+/// Pure staleness verdict, read only after a valid token: a missing file
 /// is maximally stale, a future mtime reads as fresh, and anything older
 /// than the threshold needs a render.
-fn team_needs_republish(authorized: bool, modified: Option<SystemTime>, now: SystemTime) -> bool {
-    if !authorized {
-        return false;
-    }
+fn team_needs_republish(modified: Option<SystemTime>, now: SystemTime) -> bool {
     match modified {
         None => true,
         Some(m) if m > now => false,
@@ -2114,6 +2253,47 @@ fn start_team_republish(out: &Path) {
     });
 }
 
+/// The nav script. It runs before every page script, takes the token from
+/// `#t=` (printed URLs) or `?t=` (old bookmarks) into this tab's
+/// sessionStorage, and strips it from the address bar, so no link a user can
+/// copy carries it. Page scripts read it through `fnoToken()`. A same-origin
+/// new tab opens with an opener so the browser copies the tab's storage into
+/// it, then drops the opener: a `#t=` URL there would land in history.
+const NAV_JS: &str = r##"(function(){var nav=document.querySelector("nav.fno-nav");if(!nav)return;
+var p=location.pathname,base;
+if(nav.dataset.current==="live"){base=p.endsWith("/")?p:p+"/";}
+else{base=p.slice(0,p.lastIndexOf("/")+1);}
+nav.dataset.base=base;
+function fnoTakeToken(href, stored) {
+  var u = new URL(href), h = new URLSearchParams(u.hash.slice(1));
+  var token = h.get('t') || u.searchParams.get('t') || stored || "";
+  if (u.searchParams.has("t")) u.searchParams.delete("t");
+  if (h.has("t")) { h.delete("t"); u.hash = h.toString(); }
+  var clean = u.href;
+  if (clean.endsWith("#")) clean = clean.slice(0, -1);
+  return { token: token, clean: clean };
+}
+var key="fno.t:"+base,stored="";
+try{stored=sessionStorage.getItem(key)||"";}catch(e){/* quiet-ok: a blocked store keeps the token for this load only */}
+var got=fnoTakeToken(location.href,stored),token=got.token;
+if(token){try{sessionStorage.setItem(key,token);}catch(e){/* quiet-ok: same */}}
+if(got.clean!==location.href)history.replaceState(history.state,"",got.clean);
+window.fnoToken=function(){return token;};
+window.fnoTokenRejected=function(){token="";try{sessionStorage.removeItem(key);}catch(e){/* quiet-ok: nothing stored */}};
+window.fnoOpen=function(a){
+var go=function(e){
+if(e.type==="auxclick"&&e.button!==1)return;
+var u;try{u=new URL(a.href);}catch(x){return;}
+if(u.origin!==location.origin||!token)return;
+if(e.type==="click"&&a.target!=="_blank"&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey)return;
+e.preventDefault();
+var w=window.open(u.href,"_blank");if(w)w.opener=null;};
+a.addEventListener("click",go);a.addEventListener("auxclick",go);};
+var pj=new URLSearchParams(location.search).get('project');
+nav.querySelectorAll("a").forEach(function(a){var page=a.dataset.page;
+a.href=base+(page==="live"?"":page)+(pj?"?project="+encodeURIComponent(pj):"");
+window.fnoOpen(a);});})();"##;
+
 /// One sticky nav shared by the live, backlog and team pages. Links are
 /// computed in the browser from `location.pathname`, so any mount prefix
 /// works, and no prefix works too.
@@ -2153,17 +2333,7 @@ fn nav_fragment(current: NavPage) -> String {
          min-height:30px;padding:0 4px;border-bottom:2px solid transparent}}\
          nav.fno-nav a[aria-current=\"page\"]{{color:#fff;border-bottom-color:#c99b45}}\
          nav.fno-nav a:hover{{color:#fff}}{controls}</style>\
-         {}{}{}{}\
-         <script>(function(){{var nav=document.querySelector(\"nav.fno-nav\");if(!nav)return;\
-         var p=location.pathname,base;\
-         if(nav.dataset.current===\"live\"){{base=p.endsWith(\"/\")?p:p+\"/\";}}\
-         else{{base=p.slice(0,p.lastIndexOf(\"/\")+1);}}\
-         nav.dataset.base=base;\
-         var q=new URLSearchParams(location.search),t=q.get(\"t\")||\"\",pj=q.get(\"project\");\
-         nav.querySelectorAll(\"a\").forEach(function(a){{\
-         var page=a.dataset.page;\
-         a.href=base+(page===\"live\"?\"\":page)+\"?t=\"+encodeURIComponent(t)\
-         +(pj?\"&project=\"+encodeURIComponent(pj):\"\");}});}})();</script></nav>",
+         {}{}{}{}<script>{NAV_JS}</script></nav>",
         name(current),
         link(NavPage::Live),
         link(NavPage::Backlog),
@@ -2427,6 +2597,10 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 #[path = "web_invite_tests.rs"]
 mod invite_tests;
+
+#[cfg(test)]
+#[path = "web_token_tests.rs"]
+mod token_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3205,10 +3379,21 @@ eq(snap.hidden.total, 3, "snapshot cards compute the total");
 eq(snap.hidden.deferred, 1, "snapshot deferred bucket");
 eq(snap.hidden.roadmap, 1, "the roadmap kind buckets first");
 eq(snap.cards.length, 3, "the snapshot reveal lists the off-board cards");
-console.log("backlog page helpers: 18 cases ok");
+// The nav's token handoff: #t= beats ?t= beats the stored token, and the
+// clean URL drops only t.
+const tk = (href, stored) => JSON.stringify(fnoTakeToken(href, stored));
+eq(tk("http://h/backlog?project=p#t=abc&k=z", ""), JSON.stringify({token: "abc", clean: "http://h/backlog?project=p#k=z"}), "fragment token, other keys kept");
+eq(tk("http://h/backlog?t=abc&project=p&node=x-1", ""), JSON.stringify({token: "abc", clean: "http://h/backlog?project=p&node=x-1"}), "old bookmark query token");
+eq(tk("http://h/?pane=3#t=tok", ""), JSON.stringify({token: "tok", clean: "http://h/?pane=3"}), "empty fragment dropped");
+eq(tk("http://h/hq#t=new", "old"), JSON.stringify({token: "new", clean: "http://h/hq"}), "a new printed URL replaces a stale stored token");
+eq(tk("http://h/hq?t=q#t=f", ""), JSON.stringify({token: "f", clean: "http://h/hq"}), "fragment beats query");
+eq(tk("http://h/backlog?project=p", "old"), JSON.stringify({token: "old", clean: "http://h/backlog?project=p"}), "reload reads the stored token");
+eq(tk("http://h/hq", ""), JSON.stringify({token: "", clean: "http://h/hq"}), "no token anywhere");
+console.log("backlog page helpers: 25 cases ok");
 "#;
         let src = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            lift_js_fn(NAV_JS, "fnoTakeToken"),
             lift_js_fn(BACKLOG_PAGE, "cellHead"),
             lift_js_fn(BACKLOG_PAGE, "laneTotal"),
             lift_js_fn(BACKLOG_PAGE, "mergeBoard"),
@@ -3238,7 +3423,7 @@ console.log("backlog page helpers: 18 cases ok");
                 // The end-of-harness marker is the whole verdict.
                 let stdout = String::from_utf8_lossy(&o.stdout);
                 assert!(
-                    stdout.contains("backlog page helpers: 18 cases ok"),
+                    stdout.contains("backlog page helpers: 25 cases ok"),
                     "the shipped backlog helpers did not clear every case:\n{}{}",
                     stdout,
                     String::from_utf8_lossy(&o.stderr)
@@ -3261,8 +3446,7 @@ console.log("backlog page helpers: 18 cases ok");
             assert!(frag.contains(&format!(
                 "<a data-page=\"{name}\" aria-current=\"page\" href=\"#\">{name}</a>"
             )));
-            assert!(frag.contains("encodeURIComponent(t)"));
-            assert!(frag.contains("encodeURIComponent(pj)"));
+            assert!(frag.contains(&format!("<script>{NAV_JS}</script>")));
         }
 
         let out = with_nav(
@@ -3325,23 +3509,21 @@ console.log("backlog page helpers: 18 cases ok");
     #[test]
     fn team_republish_truth_table() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        // Unauthorized never starts a render.
-        assert!(!team_needs_republish(false, None, now));
         // A missing file is maximally stale.
-        assert!(team_needs_republish(true, None, now));
+        assert!(team_needs_republish(None, now));
         // Fresh, and a future mtime, read as fresh.
         let fresh = now.checked_sub(Duration::from_secs(10)).unwrap();
-        assert!(!team_needs_republish(true, Some(fresh), now));
+        assert!(!team_needs_republish(Some(fresh), now));
         let future = now.checked_add(Duration::from_secs(10)).unwrap();
-        assert!(!team_needs_republish(true, Some(future), now));
+        assert!(!team_needs_republish(Some(future), now));
         // Older than the threshold needs a render.
         let stale = now
             .checked_sub(TEAM_REPUBLISH_AFTER + Duration::from_secs(1))
             .unwrap();
-        assert!(team_needs_republish(true, Some(stale), now));
+        assert!(team_needs_republish(Some(stale), now));
         // Exactly at the threshold is still fresh ("older than" is strict).
         let boundary = now.checked_sub(TEAM_REPUBLISH_AFTER).unwrap();
-        assert!(!team_needs_republish(true, Some(boundary), now));
+        assert!(!team_needs_republish(Some(boundary), now));
         // The served marker names a page sibling by this exact shape, and
         // the authorized serve stamps it: drift on either side stands the
         // daemon arm down forever (the feature fails silent in production,
@@ -3377,7 +3559,7 @@ console.log("backlog page helpers: 18 cases ok");
         let none = backlog_model::Inputs::default();
         hq.board()
             .await
-            .record(Ok(fleet), Err("x".into()), &none, 1, &[]);
+            .record(Ok(fleet), Err("x".into()), None, &none, 1, &[]);
         hq.first.set(()).unwrap();
         let state = AppState {
             tx,
@@ -3426,7 +3608,7 @@ console.log("backlog page helpers: 18 cases ok");
         assert!(reply.contains("\"host\":\"u\""), "{reply}");
         assert!(reply.contains("\"questions_error\":\"x\""), "{reply}");
         assert!(ask("/hq/decisions.json").await.starts_with("HTTP/1.1 401"));
-        assert!(ask("/hq").await.starts_with("HTTP/1.1 401"));
+        assert!(ask("/hq?t=wrong").await.starts_with("HTTP/1.1 401"));
         let reply = ask("/hq?t=right").await;
         assert!(reply.contains("data-current=\"hq\""), "{reply}");
         let reply = ask("/fleet?t=right").await;
@@ -3449,7 +3631,7 @@ console.log("backlog page helpers: 18 cases ok");
         let none = backlog_model::Inputs::default();
         hq.board()
             .await
-            .record(Ok(fleet), Err("x".into()), &none, 1, &[]);
+            .record(Ok(fleet), Err("x".into()), None, &none, 1, &[]);
         hq.first.set(()).unwrap();
         let state = AppState {
             tx,
@@ -3479,7 +3661,9 @@ console.log("backlog page helpers: 18 cases ok");
             reply
         };
         assert!(
-            ask("/fno/backlog").await.starts_with("HTTP/1.1 401"),
+            ask("/fno/backlog?t=wrong")
+                .await
+                .starts_with("HTTP/1.1 401"),
             "the prefix reaches the auth wall"
         );
         let reply = ask("/fno/backlog?t=right").await;
@@ -3683,38 +3867,51 @@ console.log("backlog page helpers: 18 cases ok");
         }
     }
 
-    // The ruling's guard order: loopback bind, loopback Host, loopback
-    // Origin when sent. The token gate sits after these in the handler.
+    // Writes are owner-local: loopback bind, no proxy or tailnet identity
+    // header, loopback Host, and a sent Origin equal to this page. The token
+    // gate sits after these in the handler.
     #[test]
-    fn write_guard_refuses_in_ruling_order() {
-        use axum::http::{header, HeaderMap};
-        let mut h = HeaderMap::new();
-        // AC6-ERR: a non-loopback bind is read-only, every request refused.
-        let err = write_guard(&h, false).unwrap_err();
-        assert_eq!(err.0, StatusCode::FORBIDDEN);
-        assert_eq!(
-            err.1,
-            "the bridge is read-only: it is not bound to loopback"
+    fn write_guard_direct_loopback_only() {
+        let (ro, host, origin) = (
+            "the bridge is read-only: it is not bound to loopback",
+            "write refused: Host does not name loopback",
+            "write refused: Origin is not this page",
         );
-        // Host must always name loopback.
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Host does not name loopback");
-        h.insert(header::HOST, "evil.example:8722".parse().unwrap());
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Host does not name loopback");
-        h.insert(header::HOST, "127.0.0.1:8722".parse().unwrap());
-        assert!(write_guard(&h, true).is_ok(), "no Origin header: pass");
-        // AC5-ERR: an Origin that names another site is refused; `null` too.
-        h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Origin does not name loopback");
-        h.insert(header::ORIGIN, "null".parse().unwrap());
-        let err = write_guard(&h, true).unwrap_err();
-        assert_eq!(err.1, "write refused: Origin does not name loopback");
-        h.insert(header::ORIGIN, "http://127.0.0.1:8722".parse().unwrap());
-        assert!(write_guard(&h, true).is_ok());
-        h.insert(header::ORIGIN, "http://localhost:8722".parse().unwrap());
-        assert!(write_guard(&h, true).is_ok());
+        let proxy = "write refused: this request came through a proxy; board acts run only on the machine that serves the board";
+        let l = ("host", "127.0.0.1:8722");
+        let cases: [(bool, &[(&str, &str)], Option<&str>); 13] = [
+            (false, &[l], Some(ro)),
+            (true, &[], Some(host)),
+            (true, &[("host", "evil.example:8722")], Some(host)),
+            (true, &[l], None),
+            (true, &[l, ("origin", "http://127.0.0.1:8722")], None),
+            (
+                true,
+                &[l, ("origin", "http://localhost:8722")],
+                Some(origin),
+            ),
+            (
+                true,
+                &[l, ("origin", "http://127.0.0.1:9999")],
+                Some(origin),
+            ),
+            (true, &[l, ("origin", "https://evil.example")], Some(origin)),
+            (true, &[l, ("origin", "null")], Some(origin)),
+            (true, &[l, ("x-forwarded-for", "100.64.0.9")], Some(proxy)),
+            (true, &[l, ("x-forwarded-host", "m.ts.net")], Some(proxy)),
+            (true, &[l, ("forwarded", "for=100.64.0.9")], Some(proxy)),
+            (true, &[l, ("tailscale-user-login", "a@b.c")], Some(proxy)),
+        ];
+        for (writable, sent, want) in cases {
+            let mut h = HeaderMap::new();
+            for (k, v) in sent {
+                let name = axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap();
+                h.insert(name, v.parse().unwrap());
+            }
+            let got = write_guard(&h, writable);
+            assert_eq!(got.as_ref().err().map(|e| e.1.as_str()), want, "{sent:?}");
+            assert!(got.err().is_none_or(|e| e.0 == StatusCode::FORBIDDEN));
+        }
     }
 
     // AC4, AC9, AC10, and the 503/404/400 map of the pure half.
@@ -3855,6 +4052,145 @@ console.log("backlog page helpers: 18 cases ok");
         assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
         assert!(reply.contains("read-only"), "{reply}");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn hq_mine_do_refuses_without_token() {
+        let post = |addr: std::net::SocketAddr,
+                    extra: &str,
+                    door_path: &str,
+                    body: &'static [u8]| {
+            let head = format!(
+                "POST {door_path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                addr.port(),
+                body.len()
+            );
+            async move { raw_request(addr, &head, body).await }
+        };
+        let body = br#"{"action":"done","n":3}"#;
+        let mut st = answer_state(true, None);
+        st.hq.first.set(()).unwrap();
+        let inputs = seed_model(&mut st, vec![]).await;
+        let mine = vec![crate::needs_overlay::MineItem {
+            n: 3,
+            text: "the row".into(),
+            done: false,
+            node: None,
+        }];
+        st.hq.board().await.record(
+            Ok(serde_json::json!({"machines": []})),
+            Err("the test seeds no questions".into()),
+            Some(mine),
+            &inputs,
+            0,
+            &[],
+        );
+        let (addr, door_server) = serve_state(st).await;
+        let reply = post(addr, "", "/hq/mine/do", body).await;
+        assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+        let reply = post(addr, "", "/hq/mine/do?t=wrong", body).await;
+        assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+        let reply = post(
+            addr,
+            "Origin: https://evil.example\r\n",
+            "/hq/mine/do?t=right",
+            body,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(reply.contains("Origin does not match Host"), "{reply}");
+        let reply = post(
+            addr,
+            "",
+            "/hq/mine/do?t=right",
+            br#"{"action":"purge","n":3}"#,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(reply.contains("action is done, drop or add"), "{reply}");
+        let reply = post(addr, "", "/hq/mine/do?t=right", br#"{"action":"done"}"#).await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(reply.contains("carry the row index n"), "{reply}");
+        let reply = post(addr, "", "/hq/mine/do?t=right", br#"{"action":"add"}"#).await;
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(reply.contains("add carries text"), "{reply}");
+        let reply = post(
+            addr,
+            "",
+            "/hq/mine/do?t=right",
+            br#"{"action":"done","n":9}"#,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+        assert!(reply.contains("no such mine row"), "{reply}");
+        door_server.abort();
+        let (addr, door_server) = serve_state(answer_state(false, None)).await;
+        let reply = post(addr, "", "/hq/mine/do?t=right", body).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(reply.contains("read-only"), "{reply}");
+        door_server.abort();
+    }
+
+    #[tokio::test]
+    async fn hq_mine_do_runs_mine_mutate_through_stub() {
+        let post = |addr: std::net::SocketAddr,
+                    extra: &str,
+                    door_path: &str,
+                    body: &'static [u8]| {
+            let head = format!(
+                "POST {door_path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                addr.port(),
+                body.len()
+            );
+            async move { raw_request(addr, &head, body).await }
+        };
+        let stub_log = std::env::temp_dir().join("fno-hq-mine-do-stub-log");
+        let stub = std::env::temp_dir().join("fno-hq-mine-do-stub.sh");
+        std::fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_file(&stub_log);
+        let mut st = answer_state(true, None);
+        st.hq.first.set(()).unwrap();
+        let inputs = seed_model(&mut st, vec![]).await;
+        let mine = vec![crate::needs_overlay::MineItem {
+            n: 3,
+            text: "the row".into(),
+            done: false,
+            node: None,
+        }];
+        st.hq.board().await.record(
+            Ok(serde_json::json!({"machines": []})),
+            Err("the test seeds no questions".into()),
+            Some(mine),
+            &inputs,
+            0,
+            &[],
+        );
+        std::env::set_var("FNO_BIN", &stub);
+        let (addr, door_server) = serve_state(st).await;
+        let reply = post(
+            addr,
+            "",
+            "/hq/mine/do?t=right",
+            br#"{"action":"done","n":3}"#,
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.contains("recorded"), "{reply}");
+        let called = std::fs::read_to_string(&stub_log).unwrap_or_default();
+        assert!(
+            called.contains("inbox outstanding mine do done 3"),
+            "the door runs the CLI: {called}"
+        );
+        std::env::remove_var("FNO_BIN");
+        let _ = std::fs::remove_file(&stub);
+        let _ = std::fs::remove_file(&stub_log);
+        door_server.abort();
     }
 
     // The read-side route table for a scoped viewer: board reads carry only
@@ -4034,6 +4370,12 @@ console.log("backlog page helpers: 18 cases ok");
                 ]}
             ]})),
             Err("the test seeds no questions".into()),
+            Some(vec![crate::needs_overlay::MineItem {
+                n: 5,
+                text: "private row".into(),
+                done: false,
+                node: None,
+            }]),
             &inputs,
             0,
             &[],
@@ -4058,6 +4400,10 @@ console.log("backlog page helpers: 18 cases ok");
             reply.contains("\"x-oth\""),
             "star invite reads whole: {reply}"
         );
+        assert!(
+            reply.contains("private row"),
+            "the star invite reads the operator lane whole: {reply}"
+        );
         let reply = get(addr, "ann@example.com").await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         let body = reply.split("\r\n\r\n").nth(1).unwrap_or_default();
@@ -4069,6 +4415,10 @@ console.log("backlog page helpers: 18 cases ok");
         );
         assert!(reply.contains("\"x-hq1\""), "{reply}");
         assert!(!reply.contains("\"x-oth\""), "{reply}");
+        assert!(
+            !reply.contains("private row"),
+            "a scoped viewer reads none of the operator lane: {reply}"
+        );
         server.abort();
     }
 
@@ -4194,14 +4544,40 @@ console.log("backlog page helpers: 18 cases ok");
         let server = tokio::spawn(async move {
             axum::serve(listener, router(router_state)).await.unwrap();
         });
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        stream
-            .write_all(b"GET /backlog?t=right HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply).await.unwrap();
-        assert!(reply.contains("data-writable=\"true\""), "{reply}");
+        // Writability is read per request: a direct local request writes and
+        // names the machine; a proxied one, or a foreign Host, says why not.
+        // Every page refuses framing and sends no referrer.
+        for (extra, writable, off) in [
+            ("Host: 127.0.0.1\r\n", true, ""),
+            (
+                "Host: 127.0.0.1\r\nX-Forwarded-For: 100.64.0.9\r\n",
+                false,
+                "came through a proxy",
+            ),
+            ("Host: x\r\n", false, "Host does not name loopback"),
+        ] {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!("GET /backlog?t=right HTTP/1.1\r\n{extra}Connection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            assert_eq!(
+                reply.contains("data-writable=\"true\" data-machine="),
+                writable,
+                "{extra}"
+            );
+            assert!(reply.contains(off), "{extra}: {reply}");
+            for h in [
+                "frame-ancestors 'none'",
+                "x-frame-options: DENY",
+                "referrer-policy: no-referrer",
+            ] {
+                assert!(
+                    reply.to_ascii_lowercase().contains(&h.to_ascii_lowercase()),
+                    "{h}"
+                );
+            }
+        }
         server.abort();
         // The read-only state: no flag anywhere in the page.
         let ro_state = AppState {

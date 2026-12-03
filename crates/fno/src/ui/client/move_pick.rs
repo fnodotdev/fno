@@ -3,7 +3,7 @@
 //! budget) when a session pin and a folder add joined the tab and pane moves.
 
 use super::server_skew::offer_server_restart;
-use super::wire_version::server_has_workspace_pins;
+use super::wire_version::{server_has_guests, server_has_workspace_pins};
 use super::*;
 
 /// Send the command that destination `idx` of `squads` names. A destination
@@ -92,6 +92,24 @@ pub(super) async fn commit(
                     None => view.set_notice("no pane in that workspace to anchor against".into()),
                 }
             }
+            // (v135) The guest commit: nothing moves. The picked
+            // workspace gains a display reference to this row (keyed by its
+            // reach_key); the row keeps its canonical squad. The version gate
+            // runs at menu build and at execute, so the picker only opens on
+            // a server that parses the command; the arm still refuses a
+            // server that cannot parse it, belt and braces.
+            MoveSrc::Guest { key } => {
+                if !server_has_guests(view.server_proto) {
+                    offer_server_restart(view, "show a row in another workspace");
+                } else {
+                    write_msg(
+                        sock_w,
+                        &ClientMsg::Command(Command::GuestAgent { key, squad: sq }),
+                    )
+                    .await
+                    .map_err(|e| format!("guest send failed: {e}"))?;
+                }
+            }
             // A session moved by hand: the server pins it on the destination.
             MoveSrc::Row {
                 harness,
@@ -134,6 +152,7 @@ impl View {
             MoveSrc::Pane(_) => "move pane to:",
             MoveSrc::Row { .. } => "move session to:",
             MoveSrc::Folder { .. } => "add folder:",
+            MoveSrc::Guest { .. } => "show in:",
         };
         let mut lines = vec![TLine::line(
             TextStyle::Title,
@@ -162,13 +181,18 @@ impl View {
                 (&pad_to(name, W - 5), TextStyle::Item),
             ]));
         }
+        let (word, word9) = if matches!(picker.src, MoveSrc::Guest { .. }) {
+            ("show", "show to")
+        } else {
+            ("move", "move to")
+        };
         lines.push(TLine::line(
             TextStyle::Hint,
-            pad_to(" hjkl/arrows move · enter move here", W),
+            pad_to(&format!(" hjkl/arrows {word} · enter {word} here"), W),
         ));
         lines.push(TLine::line(
             TextStyle::Hint,
-            pad_to(" 1-9 move to first nine · esc/q cancel", W),
+            pad_to(&format!(" 1-9 {word9} first nine · esc/q cancel"), W),
         ));
         lines
     }

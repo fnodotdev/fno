@@ -1090,6 +1090,7 @@ pub(crate) struct View {
     /// The harness catalog read (`fno agent harnesses`), last outcome
     /// wins; `None` until the first launcher open kicks the probe.
     launcher_catalog: Option<agent_launcher::CatalogOutcome>,
+    last_portal: Option<u8>,
     /// A catalog probe is wanted/in flight (the update-probe discipline).
     catalog_want: bool,
     catalog_inflight: bool,
@@ -1142,7 +1143,9 @@ use meter::spawn_meter_sampler;
 
 mod confirm;
 
-pub(crate) use confirm::{remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX};
+pub(crate) use confirm::{
+    arm_tab_close_confirm, remove_dead, ConfirmAction, ConfirmKind, CLEAR_DEAD_MAX,
+};
 
 // The needs overlay's projection + render, moved out of this file (file
 // budget); the feed overlay answers its own question from its own module and
@@ -1304,6 +1307,11 @@ enum MoveSrc {
     Folder {
         squad: u64,
         folders: Vec<String>,
+    },
+    /// (v135) The guest picker's payload: the row's `reach_key()`.
+    /// The picked squad rides the commit; nothing moves.
+    Guest {
+        key: String,
     },
 }
 
@@ -1610,6 +1618,7 @@ impl View {
             launcher_esc: Default::default(),
             launch_attempt: None,
             launcher_catalog: None,
+            last_portal: None,
             // Prefetch at attach: the whole session serves the first list.
             catalog_want: true,
             catalog_inflight: false,
@@ -2359,6 +2368,11 @@ impl View {
             // shared with the navigator's goto so a click and a keyboard jump
             // never diverge on what an agent's action is.
             DisplayRow::Agent(a) => Some(agent_hit(a, self.layout.active_squad)),
+            // (v135) A guest row maps to the SAME canonical pane the
+            // Agent arm reaches: focus for a pane-hosted row, attach for a
+            // paneless one, revival for an exited resumable one. The display
+            // ref adds a second door to the one pane, never a second pane.
+            DisplayRow::Guest(a) => Some(agent_hit(a, self.layout.active_squad)),
             // A `~` header cycles its own view state, exactly like a squad
             // name row: inert to the selector, clickable.
             // The pinned Needs input header has no fold state: a click closes it.
@@ -3044,11 +3058,9 @@ impl View {
     /// operator's. Mirrors the cursor logic in [`View::clamp_sideline_scroll`],
     /// keyed on the focus row instead of the selector.
     fn reveal_focus_row(&mut self) {
-        // A live selector owns the scroll: `clamp_sideline_scroll` already keeps
-        // the actionable cursor on-screen, and stealing that to reveal a focus
-        // band (which a background focus-follows-mouse can move independently of
-        // the cursor) would leave Enter/lifecycle keys acting on a scrolled-off
-        // row. The selector-visibility invariant wins.
+        // A live selector owns the scroll: revealing a focus band (which a
+        // background focus-follows-mouse can move on its own) would leave the
+        // Enter/lifecycle keys on a scrolled-off row. The selector wins.
         if self.selector.is_some() {
             return;
         }
@@ -3576,6 +3588,9 @@ async fn attach_and_run(
         org_board::maybe_kick(&mut view, &org_tx);
         messages_view::maybe_kick(&mut view, &messages_tx);
         bell::maybe_kick(&mut view, &bell_tx);
+        // Busy mode shows the decisions side panel: the gate runs beside
+        // the kick, every frame.
+        bell::apply_busy_gate(&mut view);
         // a queued board write command runs off the UI loop too.
         if let Some(action) = view
             .backlog_board
@@ -3758,7 +3773,7 @@ async fn attach_and_run(
                     }
                     // Frames for pane ids unknown to the current Layout are
                     // ignored (Concurrency: flush-then-re-emit ordering).
-                    let known = view.layout.panes.iter().any(|(id, _)| *id == pane_id);
+                    let known = agent_launcher::shell_box::take_frame(&mut view, pane_id, &frame) || view.layout.panes.iter().any(|(id, _)| *id == pane_id);
                     if known {
                         // (hover affordance) A new frame invalidates the
                         // accepted span and restarts the probe's quiet period
@@ -3862,8 +3877,8 @@ async fn attach_and_run(
                     }
                 }
                 Ok(ServerMsg::Info { .. }) => {} // pre-Attach-only answer; stray here
-                // v4 control-command replies belong to one-shot `fno mux pane`
-                // connections, never an attached client's stream: ignore.
+                Ok(ServerMsg::ShellRun(update)) => { agent_launcher::shell_box::apply(&mut view, update); if let Err(e) = compositor.draw(&view.compose()) { break Err(format!("draw: {e}")); } }
+                // v4 one-shot `fno mux pane` replies, never an attached client's: ignore.
                 Ok(ServerMsg::PaneList { .. }
                     | ServerMsg::PaneText { .. }
                     | ServerMsg::PaneSpawned { .. }

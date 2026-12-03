@@ -21,7 +21,6 @@ crossing	crates/fno-agent/src/backlog/reconcile_cli.rs	let py = crate::scrape::f
 crossing	crates/fno-agent/src/backlog/rundown.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/backlog/select_read.rs	.unwrap_or_else(|_| crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/backlog/wave_ready.rs	let mut cmd = Command::new("fno");
-crossing	crates/fno-agent/src/bin/client.rs	let out = std::process::Command::new(fno_agent::scrape::fno_bin())
 crossing	crates/fno-agent/src/eval/blueprint_judge.rs	return match Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/eval/blueprint_judge.rs	let child = Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/eval/evals/runner.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
@@ -32,6 +31,8 @@ crossing	crates/fno-agent/src/gate/authorized_merge.rs	&crate::scrape::fno_bin()
 crossing	crates/fno-agent/src/gate/authorized_merge/head_probe.rs	read_with(OsStr::new(&crate::scrape::fno_bin()), cwd, pr, READ_BOUND)
 crossing	crates/fno-agent/src/gate/delivery_completion.rs	let fno_bin = crate::loopcheck::loopcheck_fno_bin();
 crossing	crates/fno-agent/src/gate/distress.rs	std::ffi::OsStr::new(&loopcheck_fno_bin()),
+crossing	crates/fno-agent/src/gate/distress_tests.rs	let resolved = loopcheck_fno_bin();
+crossing	crates/fno-agent/src/gate/distress_tests.rs	let declared = loopcheck_fno_bin();
 crossing	crates/fno-agent/src/gate/finalize.rs	let mut command = Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/gate/finalize.rs	let ok = Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/gate/finalize.rs	let ok = Command::new(crate::scrape::fno_bin())
@@ -95,6 +96,8 @@ crossing	crates/fno-agent/src/runtime/resume_wake.rs	std::process::Command::new(
 crossing	crates/fno-agent/src/runtime/schedule_fire.rs	crate::scrape::fno_bin().to_string_lossy().into_owned(),
 crossing	crates/fno-agent/src/runtime/scrape.rs	pub fn fno_bin() -> std::ffi::OsString {
 crossing	crates/fno-agent/src/runtime/scrape.rs	let bin = fno_bin();
+crossing	crates/fno-agent/src/runtime/scrape_tests.rs	let resolved = fno_bin();
+crossing	crates/fno-agent/src/runtime/scrape_tests.rs	let declared_resolved = fno_bin();
 crossing	crates/fno-agent/src/runtime/scratch.rs	let out = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/watchdog/apply.rs	let mut command = Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/watchdog/outage.rs	let mut command = std::process::Command::new(crate::scrape::fno_bin());
@@ -116,6 +119,7 @@ crossing	crates/fno-agent/src/spawn/route_slot.rs	let mut cmd = std::process::Co
 crossing	crates/fno-agent/src/spawn/spawn_gate.rs	let _ = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/spawn/spawn_gate_lanes.rs	Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/spawn/spawn_gate_lanes.rs	let mut cmd = Command::new(crate::scrape::fno_bin());
+crossing	crates/fno-agent/src/spawn/spawn_portal.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/spawn/stale_lane.rs	let out = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno/src/backlog/backlog_write.rs	let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
 crossing	crates/fno/src/mux/server.rs	pub(crate) fn fno_bin() -> PathBuf {
@@ -146,24 +150,48 @@ crossing	crates/fno/src/ui/org_overlay.rs	fn fno_bin() -> PathBuf {
 crossing	crates/fno/src/ui/org_overlay.rs	crate::server::fno_bin()
 crossing	crates/fno/src/ui/org_overlay.rs	let mut command = crate::process_admission::tokio_command(fno_bin());
 crossing	crates/fno/src/ui/plugins_feed.rs	door_for(crate::server::fno_bin())
+resolver	crates/fno-agent/src/backlog/groom_tests.rs	fn the_daily_claim_runs_once_and_a_failed_launch_hands_the_day_back() {
+resolver	crates/fno-agent/src/backlog/rundown_tests.rs	fn team_ledger_success_writes_one_acted_row_through_the_rust_front() {
+resolver	crates/fno-agent/src/backlog/rundown_tests.rs	fn team_ledger_spawns_exactly_the_door_argv_table_row() {
+resolver	crates/fno-agent/src/backlog/rundown_tests.rs	fn a_render_that_outlives_its_budget_is_killed_and_reads_as_an_error() {
+resolver	crates/fno-agent/src/backlog/rundown_tests.rs	fn a_default_lead_html_named_as_rendered_is_an_error_row() {
+resolver	crates/fno-agent/src/backlog/select_read_tests.rs	fn next_happy_path_enriches_resolved_cwd() {
+resolver	crates/fno-agent/src/backlog/select_read_tests.rs	fn stalled_selection_is_unmeasured_at_the_bound() {
+resolver	crates/fno-agent/src/backlog/select_read_tests.rs	fn transient_store_failure_is_unmeasured_but_other_failure_is_error() {
 resolver	crates/fno-agent/src/backlog/triage.rs	pub fn inbox_markdown_path_at(cwd: &std::path::Path) -> Option<std::path::PathBuf> {
 resolver	crates/fno-agent/src/eval/census.rs	fn resolve_fno() -> Option<PathBuf> {
 resolver	crates/fno-agent/src/gate/loopcheck.rs	pub(crate) fn loopcheck_fno_bin() -> String {
+resolver	crates/fno-agent/src/gate/merge_architect_tests.rs	fn live_calibration() {
+resolver	crates/fno-agent/src/paths_cli_tests.rs	fn class_homes_answer_the_platform_default_with_no_pins() {
+resolver	crates/fno-agent/src/paths_cli_tests.rs	fn class_home_template_config_answers_the_platform_default() {
 resolver	crates/fno-agent/src/runtime/board_render_arm.rs	fn run_render_pass_within(deadline: Duration) -> Result<(), (i32, String)> {
+resolver	crates/fno-agent/src/runtime/daemon/trust_sweep_tests.rs	fn the_daemon_answers_a_parked_codex_trust_modal_and_journals_it() {
+resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn pinned_home(dir: &Path) -> AgentsHome {
+resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn build_curve_fixture(tag: &str) -> PathBuf {
+resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn inputs(dir: &Path, home: AgentsHome, budget: Option<u64>) -> Inputs {
+resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn ac7_reworded_detail_counts_unrecognized_never_zero() {
 resolver	crates/fno-agent/src/runtime/harness_reader.rs	pub fn establish(harness: &str) -> Result<IsolatedRoot, String> {
 resolver	crates/fno-agent/src/runtime/hook/front/common.rs	pub(crate) fn fno_bin() -> Option<PathBuf> {
+resolver	crates/fno-agent/src/runtime/install_drift_tests.rs	fn commit_crates(dir: &Path, name: &str) -> String {
 resolver	crates/fno-agent/src/runtime/loops_pause.rs	fn fno_cli_binary() -> PathBuf {
 resolver	crates/fno-agent/src/runtime/mail_cli/pane_prepare.rs	fn run_mux_captured(args: &[String], timeout_s: u64) -> Result<Output, String> {
 resolver	crates/fno-agent/src/runtime/mcp/client.rs	fn state_log_path() -> PathBuf {
 resolver	crates/fno-agent/src/runtime/mcp/sidecar.rs	pub fn socket_path() -> PathBuf {
 resolver	crates/fno-agent/src/runtime/operator_notice.rs	pub fn notify_operator(title: &str, body: &str, pointer: Option<&str>) -> bool {
 resolver	crates/fno-agent/src/runtime/operator_notice.rs	pub fn notify_operator_confirmed(title: &str, body: &str, pointer: Option<&str>) -> bool {
+resolver	crates/fno-agent/src/runtime/operator_notice_tests.rs	fn both_senders_refuse_under_unit_tests_without_a_pin() {
 resolver	crates/fno-agent/src/runtime/reclaim.rs	fn fno_plugin_dir(root: &Path) -> PathBuf {
+resolver	crates/fno-agent/src/runtime/reclaim_tests.rs	fn codex_backup(home: &Path, prefix: &str, suffix: &str) -> PathBuf {
 resolver	crates/fno-agent/src/runtime/scrape.rs	pub fn fno_bin() -> std::ffi::OsString {
+resolver	crates/fno-agent/src/runtime/scrape_tests.rs	fn an_undeclared_fno_bin_is_refused_under_a_unit_test() {
+resolver	crates/fno-agent/src/runtime/scrape_tests.rs	fn the_sibling_fno_beats_the_bare_path_name() {
+resolver	crates/fno-agent/src/runtime/slot_cutover_tests.rs	fn set(config: &Path, state: &Path, bin: &Path, global: &Path) -> Self {
+resolver	crates/fno-agent/src/runtime/source_pin_tests.rs	fn add_cli(dir: &std::path::Path) -> String {
 resolver	crates/fno-agent/src/spawn/loop_dispatch.rs	pub(crate) fn fno_cmd(fno_bin: &str) -> Command {
 resolver	crates/fno-agent/src/spawn/opencode_install.rs	fn resolve_source(cwd: &Path) -> Result<PathBuf, String> {
 resolver	crates/fno-agent/src/spawn/project_sandbox.rs	fn write_fresh_config(root: &Path) -> std::io::Result<()> {
-resolver	crates/fno-homes/src/lib.rs	pub fn default_class_home(class: ClassHome) -> PathBuf {
+resolver	crates/fno-agent/src/spawn/provider_tests.rs	fn codex_create_and_resume_argv_grant_the_resolved_plan_directory() {
+resolver	crates/fno-proto/src/homes.rs	pub fn default_class_home(class: ClassHome) -> PathBuf {
 resolver	crates/fno/src/checks/doctor/report.rs	pub(crate) fn front_door() -> Option<String> {
 resolver	crates/fno/src/checks/repo_lint.rs	pub fn plans_content_dir_from(root: &Path) -> Option<PathBuf> {
 resolver	crates/fno/src/checks/repo_lint/shellout_drift.rs	fn resolve_fno() -> Option<std::path::PathBuf> {

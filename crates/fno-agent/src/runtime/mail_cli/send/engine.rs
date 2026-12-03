@@ -172,6 +172,7 @@ pub(super) fn proven_self_sender(from_name: &str) -> Option<(String, String)> {
 pub(super) fn stamped_sender_provenance(
     sender_row: Option<&Value>,
     from_name: &str,
+    origin: Option<&str>,
 ) -> (Option<String>, Option<String>) {
     if let Some((harness, sid)) = proven_self_sender(from_name) {
         return (Some(harness), Some(sid));
@@ -179,6 +180,20 @@ pub(super) fn stamped_sender_provenance(
     let from_harness = sender_row.and_then(|row| opt_str_field(row, "harness"));
     let from_session = sender_row.and_then(|row| opt_str_field(row, "harness_session_id"));
     if from_harness.is_none() && from_session.is_none() {
+        // A daemon arm has no registry row and no session behind it by
+        // design, so its envelope names the machine that runs the ladder
+        // instead of degrading to unknown provenance. The session stays
+        // None: build_mail_ctx shortens a Some session into its first
+        // eight characters, which would stamp a truncated arm name. The
+        // daemon stamp needs the daemon-only origin, the same
+        // discriminator the budget skip reads, so an agent session naming
+        // itself an arm keeps today's unproven warning.
+        if crate::runtime::mail_cli::send::daemon_arm_escalation_uncapped(
+            from_name,
+            origin.as_deref(),
+        ) {
+            return (Some("daemon".to_string()), None);
+        }
         emit_event("sender_provenance_unknown", json!({"from_name": from_name}));
         eprintln!(
             "warning: sender {:?} resolved to no registry row and no ambient identity; envelope provenance degrades to unknown",
@@ -1640,7 +1655,8 @@ pub(super) fn dispatch_send_locked(
         }
         None => sender_row,
     };
-    let (from_harness, from_session) = stamped_sender_provenance(sender_row.as_ref(), from_name);
+    let (from_harness, from_session) =
+        stamped_sender_provenance(sender_row.as_ref(), from_name, origin);
     let msg_id = generate_msg_id();
     // Full session id, never the first-eight handle: the head is shared by
     // same-window codex ids, so a row staged under it drains twice.
@@ -1661,7 +1677,14 @@ pub(super) fn dispatch_send_locked(
         opt_str_field(&existing, "harness_session_id"),
         subject,
     );
-    let reservation = reserve_send_budget(&mail_ctx.from_, &budget_recipient, message, &msg_id);
+    let reservation = if crate::runtime::mail_cli::send::daemon_arm_escalation_uncapped(
+        &mail_ctx.from_,
+        mail_ctx.origin.as_deref(),
+    ) {
+        Ok(None)
+    } else {
+        reserve_send_budget(&mail_ctx.from_, &budget_recipient, message, &msg_id)
+    };
     if let Err((msg, code)) = &reservation {
         return Err((msg.clone(), *code));
     }
@@ -1992,6 +2015,7 @@ pub(super) fn dispatch_send_lock_timeout_locked(
     let (from_harness, from_session) = stamped_sender_provenance(
         resolve_sender_entry(&timeout_entries, from_name).as_ref(),
         from_name,
+        origin,
     );
     // Full session id, never the first-eight handle: the head is shared by
     // same-window codex ids, so a row staged under it drains twice.
@@ -2211,80 +2235,9 @@ pub(super) fn project_id_from_settings_text(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod wake_rung_tests {
-    // contract: "1h-non-claude-never-woken-as-claude"
-    #[test]
-    fn a_non_claude_session_is_never_woken_as_claude() {
-        let codex = super::ReachableSession {
-            session_id: "04b5621d-1111-2222-3333-444455556666".to_string(),
-            source: "registry",
-            agent: "codex".to_string(),
-            cwd: None,
-        };
-        let lane = Some("wake=unsupported-harness(codex)".to_string());
-        assert_eq!(
-            super::wake_rung(&codex, "<fno_mail>hi</fno_mail>"),
-            (false, None, lane)
-        );
-    }
-}
+#[path = "wake_rung_tests.rs"]
+mod wake_rung_tests;
 
 #[cfg(test)]
-mod mail_addr_fallback_tests {
-    use super::*;
-
-    /// An option prompt, the bus-only policy, an unconfirmed type and a
-    /// non-pane lane never reach the raw door; the miss stands (AC9-ERR).
-    #[test]
-    fn mail_addr_option_prompt_never_falls_back() {
-        for reason in [
-            "option-prompt",
-            BUS_ONLY_POLICY,
-            "not-confirmed",
-            "unsafe-text",
-            "no-pane-ref",
-        ] {
-            let (state, receipt) =
-                pane_fallback(LaneKind::Pane, DeliveryState::failed(reason), 3, || {
-                    panic!("{reason} must never reach the raw door")
-                });
-            assert_eq!(state.reason(), Some(reason));
-            assert!(receipt.is_empty(), "{reason}: {receipt}");
-        }
-        let (state, _) = pane_fallback(
-            LaneKind::ClaudeSwitchboard,
-            DeliveryState::failed("pane-not-ready"),
-            3,
-            || panic!("only the pane lane falls back to the raw door"),
-        );
-        assert_eq!(state.reason(), Some("pane-not-ready"));
-        // The live-drain verdict rows: a named never-lands refusal fails the
-        // send; a busy recipient (`not-injectable`), an unconfirmed inject
-        // or a missing reason holds for the turn boundary.
-        assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
-            "no-pane-ref"
-        )));
-        assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
-            "stage-failed"
-        )));
-        assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
-            "no-lane"
-        )));
-        assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
-            "no-recipient"
-        )));
-        assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
-            "turn-parse-failed"
-        )));
-        assert!(crate::mail_cli::send::verify::live_drain_holds(None));
-        assert!(crate::mail_cli::send::verify::live_drain_holds(Some(
-            "not-injectable"
-        )));
-        assert!(crate::mail_cli::send::verify::live_drain_holds(Some(
-            "not-confirmed;waited-3s"
-        )));
-        assert!(crate::mail_cli::send::verify::live_drain_holds(Some(
-            "mux-send-failed-2"
-        )));
-    }
-}
+#[path = "mail_addr_fallback_tests.rs"]
+mod mail_addr_fallback_tests;

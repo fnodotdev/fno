@@ -169,6 +169,43 @@ pub(crate) fn plan_wakes<'a>(
     out
 }
 
+/// The user-board escalation a stopped lead owes: the durable leg the
+/// terminal state was missing. The toast ladder stays one notice per
+/// lapse (the wake mail's promise); a lead that never checks in again
+/// used to produce zero further activity after its final receipt while
+/// `fno agent hq` kept printing its row live.
+pub(crate) enum EscalationAction {
+    File,
+    Clear,
+}
+
+/// One scope's reconcile verdict from the maps the pass already folded.
+/// `File` only when a receipt pins the current beat AND sits at or past
+/// the second line - the terminal state `plan_wakes` `continue`s through.
+/// Every other readable state clears: a receipt older than the beat (or
+/// none) means no wake pins this beat, so a standing row is a previous
+/// episode's residue. The mid-episode window (a receipt past the beat but
+/// under the second line) also reads `Clear`; no row can exist there
+/// because filing happens only at the terminal state, and a stray one
+/// re-files at the line anyway.
+pub(crate) fn escalation_action(
+    wake_receipt: Option<i64>,
+    last_beat: i64,
+    beat_secs: i64,
+) -> EscalationAction {
+    let second_line = last_beat + 2 * beat_secs + WAKE_AFTER_SECS;
+    match wake_receipt {
+        Some(w) if w > last_beat && w >= second_line => EscalationAction::File,
+        _ => EscalationAction::Clear,
+    }
+}
+
+/// The user-board subject the escalation files and clears under: one stop
+/// episode per scope, deduped by the store scan, never by a counter.
+pub(crate) fn stale_marker(scope: &str) -> String {
+    format!("lead-wake-stale:{scope}")
+}
+
 fn mins(secs: i64) -> i64 {
     secs / 60
 }
@@ -423,6 +460,88 @@ fn emit_receipt(
     }
 }
 
+/// File the stopped-lead escalation through the machine-writer door, the
+/// same envelope shape the respawn ceiling question uses
+/// (lead_wake_triggers.rs): one user-board `operator_question` keyed by
+/// the marker subject. Rung-less, so it lands on the user's board
+/// directly; the board lanes do the rest - `fno inbox outstanding` lists
+/// it, the notify arm pages on the row-set change, and the due lane
+/// re-pages daily while it sits unanswered.
+fn file_stale_escalation(
+    home: &AgentsHome,
+    team: &Team,
+    last_beat: i64,
+    idle_secs: i64,
+    beat_secs: i64,
+    root: &str,
+) -> String {
+    let marker = stale_marker(&team.scope);
+    let question = format!(
+        "[{marker}] Lead wake: {} (L{} {}) journaled no check-in for {}m (last beat \
+         {}, beat {}m); the second missed beat's operator notice already went out \
+         and the ladder is silent from here. Look at the lead or its territory. \
+         The row clears when the lead checks in: fno agent hq checkin.",
+        team.holder,
+        team.level,
+        short_scope(&team.scope),
+        mins(idle_secs),
+        iso_stamp(last_beat),
+        mins(beat_secs),
+    );
+    let mut data = serde_json::Map::new();
+    data.insert("question".into(), serde_json::json!(question));
+    data.insert("subject".into(), serde_json::json!(marker));
+    data.insert("cwd".into(), serde_json::json!(root));
+    data.insert(
+        "ask".into(),
+        serde_json::json!("look at the stopped lead or hand its territory on"),
+    );
+    crate::identity::stamp_person(&mut data);
+    let envelope = serde_json::json!({
+        "ts": iso_stamp(now_epoch()),
+        "type": "operator_question",
+        "source": "daemon",
+        "data": data,
+    });
+    let index = crate::provider_cap::questions_path(home);
+    match crate::numbers::mint::file_question(envelope, home.events_jsonl(), index) {
+        Ok(_) => format!("escalated {} to the user board", team.scope),
+        Err(error) => format!("the {} escalation could not be raised: {error}", team.scope),
+    }
+}
+
+/// Close the stop escalation once no receipt pins the beat. A raw append
+/// of the closed event, not the clear door: the daemon is the row's
+/// asker, and the asker-withdraws-its-own rule is the door's own
+/// authority - there is no human answer to record and no lead rung to
+/// wake.
+fn clear_stale_escalation(home: &AgentsHome, qid: &str, scope: &str) -> String {
+    let mut data = serde_json::Map::new();
+    data.insert("question_id".into(), serde_json::json!(qid));
+    data.insert(
+        "reason".into(),
+        serde_json::json!(format!("lead {scope} checked in; the stop episode is over")),
+    );
+    crate::identity::stamp_person(&mut data);
+    let envelope = serde_json::json!({
+        "ts": iso_stamp(now_epoch()),
+        "type": "operator_question_closed",
+        "source": "daemon",
+        "data": data,
+    });
+    let index = crate::provider_cap::questions_path(home);
+    match crate::question_intake::append_question_event(&envelope, &home.events_jsonl(), &index) {
+        Ok(()) => format!("cleared the {} stop escalation", scope),
+        Err((_, line)) => format!("the {} escalation clear failed: {line}", scope),
+    }
+}
+
+fn iso_stamp(epoch: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
 /// One pass: read the live teams, fold each lead's last beat and wake
 /// receipt, wake what is past the line, and report the outcome.
 pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, String> {
@@ -584,6 +703,82 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             }
         }
     }
+    // The stopped-lead board reconcile, every pass: the user-board
+    // escalation keyed `lead-wake-stale:<scope>` exists exactly while the
+    // ladder sits in its terminal state, and closes once no receipt pins
+    // the beat. The scan dedupes, so a repeat pass files nothing; the
+    // close leans on the asker-withdraws-its-own rule - the daemon is the
+    // row's asker, so no door authority rides this write.
+    let questions_index = crate::provider_cap::questions_path(home);
+    let mut reconciled = false;
+    let open = match crate::outstanding::read_open_questions(&questions_index) {
+        Ok(open) => open,
+        Err(error) => {
+            notes.push(format!("escalation scan unreadable: {error}"));
+            Vec::new()
+        }
+    };
+    for team in &teams {
+        let Some(Some(last)) = beats.get(&team.scope) else {
+            continue;
+        };
+        let receipt = wakes.get(&team.scope).copied();
+        let marker = stale_marker(&team.scope);
+        match escalation_action(receipt, *last, beat_secs) {
+            EscalationAction::File => {
+                if open
+                    .iter()
+                    .any(|q| q.subject.as_deref() == Some(marker.as_str()))
+                {
+                    continue;
+                }
+                let root = scope_members(&team.scope)
+                    .next()
+                    .and_then(|key| workspace_roots.get(key))
+                    .cloned()
+                    .unwrap_or_else(|| config_cwd.display().to_string());
+                notes.push(file_stale_escalation(
+                    home,
+                    team,
+                    *last,
+                    now - last,
+                    beat_secs,
+                    &root,
+                ));
+                reconciled = true;
+            }
+            EscalationAction::Clear => {
+                let Some(row) = open
+                    .iter()
+                    .find(|q| q.subject.as_deref() == Some(marker.as_str()))
+                else {
+                    continue;
+                };
+                notes.push(clear_stale_escalation(home, &row.id, &team.scope));
+                reconciled = true;
+            }
+        }
+    }
+    // A scope that left the live teams (retired lead, dissolved territory)
+    // reads as episode-over: its open stop-escalation clears too, or a
+    // dead territory re-pages the operator daily forever.
+    let live_scopes: std::collections::BTreeSet<&str> =
+        teams.iter().map(|t| t.scope.as_str()).collect();
+    for row in &open {
+        let Some(subject) = row.subject.as_deref() else {
+            continue;
+        };
+        let Some(rest) = subject.strip_prefix("lead-wake-stale:") else {
+            continue;
+        };
+        if !live_scopes.contains(rest) {
+            notes.push(clear_stale_escalation(home, &row.id, rest));
+            reconciled = true;
+        }
+    }
+    if reconciled {
+        skip_reason = None;
+    }
     // The refill-respawn leg: which lead that left its board is woken this
     // beat. One writer of the `lead_wake` row now carries both the
     // overdue-beat wake and the refill respawn.
@@ -636,9 +831,9 @@ fn journal_root(
 
 /// The journals for one team's beat lookup: the shared pair, the holder
 /// row's project journal, and the workspace journal the scope names. The
-/// check-in emitter journals where its caller points it - the Python lead
-/// CLI passes `--emit-path <space>/events.jsonl` - so the shared pair
-/// stopped seeing the rows (2026-09-17). The registry row is keyed on the
+/// check-in emitter journals where its caller points it (`cli/lead_route.rs`
+/// through the client doors), so the shared pair stopped seeing the rows
+/// (2026-09-17). The registry row is keyed on the
 /// holder session id, never the mutable row name (law d-e952ed19). The
 /// holder row's cwd is what the session registered from, so a resume from
 /// a stranger dir folds a journal nobody writes beats to; the workspace
@@ -649,7 +844,7 @@ fn journal_root(
 /// degrades. An unreadable registry degrades to the shared pair and says
 /// so on stderr: the receipt's `beat_journal` records the same fact, but
 /// the daemon log is where a broken registry gets noticed.
-fn team_beat_journals(
+pub(crate) fn team_beat_journals(
     home: &AgentsHome,
     registry_path: &Path,
     team: &Team,
@@ -753,233 +948,5 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn team(scope: &str, level: u8, holder: &str, sid: &str) -> Team {
-        Team {
-            scope: scope.to_string(),
-            level,
-            holder: holder.to_string(),
-            holder_session: Some(sid.to_string()),
-        }
-    }
-
-    #[test]
-    fn the_wake_ladder_and_the_parked_gate_walk_together() {
-        let teams = vec![team("x-aaa", 2, "candor", "s-l2a")];
-        let beat = 3300;
-        let now = 1_000_000_000;
-        let last = now - 4000;
-        let second_line = last + 2 * beat + 60;
-        let beats = BTreeMap::from([("x-aaa".to_string(), Some(last))]);
-        let no_parks: BTreeMap<String, ParkState> = BTreeMap::new();
-        let mut unplanned =
-            |_scope: &str, _park: &ParkState| -> ParkVerdict { panic!("no park to recheck") };
-        // First lapse: no receipt yet, the lead is woken alone.
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &BTreeMap::new(),
-            &no_parks,
-            beat,
-            now,
-            &mut unplanned,
-        );
-        assert_eq!(plans.len(), 1);
-        assert!(
-            !plans.first().expect("the first lapse plans").operator,
-            "a first lapse never rides the operator lane"
-        );
-        // Woken once, still inside the second beat's grace: suppressed.
-        let wakes = BTreeMap::from([("x-aaa".to_string(), last + 400)]);
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &wakes,
-            &no_parks,
-            beat,
-            last + 4000,
-            &mut unplanned,
-        );
-        assert!(
-            plans.is_empty(),
-            "the second beat is not missed before its own grace passes"
-        );
-        // A full further beat with no fresh check-in: the second missed
-        // beat in a row. The plan re-arms once and carries the operator.
-        let later = second_line + 300;
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &wakes,
-            &no_parks,
-            beat,
-            later,
-            &mut unplanned,
-        );
-        assert_eq!(
-            plans.len(),
-            1,
-            "the second missed beat in a row re-arms the plan"
-        );
-        assert!(
-            plans.first().expect("the second lapse plans").operator,
-            "the operator lane rides the second lapse"
-        );
-        // The escalation's own receipt holds every later pass.
-        let wakes = BTreeMap::from([("x-aaa".to_string(), later)]);
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &wakes,
-            &no_parks,
-            beat,
-            later + 9000,
-            &mut unplanned,
-        );
-        assert!(
-            plans.is_empty(),
-            "one operator notice per lapse; a fresh check-in re-arms"
-        );
-        // The parked gate walks the same map: a held park sleeps inside the
-        // heartbeat window, an unreadable recheck also sleeps (fail-closed),
-        // a moved set lifts in either direction, the lift's receipt holds
-        // the next pass, and the daily heartbeat plans with the marker.
-        let parks = BTreeMap::from([(
-            "x-aaa".to_string(),
-            ParkState {
-                ids: vec!["q-1".to_string(), "q-2".to_string()],
-            },
-        )]);
-        let mut held = |_scope: &str, park: &ParkState| -> ParkVerdict {
-            assert!(park.ids.contains(&"q-1".to_string()));
-            ParkVerdict::Held
-        };
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &BTreeMap::new(),
-            &parks,
-            beat,
-            now,
-            &mut held,
-        );
-        assert!(
-            plans.is_empty(),
-            "a held park takes no cadence wake while the set stands"
-        );
-        let mut unreadable =
-            |_scope: &str, _park: &ParkState| -> ParkVerdict { ParkVerdict::Unreadable };
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &BTreeMap::new(),
-            &parks,
-            beat,
-            now,
-            &mut unreadable,
-        );
-        assert!(
-            plans.is_empty(),
-            "a stale attention read must not page a parked lead every tick"
-        );
-        let mut lifted = |scope: &str, park: &ParkState| -> ParkVerdict {
-            assert_eq!(scope, "x-aaa");
-            assert!(park.ids.contains(&"q-2".to_string()));
-            ParkVerdict::Lifted
-        };
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &BTreeMap::new(),
-            &parks,
-            beat,
-            now,
-            &mut lifted,
-        );
-        assert_eq!(plans.len(), 1, "the lift wake plans in the same pass");
-        assert!(
-            !plans.first().expect("the lift plans").park_beat,
-            "a lift wake carries the normal wake text, not the heartbeat"
-        );
-        let last = beats.get("x-aaa").copied().flatten().expect("beat ts");
-        let wakes = BTreeMap::from([("x-aaa".to_string(), last + 400)]);
-        let plans = plan_wakes(&teams, &beats, &wakes, &parks, beat, now + 900, &mut lifted);
-        assert!(
-            plans.is_empty(),
-            "one lift wake per lapse; the receipt holds the next pass"
-        );
-        // A set that grew lifts too: the parked premise "nothing changed"
-        // no longer holds in either direction.
-        let mut grew = |_scope: &str, park: &ParkState| -> ParkVerdict {
-            assert_eq!(park.ids.len(), 2);
-            ParkVerdict::Lifted
-        };
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &BTreeMap::new(),
-            &parks,
-            beat,
-            now,
-            &mut grew,
-        );
-        assert_eq!(plans.len(), 1, "a moved set lifts the park");
-        // Past the heartbeat window the parked lead plans again, and the
-        // wake carries the held-park marker the wake meter excludes.
-        let later = now + PARK_HEARTBEAT_SECS + 600;
-        let plans = plan_wakes(
-            &teams,
-            &beats,
-            &BTreeMap::new(),
-            &parks,
-            beat,
-            later,
-            &mut held,
-        );
-        assert_eq!(plans.len(), 1, "the daily heartbeat wakes a parked lead");
-        assert!(
-            plans.first().expect("the heartbeat plans").park_beat,
-            "the heartbeat wake carries the held-park marker"
-        );
-        assert!(
-            !plans.first().expect("the heartbeat plans").operator,
-            "a heartbeat is a first lapse; the operator lane never rides it"
-        );
-        assert!(park_beat_text(PARK_HEARTBEAT_SECS).contains("held-park heartbeat"));
-    }
-
-    fn write_beat_manifest(path: &Path, scope: &str, harness: &str, session: &str) {
-        // fno_id is non-empty: the manifest parser refuses a frontmatter
-        // block without one, so the fixture must carry a real-shaped id.
-        std::fs::write(
-            path,
-            format!(
-                "---\nfno_id: {scope}-fixture\nscope: {scope}\nharness: {harness}\nharness_session_id: {session}\n---\n"
-            ),
-        )
-        .unwrap();
-    }
-
-    // The gate reads the manifest path its caller resolved, so the tests
-    // need no env pin: the space-dir resolution contract is paths.rs's, and
-    // an env pin here raced the suite's unlocked env mutators in CI.
-    #[test]
-    fn the_beat_resume_gate_admits_only_this_codex_sessions_manifest() {
-        let repo = tempfile::tempdir().unwrap();
-        let manifest_path = repo.path().join("x-aaa.md");
-        // No manifest, a claude manifest, or another session's manifest:
-        // all no signal.
-        assert!(beat_resume_target("s-l2a", &manifest_path).is_none());
-        write_beat_manifest(&manifest_path, "x-aaa", "claude", "s-l2a");
-        assert!(beat_resume_target("s-l2a", &manifest_path).is_none());
-        write_beat_manifest(&manifest_path, "x-aaa", "codex", "s-other");
-        assert!(beat_resume_target("s-l2a", &manifest_path).is_none());
-        // The woken codex session's own manifest: admitted.
-        write_beat_manifest(&manifest_path, "x-aaa", "codex", "s-l2a");
-        let manifest =
-            beat_resume_target("s-l2a", &manifest_path).expect("admits the woken codex lead");
-        assert_eq!(manifest.scope, "x-aaa");
-    }
-}
+#[path = "lead_wake_tests.rs"]
+mod tests;

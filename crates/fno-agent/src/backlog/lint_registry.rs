@@ -422,7 +422,21 @@ fn live_field_coverage(
             projected_dead: Vec::new(),
         };
     }
-    let persisted_names: Vec<String> = declared_row_names();
+    let persisted_names: Vec<String> = match declared_row_names() {
+        Ok(names) => names,
+        Err(reason) => {
+            return LiveReport {
+                status: "unmeasured".into(),
+                detail: format!("registry unreadable: {reason}"),
+                anchors: Value::Object(anchors),
+                contract_errors: contract.1.clone(),
+                persisted_total: total,
+                persisted_dead: Vec::new(),
+                projected_total: total,
+                projected_dead: Vec::new(),
+            };
+        }
+    };
     let projected_keys: Vec<String> = projected_row_keys(schema);
     let persisted_dead: Vec<String> = persisted_names
         .into_iter()
@@ -453,20 +467,35 @@ fn live_field_coverage(
 /// The persisted field names, from the RegistryEntry serde shape: read one
 /// live row's keys and fall back to the schema's stored block. The Python
 /// leg read its dataclass `fields()`; the row keys are the same surface.
-fn declared_row_names() -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+/// The read goes through the registry door: once the table imports the
+/// registry, the path is a fence directory and a plain file read fails on it.
+fn declared_row_names() -> std::io::Result<Vec<String>> {
+    let invalid = |detail: String| std::io::Error::new(std::io::ErrorKind::InvalidData, detail);
     let home = AgentsHome::from_env();
-    let text = std::fs::read_to_string(home.registry_json()).unwrap_or_default();
-    if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) {
-        if let Some(first) = rows.first() {
-            if let Value::Object(map) = first {
-                for key in map.keys() {
-                    names.push(key.clone());
-                }
-            }
+    let path = home.registry_json();
+    let text = crate::runtime::registry_read::registry_text(&path)?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    // The door returns the document object with its rows under `agents`; a
+    // legacy file may still be a bare row array.
+    let rows = match value {
+        Value::Array(rows) => rows,
+        Value::Object(mut document) => match document.remove("agents") {
+            Some(Value::Array(rows)) => rows,
+            _ => return Err(invalid(format!("{}: no agents row array", path.display()))),
+        },
+        _ => {
+            return Err(invalid(format!(
+                "{}: registry is not a row array",
+                path.display()
+            )))
         }
+    };
+    let mut names: Vec<String> = Vec::new();
+    if let Some(Value::Object(map)) = rows.first() {
+        names.extend(map.keys().cloned());
     }
-    names
+    Ok(names)
 }
 
 /// The projected keys: the schema's required + derived + rust_only +
@@ -629,41 +658,5 @@ fn repo_root_for_lint() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The scanner reads a Rust `pub struct` body, not a Python class: every
-    /// `pub <name>:` line declares, doc comments and serde attributes do not,
-    /// and the bare closing brace ends the scan.
-    #[test]
-    fn declared_entry_fields_scans_the_rust_struct() {
-        let body = r#"
-/// One registry row.
-#[derive(Serialize)]
-pub struct RegistryEntry {
-    pub name: String,
-    /// A doc comment never declares.
-    #[serde(default)]
-    pub aliases: Vec<String>,
-    pub cwd: String,
-    pub nested: Option<Inner>,
-    pub fn_shape_ignored: fn() -> u8,
-}
-
-pub struct NotThisOne {
-    pub excluded: String,
-}
-"#;
-        let fields = declared_entry_fields(body);
-        assert_eq!(
-            fields,
-            vec![
-                "name".to_string(),
-                "aliases".to_string(),
-                "cwd".to_string(),
-                "nested".to_string(),
-                "fn_shape_ignored".to_string(),
-            ]
-        );
-    }
-}
+#[path = "lint_registry_tests.rs"]
+mod tests;

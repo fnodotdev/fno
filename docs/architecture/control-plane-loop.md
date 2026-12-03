@@ -2,7 +2,7 @@
 
 ## Is this page for you?
 
-You run or debug the stop-hook decision command (`fno-agent loop-check`): why a session refused to stop, or stopped too early. This document covers the command that runs INSIDE a session. Misreading it sends you patching session state files that nothing reads. The hook reads the world and holds no state.
+You run or debug the stop-hook decision command (`fno agent loop check`): why a session refused to stop, or stopped too early. This document covers the command that runs INSIDE a session. Misreading it sends you patching session state files that nothing reads. The hook reads the world and holds no state.
 
 Not for: the driver loop that dispatches sessions from outside. See [unified-loop.md](unified-loop.md) (step 5). The target driver is live today. The megawalk and megatron arms were removed.
 
@@ -95,7 +95,7 @@ Three layers of bash control-plane machinery were removed:
 | `fno gate` CLI surface | ~1460 | `cli/src/fno/gates/` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command |
 | Phase verifiers | ~900 | `skills/target/scripts/verifiers/verify-{phase}.sh` + orchestrator (11 files) |
 
-Total deleted: ~9935 LOC. Replaced by: `fno-agent loop-check` Rust command (~1830 LOC including unit tests) + 118-line bash shim.
+Total deleted: ~9935 LOC. Replaced by: `fno agent loop check` Rust command (~1830 LOC including unit tests) + 118-line bash shim.
 
 ## The shim (`hooks/target-stop-hook.sh`)
 
@@ -116,12 +116,12 @@ The shim sources NO `scripts/lib/*.sh` files. Its only writes: the `loop_check_b
 
 A sandboxed worker has no host state inside, so its `hook stop` forwards the final message as a loop stop op. The host exports the container, then runs this same decision once with `hook stop --sandbox <id>` on the bound worktree. Three inputs change under that sandbox origin. The HEAD and tree reads take `refs/sandbox/<id>/head` and the export's dirty reading. The correction gate is skipped, because the sandbox transcript's user turns are forgeable. The self-review floor is off, because a sandbox has no attest op. `review_required` stays true. A green PR with no outside review ends `DoneUnreviewed`, never `DonePRGreen`, and auto-merge never arms. Done probes run inside the container, and one that needs host state blocks by name. The decision's exit and output return to the worker unchanged ([sandbox host](sandbox-host.md#stop)).
 
-## The command (`fno-agent loop-check`)
+## The command (`fno agent loop check`)
 
 CLI contract:
 
 ```bash
-fno-agent loop-check \
+fno agent loop check \
   --state <target-state.md> \
   --transcript <transcript.jsonl> \
   --cwd <project-root> \
@@ -188,16 +188,23 @@ config:
 
 Codex's P1s land on the `GET /pulls/{N}/comments` review-comments endpoint, which `gh pr view --json comments` does NOT return (verified in practice: inline comments are invisible to the GraphQL read). Read 4 fetches that endpoint (`--paginate`, concatenated pages parsed as a JSON stream) on the promise/backstop path only - quiet fires do not pay the extra API call.
 
-- **A finding** is a root comment (`in_reply_to_id == null`) authored by a required bot whose body carries a blocking severity badge:
-  - codex: `![P1 Badge]` / `badge/P1-` -> P1 blocking; P2/P3 advisory
-  - gemini: `![critical]` / `![high]` / `*-priority.svg` -> critical|high blocking; medium|low advisory
-  - Unparseable severity -> advisory, never blocking (under-blocking is the only safe failure; the agent cannot edit a bot's comment and PR history is the post-hoc audit).
-- **Addressed** = the finding's thread has a non-bot reply AND (a commit landed after the finding's `created_at` OR a non-bot reply body contains `wontfix:`, case-insensitive). A commit alone never clears a P1 (anti-gaming); a bot's own reply is not an ack. Commit timestamps come from `gh pr view --json commits` (`committedDate`), fetched only when a blocking candidate exists.
+- **A finding** is a root comment (`in_reply_to_id == null`) from a reviewer the gate collects:
+  - an app bot in the required+optional union whose body carries a recognized badge - any level, not only blocking:
+  - codex: `![P1 Badge]` / `badge/P1-` -> P1, `![P2 Badge]` / `badge/P2-` -> P2, `![P3 Badge]` / `badge/P3-` -> P3
+  - gemini: `![critical]` / `![high]` / `![medium]` / `![low]` and the `*-priority.svg` forms -> critical|high|medium|low
+  - a human: a login that is none of the PR author, a `[bot]`-suffix login, a lane identity. Any root comment collects
+  - a configured lane identity (`review.peer_identity` / `review.bot_identity`) - any root comment collects
+  - Unparseable severity on a bot comment -> no finding (bot chatter never gates). A body with no badge from a human or lane identity is a `comment` finding and gates.
+- **Addressed** = the finding's thread has a non-bot reply AND one of the two clears:
+  - a commit landed after the finding's `created_at`
+  - a non-bot reply body contains `wontfix:`, case-insensitive
+
+  A commit alone never clears a P1 (anti-gaming). A bot's own reply is not an ack. Commit timestamps come from the REST commits endpoint (`committedDate`). The fetch runs only on a PR with a finding candidate.
 - **Block message** names the gap: `PR #N: chatgpt-codex-connector[bot] P1 at src/x.rs:42 unaddressed (reply in-thread or wontfix:)`.
 - **Fingerprint**: Read 4's newest comment timestamp folds into the fingerprint's 4th component, so a late inline finding (codex posts inline findings minutes after its review summary) advances the fingerprint - the session re-blocks rather than terminating `NoProgress`, and a fire that saw a clean PR before the finding arrived cannot have already terminated on stale data.
 - **Failure**: a Read 4 / commits-read failure fails closed exactly like Reads 1-3 - block with the read named (`pulls_comments` / `pr_commits`), retry next fire.
 
-The matching writer lives in `/fno:ship pr check`: it replies in-thread (`in_reply_to`) per blocking finding - fix replies name the commit, declines carry `wontfix:`. Without that writer the gate is unsatisfiable. A PR addressed with zero in-thread replies cannot pass this gate.
+The matching writer lives in `/fno:ship pr check`: it replies in-thread (`in_reply_to`) per finding - fix replies name the commit, declines carry `wontfix:`. Without that writer the gate is unsatisfiable. A PR addressed with zero in-thread replies cannot pass this gate.
 
 ### TerminationReason enum
 
@@ -341,16 +348,16 @@ What landed here is the part that is already Rust.
 - **Step 5 group 1**: `run-target-loop.sh` replaced by the Rust loop runtime + target driver + 74-line exec shim. See [unified-loop.md](unified-loop.md).
 - **Step 5 group 2**: megawalk driver added - `MegawalkQueue` / `MegawalkDispatcher` + deletion of the Python walker (~4135 LOC). See [unified-loop.md](unified-loop.md) "The megawalk driver" section.
 - **Step 5 group 3**: megatron driver - `MegatronQueue` over fleet projects, each walked as a megawalk one altitude down; the Python commander poll loop deleted; batch-queue deprecated; the exit-12 `fno loop` stub removed. See [unified-loop.md](unified-loop.md) "The megatron driver" section.
-- **Step 6**: side-effect re-homing - the final step. The mechanical side-effects (ledger session-record, plan stamp/graduate, handoff artifact) move OUT of the skill's pre-promise bash into a new `fno-agent finalize` writer the shim invokes on a terminal-allow decision, so they fire in every mode even when the agent compacted before pre-promise. Goal-verification is deleted (intent rides the CI read), and browser/memory/deferrals/docs are demoted to advisory run-and-log. `config.gates.strict` retires; `config.unattended.enabled` survives as the mode discriminator. See "The finalize writer" below.
+- **Step 6**: side-effect re-homing - the final step. The mechanical side-effects (ledger session-record, plan stamp/graduate, handoff artifact) move OUT of the skill's pre-promise bash into a new `fno agent loop finalize` writer the shim invokes on a terminal-allow decision, so they fire in every mode even when the agent compacted before pre-promise. Goal-verification is deleted (intent rides the CI read), and browser/memory/deferrals/docs are demoted to advisory run-and-log. `config.gates.strict` retires; `config.unattended.enabled` survives as the mode discriminator. See "The finalize writer" below.
 
 ## The finalize writer (step 6)
 
-`loop-check` remains a decision command for legacy paths. The generic-delivery branch performs one durability write before returning the `DoneDelivery` decision: it appends the strict session-bound selected verdict that finalize must consume. `fno-agent finalize` is the separate writer the shim runs after any terminal-allow decision (a non-null `termination_reason`):
+`loop-check` remains a decision command for legacy paths. The generic-delivery branch performs one durability write before returning the `DoneDelivery` decision: it appends the strict session-bound selected verdict that finalize must consume. `fno agent loop finalize` is the separate writer the shim runs after any terminal-allow decision (a non-null `termination_reason`):
 
 ```
-decision = fno-agent loop-check ...        # pure read-only, unchanged
+decision = fno agent loop check ...        # pure read-only, unchanged
 if decision.allow AND decision.is_terminal:
-    fno-agent finalize --reason <termination_reason>   # writer
+    fno agent loop finalize --reason <termination_reason>   # writer
 ```
 
 It splits into two trigger classes:

@@ -192,7 +192,7 @@ async fn mail_and_relay_doors(command: &str, args: &[String]) -> Option<i32> {
         return Some(fno_agent::org_remote::run(rest));
     }
     if matches!(command, "spawn-remote") {
-        return Some(fno_agent::spawn_remote::run(rest));
+        return Some(fno_agent::spawn_remote::run_direct(rest));
     }
 
     // Binary-direct mail transport for the events/note Python adapters; not routable.
@@ -869,6 +869,11 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
         return Some(fno_agent::operator_notice::run_notify_watch_command(rest));
     }
 
+    // `journal-text`: the typed events reader for shell callers (init's
+    // delegated-event match). Reads the store, never the raw journal.
+    if command == "journal-text" {
+        return Some(fno_agent::runtime::journal_text_cli::run_journal_text(rest));
+    }
     // `verify-evidence`: Rust port of scripts/lib/verify-event-evidence.sh
     // (see verify_evidence.rs doc). Direct dispatch.
     if command == "verify-evidence" {
@@ -880,15 +885,6 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
 /// Which registry-direct door answers this command, before build_request.
 async fn registry_doors(command: &str, args: &[String]) -> Option<i32> {
     let rest = args.get(1..).unwrap_or(&[]);
-    // Retired at G4: the grid, the WebSocket drive surface, and the
-    // interactive daemon PTY hosting behind `host`/`promote` were deleted when
-    // the mux became the agent-PTY substrate. Each prints a one-line pointer to
-    // the mux and exits non-zero, never a silent no-op (AC5-EDGE).
-    if let Some(pointer) = super::retired_command_pointer(command) {
-        eprintln!("{pointer}");
-        return Some(2);
-    }
-
     // Python-only commands ported to the Rust client: these read state/registry/
     // event files directly (or print a stub) without a daemon RPC, so they
     // dispatch here before build_request. Byte-for-byte parity with the Python

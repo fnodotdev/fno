@@ -65,6 +65,9 @@ impl View {
                     return match span.hit? {
                         TabHit::Tab(tid) => Some(ChromeHit::Cmds(vec![Command::SelectTab(tid)])),
                         TabHit::NewTab => Some(ChromeHit::Cmds(vec![Command::NewTab])),
+                        // The close glyph arms the local confirm; no wire
+                        // command moves until the user commits it.
+                        TabHit::Close(tid) => Some(ChromeHit::TabClose(tid)),
                     };
                 }
                 c += w;
@@ -542,6 +545,8 @@ impl View {
                 return match span.hit? {
                     TabHit::Tab(tid) => Some(tid),
                     TabHit::NewTab => None,
+                    // A press on a tab's close glyph never drags the tab.
+                    TabHit::Close(_) => None,
                 };
             }
             c += w;
@@ -577,6 +582,10 @@ impl View {
             | DisplayRow::TableEmpty
             | DisplayRow::Card(..)
             | DisplayRow::Ghost(..) => None,
+            // (v135) A guest row drags nothing: it is a display ref
+            // into this section, and the only movable seat is the canonical
+            // pane in its home workspace.
+            DisplayRow::Guest(_) => None,
         }
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/lib/worktree-manager.sh
 #
-# Unified worktree management for target / megawalk
+# Unified worktree management for target
 # and the cross-project pipeline. One source of truth for path conventions,
 # branch naming, setup caching, env-file copying, and cleanup semantics.
 #
@@ -57,6 +57,14 @@ WTM_PLUGIN_ROOT="$(cd "$WTM_SCRIPT_DIR/../.." && pwd)"
 if [[ -f "$WTM_SCRIPT_DIR/cargo-build-dir.sh" ]]; then
     # shellcheck source=/dev/null
     source "$WTM_SCRIPT_DIR/cargo-build-dir.sh"
+fi
+
+# The one shared git-common-dir reader (git-common-dir.sh). A partial deploy
+# without it degrades to an empty read, the answer the setup path already
+# treats as unresolvable.
+if [[ -f "$WTM_SCRIPT_DIR/git-common-dir.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$WTM_SCRIPT_DIR/git-common-dir.sh"
 fi
 
 # Setup releases git's "initializing" lock when an add dies midway. Without the
@@ -383,20 +391,11 @@ _wtm_cmd_setup() {
 
     # Locate the main repo to source env files from. We use the worktree's
     # own git common dir (which points at the canonical repo) - this gives us
-    # the source of truth even if the cwd isn't the main repo.
-    #
-    # --path-format=absolute requires git >= 2.31 (released 2021). Some LTS
-    # systems (Ubuntu 20.04, RHEL 8 base) ship older git, where the flag is
-    # rejected and rev-parse silently fails. Drop the flag and resolve the
-    # absolute path manually if the value comes back relative.
-    local common_dir
-    common_dir=$(git -C "$worktree_path" rev-parse --git-common-dir 2>/dev/null || echo "")
-    local main_repo=""
-    if [[ -n "$common_dir" ]]; then
-        if [[ "$common_dir" != /* ]]; then
-            common_dir=$(cd "$worktree_path" && cd "$common_dir" 2>/dev/null && pwd) || common_dir=""
-        fi
-    fi
+    # the source of truth even if the cwd isn't the main repo. The one shared
+    # reader (git-common-dir.sh) keeps this safe on git under 2.31 and always
+    # answers absolute or empty.
+    local common_dir main_repo=""
+    common_dir=$(fno_git_common_dir "$worktree_path")
     if [[ -n "$common_dir" ]]; then
         if [[ "$common_dir" == */.git || "$common_dir" == ".git" ]]; then
             main_repo=$(dirname "$common_dir")

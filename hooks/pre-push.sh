@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fno hook: pre-push - pre push
-# pre-push protected-branch gate, destination-only.
+# pre-push gate: protected-branch refusal (destination-only) and the
+# generated-copy drift check (see the drift gate below).
 #
 # Git feeds this hook one stdin line per ref being written:
 #   <local_ref> <local_sha> <remote_ref> <remote_sha>
@@ -14,6 +15,9 @@
 set -u
 
 PROTECTED=("main" "master" "develop" "dev")
+ZEROS="0000000000000000000000000000000000000000"
+drift_base=""
+drift_head=""
 
 refuse() {
     # $1 = destination ref as git named it, $2 = protected branch it writes
@@ -36,6 +40,54 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     for b in "${PROTECTED[@]}"; do
         [ "$dest" = "$b" ] && { refuse "$remote_ref" "$dest"; exit 1; }
     done
+    # The first branch-write line carries the commit range this push
+    # introduces. A deletion (all-zero local sha) introduces nothing; a new
+    # branch (all-zero remote sha) introduces the whole tree, so its base is
+    # the empty tree. Multi-ref pushes judge the first range only.
+    if [ -z "$drift_base" ] && [ "$local_sha" != "$ZEROS" ]; then
+        if [ "$remote_sha" = "$ZEROS" ]; then
+            drift_base="$(git hash-object -t tree /dev/null)"
+        else
+            drift_base="$remote_sha"
+        fi
+        drift_head="$local_sha"
+    fi
 done
+
+# Generated-copy drift gate: a generated copy that lags its source panics
+# build.rs in CI, one full red run per miss, and a script's own file writes
+# are invisible to the PreToolUse gate that guards edits. The check rebuilds
+# every tractable copy in memory and runs only when the pushed range touches
+# a path the manifest tracks, copy or source side: the commit that edits a
+# source is the one that must carry its regenerated twin, and an unrelated
+# push stays unblocked even when the tree holds unrelated work-in-progress
+# drift. It never compiles, so it stays inside the no-compile pre-push rule
+# beside cargo fmt --check and scripts/ci/check-file-budget.sh. A repo
+# without the manifest is not this gate's repo and stays silent; the loud
+# skips live in the relay, and CI's build.rs panic remains the backstop.
+if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; then
+    needs_check=""
+    if [ -n "$drift_base" ]; then
+        changed="$(git diff --name-only "$drift_base" "$drift_head" 2>/dev/null)" || changed=""
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            while IFS=$'\t' read -r glob source _regen; do
+                case "$f" in
+                    $glob|$source) needs_check="1"; break ;;
+                esac
+            done < generated-artifacts.tsv
+            if [ -n "$needs_check" ]; then break; fi
+        done <<< "$changed"
+    fi
+    if [ -n "$needs_check" ]; then
+        # hooks/ starts no Python (the no-user-python guard): the
+        # interpreter probe and the invocation relay to scripts/ci/.
+        if ! bash scripts/ci/check-generated-drift.sh; then
+            echo "PUSH BLOCKED: a generated copy is out of step with its source." >&2
+            echo "Regenerate with the printed command, commit, and push again." >&2
+            exit 1
+        fi
+    fi
+fi
 
 exit 0

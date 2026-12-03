@@ -49,6 +49,14 @@ fi
 # Resolve worktree root (where we are linking INTO). Default to cwd.
 WORKTREE="${WORKTREE:-$(pwd)}"
 
+# Warn, never fail, when the canonical checkout's internal/ is a real folder.
+# Vault writes made there miss Obsidian (2026-10-23). The vault path is config,
+# not something this script can know, so it names the remedy and `fno doctor`
+# (vault link issue) gives the exact link target. Exit status is untouched.
+if [[ -d "$CANONICAL/internal" && ! -L "$CANONICAL/internal" ]]; then
+  echo "setup-worktree: warning: $CANONICAL/internal is a real directory, not a link to the vault; run 'fno doctor' for the relink step" >&2
+fi
+
 # Refuse the whole script when the two roots are one directory, BEFORE the
 # mkdir and every link helper. Not a check inside link_file/link_dir: when
 # the roots coincide the script is a no-op at best and destructive at worst,
@@ -372,12 +380,21 @@ else
   echo "setup-worktree: could not resolve git-common-dir; salvage-ref hook not installed" >&2
 fi
 
-# Salvage remote mirror: stays OFF. The local salvage ref above already
-# makes a commit gc-proof offline, while the mirror publishes worktree
-# commits to origin, so it is opt-in only and setup never sets the key.
-# To turn the mirror on for one worktree by hand, run
-# `git config --local fno.salvageRemoteMirror true` in it (with
-# extensions.worktreeConfig on, that lands in this worktree's own config).
-echo "setup-worktree: salvage mirror not enabled by setup (stays off unless you opt in by hand)"
+# Pre-push hook: the destination gate plus the generated-copy drift check
+# that lives beside it in hooks/pre-push.sh. The installer is idempotent,
+# targets the same shared common hooks dir, and names the bypass itself
+# when core.hooksPath points elsewhere (the global dispatcher
+# re-dispatches to repo-local hooks, so the gate still runs).
+if [ -f "$CANONICAL/scripts/install-pre-push-hook.sh" ]; then
+  bash "$CANONICAL/scripts/install-pre-push-hook.sh" || true
+else
+  echo "setup-worktree: install-pre-push-hook.sh not found; pre-push gate not installed" >&2
+fi
+
+# Salvage remote mirror: removed. The local salvage ref above already
+# makes a commit gc-proof offline, and the old mirror key published
+# worktree commits to origin with no explicit push, so the hook no longer
+# reads any mirror key and setup never sets one.
+echo "setup-worktree: salvage remote mirror is removed; commits stay local until an explicit push"
 
 echo "setup-worktree: linked shared state from $CANONICAL into $WORKTREE"

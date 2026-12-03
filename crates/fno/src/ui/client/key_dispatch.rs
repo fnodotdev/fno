@@ -340,6 +340,12 @@ pub(super) async fn dispatch_event(
             view_store::save_agent_group(view.agent_group);
             view.set_notice(format!("grouping by {}", view.agent_group.word()));
         }
+        Event::CycleMachineFilter => {
+            // Pure local state, like the group cycle: the filter changes
+            // which machine bands paint, no geometry, no wire. Inert while
+            // the layer is off; the notice names why.
+            machine_tree::MachineTree::cycle(view);
+        }
         Event::ToggleGroupByLead => view.toggle_group_by_lead(),
         Event::ToggleCardHead => {
             // Pure local state: the head row is one display row, and the

@@ -277,7 +277,7 @@ if not os.environ.get("PYTEST_XDIST_WORKER"):
         if _real_home
         else []
     )
-    _TRIPWIRE = (_roots, snapshot(_roots))
+    _TRIPWIRE = (_roots, snapshot(_roots), _real_env.get("HOME"))
 
 
 def _hermetic_env(sandbox: Path) -> dict:
@@ -322,9 +322,9 @@ def _config_search_ceiling(tmp_path_factory: pytest.TempPathFactory):
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Fail the run on a write outside the sandbox, then remove the sandbox."""
     if _TRIPWIRE is not None:
-        from prod_tripwire import find_leaks
+        from prod_tripwire import _slug_token, find_leaks, graph_store_leaks
 
-        roots, before = _TRIPWIRE
+        roots, before, real_home = _TRIPWIRE
         markers: set[str] = {str(_SANDBOX), os.path.realpath(_SANDBOX)}
         try:
             basetemp = Path(session.config._tmp_path_factory.getbasetemp())
@@ -334,6 +334,12 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         leaks = find_leaks(before, roots, markers)
         for leak in leaks:
             print(f"prod tripwire: {leak} was created by this test session", file=sys.stderr)
-        if leaks:
-            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        if real_home:
+            store = Path(real_home) / ".fno" / "db" / "graph.db"
+            tokens = markers | {_slug_token(m) for m in markers}
+            store_leaks = graph_store_leaks(store, tokens)
+            for leak in store_leaks:
+                print(f"prod tripwire: {leak}", file=sys.stderr)
+            if store_leaks:
+                session.exitstatus = pytest.ExitCode.TESTS_FAILED
     shutil.rmtree(_SANDBOX, ignore_errors=True)

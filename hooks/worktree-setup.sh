@@ -24,6 +24,18 @@ set -euo pipefail
 PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
 
+# The one shared git-common-dir reader (see scripts/lib/git-common-dir.sh):
+# the old inline flagged read broke on git under 2.31, which echoes the flag
+# back as stdout's first line.
+_GCD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/lib/git-common-dir.sh"
+if [[ -f "$_GCD_LIB" ]]; then
+    # shellcheck source=../scripts/lib/git-common-dir.sh
+    source "$_GCD_LIB"
+else
+    echo "worktree-setup: $_GCD_LIB missing; repo-root reads degrade to empty" >&2
+    fno_git_common_dir() { :; }
+fi
+
 # Read stdin JSON from CC (contains worktree name, branch, path context).
 # Prefer an explicit `path` field from the harness over $(pwd) - if CC ever
 # starts invoking the hook without chdir'ing, the JSON path is still right.
@@ -37,7 +49,7 @@ fi
 # Resolve the worktree policy ONCE, before any decision reads it: the create
 # deferral below and the gate further down must agree, and re-resolving would be
 # the second precedence impl the worktree rule forbids.
-_gate_repo="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's|/\.git$||')"
+_gate_repo="$(fno_git_common_dir | sed 's|/\.git$||')"
 _WT_POLICY=""
 _WT_BASE=""
 if [[ -n "$_gate_repo" ]] && command -v fno >/dev/null 2>&1; then
@@ -143,7 +155,7 @@ cd "$WORKTREE_PATH" || exit 1
 # Log what CC sent us (helps debug when hook behavior diverges from CC intent)
 echo "WorktreeCreate input: $HOOK_INPUT" >&2
 echo "WorktreeCreate resolved: path=$WORKTREE_PATH pwd=$(pwd)" >&2
-MAIN_REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's/\/.git$//')
+MAIN_REPO=$(fno_git_common_dir | sed 's/\/.git$//')
 
 # If we can't find the main repo, let CC handle it
 [[ -n "$MAIN_REPO" ]] || exit 1
