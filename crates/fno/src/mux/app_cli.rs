@@ -815,6 +815,9 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     if let Some(ui) = args.ui.as_deref() {
         cmd.arg("--shot-ui").arg(ui);
     }
+    if let Some(keys) = args.keys.as_deref() {
+        cmd.arg("--shot-keys").arg(keys);
+    }
     match cmd.status() {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
