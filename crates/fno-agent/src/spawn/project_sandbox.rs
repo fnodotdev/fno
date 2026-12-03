@@ -557,16 +557,22 @@ fn codex_login_status(codex_home: &Path) -> &'static str {
     }
     match crate::bounded_cmd::output_with_timeout_result(cmd, 10) {
         Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if text.contains("Not logged in") {
-                "logged_out"
-            } else if out.status.success() {
-                "logged_in"
-            } else {
-                "unknown"
-            }
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            classify_codex_login(&text, out.status.success())
         }
         Err(_) => "unknown",
+    }
+}
+
+/// `codex login status` prints its verdict to stderr, so both streams count.
+fn classify_codex_login(text: &str, success: bool) -> &'static str {
+    if text.contains("Not logged in") {
+        "logged_out"
+    } else if success {
+        "logged_in"
+    } else {
+        "unknown"
     }
 }
 
