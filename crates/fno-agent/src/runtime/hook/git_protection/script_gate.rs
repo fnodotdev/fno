@@ -421,8 +421,9 @@ fn runner_file(command: &str, path: &str, full: &Path, walk: &Walk) -> Runner {
     if !full.exists() {
         // A missing script runs nothing: bash fails on it. Only a push in
         // this command's own text, which an unseen writer could put into
-        // the script, keeps the refusal.
-        if could_push(command) {
+        // the script, keeps the refusal. A writer must name the path, so a
+        // path the text names once (the runner) has no writer to follow.
+        if could_push(command) && command.matches(path).count() > 1 {
             return Runner::Refuse(refusal(
                 command,
                 path,

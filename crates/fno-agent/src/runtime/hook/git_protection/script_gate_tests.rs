@@ -588,3 +588,23 @@ fn an_authorization_never_carries_a_script_run() {
         "{refusal}"
     );
 }
+
+#[test]
+fn a_missing_script_no_writer_names_does_not_refuse_a_visible_feature_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = feature(dir.path());
+    let c = ctx(dir.path(), &fake);
+    for cmd in [
+        "mkdir -p out && git push origin feature/x && bash out/s.sh",
+        "mkdir -p out && bash out/s.sh && git push origin feature/x",
+        "mkdir -p /tmp/q && sh /tmp/q/s.sh; git push -u origin feature/x",
+    ] {
+        assert_eq!(judge_with(&bash(cmd), &c), None, "{cmd}");
+    }
+    let refusal = judge_with(
+        &bash("mkdir -p out && printf 'git push origin x' > out/s.sh && bash out/s.sh"),
+        &c,
+    )
+    .unwrap();
+    assert!(refusal.contains("cannot be gated"), "{refusal}");
+}
