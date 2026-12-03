@@ -422,8 +422,10 @@ fn runner_file(command: &str, path: &str, full: &Path, walk: &Walk) -> Runner {
         // A missing script runs nothing: bash fails on it. Only a push in
         // this command's own text, which an unseen writer could put into
         // the script, keeps the refusal. A writer must name the path, so a
-        // path the text names once (the runner) has no writer to follow.
-        if could_push(command) && command.matches(path).count() > 1 {
+        // path the text names once (the runner) has no writer to follow,
+        // unless a variable or substitution could spell it another way.
+        let writer_may_name_it = command.matches(path).count() > 1 || command.contains(['$', '`']);
+        if could_push(command) && writer_may_name_it {
             return Runner::Refuse(refusal(
                 command,
                 path,

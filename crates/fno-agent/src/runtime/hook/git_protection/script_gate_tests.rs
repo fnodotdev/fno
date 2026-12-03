@@ -607,4 +607,9 @@ fn a_missing_script_no_writer_names_does_not_refuse_a_visible_feature_push() {
     )
     .unwrap();
     assert!(refusal.contains("cannot be gated"), "{refusal}");
+    let indirect = judge_with(
+        &bash("D=out; printf 'git push origin main' > $D/s.sh; bash out/s.sh"),
+        &c,
+    );
+    assert!(indirect.is_some(), "a variable can spell the writer's path");
 }
