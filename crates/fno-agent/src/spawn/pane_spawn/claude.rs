@@ -185,8 +185,13 @@ pub(crate) fn claude_core_argv(
 /// Auto memory reads the user's files, so a worker runs without it.
 const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
+/// The claude session's own plugin root when it names a real plugin, else the
+/// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
+/// claude hook reads.
 fn plugin_root() -> Option<std::path::PathBuf> {
-    crate::runtime::whoami::plugin_root_from_env()
+    std::env::var_os("CLAUDE_PLUGIN_ROOT")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
         .or_else(crate::runtime::whoami::plugin_root_from_pointer)
 }
 

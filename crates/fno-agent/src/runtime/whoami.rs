@@ -224,7 +224,7 @@ fn guide_root_from(candidates: &[Option<&Path>]) -> Option<PathBuf> {
         .map(|root| root.to_path_buf())
 }
 
-pub(crate) fn plugin_root_from_env() -> Option<PathBuf> {
+fn plugin_root_from_env() -> Option<PathBuf> {
     ["CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT"]
         .iter()
         .find_map(|key| {
