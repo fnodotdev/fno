@@ -168,3 +168,34 @@ fn reset_keeps_harness_homes_and_refreshes_fno_state() {
     assert!(cfg.contains("schema_version = 1"), "{cfg}");
     assert!(cfg.contains("state_dir"), "{cfg}");
 }
+
+// A process the sandbox env launched with a bare argv still counts as live:
+// the guard reads the environment, not only the command line.
+#[test]
+fn live_guard_finds_a_process_that_carries_the_root_only_in_env() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sandbox-root-env-only");
+    let mut child = Command::new("sleep")
+        .arg("30")
+        .env("FNO_MUX_DIR", root.join("fno/mux"))
+        .spawn()
+        .unwrap();
+    eprintln!(
+        "DBG path={} fno_mux={} table={} in_table={} env={}",
+        crate::runtime::process_owner::environment_contains(child.id(), b"PATH="),
+        crate::runtime::process_owner::environment_contains(child.id(), b"FNO_MUX_DIR="),
+        crate::proc_table::process_table().0.len(),
+        crate::proc_table::process_table()
+            .0
+            .iter()
+            .any(|r| r.pid == child.id()),
+        crate::runtime::process_owner::environment_contains(
+            child.id(),
+            root.to_string_lossy().as_bytes()
+        )
+    );
+    let found = processes_with_root(&root).contains(&child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(found, "env-only sandbox process missed by the live guard");
+}

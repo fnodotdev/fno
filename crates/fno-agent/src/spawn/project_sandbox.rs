@@ -536,9 +536,30 @@ fn codex_login_pinned(codex_home: &Path) -> bool {
     codex_home.join("auth.json").is_file()
 }
 
+/// Live processes tied to `root`: argv carries it (`pgrep -f`), or only the
+/// environment does (a daemon the sandbox env launched with a bare argv).
 fn processes_with_root(root: &Path) -> Vec<u32> {
+    let needle = root.to_string_lossy();
     let mut cmd = Command::new("pgrep");
-    cmd.arg("-f").arg(root.to_string_lossy().as_ref());
+    cmd.arg("-f").arg(needle.as_ref());
+    let mut pids = pids_of(cmd);
+    let me = std::process::id();
+    for pid in crate::proc_table::process_table()
+        .0
+        .into_iter()
+        .map(|row| row.pid)
+    {
+        if pid != me
+            && !pids.contains(&pid)
+            && crate::runtime::process_owner::environment_contains(pid, needle.as_bytes())
+        {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+fn pids_of(cmd: Command) -> Vec<u32> {
     crate::bounded_cmd::output_with_timeout_result(cmd, 5)
         .map(|out| {
             String::from_utf8_lossy(&out.stdout)
