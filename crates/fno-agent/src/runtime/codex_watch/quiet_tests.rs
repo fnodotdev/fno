@@ -262,7 +262,7 @@ fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() 
 #[test]
 fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
     let base = tempfile::tempdir().unwrap();
-    let home = AgentsHome::at(base.path().to_path_buf());
+    let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c77";
     let mut entry = RegistryEntry::default();
@@ -449,7 +449,7 @@ fn the_vendor_stopped_word_stands_in_for_a_missing_stop_record() {
 #[test]
 fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
     let base = tempfile::tempdir().unwrap();
-    let home = AgentsHome::at(base.path().to_path_buf());
+    let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "2645b710-862f-463a-9959-fe3c21690ffc";
     let mut entry = RegistryEntry::default();
