@@ -111,9 +111,15 @@ try_binary_install() {
   mkdir -p "$stage"
   log "fetching the release binaries: $url"
   if ! curl -fsSL --max-time 300 -o "$stage/tarball" "$url"; then
-    err "the release tarball fetch failed (offline, or the release does not exist yet)."
-    rm -rf "$stage"
-    return 1
+    # Releases before the fno-agent rename shipped fno-agents-<platform> assets.
+    legacy_url="${url%/*}/fno-agents-${plat}.tar.gz"
+    log "retrying the pre-rename asset name: $legacy_url"
+    if ! curl -fsSL --max-time 300 -o "$stage/tarball" "$legacy_url"; then
+      err "the release tarball fetch failed (offline, or the release does not exist yet): $url"
+      rm -rf "$stage"
+      return 1
+    fi
+    url="$legacy_url"
   fi
   sum_url="${url}.sha256"
   sum_file="$stage/tarball.sha256"
