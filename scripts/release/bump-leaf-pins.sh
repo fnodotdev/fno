@@ -91,7 +91,7 @@ for leaf in $leaves; do
   done
 done
 
-# ------------------------------------------------ fno-agent version bump
+# ------------------------------------------- fno-agent's own version bump
 # Its manifest just moved, so freshness would refuse the next PR until its
 # own version bumps; do it here, inside the same commit.
 if git diff --name-only -- crates | grep -q "^crates/fno-agent/Cargo.toml$"; then
@@ -100,7 +100,7 @@ if git diff --name-only -- crates | grep -q "^crates/fno-agent/Cargo.toml$"; the
     new="$(printf "%s" "$cur" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')"
     B_NEWVER="$new" perl -pi -e 's/^version = "[^"]+"/version = "$ENV{B_NEWVER}"/' "crates/fno-agent/Cargo.toml"
   else
-    echo "::warning::fno-agent version '$cur' is not plain semver; its own version was not bumped"
+    echo "::warning::fno-agent's version '$cur' is not plain semver; its own version was not bumped"
   fi
 fi
 
