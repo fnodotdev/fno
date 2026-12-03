@@ -1063,7 +1063,7 @@ fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
     state::update_registry(&home.registry_json(), |r| {
         let e = &mut r.entries[0];
         e.substrate = Some("headless".into());
-        e.status = state::AgentStatus::Exited;
+        e.status = AgentStatus::Exited;
         e.result = Some(state::HeadlessResult::Finished);
     })
     .unwrap();

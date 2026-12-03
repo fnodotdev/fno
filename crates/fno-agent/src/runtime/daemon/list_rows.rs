@@ -206,7 +206,7 @@ where
             // A one-shot whose parent stamped its exit is over, not orphaned:
             // its pid is gone by design, so the probe's falsifier would
             // otherwise paint the finished run as a lost one.
-            let rendered_status = if e.is_headless_once() && e.status == state::AgentStatus::Exited
+            let rendered_status = if e.is_headless_once() && e.status == crate::AgentStatus::Exited
             {
                 "exited"
             } else {
