@@ -69,6 +69,8 @@ Return one JSON block:
 {"result": "SUCCESS", "task": "<node>", "summary": "<n> views, <h> high, <m> medium, <l> low; <critique path>"}
 ```
 
+In the summary, `<critique path>` is the critique file's absolute path on disk, resolved through the `<vault>` shorthand, so the recipient can open the verdict.
+
 Set `result` this way:
 
 - `SUCCESS`: the file is filled.

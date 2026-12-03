@@ -46,7 +46,7 @@ The reading loop is fleet-owned, not a lead duty. One spawned session runs it. T
 
 Read what the user already said about this surface. Run `fno backlog find --notes "Visual Log: Change"`. It prints every Change note, newest first, in the user's own words, with the node and the date.
 
-Pick the notes that name the same surface as the PR under look. Write the ruling with one row per complaint. Quote the complaint verbatim, then give a verdict at the PR head and cite the shot that shows it. A table with a "User complaint" column and a "Verdict" column is the shape.
+Pick the notes that name the same surface as the PR under look. Write the ruling with one row per complaint. Quote the complaint verbatim, then give a verdict at the PR head and cite the shot that shows it by its absolute path. A ruling quoted off the page, in mail or a node note, keeps the absolute path. The page entry's own asset links stay relative (see Add an entry). A table with a "User complaint" column and a "Verdict" column is the shape.
 
 A ruling that lists no complaints is incomplete. Do not post the entry for it. When no Change note names the surface, say so in the ruling and name [mux-design-system.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/mux-design-system.md) as the rulebook you used.
 

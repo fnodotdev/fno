@@ -85,7 +85,7 @@ A waiting-on-you line rests on a read in the same turn: `gh run view`, `gh pr vi
 
 A report that names a PR, run or node state re-reads that state in the same turn and prints the read time. `green at 14:32Z` is a claim this beat verified. A state claim with no read this turn is a stale claim. Correct it or drop it.
 
-Before you forward visual work, set the worker's shot beside the user's reference and list the differences you see. Forward the comparison and the shot, never the bare shot. The user's recorded words are the reference: `fno backlog find --notes "Visual Log: Change"` reads them newest first.
+Before you forward visual work, set the worker's shot beside the user's reference and list the differences you see. Forward the comparison and the shot, never the bare shot. The forward names the shot by its absolute path or attaches the file. A repo-relative path through the vault symlink is not a real path to the user. The user's recorded words are the reference: `fno backlog find --notes "Visual Log: Change"` reads them newest first.
 
 A report of a fix names the process that must restart before the user sees it. Name the holder (the daemon, the installed plugin, the shell, a pane) and the step that restarts it. Without that line, a merged fix reads as still happening, and the user re-reports it.
 
