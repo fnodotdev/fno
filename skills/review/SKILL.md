@@ -100,6 +100,8 @@ The grammar is `[level] [--comment] [--fix] [--fresh] [<pr#>|<branch>|<path>]`, 
 
 > When any target token survives this step, export it as `REVIEW_TARGET` for the empty-diff guard below. A PR number resolves to its head ref here (`gh pr view <n> --json headRefName -q .headRefName`), so a PR named from a worktree that is not the PR's checkout is still inspected at its own head. A bare invocation leaves `REVIEW_TARGET` empty.
 
+> A numeric PR target resolves in the repo the session node pins for that number, not the ambient origin. The session's manifest rows carry cross-repo PRs, a docs pair under a `Docs:` line. A number that exists in both repos reads the wrong PR unpinned. When the pinned row names a foreign repo, run the same read as `gh pr view <n> -R <slug>`. The worktree resolver pins the same way. When no local worktree of this repo carries the branch, the resolver refuses. For a foreign pair that refusal is the cue to enter the paired docs worktree and rerun the lane from inside it. The emit needs no dispatch hold from there.
+
 > For a numeric PR target, resolve the local checkout with `bash "${SKILL_DIR}/scripts/resolve-pr-worktree.sh" "$REVIEW_TARGET"` and enter the returned path before Phase 0. If the PR branch has no listed worktree, stop with that refusal; reading source files from the caller's checkout would review a different tree. This also makes the later attestation measure the same branch and HEAD.
 
 ## Step 2: the default mode (the fno review lane)
