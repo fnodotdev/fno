@@ -599,7 +599,7 @@
           "$ref": "#/$defs/MaintainBlock"
         },
         "max_open_ideas": {
-          "default": 25,
+          "default": 400,
           "minimum": 0,
           "title": "Max Open Ideas",
           "type": "integer"
