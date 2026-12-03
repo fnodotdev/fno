@@ -278,11 +278,51 @@ fn agents_str(agents: &Path) -> &str {
 
 const PI_EXTENSION_REL: &str = "cli/src/fno/setup/assets/pi/footnote.ts";
 
-/// The pi extension that ships in the plugin tree. `None` when this install
-/// carries no plugin tree, so the wire line fails by name instead of guessing.
+/// The pi extension shipped in this binary: a release-tarball install carries
+/// binaries only, so a fresh install has no plugin tree when the wire runs.
+/// Vendored from the repo asset; the drift assert in `setup_autowire_tests`
+/// pins the copy byte-identical (the state-root TSV pattern).
+pub const PI_EXTENSION_EMBEDDED: &str = include_str!("../assets/pi/footnote.ts");
+
+/// The pi extension source: the plugin tree's copy when one exists, else the
+/// install-asset copy this wire materializes from the shipped bytes. `None`
+/// only when even the shipped copy cannot land, so the wire line fails by
+/// name instead of guessing.
 fn pi_extension_src() -> Option<String> {
-    let path = crate::cli_hooks::plugin_script(PI_EXTENSION_REL);
-    path.is_file().then(|| path.display().to_string())
+    let tree = crate::cli_hooks::plugin_script(PI_EXTENSION_REL);
+    pi_extension_src_at(&tree, &pi_asset_path()).map(|p| p.display().to_string())
+}
+
+/// [`pi_extension_src`] with the world passed in, so the fallback order is
+/// assertable without env surgery.
+pub fn pi_extension_src_at(tree_src: &Path, asset: &Path) -> Option<PathBuf> {
+    if tree_src.is_file() {
+        return Some(tree_src.to_path_buf());
+    }
+    materialize_pi_asset_at(asset, PI_EXTENSION_EMBEDDED)
+}
+
+/// Write the shipped extension into the install assets when it is missing or
+/// stale, and return its path. The fno-agent door reads the same path as the
+/// last `default_pi_extension_src` fallback, so its later status probes
+/// compare the install against the bytes this wire served.
+pub fn materialize_pi_asset_at(asset: &Path, embedded: &str) -> Option<PathBuf> {
+    let fresh = std::fs::read(asset)
+        .map(|bytes| bytes == embedded.as_bytes())
+        .unwrap_or(false);
+    if !fresh {
+        std::fs::create_dir_all(asset.parent()?).ok()?;
+        std::fs::write(asset, embedded).ok()?;
+    }
+    asset.is_file().then_some(asset.to_path_buf())
+}
+
+/// The install-asset copy's path: `$FNO_HOME/install/assets/pi/footnote.ts`,
+/// anchored on the same FNO_HOME-then-`~/.fno` root as the plugin-root
+/// pointer (`cli_hooks::persisted_plugin_root`).
+fn pi_asset_path() -> PathBuf {
+    let root = crate::cli_hooks::env_path("FNO_HOME").unwrap_or_else(|| home_dir().join(".fno"));
+    root.join("install/assets/pi/footnote.ts")
 }
 
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same
