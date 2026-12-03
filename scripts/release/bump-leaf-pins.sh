@@ -35,8 +35,10 @@ probe() { curl -s -o /dev/null -w '%{http_code}' -A "$UA" "https://crates.io/api
 manifest_version() { perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "crates/$1/Cargo.toml"; }
 
 pin_version() {
-  # The dependency line's version key, or empty for a path-only pin.
-  B_LEAF="$2" perl -ne 'if(/^\s*\Q$ENV{B_LEAF}\E\s*=.*?version = "([^"]+)"/){print $1; exit}' "crates/$1/Cargo.toml"
+  # The dependency line's version key, or empty for a path-only pin. Reads
+  # both spellings: the table form ({ path = ..., version = "x" }) and the
+  # simple form (= "x").
+  B_LEAF="$2" perl -ne 'if(/^\s*\Q$ENV{B_LEAF}\E\s*=[^\n]*?version = "([^"]+)"/){print $1; exit} if(/^\s*\Q$ENV{B_LEAF}\E\s*=\s*"([^"]+)"/){print $1; exit}' "crates/$1/Cargo.toml"
 }
 
 # --------------------------------------- preflight: anything out of date at all?
@@ -85,7 +87,7 @@ for leaf in $leaves; do
   for dep in $dependents; do
     file="crates/$dep/Cargo.toml"
     [ -f "$file" ] || continue
-    B_LEAF="$leaf" B_VER="$ver" perl -pi -e 's/^(\s*\Q$ENV{B_LEAF}\E\s*=[^\n]*?version = ")[^"]+(")/${1}$ENV{B_VER}${2}/' "$file"
+    B_LEAF="$leaf" B_VER="$ver" perl -pi -e 's/^(\s*\Q$ENV{B_LEAF}\E\s*=[^\n]*?version = ")[^"]+(")/${1}$ENV{B_VER}${2}/; s/^(\s*\Q$ENV{B_LEAF}\E\s*=\s*")[^"]+(")/${1}$ENV{B_VER}${2}/' "$file"
   done
 done
 

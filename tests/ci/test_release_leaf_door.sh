@@ -154,7 +154,7 @@ make_fixture() { # make_fixture <dir> <mail_pin> <proto_pin> <agent_ver>
   printf '[package]\nname = "fno-mail"\nversion = "0.0.2"\n' > "$d/crates/fno-mail/Cargo.toml"
   printf '[package]\nname = "fno-proto"\nversion = "0.0.2"\n' > "$d/crates/fno-proto/Cargo.toml"
   printf '[package]\nname = "fno-agent"\nversion = "%s"\nfno-mail = { path = "../fno-mail", version = "%s" }\nfno-proto = { path = "../fno-proto", version = "%s", features = ["vt", "feed"] }\n' "$agent_ver" "$mail_pin" "$proto_pin" > "$d/crates/fno-agent/Cargo.toml"
-  printf '[package]\nname = "fno"\nversion = "0.0.18"\nfno-mail = { path = "../fno-mail", version = "%s" }\nfno-proto = { path = "../fno-proto", version = "%s" }\n' "$mail_pin" "$proto_pin" > "$d/crates/fno/Cargo.toml"
+  printf '[package]\nname = "fno"\nversion = "0.0.18"\nfno-mail = "%s"\nfno-proto = { path = "../fno-proto", version = "%s" }\n' "$mail_pin" "$proto_pin" > "$d/crates/fno/Cargo.toml"
   cp scripts/release/bump-leaf-pins.sh "$d/"
   fixture_default="main"
   git -C "$d" init -q
@@ -193,8 +193,8 @@ make_probe "$fx"
 : > "$gh_calls"
 ( cd "$fx" && env PATH="$fx/fakebin:$work:$PATH" GH_TOKEN=fake DEFAULT_BRANCH=main REPO_SLUG=test/fno bash bump-leaf-pins.sh >"$work/o4" 2>&1 )
 check_rc "bump-leaf-pins exits 0 when pins lag" "$?" "0"
-grep -q 'fno-mail = { path = "../fno-mail", version = "0.0.2" }' "$fx/crates/fno/Cargo.toml"
-check "fno's fno-mail pin rides the published version" $?
+grep -q '^fno-mail = "0.0.2"' "$fx/crates/fno/Cargo.toml"
+check "fno's simple-form fno-mail pin rides the published version" $?
 grep -q 'fno-mail = { path = "../fno-mail", version = "0.0.2" }' "$fx/crates/fno-agent/Cargo.toml"
 check "fno-agent's fno-mail pin rides the published version" $?
 grep -q 'version = "0.0.2", features = \["vt", "feed"\]' "$fx/crates/fno-agent/Cargo.toml"
