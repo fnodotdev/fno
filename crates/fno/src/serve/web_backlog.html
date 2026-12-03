@@ -981,7 +981,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   // opens the confirm once its node loads. It never posts: the person reads
   // the dialog and presses Start. syncUrl drops both keys, so a reload or a
   // copied address bar carries no launch.
-  const launchLink = { kind: initial.get("launch"), machine: initial.get("machine") };
+  const launchLink = { node: initial.get("node"), kind: initial.get("launch"), machine: initial.get("machine") };
   let pendingLaunch = launchLink.kind || launchLink.machine ? launchLink : null;
   let openSeq = 0;
   // The j/k selection: the id of the held card and the flat draw-order id
@@ -2043,6 +2043,9 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     const want = pendingLaunch;
     pendingLaunch = null;
     if (!want || SNAPSHOT) return;
+    // The confirm belongs to the node the link named, never to whichever
+    // node a later click opened first.
+    if (want.node !== (view.card || {}).id) return;
     const refuse = (why) => showNoteLine("launch link refused: " + why);
     const card = view.card || {};
     if (want.kind !== "target" && want.kind !== "blueprint") {

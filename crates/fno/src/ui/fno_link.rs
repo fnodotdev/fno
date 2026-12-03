@@ -250,6 +250,9 @@ pub fn parse(s: &str) -> Result<FnoLink, Refusal> {
 /// back trailing sentence punctuation, and counts only when [`parse`]
 /// accepts it, so hostile or malformed text stays plain text.
 pub fn find_links(text: &str) -> Vec<(usize, usize)> {
+    if !text.contains(SCHEME) {
+        return Vec::new();
+    }
     let chars: Vec<char> = text.chars().collect();
     let scheme: Vec<char> = SCHEME.chars().collect();
     let mut out = Vec::new();
