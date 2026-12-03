@@ -977,6 +977,12 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   let pollTimer = 0;
   let dead = false;
   let openId = initial.get("node") || "";
+  // A launch link (`?node=<id>&launch=target|blueprint[&machine=<name>]`)
+  // opens the confirm once its node loads. It never posts: the person reads
+  // the dialog and presses Start. syncUrl drops both keys, so a reload or a
+  // copied address bar carries no launch.
+  const launchLink = { kind: initial.get("launch"), machine: initial.get("machine") };
+  let pendingLaunch = launchLink.kind || launchLink.machine ? launchLink : null;
   let openSeq = 0;
   // The j/k selection: the id of the held card and the flat draw-order id
   // list rebuilt on every redraw.
@@ -2031,6 +2037,29 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     dlg.showModal();
     cancel.focus();
   }
+  // The confirm a launch link asks for, or the words for why it opens none.
+  // Every refusal is visible text on the note line; nothing is ever posted.
+  function consumeLaunchLink(view) {
+    const want = pendingLaunch;
+    pendingLaunch = null;
+    if (!want || SNAPSHOT) return;
+    const refuse = (why) => showNoteLine("launch link refused: " + why);
+    const card = view.card || {};
+    if (want.kind !== "target" && want.kind !== "blueprint") {
+      return refuse("launch must be target or blueprint");
+    }
+    if (!writable) return refuse("this board cannot start sessions from here; open it from fno on that machine");
+    if (want.machine !== null) {
+      const here = String(document.body.dataset.machine || "").toLowerCase();
+      const named = want.machine.toLowerCase();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(want.machine)) return refuse("the machine name is malformed");
+      if (named !== here && named !== here.split(".")[0]) {
+        return refuse("the link names machine " + want.machine + "; this board is " + (here || "unnamed"));
+      }
+    }
+    if (card.claimed || card.live) return refuse(card.id + " is already being worked; open its session instead");
+    confirmLaunch(want.kind, view);
+  }
   // Open a node: fetch its answer and draw the panel. A non-200 or a failed
   // read names the status and the response text; the panel never goes blank.
   async function openNode(id) {
@@ -2061,6 +2090,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     const text = await resp.text();
     if (seq !== openSeq) return; // a newer open superseded this read
     if (!resp.ok) {
+      pendingLaunch = null;
       panelBody.textContent = resp.status + ": " + text;
       return;
     }
@@ -2072,6 +2102,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       return;
     }
     renderPanel(view);
+    consumeLaunchLink(view);
   }
   // A Link button: <id> <title> (<column>), each part only when present.
   // An optional prefix names the child's status.
@@ -2257,6 +2288,19 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     idCopy.dataset.fno = "id_copy";
     idCopy.addEventListener("click", () => copyText(card.id, idCopy));
     h.appendChild(idCopy);
+    // Both link forms, no token. A snapshot has no board to link, so it
+    // copies the scheme form alone.
+    const linkCopy = document.createElement("button");
+    linkCopy.type = "button";
+    linkCopy.className = "copybtn";
+    linkCopy.textContent = "copy link";
+    linkCopy.dataset.fno = "link_copy";
+    linkCopy.addEventListener("click", () => {
+      const forms = ["fno://node/" + card.id];
+      if (!SNAPSHOT) forms.push(location.origin + base + "backlog?node=" + card.id);
+      copyText(forms.join("\n"), linkCopy);
+    });
+    h.appendChild(linkCopy);
     const t = document.createElement("span");
     t.textContent = card.title;
     h.appendChild(t);
@@ -3095,11 +3139,20 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     }, 10000);
   }
   syncControls();
-  fetchBoard();
+  // A copied link carries no token. A tab that holds none shows no backlog
+  // data, says where to open the board, and starts nothing.
+  const tokenless = !SNAPSHOT && !t;
+  if (tokenless) {
+    stopPoll();
+    pendingLaunch = null;
+    showNoteLine("Open the board from fno: this page has no board token, so it shows no backlog.");
+  } else {
+    fetchBoard();
+  }
   if (SNAPSHOT && snap.failed) {
     showNoteLine(snap.failed);
   }
-  if (openId) openNode(openId);
+  if (openId && !tokenless) openNode(openId);
   // One row per click on a control that names itself (data-fno): the bridge
   // writes it through the same door the TUI client uses, ids only, and a
   // click on nothing named ships nothing.
