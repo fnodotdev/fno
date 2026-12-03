@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/ci/test_release_leaf_door.sh
 #
-# The leaf-publish door (node x-aa46): a merged leaf change publishes its
+# The leaf-publish door: a merged leaf change publishes its
 # crate alone, without an fno release. Three contracts, each at its real
 # boundary:
 #   1. publish-crates.sh --leaves uploads exactly the self-versioned crates

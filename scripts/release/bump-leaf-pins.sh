@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ride published leaf versions onto their dependents (the leaf door's pin
-# follow, node x-aa46). After publish-crates.sh --leaves uploads a leaf
+# follow). After publish-crates.sh --leaves uploads a leaf
 # crate outside an fno release, the dependents' pin lines must move: fno's
 # and fno-agent's fno-mail and fno-proto lines. When fno-agent's own
 # manifest moved, its version bumps by one patch in the same commit: the
@@ -114,11 +114,12 @@ fi
 
 # --------------------------------------------------- stamp + PR (best effort)
 head_sha="$(git rev-parse HEAD)"
-if [ -n "$repo" ]; then
-  git merge-base --is-ancestor "origin/$default_branch" HEAD || true
+if [ -n "$repo" ] && git merge-base --is-ancestor "origin/$default_branch" HEAD; then
   gh api --method POST "repos/$repo/statuses/$head_sha" \
     -f state=success -f context=stacked-base-guard \
     -f description="base is the default branch ($default_branch)" >/dev/null
+else
+  echo "::warning::stacked-base-guard not stamped: base lineage unverified (base=$base)"
 fi
 pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null || true)"
 if [ -z "$pr" ]; then

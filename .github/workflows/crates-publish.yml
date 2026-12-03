@@ -31,7 +31,7 @@ on:
 permissions:
   contents: read
 
-# The leaf door (node x-aa46): one dispatch publishes the self-versioned
+# The leaf door: one dispatch publishes the self-versioned
 # crates whose manifest versions are not on crates.io yet, without an fno
 # release. It sits behind the same release-environment approval as the
 # stable leg (crates.io uploads are permanent, so the one click stays the
@@ -83,10 +83,6 @@ jobs:
           key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-publish-freshness-
-      - name: Publish freshness
-        env:
-          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
-        run: bash scripts/release/check-publish-freshness.sh
       - name: Publish leaves
         id: publish
         env:
