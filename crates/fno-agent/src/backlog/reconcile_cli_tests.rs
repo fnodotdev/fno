@@ -675,17 +675,29 @@ fn a_held_merged_node_gets_the_merge_stamp_and_stays_open() {
     ];
     let stamped = stamp_held_merged(&mut rows, &records, &held);
     assert_eq!(stamped, vec!["n-1", "n-2"]);
-    assert_eq!(rows[0]["merge_status"], "merged");
-    assert_eq!(rows[0]["status"], "in_review");
-    assert!(rows[0].get("completed_at").is_none());
-    assert_eq!(rows[1]["merge_status"], "merged");
+    assert!(stamp_held_merged(&mut rows, &records, &held).is_empty());
+    let [promise, epic, reopen, foreign] = rows.as_slice() else {
+        panic!("four rows in, four rows out");
+    };
+    assert_eq!(promise["merge_status"], "merged");
+    assert_eq!(promise["status"], "in_review");
+    assert!(!RowFacts::of(promise)
+        .expect("object")
+        .completed_at()
+        .is_set());
+    assert_eq!(epic["merge_status"], "merged");
     assert!(
-        rows[2].get("merge_status").is_none(),
+        !RowFacts::of(reopen)
+            .expect("object")
+            .merge_status()
+            .is_set(),
         "a reopen hold never re-stamps"
     );
     assert!(
-        rows[3].get("merge_status").is_none(),
+        !RowFacts::of(foreign)
+            .expect("object")
+            .merge_status()
+            .is_set(),
         "a foreign PR never stamps"
     );
-    assert!(stamp_held_merged(&mut rows, &records, &held).is_empty());
 }
