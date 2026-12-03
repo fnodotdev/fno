@@ -160,7 +160,7 @@ release_url() {
 }
 
 # The same release asset under its pre-rename spelling: releases before the
-# fno-agent rename shipped fno-agents-<platform>.tar.gz.
+# binary rename shipped fno-agents-<platform>.tar.gz.
 legacy_url() {
 	printf '%s\n' "$1" | sed 's|/fno-agent-|/fno-agents-|'
 }

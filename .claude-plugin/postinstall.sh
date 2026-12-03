@@ -111,7 +111,7 @@ try_binary_install() {
   mkdir -p "$stage"
   log "fetching the release binaries: $url"
   if ! curl -fsSL --max-time 300 -o "$stage/tarball" "$url"; then
-    # Releases before the fno-agent rename shipped fno-agents-<platform> assets.
+    # Releases before the binary rename shipped fno-agents-<platform> assets.
     legacy_url="${url%/*}/fno-agents-${plat}.tar.gz"
     log "retrying the pre-rename asset name: $legacy_url"
     if ! curl -fsSL --max-time 300 -o "$stage/tarball" "$legacy_url"; then
