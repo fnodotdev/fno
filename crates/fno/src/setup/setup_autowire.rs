@@ -168,13 +168,45 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
 
 // --- gemini -----------------------------------------------------------------
 
+/// `gemini extensions install` asks a y/n consent prompt with no bypass flag
+/// (the command layer hard-codes consent on). With stdin at EOF it exits 0
+/// having installed NOTHING, so this leg must feed the answer itself instead
+/// of running through the nulled-stdin `real_run`.
+fn gemini_install(argv: &[&str]) -> Result<String, String> {
+    use std::io::Write as _;
+    let mut cmd = std_command(argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = std_spawn(&mut cmd).map_err(|e| format!("{}: {e}", argv[0]))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(b"y\n");
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if detail.is_empty() {
+        detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    }
+    Err(format!(
+        "`{}` exited {}: {detail}",
+        argv.join(" "),
+        out.status.code().unwrap_or(-1)
+    ))
+}
+
 fn gemini_wire(run: Run) -> Outcome {
     if let Ok(list) = run(&["gemini", "extensions", "list"]) {
         if list.contains("footnote") {
             return Outcome::Already(String::new());
         }
     }
-    match run(&["gemini", "extensions", "install", REPO_URL]) {
+    match gemini_install(&["gemini", "extensions", "install", REPO_URL]) {
         Ok(_) => Outcome::Installed(String::new()),
         Err(e) => Outcome::Failed(e),
     }
