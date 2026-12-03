@@ -2588,10 +2588,7 @@ fn render_lines_with(
     }
 
     if ok("drain", &mut lines) {
-        lines.push(format!(
-            "drain: undelivered {}",
-            dash(beat.undelivered.as_ref())
-        ));
+        lines.push(format!("open nodes: {}", dash(beat.undelivered.as_ref())));
     }
     if beat.held_park == Some(true) {
         lines.push(format!(
