@@ -224,7 +224,7 @@ fn guide_root_from(candidates: &[Option<&Path>]) -> Option<PathBuf> {
         .map(|root| root.to_path_buf())
 }
 
-fn plugin_root_from_env() -> Option<PathBuf> {
+pub(crate) fn plugin_root_from_env() -> Option<PathBuf> {
     ["CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT"]
         .iter()
         .find_map(|key| {
@@ -243,7 +243,7 @@ fn fno_anchor() -> Option<PathBuf> {
     })
 }
 
-fn plugin_root_from_pointer() -> Option<PathBuf> {
+pub(crate) fn plugin_root_from_pointer() -> Option<PathBuf> {
     let anchor = fno_anchor()?;
     let text = std::fs::read_to_string(crate::state_layout::place(&anchor, "plugin-root")).ok()?;
     let root = PathBuf::from(text.trim());

@@ -167,6 +167,10 @@ pub(crate) fn claude_core_argv(
         argv.push(ctx.worker_name.clone());
     }
     argv.extend(grant_tokens("claude"));
+    argv.extend(blank_slate_tokens(
+        &ctx.passthrough,
+        plugin_root().as_deref(),
+    ));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
@@ -176,6 +180,39 @@ pub(crate) fn claude_core_argv(
         argv.push(seed.to_string());
     }
     Ok(argv)
+}
+
+/// Auto memory reads the user's files, so a worker runs without it.
+const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
+fn plugin_root() -> Option<std::path::PathBuf> {
+    crate::runtime::whoami::plugin_root_from_env()
+        .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+}
+
+/// The flags that start a worker with the fno plugin and the project's own
+/// files, and nothing from the user's home: no user settings, skills, agents,
+/// MCP servers or rules. `--bare` would also drop hooks and OAuth, so it is
+/// not used. Measured first-call input: 65.8K -> 32.2K. A passthrough that
+/// already names a flag keeps its own value. A second `--settings` would
+/// replace the route's, so the user's CLAUDE.md is dropped by the source
+/// flag alone.
+fn blank_slate_tokens(passthrough: &[String], plugin: Option<&std::path::Path>) -> Vec<String> {
+    let has = |flag: &str| passthrough.iter().any(|t| t == flag);
+    let mut out = Vec::new();
+    if !has("--setting-sources") {
+        out.extend(["--setting-sources".to_string(), "project,local".to_string()]);
+    }
+    if !has("--strict-mcp-config") {
+        out.push("--strict-mcp-config".to_string());
+    }
+    if let Some(dir) = plugin.filter(|_| !has("--plugin-dir")) {
+        out.extend([
+            "--plugin-dir".to_string(),
+            dir.to_string_lossy().into_owned(),
+        ]);
+    }
+    out
 }
 
 /// The monitor gates (`resolve_monitor` port): the value gate on any explicit
@@ -420,6 +457,7 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     // anything inherited.
     let mut overlay = overlay_for(ctx, route);
     overlay.extend(crate::accounts::launch::pane_stamp());
+    overlay.push((BLANK_SLATE_ENV.0.to_string(), BLANK_SLATE_ENV.1.to_string()));
     let seed_prov = seed_provenance_env(&seed);
     let qos_argv = qos_wrap_for(ctx, argv);
     let wrapped = mesh_env_wrapper(
@@ -493,6 +531,10 @@ impl PaneArm for ClaudeArm {
         bind_claude(ctx, pane, plan)
     }
 }
+
+#[cfg(test)]
+#[path = "blank_slate_tests.rs"]
+mod blank_slate_tests;
 
 #[cfg(test)]
 #[path = "happy_rules_tests.rs"]
