@@ -229,8 +229,9 @@ pub fn docs_blocker(files: Option<&[String]>, body: &str, cwd: &Path, pr: u64) -
 }
 
 /// The extensions `value_points_at_doc` accepts as a doc token, shared
-/// with the changed-doc-file escape in `docs_blocker`.
-fn is_doc_file(path: &str) -> bool {
+/// with the changed-doc-file escape in `docs_blocker` and the visual
+/// gate's doc-file exemption.
+pub(crate) fn is_doc_file(path: &str) -> bool {
     path.ends_with(".md") || path.ends_with(".mdx")
 }
 

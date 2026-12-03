@@ -2506,6 +2506,41 @@ fn hold_releases_self_slot() {
     );
 }
 
+#[test]
+fn doc_files_skip_visual_warning() {
+    // AC4-HP: a docs-only paint PR carries no look: a paint look judges
+    // rendered UI and a .mdx renders none. AC4-ERR: a non-doc paint
+    // file still produces the visual evidence.
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("fno-sh-docs/guides")).unwrap();
+    let _pins = [crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        temp.path().join("missing-config.toml").to_str().unwrap(),
+    )];
+    let mk = |route_files: &'static str| {
+        let mut fake = clean();
+        fake.gh_routes = vec![("/files".to_string(), route_files.to_string())];
+        fake
+    };
+    // A docs-only diff produces no hold and no warning at all.
+    let hp = crate::merge_gates::visual_approval_blocker(
+        &mk("fno-sh-docs/guides/x.mdx\n"),
+        &repo,
+        332,
+        "abc123",
+    );
+    assert!(hp.is_none(), "{hp:?}");
+    // A non-doc paint file still produces the evidence.
+    let err = crate::merge_gates::visual_approval_blocker(
+        &mk("fno-sh-docs/assets/shot.png\n"),
+        &repo,
+        332,
+        "abc123",
+    );
+    assert!(err.is_some(), "a non-doc paint file still warns");
+}
+
 /// A graph-seeding test's hermetic env. The graph anchor ignores cwd and
 /// resolves through FNO_HOME, so an unpinned store would land in the real
 /// home; pin it (and the claims root the bound-node lookup transitively
