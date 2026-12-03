@@ -265,7 +265,10 @@ fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
         "green": true,
     });
     if !fingerprint.is_null() {
-        output["runs_fingerprint"] = fingerprint.clone();
+        output
+            .as_object_mut()
+            .unwrap()
+            .insert("runs_fingerprint".into(), fingerprint.clone());
     }
     json!({"ts": now_secs(), "exit": 0, "output": output})
 }
