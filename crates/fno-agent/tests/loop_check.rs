@@ -851,10 +851,17 @@ fn done_node_closed_on_read_lets_the_worker_stop_without_a_promise() {
     // PR to promise about.
     fs::write(cwd.join("transcript.jsonl"), transcript_empty()).unwrap();
 
-    // Seed through the store the gate reads; the tail restores FNO_HOME (CI is single-threaded).
+    // Seed through the store the gate reads; the tails restore FNO_HOME and
+    // FNO_STATE_DIR (CI is single-threaded). FNO_STATE_DIR is the carrier the
+    // early allow's store read resolves through (graph_path_for -> state_dir,
+    // never FNO_HOME), so the seeded node is visible to the fold and not just
+    // to the findings read, which prefers FNO_HOME. Setting both points every
+    // resolver at the one seeded store.
     let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
     let home = TempDir::new().unwrap();
     std::env::set_var("FNO_HOME", home.path());
+    std::env::set_var("FNO_STATE_DIR", home.path());
     fno_agent::graph_store::seed_rows(&home.path().join("graph.json"), &[serde_json::json!({"id": "x-done", "slug": "x-done", "title": "n", "type": "feature", "status": "done", "priority": "p2"})]).unwrap();
 
     // A git stub answering the three local reads the early allow makes: an
@@ -888,6 +895,7 @@ esac"#,
     };
     let (code, d) = fire_findings(cwd, &mock);
     std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
     assert_eq!(code, 0);
     assert_eq!(
         d.decision, "allow",
