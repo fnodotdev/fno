@@ -727,7 +727,7 @@ fn decide_observed<P: Probes>(
     observed_head: &mut Option<String>,
 ) -> Result<Authorized, Outcome> {
     let mut warnings = Vec::new();
-    decide_with_warnings(probes, request, observed_head, &mut warnings).map_err(|mut outcome| {
+    decide_with_warnings(probes, request, observed_head, &mut warnings).map_err(|outcome| {
         // A merge attempt that ends without merging frees the
         // slot it took in an earlier attempt, instead of starving the
         // queue until the TTL. The three slot-machinery holds keep the
