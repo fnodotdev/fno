@@ -975,3 +975,156 @@ fn the_newest_route_row_per_session_wins_over_journal_order() {
         "an unparsable line joins nothing, a session joins once"
     );
 }
+
+/// One journal row in the terminal vocabulary, keyed the way the store
+/// reads them: session, kind, reason under data.
+fn terminal_row(
+    ts_ms: i64,
+    seq: i64,
+    kind: &str,
+    reason: Option<&str>,
+    sid: &str,
+) -> crate::watch_expiry::Evidence {
+    crate::watch_expiry::Evidence {
+        event_id: format!("e{ts_ms}-{seq}-{kind}"),
+        seq,
+        ts_ms,
+        kind: kind.to_string(),
+        session_id: Some(sid.to_string()),
+        data: match reason {
+            Some(reason) => json!({"reason": reason}),
+            None => json!({}),
+        },
+    }
+}
+
+#[test]
+fn a_newest_terminal_row_holds_the_ladder_by_its_reason() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let rows = vec![
+        terminal_row(1_000, 1, "loop_check", None, sid),
+        terminal_row(2_000, 1, "termination", Some("DonePRGreen"), sid),
+    ];
+    assert_eq!(
+        terminal_run(&rows, sid).as_deref(),
+        Some("DonePRGreen"),
+        "the newest terminal row names the reason the run ended"
+    );
+    assert_eq!(
+        terminal_run(&rows, "22222222-2222-2222-2222-222222222222"),
+        None,
+        "another session's terminal row holds nothing here"
+    );
+}
+
+#[test]
+fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let watching = vec![terminal_row(1_000, 1, "loop_check", None, sid)];
+    assert_eq!(
+        terminal_run(&watching, sid),
+        None,
+        "loop_check rows alone finalize nothing"
+    );
+    assert_eq!(terminal_run(&[], sid), None, "empty evidence holds nothing");
+    let mut episode = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let tail = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    assert_eq!(
+        terminal_hold(
+            action(&mut episode, &tail, 4000, true, false),
+            terminal_run(&watching, sid).as_deref(),
+            &mut episode.terminal_skip,
+            |_| Ok(()),
+        )
+        .unwrap(),
+        Action::Nudge(1),
+        "the admit arm: an un-finalized quiet worker is still nudged"
+    );
+}
+
+#[test]
+fn a_newer_loop_check_row_revives_a_finalized_session() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let rows = vec![
+        terminal_row(1_000, 1, "termination", Some("DonePRGreen"), sid),
+        terminal_row(3_000, 1, "loop_check", None, sid),
+    ];
+    assert_eq!(
+        terminal_run(&rows, sid),
+        None,
+        "a loop_check row newer than the termination row means the session is running again"
+    );
+}
+
+#[test]
+fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let rows = vec![terminal_row(5_000, 1, "mission_complete", None, sid)];
+    assert_eq!(
+        terminal_run(&rows, sid).as_deref(),
+        Some("mission_complete"),
+        "a reason-less terminal row falls back to its kind"
+    );
+}
+
+#[test]
+fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
+    let mut calls: Vec<String> = Vec::new();
+    let mut emit = |reason: &str| {
+        calls.push(reason.to_string());
+        Ok(())
+    };
+    let mut skip = None;
+    // Pass one: the finished run's stage-1 nudge becomes a skip, emitted once.
+    let decision = terminal_hold(Action::Nudge(1), Some("DonePRGreen"), &mut skip, |r| {
+        emit(r)
+    })
+    .unwrap();
+    assert_eq!(decision, Action::Wait, "the nudge holds on a finished run");
+    assert_eq!(calls, ["DonePRGreen"], "the first pass emits the reason");
+    // Pass two over the same verdict is silent.
+    let decision =
+        terminal_hold(Action::Recover, Some("DonePRGreen"), &mut skip, |r| emit(r)).unwrap();
+    assert_eq!(decision, Action::Wait, "the resume holds too");
+    assert_eq!(
+        calls,
+        ["DonePRGreen"],
+        "an unchanged hold emits nothing on later passes"
+    );
+    // A revival clears the persisted reason and the ladder acts again.
+    let decision = terminal_hold(Action::Nudge(1), None, &mut skip, |r| emit(r)).unwrap();
+    assert_eq!(decision, Action::Nudge(1), "a revived session climbs again");
+    assert_eq!(skip, None, "the revival clears the persisted reason");
+    // A second finalization under a new reason emits again.
+    let decision = terminal_hold(Action::Help, Some("NoProgress"), &mut skip, |r| emit(r)).unwrap();
+    assert_eq!(decision, Action::Wait);
+    assert_eq!(
+        calls,
+        ["DonePRGreen", "NoProgress"],
+        "each new terminal reason emits exactly once"
+    );
+    // Seat hygiene passes through untouched: a closed node still stops.
+    let mut stop_skip = None;
+    let decision = terminal_hold(
+        Action::Stop("done"),
+        Some("DonePRGreen"),
+        &mut stop_skip,
+        |r| emit(r),
+    )
+    .unwrap();
+    assert_eq!(
+        decision,
+        Action::Stop("done"),
+        "freeing a finished seat is not a request against the pool"
+    );
+    assert_eq!(
+        stop_skip, None,
+        "the pass-through leaves the skip state alone"
+    );
+}
