@@ -374,6 +374,19 @@ pub fn upsert_adopted_row(registry_path: &Path, entry: RegistryEntry) -> Result<
                 let prev = reg.entries[i].clone();
                 reg.entries[i] = entry;
                 reg.entries[i].delivery_policy = policy;
+                // Same for the seed and the substrate. The spawn mint
+                // recorded what it delivered; a refresh that observed nothing
+                // about the seed must not erase it, or the attended guard
+                // reads the machine's own spawn prompt as a person and holds
+                // the worker against `fno agent session stop`.
+                if let Some(new_row) = reg.entries.get_mut(i) {
+                    if prev.spawn_payload.is_some() {
+                        new_row.spawn_payload = prev.spawn_payload.clone();
+                    }
+                    if prev.substrate.is_some() {
+                        new_row.substrate = prev.substrate.clone();
+                    }
+                }
                 // The name is the row's birth label (law d-0a0d988c: a label,
                 // never a lookup key): a re-adopt or a refresh keeps the name
                 // the row was born with, never the synthesized short id.

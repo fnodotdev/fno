@@ -215,6 +215,10 @@ pub(crate) struct DecideDoor {
     reads: Vec<String>,
     origin: Option<String>,
     expiry: Option<String>,
+    /// The session reach the row stamps (`--reach`); derived from the
+    /// caller's project when the flag is absent and the subject binds no
+    /// wider scope.
+    reach: Option<String>,
     /// Who the ruling serves (`--audience`; `--scope` is a one-release alias): `internal`, `customers` or `customer:<persona>`.
     audience: Option<String>,
     /// The goal behind the ask (`--why`); the user's words when the ask came
@@ -226,10 +230,26 @@ pub(crate) struct DecideDoor {
     keep: Vec<String>,
 }
 
-const DECIDE_USAGE: &str = "usage: fno inbox decide <subject> <decision> [--question-id q] [--rationale s] [--option s]... [--supersedes d-x] [--answers-ask s] [--class c] [--overturns s-or-d] --audience internal|customers|customer:<persona> --why s [--job p/s] [--expiry node|pr|date:<when>|never] [--keep d-x]... [--decided-by name] [--authority operator|role|agent|beastmode] [--graduation k] [--graduation-ref r] [--read cmd]... [--origin o]  -- a ruling records in one step: audience and why are required when it lands, and a customer ruling names its persona there too.";
+const DECIDE_USAGE: &str = "usage: fno inbox decide <subject> <decision> [--question-id q] [--rationale s] [--option s]... [--supersedes d-x] [--answers-ask s] [--class c] [--overturns s-or-d] --audience internal|customers|customer:<persona> --why s [--job p/s] [--expiry node|pr|date:<when>|never] [--reach global|project:<slug>|machine:<id>|user:<name>] [--keep d-x]... [--decided-by name] [--authority operator|role|agent|beastmode] [--graduation k] [--graduation-ref r] [--read cmd]... [--origin o]  -- a ruling records in one step: audience and why are required when it lands, and a customer ruling names its persona there too.";
 
-pub(crate) fn parse_decide_door(args: &[String]) -> Result<DecideDoor, String> {
-    let mut door = DecideDoor {
+/// The `--reach` value validated at parse: None when the value is not a
+/// session reach the scope readers answer.
+fn parse_reach_flag(v: &str) -> Option<String> {
+    crate::decision_index::is_reach_value(v).then(|| v.to_string())
+}
+
+/// The parse refusal for a value that is not a session reach.
+fn reach_refusal(v: &str) -> String {
+    format!(
+        "--reach '{v}' is not a session reach (global, project:<slug>, \
+machine:<id>, user:<name>)\n{DECIDE_USAGE}"
+    )
+}
+
+/// A parse-empty door: every field unset, so the parse loop assigns one
+/// flag at a time against a known shape.
+fn empty_door() -> DecideDoor {
+    DecideDoor {
         subject: None,
         decision: None,
         question_id: None,
@@ -246,11 +266,16 @@ pub(crate) fn parse_decide_door(args: &[String]) -> Result<DecideDoor, String> {
         reads: Vec::new(),
         origin: None,
         expiry: None,
+        reach: None,
         audience: None,
         why: None,
         job: Vec::new(),
         keep: Vec::new(),
-    };
+    }
+}
+
+pub(crate) fn parse_decide_door(args: &[String]) -> Result<DecideDoor, String> {
+    let mut door = empty_door();
     let mut positional = 0usize;
     let mut i = 0usize;
     while i < args.len() {
@@ -300,6 +325,10 @@ The alias will be removed in a future release."
             "--class" => door.class = Some(take(&mut i)?),
             "--overturns" => door.overturns = Some(take(&mut i)?),
             "--expiry" => door.expiry = Some(take(&mut i)?),
+            "--reach" => {
+                let v = take(&mut i)?;
+                door.reach = Some(parse_reach_flag(&v).ok_or_else(|| reach_refusal(&v))?);
+            }
             "--scope" | "--audience" => door.audience = Some(take(&mut i)?),
             "--why" => door.why = Some(take(&mut i)?),
             "--job" => door.job.push(take(&mut i)?),
@@ -840,6 +869,29 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
             return decide_role_refusal(&provenance.decided_by);
         }
     }
+    // A pr-hold ruling's text is the hold phrase or a release; anything
+    // else records a row the merge gate silently ignores. Refuse here,
+    // before anything is written, and name both live forms.
+    if let Some(message) = hold_text_gate(&subject, &decision) {
+        eprintln!("decide: refused. {message}");
+        return 3;
+    }
+    // The explicit reach rides the same user gate the law door applies to
+    // its scope stamp: a reach past this machine's own user needs the user
+    // certificate, whatever the authority lane. It fires only where the
+    // flag takes effect: the door subjects' global pin overrides the flag
+    // (a hold is a machine contract that binds by repo and number), and
+    // the project derivation is never wide.
+    if let Some(v) = door
+        .reach
+        .as_deref()
+        .filter(|_| !crate::decision_index::is_pr_door_subject(&subject))
+    {
+        if let Some(refusal) = crate::law_match::wide_scope_refusal(v) {
+            eprintln!("decide: refused. {refusal}");
+            return 3;
+        }
+    }
     // The evidence gate: a measured claim carries the read that produced it.
     // Exempt when the RESOLVED authority is operator (an attended terminal;
     // the waiver command inherits this).
@@ -1096,6 +1148,17 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         }
     }
     crate::backlog::decision_subject::stamp(&mut data, &subject);
+    if let Some(r) = decide_reach(
+        &subject,
+        door.reach.as_deref(),
+        crate::law_match::resolve_project(None, &crate::law_match::settings_sources())
+            .ok()
+            .map(|slug| format!("project:{slug}")),
+    ) {
+        if let Some(map) = data.as_object_mut() {
+            map.insert("reach".into(), json!(r));
+        }
+    }
     if let Some(r) = &expiry_ref {
         data["expiry_ref"] = json!(r);
     }
@@ -1336,6 +1399,7 @@ Do NOT re-run decide; that records it twice.",
             }
         }
     };
+    eprintln!("{}", reach_receipt_line(&data));
     match &node_id {
         Some(node) => {
             eprintln!(
@@ -1440,6 +1504,75 @@ this refusal. Append agent findings without replacing node details with \
 `fno backlog note <node> <text>`."
     );
     3
+}
+
+/// The pr-hold text gate. None when the text records: the hold phrase
+/// (a rationale may follow) or a release, the two forms the merge gate's
+/// effects path acts on. Some names both forms when the text would land as
+/// a row no gate reads, which is how a hold worded its own way went live
+/// while the merge path read the PR as mergeable.
+fn hold_text_gate(subject: &str, decision: &str) -> Option<String> {
+    if !crate::pr_admission::is_hold_subject(subject) {
+        return None;
+    }
+    if crate::pr_admission::is_hold_text(decision) || crate::pr_admission::is_release_text(decision)
+    {
+        return None;
+    }
+    Some(format!(
+        "a pr-hold ruling's text is the hold phrase '{}' (a rationale may \
+follow) or a release ('release' or 'release: reason'); any other wording \
+records a row a merge gate silently ignores. Nothing was recorded.",
+        crate::pr_admission::HOLD_DECISION
+    ))
+}
+
+/// The reach a ruling stamps. A per-PR door subject binds by repo and
+/// number, whatever the recorder's cwd, so it pins `global` and an
+/// explicit flag never narrows it: a hold stamped to the caller's project
+/// would stop binding outside that project. A fleet subject binds every
+/// project. An explicit `--reach` wins over derivation everywhere else,
+/// and a project that resolves nowhere stamps nothing, so the row reads
+/// exactly as unstamped rows always did.
+fn decide_reach(subject: &str, flag: Option<&str>, derived: Option<String>) -> Option<String> {
+    if crate::decision_index::is_pr_door_subject(subject) {
+        return Some("global".to_string());
+    }
+    if let Some(v) = flag {
+        return Some(v.to_string());
+    }
+    if crate::decision_index::is_fleet_subject(subject) {
+        return Some("global".to_string());
+    }
+    derived
+}
+
+/// The one reach line the recorded receipt prints: the row's scope and
+/// whether session rules load it. A row decide stamped names its reach;
+/// an unstamped row says so and names the reading unstamped rows get,
+/// instead of printing the fallback as if decide had stamped it. The
+/// lane mapping mirrors `decision_lane` on the authority alone because
+/// the row under construction carries no `ts`; every row this door mints
+/// sits past the lane cutover, so operator and chat_attested are the
+/// user lanes here.
+pub(crate) fn reach_receipt_line(row: &Value) -> String {
+    let load = match crate::decision_index::authority_of(row) {
+        "operator" | "chat_attested" => "session rules load this row".to_string(),
+        "agent" | "role" => {
+            "session rules do not load this row (agent lane; gates may still read it)".to_string()
+        }
+        "beastmode" => {
+            "session rules do not load this row (grant lane; gates may still read it)".to_string()
+        }
+        _ => "session rules do not load this row (unattributed lane)".to_string(),
+    };
+    match crate::decision_index::reach_stamp(row) {
+        Some(stamp) => format!("decide: reach {stamp}; {load}."),
+        None => format!(
+            "decide: no reach stamped because no project resolved here \
+(readers treat this row as project:fno); {load}."
+        ),
+    }
 }
 
 /// The role-lane refusal: no live team of the caller covers the subject.
@@ -1629,10 +1762,26 @@ fn resolve_session_transcript(session: &str, harness: &str) -> Option<std::path:
 /// The write-site fold: capture the caller's session provenance and stamp it
 /// onto the row's data. A named helper so the write test pins the insertion
 /// directly, without driving the whole door and its store machinery.
+///
+/// The `turn_excerpt` quote survives only on the user lanes (operator,
+/// chat_attested): those rows answer a user turn, so the quote is the
+/// user's words behind the ruling. A role or agent row answers a dispatch
+/// or the lead's own ruling, and the newest user turn is usually
+/// unrelated; quoting it read as the user speaking. The turn pointer and
+/// timestamp stay on every row: which turn was last is factual provenance.
 fn apply_session_provenance(data: &mut Value, id: DecideIdentity) {
-    let Some(sp) = capture_session_provenance(id) else {
+    let Some(mut sp) = capture_session_provenance(id) else {
         return;
     };
+    let user_lane = matches!(
+        crate::decision_index::authority_of(data),
+        "operator" | "chat_attested"
+    );
+    if !user_lane {
+        if let Some(map) = sp.as_object_mut() {
+            map.remove("turn_excerpt");
+        }
+    }
     if let Some(map) = data.as_object_mut() {
         map.insert("session_provenance".into(), sp);
     }

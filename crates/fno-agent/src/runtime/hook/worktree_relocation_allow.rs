@@ -66,10 +66,12 @@ pub fn run(_args: &[String]) -> i32 {
     let raw = super::read_stdin();
     let payload: Payload = serde_json::from_str(raw.trim()).unwrap_or_default();
     let cwd = payload_cwd(&payload);
+    let started = std::time::Instant::now();
     let own = own_worktree(&payload.session_id, &cwd)
         .or_else(|| claims_leg(&payload.session_id, &cwd, &payload.tool_input.path));
+    let expired = started.elapsed() >= RESOLVE_BUDGET;
     let own_ref = own.as_ref().map(|(p, s)| (p.as_path(), *s));
-    let Some((decision, reason)) = classify(&payload, own_ref) else {
+    let Some((decision, reason)) = classify(&payload, own_ref, expired) else {
         return super::emit_allow();
     };
     let reason = row_reason(&payload, decision, reason);
@@ -88,12 +90,17 @@ pub fn run(_args: &[String]) -> i32 {
         "deny" => {
             // No prompt is left standing, so this leg skips the blocked
             // report: the worker reads the message and can retry.
+            let message = if reason == "timeout" {
+                timeout_message(&payload)
+            } else {
+                deny_message(&payload, own_ref.map(|(p, _)| p))
+            };
             let out = json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PermissionRequest",
                     "decision": {
                         "behavior": "deny",
-                        "message": deny_message(&payload, own_ref.map(|(p, _)| p))
+                        "message": message
                     }
                 }
             });
@@ -326,6 +333,7 @@ fn path_call(payload: &Payload) -> Option<&str> {
 fn classify(
     payload: &Payload,
     own: Option<(&Path, &'static str)>,
+    expired: bool,
 ) -> Option<(&'static str, &'static str)> {
     let raw = path_call(payload)?;
     if let Some((own, source)) = own {
@@ -333,19 +341,39 @@ fn classify(
             return Some(("allow", source));
         }
     }
-    let reason = if payload_cwd(payload).join(raw).canonicalize().is_err() {
+    let exists = payload_cwd(payload).join(raw).canonicalize().is_ok();
+    let reason = if !exists {
         "nonexistent"
+    } else if expired && own.is_none() {
+        "timeout"
     } else if own.is_none() {
         "own_unresolved"
     } else {
         "not_own"
     };
-    let decision = if reason == "nonexistent" {
+    let decision = if reason == "nonexistent" || reason == "timeout" {
         "deny"
     } else {
         "ask"
     };
     Some((decision, reason))
+}
+
+/// The deadline a claim resolution carries: the hook's registered timeout
+/// (hooks.json) must absorb one slow call whole, so the loud degrade fires
+/// only for a fire that outran it. A resolved claim always wins the allow,
+/// however slow the resolution ran.
+const RESOLVE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Why a timeout deny names: the target exists, so the deny is not the
+/// missing-path case; the worker must retry the same call, and the message
+/// says so instead of sending it hunting for a typo.
+fn timeout_message(payload: &Payload) -> String {
+    let raw = path_call(payload).unwrap_or_default();
+    format!(
+        "EnterWorktree target {raw} exists, but this session's claim did not resolve within {:?} under machine load; retry EnterWorktree",
+        RESOLVE_BUDGET
+    )
 }
 
 /// Why the deny names, so a typo'd worker retries at the right path instead

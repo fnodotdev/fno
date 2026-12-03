@@ -1670,6 +1670,27 @@ fn abort_fold(git: &str, wt: &std::path::Path, timeout: std::time::Duration) -> 
     }
 }
 
+/// Undo a fold that a failed push left in progress. A push killed at its
+/// remedy timeout dies mid-merge and leaves `MERGE_HEAD` set; a spawn that
+/// never ran leaves none. `None` when no fold is in progress or the abort
+/// landed, else the reason one stayed.
+fn undo_unfinished_fold(
+    git: &str,
+    wt: &std::path::Path,
+    timeout: std::time::Duration,
+) -> Option<String> {
+    match run(
+        git,
+        &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        wt,
+        timeout,
+    ) {
+        Ok((true, _, _)) => abort_fold(git, wt, timeout),
+        Ok((false, _, _)) => None,
+        Err(e) => Some(first_line(&e).to_string()),
+    }
+}
+
 /// A binary through the bin-dir seam when set (the same resolution the
 /// remedies use), so a test can stub `fno` without mutating PATH.
 fn seam_bin(a: &Args, name: &str) -> String {
@@ -2906,9 +2927,15 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                 }
                 other => {
                     rebased_this_run += 1;
-                    let detail = other
+                    let mut detail = other
                         .map(|(_, _, err)| first_line(&err).to_string())
                         .unwrap_or_else(|e| e);
+                    // A push killed mid-fold leaves the merge in progress, and
+                    // the door is not the caller that resolves it. Undo it so
+                    // the worktree is not left conflicted for every later push.
+                    if let Some(why) = undo_unfinished_fold(&a.git_bin, wt, remedy_timeout(a)) {
+                        detail = format!("{detail}; the fold is not undone ({why})");
+                    }
                     println!(
                         "skip rebase_failed: the push command refused ({detail}); \
                          falling through to the heal path"

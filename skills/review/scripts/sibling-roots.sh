@@ -35,8 +35,20 @@ physical() {
     (cd "$p" 2>/dev/null && pwd -P)
 }
 
+# The one shared git-common-dir reader (bundled beside this script from
+# scripts/lib/git-common-dir.sh): the flagged rev-parse this script replaced
+# broke on git under 2.31, which echoes the flag back as stdout's first line.
+# Missing bundle degrades to the arg-as-root fallback below.
+_GCD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/lib" 2>/dev/null && pwd)/git-common-dir.sh"
+if [[ -f "$_GCD_LIB" ]]; then
+    # shellcheck source=/dev/null
+    source "$_GCD_LIB"
+else
+    fno_git_common_dir() { :; }
+fi
+
 root="$(physical "$1")"
-common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+common="$(fno_git_common_dir "$1")"
 if [[ -n "$common" && "${common##*/}" == ".git" ]]; then
     root="$(physical "${common%/.git}")"
 fi

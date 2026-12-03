@@ -95,7 +95,18 @@ done
 # --- resolve invoking checkout + canonical repo -----------------------------
 INVOKING_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     echo "preflight: not a git repo" >&2; exit 2; }
-COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+# The one shared git-common-dir reader (see scripts/lib/git-common-dir.sh):
+# the flagged inline read broke on git under 2.31, which echoes the flag
+# back as stdout's first line. A missing lib degrades to the
+# empty read; the canonical-root steps below then fail visibly.
+_GCD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/git-common-dir.sh"
+if [[ -f "$_GCD_LIB" ]]; then
+    # shellcheck source=../lib/git-common-dir.sh
+    source "$_GCD_LIB"
+else
+    fno_git_common_dir() { :; }
+fi
+COMMON_DIR="$(fno_git_common_dir)"
 CANONICAL_ROOT="$(dirname "$COMMON_DIR")"
 REPO_NAME="$(basename "$CANONICAL_ROOT")"
 
