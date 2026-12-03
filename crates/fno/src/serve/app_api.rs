@@ -45,6 +45,12 @@ pub mod mail_door {
     pub use crate::serve::mail_door::{send, MailVerdict, FROM};
 }
 
+pub mod fno_link {
+    pub use crate::ui::fno_link::{
+        format_board, format_scheme, parse, parse_board, FnoLink, Launch, NodeLink, Refusal,
+    };
+}
+
 pub mod splash {
     pub use crate::ui::splash::{mark_cells, MARK_SECS};
 }

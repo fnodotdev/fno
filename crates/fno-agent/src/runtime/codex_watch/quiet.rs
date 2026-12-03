@@ -75,6 +75,12 @@ struct Episode {
     /// is one more rejected request against the shared pool.
     #[serde(default)]
     quota_reset_at: Option<i64>,
+    /// The terminal reason the session's run ended with, while its newest
+    /// terminal-vocabulary row stands: the hold emits one quiet_worker_skip
+    /// per new reason, then waits silently. Cleared when a newer loop_check
+    /// row revives the session, so a later finalization emits again.
+    #[serde(default)]
+    terminal_skip: Option<String>,
 }
 
 /// A tool call the transcript shows open: a `tool_use` with no `tool_result`
@@ -398,6 +404,31 @@ enum Action {
     Stop(&'static str),
 }
 
+/// Fold the terminal reading into the ladder verdict: a finished run's
+/// nudge, resume and help become a one-shot skip (one `quiet_worker_skip`
+/// per new reason, persisted in the episode), and a revival clears the
+/// persisted reason so a later finalization emits again. The `Some` side of
+/// the pair names the reason to emit now. Stop passes through: freeing a
+/// finished seat is not a request against the pool.
+fn terminal_hold(
+    decision: Action,
+    terminal: Option<&str>,
+    skip: &mut Option<String>,
+) -> (Action, Option<String>) {
+    match (terminal, decision) {
+        (Some(reason), Action::Nudge(_) | Action::Recover | Action::Help) => {
+            let emit_now = (skip.as_deref() != Some(reason)).then(|| reason.to_string());
+            *skip = Some(reason.to_string());
+            (Action::Wait, emit_now)
+        }
+        (None, decision) => {
+            *skip = None;
+            (decision, None)
+        }
+        (_, decision) => (decision, None),
+    }
+}
+
 /// The reason a node is closed to its worker, or `None` while work remains.
 /// Deferred stays a silent skip: a parked node may come back to the same seat.
 pub(super) fn closed(row: &Value) -> Option<&'static str> {
@@ -420,6 +451,41 @@ fn on_closed(decision: Action, closed: Option<&'static str>) -> Action {
         (Some(why), _) => Action::Stop(why),
         (None, decision) => decision,
     }
+}
+
+/// The reason the session's run already ended, when its newest
+/// terminal-vocabulary row is a termination or mission_complete row newer
+/// than the session's newest loop_check row. Ordinary stop passes emit
+/// loop_check rows, so a newer loop_check means the session is running
+/// again and lifts the hold; the intent field alone is no terminal test (a
+/// plain stop pass carries a non-watching intent). Codex native threads key
+/// rows by thread id in either field, the same dual join the watch shield
+/// uses at the settle check below.
+fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option<String> {
+    let mut best: Option<((i64, i64), String)> = None;
+    for row in evidence.iter().filter(|row| {
+        row.session_id.as_deref() == Some(sid)
+            || row.data.pointer("/codex_thread_id").and_then(Value::as_str) == Some(sid)
+    }) {
+        let key = (row.ts_ms, row.seq);
+        match row.kind.as_str() {
+            "termination" | "mission_complete" => {
+                let reason = row
+                    .data
+                    .pointer("/reason")
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| row.kind.clone());
+                if best.as_ref().map_or(true, |(k, _)| key >= *k) {
+                    best = Some((key, reason));
+                }
+            }
+            "loop_check" if best.as_ref().is_some_and(|(k, _)| key > *k) => best = None,
+            _ => {}
+        }
+    }
+    best.map(|(_, reason)| reason)
 }
 
 /// The skip a deliberately-stopped row records when its node also delivered:
@@ -1069,6 +1135,26 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 ),
                 closed,
             );
+            // A run that already reached a terminal verdict (DonePRGreen and
+            // every other TerminationReason) reads to this ladder like a
+            // merely quiet worker: a stale transcript tail plus a live
+            // run-driver claim is exactly the ended-run shape. The newest
+            // termination row holds every move past Wait - no nudge, resume
+            // or help against finished work - while the closed-node stop
+            // still passes through, freeing a finished seat is not a request
+            // against the pool.
+            let terminal = terminal_run(&watches, sid);
+            let (decision, skip_reason) =
+                terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
+            if let Some(reason) = skip_reason {
+                emitter
+                    .emit(
+                        "quiet_worker_skip",
+                        &json!({"session_id": sid, "node": node,
+                    "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             // A worker blocked on a provider quota wall reads exactly like a
             // stuck one: silent transcript, failing tail. Every nudge, resume
             // and help mail is one more rejected request against the shared
