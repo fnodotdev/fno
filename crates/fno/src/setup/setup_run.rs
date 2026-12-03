@@ -111,6 +111,10 @@ const CODES: &[(&str, &str)] = &[
     ),
     ("wiring_manual", "finish the named integration by hand"),
     (
+        "wiring_timeout",
+        "read the folded wiring lines above, then rerun `fno config setup run`",
+    ),
+    (
         "config_set_refused",
         "run the `fno config set` line named in the message by hand",
     ),
