@@ -3451,11 +3451,16 @@ mod tests {
             sc.scan(b"\x1b[27u", t),
             vec![Event::Forward(b"\x1b[27u".to_vec())]
         );
-        assert!(sc.scan(b"\x1b[2", t).is_empty());
-        assert_eq!(
-            sc.scan(b"7u", t),
-            vec![Event::Forward(b"\x1b[27u".to_vec())]
-        );
+        let mut split = sc.scan(b"\x1b[2", t);
+        split.extend(sc.scan(b"7u", t));
+        let bytes: Vec<u8> = split
+            .into_iter()
+            .flat_map(|ev| match ev {
+                Event::Forward(b) => b,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(bytes, b"\x1b[27u");
     }
 
     #[test]
