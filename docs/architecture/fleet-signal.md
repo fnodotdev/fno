@@ -39,7 +39,7 @@ With `accounts.quota.observe` on, a lane whose quota read is LOW (a binding wind
 
 ## Session zombies
 
-A registry row served as `orphaned` or `harness_error`, quiet past `agents.hold_escalate_after_s`, on a done or unclaimed node, keeps its claims, and a held claim is what stops the retire pass from reaping it. Each daemon retire tick first looks up the holder by the row's name and session id. It releases those claims before the registry sweep runs, so the same tick reaps the row. A holder whose pid still answers keeps its claim. The `agent_stop_claims_released` event, with verb `session-zombie`, names the reading that kept it. Open work on the node keeps the row. The event fires once per row key.
+A registry row served as `orphaned` or `harness_error`, quiet past `agents.hold_escalate_after_s`, on a done or unclaimed node, keeps its claims, and a held claim is what stops the retire pass from reaping it. Each daemon retire tick first looks up the holder by the row's name and session id. It releases those claims before the registry sweep runs, so the same tick reaps the row. A holder whose pid still answers keeps its claim. The `agent_stop_claims_released` event, tagged `session-zombie`, names the reading that kept it. Open work on the node keeps the row. The event fires once per row key.
 
 ## The store
 
