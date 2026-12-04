@@ -220,7 +220,7 @@ fn a_bg_worker_adopts_its_handover_from_the_settings_env_alone() {
     .unwrap();
     let doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
-    let carried = doc["env"].as_object().unwrap().clone();
+    let carried = doc.pointer("/env").unwrap().as_object().unwrap().clone();
 
     // The spawning shell has neither carrier; the worker has only the file's.
     assert!(!claim_names_current_session(holder, &record(holder)));

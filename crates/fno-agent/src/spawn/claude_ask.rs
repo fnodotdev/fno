@@ -1725,9 +1725,9 @@ fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
     match crate::route_settings::with_env(base.as_deref(), &extra, cwd) {
         Ok(path) => {
             let path = path.to_string_lossy().into_owned();
-            if let Some(i) = slot {
-                argv[i + 1] = path;
-            } else {
+            if let Some(value) = slot.and_then(|i| argv.get_mut(i + 1)) {
+                *value = path;
+            } else if slot.is_none() {
                 argv.splice(4..4, ["--settings".to_string(), path]);
             }
         }
