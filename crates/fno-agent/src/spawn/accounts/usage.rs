@@ -153,9 +153,9 @@ pub fn resets_in(resets_at: Option<f64>, now: f64) -> String {
 }
 
 /// What the operator does about an unknown reading, when a login is the cure.
-fn unknown_fix(reason: &str) -> Option<&'static str> {
-    match reason {
-        "credential-rejected" | "unattributed" => Some(
+fn unknown_fix(harness: &str, reason: &str) -> Option<&'static str> {
+    match (harness, reason) {
+        ("claude", "credential-rejected" | "unattributed") => Some(
             "the stored login may be expired; sign in again with `claude /login`, then rerun with --refresh",
         ),
         _ => None,
@@ -181,7 +181,7 @@ pub fn text_lines(
         if entry.get("state").and_then(Value::as_str) == Some("unknown") {
             let reason = entry["reason"].as_str().unwrap_or("unknown");
             lines.push(format!("{prefix}unknown ({reason})"));
-            if let Some(fix) = unknown_fix(reason) {
+            if let Some(fix) = unknown_fix(&record.harness, reason) {
                 lines.push(format!("{prefix}fix: {fix}"));
             }
             continue;
