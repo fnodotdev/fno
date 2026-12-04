@@ -144,6 +144,15 @@ pub(crate) fn file_question(
     journal: PathBuf,
     index: PathBuf,
 ) -> Result<Option<String>, FileError> {
+    // Refused before the mint: an incomplete row must not take a number or
+    // sit in the outbox retrying a write the sink will always refuse.
+    let defects = crate::attention::envelope_problems(&event);
+    if !defects.is_empty() {
+        return Err(FileError::Write(format!(
+            "an incomplete question never reaches the board ({})",
+            defects.join(", ")
+        )));
+    }
     let Some(id) = super::mint_key()? else {
         queue(&Queued::Question {
             event,

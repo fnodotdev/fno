@@ -391,7 +391,7 @@ fn route_groups(
         }
         let delivered = match group.owner.session.as_deref() {
             Some(sid) if !sid.trim().is_empty() => mail_owner(sid, &group, &unsent, now, runner),
-            _ => file_question_page(&group, now),
+            _ => notify_user_rung(&group, &unsent, now),
         };
         if delivered {
             acted += 1;
@@ -462,40 +462,6 @@ fn warning_fingerprint(warning: &Warning) -> String {
     fingerprint_of(std::slice::from_ref(warning))
 }
 
-/// The question-page dedupe subject: every warning's cause flattened to
-/// one capped line. It carries the nodes, the reasons, and the remedy
-/// commands (the reconcile refusal text), which is what question-intake
-/// stores as the question. It is the dedupe subject: an identical repeat
-/// pass produces the same subject, so the intake's subject+node dedup
-/// holds one open page per warning set; any change to the set or to a
-/// reason mints a new subject and files fresh.
-fn refusal_subject(group: &OwnerGroup) -> String {
-    let joined = group
-        .warnings
-        .iter()
-        .map(|w| w.cause.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ");
-    let mut flat = String::new();
-    for word in joined.split_whitespace() {
-        // The cap clears the first warnings whole-word; the trailing
-        // count suffix keeps sets of different sizes apart even when the
-        // tail beyond the cap is cut.
-        if flat.chars().count() + word.len() + 1 > 400 {
-            break;
-        }
-        if !flat.is_empty() {
-            flat.push(' ');
-        }
-        flat.push_str(word);
-    }
-    let more = group.warnings.len().saturating_sub(1);
-    if more > 0 {
-        flat.push_str(&format!(" (+{more} more warning(s) in the page body)"));
-    }
-    flat
-}
-
 /// One mail per owner through the system-sender lane with the resume
 /// fallback. Lines carry only the unsent warnings; each of their keys is
 /// recorded on a delivered mail. A durable queue counts as delivered: the
@@ -533,109 +499,28 @@ fn mail_owner(
     reached
 }
 
-/// The page body: the refusal subject as the `# ` heading (question-intake
-/// stores a question file's title as the question, so this is what the
-/// lead reads on the board), then the fixed intake sections and the
-/// warnings.
-fn question_page_body(group: &OwnerGroup, subject: &str) -> String {
-    let mut body = String::new();
-    body.push_str("---\nrecommend: 1\n---\n\n");
-    body.push_str("# ");
-    body.push_str(subject);
-    body.push_str("\n\n");
-    body.push_str("Reconcile warnings your territory needs a ruling on.\n\n");
-    body.push_str("## Options\n1. I will resolve the named nodes this beat.\n");
-    body.push_str("    What happens next: the warnings stop re-surfacing\n");
-    body.push_str("2. Route them to another owner.\n");
-    body.push_str("    What happens next: the notice router re-ranks them\n\n");
-    body.push_str("## Blocked because\n");
-    body.push_str("reconcile held nodes open with no session to route them to\n\n");
-    body.push_str("## Why these options\n");
-    body.push_str("the owner ladder reached the user rung: no live lead qualifies\n\n");
-    body.push_str("## Downside\n");
-    body.push_str("the warnings repeat until a lead resolves them\n\n");
-    body.push_str("## Recommendation\n");
-    body.push_str("Option 1: resolve the named nodes.\n\n");
-    body.push_str("## Not thought through\n");
-    body.push_str("none\n\n");
-    body.push_str("## Reversible\ncostly\n\n");
-    body.push_str("## Cost if wrong\n");
-    body.push_str("a held node stays open and its PR unmergable\n\n");
-    body.push_str("## Meanwhile\nstops\n\n");
-    let mut causes = String::new();
-    for w in &group.warnings {
-        causes.push_str("- [");
-        causes.push_str(w.kind);
-        causes.push_str("] ");
-        causes.push_str(&w.cause);
-        causes.push('\n');
+/// The user-rung leg: no live lead owns the group, so the warnings reach
+/// the operator as one notice. A warning is a status, not a decision: it
+/// carries no node card, so it never files on the question board. The
+/// delivered keys dedupe the repeat passes, as the owner mail's do.
+fn notify_user_rung(group: &OwnerGroup, unsent: &[Warning], now: i64) -> bool {
+    let mut body = format!(
+        "{} reconcile warning(s) with no live lead to route them to:",
+        unsent.len()
+    );
+    for w in unsent {
+        body.push_str(&format!("\n- [{}] {}", w.kind, w.cause));
     }
-    body.push_str("## Warnings\n\n");
-    body.push_str(&causes);
-    body
-}
-
-/// The user-rung leg: one question page per warning group, filed through
-/// `fno inbox outstanding ask --question-file`. A repeat pass over the
-/// same warning set produces the same subject, so the intake door's own
-/// subject+node dedup refuses the second ask; that refusal ("already
-/// waits") counts as delivered and the page file is rewritten in place,
-/// so the open page is updated rather than filed anew. The index lives
-/// where the Python intake door resolves it; the router never derives it.
-fn file_question_page(group: &OwnerGroup, now: i64) -> bool {
-    let dir = match notice_route_dir() {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
+    let sent = crate::operator_notice::notify_operator_confirmed(
+        "reconcile warnings",
+        &body,
+        Some("fno backlog reconcile"),
+    );
+    if sent {
+        let keys: Vec<String> = unsent.iter().map(warning_fingerprint).collect();
+        record_sent_many(&keys, group.owner.scope.as_deref().unwrap_or(""), now);
     }
-    // The page's identity stays set-level: the filename and the intake's
-    // subject+node dedupe depend on the whole warning set, and any change
-    // to the set mints a new page.
-    let fingerprint = fingerprint_of(&group.warnings);
-    let page_path = dir.join(format!("q-{}.md", &fingerprint[..8]));
-    let subject = refusal_subject(group);
-    let body = question_page_body(group, &subject);
-    if std::fs::write(&page_path, body).is_err() {
-        return false;
-    }
-    let mut cmd = crate::loop_dispatch::fno_cmd("fno");
-    cmd.args(["inbox", "outstanding", "ask", "--question-file"]);
-    cmd.arg(&page_path);
-    cmd.args(["--subject"]);
-    cmd.arg(&subject);
-    if let Some(node) = group.warnings.iter().find_map(|w| w.node.as_deref()) {
-        cmd.arg("--node");
-        cmd.arg(node);
-    }
-    let ran = crate::bounded_cmd::output_with_timeout_result(cmd, 30);
-    let ran = match ran {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-    if ran.status.success() {
-        record_group_sent(group, now);
-        return true;
-    }
-    // The intake's subject+node dedup refused a repeat ask: the open page
-    // already covers this warning set, and the rewrite above refreshed
-    // its page file, so the pass counts as delivered rather than
-    // retrying forever.
-    let stderr = String::from_utf8_lossy(&ran.stderr);
-    if stderr.contains("already waits") {
-        record_group_sent(group, now);
-        return true;
-    }
-    false
-}
-
-/// Record every member warning's key: the page delivered (or the intake's
-/// dedupe confirmed an open page already covers the set), so the whole
-/// group dedupes independently from here on.
-fn record_group_sent(group: &OwnerGroup, now: i64) {
-    let keys: Vec<String> = group.warnings.iter().map(warning_fingerprint).collect();
-    record_sent_many(&keys, group.owner.scope.as_deref().unwrap_or(""), now);
+    sent
 }
 
 /// The pass: read the world once, walk the workspace project roots'

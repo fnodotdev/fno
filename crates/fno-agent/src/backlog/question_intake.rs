@@ -596,6 +596,21 @@ pub(crate) fn append_question_event(
     journal_path: &Path,
     index: &Path,
 ) -> Result<(), (bool, String)> {
+    // Machine writers meet the same rule as the ask door: an incomplete
+    // question never lands. A close passes; it carries no card.
+    if event.get("type").and_then(Value::as_str) == Some("operator_question") {
+        let defects = crate::attention::envelope_problems(event);
+        if !defects.is_empty() {
+            return Err((
+                false,
+                format!(
+                    "outstanding: refused: an incomplete question never reaches the board ({}); \
+a status with no decision is an operator notice",
+                    defects.join(", ")
+                ),
+            ));
+        }
+    }
     let line = serde_json::to_string(event).map_err(|e| {
         (
             false,
@@ -777,6 +792,36 @@ with --question-file and --node together."
     // recommendation with its reason. One action with no choice is a pin
     // and passes.
     let is_pin = !has_options && req.ask.as_deref().is_some_and(|a| !a.trim().is_empty());
+    // Every row the board shows carries who asked, its node, why it blocks
+    // and what was not thought through (attention::problems); a pin is a
+    // question with one action, never a notice with the fields left out.
+    let mut missing_card: Vec<&str> = Vec::new();
+    if req.asker.as_deref().is_none_or(|a| a.trim().is_empty()) {
+        missing_card.push("an asker (ask from a harness session)");
+    }
+    if is_pin {
+        if node.is_none() {
+            missing_card.push("--node");
+        }
+        if parsed.blocked_because.trim().is_empty() {
+            missing_card.push("## Blocked because");
+        }
+        if parsed.unknowns.trim().is_empty() {
+            missing_card.push("## Not thought through");
+        }
+    }
+    if !missing_card.is_empty() {
+        answer.lines.push(format!(
+            "outstanding: refused: a question is filed only with every field filled; this \
+one needs {}. Write a question file (docs/architecture/attention-items.md, \"Asking \
+with context\") and pass --question-file with --node. A status or warning with no \
+decision is a notice, not a question: fno inbox notify.",
+            missing_card.join(", ")
+        ));
+        answer.refusal = Some("context".to_string());
+        answer.exit_code = 2;
+        return answer;
+    }
     if !is_pin {
         let mut missing: Vec<&str> = Vec::new();
         if title_of(&req.question, &parsed.title).trim().is_empty() {
@@ -1375,6 +1420,19 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         "source": "target",
         "data": Value::Object(data),
     });
+    // The board's own readiness read, so the door and the board never
+    // disagree on what a complete question is.
+    let defects = crate::attention::envelope_problems(&event);
+    if !defects.is_empty() {
+        answer.lines.push(format!(
+            "outstanding: refused: the question would reach the board incomplete ({}). \
+Fill every section of the question file and ask again.",
+            defects.join(", ")
+        ));
+        answer.refusal = Some("context".to_string());
+        answer.exit_code = 2;
+        return answer;
+    }
     let Some(qid) = qid else {
         let queued = crate::numbers::mint::Queued::Question {
             event,

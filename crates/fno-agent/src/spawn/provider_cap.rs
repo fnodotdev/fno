@@ -2029,37 +2029,13 @@ fn question_path(home: &AgentsHome, lane: &str) -> PathBuf {
     lanes_dir(home).join(format!("question-{}.json", lane_file_token(lane)))
 }
 
+/// Open the strand's decision: the marker `provider-cap decide` consumes.
+/// The operator hears it through the stranded notice; the question board
+/// takes no row, since a lane cap names no node and carries no card.
 fn open_question(home: &AgentsHome, lane: &CapLane, now_epoch: i64) {
     let _ = std::fs::create_dir_all(lanes_dir(home));
-    let question_id = format!("provider-cap:{}", lane.lane);
-    let members: Vec<String> = lane
-        .members
-        .iter()
-        .map(|m| format!("{} ({})", m.name, m.provider))
-        .collect();
-    let mut row = json!({
-        "ts": epoch_to_rfc3339(now_epoch),
-        "type": "operator_question",
-        "source": "daemon",
-        "data": {
-            "question_id": question_id,
-            "question": format!(
-                "lane {} capped, reset {}, members: {}. Answer: fno agent provider-cap decide {} --answer all|some:<id,id>|wait",
-                lane.lane,
-                lane.reset_epoch.map(epoch_to_rfc3339).unwrap_or_else(|| "unknown".into()),
-                members.join(", "),
-                lane.lane,
-            ),
-            "choices": ["all", "some:<id,id>", "wait"],
-            "node": lane.members.iter().filter_map(|m| m.node.clone()).next(),
-        },
-    });
-    if let Some(data) = row.get_mut("data").and_then(Value::as_object_mut) {
-        crate::identity::stamp_person(data);
-    }
-    let _ = append_questions_row(&questions_path(home), &row);
     let marker = json!({
-        "question_id": question_id,
+        "question_id": format!("provider-cap:{}", lane.lane),
         "opened_at": epoch_to_rfc3339(now_epoch),
         "reset_epoch": lane.reset_epoch,
     });
@@ -2068,12 +2044,14 @@ fn open_question(home: &AgentsHome, lane: &CapLane, now_epoch: i64) {
 
 fn ask_body(lane: &CapLane) -> String {
     format!(
-        "lane {} capped ({} member(s)), reset {}. Run fno agent provider-cap status for details.",
+        "lane {} capped ({} member(s)), reset {}. Decide: fno agent provider-cap decide {} \
+         --answer all|some:<id,id>|wait. Details: fno agent provider-cap status.",
         lane.lane,
         lane.members.len(),
         lane.reset_epoch
             .map(epoch_to_rfc3339)
             .unwrap_or_else(|| "unknown".into()),
+        lane.lane,
     )
 }
 
