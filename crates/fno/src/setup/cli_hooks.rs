@@ -130,11 +130,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 /// path persisted into user settings dies when the worktree is archived. A
 /// non-git root (a release tarball) and any git failure return it unchanged.
 fn canonical_plugin_root(root: &Path) -> PathBuf {
-    let common = git_line(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    );
-    if let Some(common) = common.map(PathBuf::from) {
+    if let Some(common) = crate::git_paths::common_dir(root) {
         if common.is_absolute() && common.file_name().is_some_and(|n| n == ".git") {
             if let Some(canon) = common.parent() {
                 if canon.join(".claude-plugin/plugin.json").is_file() {
