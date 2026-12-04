@@ -36,6 +36,23 @@ fn a_resume_marker_in_the_fence_exempts_the_seedless_claude_thread() {
 }
 
 #[test]
+fn a_bare_footnote_spawn_takes_the_thread_default_and_refuses_with_the_headless_remedy() {
+    let mut bare = params(&[("provider", json!("footnote"))]);
+    settle_substrate(&mut bare);
+    assert_eq!(
+        bare["substrate"], "thread",
+        "no --as never lands on headless or a pane"
+    );
+    let (line, code) = admit(&mut bare).expect_err("footnote has no thread lane");
+    assert_eq!(code, 2);
+    assert!(
+        line.contains("the footnote thread lane is not seatable; add --as headless"),
+        "{line}"
+    );
+    assert!(!line.contains("--as pane"), "{line}");
+}
+
+#[test]
 fn flags_parse_and_the_substrate_settles() {
     let contract = HarnessContract::packaged().unwrap();
     let chips: Vec<String> = [
