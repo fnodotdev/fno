@@ -1081,8 +1081,8 @@ fn a_second_cargo_waits_until_the_building_cargo_exits() {
 /// journals once per cargo; a declared check or clippy refuses under the
 /// why too, because the why admits the shot build only; a human-origin
 /// cargo (no FNO_AGENT_SELF) is never gated (D1746); and a `cargo test`
-/// subcommand passes the compile door untouched, because the run door owns
-/// test refusals.
+/// subcommand refuses at the compile door too (D3323, D3837), so no test
+/// compile starts before the run door would refuse the binary.
 #[test]
 fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
     let root = std::fs::canonicalize(tmp_claims_root("agent-compile")).unwrap();
@@ -1231,7 +1231,7 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         String::from_utf8_lossy(&human.stderr)
     );
 
-    // Test subcommand: the compile door does not gate it.
+    // Test subcommand: an agent's test compile refuses before rustc starts.
     let mut cargo_test_shim = Command::new(&shim_path).arg("test").spawn().unwrap();
     wait_visible(cargo_test_shim.id(), "test");
     let test_lane = build_admit(&root, cargo_test_shim.id(), &tree)
@@ -1239,9 +1239,15 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         .env("FNO_AGENT_HOME", &home)
         .output()
         .expect("run the test-subcommand build-admit");
+    assert_eq!(
+        test_lane.status.code(),
+        Some(86),
+        "a cargo test subcommand refuses at the compile door: {:?}",
+        String::from_utf8_lossy(&test_lane.stderr)
+    );
     assert!(
-        test_lane.status.success(),
-        "a cargo test subcommand passes the compile door: {:?}",
+        String::from_utf8_lossy(&test_lane.stderr).contains("test refuse here"),
+        "the refusal names test and CI: {:?}",
         String::from_utf8_lossy(&test_lane.stderr)
     );
 
