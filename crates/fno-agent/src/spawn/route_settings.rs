@@ -375,14 +375,19 @@ pub fn with_env(
     base: Option<&Path>,
     extra: &[(&str, &str)],
     cwd: &Path,
-) -> Result<PathBuf, String> {
+) -> std::io::Result<PathBuf> {
     let mut env = Map::new();
     let mut doc = match base {
         Some(path) => {
-            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let bytes = std::fs::read(path)?;
             match serde_json::from_slice::<Value>(&bytes) {
                 Ok(Value::Object(doc)) => doc,
-                _ => return Err(format!("{}: not a settings object", path.display())),
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{}: not a settings object", path.display()),
+                    ))
+                }
             }
         }
         None => Map::new(),
@@ -397,14 +402,15 @@ pub fn with_env(
         doc.insert("autoMemoryEnabled".to_string(), Value::Bool(false));
     }
     doc.insert("env".to_string(), Value::Object(env));
-    let payload = serde_json::to_vec(&Value::Object(doc)).map_err(|e| e.to_string())?;
-    let state = crate::agents_config::state_dir(cwd)
-        .ok_or_else(|| "no resolvable state root (set FNO_STATE_DIR or HOME)".to_string())?;
+    let payload = serde_json::to_vec(&Value::Object(doc))?;
+    let state = crate::agents_config::state_dir(cwd).ok_or_else(|| {
+        std::io::Error::other("no resolvable state root (set FNO_STATE_DIR or HOME)")
+    })?;
     let dir = crate::state_layout::place_dir(&state, "route-settings")
-        .ok_or_else(|| "route-settings is not a state-root dir".to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        .ok_or_else(|| std::io::Error::other("route-settings is not a state-root dir"))?;
+    std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("worker-{}.json", digest_of(&payload)));
-    write_atomic_0600(&path, &payload, false)?;
+    write_atomic_0600(&path, &payload, false).map_err(std::io::Error::other)?;
     Ok(path)
 }
 
