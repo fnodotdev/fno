@@ -25,14 +25,15 @@ on:
       - .github/workflows/release-binaries.yml
   workflow_dispatch:
 
-# A build in flight always finishes. GitHub keeps one pending run per group
-# and replaces it with the newest head, so a burst queues one build, not
-# many. Cancelling in flight starved the bin cache: merges landed faster
-# than a build finished, nothing published, and fno doctor update stayed
-# on an old rev for hours. A run that shows "cancelled" after a minute or
-# two is a displaced pending run, by design; the newest head still builds.
+# Every main build runs to the end. The group is per commit, so no run
+# shares a group with another: GitHub keeps one pending run per group and
+# cancels the older pending one, and a shared group displaced the middle
+# builds of a merge burst. Cancelling in flight starved the bin cache:
+# merges landed faster than a build finished, nothing published, and fno
+# doctor update stayed on an old rev for hours. Builds now overlap, so the
+# publish step refuses to point the latest manifest at an older rev.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -133,7 +134,18 @@ jobs:
             platform="${f#fno-bin-${REV}-}"
             printf '%s %s\n' "$REV" "${platform%.tar.gz}"
           done > fno-bin-latest.txt
-          gh release upload bin-cache -R "$REPO" --clobber fno-bin-latest.txt
+          # Builds overlap, so a slower older build can finish last. Keep
+          # the manifest on the newer rev when GitHub says this one is behind.
+          old="$(gh release download bin-cache -R "$REPO" -p fno-bin-latest.txt -O - 2>/dev/null | awk 'NR==1{print $1}' || true)"
+          rel=""
+          if [ -n "$old" ] && [ "$old" != "$REV" ]; then
+            rel="$(gh api "repos/$REPO/compare/$old...$REV" --jq .status 2>/dev/null || true)"
+          fi
+          if [ "$rel" = "behind" ]; then
+            echo "rev $REV is behind published $old; latest manifest stays"
+          else
+            gh release upload bin-cache -R "$REPO" --clobber fno-bin-latest.txt
+          fi
           # Keep the newest 15 revs (4 tarballs, 4 digests and 1 pack marker
           # each) plus the latest manifest.
           release_id="$(gh api "repos/$REPO/releases/tags/bin-cache" --jq .id)"

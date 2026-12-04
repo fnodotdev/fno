@@ -144,8 +144,11 @@ for name in ("test-agents", "test-agents-integration", "test-mux", "test-mux-int
           f"cli-ci {name} is eligible when the non-PR selector says full")
 
 main_bins = load(".github/workflows/main-binaries.yml")
-check((main_bins.get("concurrency") or {}).get("cancel-in-progress") is False,
+main_bins_cc = main_bins.get("concurrency") or {}
+check(main_bins_cc.get("cancel-in-progress") is False,
       "main-binaries never cancels a build in flight; a merge burst would publish nothing")
+check("github.sha" in str(main_bins_cc.get("group", "")),
+      "main-binaries groups runs per commit, so no pending run is displaced")
 
 publish = load(".github/workflows/crates-publish.yml")
 publish_jobs = publish["jobs"]
