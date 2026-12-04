@@ -678,14 +678,20 @@ pub(crate) fn emit_help_distress_blocked(
         Appended::Quiet => {
             // A quiet wait outlived a full backoff: the timer stays armed at
             // the longest one, so the session still re-checks, and nothing
-            // else speaks.
+            // else speaks. The row files under the harness session id, so
+            // the stop hook's and loop-check's reads of one turn share one
+            // sweep key and wake once.
             let rung = crate::help_router::SETTLED_RUNG;
+            let sender = session_runs(run, harness_session)
+                .last()
+                .copied()
+                .unwrap_or(run);
             if let crate::help_router::Route::Timer { .. } =
                 crate::help_router::route(distress.class, rung)
             {
                 crate::help_router::route_emitted_distress(
                     cwd,
-                    run,
+                    sender,
                     harness_session,
                     node,
                     distress.class,
