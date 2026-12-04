@@ -324,6 +324,36 @@ pub(crate) fn wait_review(
     }
 }
 
+/// The merge-slot loop: wake the moment the slot is free for this PR, so a
+/// ready PR does not sleep out a heartbeat while the slot sits idle. `busy`
+/// is a local claims read: `Some(true)` another merge holds the slot or the
+/// door lock, `Some(false)` free, `None` unreadable (no-answer, never free).
+pub(crate) fn wait_slot(
+    pr: u64,
+    timeout: f64,
+    interval: f64,
+    mut busy: impl FnMut() -> Option<bool>,
+    mut sleeper: impl FnMut(f64),
+    now: impl Fn() -> f64,
+) -> (i32, String, String) {
+    let interval = interval.max(MIN_INTERVAL);
+    let deadline = now() + timeout.max(0.0);
+    loop {
+        if busy() == Some(false) {
+            let stderr = format!("wait: the merge slot is free for PR {pr}; retry the merge.\n");
+            return (0, String::new(), stderr);
+        }
+        if now() + interval > deadline {
+            let stderr = format!(
+                "wait: the merge slot stayed busy for {}s. Re-arm the wait or read the PR.\n",
+                timeout as i64,
+            );
+            return (2, String::new(), stderr);
+        }
+        sleeper(interval);
+    }
+}
+
 /// The `status-wait` door op: `{cwd, pr, until, timeout, interval}`.
 /// Durations parse from the CLI's raw strings (`15m`, `60`).
 pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
@@ -350,11 +380,11 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
         .get("until")
         .and_then(Value::as_str)
         .unwrap_or("settled");
-    if !matches!(until, "settled" | "red" | "green" | "review") {
+    if !matches!(until, "settled" | "red" | "green" | "review" | "slot") {
         return (
             2,
             String::new(),
-            "fno do pr wait: --until must be one of settled/red/green/review\n".into(),
+            "fno do pr wait: --until must be one of settled/red/green/review/slot\n".into(),
         );
     }
     // The bare spelling (pr 0) resolves the current branch's PR once, up
@@ -375,6 +405,23 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
     // cutover shape: repo A checkout, repo B node).
     let slug_override: Option<String> =
         crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
+    if until == "slot" {
+        // The base ref resolves once; an unresolved one retries per tick.
+        let pinned = slug_override
+            .clone()
+            .or_else(|| super::cache::git_slug(cwd));
+        let mut base: Option<String> = None;
+        let busy = || {
+            if base.is_none() {
+                let slug = pinned.clone().or_else(|| super::cache::git_slug(cwd))?;
+                base = pr_base_ref(&RealGhProbe, cwd, &slug, pr);
+            }
+            let held = crate::authorized_merge::merge_slot_holder(cwd, base.as_deref()?)
+                .is_some_and(|m| m != pr);
+            Some(held || !crate::merge_command::merge_lock_is_free(cwd))
+        };
+        return wait_slot(pr, timeout, interval, busy, sleeper, clock);
+    }
     if until == "review" {
         // The slug resolves once, not per tick; an unresolvable slug retries
         // per tick, so a transient failure never wedges the wait. The node
@@ -773,6 +820,17 @@ fn review_count<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Optio
     }
     let body: Value = serde_json::from_str(&stdout).ok()?;
     body.as_array().map(|a| a.len() as i64)
+}
+
+/// The PR's base branch via one REST read; None when the read fails.
+fn pr_base_ref<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+    let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&stdout).ok()?;
+    body.pointer("/base/ref")?.as_str().map(str::to_string)
 }
 
 #[cfg(test)]
