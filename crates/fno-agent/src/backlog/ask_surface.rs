@@ -58,7 +58,21 @@ fn surface(
     wake: &mut dyn FnMut(&str, &str),
 ) -> Result<(), String> {
     let mut asks: Vec<Ask> = Vec::new();
-    let mut closed: HashSet<String> = HashSet::new();
+    // A close the index already holds skips the fold's admit, so it seeds
+    // the set: a closed ask is never announced as waiting.
+    let mut closed: HashSet<String> = crate::event_store::journal_text_checked(
+        index,
+        &crate::event_store::EventQuery::of_types(&["operator_question_closed"]),
+    )
+    .map_err(|e| e.to_string())?
+    .lines()
+    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    .filter_map(|v| {
+        v.pointer("/data/question_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+    .collect();
     let mut admit = |line: &str| {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             return false;
