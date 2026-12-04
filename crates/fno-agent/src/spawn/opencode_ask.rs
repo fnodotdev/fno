@@ -272,6 +272,14 @@ pub fn opencode_envelope(effective_message: &str, from_name: &str) -> String {
     }
 }
 
+/// The env that starts an opencode worker without the user's Claude Code
+/// skills and prompt files and without skills from outside the project.
+/// `OPENCODE_PURE` is not set: it would also drop the fno plugin.
+pub(crate) const BLANK_SLATE_ENV: [(&str, &str); 2] = [
+    ("OPENCODE_DISABLE_CLAUDE_CODE", "1"),
+    ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1"),
+];
+
 /// `opencode run --dangerously-skip-permissions [--model <m>] <tail>` - the
 /// headless one-shot argv (matches `OpencodeProvider::create_argv`). The bypass
 /// flag auto-approves permissions so an unattended worker never wedges on an
@@ -347,6 +355,9 @@ pub(crate) fn run_one_shot(
     cmd.current_dir(cwd);
     // The harness resolves its project from $PWD, not the process cwd.
     cmd.env("PWD", cwd);
+    if harness == "opencode" {
+        cmd.envs(BLANK_SLATE_ENV);
+    }
     crate::claims::stamp_command_env(&mut cmd, Some(agent_self), harness, None);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");

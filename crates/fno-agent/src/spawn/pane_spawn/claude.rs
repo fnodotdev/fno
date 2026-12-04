@@ -35,7 +35,7 @@ use super::{
     ArmBind, ArmPlan, PaneArm, PaneContext, PaneFacts, PaneRefusal, EXIT_CMD_NOT_FOUND,
     EXIT_REFUSAL,
 };
-use crate::claude_ask::{blank_slate_tokens, claude_plugin_root, py_repr};
+use crate::claude_ask::{blank_slate_tokens, claude_plugin_root, py_repr, BLANK_SLATE_ENV};
 use crate::spawn_route::Target;
 
 /// The one claude pane arm. Stateless: every per-spawn fact rides the
@@ -181,9 +181,6 @@ pub(crate) fn claude_core_argv(
     }
     Ok(argv)
 }
-
-/// Auto memory reads the user's files, so a worker runs without it.
-const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
 /// The monitor gates (`resolve_monitor` port): the value gate on any explicit
 /// value, then the completeness gate a happy monitor pays. The
