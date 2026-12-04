@@ -340,6 +340,12 @@
      }
     },
     {
+     "name": "signal",
+     "default": {
+      "conditions": {}
+     }
+    },
+    {
      "name": "agents",
      "default": {
       "single_flight_ttl_seconds": 60,
@@ -1506,6 +1512,15 @@
     {
      "name": "quorum",
      "default": 2
+    }
+   ]
+  },
+  "SignalBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "conditions",
+     "default": {}
     }
    ]
   },
@@ -3977,6 +3992,7 @@
   "provider_cap.min_wait_minutes",
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
+  "signal.conditions",
   "main_repair.auto_revert",
   "main_repair.revert_after_minutes",
   "debug"

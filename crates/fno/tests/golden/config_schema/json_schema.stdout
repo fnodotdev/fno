@@ -3340,6 +3340,24 @@
       "title": "SidelineColorsBlock",
       "type": "object"
     },
+    "SignalBlock": {
+      "description": "Fleet signal table overrides (nested under 'config.signal').\n\nEvery fleet problem is one condition row, built in, and one store decides\nwhen it speaks: on open, on a changed state, and when its receipt passes.\nA row here overrides a built-in condition's receipt_s.",
+      "properties": {
+        "conditions": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "title": "Conditions",
+          "type": "object"
+        }
+      },
+      "title": "SignalBlock",
+      "type": "object"
+    },
     "SpawnDefaultsBlock": {
       "description": "Default spawn routing (nested under 'config.agents.defaults').\n\nThe bottom-most operator rung of the spawn precedence chain: an explicit\nCLI flag > these defaults > the built-in. Every bare `fno agent spawn`\ninherits any field set here, autonomous dispatch included; an unpinned\n`model` or `effort` DOES inherit. Empty string = unset. No value\nvalidation here: config stays a leaf module ; provider and effort\nare checked at the spawn seam. `route`/`account` sit beside the legacy\n`provider` field (ruling 4), which keeps meaning harness.",
       "properties": {
@@ -4394,6 +4412,9 @@
     },
     "sideline": {
       "$ref": "#/$defs/SidelineBlock"
+    },
+    "signal": {
+      "$ref": "#/$defs/SignalBlock"
     },
     "state_dir": {
       "default": "~/.fno/",

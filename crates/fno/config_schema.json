@@ -158,6 +158,24 @@
     "title": "ProviderCapBlock",
     "type": "object"
    },
+   "SignalBlock": {
+    "description": "Fleet signal table overrides (nested under 'config.signal').\n\nEvery fleet problem is one condition row, built in, and one store decides\nwhen it speaks: on open, on a changed state, and when its receipt passes.\nA row here overrides a built-in condition's receipt_s.",
+    "properties": {
+     "conditions": {
+      "additionalProperties": {
+       "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "type": "object"
+      },
+      "title": "Conditions",
+      "type": "object"
+     }
+    },
+    "title": "SignalBlock",
+    "type": "object"
+   },
    "MainRepairBlock": {
     "description": "Main-red repair settings (nested under 'config.main_repair').\n\nWhen main's CI stays red, the daemon's main-repair arm can revert the merge that broke it. Opt-in per repo: the arm runs only where auto_revert is true, and a red head that outlives revert_after_minutes and is a PR merge is a revert candidate. A malformed value reads as its default.\n\nKnobs:\n  auto_revert           - arm the auto-revert pass (default off).\n  revert_after_minutes  - minutes a red head waits before the arm reverts it (default 10).",
     "properties": {
@@ -4320,6 +4338,9 @@
    "provider_cap": {
     "$ref": "#/$defs/ProviderCapBlock"
    },
+   "signal": {
+    "$ref": "#/$defs/SignalBlock"
+   },
    "main_repair": {
     "$ref": "#/$defs/MainRepairBlock"
    },
@@ -8403,6 +8424,17 @@
    "question": "",
    "default_source": "default",
    "doc": "Members on one lane with a fresh capped tail needed to open it (default 2). One member suffices when its 429 names a reset still ahead, or when the account's runtime-state quota lock is set.",
+   "edit": "editor"
+  },
+  {
+   "path": "signal.conditions",
+   "label": "Signal condition overrides",
+   "type": "dict[str, dict[str, int]]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Fleet signal condition overrides: {condition: {receipt_s}}. The rows are built in (help, notice-route, provider-cap); receipt_s is the seconds an unchanged open condition stays quiet before it speaks again, 0 waits for a change (defaults: help 0, notice-route 86400, provider-cap 0).",
    "edit": "editor"
   },
   {

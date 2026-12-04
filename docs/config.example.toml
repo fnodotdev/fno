@@ -912,6 +912,10 @@ canary_survive_minutes = 15
 # Members on one lane with a fresh capped tail needed to open it (default 2). One member suffices when its 429 names a reset still ahead, or when the account's runtime-state quota lock is set.
 quorum = 2
 
+[signal]
+# Fleet signal condition overrides: {condition: {receipt_s}}. The rows are built in (help, notice-route, provider-cap); receipt_s is the seconds an unchanged open condition stays quiet before it speaks again, 0 waits for a change (defaults: help 0, notice-route 86400, provider-cap 0).
+conditions = {}
+
 [main_repair]
 # Arm the main-repair auto-revert pass: when main's CI stays red past revert_after_minutes and the red head is a PR merge, the arm reverts the culprit merge (default off).
 auto_revert = false
