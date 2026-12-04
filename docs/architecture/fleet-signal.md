@@ -39,7 +39,7 @@ With `accounts.quota.observe` on, a lane whose quota read is LOW (a binding wind
 
 ## Ask not surfaced
 
-The ask door writes the project journal, then the machine index, and the board reads the index only. An index write that fails leaves an open ask in the journal with no board row. Each 60 second numbering tick, the daemon reads every graph-named project journal and writes the index row for an open ask older than 5 minutes, through the same fold as `fno inbox outstanding reindex`. It writes only a complete question, the one the board would not print as `missing:`. The asker gets one wake either way: the ask is on the board, or it names what the ask lacks and asks for a complete refile. An incomplete ask never reaches the board.
+The ask door writes the project journal, then the machine index, and the board reads the index only. An index write that fails leaves an open ask in the journal with no board row. Every 60 seconds the daemon reads each graph-named project journal. It writes the index row for an open ask older than 5 minutes, through the fold `fno inbox outstanding reindex` runs. It writes only a complete question, one the board never prints as `missing:`. The asker gets one wake either way. The wake says the ask is on the board, or names what the ask lacks and asks for a complete refile. An incomplete ask never reaches the board.
 
 ## The store
 
