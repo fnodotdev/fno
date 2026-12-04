@@ -40,7 +40,8 @@ fn a_bare_footnote_spawn_takes_the_thread_default_and_refuses_with_the_headless_
     let mut bare = params(&[("provider", json!("footnote"))]);
     settle_substrate(&mut bare);
     assert_eq!(
-        bare["substrate"], "thread",
+        bare.get("substrate").and_then(Value::as_str),
+        Some("thread"),
         "no --as never lands on headless or a pane"
     );
     let (line, code) = admit(&mut bare).expect_err("footnote has no thread lane");
