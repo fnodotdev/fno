@@ -158,7 +158,7 @@ fn a_kev_reply_scores_and_a_slow_or_absent_server_fails_open() {
     let answer = is_ask(cwd.path(), "Which lane?");
     // The pass's own clock, with fixed slack for a loaded runner.
     assert!(
-        answer.pointer("/fnod_ms").and_then(Value::as_u64).unwrap() < 100 + 2_000,
+        answer.get("fnod_ms").and_then(Value::as_u64).unwrap() < 100 + 2_000,
         "blocked past the bound: {answer:?}"
     );
     assert!(answer["fnod_error"]
