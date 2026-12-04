@@ -1596,9 +1596,11 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         .session_id
         .clone()
         .or_else(|| crate::outstanding::session_id(&cwd));
+    // Outside a harness session the person at the terminal is the asker: the
+    // door files no card without one.
     let asker = match (&ident.session_id, &ident.harness) {
         (Some(s), Some(_)) => Some(crate::identity::canonical_handle(s)),
-        _ => None,
+        _ => Some(crate::identity::person_token()),
     };
     // Nothing is recorded on a template request, so no law row can refuse it.
     let laws = if template {
