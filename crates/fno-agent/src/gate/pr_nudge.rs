@@ -697,21 +697,29 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
 /// receipt carries one. A merge grant cannot clear it, so the ask names the
 /// refusal instead of offering the grant ruling.
 fn outside_pr_reason(status: &Option<Result<Value, i32>>) -> Option<String> {
-    let blockers = status
-        .as_ref()?
-        .as_ref()
-        .ok()?
-        .get("merge_decision")?
-        .get("blockers")?
-        .as_array()?;
-    blockers
-        .iter()
-        .find(|b| b.get("code").and_then(Value::as_str) == Some("outside_pr"))
+    #[derive(serde::Deserialize)]
+    struct Blocker {
+        code: String,
+        detail: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        blockers: Vec<Blocker>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        merge_decision: Decision,
+    }
+    let payload = status.as_ref()?.as_ref().ok()?;
+    let receipt = Receipt::deserialize(payload).ok()?;
+    receipt
+        .merge_decision
+        .blockers
+        .into_iter()
+        .find(|b| b.code == "outside_pr")
         .map(|b| {
-            b.get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("the PR author is outside the repo")
-                .to_string()
+            b.detail
+                .unwrap_or_else(|| "the PR author is outside the repo".to_string())
         })
 }
 
@@ -1416,7 +1424,7 @@ mod tests {
             both.push(serde_json::json!({"code": "ci_red"}));
             assert_eq!(authority_refusal(&status(both.into())), (true, false));
             let named = Some(status(serde_json::json!([
-                {"code": "outside_pr", "reason": "author is CONTRIBUTOR"}
+                {"code": "outside_pr", "detail": "author is CONTRIBUTOR"}
             ])));
             assert_eq!(
                 outside_pr_reason(&named).as_deref(),
