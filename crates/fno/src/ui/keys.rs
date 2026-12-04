@@ -99,7 +99,7 @@ pub struct KeymapWarning(pub String);
 /// Parse a key spec into the byte a terminal sends for it.
 ///
 /// Accepted: `ctrl+a` / `C-a` / `Ctrl-a` / `^a` for a control byte, or a single
-/// printable ASCII character for itself. `ctrl+` is the printed form
+/// printable ASCII character for itself, or `space`. `ctrl+` is the printed form
 /// ([`key_disp`]), so a label copied into config round-trips; the older dash
 /// spellings stay accepted. Deliberately narrow: a spec vocabulary wider than
 /// the scanner (which dispatches on ONE post-prefix byte) would advertise binds
@@ -110,6 +110,9 @@ pub fn parse_key(spec: &str) -> Option<u8> {
         c.is_ascii_alphabetic()
             .then(|| (c.to_ascii_lowercase() as u8) - b'a' + 1)
     };
+    if s.eq_ignore_ascii_case("space") {
+        return Some(b' ');
+    }
     let mut chars = s.chars();
     match (chars.next(), s.len()) {
         (Some(c), 1) if c.is_ascii_graphic() => Some(c as u8),
@@ -173,6 +176,7 @@ pub fn prefix_disp(byte: u8, alt: bool) -> String {
 pub fn key_disp(b: u8) -> String {
     match b {
         1..=26 => format!("ctrl+{}", (b - 1 + b'a') as char),
+        b' ' => "space".to_string(),
         _ => (b as char).to_string(),
     }
 }
@@ -2758,6 +2762,16 @@ mod tests {
         assert_eq!(parse_key(" C-b "), Some(0x02), "trimmed");
         assert_eq!(parse_key("q"), Some(b'q'));
         assert_eq!(parse_key("?"), Some(b'?'));
+        assert_eq!(parse_key("space"), Some(b' '));
+        assert_eq!(
+            parse_key(&key_disp(b' ')),
+            Some(b' '),
+            "the printed form parses"
+        );
+        assert_eq!(parse_prefix("alt+space"), Some((b' ', true)));
+        let (map, warn) = resolve_keymap(Some("alt+space"), &[]);
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!((map.prefix, map.prefix_alt), (b' ', true));
         // Nothing the scanner could dispatch on: it reads ONE post-prefix byte,
         // so a spec it cannot reduce to one byte must be refused, not guessed.
         assert_eq!(parse_key("C-"), None);
