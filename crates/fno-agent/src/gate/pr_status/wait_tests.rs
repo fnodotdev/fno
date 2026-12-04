@@ -372,3 +372,30 @@ fn a_bare_wait_in_a_checkout_with_no_pr_refuses_instead_of_polling_pr_zero() {
     assert!(stderr.contains("fno do pr wait <number>"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_slot_wait_wakes_on_the_release_and_never_reads_unreadable_as_free() {
+    let t = Cell::new(0.0);
+    let reads = Cell::new(0);
+    let (code, _out, err) = wait_slot(
+        7,
+        900.0,
+        10.0,
+        || {
+            reads.set(reads.get() + 1);
+            // Busy for the first three reads, freed mid-wait.
+            Some(reads.get() <= 3)
+        },
+        |s| t.set(t.get() + s),
+        || t.get(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(t.get(), 30.0, "woke on the release, far inside the bound");
+    assert!(err.contains("merge slot is free for PR 7"), "{err}");
+
+    // An unreadable slot is no-answer, never free.
+    let t = Cell::new(0.0);
+    let (code, _out, err) = wait_slot(7, 30.0, 10.0, || None, |s| t.set(t.get() + s), || t.get());
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("stayed busy"), "{err}");
+}

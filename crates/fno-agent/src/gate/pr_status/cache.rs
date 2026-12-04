@@ -573,7 +573,7 @@ pub(crate) fn cached_status_in(
     }
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
-    let _lock = match miss_lock(&dir, &key, &slug_key, pr, None) {
+    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
         Ok(lock) => lock,
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
@@ -604,20 +604,27 @@ pub(crate) fn cached_status_in(
 }
 
 /// The per-key miss lock, or the answer to give when it stays held past its
-/// retry bound. `tries` is None for the real bound.
+/// retry bound. `tries` is None for the real bound. A busy lock under
+/// `refresh` yields no lock rather than a wait row: the flag bought one live
+/// read, so the caller runs its own.
 fn miss_lock(
     dir: &Path,
     key: &str,
     slug_key: &str,
     pr: u64,
+    refresh: bool,
     tries: Option<u32>,
-) -> Result<crate::gh_budget::FileLock, (i32, String, String)> {
+) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
-    locked.map_err(|why| contended_serve(dir, key, slug_key, pr, &why))
+    match locked {
+        Ok(lock) => Ok(Some(lock)),
+        Err(_) if refresh => Ok(None),
+        Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
+    }
 }
 
 /// The miss lock stayed held past its retry bound. The answer is a wait, never
