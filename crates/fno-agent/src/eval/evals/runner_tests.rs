@@ -146,6 +146,28 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
     assert!(!config.contains(repo.to_str().unwrap()), "{config}");
 
+    // A tree no worker touched carries to the next attempt; any change,
+    // even an ignored file, forces a rebuild.
+    assert!(
+        untouched_tree(&tree, &head),
+        "a fresh sealed tree is reusable"
+    );
+    std::fs::write(tree.join(".fno-evals-tree"), "marker").unwrap();
+    assert!(
+        untouched_tree(&tree, &head),
+        "the evals marker is not a change"
+    );
+    std::fs::write(tree.join("AGENTS.md"), "edited").unwrap();
+    assert!(!untouched_tree(&tree, &head), "a tracked edit blocks reuse");
+    std::fs::write(tree.join("AGENTS.md"), "rules").unwrap();
+    std::fs::write(tree.join(".gitignore"), "junk\n").unwrap();
+    std::fs::write(tree.join("junk"), "x").unwrap();
+    assert!(
+        !untouched_tree(&tree, &head),
+        "an untracked file blocks reuse"
+    );
+    assert!(!untouched_tree(&tree, &old), "another base blocks reuse");
+
     // The fixture contract folds here: the test-delta G3 cap allows no
     // new declaration in this scope (docs/test-audit/scopes.tsv), the
     // same fold the run slot rides. A grade-only cargo task's persistent

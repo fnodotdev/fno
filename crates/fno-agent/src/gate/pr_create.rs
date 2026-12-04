@@ -496,7 +496,7 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     let body = std::fs::read_to_string(&a.body_file).ok()?;
     if !body.contains("Serves:") {
         eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a Serves: section; a part marked not met names the follow-up node (fno backlog carveout add)"
+            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a literal `Serves:` line (a `## Serves` heading does not match); a part marked not met names the follow-up node (fno backlog carveout add)"
         );
         return Some(6);
     }

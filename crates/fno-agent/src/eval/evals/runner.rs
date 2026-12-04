@@ -1313,6 +1313,10 @@ pub fn run_task(
     // A run that dies before a verdict is an infra failure, not a grade: it
     // reruns once, and a second death leaves the live runs to decide.
     let mut queue: std::collections::VecDeque<(u32, u32)> = (0..repeat).map(|i| (i, 0)).collect();
+    // A tree whose worker never started carries to the next attempt. Each
+    // build is ~50k create+delete events, and a broken spawn otherwise
+    // rebuilds it for every retry and repeat while fseventsd stores them.
+    let mut spare: Option<(std::path::PathBuf, String)> = None;
     while let Some((i, attempt)) = queue.pop_front() {
         let started = std::time::Instant::now();
         let started_wall = std::time::SystemTime::now()
@@ -1349,7 +1353,10 @@ pub fn run_task(
             None
         };
         let persisted = fixture.is_some();
-        if golden {
+        if let Some((dir, base)) = spare.take() {
+            grade_base = base;
+            workdir = Some(dir);
+        } else if golden {
             let overlay = overlay_rev.as_deref().or(overlay_ref);
             match sealed_base(&std::env::temp_dir(), &home_dir()).and_then(|base| {
                 make_sealed_tree(
@@ -1462,10 +1469,17 @@ pub fn run_task(
                     started_wall,
                 )
             });
-            if golden {
-                let _ = std::fs::remove_dir_all(dir);
-            } else if !persisted {
-                remove_worktree(repo_root, dir);
+            // A session that ran and exited non-zero left a transcript the
+            // next attempt's tool-budget grade would count, so it rebuilds.
+            if task.prompt.is_some()
+                && !persisted
+                && !spawned
+                && !trial_transcript_dir(dir).exists()
+                && untouched_tree(dir, &grade_base)
+            {
+                spare = Some((dir.clone(), grade_base.clone()));
+            } else {
+                drop_trial_tree(repo_root, dir, golden, persisted);
             }
             if outcome.as_ref().is_some_and(|o| o.passed) {
                 forget_trial_transcript(dir);
@@ -1588,7 +1602,46 @@ pub fn run_task(
             status,
         });
     }
+    if let Some((dir, _)) = spare {
+        drop_trial_tree(repo_root, &dir, task.golden.is_some(), false);
+    }
     results
+}
+
+fn drop_trial_tree(
+    repo_root: &std::path::Path,
+    dir: &std::path::Path,
+    golden: bool,
+    persisted: bool,
+) {
+    if golden {
+        let _ = std::fs::remove_dir_all(dir);
+    } else if !persisted {
+        remove_worktree(repo_root, dir);
+    }
+}
+
+/// True when *dir* still sits at *base* with no tracked, untracked or
+/// ignored change: the next attempt can run in it as if freshly built.
+fn untouched_tree(dir: &std::path::Path, base: &str) -> bool {
+    let head = git_in(dir, &["rev-parse", "HEAD"]);
+    let want = git_in(
+        dir,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+    );
+    let clean = git_in(
+        dir,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+            "--",
+            ".",
+            ":(exclude).fno-evals-tree",
+        ],
+    );
+    matches!((head, want, clean), (Ok(h), Ok(w), Ok(c)) if h == w && c.is_empty())
 }
 
 /// A uuid4-shaped hex id from getrandom (16 bytes, version/variant bits).
