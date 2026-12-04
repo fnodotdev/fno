@@ -49,7 +49,7 @@ pub const ASK_NOT_SURFACED: &str = "ask-not-surfaced";
 pub const MERGED_NOT_LIVE: &str = "merged-not-live";
 
 /// The built-in table, one row per condition an arm reads.
-pub const TABLE: [Condition; 7] = [
+pub const TABLE: [Condition; 8] = [
     Condition {
         name: HELP,
         detect: "a <help> tag or RESULT: BLOCKED in a stopping turn",
