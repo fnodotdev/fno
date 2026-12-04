@@ -42,9 +42,10 @@ pub struct Condition {
 pub const HELP: &str = "help";
 pub const NOTICE_ROUTE: &str = "notice-route";
 pub const PROVIDER_CAP: &str = "provider-cap";
+pub const MERGED_NOT_LIVE: &str = "merged-not-live";
 
 /// The built-in table, one row per condition an arm reads.
-pub const TABLE: [Condition; 3] = [
+pub const TABLE: [Condition; 4] = [
     Condition {
         name: HELP,
         detect: "a <help> tag or RESULT: BLOCKED in a stopping turn",
@@ -77,6 +78,17 @@ pub const TABLE: [Condition; 3] = [
         remedy: "park, triage, ask, or move the members off the lane",
         receipt_s: 0,
         resolve: "the lane returns",
+    },
+    Condition {
+        name: MERGED_NOT_LIVE,
+        detect: "the deployed fno-agent's crates rev is an ancestor of the source checkout's",
+        key: "merged-not-live:<source crates rev>",
+        respects: "one CI publish cycle of grace, and the autonomy restart policy",
+        owner: "the daemon",
+        severity: "daemon",
+        remedy: "install the CI-published build, then restart the daemon; never compile",
+        receipt_s: 0,
+        resolve: "the deployed rev matches the source rev",
     },
 ];
 
@@ -131,6 +143,14 @@ impl Snapshot {
         self.0
             .get(key)
             .is_some_and(|o| o.state == state && (o.receipt_s <= 0 || now - o.spoke < o.receipt_s))
+    }
+
+    /// When `key` opened with this `state`, or None when it is not open.
+    pub fn opened(&self, key: &str, state: &str) -> Option<i64> {
+        self.0
+            .get(key)
+            .filter(|o| o.state == state)
+            .map(|o| o.opened)
     }
 
     /// Open conditions per owner for one condition name, counting only the

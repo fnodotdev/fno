@@ -186,6 +186,7 @@ pub mod mail_threads;
 pub mod manifest;
 pub mod manifest_lookup;
 pub mod mcp;
+pub mod merged_not_live;
 pub(crate) mod mux_client;
 pub mod native_adopt;
 pub mod notice_route;

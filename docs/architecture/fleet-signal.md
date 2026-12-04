@@ -9,6 +9,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `help` | `help:<node, else session>:<class>` | the reason changes, or the class's route still climbs | a different reason lands |
 | `notice-route` | sha256 of the warning's `kind:node:cause` | 24 hours pass (`receipt_s = 86400`) | the receipt window passes |
 | `provider-cap` | `provider-cap:<provider>:<reset epoch>` | never, for one reset | the lane returns after the reset |
+| `merged-not-live` | `merged-not-live:<source crates rev>` | never, for one rev; a failed install opens `install-failed` and retries after a publish cycle | the deployed build matches the source rev |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
@@ -19,6 +20,10 @@ A worker that restates one help on every turn files one `blocked` row, so the fl
 ## Provider caps
 
 A cap is one provider and one reset. A member with no account record lands on a `<provider>:unknown` lane beside the account's lane, and both lanes alert once between them.
+
+## Merged, not live
+
+A merged crates/ change is live only once the deployed `fno-agent` carries it. The daemon's `merged_not_live` arm reads the lead beat's install-drift reading every 10 minutes. A stale reading opens the key and waits one CI publish cycle (30 minutes), because the post-merge sync installs the build itself when it runs. Past the cycle the arm asks CI's digest URL whether the source rev is published. A published rev installs through `fno doctor update`. An unpublished or unreadable one keeps waiting, so the arm never compiles. The daemon then restarts with `fno agent restart --if-drifted` where `autonomy_policy::restart_allowed` reads auto. Where policy holds the restart, the operator notice names the command. The arm compares the deployed build with the local source checkout, so a checkout that trails `origin/main` reads fresh.
 
 ## Config
 
@@ -37,4 +42,4 @@ receipt_s = 86400
 
 ## Later weeks
 
-Receipts that climb a ladder, holds such as a lead's park lease, and remedies such as `merged-not-live` and `session-zombie` join the table as rows. The proposal is the Fleet Signal System epic.
+Receipts that climb a ladder, holds such as a lead's park lease, and remedies such as `session-zombie` join the table as rows. The proposal is the Fleet Signal System epic.
