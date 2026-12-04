@@ -10,16 +10,24 @@ use std::process::{Command, Stdio};
 /// A node younger than this is still news, whatever merged.
 pub const MIN_AGE_S: i64 = 7 * 86_400;
 
+/// A PR merged more recently than this has had no time to recur.
+pub const QUIET_S: i64 = 2 * 86_400;
+
 fn ts_s(row: &Value, key: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(row.get(key)?.as_str()?)
         .ok()
         .map(|t| t.timestamp())
 }
 
-/// True when something of the node's own recurred after `since_s`. A plain
-/// bug node recurs as an encounter; a refusal-fold node recurs in the
-/// correction journal. None when the journal cannot be read.
+/// Whether the node's own trouble recurred after `since_s`. Only a
+/// refusal-fold node has a recurrence the fleet measures, in the correction
+/// journal. Any other node is unmeasured (None), so a quiet encounter list
+/// never reads as a fixed bug. An unreadable journal is unmeasured too.
 fn recurred(row: &Value, since_s: i64) -> Option<bool> {
+    let key = row
+        .get("origin_evidence")
+        .and_then(Value::as_str)
+        .filter(|k| k.starts_with("refusal-fold:"))?;
     let encountered = row
         .get("encounters")
         .and_then(Value::as_array)
@@ -27,14 +35,7 @@ fn recurred(row: &Value, since_s: i64) -> Option<bool> {
     if encountered {
         return Some(true);
     }
-    match row
-        .get("origin_evidence")
-        .and_then(Value::as_str)
-        .filter(|k| k.starts_with("refusal-fold:"))
-    {
-        Some(key) => crate::refusal_fold::recurred_since(key, since_s * 1000),
-        None => Some(false),
-    }
+    crate::refusal_fold::recurred_since(key, since_s * 1000)
 }
 
 fn old_bug(row: &Value, now_s: i64) -> bool {
@@ -44,7 +45,14 @@ fn old_bug(row: &Value, now_s: i64) -> bool {
 
 /// The evidence line when dispatch should close `row` instead of spending a
 /// worker, else None. `verdict` is `freshness::premise_verdict` for the row.
-pub fn evidence(row: &Value, verdict: &Value, now_s: i64) -> Option<String> {
+/// `recurred` reads the node's recurrence since the named PR merged, and a
+/// None answer keeps the worker.
+pub fn evidence(
+    row: &Value,
+    verdict: &Value,
+    now_s: i64,
+    recurred: impl FnOnce(i64) -> Option<bool>,
+) -> Option<String> {
     if !old_bug(row, now_s) || verdict.get("verdict").and_then(Value::as_str) != Some("changed") {
         return None;
     }
@@ -53,7 +61,10 @@ pub fn evidence(row: &Value, verdict: &Value, now_s: i64) -> Option<String> {
         return None;
     }
     let latest = verdict.get("latest_ts").and_then(Value::as_i64)?;
-    (!recurred(row, latest)?).then(|| format!("{named}; no recurrence since"))
+    if now_s - latest < QUIET_S {
+        return None;
+    }
+    (!recurred(latest)?).then(|| format!("{named}; no recurrence since"))
 }
 
 /// The evidence for the node dispatch just picked. The git read runs only
@@ -64,11 +75,8 @@ pub fn stale_evidence(node_id: &str, cwd: Option<&str>, now_s: i64) -> Option<St
         return None;
     }
     let repo = Path::new(cwd.unwrap_or("."));
-    evidence(
-        &row,
-        &super::freshness::premise_verdict(repo, node_id, &row),
-        now_s,
-    )
+    let verdict = super::freshness::premise_verdict(repo, node_id, &row);
+    evidence(&row, &verdict, now_s, |since| recurred(&row, since))
 }
 
 fn read_row(node_id: &str, cwd: Option<&str>) -> Option<Value> {

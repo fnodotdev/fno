@@ -1985,22 +1985,21 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
             .as_ref()
             .map_or(true, |s| s.speak(&cond, &key, "closed", "dispatcher", now))
         {
-            return match super::stale_dispatch::close(&node_id, node_cwd.as_deref(), &evidence) {
-                Ok(()) => skip(
-                    "stale-before-dispatch",
-                    Some(&node_id),
-                    Some(&evidence),
-                    None,
-                    None,
-                    None,
-                ),
-                Err(e) => {
-                    if let Some(s) = &store {
-                        s.resolve(&key, now);
-                    }
-                    failed(&node_id, &format!("stale close: {e}"))
+            // A refused close keeps the node on the normal dispatch path:
+            // the condition already spoke, so the next tick does not retry.
+            match super::stale_dispatch::close(&node_id, node_cwd.as_deref(), &evidence) {
+                Ok(()) => {
+                    return skip(
+                        "stale-before-dispatch",
+                        Some(&node_id),
+                        Some(&evidence),
+                        None,
+                        None,
+                        None,
+                    )
                 }
-            };
+                Err(e) => eprintln!("stale close {node_id}: {e}"),
+            }
         }
     }
 
