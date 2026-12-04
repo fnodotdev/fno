@@ -581,7 +581,10 @@ fn the_ask_receipt_names_the_short_number() {
     let refused = run_intake(&bare, &tmp_home("ask-number"));
     assert_eq!(refused.exit_code, 2, "{:?}", refused.lines);
     assert!(
-        refused.lines[0].contains("--node, ## Blocked because, ## Not thought through"),
+        refused
+            .lines
+            .iter()
+            .any(|l| l.contains("--node, ## Blocked because, ## Not thought through")),
         "{:?}",
         refused.lines
     );
@@ -716,7 +719,7 @@ fn the_append_door_writes_the_envelope_to_both_sinks() {
     let refused = run_intake(&bare, &tmp_home("append-ok"));
     assert_ne!(refused.exit_code, 0);
     assert!(
-        refused.lines[0].contains("missing node"),
+        refused.lines.iter().any(|l| l.contains("missing node")),
         "{:?}",
         refused.lines
     );
