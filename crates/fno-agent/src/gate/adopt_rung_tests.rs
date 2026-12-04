@@ -23,11 +23,15 @@ fn record(holder: &str) -> crate::claims::ClaimRecord {
 }
 
 fn seed_claimed_record(root: &Path, child: &str, worker: &str) {
+    seed_launch(root, child, Some(worker), None);
+}
+
+fn seed_launch(root: &Path, child: &str, worker: Option<&str>, node: Option<&str>) {
     let record = crate::spawn::launch_record::Record {
         launch: crate::spawn::launch_record::Launch {
             harness: "claude".into(),
-            name: Some(worker.into()),
-            node: None,
+            name: worker.map(Into::into),
+            node: node.map(Into::into),
             slot: None,
             provider: None,
             resume: None,
@@ -238,4 +242,64 @@ fn a_bg_worker_adopts_its_handover_from_the_settings_env_alone() {
     for var in vars {
         std::env::remove_var(var);
     }
+}
+
+#[test]
+fn a_thread_window_adopts_through_the_launch_record_naming_its_node() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let thread = "b27d1e4f-aaaa-bbbb-cccc-000000000001";
+    let stranger = "b27d1e4f-aaaa-bbbb-cccc-000000000002";
+    let named = "b27d1e4f-aaaa-bbbb-cccc-000000000003";
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    // A thread launch carries no worker name: the title lands later, so the
+    // stored registry row has no label to join on at the first turn.
+    seed_launch(root, thread, None, Some("x-adopt"));
+    seed_launch(root, named, Some("t-someone-else"), Some("x-adopt"));
+    let mut window = record("spawn-handover:t-thread");
+    window.key = "node:x-adopt".into();
+    let worker = "t-thread";
+
+    assert!(handover_launch_record_names_node(
+        root,
+        worker,
+        &window,
+        Some(thread)
+    ));
+    // No claimed record for the session: a spawner's own id never answers.
+    assert!(!handover_launch_record_names_node(
+        root,
+        worker,
+        &window,
+        Some(stranger)
+    ));
+    // A record naming another worker belongs to that worker's window.
+    assert!(!handover_launch_record_names_node(
+        root,
+        worker,
+        &window,
+        Some(named)
+    ));
+    // The window's node must equal the launch's node.
+    let mut other_node = window.clone();
+    other_node.key = "node:x-other".into();
+    assert!(!handover_launch_record_names_node(
+        root,
+        worker,
+        &other_node,
+        Some(thread)
+    ));
+    assert!(!handover_launch_record_names_node(
+        root, worker, &window, None
+    ));
+    // A launch stamped long after the window was minted is a later launch for
+    // the same node.
+    let mut older = window.clone();
+    older.acquired_at = -3_600_000;
+    assert!(!handover_launch_record_names_node(
+        root,
+        worker,
+        &older,
+        Some(thread)
+    ));
 }

@@ -6496,7 +6496,10 @@ event_types:
           description: "The headroom state of the window that triggered the cutover (exhausted, or low for a proactive dispatch.cutover_low_after_minutes cutover)."
         reason:
           type: string
-          description: "The route selector's reason for the cutover (e.g. exhausted-cutover, low-cutover)."
+          description: "The route selector's reason for the cutover (e.g. exhausted-cutover, low-cutover, lane-headroom-low)."
+        first_on_lane:
+          type: boolean
+          description: "On reason=lane-headroom-low, true when this reroute opened the condition for the lane and its reset window, false for a repeat inside the same window."
     consumers: [operator]
 
   - name: dispatch_claim_observed

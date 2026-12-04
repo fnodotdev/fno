@@ -55,3 +55,19 @@ fn a_condition_speaks_on_open_change_receipt_and_reopen() {
         2
     );
 }
+
+/// The lane-headroom-low row keys one lane and one reset window, so a
+/// lane's repeat reroutes inside a window are quiet and the next window
+/// speaks again.
+#[test]
+fn lane_headroom_low_speaks_once_per_lane_and_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cond = condition(LANE_HEADROOM_LOW, tmp.path());
+    assert_eq!(cond.receipt_s, 0);
+    let store = Store::at(tmp.path().join("conditions"));
+    let t = 1_800_000_000;
+    let key = |reset: i64| format!("{LANE_HEADROOM_LOW}:p1:{reset}");
+    assert!(store.speak(&cond, &key(100), "low", "dispatcher", t));
+    assert!(!store.speak(&cond, &key(100), "low", "dispatcher", t + 60));
+    assert!(store.speak(&cond, &key(200), "low", "dispatcher", t + 120));
+}
