@@ -1038,6 +1038,9 @@ fn handover_launch_record_names_session(
     })
 }
 
+/// How far the launch record's stamp may sit from the window's mint time.
+const HANDOVER_LAUNCH_SKEW_MS: u64 = 60_000;
+
 /// The launch record this session claimed, joined to the window by node. A
 /// thread launch carries no worker name (its title lands after the first
 /// turn) and a fresh window stores no session id, so the label rungs and the
@@ -1045,7 +1048,10 @@ fn handover_launch_record_names_session(
 /// launcher wrote this record before the child existed and the child claimed
 /// it under its own session id, so a record that names the window's node
 /// and no other worker proves the window was reserved for this session. A
-/// record naming a different worker belongs to that worker's window.
+/// record naming a different worker belongs to that worker's window. The
+/// launcher mints the window and writes the record in one step, so a record
+/// stamped far from the window's mint time belongs to a later launch for the
+/// same node, never to this window.
 fn handover_launch_record_names_node(
     root: &Path,
     worker: &str,
@@ -1064,6 +1070,7 @@ fn handover_launch_record_names_node(
             .is_some_and(|c| crate::claims::same_session_id(c, own))
             && r.launch.node.as_deref() == Some(node)
             && r.launch.name.as_deref().is_none_or(|n| n == worker)
+            && r.launched_at_ms.abs_diff(rec.acquired_at) <= HANDOVER_LAUNCH_SKEW_MS
     })
 }
 

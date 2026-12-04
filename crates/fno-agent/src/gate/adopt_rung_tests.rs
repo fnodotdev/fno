@@ -292,4 +292,14 @@ fn a_thread_window_adopts_through_the_launch_record_naming_its_node() {
     assert!(!handover_launch_record_names_node(
         root, worker, &window, None
     ));
+    // A launch stamped long after the window was minted is a later launch for
+    // the same node.
+    let mut older = window.clone();
+    older.acquired_at = -3_600_000;
+    assert!(!handover_launch_record_names_node(
+        root,
+        worker,
+        &older,
+        Some(thread)
+    ));
 }
