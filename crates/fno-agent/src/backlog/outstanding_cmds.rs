@@ -807,6 +807,16 @@ fn reindex_fold(
     index: &std::path::Path,
     journals: &[PathBuf],
 ) -> Result<(usize, usize, usize), String> {
+    reindex_fold_with(index, journals, &mut |_| true)
+}
+
+/// [`reindex_fold`] over the rows `admit` accepts: a refused row stays out of
+/// the index and is read again on the next fold.
+pub(crate) fn reindex_fold_with(
+    index: &std::path::Path,
+    journals: &[PathBuf],
+    admit: &mut dyn FnMut(&str) -> bool,
+) -> Result<(usize, usize, usize), String> {
     let query = crate::event_store::EventQuery::of_types(&[
         "operator_question",
         "operator_question_closed",
@@ -847,6 +857,9 @@ fn reindex_fold(
                 if preexisting.contains(&identity) {
                     already.insert(identity);
                 }
+                continue;
+            }
+            if !admit(line) {
                 continue;
             }
             if crate::event_store::append_envelope(index, line, None).is_err() {

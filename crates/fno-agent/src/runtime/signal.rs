@@ -43,9 +43,10 @@ pub const HELP: &str = "help";
 pub const NOTICE_ROUTE: &str = "notice-route";
 pub const PROVIDER_CAP: &str = "provider-cap";
 pub const LANE_HEADROOM_LOW: &str = "lane-headroom-low";
+pub const ASK_NOT_SURFACED: &str = "ask-not-surfaced";
 
 /// The built-in table, one row per condition an arm reads.
-pub const TABLE: [Condition; 4] = [
+pub const TABLE: [Condition; 5] = [
     Condition {
         name: HELP,
         detect: "a <help> tag or RESULT: BLOCKED in a stopping turn",
@@ -89,6 +90,17 @@ pub const TABLE: [Condition; 4] = [
         remedy: "route the new spawn to the fallback lane",
         receipt_s: 0,
         resolve: "the window resets: a new reset epoch is a new key",
+    },
+    Condition {
+        name: ASK_NOT_SURFACED,
+        detect: "an open operator_question in a project journal with no recall-index row after 5 minutes",
+        key: "ask-not-surfaced:<question id>",
+        respects: "a question younger than 5 minutes and one that is closed",
+        owner: "the daemon",
+        severity: "owner mail",
+        remedy: "write the index row when the question is complete, and tell the asker",
+        receipt_s: 0,
+        resolve: "the index holds the row, or the asker files it again complete",
     },
 ];
 
