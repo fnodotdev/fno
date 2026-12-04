@@ -655,9 +655,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
         .filter(|r| r.ok)
         .and_then(|r| serde_json::from_str::<Value>(&r.stdout).ok())
         .unwrap_or(Value::Null);
-    let base = crate::backlog::row_facts::str_field(&facts, "baseRefName")
-        .unwrap_or_default()
-        .to_string();
+    let base = pulls_base_ref(&facts);
     if base.is_empty() {
         flow.lines.push((
             true,
@@ -726,6 +724,15 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
             .lines
             .push((true, format!("pr-merge: fold not recorded: {}\n", err.0))),
     }
+}
+
+/// The base branch of a REST `pulls/<n>` payload. REST carries `base.ref`;
+/// `baseRefName` belongs to `gh pr view` and reads null here.
+fn pulls_base_ref(pull: &Value) -> String {
+    pull.pointer("/base/ref")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The stacked PR a fold record binds to, or the reason none happens: an
@@ -1457,3 +1464,7 @@ mod merge_door_build_tests;
 #[cfg(test)]
 #[path = "manifest_posture_tests.rs"]
 mod manifest_posture_tests;
+
+#[cfg(test)]
+#[path = "fold_base_tests.rs"]
+mod fold_base_tests;
