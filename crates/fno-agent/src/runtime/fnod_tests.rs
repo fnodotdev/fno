@@ -159,7 +159,7 @@ fn a_kev_reply_scores_and_a_slow_or_absent_server_fails_open() {
     // The pass's own clock, with fixed slack for a loaded runner.
     assert!(
         answer["fnod_ms"].as_u64().unwrap() < 100 + 2_000,
-        "blocked past the bound: {answer}"
+        "blocked past the bound: {answer:?}"
     );
     assert!(answer["fnod_error"]
         .as_str()
