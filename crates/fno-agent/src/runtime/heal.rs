@@ -267,7 +267,7 @@ struct Signature {
 const PINNED_FMT: &str = "+1.94.1";
 
 /// First match wins. Ordered so a narrower class is asked before a wider one:
-/// The guard-script catch-all would otherwise swallow anything a guard printed
+/// the guard-script catch-all would otherwise swallow anything a guard printed
 /// alongside a real failure.
 const SIGNATURES: &[Signature] = &[
     Signature {
