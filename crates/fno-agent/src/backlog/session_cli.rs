@@ -319,7 +319,10 @@ fn run_open(args: &[String]) -> i32 {
     // A claim this session already holds - the spawn handover, or the
     // session's own target claim on an unplanned node - is planned under.
     let own_target = format!("target-session:{s}");
-    for own in own_handover_holder(&s).into_iter().chain([own_target]) {
+    for own in own_handover_claim(&s, rec.as_ref())
+        .into_iter()
+        .chain([own_target])
+    {
         let own_held = rec.as_ref().map(|r| r.holder == own).unwrap_or(false);
         if own_held
             && matches!(
@@ -427,6 +430,26 @@ fn own_handover_holder(session_id: &str) -> Option<String> {
         }
     }
     roster_name_for_session(session_id).map(|name| format!("{HANDOVER_HOLDER_PREFIX}{name}"))
+}
+
+/// The spawn-handover holder this session owns on the claim `rec`, or None.
+/// The claim's own holder is judged by the one own-session check `target
+/// start` uses, so a thread whose ambient identity does not resolve (an
+/// inherited foreign-family marker) still joins the window naming it. The
+/// env and roster lookup stays as the fallback for a claim the check cannot
+/// see.
+fn own_handover_claim(
+    session_id: &str,
+    rec: Option<&crate::claims::ClaimRecord>,
+) -> Option<String> {
+    if let Some(rec) = rec {
+        if rec.holder.starts_with(HANDOVER_HOLDER_PREFIX)
+            && crate::gate::target_start::claim_names_current_session(&rec.holder, rec)
+        {
+            return Some(rec.holder.clone());
+        }
+    }
+    own_handover_holder(session_id)
 }
 
 /// The roster name bound to this harness session id, or None. Two DIFFERENT
@@ -561,7 +584,7 @@ pass --harness/--session-id or run inside a session."
     if started_at.is_none() {
         let own = blueprint_held
             || (!free
-                && own_handover_holder(&s)
+                && own_handover_claim(&s, claim.as_ref())
                     .map(|holder| holder == claim_holder)
                     .unwrap_or(false));
         let acquired = if own {
@@ -652,7 +675,7 @@ pass --harness/--session-id or run inside a session."
         release_into(&receipt, &claim_key, &env_holder, root.as_deref());
     } else if blueprint_held {
         release_into(&receipt, &claim_key, &blueprint_holder, root.as_deref());
-    } else if let Some(handover) = own_handover_holder(&s) {
+    } else if let Some(handover) = own_handover_claim(&s, claim.as_ref()) {
         if handover == claim_holder {
             release_into(&receipt, &claim_key, &handover, root.as_deref());
         }
