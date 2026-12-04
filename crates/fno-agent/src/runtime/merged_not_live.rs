@@ -51,33 +51,56 @@ fn bin_beside(name: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Why an install or its restart did not land.
+#[derive(Debug)]
+enum InstallError {
+    NoBinary(&'static str),
+    TimedOut,
+    Exit { code: Option<i32>, tail: String },
+    StillStale,
+    Spawn(std::io::Error),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoBinary(name) => write!(f, "{name} is not beside the daemon"),
+            Self::TimedOut => write!(f, "fno doctor update did not answer in time"),
+            Self::Exit { code, tail } => write!(f, "fno doctor update exited {code:?}: {tail}"),
+            Self::StillStale => write!(
+                f,
+                "fno doctor update exited 0 but the deployed build still trails the source"
+            ),
+            Self::Spawn(e) => write!(f, "the daemon restart did not start: {e}"),
+        }
+    }
+}
+
 /// Install the published build, then restart the daemon where policy allows.
 /// Ok(true) when a restart was started, Ok(false) when policy held it.
-fn install_and_restart(cwd: &Path) -> Result<bool, String> {
-    let fno = bin_beside("fno").ok_or("the fno front door is not beside the daemon")?;
+fn install_and_restart(cwd: &Path) -> Result<bool, InstallError> {
+    let fno = bin_beside("fno").ok_or(InstallError::NoBinary("fno"))?;
     let mut update = Command::new(fno);
     update.args(["doctor", "update"]).current_dir(cwd);
     let out = crate::bounded_cmd::output_with_timeout(update, UPDATE_BUDGET_S)
-        .ok_or("fno doctor update did not answer in time")?;
+        .ok_or(InstallError::TimedOut)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let tail = err.lines().last().unwrap_or("").trim();
-        return Err(format!(
-            "fno doctor update exited {:?}: {tail}",
-            out.status.code()
-        ));
+        let tail = err.lines().last().unwrap_or("").trim().to_string();
+        return Err(InstallError::Exit {
+            code: out.status.code(),
+            tail,
+        });
     }
     let still_stale = crate::install_drift::reading(cwd)
         .is_ok_and(|v| crate::install_drift::parse_drift(&v).status.as_deref() == Some("stale"));
     if still_stale {
-        return Err(
-            "fno doctor update exited 0 but the deployed build still trails the source".to_string(),
-        );
+        return Err(InstallError::StillStale);
     }
     if !crate::autonomy_policy::restart_allowed(cwd) {
         return Ok(false);
     }
-    let agent = bin_beside("fno-agent").ok_or("fno-agent is not beside the daemon")?;
+    let agent = bin_beside("fno-agent").ok_or(InstallError::NoBinary("fno-agent"))?;
     let mut restart = Command::new(agent);
     restart
         .args(["restart", "--if-drifted"])
@@ -85,7 +108,7 @@ fn install_and_restart(cwd: &Path) -> Result<bool, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut restart, 0);
-    restart.spawn().map_err(|e| e.to_string())?;
+    restart.spawn().map_err(InstallError::Spawn)?;
     Ok(true)
 }
 
@@ -138,7 +161,7 @@ fn pass(cwd: &Path, now: i64) -> (u64, Option<&'static str>) {
                 if first {
                     crate::operator_notice::notify_operator(
                         "fno: installing the published main build failed",
-                        &why,
+                        &why.to_string(),
                         None,
                     );
                 }
