@@ -111,7 +111,9 @@ pub fn sweep(home: &AgentsHome, emitter: &EventEmitter, cwd: &Path) {
             }),
             Err(error) => json!({"name": e.name, "verb": "session-zombie", "error": error}),
         };
-        let _ = emitter.emit("agent_stop_claims_released", &body);
+        if let Err(e) = emitter.emit("agent_stop_claims_released", &body) {
+            eprintln!("session-zombie: release event not recorded (non-fatal): {e:?}");
+        }
     }
 }
 
