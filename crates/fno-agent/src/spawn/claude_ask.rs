@@ -1025,6 +1025,9 @@ pub(crate) fn blank_slate_tokens(
     out
 }
 
+/// Auto memory reads the user's files, so a worker runs without it.
+pub(crate) const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
 /// True iff the message must be sent via stdin (exceeds the argv threshold).
 pub fn use_stdin_for(message: &str) -> bool {
     message.len() > ARGV_OVERFLOW_THRESHOLD
@@ -3212,6 +3215,11 @@ pub fn dispatch_claude_headless(
     push_output_format(&mut argv, output_format);
     // Tier-3 passthrough, same token order as the Python headless_create.
     flags.push_onto(&mut argv);
+    let sandboxed = crate::sandbox_launch::armed();
+    if !sandboxed {
+        let blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        argv.splice(2..2, blank);
+    }
     if !use_stdin {
         // Behind `--` like every other claude seed: a leading-flag seed must
         // be the prompt positional, not a claude flag.
@@ -3232,6 +3240,9 @@ pub fn dispatch_claude_headless(
     crate::model_env_scrub::scrub_onto(&mut cmd, extra_env);
     for (k, v) in extra_env {
         cmd.env(k, v);
+    }
+    if !sandboxed {
+        cmd.env(BLANK_SLATE_ENV.0, BLANK_SLATE_ENV.1);
     }
     crate::claims::stamp_command_env(&mut cmd, Some(name), "claude", None);
     cmd.env("FNO_AGENT_FROM", from_name);

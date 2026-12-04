@@ -330,6 +330,13 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
             .chain(crate::accounts::launch::pane_stamp())
             .chain(footnote_graph_env(arm.harness, &ctx.cwd))
             .chain(opencode_grant_env(arm.harness, &ctx.cwd))
+            .chain(
+                (arm.harness == "opencode")
+                    .then(|| crate::opencode_ask::BLANK_SLATE_ENV)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (k.to_string(), v.to_string())),
+            )
             .collect();
         mesh_env_wrapper(
             &ctx.worker_name,
