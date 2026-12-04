@@ -1136,6 +1136,14 @@ impl Scanner {
                     if self.is_alt_prefix(&seq) {
                         // Prefix-prefix with an Alt prefix: one literal Alt key.
                         out.push(Event::Forward(seq));
+                    } else if let Some(done) = self.csi_u_prefix(&seq) {
+                        // Prefix-prefix under the kitty protocol: the pane gets
+                        // the literal key in the spelling it asked for.
+                        if done {
+                            out.push(Event::Forward(seq));
+                        } else {
+                            self.state = State::PrefixEsc(seq);
+                        }
                     } else if seq == PASTE_OPEN {
                         // AC5-EDGE: a paste-open lands while a chord is
                         // pending - BEL the dangling chord deterministically,
@@ -3380,6 +3388,12 @@ mod tests {
             assert!(sc.prefix_pending());
             assert_eq!(sc.scan(b"%", t), split);
         }
+        // Prefix twice sends the literal key, in the spelling it arrived in.
+        sc.scan(b"\x1b[98;5u", t);
+        assert_eq!(
+            sc.scan(b"\x1b[98;5u", t),
+            vec![Event::Forward(b"\x1b[98;5u".to_vec())]
+        );
         // Split across reads, then an unrelated CSI-u key forwards whole.
         assert!(sc.scan(b"\x1b[98", t).is_empty());
         assert!(sc.scan(b";5u", t).is_empty());
