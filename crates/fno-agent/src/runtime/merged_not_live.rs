@@ -213,7 +213,9 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     std::thread::spawn(move || {
         let _gate = InFlight(flag);
         let (acted, skip) = pass(&cwd, signal::now_epoch());
-        let _ = home.ensure_root();
+        if let Err(e) = home.ensure_root() {
+            eprintln!("merged_not_live: agents home not ready (non-fatal): {e}");
+        }
         let journal = crate::loop_runtime::Journal::new_raw(
             home.events_jsonl(),
             crate::daemon::global_events_path(&home),
