@@ -326,6 +326,18 @@ fn inputs_from_rows(rows: Vec<NodeRow>) -> backlog_model::Inputs {
     }
 }
 
+/// Session records a snapshot node view keeps: the newest few. The full
+/// history rides the live bridge; the static page embeds one copy per node,
+/// which dominated its size.
+const SNAPSHOT_SESSION_CAP: usize = 5;
+
+fn cap_sessions(view: &mut Value) {
+    if let Some(Value::Array(sessions)) = view.get_mut("sessions") {
+        let drop = sessions.len().saturating_sub(SNAPSHOT_SESSION_CAP);
+        sessions.drain(..drop);
+    }
+}
+
 /// Render one target's page from the gathered inputs. A failed source read
 /// refuses the target (the caller leaves the last good page byte-unchanged,
 /// the Python renderer's rule).
@@ -387,6 +399,7 @@ fn render_one(
         let plan_path = node.plan_path.clone();
         let mut view =
             serde_json::to_value(node).map_err(|e| format!("node serialization failed: {e}"))?;
+        cap_sessions(&mut view);
         if let (Some(vault), Some(plan)) = (vault, plan_path.as_deref()) {
             let cfg = crate::digest_overlay::ObsidianCfg {
                 enabled: true,
@@ -1143,5 +1156,19 @@ mod tests {
 
         // The typo'd-project refusal: nothing public means nothing rendered.
         assert!(select_public_rows(&rows, "nope").is_err());
+    }
+
+    #[test]
+    fn snapshot_node_view_keeps_only_the_newest_sessions() {
+        let mut view =
+            json!({"sessions": (0..9).map(|i| json!({"session_id": i})).collect::<Vec<_>>()});
+        cap_sessions(&mut view);
+        let kept: Vec<i64> = view["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["session_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(kept, vec![4, 5, 6, 7, 8]);
     }
 }

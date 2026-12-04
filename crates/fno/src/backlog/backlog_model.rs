@@ -4,7 +4,7 @@ use crate::backlog_view::{
     board_scope_from_spawn_env, external_backend_selected, has_open_dependency, kanban_column,
     read_snapshot, run_claim_sweep, BoardScope,
 };
-use crate::node_row::{Edge, KanbanColumn, NodeRow, SessionRecord, Status};
+use crate::node_row::{Edge, KanbanColumn, NodeRow, Status};
 use crate::proto::AgentRow;
 use crate::store_client;
 use serde::{Deserialize, Serialize};
@@ -715,7 +715,7 @@ pub(crate) fn card_of(
         blocked,
         claimed,
         lead: lead_for(inp, &id, e.parent.as_deref(), e.project.as_deref()),
-        live: session_is_live(inp, &id),
+        live: session_is_live(inp, e),
         id,
         slug,
         title,
@@ -752,23 +752,14 @@ fn row_session_ids(e: &NodeRow) -> Vec<String> {
 
 /// Whether any of the node's sessions joins a roster row by
 /// `harness_session_id`.
-fn session_is_live(inp: &Inputs, node_id: &str) -> bool {
-    node_sessions(inp, node_id).iter().any(|s| {
+fn session_is_live(inp: &Inputs, row: &NodeRow) -> bool {
+    row.sessions().iter().any(|s| {
         s.session_id.as_deref().is_some_and(|sid| {
             inp.agents
                 .iter()
                 .any(|a| a.harness_session_id.as_deref() == Some(sid))
         })
     })
-}
-
-/// The node's `sessions[]` rows.
-fn node_sessions<'a>(inp: &'a Inputs, node_id: &str) -> Vec<&'a SessionRecord> {
-    inp.rows
-        .iter()
-        .filter(|r| r.id() == Some(node_id))
-        .flat_map(NodeRow::sessions)
-        .collect()
 }
 
 /// Whether the filtered card set keeps the row: any-of project, status,
@@ -1336,7 +1327,8 @@ pub fn node(inp: &Inputs, id: &str) -> Option<NodeView> {
     let card = card_of(inp, e, order, blocked)?;
     // Sessions joined to the roster: the model carries the answer.
     let node_cwd = e.cwd.as_deref();
-    let sessions = node_sessions(inp, &node_id)
+    let sessions = e
+        .sessions()
         .iter()
         .map(|s| {
             let sid = s.session_id.as_deref();
