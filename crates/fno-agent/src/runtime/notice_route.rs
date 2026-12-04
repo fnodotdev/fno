@@ -69,7 +69,7 @@ fn sent_store() -> Option<crate::signal::Store> {
             store.record(&cond, &[fingerprint], "", scope, ts);
         }
         if let Ok(path) = legacy {
-            let _ = std::fs::remove_file(path);
+            std::fs::remove_file(path).ok();
         }
     }
     Some(store)
