@@ -172,6 +172,7 @@ pub(super) fn proven_self_sender(from_name: &str) -> Option<(String, String)> {
 pub(super) fn stamped_sender_provenance(
     sender_row: Option<&Value>,
     from_name: &str,
+    origin: Option<&str>,
 ) -> (Option<String>, Option<String>) {
     if let Some((harness, sid)) = proven_self_sender(from_name) {
         return (Some(harness), Some(sid));
@@ -179,6 +180,20 @@ pub(super) fn stamped_sender_provenance(
     let from_harness = sender_row.and_then(|row| opt_str_field(row, "harness"));
     let from_session = sender_row.and_then(|row| opt_str_field(row, "harness_session_id"));
     if from_harness.is_none() && from_session.is_none() {
+        // A daemon arm has no registry row and no session behind it by
+        // design, so its envelope names the machine that runs the ladder
+        // instead of degrading to unknown provenance. The session stays
+        // None: build_mail_ctx shortens a Some session into its first
+        // eight characters, which would stamp a truncated arm name. The
+        // daemon stamp needs the daemon-only origin, the same
+        // discriminator the budget skip reads, so an agent session naming
+        // itself an arm keeps today's unproven warning.
+        if crate::runtime::mail_cli::send::daemon_arm_escalation_uncapped(
+            from_name,
+            origin.as_deref(),
+        ) {
+            return (Some("daemon".to_string()), None);
+        }
         emit_event("sender_provenance_unknown", json!({"from_name": from_name}));
         eprintln!(
             "warning: sender {:?} resolved to no registry row and no ambient identity; envelope provenance degrades to unknown",
@@ -1640,7 +1655,8 @@ pub(super) fn dispatch_send_locked(
         }
         None => sender_row,
     };
-    let (from_harness, from_session) = stamped_sender_provenance(sender_row.as_ref(), from_name);
+    let (from_harness, from_session) =
+        stamped_sender_provenance(sender_row.as_ref(), from_name, origin);
     let msg_id = generate_msg_id();
     // Full session id, never the first-eight handle: the head is shared by
     // same-window codex ids, so a row staged under it drains twice.
@@ -1661,7 +1677,14 @@ pub(super) fn dispatch_send_locked(
         opt_str_field(&existing, "harness_session_id"),
         subject,
     );
-    let reservation = reserve_send_budget(&mail_ctx.from_, &budget_recipient, message, &msg_id);
+    let reservation = if crate::runtime::mail_cli::send::daemon_arm_escalation_uncapped(
+        &mail_ctx.from_,
+        mail_ctx.origin.as_deref(),
+    ) {
+        Ok(None)
+    } else {
+        reserve_send_budget(&mail_ctx.from_, &budget_recipient, message, &msg_id)
+    };
     if let Err((msg, code)) = &reservation {
         return Err((msg.clone(), *code));
     }
@@ -1992,6 +2015,7 @@ pub(super) fn dispatch_send_lock_timeout_locked(
     let (from_harness, from_session) = stamped_sender_provenance(
         resolve_sender_entry(&timeout_entries, from_name).as_ref(),
         from_name,
+        origin,
     );
     // Full session id, never the first-eight handle: the head is shared by
     // same-window codex ids, so a row staged under it drains twice.

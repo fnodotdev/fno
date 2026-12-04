@@ -12,11 +12,10 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use serde_json::Value;
 
-use crate::process_admission::{std_command, std_spawn};
+use crate::process_admission::{output_with_timeout, std_command};
 
 /// The marketplace the integrations install from. The catalog on main pins
 /// the fno entry to the release tag with its sha, so the bare add serves
@@ -70,27 +69,45 @@ pub fn outcome_line(label: &str, outcome: &Outcome) -> String {
 /// carries the command and its stderr so a summary line names what failed.
 type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
 
+/// The most one harness-wiring subprocess may run. Every command here can
+/// touch the network (a marketplace clone, a plugin download), and one
+/// wedged call parked the whole auto-wire run and its `setup run` parent
+/// for hours. 120s covers a depth-1 clone on a slow link; a wedged
+/// call dies as that harness's FAILED line instead of holding the run.
+const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
+
 fn real_run(argv: &[&str]) -> Result<String, String> {
     let mut cmd = std_command(argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = std_spawn(&mut cmd)
-        .and_then(|child| child.wait_with_output())
+    if let Some(rest) = argv.get(1..) {
+        cmd.args(rest);
+    }
+    let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
         .map_err(|e| format!("{}: {e}", argv[0]))?;
+    if bounded.timed_out {
+        return Err(format!(
+            "timed out after {SUBPROCESS_TIMEOUT_SECS}s: {}",
+            argv.join(" ")
+        ));
+    }
+    let out = bounded.output;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    Err(exit_error(argv, &out))
+}
+
+/// The failure half of a captured run: stderr detail, falling back to stdout,
+/// inside the summary-line shape every wire renders.
+fn exit_error(argv: &[&str], out: &std::process::Output) -> String {
     let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if detail.is_empty() {
         detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
     }
-    Err(format!(
+    format!(
         "`{}` exited {}: {detail}",
         argv.join(" "),
         out.status.code().unwrap_or(-1)
-    ))
+    )
 }
 
 pub(crate) fn on_path(name: &str) -> bool {
@@ -174,7 +191,14 @@ fn gemini_wire(run: Run) -> Outcome {
             return Outcome::Already(String::new());
         }
     }
-    match run(&["gemini", "extensions", "install", REPO_URL]) {
+    // The install command layer hard-codes its y/n consent prompt on, with no
+    // bypass flag, and at EOF stdin it exits 0 having installed NOTHING
+    // (gemini-cli 0.7.0: piped `y` installs, /dev/null stdin no-ops). The
+    // answer rides a printf pipe inside the command, so the bounded
+    // nulled-stdin runner still feeds it; the pipeline's status is gemini's
+    // own, which is what the leg decides on.
+    let install = format!("printf 'y\\n' | gemini extensions install {REPO_URL}");
+    match run(&["sh", "-c", install.as_str()]) {
         Ok(_) => Outcome::Installed(String::new()),
         Err(e) => Outcome::Failed(e),
     }
@@ -267,11 +291,51 @@ fn agents_str(agents: &Path) -> &str {
 
 const PI_EXTENSION_REL: &str = "cli/src/fno/setup/assets/pi/footnote.ts";
 
-/// The pi extension that ships in the plugin tree. `None` when this install
-/// carries no plugin tree, so the wire line fails by name instead of guessing.
+/// The pi extension shipped in this binary: a release-tarball install carries
+/// binaries only, so a fresh install has no plugin tree when the wire runs.
+/// Vendored from the repo asset; the drift assert in `setup_autowire_tests`
+/// pins the copy byte-identical (the state-root TSV pattern).
+pub const PI_EXTENSION_EMBEDDED: &str = include_str!("../assets/pi/footnote.ts");
+
+/// The pi extension source: the plugin tree's copy when one exists, else the
+/// install-asset copy this wire materializes from the shipped bytes. `None`
+/// only when even the shipped copy cannot land, so the wire line fails by
+/// name instead of guessing.
 fn pi_extension_src() -> Option<String> {
-    let path = crate::cli_hooks::plugin_script(PI_EXTENSION_REL);
-    path.is_file().then(|| path.display().to_string())
+    let tree = crate::cli_hooks::plugin_script(PI_EXTENSION_REL);
+    pi_extension_src_at(&tree, &pi_asset_path()).map(|p| p.display().to_string())
+}
+
+/// [`pi_extension_src`] with the world passed in, so the fallback order is
+/// assertable without env surgery.
+pub fn pi_extension_src_at(tree_src: &Path, asset: &Path) -> Option<PathBuf> {
+    if tree_src.is_file() {
+        return Some(tree_src.to_path_buf());
+    }
+    materialize_pi_asset_at(asset, PI_EXTENSION_EMBEDDED)
+}
+
+/// Write the shipped extension into the install assets when it is missing or
+/// stale, and return its path. The fno-agent door reads the same path as the
+/// last `default_pi_extension_src` fallback, so its later status probes
+/// compare the install against the bytes this wire served.
+pub fn materialize_pi_asset_at(asset: &Path, embedded: &str) -> Option<PathBuf> {
+    let fresh = std::fs::read(asset)
+        .map(|bytes| bytes == embedded.as_bytes())
+        .unwrap_or(false);
+    if !fresh {
+        std::fs::create_dir_all(asset.parent()?).ok()?;
+        std::fs::write(asset, embedded).ok()?;
+    }
+    asset.is_file().then_some(asset.to_path_buf())
+}
+
+/// The install-asset copy's path: `$FNO_HOME/install/assets/pi/footnote.ts`,
+/// anchored on the same FNO_HOME-then-`~/.fno` root as the plugin-root
+/// pointer (`cli_hooks::persisted_plugin_root`).
+fn pi_asset_path() -> PathBuf {
+    let root = crate::cli_hooks::env_path("FNO_HOME").unwrap_or_else(|| home_dir().join(".fno"));
+    root.join("install/assets/pi/footnote.ts")
 }
 
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same

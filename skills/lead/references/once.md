@@ -7,7 +7,7 @@ One fresh-context session reads a track, decides the next wave or two, writes th
 
 Pending work once let the session exit immediately. Setting `config.lead.enabled` now makes `fno agent hq promote` or `fno agent spawn --promote` arm the scope manifest.
 
-The `fno-agent loop-check --driver lead` loop holds the session while `fno inbox board` lists work to shrink. A bare call uses the role manifest. `--state <path>` reads outside it.
+The `fno agent loop check --driver lead` loop holds the session while `fno inbox board` lists work to shrink. A bare call uses the role manifest. `--state <path>` reads outside it.
 
 Exit requires a clean board. This limits departure but does not supervise the tail. The change follows an incident: a lead filed eight nodes, dispatched none, and sat idle for an hour with a full board.
 
@@ -74,14 +74,13 @@ fno agent spawn --name lead-<epic> "<brief>" --effort high --model <your frontie
   --promote <epic> --substrate pane --workspace <epic>
 ```
 
-`--as pane` is explicit here rather than assumed. `pane` is the built-in default. When the flag is absent, `config.agents.defaults.substrate` takes precedence and is injected. If the user set `thread`, this command becomes a placement flag on a non-pane substrate and exits 2. Promotion then fails because you cannot see or change that config here.
+`--as pane` is explicit here rather than assumed. `thread` is the built-in default, and `config.agents.defaults.substrate` replaces it. On a thread this `--workspace` opens a portal in that workspace, and the lead has no pane of its own.
 
 What `pane` buys here is the ORG, not the role.
 
 The role itself rides `--substrate thread` for Claude: a Claude thread worker is persistent, attachable and resumable. Non-Claude thread spawns reject `--promote` because role support is Claude-only. For Claude, only the `headless` one-shot is refused, since it exits before it can lead. The retired `bg` spelling refuses with a redirect to `thread`.
-What a thread lead loses is placement.
-The placement flags are mux geometry and refuse outside a pane, and the exact anchor resolves from `FNO_PANE`, which a thread session does not have.
-So a thread lead seats teammates in fresh tabs instead of beside itself, and the org stops cohering around one screen.
+
+What a thread lead loses is its own pane as an anchor. On a thread the placement flags open a portal. The exact anchor `--at current` resolves from `FNO_PANE`, which a thread session does not have. So a thread lead seats teammates in fresh tabs instead of beside itself, and the org stops cohering around one screen.
 
 Promote a thread lead for a pass, which steps down before layout matters. Promote a pane lead for a lead that runs an org.
 
@@ -174,9 +173,11 @@ The payload decides what it does: free text is a verbatim **seed** (it opens a s
 `fno backlog join <node>` hands a held node's remaining waves to joiners in its worktree.
 It refuses with a named exit code when it cannot, and [step 4](#4-kick-off) reads those codes.
 
-**Placement is a pane-only concern, and it applies to both shapes.**
+**An org places panes, and that applies to both shapes.**
 `--workspace <name>` (short `-s`) sends a new pane into a named mux workspace, and `--split left|right|up|down` tiles it there.
-Both are refused outside `--substrate pane`: `thread` and `headless` have no mux geometry, so a `thread` example carrying `--workspace` is a command that exits nonzero rather than a stricter one.
+
+On `thread` both open a portal. On `headless` both refuse, because it has no mux geometry.
+
 The consequence splits cleanly by substrate.
 A pass dispatching on `thread` or `headless` carries its mission in the graph and the spawn provenance, and names no placement flag at all.
 Which placement flag depends on whether you are already in the target workspace, and the two cases split by shape.
@@ -195,7 +196,7 @@ Both "work", but nobody checks their voicemail.
 
 The direct form: `fno agent mail send <session-id> "<msg>"` - the recipient's FULL session id, the same id that keys resume/attach/peek.
 The bare 8-hex prefix is a display handle, and under UUIDv7 minute-siblings share one, so the CLI refuses an ambiguous short form rather than guess. The session's slug also resolves. The retired `<harness>-<short-id>` form (`claude-<short-id>`, ...) does NOT: it is refused, with the bare id named in the error. Nothing generates that form any more, so a caller still producing one is a bug to fix at the source rather than something to translate silently.
-Every session prints its own handle in its startup header; find a peer's with `fno agent internal discovered-json` or `fno agent fleet top`.
+Every session prints its own handle in its startup header; find a peer's with `fno agent internal session discovered-json` or `fno agent fleet top`.
 Add `--from-self` to stamp your own reply handle so the answer comes back to you, and do not trust a sender's advertised `from-name` as an address - it can be stale.
 
 The fallbacks, and why they rank below. `fno agent mail send <session-id>` reaches a registered agent. `--to-project <X>` is anycast to the one live peer on that project. With no live peer it exits 16 and writes nothing. A durable queue is still not a live delivery.
@@ -499,10 +500,10 @@ Context pressure is not a handoff trigger. A harness compacts its current sessio
 ### Monitor: report first, sweep as backstop
 
 - **Primary signal is the teammate's report mail** (push). The minion clause makes a teammate project its own boundaries - question, block, PR, verdict - so you are woken by events, not hunting.
-- **Backstop sweep at boundaries you can name, never on a repeating clock.** A poll costs a context re-read every pass; `fno agent fleet top` + `peek` on quiet panes, findings landed as node notes. `fno-agent needs --json` is the complementary loop-wedge signal, never a pane-completion report.
-- **Never end a turn with a live teammate and no armed wake.** Arm one bounded wake per live teammate you have not yet reconciled: `fno-agent wait` for one, one `fno-agent subscribe` stream for several. Always `--state done`, never `idle`; a `--state blocked` wait never fires (the push leg covers blocks). Launch it harness-tracked, never with a trailing `&`, and never hand-roll a timed loop - the decoded doctrine, the reconciliation rule, and the specimens: [workflow-routes.md](workflow-routes.md).
+- **Backstop sweep at boundaries you can name, never on a repeating clock.** A poll costs a context re-read every pass; `fno agent fleet top` + `peek` on quiet panes, findings landed as node notes. `fno agent fleet needs --json` is the complementary loop-wedge signal, never a pane-completion report.
+- **Never end a turn with a live teammate and no armed wake.** Arm one bounded wake per live teammate you have not yet reconciled: `fno agent session wait` for one, one `fno agent registry subscribe` stream for several. Always `--state done`, never `idle`; a `--state blocked` wait never fires (the push leg covers blocks). Launch it harness-tracked, never with a trailing `&`, and never hand-roll a timed loop - the decoded doctrine, the reconciliation rule, and the specimens: [workflow-routes.md](workflow-routes.md).
 
-- **Delivery truth:** treat any mail receipt other than `accepted-new-turn` or `accepted-steer` as undelivered. `peek` the handle for liveness and to confirm the report did not already land. A busy-but-alive recipient must not get a second copy. On a confirmed miss, re-resolve it from `fno agent internal discovered-json` / `top`. Re-send it before you process the next report. Never park a miss as a "check later" note.
+- **Delivery truth:** treat any mail receipt other than `accepted-new-turn` or `accepted-steer` as undelivered. `peek` the handle for liveness and to confirm the report did not already land. A busy-but-alive recipient must not get a second copy. On a confirmed miss, re-resolve it from `fno agent internal session discovered-json` / `top`. Re-send it before you process the next report. Never park a miss as a "check later" note.
 - **Silence is not death.** Before declaring a teammate dead, `peek` the pane and check its node claim and open PRs - a worker once had shipped a PR unregistered, and a reflex respawn built a duplicate. Respawn only from the last graph-encoded artifact, or `<help>` if that artifact is missing.
 
 ### Reconcile on every report, then encode
@@ -573,6 +574,6 @@ One hop from [On titling](../SKILL.md#on-titling).
 
 ## StepDown, the succession steps
 
-One hop from [StepDown](../SKILL.md#stepdown). The verify step launches `fno-agent intel --windows --session <predecessor session> --write --read` for every harness.
+One hop from [StepDown](../SKILL.md#stepdown). The verify step launches `fno agent internal evals intel --windows --session <predecessor session> --write --read` for every harness.
 
 The successor reads the predecessor's SOUL pick with `fno agent hq chart style list` (or from the handoff brief) and can pick again. Lessons from a term go into the canon doc at the retro, never into a SOUL. The SOUL is the style the role plays. The canon is what the territory learned.

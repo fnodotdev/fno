@@ -514,7 +514,7 @@ Each row names the tests that remain. Those names are the kept contracts.
 | `pr_verify/tests.rs` | 2 | 1 | `the_golden_replay_pins_every_captured_case` |
 | `pr_watch/install.rs` | 3 | 2 | `glob_matches_only_the_legacy_postmerge_family`, `render_plist_augments_the_path_in_fixed_order` |
 | `pr_watch/render.rs` | 2 | 2 | `watchdog_gate_needs_the_switch_on_and_no_master_off`, `sweep_staleness_reads_the_tick_epoch_not_the_file` |
-| `pr_worktree.rs` | 1 | 1 | `canonical_cwd_resolves_the_pr_branch_worktree` |
+| `pr_worktree.rs` | 1 | 1 | `the_resolver_pins_the_read_and_scans_worktrees` |
 | `protocol.rs` | 9 | 3 | `frame_too_large_is_rejected_not_allocated`, `response_wire_shape_is_flat`, `response_rejects_both_or_neither_payload` |
 | `prove_it_verdicts.rs` | 15 | 6 | `a_claim_stating_pass_retires_a_fail_and_a_newer_skip_does_not`, `a_named_retirement_still_needs_the_claim_match`, `an_unreadable_artifacts_dir_and_a_malformed_record_surface_as_unreadable`, `a_routed_note_and_a_ruling_both_read_closed`, `an_overturned_ruling_no_longer_retires_a_fail`, `route_refuses_a_graph_override` |
 | `provenance.rs` | 11 | 5 | `skip_rules_keep_the_queue_names`, `a_turn_matching_a_bus_row_addressed_here_is_relay`, `the_fixture_counts_operator_relay_and_keepalive`, `meta_rows_map_to_harness_kinds_never_operator`, `claude_roots_keep_project_and_worktrees_drop_sibling_slug` |

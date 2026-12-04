@@ -266,6 +266,9 @@ pub struct Root {
     /// A shot window paints the durable surface only: server notices are a
     /// transient corner toast that would photobomb a still frame.
     pub(super) shot: bool,
+    /// Frames applied so far: a shot that typed keys waits for it to hold
+    /// still before the capture.
+    pub(super) frame_count: u64,
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
@@ -463,15 +466,7 @@ impl Root {
             metrics.font.family.to_string(),
             f32::from(metrics.font_size),
         );
-        let theme_cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-        let (palette, theme_warning) = super::palette::for_appearance(light, &theme_cwd);
-        // The key layer (config.mux.prefix, [mux.keys]), installed before the
-        // scanner reads its first keystroke - the same loader the terminal
-        // client uses. A refused rebind surfaces as the startup notice rather
-        // than silently running the shipped default.
-        let (keymap, key_warnings) = fno::ui::digest_overlay::keymap(&theme_cwd);
-        fno::ui::keys::install(keymap);
-        let key_warning = key_warnings.first().map(|w| w.0.clone());
+        let (theme_cwd, palette, notice) = Self::theme_and_keys(light);
         let mut root = Root {
             main,
             link: None,
@@ -480,10 +475,11 @@ impl Root {
             panes: HashMap::new(),
             modes: Modes::default(),
             scanner: fno::ui::keys::Scanner::default(),
-            notice: key_warning.or(theme_warning),
+            notice,
             notice_failed: false,
             notice_gen: 0,
             shot: false,
+            frame_count: 0,
             shot_empty_chat: false,
             closed: None,
             offer: None,
@@ -554,19 +550,45 @@ impl Root {
             // first read happens here.
             window_active: window.is_window_active(),
         };
-        wire_window(&mut root, window, cx);
-        Self::attach_link(&mut root, &session, sent_size, prewarmed, cx);
+        Self::start(&mut root, &session, sent_size, prewarmed, window, cx);
+        root
+    }
+
+    /// The theme folder, its palette, and the startup notice. The key layer
+    /// (config.mux.prefix, [mux.keys]) installs before the scanner reads its
+    /// first keystroke, through the loader the terminal client uses. A
+    /// refused rebind surfaces as the notice rather than silently running the
+    /// shipped default.
+    fn theme_and_keys(light: bool) -> (PathBuf, Palette, Option<String>) {
+        let theme_cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
+        let (palette, theme_warning) = super::palette::for_appearance(light, &theme_cwd);
+        let (keymap, key_warnings) = fno::ui::digest_overlay::keymap(&theme_cwd);
+        fno::ui::keys::install(keymap);
+        let key_warning = key_warnings.first().map(|w| w.0.clone());
+        (theme_cwd, palette, key_warning.or(theme_warning))
+    }
+
+    /// Wire a built root to its window, session, board and plugins.
+    fn start(
+        root: &mut Root,
+        session: &str,
+        sent_size: (u16, u16),
+        prewarmed: Option<super::link::WarmedLink>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        wire_window(root, window, cx);
+        Self::attach_link(root, session, sent_size, prewarmed, cx);
         root.wire_alerts(cx);
         root.start_board_poll(cx);
         root.start_plugins(cx);
         // The control channel: the drain loop applies rows through the
         // same paths clicks ride (focus, view switch, quit).
-        crate::control::spawn_poll(session.clone(), cx);
+        crate::control::spawn_poll(session.to_string(), cx);
         // `--mode mods` opens on the view without a switch, so read here.
         if root.main == MainView::Mods {
             root.ext.read();
         }
-        root
     }
 
     /// The drive surface finds the live app through this pid file (the
@@ -1942,6 +1964,7 @@ impl Root {
         for event in batch {
             match event {
                 Event::Frame(id, frame) => {
+                    self.frame_count += 1;
                     newest.insert(id, frame);
                 }
                 Event::Layout(l) => {
@@ -2338,6 +2361,11 @@ impl Root {
             // phase scrolls the pane back through a real frame.
             crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
         }
+    }
+
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.pane_input(crate::shot::key_bytes(script), cx);
     }
 
     /// `--shot-ui`, after the first phase had time to land.
@@ -4693,6 +4721,9 @@ pub(super) fn root_for_shot(
     });
     root.update(cx, |root, _| {
         root.shot = true;
+        // The warmed driver attach carried a stub grid, not this window's:
+        // an unequal size makes the first render send the real Resize.
+        root.sent_size = (0, 0);
         root.toast_on_first_read = true;
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {

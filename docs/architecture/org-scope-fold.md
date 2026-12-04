@@ -21,7 +21,7 @@ The fragment is one org read behind the board that splices it. A graph mutation 
 
 ## The fold lives in the native binary
 
-`fno-agent org-fold` reads the graph, the claims dir, and the registry. It compiles each role's scope with the rules `lead_board/scope.rs` applies. Workers are named through the same native claim verdicts `claim sweep` uses, so a fold and the claims surface cannot disagree about who holds a node. Python passes the roles `gather_team` already adjudicated and reads the answer back. A fold that cannot run - stale binary, unreadable graph, timeout - marks the role `unresolved` with the reason rather than rendering an empty table.
+`fno agent hq chart fold` reads the graph, the claims dir, and the registry. It compiles each role's scope with the rules `lead_board/scope.rs` applies. Workers are named through the same native claim verdicts `claim sweep` uses, so a fold and the claims surface cannot disagree about who holds a node. Python passes the roles `gather_team` already adjudicated and reads the answer back. A fold that cannot run - stale binary, unreadable graph, timeout - marks the role `unresolved` with the reason rather than rendering an empty table.
 
 The fold resolves its own claims directory. Every key it asks after is a `node:` key. Those route to the global claims root on both the Rust and the Python side. One resolver answers, and no caller passes a path. `--claims-dir` stays as an override for tests.
 
@@ -94,7 +94,7 @@ A fold whose `status` is not `ok` carries neither key, so an unread scope never 
 
 ## Unplanned idea load
 
-Each `ok` fold also carries `idea_cap` and `ideas`. `idea_cap` is `backlog.max_open_ideas` as the graph store resolves it: global config first, then a config.toml beside the store. It reports `{"cap": 25, "source": "default"}`, `{"cap": N, "source": "config"}`, or `{"cap": null, "source": "off"}`. `ideas` lists each nearest-epic or project scope with at least one capped idea as `{"scope", "open_ideas", "full"}`. It uses the same capped-row predicate and scope walk as the write-time refusal. A fold whose status is not `ok` carries neither field.
+Each `ok` fold also carries `idea_cap` and `ideas`. `idea_cap` is `backlog.max_open_ideas` as the graph store resolves it: global config first, then a config.toml beside the store. It reports `{"cap": 400, "source": "default"}`, `{"cap": N, "source": "config"}`, or `{"cap": null, "source": "off"}`. `ideas` lists each nearest-epic or project scope with at least one capped idea as `{"scope", "open_ideas", "full"}`. It uses the same capped-row predicate and scope walk as the write-time warning. A fold whose status is not `ok` carries neither field.
 
 ## Session ids on a row
 

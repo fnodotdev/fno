@@ -341,14 +341,10 @@ fn stamp_push(branch: &str, ctx: &Ctx) {
 }
 
 const RULE: &str = "═══════════════════════════════════════════════════════════════════";
-const BOX_TOP: &str = "╔════════════════════════════════════════════════════════════════╗";
-const BOX_BOTTOM: &str = "╚════════════════════════════════════════════════════════════════╝";
 
 pub(super) fn compound_deny_message(command: &str) -> String {
     format!(
-        "{BOX_TOP}
-║  🚫 BLOCKED: one approval cannot authorize several actions
-{BOX_BOTTOM}
+        "🚫 BLOCKED: one approval cannot authorize several actions
 
 Command: {command}
 
@@ -379,9 +375,7 @@ long commit message without $(cat ...), use stdin instead:
 pub(super) fn no_verify_deny_message(command: &str, home: &Path) -> String {
     let flag = approval_flag(home);
     format!(
-        "{BOX_TOP}
-║  🚫 BLOCKED: --no-verify flag detected
-{BOX_BOTTOM}
+        "🚫 BLOCKED: --no-verify flag detected
 
 Command: {command}
 
@@ -450,9 +444,7 @@ fn push_deny_message(command: &str, branch: &str, no_verify: bool) -> String {
         ""
     };
     format!(
-        "{BOX_TOP}
-║  🚫 BLOCKED: Direct push to protected branch '{branch}'
-{BOX_BOTTOM}
+        "🚫 BLOCKED: Direct push to protected branch '{branch}'
 
 Command: {command}
 {warning}

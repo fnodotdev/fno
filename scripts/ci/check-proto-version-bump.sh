@@ -416,6 +416,9 @@ if (( 10#$HEAD_V == 10#$BASE_V )); then
     echo "       identical one-line change then merged cleanly, leaving no bump." >&2
     echo "       Fix: re-bump to v$((10#$BASE_V + 1)) in $PROTO_FILE (and any" >&2
     echo "       assert_eq!(PROTO_VERSION, ...) pinned to the old value)." >&2
+    echo "       Generated copies conflicting after the fold? Run" >&2
+    echo "       scripts/ci/resolve-wire-derived-conflict.sh. The wire-regen job" >&2
+    echo "       commits the regenerated files; no local cargo run is needed." >&2
     echo "" >&2
     echo "       If instead the value is unchanged for any reason - a revert, a" >&2
     echo "       reflow, an attribute - and the wire shape did not change, no bump" >&2

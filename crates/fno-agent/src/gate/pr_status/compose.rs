@@ -35,6 +35,11 @@ pub(crate) struct ComposeInputs {
     /// never read). The note names the wait command; the merge walk
     /// warns by name under require_checks.
     pub ci_unmeasured: Value,
+    /// The head's newest Actions run (id plus started clock) as JSON, from
+    /// the runs listing or the rollup's run links; null when the read
+    /// carried no run identity. A settled cache row records it, and its
+    /// serve re-checks it so a same-head re-fire cannot replay the green.
+    pub runs_fingerprint: Value,
 }
 
 /// One status read: the exit code, the stdout JSON payload, the stderr lines
@@ -251,6 +256,12 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     // measured heads stay byte-identical.
     if !inputs.ci_unmeasured.is_null() {
         payload.insert("ci_unmeasured".into(), inputs.ci_unmeasured.clone());
+    }
+    // The run identity the cache row records, so its settled serve can
+    // detect a same-head re-fire. Absent on a read with no run identity;
+    // goldens stay byte-identical.
+    if !inputs.runs_fingerprint.is_null() {
+        payload.insert("runs_fingerprint".into(), inputs.runs_fingerprint.clone());
     }
     payload.insert("optional_reviews".into(), reviews_list);
     payload.insert(

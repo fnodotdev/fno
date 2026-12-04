@@ -75,6 +75,10 @@ fn effective_argv_strips_wrappers_runners_and_assignments() {
         ["git", "push", "origin", "main"]
     );
     assert_eq!(
+        argv("bash -o pipefail -c \"git push origin main\"").0,
+        ["git", "push", "origin", "main"]
+    );
+    assert_eq!(
         argv("X=1 eval 'gh pr create'"),
         (
             vec!["gh".into(), "pr".into(), "create".into()],

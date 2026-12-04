@@ -175,6 +175,7 @@ fn a_daemon_hosted_client_drops_every_route_key_once() {
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
         "FNO_ROUTE_PROVIDER",
     ]
     .into_iter()
@@ -187,7 +188,7 @@ fn a_daemon_hosted_client_drops_every_route_key_once() {
     expected.sort();
     assert_eq!(got, expected);
     for argv in [["claude", "respawn", "abc"], ["claude", "attach", "abc"]] {
-        assert_eq!(strip_list(&argv, &[]).len(), 4 + MODEL_ENV_KEYS.len());
+        assert_eq!(strip_list(&argv, &[]).len(), 5 + MODEL_ENV_KEYS.len());
     }
 }
 

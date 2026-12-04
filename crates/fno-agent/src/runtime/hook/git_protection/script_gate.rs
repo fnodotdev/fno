@@ -33,6 +33,8 @@ const MAX_DEPTH: usize = 3;
 #[derive(Default)]
 pub(super) struct Expanded {
     pub segments: Vec<Segment>,
+    /// The script each of `segments` was read from, index for index.
+    pub origins: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -266,6 +268,7 @@ fn visit(
             Runner::Text(text, label) => {
                 let inner = parse_script_text(command, &label, &text)?;
                 out.segments.extend(inner.iter().cloned());
+                out.origins.extend(std::iter::repeat_n(label, inner.len()));
                 if !inner.is_empty() {
                     let child_cwd = walk.cwd.clone().unwrap_or_else(|| ctx.cwd.clone());
                     visit(&text, &inner, ctx, &child_cwd, depth + 1, out)?;
@@ -293,6 +296,7 @@ fn runner_script(command: &str, seg: &Segment, walk: &Walk) -> Runner {
     let list: Vec<&String> = argv.iter().skip(1).collect();
     let mut file: Option<&String> = None;
     let mut herestring: Option<&String> = None;
+    let mut modes = Modes::default();
     let mut i = 0;
     while i < list.len() {
         let Some(tok) = list.get(i).copied() else {
@@ -302,8 +306,9 @@ fn runner_script(command: &str, seg: &Segment, walk: &Walk) -> Runner {
             i += 2;
             continue;
         }
-        if tok.starts_with('-') {
-            i += 1;
+        if let Some(width) = segments::runner_option_width(tok) {
+            modes.observe(tok, list.get(i + 1).map(|v| v.as_str()));
+            i += width;
             continue;
         }
         if tok == "<" {
@@ -321,6 +326,9 @@ fn runner_script(command: &str, seg: &Segment, walk: &Walk) -> Runner {
         }
         file = Some(tok);
         break;
+    }
+    if modes.noexec && !modes.interactive {
+        return Runner::None;
     }
     if let Some(body) = herestring {
         return Runner::Text(body.clone(), "<herestring>".to_string());
@@ -364,6 +372,34 @@ fn runner_script(command: &str, seg: &Segment, walk: &Walk) -> Runner {
     runner_file(command, path, &full, walk)
 }
 
+/// The runner options that decide whether the script runs at all. `-n`
+/// (or `-o noexec`) reads the script and executes nothing, so nothing in it
+/// can push; an interactive shell (`-i`) ignores noexec.
+#[derive(Default)]
+struct Modes {
+    noexec: bool,
+    interactive: bool,
+}
+
+impl Modes {
+    fn observe(&mut self, tok: &str, value: Option<&str>) {
+        let (on, flags) = match (tok.strip_prefix('-'), tok.strip_prefix('+')) {
+            (Some(f), _) if !f.starts_with('-') => (true, f),
+            (_, Some(f)) => (false, f),
+            _ => return,
+        };
+        if flags.contains('n') {
+            self.noexec = on;
+        }
+        if flags.contains('i') {
+            self.interactive = on;
+        }
+        if flags == "o" && value == Some("noexec") {
+            self.noexec = on;
+        }
+    }
+}
+
 /// The file-path tail of [`runner_script`]: the walk resolved the script's
 /// path, so its writer, its presence, or its text decides the verdict.
 fn runner_file(command: &str, path: &str, full: &Path, walk: &Walk) -> Runner {
@@ -385,8 +421,11 @@ fn runner_file(command: &str, path: &str, full: &Path, walk: &Walk) -> Runner {
     if !full.exists() {
         // A missing script runs nothing: bash fails on it. Only a push in
         // this command's own text, which an unseen writer could put into
-        // the script, keeps the refusal.
-        if could_push(command) {
+        // the script, keeps the refusal. A writer must name the path, so a
+        // path the text names once (the runner) has no writer to follow,
+        // unless a variable or substitution could spell it another way.
+        let writer_may_name_it = command.matches(path).count() > 1 || command.contains(['$', '`']);
+        if could_push(command) && writer_may_name_it {
             return Runner::Refuse(refusal(
                 command,
                 path,
@@ -499,6 +538,17 @@ fn refusal(command: &str, script: &str, why: &str) -> Refusal {
 /// only when no gate refuses.
 fn warn_line(label: &str, why: &str) -> String {
     format!("fno script door: `{label}` {why}; proceeding without gating its lines")
+}
+
+/// The tail a gate refusal carries when the refused line was read from a
+/// script: the agent typed the runner, never the line the refusal quotes.
+pub(super) fn origin_note(script: &str) -> String {
+    format!(
+        "\n\nThis line comes from the script `{script}`, which this command runs. The guard \
+         reads every line a shell runner would execute, and it cannot tell a scratch repo \
+         from a real one. A scratch bare repo can be seeded without a push: \
+         `git -C <bare> fetch <src> <branch>:<branch>`. A syntax check (`bash -n`) is not gated."
+    )
 }
 
 /// The piped runner's refusal, kept distinct from the file door's: it fires

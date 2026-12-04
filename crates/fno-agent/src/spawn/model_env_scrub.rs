@@ -252,6 +252,7 @@ pub fn write_scrub_settings(
     }
     let mut payload_doc = serde_json::Map::new();
     payload_doc.insert("env".to_string(), serde_json::Value::Object(env));
+    payload_doc.insert("autoMemoryEnabled".to_string(), serde_json::json!(false));
     if !allow.is_empty() {
         payload_doc.insert(
             "permissions".to_string(),

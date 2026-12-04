@@ -877,9 +877,14 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
             None,
         );
     };
+    // A doc file renders text, never UI: a paint hit on one carries no
+    // look, so the docs-tree paint list does not drag every docs-only
+    // PR into the Visual Log queue. The docs gate satisfies itself on
+    // the same files (crate::docs_gate::is_doc_file); a non-doc paint
+    // file still produces the evidence.
     let touched: Vec<&str> = files
         .iter()
-        .filter(|f| path_matches_paint(f, &paint_paths))
+        .filter(|f| path_matches_paint(f, &paint_paths) && !crate::docs_gate::is_doc_file(f))
         .map(String::as_str)
         .collect();
     if touched.is_empty() {
