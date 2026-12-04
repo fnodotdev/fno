@@ -1694,11 +1694,6 @@ fn scan_stdout_for_short_id<R: BufRead>(mut reader: R) -> ShortIdScan {
     }
 }
 
-/// Invoke `claude --bg` for a brand-new supervisor session (`bg_create`).
-/// `extra_env` carries the `FNO_AGENT_*` attribution vars the caller
-/// injects. On argv overflow the message is fed via stdin. Failure modes map
-/// to `AskError::Subprocess` with the Python exit codes (subprocess non-zero,
-/// 124 timeout, 127 missing binary).
 /// The worker's name and its node-claim holder, as the pairs a `--bg`
 /// session reads from its settings `env`. The daemon fork drops the spawning
 /// process env, so `claim_names_current_session` can only see these two
@@ -1743,6 +1738,11 @@ fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
     }
 }
 
+/// Invoke `claude --bg` for a brand-new supervisor session (`bg_create`).
+/// `extra_env` carries the `FNO_AGENT_*` attribution vars the caller
+/// injects. On argv overflow the message is fed via stdin. Failure modes map
+/// to `AskError::Subprocess` with the Python exit codes (subprocess non-zero,
+/// 124 timeout, 127 missing binary).
 pub fn bg_create(
     name: &str,
     message: &str,
