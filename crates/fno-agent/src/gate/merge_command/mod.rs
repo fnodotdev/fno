@@ -1401,8 +1401,23 @@ impl Drop for MergeLockGuard {
     }
 }
 
+fn merge_lock_key(cwd: &Path) -> String {
+    format!("merge:{}", lock_repo_root(cwd).display())
+}
+
+/// Whether no merge holds the door lock: a local claims read that spends no
+/// GitHub budget. A suspect or corrupted claim reads busy, so a wait never
+/// wakes into a door that would time out.
+pub(crate) fn merge_lock_is_free(cwd: &Path) -> bool {
+    use crate::claims::ClaimState;
+    matches!(
+        crate::claims::status(&merge_lock_key(cwd), None).0,
+        ClaimState::Free | ClaimState::Stale
+    )
+}
+
 fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
-    let key = format!("merge:{}", lock_repo_root(cwd).display());
+    let key = merge_lock_key(cwd);
     let holder = format!("pr-merge:pr{pr}:{}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(MERGE_LOCK_WAIT_S);
     let mut held_detail: Option<(String, Value, String)> = None;
