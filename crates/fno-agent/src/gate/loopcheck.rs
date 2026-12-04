@@ -954,14 +954,22 @@ pub(crate) fn decide_with_payload(
             if shortcut_holds {
                 let (reason, terminal_reason, terminal_name) = match node_terminal {
                     DoneNodeTerminal::Merged(pr_number) => {
-                        let unsettled = merged_unsettled_message(
+                        let counts = pr_read::merged_checks_counts(
+                            parsed.gh_bin.as_ref(),
+                            &cwd,
                             pr_number as i64,
-                            pr_read::merged_checks_counts(
-                                parsed.gh_bin.as_ref(),
-                                &cwd,
-                                pr_number as i64,
-                            ),
                         );
+                        // An unreadable read owes no green only where no CI is
+                        // configured; elsewhere it is no evidence of green.
+                        let ci_owed = !settings.ci_declared_none
+                            && crate::gate::verify_evidence::hosted_workflow_state(&cwd)
+                                != crate::gate::verify_evidence::WorkflowState::Absent;
+                        let unsettled = match counts {
+                            None if ci_owed => Some(format!(
+                                "PR #{pr_number} merged but its head checks could not be read; merged, not green"
+                            )),
+                            counts => merged_unsettled_message(pr_number as i64, counts),
+                        };
                         match unsettled {
                             Some(msg) => (
                                 msg,
