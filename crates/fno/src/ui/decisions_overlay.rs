@@ -281,7 +281,7 @@ pub fn parse(stdout: &[u8]) -> Result<Vec<DecisionRow>, String> {
 /// failure.
 pub fn load() -> Result<Vec<DecisionRow>, String> {
     let output = crate::process_admission::output_bounded(
-        std::process::Command::new(crate::server::fno_bin()).args([
+        crate::process_admission::std_command(crate::server::fno_bin()).args([
             "backlog",
             "decisions",
             "--state",

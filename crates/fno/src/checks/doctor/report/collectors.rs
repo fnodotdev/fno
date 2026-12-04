@@ -234,7 +234,7 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         agents_dir.to_string_lossy().into_owned(),
         "--include-mux".into(),
     ];
-    let output = match bounded_output(Command::new(&argv[0]).args(&argv[1..]), 30) {
+    let output = match bounded_output(Command::new(&verdict_bin).args(argv.iter().skip(1)), 30) {
         Ok(o) if o.status.code() == Some(0) => o,
         _ => return unknown_components(),
     };
@@ -601,10 +601,8 @@ fn groom_command(flag: &str) -> Result<(i32, Value), String> {
     let Some(binary) = resolve_binary() else {
         return Err("fno-agent binary not found".into());
     };
-    let mut argv = vec![binary, "backlog".into(), "groom".into(), flag.to_string()];
-    let output =
-        bounded_output(Command::new(&argv[0]).args(&argv[1..]), 60).map_err(|e| e.to_string())?;
-    argv.clear();
+    let output = bounded_output(Command::new(&binary).args(["backlog", "groom", flag]), 60)
+        .map_err(|e| e.to_string())?;
     let parsed: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
         .map_err(|e| e.to_string())?;
     Ok((output.status.code().unwrap_or(-1), parsed))
