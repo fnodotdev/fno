@@ -13,6 +13,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `session-zombie` | `session-zombie:<row label>` | never, for one row | the row retires |
 | `node-stale-before-dispatch` | `node-stale-before-dispatch:<node>` | never, for one node | the node closes |
 | `ask-not-surfaced` | `ask-not-surfaced:<question id>` | never, for one state | the index holds the row, or the asker files it again complete |
+| `merged-not-live` | `merged-not-live:<source crates rev>` | never, for one rev; a failed install opens `install-failed` and retries after a publish cycle | the deployed build matches the source rev |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
@@ -23,6 +24,10 @@ A worker that restates one help on every turn files one `blocked` row, so the fl
 ## Provider caps
 
 A cap is one provider and one reset. A member with no account record lands on a `<provider>:unknown` lane beside the account's lane, and both lanes alert once between them.
+
+## Merged, not live
+
+A merged crates/ change is live only once the deployed `fno-agent` carries it. The daemon's `merged_not_live` arm reads the lead beat's install-drift reading every 10 minutes. A stale reading opens the key and waits one CI publish cycle (30 minutes). The post-merge sync installs the build itself, so the grace lets it go first. Past the cycle the arm runs `fno doctor update --published`, which installs the newest build CI published and never compiles. Main's head build rarely publishes, because every merge cancels the build in flight, so the arm never waits on it. A pass that moves the deployed rev sends one notice. The daemon then restarts with `fno agent restart --if-drifted` where `autonomy_policy::restart_allowed` reads auto. Where policy holds the restart, the notice names the command. A pass that moves nothing means no newer build is published yet, so the key waits another cycle without a notice. The newest published build can predate the fix, and the key then stays open until a build carrying it publishes. The arm compares the deployed build with the local source checkout, so a checkout that trails `origin/main` reads fresh.
 
 ## Config
 
@@ -57,4 +62,4 @@ The ask door writes the project journal, then the machine index, and the board r
 
 ## Later weeks
 
-Receipts that climb a ladder, holds such as a lead's park lease, and remedies such as `merged-not-live` join the table as rows. The proposal is the Fleet Signal System epic.
+Receipts that climb a ladder, and holds such as a lead's park lease, join the table as rows. The proposal is the Fleet Signal System epic.

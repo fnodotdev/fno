@@ -46,6 +46,7 @@ pub const LANE_HEADROOM_LOW: &str = "lane-headroom-low";
 pub const SESSION_ZOMBIE: &str = "session-zombie";
 pub const NODE_STALE_BEFORE_DISPATCH: &str = "node-stale-before-dispatch";
 pub const ASK_NOT_SURFACED: &str = "ask-not-surfaced";
+pub const MERGED_NOT_LIVE: &str = "merged-not-live";
 
 /// The built-in table, one row per condition an arm reads.
 pub const TABLE: [Condition; 7] = [
@@ -127,6 +128,17 @@ pub const TABLE: [Condition; 7] = [
         receipt_s: 0,
         resolve: "the index holds the row, or the asker files it again complete",
     },
+    Condition {
+        name: MERGED_NOT_LIVE,
+        detect: "the deployed fno-agent's crates rev is an ancestor of the source checkout's",
+        key: "merged-not-live:<source crates rev>",
+        respects: "one CI publish cycle of grace, and the autonomy restart policy",
+        owner: "the daemon",
+        severity: "daemon",
+        remedy: "install the CI-published build, then restart the daemon; never compile",
+        receipt_s: 0,
+        resolve: "the deployed rev matches the source rev",
+    },
 ];
 
 /// A key quiet this long is dropped, so a store never grows past the
@@ -180,6 +192,14 @@ impl Snapshot {
         self.0
             .get(key)
             .is_some_and(|o| o.state == state && (o.receipt_s <= 0 || now - o.spoke < o.receipt_s))
+    }
+
+    /// When `key` opened with this `state`, or None when it is not open.
+    pub fn opened(&self, key: &str, state: &str) -> Option<i64> {
+        self.0
+            .get(key)
+            .filter(|o| o.state == state)
+            .map(|o| o.opened)
     }
 
     /// Open conditions per owner for one condition name, counting only the
