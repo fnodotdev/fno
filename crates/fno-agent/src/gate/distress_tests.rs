@@ -623,7 +623,7 @@ fn every_help_class_routes_within_the_watcher_cap() {
     }
 }
 
-/// x-98f8's shape: two sessions on one node restate one wait reason on every
+/// The 1541-row shape: two sessions on one node restate one wait reason on every
 /// turn. The first files a row; every later restatement, from either
 /// session, writes none and re-arms the timer at the longest backoff. A new
 /// reason speaks again.
@@ -655,7 +655,7 @@ fn a_restated_wait_on_one_node_is_one_notice_across_sessions() {
             &global,
             tmp.path(),
             session,
-            Some("x-98f8"),
+            Some("x-bbbb"),
             None,
             &d,
             turn,
