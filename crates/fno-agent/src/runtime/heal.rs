@@ -267,8 +267,8 @@ struct Signature {
 const PINNED_FMT: &str = "+1.94.1";
 
 /// First match wins. Ordered so a narrower class is asked before a wider one:
-/// ruff and mypy both name a `.py` line, and the guard-script catch-all would
-/// otherwise swallow anything a guard printed alongside a real failure.
+/// The guard-script catch-all would otherwise swallow anything a guard printed
+/// alongside a real failure.
 const SIGNATURES: &[Signature] = &[
     Signature {
         name: "timed_out",
@@ -329,50 +329,6 @@ const SIGNATURES: &[Signature] = &[
         },
         resolve: |c| Remedy::EditBody {
             nodes: closure_nodes(c.log),
-        },
-        rerunnable: false,
-    },
-    Signature {
-        name: "ruff-lint",
-        plan: "auto: ruff check --fix over cli/src, exactly the gate's scope",
-        matches: |c| ruff_re().is_match(c.log),
-        // The remedy mirrors the GATE, not ruff's fuller surface: `uv run
-        // ruff check --no-respect-gitignore src/`, no `ruff format`, never
-        // `tests/`. Wider rewrites files the gate does not read -- `ruff
-        // format` over this tree touches more than a thousand.
-        resolve: |_| Remedy::Auto {
-            run: vec![Cmd::new(
-                "cli",
-                &[
-                    "uv",
-                    "run",
-                    "ruff",
-                    "check",
-                    "--fix",
-                    "--no-respect-gitignore",
-                    "src/",
-                ],
-            )],
-            verify: vec![Cmd::new(
-                "cli",
-                &[
-                    "uv",
-                    "run",
-                    "ruff",
-                    "check",
-                    "--no-respect-gitignore",
-                    "src/",
-                ],
-            )],
-        },
-        rerunnable: false,
-    },
-    Signature {
-        name: "mypy",
-        plan: "escalate: a type error is a decision, never a mechanical rewrite",
-        matches: |c| mypy_re().is_match(c.log),
-        resolve: |_| Remedy::Escalate {
-            repro: "cd cli && uv run mypy src/".to_string(),
         },
         rerunnable: false,
     },
@@ -620,21 +576,6 @@ fn closure_nodes(log: &str) -> Vec<String> {
             .collect(),
         None => Vec::new(),
     }
-}
-
-/// Ruff's diagnostic header. Modern ruff prints the CODE on its own line and
-/// the location beneath it (`F821 Undefined name` / `   --> src/x.py:886:21`),
-/// NOT the one-line `path:line:col: CODE` form -- a pattern written for the
-/// old shape matches nothing and reads as "no ruff failures ever".
-fn ruff_re() -> Regex {
-    Regex::new(r"(?m)^[EFNW]\d{3} \S|^\s*--> \S+\.py:\d+:\d+$").expect("static regex")
-}
-
-/// Mypy's one-line diagnostic. Disjoint from [`ruff_re`] on purpose: mypy
-/// writes `path.py:12: error:` (one colon-number), ruff's location line writes
-/// `path.py:886:21` (two) and never the word `error:`.
-fn mypy_re() -> Regex {
-    Regex::new(r"(?m)^\S+\.py:\d+: error:").expect("static regex")
 }
 
 /// Pytest's short-summary node ids. The job runs with `cli/` as its working
@@ -3020,7 +2961,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
             Remedy::Inherited => false,
         });
         if !healable {
-            // Known-but-escalate rows (pytest, mypy, a guard refusal) have a
+            // Known-but-escalate rows (pytest, a guard refusal) have a
             // playbook entry and a repro; the report is their lane.
             report(&findings, true, true);
             bump(&mut counts, "skip_escalate_only");
