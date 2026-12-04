@@ -115,7 +115,7 @@ function paint(b) {
   b.ap.classList.toggle("on", !!tap && tap.verdict === "approve");
   b.ch.classList.toggle("on", !!tap && tap.verdict === "change");
   b.rj.classList.toggle("on", !!tap && tap.verdict === "reject");
-  if (tap && tap.verdict !== "approve") { b.notes.hidden = false; if (document.activeElement !== b.ta) b.ta.value = tap.note || ""; }
+  if (tap && tap.verdict !== "approve") { b.pending = tap.verdict; b.notes.hidden = false; if (document.activeElement !== b.ta) b.ta.value = tap.note || ""; }
   let cls = "", text = "No answer yet.";
   if (tap) {
     const what = tap.verdict === "approve" ? "Approve" : tap.verdict === "reject" ? "Reject" : "Change";
