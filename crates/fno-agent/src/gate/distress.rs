@@ -761,6 +761,7 @@ enum Appended {
     Skip,
 }
 
+#[cfg(test)]
 impl Appended {
     fn row(&self) -> Option<u64> {
         match self {
