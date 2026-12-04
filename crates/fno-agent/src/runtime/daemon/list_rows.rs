@@ -763,7 +763,7 @@ pub(crate) fn rendered_status_from_truth(
 /// shared listing and classify its LAST assistant record. `None` when the
 /// row is not claude, records no session id, or its tail carries no
 /// synthetic last turn.
-fn synthetic_tail_row(
+pub(crate) fn synthetic_tail_row(
     e: &state::RegistryEntry,
     listing: &[crate::claude_transcript_paths::Hit],
 ) -> Option<crate::synthetic_tail::SyntheticTail> {

@@ -17,6 +17,22 @@ enum Seen {
     Incomplete(Vec<String>),
 }
 
+#[derive(serde::Deserialize)]
+struct Row {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    ts: String,
+    data: RowData,
+}
+
+#[derive(serde::Deserialize)]
+struct RowData {
+    #[serde(default)]
+    question_id: String,
+    session_id: Option<String>,
+}
+
 struct Ask {
     qid: String,
     session: Option<String>,
@@ -66,32 +82,24 @@ fn surface(
     )
     .map_err(|e| e.to_string())?
     .lines()
-    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-    .filter_map(|v| {
-        v.pointer("/data/question_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    })
+    .filter_map(|l| serde_json::from_str::<Row>(l).ok())
+    .map(|r| r.data.question_id)
     .collect();
     let mut admit = |line: &str| {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             return false;
         };
-        let qid = row
-            .pointer("/data/question_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        match row.get("type").and_then(Value::as_str) {
-            Some("operator_question_closed") => {
+        let Ok(typed) = serde_json::from_value::<Row>(row.clone()) else {
+            return false;
+        };
+        let qid = typed.data.question_id;
+        match typed.kind.as_str() {
+            "operator_question_closed" => {
                 closed.insert(qid);
                 true
             }
-            Some("operator_question") => {
-                let waited = row
-                    .get("ts")
-                    .and_then(Value::as_str)
-                    .and_then(crate::event_store::parse_rfc3339_ms)
+            "operator_question" => {
+                let waited = crate::event_store::parse_rfc3339_ms(&typed.ts)
                     .is_some_and(|ms| now - ms / 1000 >= GRACE_S);
                 if !waited {
                     return false;
@@ -100,10 +108,7 @@ fn surface(
                 let complete = defects.is_empty();
                 asks.push(Ask {
                     qid,
-                    session: row
-                        .pointer("/data/session_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    session: typed.data.session_id,
                     seen: if complete {
                         Seen::Surfaced
                     } else {

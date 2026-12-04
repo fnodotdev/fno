@@ -43,10 +43,11 @@ pub const HELP: &str = "help";
 pub const NOTICE_ROUTE: &str = "notice-route";
 pub const PROVIDER_CAP: &str = "provider-cap";
 pub const LANE_HEADROOM_LOW: &str = "lane-headroom-low";
+pub const SESSION_ZOMBIE: &str = "session-zombie";
 pub const ASK_NOT_SURFACED: &str = "ask-not-surfaced";
 
 /// The built-in table, one row per condition an arm reads.
-pub const TABLE: [Condition; 5] = [
+pub const TABLE: [Condition; 6] = [
     Condition {
         name: HELP,
         detect: "a <help> tag or RESULT: BLOCKED in a stopping turn",
@@ -90,6 +91,18 @@ pub const TABLE: [Condition; 5] = [
         remedy: "route the new spawn to the fallback lane",
         receipt_s: 0,
         resolve: "the window resets: a new reset epoch is a new key",
+    },
+    Condition {
+        name: SESSION_ZOMBIE,
+        detect:
+            "a row served orphaned or harness_error, quiet for an hour, on a done or unclaimed node",
+        key: "session-zombie:<row label>",
+        respects: "open work on the node and a live holder pid",
+        owner: "the daemon",
+        severity: "journal",
+        remedy: "release the row's claims by holder lookup so the retire pass reaps it",
+        receipt_s: 0,
+        resolve: "the row retires",
     },
     Condition {
         name: ASK_NOT_SURFACED,

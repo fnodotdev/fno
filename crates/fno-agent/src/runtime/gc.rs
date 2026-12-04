@@ -1094,6 +1094,9 @@ pub fn maybe_retirement_sweep(
         // team frees the territory this tick, so the registry pass reads a
         // world that already answers for it.
         let teams = team_sweep(&home, &grace_cwd);
+        // A zombie row's claims release first, so this tick's registry sweep
+        // can reap the row they were holding.
+        crate::session_zombie::sweep(&home, &emitter, &grace_cwd);
         let summary = gc_sweep(&home, &emitter, grace_secs, retain_days);
         // Locked Decision 5: the nudge ladder rides the daemon's retire arm
         // only, after the sweep that classified the open-PR rows. A manual
