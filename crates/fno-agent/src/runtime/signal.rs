@@ -93,7 +93,8 @@ pub const TABLE: [Condition; 5] = [
     },
     Condition {
         name: SESSION_ZOMBIE,
-        detect: "a row served orphaned or harness_error, quiet past the hold floor, on a done or unclaimed node",
+        detect:
+            "a row served orphaned or harness_error, quiet for an hour, on a done or unclaimed node",
         key: "session-zombie:<row label>",
         respects: "open work on the node and a live holder pid",
         owner: "the daemon",

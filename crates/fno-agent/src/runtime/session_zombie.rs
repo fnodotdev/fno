@@ -1,6 +1,6 @@
 //! The session-zombie condition: a registry row the fleet serves as
-//! orphaned or harness_error, whose transcript has been quiet past the
-//! hold-escalation floor and whose node is done or unclaimed, still holds
+//! orphaned or harness_error, whose transcript has been quiet for the
+//! spawn idle window (one hour) and whose node is done or unclaimed, still holds
 //! its claims, and the claim is what keeps the retire pass from reaping it.
 //! The remedy releases those claims by holder lookup (the row's name and
 //! session id, never a pasted id) through the release-on-stop scan, so a
@@ -70,7 +70,7 @@ pub fn sweep(home: &AgentsHome, emitter: &EventEmitter, cwd: &Path) {
         .collect();
     let truths = crate::truth_probe::family1_truth_probe_many(&handles);
     let listing = crate::watchdog::tail::sweep_listing();
-    let floor_s = crate::agents_config::hold_escalate_after(cwd).as_secs() as i64;
+    let floor_s = crate::gc::SPAWN_IDLE_RETIRE_SECS;
     let cond = signal::condition(signal::SESSION_ZOMBIE, cwd);
     let store = signal::Store::for_home(home);
     for e in candidates {
