@@ -157,6 +157,7 @@ fn read_events_excludes_rows_older_than_the_window() {
         ),
     );
     let home = AgentsHome::at(&home_dir);
+    crate::event_store::sync(&home.events_jsonl()).unwrap();
     let floor = Utc.with_ymd_and_hms(2026, 8, 3, 0, 0, 0).unwrap();
     let pass = read_events(&home, floor.timestamp_millis());
     let kept: Vec<i64> = pass.readings.iter().map(|r| r.ts_ms).collect();
