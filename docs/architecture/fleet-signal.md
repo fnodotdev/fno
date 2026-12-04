@@ -1,6 +1,6 @@
 # Fleet signal table
 
-Every fleet problem is a condition: one row in a table, and one store that decides when the condition speaks. A condition speaks when its key opens, when its state changes, and when its receipt deadline passes with the state unchanged. Every other repeat is quiet. The rows and the store live in `crates/fno-agent/src/runtime/signal.rs`.
+Every fleet problem is a condition: one row in a table, and one store that decides whether the condition speaks. A condition speaks on three events: its key opens, its state changes, or its receipt deadline passes with the state unchanged. Every other repeat is quiet. The rows and the store live in `crates/fno-agent/src/runtime/signal.rs`.
 
 ## The rows
 
@@ -14,7 +14,7 @@ Each row also declares what detects it, the holds it respects, its owner, its se
 
 ## Help repeats
 
-A worker that restates one help on every turn files one `blocked` row, so the fleet feed shows one notice. The key spans the node, so two sessions on one node share it. A route that still climbs (an in-session class before its rung cap, a budget timer before the lead) writes every row, because the rung count is the climb. A quiet `wait` repeat keeps the session's re-check armed at the longest backoff.
+A worker that restates one help on every turn files one `blocked` row, so the fleet feed shows one notice. The key spans the node, so two sessions on one node share it. A route that still climbs writes every row, because the rung count is the climb. An in-session class climbs until its rung cap, and a budget timer climbs to the lead. A quiet `wait` repeat keeps the session's re-check armed at the longest backoff.
 
 ## Provider caps
 
@@ -33,7 +33,7 @@ receipt_s = 86400
 
 ## The store
 
-`agents/conditions/open.json` under the agents home holds one entry per open key: the condition, the state it last spoke, its owner, and when it opened and last spoke. Every write runs under a file lock and prunes keys past their receipt and keys quiet for 7 days. A lock that cannot be taken speaks, so a stalled store never swallows a notice.
+`agents/conditions/open.json` under the agents home holds one entry per open key. Each entry names the condition, the state it last spoke, its owner, its open time and its last speak time. Every write runs under a file lock and prunes keys past their receipt and keys quiet for 7 days. A lock that cannot be taken speaks, so a stalled store never swallows a notice.
 
 ## Later weeks
 
