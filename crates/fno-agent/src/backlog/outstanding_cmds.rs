@@ -785,7 +785,7 @@ fn run_reindex(args: &[String]) -> i32 {
         .iter()
         .map(|root| crate::outstanding::project_log(root, "events.jsonl"))
         .collect();
-    match reindex_fold(&index, &journals) {
+    match reindex_fold(&index, &journals, &mut |_| true) {
         Ok((added, already, total)) => println!(
             "{} event(s) added; {} already indexed; {} total",
             added, already, total
@@ -803,16 +803,7 @@ fn run_reindex(args: &[String]) -> i32 {
 /// project journals degrade to zero rows; the machine index is the one store
 /// a failed read refuses, because reporting an unreadable index as an empty
 /// one would tell the operator the fold is current when it never ran.
-fn reindex_fold(
-    index: &std::path::Path,
-    journals: &[PathBuf],
-) -> Result<(usize, usize, usize), String> {
-    reindex_fold_with(index, journals, &mut |_| true)
-}
-
-/// [`reindex_fold`] over the rows `admit` accepts: a refused row stays out of
-/// the index and is read again on the next fold.
-pub(crate) fn reindex_fold_with(
+pub(crate) fn reindex_fold(
     index: &std::path::Path,
     journals: &[PathBuf],
     admit: &mut dyn FnMut(&str) -> bool,

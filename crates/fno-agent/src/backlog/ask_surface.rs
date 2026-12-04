@@ -56,7 +56,7 @@ fn surface(
     now: i64,
     store: Option<(&signal::Store, &signal::Condition)>,
     wake: &mut dyn FnMut(&str, &str),
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut asks: Vec<Ask> = Vec::new();
     // A close the index already holds skips the fold's admit, so it seeds
     // the set: a closed ask is never announced as waiting.
@@ -115,7 +115,7 @@ fn surface(
             _ => false,
         }
     };
-    crate::outstanding_cmds::reindex_fold_with(index, journals, &mut admit)?;
+    crate::outstanding_cmds::reindex_fold(index, journals, &mut admit)?;
     for ask in asks.iter().filter(|a| !closed.contains(&a.qid)) {
         let (state, text) = match &ask.seen {
             Seen::Surfaced => (
