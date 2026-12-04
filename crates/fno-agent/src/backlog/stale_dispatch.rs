@@ -95,7 +95,7 @@ fn read_row(node_id: &str, cwd: Option<&str>) -> Option<Value> {
 }
 
 /// Close the node with the evidence. `fno backlog reopen` reverses it.
-pub fn close(node_id: &str, cwd: Option<&str>, evidence: &str) -> Result<(), String> {
+pub fn close(node_id: &str, cwd: Option<&str>, evidence: &str) -> std::io::Result<()> {
     let mut cmd = Command::new("fno");
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
@@ -109,11 +109,14 @@ pub fn close(node_id: &str, cwd: Option<&str>, evidence: &str) -> Result<(), Str
         &format!("stale before dispatch: {evidence}"),
     ])
     .stdin(Stdio::null());
-    let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30).map_err(|e| e.to_string())?;
+    let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
     }
 }
 
