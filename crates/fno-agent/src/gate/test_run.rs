@@ -121,8 +121,14 @@ fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
     {
         return false;
     }
+    !holds_test_priority(worktree)
+}
+
+/// Whether `worktree` holds the live `test:priority` grant a lead gives one
+/// checkout for local tests.
+fn holds_test_priority(worktree: &Path) -> bool {
     let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    !priority_lane(None).is_some_and(|p| p.worktree == worktree)
+    priority_lane(None).is_some_and(|p| p.worktree == worktree)
 }
 
 const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; a lead can grant one checkout local tests for a while: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
@@ -239,33 +245,34 @@ fn refuses_frozen_build(worktree: &Path) -> bool {
 }
 
 /// The compile-door refusal (law D3323): an agent session's cargo build,
-/// check or clippy refuses like its cargo test. CI builds the pushed head;
+/// check, clippy or test refuses before rustc starts. CI builds the pushed head;
 /// the fleet incidents this closes measured 67 rust processes at once across
 /// seven worktrees. A human-typed call is never refused (D1746), and `fno
 /// doctor update`'s install build is the user's fno loading (law
-/// d-829648bb). A live `test:priority` grant lifts the test refusal only:
-/// it grants tests, not compiles. The declared why covers the shot build
+/// d-829648bb). A live `test:priority` grant lifts the refusal for `cargo
+/// test` only: it grants tests, not builds. The declared why covers the shot build
 /// only: a declared check or clippy refuses like an undeclared one, and the
 /// refusal names the CI log read.
-const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check and clippy refuse here. CI builds the pushed head: commit, push with `fno do pr push`; read a failed CI job's logs with `gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/<id>/logs`. Only the shot build declares itself (mux shots, a bug repro): `FNO_BUILD_WHY=\"<why>\" cargo build` runs, journalled; check and clippy admit under no why.";
+const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check, clippy and test refuse here, before rustc starts. CI builds and tests the pushed head: commit, push with `fno do pr push`; read a failed CI job's logs with `gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/<id>/logs`. Only the shot build declares itself (mux shots, a bug repro): `FNO_BUILD_WHY=\"<why>\" cargo build` runs, journalled; check and clippy admit under no why.";
 
 /// The cargo subcommands the compile door refuses for an agent session, in
 /// the forms cargo --list advertises (`build, b`, `check, c`).
-const AGENT_COMPILE_SUBCOMMANDS: [&str; 5] = ["build", "b", "check", "c", "clippy"];
+const AGENT_COMPILE_SUBCOMMANDS: [&str; 7] = ["build", "b", "check", "c", "clippy", "test", "t"];
 
 /// The advertised alias folded to the long form a journal key reads.
 pub(crate) fn long_compile_name(sub: &str) -> &'static str {
     match sub {
         "build" | "b" => "build",
         "check" | "c" => "check",
+        "test" | "t" => "test",
         _ => "clippy",
     }
 }
 
 /// The refused compile subcommand in a cargo command line, or None: the
 /// first bare token after the cargo basename, against
-/// [`AGENT_COMPILE_SUBCOMMANDS`]. `cargo test`, `cargo run`, `cargo clean`
-/// and every non-cargo head answer None here.
+/// [`AGENT_COMPILE_SUBCOMMANDS`]. `cargo run`, `cargo clean` and every
+/// non-cargo head answer None here.
 pub(crate) fn compile_subcommand_of(command: &str) -> Option<&'static str> {
     let mut words = command.split_whitespace();
     let head = words.next()?;
@@ -330,7 +337,7 @@ enum CompileVerdict {
     },
 }
 
-fn compile_verdict(cargo_pid: u32) -> CompileVerdict {
+fn compile_verdict(cargo_pid: u32, worktree: &Path) -> CompileVerdict {
     // A human-typed cargo never reads as agent origin (D1746), and the
     // install build is the user's fno loading. Both admit before any read.
     if install_build() || !crate::spawn_gate_admission::gate_agent_origin() {
@@ -342,6 +349,12 @@ fn compile_verdict(cargo_pid: u32) -> CompileVerdict {
     else {
         return CompileVerdict::Admit;
     };
+    // A test compile is part of a test run: a checkout holding the lead's
+    // test:priority grant compiles its tests, every other agent refuses
+    // before rustc starts.
+    if matches!(sub, "test" | "t") && holds_test_priority(worktree) {
+        return CompileVerdict::Admit;
+    }
     match declared_build_why() {
         // The why admits the shot build only (D3323): check and clippy are
         // the compile-confidence shapes the why exists to refuse.
@@ -1485,7 +1498,7 @@ fn run_build_admit(args: &[String]) -> i32 {
     // reach: a cargo build already running meets it at its next crate, so
     // setting the law stops an in-flight agent build instead of letting it
     // run to completion.
-    match compile_verdict(cargo_pid) {
+    match compile_verdict(cargo_pid, &worktree) {
         CompileVerdict::Refused { subcommand } => {
             eprintln!("{AGENT_COMPILE_LINE}");
             let argv = compile_journal_argv(subcommand);
