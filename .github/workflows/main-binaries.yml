@@ -29,7 +29,8 @@ on:
 # and replaces it with the newest head, so a burst queues one build, not
 # many. Cancelling in flight starved the bin cache: merges landed faster
 # than a build finished, nothing published, and fno doctor update stayed
-# on an old rev for hours.
+# on an old rev for hours. A run that shows "cancelled" after a minute or
+# two is a displaced pending run, by design; the newest head still builds.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
