@@ -525,13 +525,17 @@ fn paired_code_refs(body: &str, own_slug: &str) -> Vec<(String, u64)> {
 /// deleted PR). Any other failed read counts as open, the quiet direction
 /// this arm takes on a read it cannot make.
 fn pair_is_open(root: &Path, slug: &str, pr: u64) -> bool {
+    #[derive(Deserialize)]
+    struct PullState {
+        state: String,
+    }
     let path = format!("repos/{slug}/pulls/{pr}");
     match crate::pr_push::gh_api_pages_conditional("gh", root, &path) {
         Ok(pages) => crate::heal_sweep::pull_rows(&pages)
-            .first()
-            .and_then(|row| row.get("state"))
-            .and_then(Value::as_str)
-            .is_none_or(|state| state == "open"),
+            .into_iter()
+            .next()
+            .and_then(|row| serde_json::from_value::<PullState>(row).ok())
+            .is_none_or(|p| p.state == "open"),
         // A 404 names an issue or a deleted PR: no code is coming.
         Err(e) => !(e.contains("404") || e.contains("Not Found")),
     }
