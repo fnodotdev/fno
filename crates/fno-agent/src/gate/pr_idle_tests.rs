@@ -256,6 +256,7 @@ fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
             ],
             "o/docs",
             &mut |_, _| false,
+            &mut |_, _| false,
         )
     };
     let held_body = "## Merge hold\n\nThe merge waits for the release tag.";
@@ -311,14 +312,59 @@ fn paired_code_pr_holds_the_docs_pr() {
         ]
     };
     let mut asked = Vec::new();
-    let waiting = open_prs(pulls(), "o/docs", &mut |slug, n| {
-        asked.push((slug.to_string(), n));
-        true
-    });
+    let waiting = open_prs(
+        pulls(),
+        "o/docs",
+        &mut |slug, n| {
+            asked.push((slug.to_string(), n));
+            true
+        },
+        &mut |_, _| panic!("a body with a PR ref asks no branch"),
+    );
     assert_eq!(waiting, HashSet::from([2]));
     assert_eq!(asked, vec![("o/code".to_string(), 543)]);
-    let merged = open_prs(pulls(), "o/docs", &mut |_, _| false);
+    let merged = open_prs(pulls(), "o/docs", &mut |_, _| false, &mut |_, _| false);
     assert_eq!(merged, HashSet::from([1, 2]));
+    branch_only_body_pairs_by_branch();
+}
+
+/// The fno-web#370 specimen: a body that names only the code repo's branch.
+/// The branch pairs through one read, the PR leaves the open set while the
+/// code PR stands, and returns once it merges or never opened. A branch
+/// without a repo, a non-`feature/` token and the own repo pair nothing.
+fn branch_only_body_pairs_by_branch() {
+    let body = "Documents the table from fnodotdev/fno branch feature/x-259c-fleet-signal-week: help repeats.";
+    assert_eq!(
+        paired_code_branches(body, "footnote-sh/fno-web"),
+        vec![(
+            "fnodotdev/fno".to_string(),
+            "feature/x-259c-fleet-signal-week".to_string()
+        )]
+    );
+    assert!(paired_code_branches("branch feature/x-1", "o/docs").is_empty());
+    assert!(paired_code_branches("o/code branch main", "o/docs").is_empty());
+    assert!(paired_code_branches("o/docs branch feature/x-1", "o/docs").is_empty());
+    assert!(paired_code_branches("Docs: o/code feature/x-1", "o/docs").is_empty());
+    let pulls = || vec![json!({"number": 1, "draft": false, "body": body})];
+    let mut asked = Vec::new();
+    let open = open_prs(
+        pulls(),
+        "footnote-sh/fno-web",
+        &mut |_, _| panic!("no PR ref"),
+        &mut |slug, branch| {
+            asked.push((slug.to_string(), branch.to_string()));
+            true
+        },
+    );
+    assert!(open.is_empty(), "an open code PR holds the docs PR");
+    assert_eq!(asked.len(), 1, "one read per unpaired docs PR");
+    let freed = open_prs(
+        pulls(),
+        "footnote-sh/fno-web",
+        &mut |_, _| true,
+        &mut |_, _| false,
+    );
+    assert_eq!(freed, HashSet::from([1]));
 }
 
 /// The comment sight end to end, three phases. Phase one: a live order
