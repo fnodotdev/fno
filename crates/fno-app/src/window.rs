@@ -1729,8 +1729,9 @@ impl Root {
     }
 
     /// One clipboard paste: text routes by view; a clipboard image with no
-    /// text attaches to the chat draft, and the send re-puts it and types
-    /// the harness's image-paste keystroke (submit_chat).
+    /// text attaches to the chat draft (an empty pane refuses with a notice),
+    /// and the send re-puts it and types the harness's image-paste keystroke
+    /// (submit_chat).
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         let Some(text) = item.as_ref().and_then(|i| i.text()) else {
@@ -1741,6 +1742,17 @@ impl Root {
                         _ => None,
                     })
                 }) {
+                    // The start view's composer is the launch draft, which
+                    // carries no image: say so rather than hide it in the
+                    // chat draft no pane shows.
+                    if crate::start::visible(self) {
+                        self.say(
+                            "open a session to paste an image: the start view takes text only"
+                                .into(),
+                            cx,
+                        );
+                        return;
+                    }
                     self.chat.draft.attach(Attachment {
                         format: image.format,
                         bytes: image.bytes.into(),
