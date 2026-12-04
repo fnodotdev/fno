@@ -4343,7 +4343,7 @@ event_types:
           description: "The stopped row's harness session id, when it had one."
         verb:
           type: string
-          description: "stop or rm."
+          description: "stop, rm, or session-zombie (the daemon released an orphaned or harness_error row's claims before the retire pass)."
         released:
           type: array
           description: "One {key, holder, path} per claim released."

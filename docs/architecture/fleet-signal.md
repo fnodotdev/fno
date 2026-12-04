@@ -10,6 +10,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `notice-route` | sha256 of the warning's `kind:node:cause` | 24 hours pass (`receipt_s = 86400`) | the receipt window passes |
 | `provider-cap` | `provider-cap:<provider>:<reset epoch>` | never, for one reset | the lane returns after the reset |
 | `lane-headroom-low` | `lane-headroom-low:<provider>:<reset epoch>` | never, for one reset | the window resets |
+| `session-zombie` | `session-zombie:<row label>` | never, for one row | the row retires |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
@@ -36,10 +37,14 @@ receipt_s = 86400
 
 With `accounts.quota.observe` on, a lane whose quota read is LOW (a binding window at or above `accounts.quota.defer_threshold_pct`) or EXHAUSTED gets no new autonomous spawn. The dispatch reroutes to the next healthy member of the active combo, which needs `dispatch.on_exhaustion = "failover"`. A pinned launch, a p0 node, and a window that `defer_dispatch` already defers all keep their behavior, and a lane with no fallback stays put. The reroute lands in the `dispatch_failover` event with reason `lane-headroom-low`. Its `first_on_lane` field is true for the reroute that opened the condition for that lane and reset window, and false for the repeats.
 
+## Session zombies
+
+A registry row can be served as `orphaned` or `harness_error`, quiet for an hour, on a done or unclaimed node. Its held claim stops the retire pass from reaping it. Each daemon retire tick first looks up the holder by the row's name and session id. It releases those claims before the registry sweep runs, so the same tick reaps the row. A holder whose pid still answers keeps its claim. The `agent_stop_claims_released` event, tagged `session-zombie`, names the reading that kept it. Open work on the node keeps the row. The event fires once per row key.
+
 ## The store
 
 `agents/conditions/open.json` under the agents home holds one entry per open key. Each entry names the condition, the state it last spoke, its owner, its open time and its last speak time. Every write runs under a file lock and prunes keys past their receipt and keys quiet for 7 days. A lock that cannot be taken speaks, so a stalled store never swallows a notice.
 
 ## Later weeks
 
-Receipts that climb a ladder, holds such as a lead's park lease, and remedies such as `merged-not-live` and `session-zombie` join the table as rows. The proposal is the Fleet Signal System epic.
+Receipts that climb a ladder, holds such as a lead's park lease, and remedies such as `merged-not-live` join the table as rows. The proposal is the Fleet Signal System epic.
