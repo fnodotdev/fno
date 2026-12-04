@@ -1003,6 +1003,14 @@ impl Scanner {
                         self.repeat = None;
                         flush(&mut plain, &mut out);
                         self.state = State::Prefix;
+                    } else if let Some(m) = self.csi_u_prefix(&seq) {
+                        if m {
+                            self.repeat = None;
+                            flush(&mut plain, &mut out);
+                            self.state = State::Prefix;
+                        } else {
+                            self.state = State::ChordEsc(seq);
+                        }
                     } else if GLOBAL_CHORD_PREFIX.starts_with(&seq) {
                         self.state = State::ChordEsc(seq);
                     } else if seq.len() == 2 && seq[1].is_ascii_digit() {
@@ -1274,6 +1282,28 @@ impl Scanner {
         match &self.pinned {
             Some(map) => (map.prefix, map.prefix_alt),
             None => (prefix(), prefix_alt()),
+        }
+    }
+
+    /// The prefix spelled in the kitty keyboard protocol, which the host
+    /// terminal sends once a focused pane turned disambiguate on: Ctrl+B is
+    /// `ESC [ 98 ; 5 u` (optionally `; 5 : 1 u`), never the raw byte. `Some(true)`
+    /// is a complete match, `Some(false)` a still-matching partial, `None` no match.
+    fn csi_u_prefix(&self, seq: &[u8]) -> Option<bool> {
+        let (b, alt) = self.prefix_key();
+        if alt || !(1..=26).contains(&b) {
+            return None;
+        }
+        let want = format!("\x1b[{};5", b + 0x60);
+        let want = want.as_bytes();
+        if seq.len() <= want.len() {
+            return want.starts_with(seq).then_some(false);
+        }
+        let tail = seq.strip_prefix(want)?;
+        match tail {
+            b"u" | b":1u" => Some(true),
+            b":" | b":1" => Some(false),
+            _ => None,
         }
     }
 
@@ -3337,6 +3367,28 @@ mod tests {
             vec![Event::Forward(b"\x1bA".to_vec())]
         );
         assert_eq!(sc.scan(&[0x02], t), vec![Event::Forward(vec![0x02])]);
+    }
+
+    #[test]
+    fn csi_u_ctrl_b_arms_the_prefix_like_the_raw_byte() {
+        let mut sc = Scanner::default();
+        let t = Instant::now();
+        let split = sc.scan(b"\x02%", t);
+        assert!(matches!(split[..], [Event::Cmd(_)]), "{split:?}");
+        for spelled in [&b"\x1b[98;5u"[..], b"\x1b[98;5:1u"] {
+            assert!(sc.scan(spelled, t).is_empty(), "{spelled:?}");
+            assert!(sc.prefix_pending());
+            assert_eq!(sc.scan(b"%", t), split);
+        }
+        // Split across reads, then an unrelated CSI-u key forwards whole.
+        assert!(sc.scan(b"\x1b[98", t).is_empty());
+        assert!(sc.scan(b";5u", t).is_empty());
+        assert!(sc.prefix_pending());
+        sc.scan(b"%", t);
+        assert_eq!(
+            sc.scan(b"\x1b[99;5u", t),
+            vec![Event::Forward(b"\x1b[99;5u".to_vec())]
+        );
     }
 
     #[test]
