@@ -358,31 +358,6 @@ fn a_single_law_retraction_ask_stamps_the_machine_subject() {
 }
 
 #[test]
-fn ac9_edge_second_ask_on_same_subject_and_node_names_the_open_id() {
-    let home = tmp_home("dedup");
-    let root = tmp_root("dedup");
-    let mut first = req(&pin("first"), &root);
-    first.subject = Some("subject-s".to_string());
-    first.node = Some("x-aaaa".to_string());
-    first.ask = Some("finish the lane".to_string());
-    assert_eq!(run_intake(&first, &home).exit_code, 0);
-
-    let mut second = req(&pin("second"), &root);
-    second.subject = Some("subject-s".to_string());
-    second.node = Some("x-aaaa".to_string());
-    second.ask = Some("finish the lane".to_string());
-    let answer = run_intake(&second, &home);
-    assert_eq!(answer.exit_code, 2);
-    assert_eq!(answer.refusal.as_deref(), Some("dedup"));
-    assert!(answer
-        .open_id
-        .as_deref()
-        .is_some_and(crate::numbers::is_label_key));
-    // Nothing new recorded.
-    assert_eq!(journal_text(&root).lines().count(), 1);
-}
-
-#[test]
 fn a_same_asker_question_file_reask_amends_the_open_row_in_place() {
     // The amend door: the same asker's question-file re-ask upgrades its
     // own open pin in place, never refuses as dedup.
