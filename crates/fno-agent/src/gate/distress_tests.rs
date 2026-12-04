@@ -686,4 +686,12 @@ fn a_restated_wait_on_one_node_is_one_notice_across_sessions() {
         longest_timers, 4,
         "each quiet repeat keeps the session's re-check armed"
     );
+    // A climbing class still escalates on a restated reason: rungs 0 and 1
+    // block in-session, rung 2 is the first lead step, and only rung 3 is
+    // the repeat.
+    let settled: Vec<bool> = (0..4)
+        .map(|rung| crate::help_router::settled(HelpClass::Stuck, rung))
+        .collect();
+    assert_eq!(settled, [false, false, false, true]);
+    assert!(!crate::help_router::settled(HelpClass::Budget, 1));
 }

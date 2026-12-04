@@ -12,7 +12,7 @@
 //! receipt_s = 43200
 //! ```
 //!
-//! The store is `state/conditions/open.json`: condition key -> the state it
+//! The store is `<agents home>/conditions/open.json`: condition key -> the state it
 //! last spoke, its owner, and when it opened and last spoke. Every write
 //! prunes the keys whose receipt passed and the keys quiet for a week.
 

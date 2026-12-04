@@ -79,11 +79,13 @@ fn step_of(route: &Route) -> (u8, Option<Recipient>) {
     }
 }
 
-/// True when the class's route takes the same step on every rung past
-/// `rung`: a repeat there is the same step again, never a climb.
+/// True when the class's route takes the same step on the rung before
+/// `rung` and on every rung past it: a repeat there is the same step again.
+/// The first rung of a new step is the climb itself, never a repeat.
 pub(crate) fn settled(class: HelpClass, rung: u64) -> bool {
-    let at = step_of(&route(class, rung));
-    (rung + 1..=rung + SETTLED_RUNG).all(|r| step_of(&route(class, r)) == at)
+    let from = rung.saturating_sub(1);
+    let at = step_of(&route(class, from));
+    (from..=rung + SETTLED_RUNG).all(|r| step_of(&route(class, r)) == at)
 }
 
 /// Shared tail of the in-session classes: two in-session blocks per
