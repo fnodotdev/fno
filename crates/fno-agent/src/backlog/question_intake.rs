@@ -510,12 +510,7 @@ fn run_append(req: &IntakeRequest) -> IntakeAnswer {
         answer.exit_code = 2;
         return answer;
     };
-    let Some(qid) = event
-        .get("data")
-        .and_then(|d| d.get("question_id"))
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-    else {
+    let Some(qid) = str_field(event, "question_id").filter(|v| !v.is_empty()) else {
         answer.lines.push(
             "outstanding: failed to record question: question event has no question_id".to_string(),
         );
