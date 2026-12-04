@@ -765,21 +765,8 @@ pub fn run_attach(rest: &[String], home: &AgentsHome) -> i32 {
 /// worktree of one repository. `None` when the directory is outside any
 /// repo, unreadable, or git is missing.
 fn repo_identity(dir: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            dir,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!root.is_empty()).then_some(root)
+    crate::git_paths::common_dir(std::path::Path::new(dir))
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The teleport pre-checks, measured here so each refusal names its unmet

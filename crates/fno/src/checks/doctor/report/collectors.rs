@@ -708,24 +708,15 @@ fn canonical_repo_root() -> PathBuf {
         let pin = PathBuf::from(pin);
         return std::fs::canonicalize(&pin).unwrap_or(pin);
     }
-    if let Ok(out) = bounded_output(
-        std::process::Command::new("git").args([
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ]),
-        10,
-    ) {
-        if out.status.code() == Some(0) {
-            let gitdir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            if let Some(parent) = gitdir.parent() {
-                if !parent.as_os_str().is_empty() {
-                    return parent.to_path_buf();
-                }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some(gitdir) = crate::git_paths::common_dir(&cwd) {
+        if let Some(parent) = gitdir.parent() {
+            if !parent.as_os_str().is_empty() {
+                return parent.to_path_buf();
             }
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    cwd
 }
 
 fn expand_tilde(path: &Path) -> PathBuf {
