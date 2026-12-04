@@ -1098,6 +1098,53 @@ fn send_escalation_notice(
     )
 }
 
+/// A stopped lead names no node and asks no decision: it is a status, so it
+/// is an operator notice, never a question row. Rows an earlier build filed
+/// under this marker are residue the pass withdraws. The UTC day rides the
+/// token: an unchanged stalled set pages once per day, never once forever.
+fn notice_escalation(
+    home: &crate::paths::AgentsHome,
+    here: &Path,
+    marker: &str,
+    key: &str,
+    question: &str,
+) -> Result<&'static str, String> {
+    let store = crate::provider_cap::questions_path(home);
+    crate::fleet_task::reconcile(
+        &store,
+        marker,
+        key,
+        &here.display().to_string(),
+        "",
+        "",
+        true,
+    )
+    .map_err(|e| format!("lead: escalation failed: {e}"))?;
+    let now = crate::operator_notice::now_unix();
+    let verdict = send_escalation_notice(
+        &crate::operator_notice::notify_signals_path(),
+        now,
+        marker,
+        &format!("{key}:{}", now / 86_400),
+        question,
+        || {
+            crate::operator_notice::notify_operator_confirmed(
+                "lead stopped",
+                question,
+                Some("fno agent hq"),
+            )
+        },
+    );
+    match verdict {
+        crate::operator_notice::Verdict::Sent => Ok("noticed"),
+        crate::operator_notice::Verdict::Deduped => Ok("duplicate"),
+        crate::operator_notice::Verdict::RateHeld => Ok("held"),
+        crate::operator_notice::Verdict::SendFailed => {
+            Err("lead: escalation failed: the operator notice did not leave".to_string())
+        }
+    }
+}
+
 /// The sender stamp on an escalation's mail to the presiding holder.
 const ESCALATE_SENDER: &str = "fno/lead-escalate";
 
@@ -1226,45 +1273,9 @@ pub fn run_escalate(args: &[String]) -> i32 {
         .marker
         .clone()
         .unwrap_or_else(|| "lead-escalation".to_string());
-    // A stopped lead names no node and asks no decision: it is a status, so it
-    // is an operator notice, never a question row. Rows an earlier build filed
-    // under this marker are residue the pass withdraws.
-    let store = crate::provider_cap::questions_path(&home);
-    let _ = crate::fleet_task::reconcile(
-        &store,
-        &marker,
-        &key,
-        &here.display().to_string(),
-        "",
-        "",
-        true,
-    );
-    // The day rides the token: an unchanged stalled set pages once per UTC
-    // day, never once forever.
-    let now = crate::operator_notice::now_unix();
-    let outcome = match send_escalation_notice(
-        &crate::operator_notice::notify_signals_path(),
-        now,
-        &marker,
-        &format!("{key}:{}", now / 86_400),
-        &question,
-        || {
-            crate::operator_notice::notify_operator_confirmed(
-                "lead stopped",
-                &question,
-                Some("fno agent hq"),
-            )
-        },
-    ) {
-        crate::operator_notice::Verdict::Sent => "noticed",
-        crate::operator_notice::Verdict::Deduped => "duplicate",
-        crate::operator_notice::Verdict::RateHeld => "held",
-        crate::operator_notice::Verdict::SendFailed => {
-            return refuse(
-                1,
-                "lead: escalation failed: the operator notice did not leave",
-            )
-        }
+    let outcome = match notice_escalation(&home, &here, &marker, &key, &question) {
+        Ok(outcome) => outcome,
+        Err(message) => return refuse(1, &message),
     };
     if let Some(nudge) = &answer.nudge {
         eprintln!("{nudge}");
