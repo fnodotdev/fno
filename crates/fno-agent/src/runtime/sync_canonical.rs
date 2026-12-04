@@ -672,6 +672,9 @@ fn pull_crates_rev(canonical: &Path, sha: &str) -> Option<String> {
 /// digest. The download URL, not the REST listing: the listing is the read
 /// that answered 403 on 2026-10-14.
 fn real_build(canonical: &Path, sha: &str) -> Build {
+    let Some(platform) = bin_platform() else {
+        return Build::Unknown("CI builds no binary for this platform".to_string());
+    };
     let mut fetch = std::process::Command::new("git");
     fetch
         .arg("-C")
@@ -683,14 +686,6 @@ fn real_build(canonical: &Path, sha: &str) -> Build {
     }
     let Some(rev) = pull_crates_rev(canonical, sha) else {
         return Build::Unknown(format!("no crates/ rev readable at {}", sha12(sha)));
-    };
-    rev_published(&rev)
-}
-
-/// Whether CI published the binaries keyed by this crates/ rev.
-pub(crate) fn rev_published(rev: &str) -> Build {
-    let Some(platform) = bin_platform() else {
-        return Build::Unknown("CI builds no binary for this platform".to_string());
     };
     let repo =
         std::env::var("FNO_RELEASE_REPO").unwrap_or_else(|_| DEFAULT_RELEASE_REPO.to_string());
@@ -716,7 +711,7 @@ pub(crate) fn rev_published(rev: &str) -> Build {
     };
     match String::from_utf8_lossy(&out.stdout).trim() {
         "200" => Build::Published,
-        "404" => Build::Pending(rev.to_string()),
+        "404" => Build::Pending(rev),
         code => Build::Unknown(format!("HTTP {code} for {url}")),
     }
 }
