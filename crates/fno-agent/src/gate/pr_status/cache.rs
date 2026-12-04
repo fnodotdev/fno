@@ -346,14 +346,9 @@ fn bounded_status(
     let owned_cwd = cwd_str.to_string();
     let repo = session_repo.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(cached_status_in(
-            &owned_cwd,
-            pr,
-            refresh,
-            None,
-            false,
-            repo.as_deref(),
-        ));
+        let answer = cached_status_in(&owned_cwd, pr, refresh, None, false, repo.as_deref());
+        // The receiver is gone once the deadline passed; nobody reads this.
+        tx.send(answer).ok();
     });
     if let Ok(answer) = rx.recv_timeout(deadline) {
         return answer;
@@ -661,7 +656,9 @@ fn unknown_serve(
             String::new(),
         ),
     };
-    out["ready_blockers"] = json!([blocker]);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("ready_blockers".into(), json!([blocker]));
+    }
     out["stale_reason"] = json!(reason);
     let stdout = format!("{}\n", serde_json::to_string(&out).unwrap_or_default());
     let stderr = format!("{stderr}\nnote: {reason}").trim_start().to_string();
