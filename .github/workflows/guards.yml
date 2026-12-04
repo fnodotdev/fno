@@ -896,6 +896,16 @@ jobs:
           bash scripts/ci/check-no-verb-wording.sh --self-test
           bash scripts/ci/check-no-verb-wording.sh
 
+      # A review page template that writes verdicts must carry Approve,
+      # Reject and a notes box. The self-test watches it refuse a page
+      # with no Reject.
+      - name: Review page templates carry a full verdict control
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-review-page-controls.sh --self-test
+          bash scripts/ci/check-review-page-controls.sh
+
       # Claude Code ships its own ship command (Claude Ship beta), so the
       # bare spelling opens Claude's command, not fno's. Every ship command
       # in the tree reads /fno:ship (codex $fno:ship). The self-test watches

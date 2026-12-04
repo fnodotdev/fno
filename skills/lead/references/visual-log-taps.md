@@ -23,12 +23,14 @@ The owner shares the page with the user's organization at Contributor level. A V
 
 ## Data
 
-- `taps/<viewer id>`: `{rows: {"<pr>-<head 12>": {pr, repo, node, head, verdict: "approve" | "change", note, at}}}`. The page writes it.
+- `taps/<viewer id>`: `{rows: {"<pr>-<head 12>": {pr, repo, node, head, verdict: "approve" | "change" | "reject", note, at}}}`. The page writes it.
 - `acks/<viewer id>`: `{rows: {"<pr>-<head 12>": {state: "recorded" | "stale" | "refused", detail, at}}}`. The reader writes it. An ack older than its tap does not show. A new tap reads Waiting again.
 - `config/approvers`: `{ids: [...]}`. The viewer ids of the user's accounts. Only the owner writes it. A guest account shows no email, so the list holds ids, not emails.
 - `verdicts/<entry id>` (a lead's review board, not a v3 page): `{at, by, entry, head, node, pr, verdict, note, reader_ack, lead_ack}`. The board page writes it. The reader writes `reader_ack` as `{state: "recorded" | "stale" | "refused", detail, at}`. The lead writes `lead_ack`.
 
 ## Review boards
+
+Make a board from [../assets/review-board.html](../assets/review-board.html). It is the one template for a review page: Approve, Request changes and Reject buttons, a notes box that saves with any of them, and a write to `verdicts/<pr>-<head 12>`. Fill `ENTRIES` and the two placeholders, declare the database rules before anyone else writes, then register it as below. `scripts/ci/check-review-page-controls.sh` fails CI when a page template under `skills/*/assets` writes verdicts without Approve, Reject and a notes box. A tap's `verdict` is `approve`, `change` or `reject`.
 
 A lead with a review board (D3482) registers it once with `fno backlog note <epic> "Review board: <slug> <url>"`, carrying the full page URL beside the slug. The reader reads URLs mechanically. A bare slug forces a guess. If the board moves to a new slug, post it again. The reader runs `fno backlog find --notes "Review board:"` each beat, reads each slug's `verdicts`, and turns a new row into a `Board verdict:` note on the row's node. That note mails the node's holder and the epic's lead. A board the reader's account cannot read is reported by slug. It is escalated once per slug with a `Board unreadable:` note on the epic (the reader skill owns the leg). Your own beat read is the backstop only while your account can still read the page. On 2026-11-28 the reader's and the lead's reads refused together. The repair for a refused or dead board has three steps. Re-create the page from the template. Declare its database before anyone else writes to it (the rule above). Post a fresh `Review board:` note with the new URL. Read the verdict notes back with `fno backlog find --notes "Board verdict:"`.
 
