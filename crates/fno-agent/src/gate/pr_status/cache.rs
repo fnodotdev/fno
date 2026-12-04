@@ -257,10 +257,7 @@ fn status_read(payload: &Value) -> (i32, String, String) {
     // additional_prs row pins its own repo and a number no row names keeps
     // the ambient origin.
     let session_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
-    let deadline_s = payload
-        .get("deadline_s")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let deadline_s = payload["deadline_s"].as_u64().unwrap_or(0);
     let (mut code, mut out, mut stderr_lines, calls) = bounded_status(
         cwd_str,
         pr,
