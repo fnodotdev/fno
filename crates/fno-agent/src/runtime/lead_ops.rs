@@ -1108,9 +1108,9 @@ fn notice_escalation(
     marker: &str,
     key: &str,
     question: &str,
-) -> Result<&'static str, String> {
+) -> Result<&'static str, i32> {
     let store = crate::provider_cap::questions_path(home);
-    crate::fleet_task::reconcile(
+    if let Err(e) = crate::fleet_task::reconcile(
         &store,
         marker,
         key,
@@ -1118,8 +1118,9 @@ fn notice_escalation(
         "",
         "",
         true,
-    )
-    .map_err(|e| format!("lead: escalation failed: {e}"))?;
+    ) {
+        return Err(refuse(1, &format!("lead: escalation failed: {e}")));
+    }
     let now = crate::operator_notice::now_unix();
     let verdict = send_escalation_notice(
         &crate::operator_notice::notify_signals_path(),
@@ -1139,9 +1140,10 @@ fn notice_escalation(
         crate::operator_notice::Verdict::Sent => Ok("noticed"),
         crate::operator_notice::Verdict::Deduped => Ok("duplicate"),
         crate::operator_notice::Verdict::RateHeld => Ok("held"),
-        crate::operator_notice::Verdict::SendFailed => {
-            Err("lead: escalation failed: the operator notice did not leave".to_string())
-        }
+        crate::operator_notice::Verdict::SendFailed => Err(refuse(
+            1,
+            "lead: escalation failed: the operator notice did not leave",
+        )),
     }
 }
 
@@ -1275,7 +1277,7 @@ pub fn run_escalate(args: &[String]) -> i32 {
         .unwrap_or_else(|| "lead-escalation".to_string());
     let outcome = match notice_escalation(&home, &here, &marker, &key, &question) {
         Ok(outcome) => outcome,
-        Err(message) => return refuse(1, &message),
+        Err(code) => return code,
     };
     if let Some(nudge) = &answer.nudge {
         eprintln!("{nudge}");
