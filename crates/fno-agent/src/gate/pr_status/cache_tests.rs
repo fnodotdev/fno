@@ -203,6 +203,25 @@ fn a_bare_read_in_a_checkout_with_no_pr_refuses_naming_the_number() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A read past its deadline answers a named wait, never a verdict.
+#[test]
+fn a_slow_read_answers_status_slow_unsettled() {
+    let dir = temp_cache_dir("slow");
+    let (code, stdout, stderr) = unknown_serve(
+        &dir,
+        "",
+        "Owner--Repo",
+        42,
+        "status_slow",
+        "the live read passed 10s",
+    );
+    assert_eq!(code, 3);
+    assert!(stdout.contains("\"settled\":false"), "{stdout}");
+    assert!(stdout.contains("status_slow"), "{stdout}");
+    assert!(stderr.contains("passed 10s"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The serve-side probe: counts its calls, can answer the runs-listing
 /// read with a body, can fail the transport, and can panic on any call
 /// (the zero-network arms' proof). `case` names the test case in the panic.
