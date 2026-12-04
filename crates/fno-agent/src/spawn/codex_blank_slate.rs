@@ -11,7 +11,7 @@ pub(crate) fn blank_slate_tokens(user_config: &str, passthrough: &[String]) -> V
     let set_by_operator = |key: &str| {
         passthrough
             .windows(2)
-            .any(|w| matches!(w[0].as_str(), "-c" | "--config") && w[1].starts_with(key))
+            .any(|w| matches!(w, [flag, value] if matches!(flag.as_str(), "-c" | "--config") && value.starts_with(key)))
     };
     let doc: toml::Table = user_config.parse().unwrap_or_default();
     let names = |table: &str| -> Vec<String> {
