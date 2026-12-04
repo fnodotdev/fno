@@ -88,6 +88,7 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `slot_cutover` | `daemon` | `fno-agent-daemon` | switches to a globally declared managed Claude account when the proven account is low or exhausted | 120 s |
 | `slot_login_health` | `daemon` | `fno-agent-daemon` | health-checks every shared-slot managed Claude login and raises one operator notice when one dies | 120 s |
 | `merge_close` | `daemon` | `fno-agent-daemon` | merge-close sweeps | 900 s |
+| `merged_not_live` | `daemon` | `fno-agent-daemon` | installs the CI-published build and restarts the daemon when a merged crates/ change stays out of the deployed build for one publish cycle | 600 s |
 | `board_render` | `daemon` | `fno-agent-daemon` | renders graph.md plus every configured board target once per moved store version, the render-views command bounded at 300 s | 300 s |
 | `team_ledger` | `daemon` | `fno-agent-daemon` | renders rundown.html | 300 s |
 | `lead_eval` | `daemon` | `fno-agent-daemon` | writes missing eval parts for ended Claude leads | 600 s |
