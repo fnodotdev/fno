@@ -31,13 +31,15 @@ where
 /// any failure.
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     common_dir_with(cwd, |args| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .arg("rev-parse")
-            .args(args)
-            .output()
-            .ok()?;
+        let out = crate::process_admission::output_bounded(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .arg("rev-parse")
+                .args(args),
+            10,
+        )
+        .ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
