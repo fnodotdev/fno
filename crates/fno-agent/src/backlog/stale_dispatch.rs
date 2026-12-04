@@ -6,7 +6,6 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 /// A node younger than this is still news, whatever merged.
 pub const MIN_AGE_S: i64 = 7 * 86_400;
@@ -123,28 +122,16 @@ fn read_row(node_id: &str, cwd: Option<&str>) -> Option<Value> {
 }
 
 /// Close the node with the evidence. `fno backlog reopen` reverses it.
-pub fn close(node_id: &str, cwd: Option<&str>, evidence: &str) -> std::io::Result<()> {
-    let mut cmd = Command::new("fno");
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd);
-    }
-    cmd.args([
-        "backlog",
-        "done",
-        node_id,
-        "--force",
-        "--reason",
-        &format!("stale before dispatch: {evidence}"),
-    ])
-    .stdin(Stdio::null());
-    let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ))
+pub fn close(node_id: &str, evidence: &str) -> std::io::Result<()> {
+    let args = [
+        node_id.to_string(),
+        "--force".to_string(),
+        "--reason".to_string(),
+        format!("stale before dispatch: {evidence}"),
+    ];
+    match super::workflows::run_done(&args) {
+        0 => Ok(()),
+        code => Err(std::io::Error::other(format!("backlog done exited {code}"))),
     }
 }
 

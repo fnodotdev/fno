@@ -1987,7 +1987,7 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
         {
             // A refused close keeps the node on the normal dispatch path:
             // the condition already spoke, so the next tick does not retry.
-            match super::stale_dispatch::close(&node_id, node_cwd.as_deref(), &evidence) {
+            match super::stale_dispatch::close(&node_id, &evidence) {
                 Ok(()) => {
                     return skip(
                         "stale-before-dispatch",
