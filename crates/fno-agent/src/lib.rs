@@ -188,7 +188,7 @@ pub use runtime::{
     resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
     rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
     session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
-    session_truth, silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state,
+    session_truth, signal, silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state,
     state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout, status_render,
     status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor, sync_canonical,
     synthetic_tail, system_sender, task_context, team_alarm, team_identity, team_names, team_read,

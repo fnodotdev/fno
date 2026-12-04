@@ -505,55 +505,48 @@ fn session_runs<'a>(run: &'a str, harness_session: Option<&'a str>) -> Vec<&'a s
     runs
 }
 
-/// A class whose every rung routes off-session, so a restated reason is a
-/// repeat mail and never a climb toward a new step.
-fn always_off_session(class: HelpClass) -> bool {
-    matches!(
-        class,
-        HelpClass::Held
-            | HelpClass::EnvDenied
-            | HelpClass::GateUnsatisfiable
-            | HelpClass::GateDeadlock
-            | HelpClass::Question
-            | HelpClass::Unclassified
-    )
-}
-
 /// True when the project log already carries a `blocked` row for this run
-/// with this class and either this turn or this reason. The stop hook
-/// re-fires on every turn end, so without the turn arm a session whose
-/// stopping turn still carries the same distress would re-write a row on
-/// each fire. The reason arm covers a worker that restates one block on every
-/// turn: the same class and reason is one event, so it files one mail and one
-/// route, until a different reason of that class lands. Only classes that
-/// always route off-session take the reason arm:
-/// Wait, Budget and the in-session classes climb on recurrence by design. A
-/// NEW turn with a NEW reason still appends and climbs (the rung count),
-/// because the run moved. `reason` is the capped text the row stores.
+/// with this class and this turn. The stop hook re-fires on every turn end,
+/// so without this a session whose stopping turn still carries the same
+/// distress would re-write a row on each fire. A later turn restating the
+/// same reason is the help condition's call ([`help_quiet`]).
 fn blocked_distress_already_emitted(
     project_events: &Path,
     runs: &[&str],
     class: HelpClass,
     turn_key: &str,
+) -> bool {
+    !blocked_rows_for(project_events, runs, |v| {
+        v.pointer("/data/class").and_then(|x| x.as_str()) == Some(class.as_str())
+            && v.pointer("/data/turn").and_then(|x| x.as_str()) == Some(turn_key)
+    })
+    .is_empty()
+}
+
+/// The help condition (`signal::HELP`): one open condition per node, else
+/// per session, and class. Once the class's route has settled, the same
+/// reason again is quiet: no row, no notice, no mail. A route still climbing
+/// always writes, because the rung count is the climb. Two sessions on one
+/// node share the key, so their repeats are one notice too.
+fn help_quiet(
+    cwd: &Path,
+    sender: &str,
+    node: Option<&str>,
+    class: HelpClass,
+    rung: u64,
     reason: &str,
 ) -> bool {
-    let rows = blocked_rows_for(project_events, runs, |v| {
-        v.pointer("/data/class").and_then(|x| x.as_str()) == Some(class.as_str())
-    });
-    let str_at = |v: &Value, p: &str| v.pointer(p).and_then(|x| x.as_str()).map(str::to_owned);
-    if rows
-        .iter()
-        .any(|v| str_at(v, "/data/turn").as_deref() == Some(turn_key))
-    {
-        return true;
-    }
-    // Only the newest row of the class counts for the reason arm, so a block
-    // that recurs after a different one was filed is a new event.
-    always_off_session(class)
-        && rows
-            .iter()
-            .max_by_key(|v| str_at(v, "/ts").unwrap_or_default())
-            .is_some_and(|v| str_at(v, "/data/reason").as_deref() == Some(reason))
+    let Some(store) = crate::signal::Store::from_env() else {
+        return false;
+    };
+    let cond = crate::signal::condition(crate::signal::HELP, cwd);
+    let scope = node
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(sender);
+    let key = format!("help:{scope}:{}", class.as_str());
+    let speaks = store.speak(&cond, &key, reason, "", crate::signal::now_epoch());
+    !speaks && crate::help_router::settled(class, rung)
 }
 
 /// Every committed `blocked` row for one session, narrowed by a predicate on
@@ -669,17 +662,47 @@ pub(crate) fn emit_help_distress_blocked(
     turn_key: &str,
     harness_session: Option<&str>,
 ) -> Option<u64> {
-    let Some(rung) = append_blocked_event(
+    let rung = match append_blocked_event(
         project_events,
         global_events,
+        cwd,
         run,
         node,
         harness,
         distress,
         turn_key,
         harness_session,
-    ) else {
-        return None;
+    ) {
+        Appended::Row(rung) => rung,
+        Appended::Skip => return None,
+        Appended::Quiet => {
+            // A quiet wait outlived a full backoff: the timer stays armed at
+            // the longest one, so the session still re-checks, and nothing
+            // else speaks. The row files under the harness session id, so
+            // the stop hook's and loop-check's reads of one turn share one
+            // sweep key and wake once.
+            let rung = crate::help_router::SETTLED_RUNG;
+            let sender = session_runs(run, harness_session)
+                .last()
+                .copied()
+                .unwrap_or(run);
+            if let crate::help_router::Route::Timer { .. } =
+                crate::help_router::route(distress.class, rung)
+            {
+                crate::help_router::route_emitted_distress(
+                    cwd,
+                    sender,
+                    harness_session,
+                    node,
+                    distress.class,
+                    &distress.reason,
+                    distress.evidence.as_deref(),
+                    rung,
+                    turn_key,
+                );
+            }
+            return None;
+        }
     };
     let origin = match distress.kind {
         DistressKind::ResultBlocked => crate::friction::Origin::ResultBlocked,
@@ -727,36 +750,62 @@ pub(crate) fn emit_help_distress_blocked(
     Some(rung)
 }
 
-/// Append the deduped `blocked` envelope to both logs. Returns the rung the
-/// row was written at (None = duplicate, or the durable append failed and
-/// no push may ride it - AC1-FR ordering, same as the emit CLI: a push with
-/// no durable record is the receipt-can-lie shape). The dedup and the rung
-/// count rows filed under either of the session's ids.
+/// What one stopping turn's distress did to the log.
+#[derive(Debug, PartialEq)]
+enum Appended {
+    /// A row landed at this rung.
+    Row(u64),
+    /// The help condition is open with this reason and its route settled.
+    Quiet,
+    /// Already filed for this turn, or the durable append failed.
+    Skip,
+}
+
+#[cfg(test)]
+impl Appended {
+    fn row(&self) -> Option<u64> {
+        match self {
+            Appended::Row(rung) => Some(*rung),
+            _ => None,
+        }
+    }
+}
+
+/// Append the deduped `blocked` envelope to both logs. A failed durable
+/// append is a Skip, and no push may ride it - AC1-FR ordering, same as the
+/// emit CLI: a push with no durable record is the receipt-can-lie shape. The
+/// dedup and the rung count rows filed under either of the session's ids.
+#[allow(clippy::too_many_arguments)]
 fn append_blocked_event(
     project_events: &Path,
     global_events: &Path,
+    cwd: &Path,
     run: &str,
     node: Option<&str>,
     harness: Option<&str>,
     distress: &HelpDistress,
     turn_key: &str,
     harness_session: Option<&str>,
-) -> Option<u64> {
+) -> Appended {
     let cap = |s: &str| -> String { s.chars().take(BLOCKED_DATA_STR_CAP).collect() };
     let reason = cap(&distress.reason);
-    // Dedup key is session + class + (turn or reason): a re-fire on the same
-    // turn, or a later turn restating the same reason on an off-session
-    // class, writes nothing; a new turn with a new reason writes a row and
-    // the rung count climbs. The stored row carries the CAPPED reason and
-    // the capped turn key, so the comparison joins on stored values.
+    // A re-fire on the same turn writes nothing. A later turn restating the
+    // same reason is the help condition's: quiet once its route settled. A
+    // new reason writes a row and the rung count climbs. The stored row
+    // carries the CAPPED reason and turn key, so comparisons join on stored
+    // values.
     let runs = session_runs(run, harness_session);
-    if blocked_distress_already_emitted(project_events, &runs, distress.class, turn_key, &reason) {
-        return None;
+    if blocked_distress_already_emitted(project_events, &runs, distress.class, turn_key) {
+        return Appended::Skip;
     }
     let rung = blocked_rows_for(project_events, &runs, |v| {
         v.pointer("/data/class").and_then(|x| x.as_str()) == Some(distress.class.as_str())
     })
     .len() as u64;
+    let sender = runs.last().copied().unwrap_or(run);
+    if help_quiet(cwd, sender, node, distress.class, rung, &reason) {
+        return Appended::Quiet;
+    }
     let mut data = serde_json::json!({
         "reason": reason,
         "kind": distress.kind.as_str(),
@@ -786,7 +835,7 @@ fn append_blocked_event(
             "loop-check: blocked write to {} failed (non-fatal): {error}",
             project_events.display()
         );
-        return None;
+        return Appended::Skip;
     }
     if project_events != global_events {
         if let Err(error) =
@@ -798,7 +847,7 @@ fn append_blocked_event(
             );
         }
     }
-    Some(rung)
+    Appended::Row(rung)
 }
 
 /// Push leg, mirroring finalize's `push_run_summary_to_parent` (a missing

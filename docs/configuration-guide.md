@@ -349,6 +349,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `provider_cap.min_wait_minutes` | int | `30` | never | A reset closer than this many minutes is waited out and never moved (default 30). |
 | `provider_cap.canary_survive_minutes` | int | `15` | never | Minutes a canary session must live after the reset before the return ladder resumes the parked members (default 15). |
 | `provider_cap.quorum` | int | `2` | never | Members on one lane with a fresh capped tail needed to open it (default 2). One member suffices when its 429 names a reset still ahead, or when the account's runtime-state quota lock is set. |
+| `signal.conditions` | dict[str, dict[str, int]] | `{}` | never | Fleet signal condition overrides: {condition: {receipt_s}}. The rows are built in (help, notice-route, provider-cap); receipt_s is the seconds an unchanged open condition stays quiet before it speaks again, 0 waits for a change (defaults: help 0, notice-route 86400, provider-cap 0). |
 | `main_repair.auto_revert` | bool | `false` | never | Arm the main-repair auto-revert pass: when main's CI stays red past revert_after_minutes and the red head is a PR merge, the arm reverts the culprit merge (default off). |
 | `main_repair.revert_after_minutes` | int | `10` | never | How many minutes a red main head waits before the auto-revert pass reverts it (default 10). |
 | `mux.attach_digest` | bool | `true` | advanced | Show a 'while you were gone' catch-up digest overlay on attach after an absence (default on). |
