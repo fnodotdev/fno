@@ -27,6 +27,23 @@ where
     })
 }
 
+/// The common dir of `cwd` from the `git` on PATH; `None` outside a repo or on
+/// any failure.
+pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
+    common_dir_with(cwd, |args| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .arg("rev-parse")
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+}
+
 fn single_line(out: &str) -> Option<&str> {
     let line = out.trim();
     (!line.is_empty() && !line.contains('\n')).then_some(line)
