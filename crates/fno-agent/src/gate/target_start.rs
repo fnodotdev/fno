@@ -961,6 +961,9 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
                 return true;
             }
         }
+        if handover_launch_record_names_node(&home.root(), worker, rec, env_sid.as_deref()) {
+            return true;
+        }
         // A launch window that outlived its launcher: the pid probe proves
         // the spawner gone (basis pid-absent) while the TTL grace still
         // runs (state suspect), so the named worker never reached init.
@@ -1032,6 +1035,42 @@ fn handover_launch_record_names_session(
             .as_deref()
             .is_some_and(|c| crate::claims::same_session_id(c, own))
             && r.launch.name.as_deref() == Some(worker)
+    })
+}
+
+/// How far the launch record's stamp may sit from the window's mint time.
+const HANDOVER_LAUNCH_SKEW_MS: u64 = 60_000;
+
+/// The launch record this session claimed, joined to the window by node. A
+/// thread launch carries no worker name (its title lands after the first
+/// turn) and a fresh window stores no session id, so the label rungs and the
+/// name join above have nothing to match at the first `target start`. The
+/// launcher wrote this record before the child existed and the child claimed
+/// it under its own session id, so a record that names the window's node
+/// and no other worker proves the window was reserved for this session. A
+/// record naming a different worker belongs to that worker's window. The
+/// launcher mints the window and writes the record in one step, so a record
+/// stamped far from the window's mint time belongs to a later launch for the
+/// same node, never to this window.
+fn handover_launch_record_names_node(
+    root: &Path,
+    worker: &str,
+    rec: &crate::claims::ClaimRecord,
+    env_sid: Option<&str>,
+) -> bool {
+    let Some(own) = env_sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(node) = rec.key.strip_prefix("node:") else {
+        return false;
+    };
+    crate::spawn::launch_record::claimed_edge(root, own).is_some_and(|r| {
+        r.child_session
+            .as_deref()
+            .is_some_and(|c| crate::claims::same_session_id(c, own))
+            && r.launch.node.as_deref() == Some(node)
+            && r.launch.name.as_deref().is_none_or(|n| n == worker)
+            && r.launched_at_ms.abs_diff(rec.acquired_at) <= HANDOVER_LAUNCH_SKEW_MS
     })
 }
 
