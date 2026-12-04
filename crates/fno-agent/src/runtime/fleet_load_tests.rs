@@ -147,7 +147,7 @@ fn ac5_threshold_curve_cap_from_slowdowns() {
 #[test]
 fn read_events_excludes_rows_older_than_the_window() {
     let dir = tmp_dir("since");
-    let home_dir = dir.join("fno").join("agents");
+    let home_dir = dir.join("home");
     write_lines(
         &home_dir.join("events.jsonl"),
         &format!(
@@ -156,15 +156,15 @@ fn read_events_excludes_rows_older_than_the_window() {
             tick(&stamp(0, 5), "80.0")
         ),
     );
-    let home = pinned_home(&dir);
+    let home = AgentsHome::at(&home_dir);
     let floor = Utc.with_ymd_and_hms(2026, 8, 3, 0, 0, 0).unwrap();
     let pass = read_events(&home, floor.timestamp_millis());
-    assert_eq!(pass.readings.len(), 1);
+    let kept: Vec<i64> = pass.readings.iter().map(|r| r.ts_ms).collect();
     assert_eq!(
-        pass.readings[0].ts_ms,
-        DateTime::parse_from_rfc3339(&stamp(0, 5))
+        kept,
+        vec![DateTime::parse_from_rfc3339(&stamp(0, 5))
             .unwrap()
-            .timestamp_millis()
+            .timestamp_millis()]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
