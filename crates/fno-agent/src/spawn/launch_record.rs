@@ -934,6 +934,7 @@ pub fn claim(root: &Path, child: &Child) -> Option<Record> {
         }
     }
     let cwd = canonical(&child.cwd);
+    let head = crate::identity::canonical_handle(&child.session_id);
     let mut candidates: Vec<(PathBuf, Record)> = std::fs::read_dir(pending_dir(root))
         .ok()?
         .flatten()
@@ -946,17 +947,18 @@ pub fn claim(root: &Path, child: &Child) -> Option<Record> {
                 // A named record belongs to the child with that name only: an
                 // interactive session in the same cwd knows no name, and must
                 // never take a bg worker's record.
-                && match (&r.launch.name, &child.name) {
+                // The session head is the identity proof and outranks the
+                // label: an amended record the child's own head names needs
+                // no name, which can still be unset or stale at this report.
+                && (match (&r.launch.name, &child.name) {
                     (Some(a), Some(b)) => a == b,
                     (Some(_), None) => false,
                     (None, _) => true,
-                }
+                } || r.launch_short_id.as_deref() == Some(head.as_str()))
                 // An amended record names the session the launch produced:
                 // bind by the launched session id, never by cwd or recency.
                 // A record without the amendment keeps today's match.
-                && r.launch_short_id.as_deref().is_none_or(|short| {
-                    crate::identity::canonical_handle(&child.session_id) == short
-                })
+                && r.launch_short_id.as_deref().is_none_or(|short| short == head)
         })
         .collect();
     candidates.sort_by_key(|(_, r)| r.launched_at_ms);
