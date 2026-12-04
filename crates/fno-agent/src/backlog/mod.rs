@@ -109,6 +109,7 @@ pub mod session_cli;
 pub mod sessions;
 pub mod settings;
 pub mod settings_read;
+pub mod stale_dispatch;
 pub mod style_check;
 pub(crate) mod supersession;
 pub(crate) mod tag_backfill;
