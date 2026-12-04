@@ -456,7 +456,9 @@ pub fn apply(
         NudgeAction::Escalate => {
             let key = task_key(row);
             let marker = format!("pr-nudge: {key}");
-            let text = if state.authority_escalated {
+            let text = if let Some(why) = outside_pr_reason(&status) {
+                outside_pr_escalation_text(&marker, &row, &why)
+            } else if state.authority_escalated {
                 authority_escalation_text(&marker, &row)
             } else {
                 escalation_text(&marker, &row.session_id, state.undelivered)
@@ -687,6 +689,37 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
          authority refuses it (no merge grant on this session). Nudges cannot \
          clear that, so none will be sent. To let it merge, rule on the head: \
          `fno backlog decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
+        sid = row.session_id,
+    )
+}
+
+/// The merge gate's own words for an outside-author refusal, when the status
+/// receipt carries one. A merge grant cannot clear it, so the ask names the
+/// refusal instead of offering the grant ruling.
+fn outside_pr_reason(status: &Option<Result<Value, i32>>) -> Option<String> {
+    let blockers = status
+        .as_ref()?
+        .as_ref()
+        .ok()?
+        .get("merge_decision")?
+        .get("blockers")?
+        .as_array()?;
+    blockers
+        .iter()
+        .find(|b| b.get("code").and_then(Value::as_str) == Some("outside_pr"))
+        .map(|b| {
+            b.get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("the PR author is outside the repo")
+                .to_string()
+        })
+}
+
+fn outside_pr_escalation_text(marker: &str, row: &OpenPrRow, why: &str) -> String {
+    let pr = row.pr.map(|n| n.to_string()).unwrap_or_default();
+    format!(
+        "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
+         gate refuses it: {why}. Nudges cannot clear that, so none will be sent.",
         sid = row.session_id,
     )
 }
@@ -1382,6 +1415,13 @@ mod tests {
             let mut both = outside.as_array().unwrap().clone();
             both.push(serde_json::json!({"code": "ci_red"}));
             assert_eq!(authority_refusal(&status(both.into())), (true, false));
+            let named = Some(status(serde_json::json!([
+                {"code": "outside_pr", "reason": "author is CONTRIBUTOR"}
+            ])));
+            assert_eq!(
+                outside_pr_reason(&named).as_deref(),
+                Some("author is CONTRIBUTOR")
+            );
         }
         let hold = serde_json::json!({
             "reason": "main cli-ci red", "release_when": "main green",
