@@ -155,10 +155,12 @@ fn a_kev_reply_scores_and_a_slow_or_absent_server_fails_open() {
 
     let (url, server) = serve_once("{}", Duration::from_millis(600));
     let cwd = cwd_with(&url, 100);
+    let started = Instant::now();
     let answer = is_ask(cwd.path(), "Which lane?");
-    // The pass's own clock, with fixed slack for a loaded runner.
+    // A failed read carries no fnod_ms, so the outside clock stays, with
+    // fixed slack for a loaded runner past the 100ms bound.
     assert!(
-        answer.get("fnod_ms").and_then(Value::as_u64).unwrap() < 100 + 2_000,
+        started.elapsed() < Duration::from_millis(100 + 2_000),
         "blocked past the bound: {answer:?}"
     );
     assert!(answer["fnod_error"]
