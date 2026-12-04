@@ -364,6 +364,43 @@ pub fn publish_for_row(recorded: &str, session_id: &str) -> Option<String> {
     }
 }
 
+/// The settings file a `claude --bg` worker launches with, carrying the
+/// worker's identity env. The claude daemon forks the session with its own
+/// env, so a variable set on the spawning process never arrives; the
+/// settings `env` block does. `base` is the file the spawn already owns
+/// (route, caller, or scrub floor) and keeps every key it has. The result is
+/// content-addressed beside the route files, so a second `--settings` never
+/// replaces the route's.
+pub fn with_env(base: &Path, extra: &[(&str, &str)], cwd: &Path) -> std::io::Result<PathBuf> {
+    let mut doc = match serde_json::from_slice::<Value>(&std::fs::read(base)?) {
+        Ok(Value::Object(doc)) => doc,
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}: not a settings object", base.display()),
+            ))
+        }
+    };
+    let mut env = match doc.remove("env") {
+        Some(Value::Object(have)) => have,
+        _ => Map::new(),
+    };
+    for (key, value) in extra {
+        env.insert((*key).to_string(), Value::String((*value).to_string()));
+    }
+    doc.insert("env".to_string(), Value::Object(env));
+    let payload = serde_json::to_vec(&Value::Object(doc))?;
+    let state = crate::agents_config::state_dir(cwd).ok_or_else(|| {
+        std::io::Error::other("no resolvable state root (set FNO_STATE_DIR or HOME)")
+    })?;
+    let dir = crate::state_layout::place_dir(&state, "route-settings")
+        .ok_or_else(|| std::io::Error::other("route-settings is not a state-root dir"))?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("worker-{}.json", digest_of(&payload)));
+    write_atomic_0600(&path, &payload, false).map_err(std::io::Error::other)?;
+    Ok(path)
+}
+
 /// Compose from the RAW overlays and write, the one helper behind both
 /// doors (the native exec and the print kind). `Ok(None)` when the ask
 /// names neither overlay nor sandbox: a plain lane launch carries no
