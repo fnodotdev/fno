@@ -558,7 +558,7 @@ fn paired_code_branches(body: &str, own_slug: &str) -> Vec<(String, String)> {
             })
             .collect();
         for w in tokens.windows(3) {
-            let [repo, kw, branch] = [w[0], w[1], w[2]];
+            let &[repo, kw, branch] = w else { continue };
             let repo_shaped = repo.matches('/').count() == 1 && repo.chars().all(word);
             let branch_shaped = branch.starts_with("feature/")
                 && branch.len() > "feature/".len()
