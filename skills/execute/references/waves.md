@@ -519,7 +519,7 @@ Before reporting completion:
 3. Wait for verification result
 4. Only report "done" if verification PASSES
 
-A task's verification runs no local cargo build or test (D3323, ruled over D1518 by D3837): the cargo doors refuse an agent session's compile and test binary with exit 86, and CI builds and tests the pushed head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
+A task's verification runs no local cargo build or test. D3837 ruled D3323 over D1518. The cargo doors refuse an agent's compile and test with exit 86. CI builds and tests the pushed head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
 
 If verification FAILS, report issues and do not claim done.
 

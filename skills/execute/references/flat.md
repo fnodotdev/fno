@@ -85,7 +85,7 @@ Work sequentially through the numbered changes. If a change depends on a previou
 Run every step listed under `## Verification`:
 - Commands → execute and check output
 - Behavioral checks → verify manually or describe result
-- Run no local cargo build or test (D3323, ruled over D1518 by D3837): the cargo doors refuse an agent session's compile and test binary with exit 86. Commit, push with `fno do pr push`, and CI builds and tests the head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
+- Run no local cargo build or test. D3837 ruled D3323 over D1518, and the cargo doors refuse an agent's compile and test with exit 86. Commit, push with `fno do pr push`, and CI builds and tests the head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
 - A failed verification in the plan's scope gets REPAIRED, and the failed step re-runs - a fix-verify round per the change that broke it - while the plan's explicit iteration bound remains. At a spent bound, or on a failure genuinely outside this plan's scope, stop and name the real blocker. A green CI run never substitutes for a failed local verification, and neither substitutes for the configured review count.
 
 ## 3b. Status-breakpoint emit (best-effort)
