@@ -65,6 +65,27 @@ pub(crate) fn route(class: HelpClass, rung: u64) -> Route {
         }
 }
 
+/// The rung past every climb in the table: a quiet repeat re-arms here, so
+/// a wait that outlived a full backoff takes the longest one.
+pub(crate) const SETTLED_RUNG: u64 = IN_SESSION_CAP + 1;
+
+/// What a recipient sees change between rungs: the kind of step and who
+/// takes it. The text and the backoff length are not a new step.
+fn step_of(route: &Route) -> (u8, Option<Recipient>) {
+    match route {
+        Route::InSession(_) => (0, None),
+        Route::OffSession { to, .. } => (1, Some(*to)),
+        Route::Timer { .. } => (2, None),
+    }
+}
+
+/// True when the class's route takes the same step on every rung past
+/// `rung`: a repeat there is the same step again, never a climb.
+pub(crate) fn settled(class: HelpClass, rung: u64) -> bool {
+    let at = step_of(&route(class, rung));
+    (rung + 1..=rung + SETTLED_RUNG).all(|r| step_of(&route(class, r)) == at)
+}
+
 /// Shared tail of the in-session classes: two in-session blocks per
 /// run and class, then the class goes off-session to the lead.
 fn in_or_escalate(rung: u64, text: &'static str) -> Route {
