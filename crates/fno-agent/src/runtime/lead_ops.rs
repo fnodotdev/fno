@@ -1076,6 +1076,77 @@ fn escalation(
     })
 }
 
+/// One notice per (marker, key): the signal store holds the repeat passes.
+fn send_escalation_notice(
+    path: &Path,
+    now: u64,
+    marker: &str,
+    key: &str,
+    question: &str,
+    send: impl FnOnce() -> bool,
+) -> crate::operator_notice::Verdict {
+    crate::operator_notice::notify_signal_via(
+        path,
+        now,
+        0,
+        marker,
+        key,
+        "lead stopped",
+        question,
+        Some("fno agent hq"),
+        send,
+    )
+}
+
+/// A stopped lead names no node and asks no decision: it is a status, so it
+/// is an operator notice, never a question row. Rows an earlier build filed
+/// under this marker are residue the pass withdraws. The UTC day rides the
+/// token: an unchanged stalled set pages once per day, never once forever.
+fn notice_escalation(
+    home: &crate::paths::AgentsHome,
+    here: &Path,
+    marker: &str,
+    key: &str,
+    question: &str,
+) -> Result<&'static str, i32> {
+    let store = crate::provider_cap::questions_path(home);
+    if let Err(e) = crate::fleet_task::reconcile(
+        &store,
+        marker,
+        key,
+        &here.display().to_string(),
+        "",
+        "",
+        true,
+    ) {
+        return Err(refuse(1, &format!("lead: escalation failed: {e}")));
+    }
+    let now = crate::operator_notice::now_unix();
+    let verdict = send_escalation_notice(
+        &crate::operator_notice::notify_signals_path(),
+        now,
+        marker,
+        &format!("{key}:{}", now / 86_400),
+        question,
+        || {
+            crate::operator_notice::notify_operator_confirmed(
+                "lead stopped",
+                question,
+                Some("fno agent hq"),
+            )
+        },
+    );
+    match verdict {
+        crate::operator_notice::Verdict::Sent => Ok("noticed"),
+        crate::operator_notice::Verdict::Deduped => Ok("duplicate"),
+        crate::operator_notice::Verdict::RateHeld => Ok("held"),
+        crate::operator_notice::Verdict::SendFailed => Err(refuse(
+            1,
+            "lead: escalation failed: the operator notice did not leave",
+        )),
+    }
+}
+
 /// The sender stamp on an escalation's mail to the presiding holder.
 const ESCALATE_SENDER: &str = "fno/lead-escalate";
 
@@ -1204,23 +1275,9 @@ pub fn run_escalate(args: &[String]) -> i32 {
         .marker
         .clone()
         .unwrap_or_else(|| "lead-escalation".to_string());
-    let store = crate::provider_cap::questions_path(&home);
-    let (outcome, qid) = match crate::fleet_task::reconcile(
-        &store,
-        &marker,
-        &key,
-        &here.display().to_string(),
-        &question,
-        "",
-        false,
-    ) {
-        Ok(pair) => pair,
-        Err(e) => return refuse(1, &format!("lead: escalation failed: {e}")),
-    };
-    let outcome = if outcome == "asked" {
-        "recorded".to_string()
-    } else {
-        outcome
+    let outcome = match notice_escalation(&home, &here, &marker, &key, &question) {
+        Ok(outcome) => outcome,
+        Err(code) => return code,
     };
     if let Some(nudge) = &answer.nudge {
         eprintln!("{nudge}");
@@ -1230,13 +1287,10 @@ pub fn run_escalate(args: &[String]) -> i32 {
         .filter(|_| answer.mail_relay)
         .filter(|holder| mail_presiding(holder, &ids, &key, &reason, &summary));
     let note = mailed.map_or(String::new(), |h| format!(", mailed presiding lead {h}"));
-    // The receipt names the question by its sequential number; the hash
-    // stays an input form.
-    let shown = crate::numbers::display(&qid);
-    eprintln!("lead: {outcome}{note} {shown}");
+    eprintln!("lead: {outcome}{note}");
     match mailed {
         Some(holder) => println!("lead:{holder}"),
-        None => println!("operator:{shown}"),
+        None => println!("operator:notice"),
     }
     0
 }
