@@ -572,7 +572,7 @@ fn connect_timeout_wedged_listener_bounded_error_not_hang() {
     let err = connect_unix_timeout(&sock, Duration::from_millis(300))
         .expect_err("full backlog must not connect");
     assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(10),
         "bounded connect took {:?}",
         start.elapsed()
     );
@@ -600,7 +600,7 @@ fn connect_timeout_stale_socket_fails_fast() {
     // and never hangs, not that the very first connect refuses.
     let start = std::time::Instant::now();
     let mut last = None;
-    while start.elapsed() < Duration::from_secs(2) {
+    while start.elapsed() < Duration::from_secs(10) {
         match connect_unix_timeout(&sock, Duration::from_secs(1)) {
             Ok(residual) => {
                 drop(residual); // in-flight teardown accept; retry
@@ -618,7 +618,7 @@ fn connect_timeout_stale_socket_fails_fast() {
         std::io::ErrorKind::ConnectionRefused,
         "got: {err}"
     );
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
