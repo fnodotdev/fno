@@ -2703,18 +2703,27 @@ fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
 }
 
 fn file_outstanding_question(cwd: &Path, question: &str, node: Option<&str>) -> bool {
+    // The door files only a complete card: the pin carries why it blocks and
+    // what nobody checked, or the rescue is refused and the question is lost.
+    let page = format!(
+        "{question}\n\n## Blocked because\nthe asking session went quiet before an answer \
+         reached it\n\n## Not thought through\nwhether the question still holds once its \
+         session resumes\n"
+    );
     let mut cmd = Command::new(crate::scrape::fno_bin());
     cmd.current_dir(cwd).args([
         "inbox",
         "outstanding",
         "ask",
-        question,
+        &page,
         // A rescued question records as a pin: the asker is gone, so the
         // page carries the action, not a question (the ask port refuses a
         // question with no context). Wording never says the session ended:
         // a session has no terminal state.
         "--ask",
         "the asker went quiet on this question; resume its session or re-dispatch its node, then clear this with done",
+        "--why",
+        "a quiet session's open question must survive its session",
     ]);
     if let Some(n) = node {
         cmd.args(["--node", n]);

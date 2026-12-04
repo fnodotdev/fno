@@ -853,10 +853,10 @@ pub(crate) fn handle_session_report(
                 "source": source,
             }),
         );
-        // The only transition that asks anything: on a branch fork the
-        // operator decides inherit-vs-clean exactly once per edge.
+        // The only transition the operator hears about: a branch fork,
+        // once per edge.
         if classification == "branch" {
-            record_branch_question(&home, &name, &harness, &predecessor, &successor);
+            notify_branch_fork(&name, &harness, &predecessor, &successor);
         }
     }
 
@@ -1668,66 +1668,23 @@ fn spawn_pending_open(home: &AgentsHome, name: &str, session_id: &str) {
     });
 }
 
-/// The branch fork's ONE durable operator question (the retired Python
-/// `_record_branch_question`): should the new live session inherit the node
-/// and its claim, or start clean? Recorded once per fork edge - the marker
-/// needle in the recall index dedups a re-observed branch. Best effort like
-/// every observability write: a failed record is swallowed, never a report
-/// failure (AC7-ERR).
-fn record_branch_question(
-    home: &AgentsHome,
-    name: &str,
-    harness: &str,
-    predecessor: &str,
-    successor: &str,
-) {
-    let index = crate::provider_cap::questions_path(home);
-    let key = format!("{name}:{predecessor}:{successor}");
-    let needle = format!("[session-transition-branch:{key}]");
-    let seen = crate::event_store::journal_text(
-        &index,
-        &["operator_question", "operator_question_closed"],
+/// The branch fork's one operator notice, once per fork edge. It names no
+/// node and no options a card could hold, so it is a notice, not a
+/// question: inherit proceeds only through the voluntary claim-handover
+/// path, which never force-releases the live predecessor.
+fn notify_branch_fork(name: &str, harness: &str, predecessor: &str, successor: &str) {
+    crate::operator_notice::notify_signal(
+        &format!("session-transition-branch:{name}:{predecessor}:{successor}"),
+        "forked",
+        "session branch forked",
+        &format!(
+            "Branch {name} ({harness}) forked live session {predecessor} into {successor}. \
+             It starts clean; to hand it the node, run from it: \
+             fno agent claim acquire node:<id> --handover-from {predecessor}"
+        ),
+        Some("fno agent claim status"),
+        0,
     );
-    if seen.contains(&needle) {
-        return;
-    }
-    let event = json!({
-        "ts": crate::daemon::now_rfc3339_like(),
-        "type": "operator_question",
-        "source": "hook",
-        "data": {
-            "question": format!(
-                "{needle} Branch {name} ({harness}) forked live session \
-                 {predecessor} into {successor}. Should it inherit the node \
-                 and claim, or start clean?"
-            ),
-            "session_id": successor,
-            "ask": "answer inherit or clean; inherit proceeds only through the \
-                    voluntary claim-handover path and never force-releases the \
-                    live predecessor",
-            "options": ["inherit node and claim", "start clean"],
-        },
-    });
-    if let Err(error) =
-        crate::numbers::mint::file_question(event, branch_question_journal(home), index)
-    {
-        eprintln!("session-report: the branch question was not recorded: {error}");
-    }
-}
-
-/// The project journal a question records into: the repo's space journal
-/// when one resolves, else the checkout's `.fno/events.jsonl` - the same
-/// precedence the claim events path walks. Tests redirect to the temp home
-/// so a unit test never writes the real repo's journal.
-fn branch_question_journal(home: &AgentsHome) -> std::path::PathBuf {
-    if cfg!(test) {
-        return home.root().join(".fno/events.jsonl");
-    }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    match crate::paths::space_dir_opt(&cwd) {
-        Some(space) => space.join("events.jsonl"),
-        None => crate::paths::worktree_repo_root(&cwd).join(".fno/events.jsonl"),
-    }
 }
 
 #[cfg(test)]

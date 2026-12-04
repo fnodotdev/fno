@@ -63,6 +63,15 @@ fn req(question: &str, root: &Path) -> IntakeRequest {
     }
 }
 
+/// A pin's text: one action, plus the two sections every board card
+/// carries (why it blocks, what was not thought through).
+fn pin(question: &str) -> String {
+    format!(
+        "{question}\n\n## Blocked because\nthe lane waits on this action\n\n\
+         ## Not thought through\nnone\n"
+    )
+}
+
 fn journal_text(root: &Path) -> String {
     // Writes commit to the store beside the journal; the raw file is
     // never appended, so tests read committed rows.
@@ -349,38 +358,13 @@ fn a_single_law_retraction_ask_stamps_the_machine_subject() {
 }
 
 #[test]
-fn ac9_edge_second_ask_on_same_subject_and_node_names_the_open_id() {
-    let home = tmp_home("dedup");
-    let root = tmp_root("dedup");
-    let mut first = req("first", &root);
-    first.subject = Some("subject-s".to_string());
-    first.node = Some("x-aaaa".to_string());
-    first.ask = Some("finish the lane".to_string());
-    assert_eq!(run_intake(&first, &home).exit_code, 0);
-
-    let mut second = req("second", &root);
-    second.subject = Some("subject-s".to_string());
-    second.node = Some("x-aaaa".to_string());
-    second.ask = Some("finish the lane".to_string());
-    let answer = run_intake(&second, &home);
-    assert_eq!(answer.exit_code, 2);
-    assert_eq!(answer.refusal.as_deref(), Some("dedup"));
-    assert!(answer
-        .open_id
-        .as_deref()
-        .is_some_and(crate::numbers::is_label_key));
-    // Nothing new recorded.
-    assert_eq!(journal_text(&root).lines().count(), 1);
-}
-
-#[test]
 fn a_same_asker_question_file_reask_amends_the_open_row_in_place() {
-    // The amend door: the pin skipped the context gate, the bounce
-    // demanded the fields, and the file re-ask must amend, not refuse.
+    // The amend door: the same asker's question-file re-ask upgrades its
+    // own open pin in place, never refuses as dedup.
     let _env = crate::law_match::scope_tests::DoorEnv::new();
     let home = tmp_home("amend");
     let root = tmp_root("amend");
-    let mut first = req("should we switch the lane?", &root);
+    let mut first = req(&pin("should we switch the lane?"), &root);
     first.subject = Some("subject-a".to_string());
     first.node = Some("x-aaaa".to_string());
     first.ask = Some("finish the lane".to_string());
@@ -409,7 +393,7 @@ fn a_same_asker_question_file_reask_amends_the_open_row_in_place() {
             .pointer("/data/context/blocked_because")
             .and_then(Value::as_str),
         Some("the reconcile fix and the merge_close fix are both Python edits"),
-        "the amend fills the missing context field"
+        "the re-ask file's context wins over the pin's"
     );
     assert!(
         str_field(&amended, "ask").is_some(),
@@ -420,7 +404,7 @@ fn a_same_asker_question_file_reask_amends_the_open_row_in_place() {
     // session id (the ask door resolved identity without a session), and
     // the same asker's file re-ask refused as dedup. With a session id
     // absent the asker handle decides; the pin still upgrades.
-    let mut pin = req("pin without a session id?", &root);
+    let mut pin = req(&pin("pin without a session id?"), &root);
     pin.subject = Some("subject-c".to_string());
     pin.node = Some("x-aaaa".to_string());
     pin.ask = Some("finish the lane".to_string());
@@ -458,7 +442,7 @@ fn a_same_asker_question_file_reask_amends_the_open_row_in_place() {
 fn a_stranger_question_file_reask_still_refuses_as_dedup() {
     let home = tmp_home("amend-stranger");
     let root = tmp_root("amend-stranger");
-    let mut first = req("pin again?", &root);
+    let mut first = req(&pin("pin again?"), &root);
     first.subject = Some("subject-b".to_string());
     first.node = Some("x-aaaa".to_string());
     first.ask = Some("finish the lane".to_string());
@@ -476,7 +460,7 @@ fn a_stranger_question_file_reask_still_refuses_as_dedup() {
 
     // No session id on either side and a different handle: still a
     // stranger, still dedup. The handle tier never waves a stranger in.
-    let mut pin = req("pin no sessions?", &root);
+    let mut pin = req(&pin("pin no sessions?"), &root);
     pin.subject = Some("subject-b2".to_string());
     pin.node = Some("x-aaaa".to_string());
     pin.ask = Some("finish the lane".to_string());
@@ -501,13 +485,13 @@ fn a_stranger_question_file_reask_still_refuses_as_dedup() {
 fn a_plain_ask_from_another_session_refuses_naming_the_open_question() {
     let home = tmp_home("ask-dedup");
     let root = tmp_root("ask-dedup");
-    let mut first = req("which lane?", &root);
+    let mut first = req(&pin("which lane?"), &root);
     first.subject = Some("subject-ask".to_string());
     first.node = Some("x-aaaa".to_string());
     first.ask = Some("finish the lane".to_string());
     assert_eq!(run_intake(&first, &home).exit_code, 0);
 
-    let mut second = req("which lane again?", &root);
+    let mut second = req(&pin("which lane again?"), &root);
     second.ask = Some("finish the lane".to_string());
     second.subject = Some("subject-ask".to_string());
     second.node = Some("x-aaaa".to_string());
@@ -563,7 +547,24 @@ fn the_ask_receipt_names_the_short_number() {
     let root = tmp_root("ask-number");
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
-    let mut r = req("which lane?", &root);
+    // A bare pin (no node, no why, no unknowns) is refused before any
+    // number is minted; the same pin with every field files.
+    let mut bare = req("which lane?", &root);
+    bare.ask = Some("finish the lane".to_string());
+    bare.index_path = Some(index.clone());
+    bare.journal_path = Some(journal.clone());
+    let refused = run_intake(&bare, &tmp_home("ask-number"));
+    assert_eq!(refused.exit_code, 2, "{:?}", refused.lines);
+    assert!(
+        refused
+            .lines
+            .iter()
+            .any(|l| l.contains("--node, ## Blocked because, ## Not thought through")),
+        "{:?}",
+        refused.lines
+    );
+    assert!(refused.qid.is_none());
+    let mut r = req(&pin("which lane?"), &root);
     r.subject = Some("subject-n".to_string());
     r.node = Some("x-aaaa".to_string());
     r.ask = Some("finish the lane".to_string());
@@ -604,7 +605,7 @@ fn the_ask_receipt_carries_the_explicit_probe() {
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
     let mut r = req(
-        "---\nprobe: tag:v0.4.8\n---\nApprove the release tag?",
+        &pin("---\nprobe: tag:v0.4.8\n---\nApprove the release tag?"),
         &root,
     );
     r.subject = Some("subject-n".to_string());
@@ -640,7 +641,7 @@ fn an_ask_with_no_mechanical_probe_records_none() {
     let root = tmp_root("ask-probe-none");
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
-    let mut r = req("which lane?", &root);
+    let mut r = req(&pin("which lane?"), &root);
     r.subject = Some("subject-n".to_string());
     r.node = Some("x-aaaa".to_string());
     r.ask = Some("finish the lane".to_string());
@@ -672,8 +673,32 @@ fn the_append_door_writes_the_envelope_to_both_sinks() {
         "ts": "2026-10-24T12:00:00Z",
         "type": "operator_question",
         "source": "daemon",
-        "data": {"question_id": "q-ap1", "question": "wake?", "ask": "answer inherit or clean", "person": "caller"}
+        "data": {"question_id": "q-ap1", "question": "wake?", "ask": "answer inherit or clean",
+                 "person": "caller", "asker": "daemon", "node": "x-aaaa",
+                 "context": {"blocked_because": "the lane waits", "unknowns": "none"}}
     });
+    // The refuse arm first: the same door takes no incomplete question.
+    let bare = IntakeRequest {
+        op: Some("append".to_string()),
+        event: Some(json!({
+            "ts": "2026-10-24T12:00:00Z",
+            "type": "operator_question",
+            "source": "daemon",
+            "data": {"question_id": "q-ap0", "question": "lead stopped", "ask": "look at it"}
+        })),
+        journal_path: Some(journal.clone()),
+        index_path: Some(index.clone()),
+        storage_root: root.clone(),
+        ..req("", &root)
+    };
+    let refused = run_intake(&bare, &tmp_home("append-ok"));
+    assert_ne!(refused.exit_code, 0);
+    assert!(
+        refused.lines.iter().any(|l| l.contains("missing node")),
+        "{:?}",
+        refused.lines
+    );
+    assert!(!crate::events::committed_journal_text(&journal).contains("q-ap0"));
     let req = IntakeRequest {
         op: Some("append".to_string()),
         event: Some(event),
@@ -712,7 +737,9 @@ fn a_failed_journal_append_is_fatal_and_reported() {
         "ts": "2026-10-24T12:00:00Z",
         "type": "operator_question",
         "source": "daemon",
-        "data": {"question_id": "q-ap2", "question": "wake?"}
+        "data": {"question_id": "q-ap2", "question": "wake?", "ask": "look at it",
+                 "asker": "daemon", "node": "x-aaaa",
+                 "context": {"blocked_because": "the lane waits", "unknowns": "none"}}
     });
     // A journal parked under a plain FILE cannot take the append: both
     // the store and the journal need that parent to be a directory.
@@ -755,7 +782,7 @@ fn an_ask_whose_node_reads_done_refuses_at_intake() {
     }));
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
-    let mut r = req("is the lane finished?", &root);
+    let mut r = req(&pin("is the lane finished?"), &root);
     r.subject = Some("lane state".to_string());
     r.node = Some("x-aaaa".to_string());
     r.ask = Some("finish the lane".to_string());
@@ -790,7 +817,7 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
     }));
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
-    let mut r = req("should we repaint the header?", &root);
+    let mut r = req(&pin("should we repaint the header?"), &root);
     r.subject = Some("paint re-ask PR 3377".to_string());
     r.node = Some("x-bbbb".to_string());
     r.ask = Some("finish the paint".to_string());
@@ -816,7 +843,7 @@ fn a_live_subject_files_exactly_as_before_the_check() {
     let root = tmp_root("ask-live-subject");
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
-    let mut r = req("Approve the lane order?", &root);
+    let mut r = req(&pin("Approve the lane order?"), &root);
     r.subject = Some("lane order".to_string());
     r.node = Some("x-cccc".to_string());
     r.ask = Some("finish the lane".to_string());

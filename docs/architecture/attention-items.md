@@ -18,7 +18,7 @@ Not for: one-way event pushes to phones and webhooks. Those are the status fanou
 | `pin` | An action the fleet left for the user; nobody waits. | the same, with answer `done` |
 | `mine` | The user's own lane line. | ticked, linked or parked |
 
-A fleet pin is an `operator_question` with no options and an `ask` line. Agents stop hand-writing `#jc` lines for fleet pins and run `fno inbox outstanding ask` instead.
+A fleet pin is an `operator_question` with no options and an `ask` line. Agents stop hand-writing `#jc` lines for fleet pins and run `fno inbox outstanding ask` instead. A question is filed only with every field filled. A pin names its `--node` and carries `## Blocked because` and `## Not thought through` in a question file. A status or warning with no decision is an operator notice (`fno inbox notify`), never a question.
 
 ## What is not a question
 

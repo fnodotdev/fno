@@ -720,15 +720,14 @@ fn scan_rows() {
     assert_eq!(out, "ask");
     assert!(question_path(&home, &lane.lane).exists());
     assert!(calls.borrow().iter().all(|c| !c.starts_with("spawn:")));
-    // A second tick does not re-ask: the question is already open.
+    // A second tick does not re-ask, and a lane cap never reaches the
+    // question board: it names no node and carries no card.
     let _ = run_leave_lane(&home, &scan, &lane, None, &cfg, now_epoch_secs(), &deps);
     let rows = crate::event_store::journal_text(&questions_path(&home), &["operator_question"]);
-    let asks = rows
-        .lines()
-        .filter(|l| l.contains("\"choices\""))
-        .filter(|l| l.contains("provider-cap:zai:zai-main"))
-        .count();
-    assert_eq!(asks, 1, "exactly one open question row per strand");
+    assert!(
+        !rows.contains("provider-cap:zai:zai-main"),
+        "no board row for a strand"
+    );
 
     let home = AgentsHome::at(std::env::temp_dir().join(format!("pc3a-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(home.root());
