@@ -911,6 +911,24 @@ pub fn output_with_timeout(
     })
 }
 
+/// `Command::output` under a wall-clock budget: a child killed at the
+/// deadline reads as `Err(TimedOut)`, so a caller that already degrades on
+/// any spawn error degrades on a wedged child too.
+#[cfg(unix)]
+pub fn output_bounded(
+    command: &mut std::process::Command,
+    secs: u64,
+) -> io::Result<std::process::Output> {
+    let bounded = output_with_timeout(command, secs)?;
+    if bounded.timed_out {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("subprocess exceeded its {secs}s budget"),
+        ));
+    }
+    Ok(bounded.output)
+}
+
 /// The sibling forwards run before fno-agent and its configuration exist. These
 /// helpers are intentionally separate from the normal launch seam so the
 /// first-run recovery path cannot be blocked by the policy it is meant to
@@ -1765,6 +1783,22 @@ mod tests {
             String::from_utf8_lossy(&bounded.output.stdout).trim(),
             "bounded-ok"
         );
+    }
+
+    #[test]
+    fn output_bounded_reports_a_wedged_child_as_timed_out() {
+        let started = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let err = output_bounded(&mut cmd, 1).expect_err("a wedged child must not read as output");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        let mut fast = std::process::Command::new("echo");
+        fast.arg("ok");
+        assert!(output_bounded(&mut fast, 30)
+            .expect("echo spawns")
+            .status
+            .success());
     }
 
     #[test]
