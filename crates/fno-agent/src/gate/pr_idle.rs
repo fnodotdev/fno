@@ -446,10 +446,13 @@ struct ListedPull {
 /// hold, and no code PR in another repo that the body names and that is
 /// still open. Leaving one out drops its clock, so it starts fresh when the
 /// PR returns. `pair_open(slug, pr)` answers whether a named code PR stands.
+/// A body that names no PR but names a code repo's branch pairs through
+/// `branch_open(slug, branch)`, asked once per unpaired docs PR.
 fn open_prs(
     pulls: Vec<Value>,
     slug: &str,
     pair_open: &mut dyn FnMut(&str, u64) -> bool,
+    branch_open: &mut dyn FnMut(&str, &str) -> bool,
 ) -> HashSet<u64> {
     pulls
         .into_iter()
@@ -458,9 +461,14 @@ fn open_prs(
         .filter_map(|p| serde_json::from_value::<ListedPull>(p).ok())
         .filter(|p| p.draft != Some(true) && !names_merge_hold(p.body.as_deref().unwrap_or("")))
         .filter(|p| {
-            !paired_code_refs(p.body.as_deref().unwrap_or(""), slug)
-                .iter()
-                .any(|(code_slug, n)| pair_open(code_slug, *n))
+            let body = p.body.as_deref().unwrap_or("");
+            let refs = paired_code_refs(body, slug);
+            if refs.is_empty() {
+                return !paired_code_branches(body, slug)
+                    .iter()
+                    .any(|(code_slug, branch)| branch_open(code_slug, branch));
+            }
+            !refs.iter().any(|(code_slug, n)| pair_open(code_slug, *n))
         })
         .map(|p| p.number)
         .collect()
@@ -518,6 +526,73 @@ fn paired_code_refs(body: &str, own_slug: &str) -> Vec<(String, u64)> {
         }
     }
     out
+}
+
+/// The code branches a body names, as `(owner/repo, branch)`: a docs PR that
+/// cites its code only by branch ("from fnodotdev/fno branch
+/// feature/fleet-signal-week"). A `feature/` token counts only in the shape
+/// `owner/repo branch feature/...`, because the head filter needs an owner
+/// and a looser read would take a file path for one. A `Docs:` line is
+/// skipped, as in `paired_code_refs`.
+fn paired_code_branches(body: &str, own_slug: &str) -> Vec<(String, String)> {
+    let own = own_slug.to_lowercase();
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in body.lines() {
+        let head = line.trim_start_matches(['#', '*', '-', '>', ' ', '\t']);
+        if head
+            .get(..5)
+            .is_some_and(|h| h.eq_ignore_ascii_case("docs:"))
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = line
+            .split_whitespace()
+            .map(|token| {
+                token.trim_matches(|c: char| {
+                    matches!(
+                        c,
+                        '`' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.' | '"' | '\''
+                    )
+                })
+            })
+            .collect();
+        for w in tokens.windows(3) {
+            let &[repo, kw, branch] = w else { continue };
+            let repo_shaped = repo.matches('/').count() == 1 && repo.chars().all(word);
+            let branch_shaped = branch.starts_with("feature/")
+                && branch.len() > "feature/".len()
+                && branch.chars().all(word);
+            let slug = repo.to_lowercase();
+            if kw.eq_ignore_ascii_case("branch") && repo_shaped && branch_shaped && slug != own {
+                let pair = (slug, branch.to_string());
+                if !out.contains(&pair) {
+                    out.push(pair);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a named code branch has an open PR: one `pulls?head=` read, state
+/// `all`, true when any row reads `open`. A branch with no PR yet, or only
+/// merged or closed ones, frees the docs PR. A failed read counts as open,
+/// the same quiet direction as [`pair_is_open`].
+fn branch_is_open(root: &Path, slug: &str, branch: &str) -> bool {
+    #[derive(Deserialize)]
+    struct PullState {
+        state: String,
+    }
+    let owner = slug.split('/').next().unwrap_or_default();
+    let path = format!("repos/{slug}/pulls?state=all&head={owner}:{branch}");
+    match crate::pr_push::gh_api_pages_conditional("gh", root, &path) {
+        Ok(pages) => crate::heal_sweep::pull_rows(&pages)
+            .into_iter()
+            .filter_map(|row| serde_json::from_value::<PullState>(row).ok())
+            .any(|p| p.state == "open"),
+        Err(e) => !(e.contains("404") || e.contains("Not Found")),
+    }
 }
 
 /// Whether a named code PR still stands: its state reads `open`. A merged or
@@ -660,11 +735,21 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
         // names a merge hold: leaving either out of the set drops its clock,
         // so it starts a fresh one when the PR returns.
         let mut pair_cache: HashMap<(String, u64), bool> = HashMap::new();
-        let open = open_prs(pulls, &slug, &mut |code_slug, n| {
-            *pair_cache
-                .entry((code_slug.to_string(), n))
-                .or_insert_with(|| pair_is_open(root, code_slug, n))
-        });
+        let mut branch_cache: HashMap<(String, String), bool> = HashMap::new();
+        let open = open_prs(
+            pulls,
+            &slug,
+            &mut |code_slug, n| {
+                *pair_cache
+                    .entry((code_slug.to_string(), n))
+                    .or_insert_with(|| pair_is_open(root, code_slug, n))
+            },
+            &mut |code_slug, branch| {
+                *branch_cache
+                    .entry((code_slug.to_string(), branch.to_string()))
+                    .or_insert_with(|| branch_is_open(root, code_slug, branch))
+            },
+        );
         let reads: Vec<Read> = open
             .iter()
             .filter_map(|pr| status_read(root, *pr))
