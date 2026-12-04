@@ -71,3 +71,17 @@ fn lane_headroom_low_speaks_once_per_lane_and_reset() {
     assert!(!store.speak(&cond, &key(100), "low", "dispatcher", t + 60));
     assert!(store.speak(&cond, &key(200), "low", "dispatcher", t + 120));
 }
+
+/// The session-zombie row keys one row, so a repeat pass over the same
+/// zombie is quiet.
+#[test]
+fn session_zombie_speaks_once_per_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cond = condition(SESSION_ZOMBIE, tmp.path());
+    assert_eq!(cond.receipt_s, 0);
+    let store = Store::at(tmp.path().join("conditions"));
+    let t = 1_800_000_000;
+    let key = format!("{SESSION_ZOMBIE}:ab12cd34");
+    assert!(store.speak(&cond, &key, "orphaned", "daemon", t));
+    assert!(!store.speak(&cond, &key, "orphaned", "daemon", t + 60));
+}
