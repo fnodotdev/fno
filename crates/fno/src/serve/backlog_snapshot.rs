@@ -331,6 +331,13 @@ fn inputs_from_rows(rows: Vec<NodeRow>) -> backlog_model::Inputs {
 /// which dominated its size.
 const SNAPSHOT_SESSION_CAP: usize = 5;
 
+fn capped_view(node: backlog_model::NodeView) -> Result<Value, String> {
+    let mut view =
+        serde_json::to_value(node).map_err(|e| format!("node serialization failed: {e}"))?;
+    cap_sessions(&mut view);
+    Ok(view)
+}
+
 fn cap_sessions(view: &mut Value) {
     if let Some(Value::Array(sessions)) = view.get_mut("sessions") {
         let drop = sessions.len().saturating_sub(SNAPSHOT_SESSION_CAP);
@@ -397,9 +404,7 @@ fn render_one(
         let node =
             backlog_model::node(inputs, id).ok_or_else(|| format!("node read failed for {id}"))?;
         let plan_path = node.plan_path.clone();
-        let mut view =
-            serde_json::to_value(node).map_err(|e| format!("node serialization failed: {e}"))?;
-        cap_sessions(&mut view);
+        let mut view = capped_view(node)?;
         if let (Some(vault), Some(plan)) = (vault, plan_path.as_deref()) {
             let cfg = crate::digest_overlay::ObsidianCfg {
                 enabled: true,
@@ -1163,11 +1168,12 @@ mod tests {
         let mut view =
             json!({"sessions": (0..9).map(|i| json!({"session_id": i})).collect::<Vec<_>>()});
         cap_sessions(&mut view);
-        let kept: Vec<i64> = view["sessions"]
-            .as_array()
+        let kept: Vec<i64> = view
+            .get("sessions")
+            .and_then(Value::as_array)
             .unwrap()
             .iter()
-            .map(|s| s["session_id"].as_i64().unwrap())
+            .filter_map(|s| s.get("session_id").and_then(Value::as_i64))
             .collect();
         assert_eq!(kept, vec![4, 5, 6, 7, 8]);
     }
