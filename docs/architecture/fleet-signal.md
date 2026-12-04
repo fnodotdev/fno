@@ -44,7 +44,7 @@ A registry row can be served as `orphaned` or `harness_error`, quiet for an hour
 
 ## Stale nodes
 
-Before advance spends a worker on a bug node, it reads the node's freshness verdict. A node over 7 days old whose cited paths a merged PR changed, with no encounter or refusal after that PR, is closed with the PR named as the reason. The dispatch skips it with reason `stale-before-dispatch` and the next tick picks another node. A refusal-fold node reads its recurrence from the correction journal, and an unreadable journal keeps the worker. `fno backlog reopen` reverses a close, and the reopened node is dispatched because the condition already spoke for it. The proposal's second leg, a probe that passes, is not built: a node carries no probe.
+Before advance spends a worker on a bug node, it reads the node's freshness verdict. The node must be over 7 days old. A merged PR must have changed its cited paths. Nothing may have recurred since, as an encounter or a refusal. Then it closes with the PR named as the reason. The dispatch skips it with reason `stale-before-dispatch` and the next tick picks another node. A refusal-fold node reads its recurrence from the correction journal, and an unreadable journal keeps the worker. `fno backlog reopen` reverses a close, and the reopened node is dispatched because the condition already spoke for it. The proposal's second leg, a probe that passes, is not built: a node carries no probe.
 
 ## The store
 
