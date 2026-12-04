@@ -1307,11 +1307,11 @@ impl Scanner {
         if seq.len() <= want.len() {
             return want.starts_with(seq).then_some(false);
         }
-        let tail = seq.strip_prefix(want)?;
-        match tail {
-            b"u" | b":1u" => Some(true),
+        match seq.strip_prefix(want)? {
             b":" | b":1" => Some(false),
-            _ => None,
+            _ => decode_csi_u(seq)
+                .filter(|k| k.mods == 5 && k.event == 1)
+                .map(|_| true),
         }
     }
 
@@ -1331,6 +1331,37 @@ impl Scanner {
             ..Scanner::default()
         }
     }
+}
+
+/// One key in the kitty keyboard protocol's CSI-u spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CsiUKey {
+    /// The unicode codepoint (`ESC[27u` is Esc, `ESC[98;5u` is `b` with Ctrl).
+    pub code: u32,
+    /// The modifier parameter as sent: 1 is none, 5 is Ctrl, 3 is Alt.
+    pub mods: u32,
+    /// 1 press (the default), 2 repeat, 3 release.
+    pub event: u32,
+}
+
+/// Decode a complete `ESC [ code [; mods [: event]] u` sequence, the form a host
+/// terminal sends once a focused pane turned the protocol on. Any other bytes
+/// decode to `None`.
+pub fn decode_csi_u(seq: &[u8]) -> Option<CsiUKey> {
+    let body = seq.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
+    let body = std::str::from_utf8(body).ok()?;
+    let (code, rest) = body.split_once(';').unwrap_or((body, ""));
+    let (mods, event) = rest.split_once(':').unwrap_or((rest, ""));
+    let num = |t: &str, default: u32| match t {
+        "" => Some(default),
+        t if t.bytes().all(|c| c.is_ascii_digit()) => t.parse().ok(),
+        _ => None,
+    };
+    Some(CsiUKey {
+        code: num(code, 0).filter(|c| *c != 0)?,
+        mods: num(mods, 1)?,
+        event: num(event, 1)?,
+    })
 }
 
 fn flush(plain: &mut Vec<u8>, out: &mut Vec<Event>) {
@@ -3402,6 +3433,28 @@ mod tests {
         assert_eq!(
             sc.scan(b"\x1b[99;5u", t),
             vec![Event::Forward(b"\x1b[99;5u".to_vec())]
+        );
+    }
+
+    #[test]
+    fn csi_u_keys_decode_and_esc_reaches_the_pane_whole() {
+        let key = |code, mods, event| Some(CsiUKey { code, mods, event });
+        assert_eq!(decode_csi_u(b"\x1b[98;5u"), key(98, 5, 1));
+        assert_eq!(decode_csi_u(b"\x1b[98;5:3u"), key(98, 5, 3));
+        assert_eq!(decode_csi_u(b"\x1b[27u"), key(27, 1, 1));
+        assert_eq!(decode_csi_u(b"\x1b[1;7D"), None);
+        let mut sc = Scanner::default();
+        let t = Instant::now();
+        // Esc in the protocol's spelling is no chord: the pane that asked for
+        // the protocol gets it verbatim, also when split across reads.
+        assert_eq!(
+            sc.scan(b"\x1b[27u", t),
+            vec![Event::Forward(b"\x1b[27u".to_vec())]
+        );
+        assert!(sc.scan(b"\x1b[2", t).is_empty());
+        assert_eq!(
+            sc.scan(b"7u", t),
+            vec![Event::Forward(b"\x1b[27u".to_vec())]
         );
     }
 
