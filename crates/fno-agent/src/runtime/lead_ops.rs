@@ -1239,11 +1239,14 @@ pub fn run_escalate(args: &[String]) -> i32 {
         "",
         true,
     );
+    // The day rides the token: an unchanged stalled set pages once per UTC
+    // day, never once forever.
+    let now = crate::operator_notice::now_unix();
     let outcome = match send_escalation_notice(
         &crate::operator_notice::notify_signals_path(),
-        crate::operator_notice::now_unix(),
+        now,
         &marker,
-        &key,
+        &format!("{key}:{}", now / 86_400),
         &question,
         || {
             crate::operator_notice::notify_operator_confirmed(
