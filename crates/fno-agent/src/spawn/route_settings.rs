@@ -368,38 +368,25 @@ pub fn publish_for_row(recorded: &str, session_id: &str) -> Option<String> {
 /// worker's identity env. The claude daemon forks the session with its own
 /// env, so a variable set on the spawning process never arrives; the
 /// settings `env` block does. `base` is the file the spawn already owns
-/// (route, caller, or scrub floor) and keeps every key it has; `None` writes a
-/// file holding only `extra`. The result is content-addressed beside the
-/// route files, so a second `--settings` never replaces the route's.
-pub fn with_env(
-    base: Option<&Path>,
-    extra: &[(&str, &str)],
-    cwd: &Path,
-) -> std::io::Result<PathBuf> {
-    let mut env = Map::new();
-    let mut doc = match base {
-        Some(path) => {
-            let bytes = std::fs::read(path)?;
-            match serde_json::from_slice::<Value>(&bytes) {
-                Ok(Value::Object(doc)) => doc,
-                _ => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("{}: not a settings object", path.display()),
-                    ))
-                }
-            }
+/// (route, caller, or scrub floor) and keeps every key it has. The result is
+/// content-addressed beside the route files, so a second `--settings` never
+/// replaces the route's.
+pub fn with_env(base: &Path, extra: &[(&str, &str)], cwd: &Path) -> std::io::Result<PathBuf> {
+    let mut doc = match serde_json::from_slice::<Value>(&std::fs::read(base)?) {
+        Ok(Value::Object(doc)) => doc,
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}: not a settings object", base.display()),
+            ))
         }
-        None => Map::new(),
     };
-    if let Some(Value::Object(have)) = doc.remove("env") {
-        env = have;
-    }
+    let mut env = match doc.remove("env") {
+        Some(Value::Object(have)) => have,
+        _ => Map::new(),
+    };
     for (key, value) in extra {
         env.insert((*key).to_string(), Value::String((*value).to_string()));
-    }
-    if base.is_none() {
-        doc.insert("autoMemoryEnabled".to_string(), Value::Bool(false));
     }
     doc.insert("env".to_string(), Value::Object(env));
     let payload = serde_json::to_vec(&Value::Object(doc))?;

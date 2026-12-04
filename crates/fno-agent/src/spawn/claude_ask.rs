@@ -1711,8 +1711,8 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
     pairs
 }
 
-/// Fold the identity pairs into the argv's one `--settings` file, or add the
-/// flag when the argv has none. A write failure warns and the spawn goes on:
+/// Fold the identity pairs into the argv's one `--settings` file. A write
+/// failure warns and the spawn goes on:
 /// the worker then falls back to the registry rungs, as before.
 fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
     let pairs = worker_identity_env(name);
@@ -1720,17 +1720,17 @@ fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
         return;
     }
     let extra: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let slot = argv.iter().position(|t| t == "--settings");
-    let base = slot.and_then(|i| argv.get(i + 1)).map(PathBuf::from);
-    match crate::route_settings::with_env(base.as_deref(), &extra, cwd) {
-        Ok(path) => {
-            let path = path.to_string_lossy().into_owned();
-            if let Some(value) = slot.and_then(|i| argv.get_mut(i + 1)) {
-                *value = path;
-            } else if slot.is_none() {
-                argv.splice(4..4, ["--settings".to_string(), path]);
-            }
-        }
+    // A routed overlay with no settings slot stays slotless: its argv is
+    // pinned, and no production worker takes that branch.
+    let Some(value) = argv
+        .iter()
+        .position(|t| t == "--settings")
+        .and_then(|i| argv.get_mut(i + 1))
+    else {
+        return;
+    };
+    match crate::route_settings::with_env(Path::new(value.as_str()), &extra, cwd) {
+        Ok(path) => *value = path.to_string_lossy().into_owned(),
         Err(e) => eprintln!(
             "fno: could not carry the worker identity into the bg settings file \
              (the daemon fork drops the process env): {e}"

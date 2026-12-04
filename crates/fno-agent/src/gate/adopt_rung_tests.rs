@@ -209,8 +209,10 @@ fn a_bg_worker_adopts_its_handover_from_the_settings_env_alone() {
     std::env::set_var("FNO_STATE_DIR", home.path());
     let holder = "spawn-handover:t-bg-worker";
 
+    let base = home.path().join("floor.json");
+    std::fs::write(&base, r#"{"env":{}}"#).unwrap();
     let settings = crate::route_settings::with_env(
-        None,
+        &base,
         &[
             ("FNO_WORKER_NAME", "t-bg-worker"),
             ("FNO_NODE_CLAIM_HOLDER", holder),

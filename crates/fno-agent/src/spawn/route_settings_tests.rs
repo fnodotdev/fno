@@ -323,7 +323,7 @@ fn worker_identity_joins_the_base_file_without_dropping_its_keys() {
         ("FNO_WORKER_NAME", "t-w1"),
         ("FNO_NODE_CLAIM_HOLDER", "h-1"),
     ];
-    let path = with_env(Some(Path::new(&base)), &extra, root.path()).unwrap();
+    let path = with_env(Path::new(&base), &extra, root.path()).unwrap();
     let doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(doc.pointer("/env/ANTHROPIC_MODEL"), Some(&json!("m-1")));
     assert_eq!(doc.pointer("/env/FNO_WORKER_NAME"), Some(&json!("t-w1")));
@@ -333,11 +333,7 @@ fn worker_identity_joins_the_base_file_without_dropping_its_keys() {
     );
     assert_eq!(
         path,
-        with_env(Some(Path::new(&base)), &extra, root.path()).unwrap()
+        with_env(Path::new(&base), &extra, root.path()).unwrap()
     );
-    let bare = with_env(None, &extra, root.path()).unwrap();
-    let doc: Value = serde_json::from_slice(&std::fs::read(&bare).unwrap()).unwrap();
-    assert_eq!(doc.pointer("/env/FNO_WORKER_NAME"), Some(&json!("t-w1")));
-    assert_eq!(doc.pointer("/autoMemoryEnabled"), Some(&json!(false)));
     state_restore(saved);
 }
