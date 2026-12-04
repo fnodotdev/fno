@@ -530,9 +530,9 @@ fn paired_code_refs(body: &str, own_slug: &str) -> Vec<(String, u64)> {
 
 /// The code branches a body names, as `(owner/repo, branch)`: a docs PR that
 /// cites its code only by branch ("from fnodotdev/fno branch
-/// feature/x-259c-..."). A `feature/` token pairs with the nearest
-/// `owner/repo` token before it on the same line. A line with no such repo
-/// names no pair, because the head filter needs an owner. A `Docs:` line is
+/// feature/fleet-signal-week"). A `feature/` token counts only in the shape
+/// `owner/repo branch feature/...`, because the head filter needs an owner
+/// and a looser read would take a file path for one. A `Docs:` line is
 /// skipped, as in `paired_code_refs`.
 fn paired_code_branches(body: &str, own_slug: &str) -> Vec<(String, String)> {
     let own = own_slug.to_lowercase();
@@ -546,22 +546,29 @@ fn paired_code_branches(body: &str, own_slug: &str) -> Vec<(String, String)> {
         {
             continue;
         }
-        let mut repo: Option<String> = None;
-        for token in line.split_whitespace() {
-            let t = token.trim_matches(|c: char| {
-                matches!(
-                    c,
-                    '`' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.' | '"' | '\''
-                )
-            });
-            if t.starts_with("feature/") && t.len() > "feature/".len() && t.chars().all(word) {
-                if let Some(slug) = repo.clone().filter(|s| *s != own) {
-                    if !out.contains(&(slug.clone(), t.to_string())) {
-                        out.push((slug, t.to_string()));
-                    }
+        let tokens: Vec<&str> = line
+            .split_whitespace()
+            .map(|token| {
+                token.trim_matches(|c: char| {
+                    matches!(
+                        c,
+                        '`' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.' | '"' | '\''
+                    )
+                })
+            })
+            .collect();
+        for w in tokens.windows(3) {
+            let [repo, kw, branch] = [w[0], w[1], w[2]];
+            let repo_shaped = repo.matches('/').count() == 1 && repo.chars().all(word);
+            let branch_shaped = branch.starts_with("feature/")
+                && branch.len() > "feature/".len()
+                && branch.chars().all(word);
+            let slug = repo.to_lowercase();
+            if kw.eq_ignore_ascii_case("branch") && repo_shaped && branch_shaped && slug != own {
+                let pair = (slug, branch.to_string());
+                if !out.contains(&pair) {
+                    out.push(pair);
                 }
-            } else if t.matches('/').count() == 1 && t.chars().all(word) {
-                repo = Some(t.to_lowercase());
             }
         }
     }

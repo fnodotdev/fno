@@ -328,7 +328,8 @@ fn paired_code_pr_holds_the_docs_pr() {
     branch_only_body_pairs_by_branch();
 }
 
-/// The fno-web#370 specimen: a body that names only the code repo's branch.
+/// A body that names only the code repo's branch, the shape a docs PR in the
+/// docs repo used.
 /// The branch pairs through one read, the PR leaves the open set while the
 /// code PR stands, and returns once it merges or never opened. A branch
 /// without a repo, a non-`feature/` token and the own repo pair nothing.
@@ -342,6 +343,10 @@ fn branch_only_body_pairs_by_branch() {
         )]
     );
     assert!(paired_code_branches("branch feature/x-1", "o/docs").is_empty());
+    assert!(
+        paired_code_branches("Edits docs/page.mdx for feature/x-1", "o/docs").is_empty(),
+        "a file path is not a repo"
+    );
     assert!(paired_code_branches("o/code branch main", "o/docs").is_empty());
     assert!(paired_code_branches("o/docs branch feature/x-1", "o/docs").is_empty());
     assert!(paired_code_branches("Docs: o/code feature/x-1", "o/docs").is_empty());
