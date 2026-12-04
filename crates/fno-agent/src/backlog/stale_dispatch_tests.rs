@@ -46,6 +46,24 @@ fn closes_only_an_old_bug_a_named_pr_changed_with_measured_quiet() {
     assert!(evidence(&node("feature", 8), &changed(3), NOW, quiet).is_none());
 }
 
+/// A probe closes only a bug node, and only on exit 0. A blank probe, a
+/// failing probe and a non-bug node keep the worker.
+#[test]
+fn a_probe_counts_only_on_a_bug_node_and_a_clean_exit() {
+    let with = |kind: &str, probe: &str| Row {
+        probe: Some(probe.into()),
+        ..node(kind, 0)
+    };
+    let here = Path::new(".");
+    let bug = with("bug", "true");
+    assert_eq!(probe_of(&bug), Some("true"));
+    assert!(probe_passes("true", here));
+    assert!(!probe_passes("false", here));
+    assert!(!probe_passes("exit 3", here));
+    assert_eq!(probe_of(&with("bug", "  ")), None);
+    assert_eq!(probe_of(&with("feature", "true")), None);
+}
+
 /// A plain bug node has no measured recurrence, so a quiet encounter list
 /// never reads as a fixed bug.
 #[test]

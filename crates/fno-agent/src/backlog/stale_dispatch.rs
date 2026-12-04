@@ -1,7 +1,9 @@
 //! The node-stale-before-dispatch condition: a bug node older than seven
 //! days whose cited paths a merged PR changed, with no recurrence since that
 //! PR, closes with the PR as its evidence before a worker is spent on it.
-//! The read is the freshness verdict advance never consulted before.
+//! The read is the freshness verdict advance never consulted before. A bug
+//! node may instead declare a `probe`, a shell command that exits 0 once the
+//! bug is gone; a passing probe closes it with no age or PR needed.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,6 +14,9 @@ pub const MIN_AGE_S: i64 = 7 * 86_400;
 
 /// A PR merged more recently than this has had no time to recur.
 pub const QUIET_S: i64 = 2 * 86_400;
+
+/// A probe running longer than this counts as failing.
+const PROBE_TIMEOUT_S: u64 = 60;
 
 /// The node fields this condition reads, parsed once from the graph row.
 #[derive(Deserialize, Default)]
@@ -24,6 +29,8 @@ pub struct Row {
     origin_evidence: Option<String>,
     #[serde(default)]
     encounters: Vec<Encounter>,
+    #[serde(default)]
+    probe: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +79,23 @@ fn old_bug(row: &Row, now_s: i64) -> bool {
     row.r#type == "bug" && ts_s(&row.created_at).is_some_and(|c| now_s - c >= MIN_AGE_S)
 }
 
+/// The declared probe of a bug node, blank counting as none.
+fn probe_of(row: &Row) -> Option<&str> {
+    row.probe
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && row.r#type == "bug")
+}
+
+/// Run the probe in the node's checkout. Only a clean exit 0 passes: a
+/// spawn failure, a nonzero exit and a timeout all keep the worker.
+fn probe_passes(probe: &str, repo: &Path) -> bool {
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c").arg(probe).current_dir(repo);
+    crate::bounded_cmd::output_with_timeout_result(cmd, PROBE_TIMEOUT_S)
+        .is_ok_and(|o| o.status.success())
+}
+
 /// The evidence line when dispatch should close `row` instead of spending a
 /// worker, else None. `verdict` is `freshness::premise_verdict` for the row.
 /// `recurred` reads the node's recurrence since the named PR merged, and a
@@ -97,10 +121,15 @@ pub fn evidence(
 pub fn stale_evidence(node_id: &str, cwd: Option<&str>, now_s: i64) -> Option<String> {
     let raw = read_row(node_id, cwd)?;
     let row: Row = serde_json::from_value(raw.clone()).ok()?;
+    let repo = Path::new(cwd.unwrap_or("."));
+    if let Some(probe) = probe_of(&row) {
+        if probe_passes(probe, repo) {
+            return Some(format!("probe passed: {probe}"));
+        }
+    }
     if !old_bug(&row, now_s) {
         return None;
     }
-    let repo = Path::new(cwd.unwrap_or("."));
     let verdict: Verdict =
         serde_json::from_value(super::freshness::premise_verdict(repo, node_id, &raw)).ok()?;
     evidence(&row, &verdict, now_s, |since| recurred(&row, since))

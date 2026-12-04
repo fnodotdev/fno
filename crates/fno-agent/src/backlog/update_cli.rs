@@ -81,6 +81,8 @@ struct UpdateArgs {
     audience: Option<String>,
     why: Option<String>,
     done_means: Option<String>,
+    /// A shell command a bug node declares: exit 0 means the bug is gone.
+    probe: Option<String>,
     job: Option<String>,
     repo: Option<String>,
     add_pr: Option<String>,
@@ -117,6 +119,7 @@ impl UpdateArgs {
             audience: None,
             why: None,
             done_means: None,
+            probe: None,
             job: None,
             task_id: String::new(),
             help: false,
@@ -442,6 +445,7 @@ fn lower_op(
         ("audience", update_ops::Op::Set) => a.audience = Some(value),
         ("why", update_ops::Op::Set) => a.why = Some(value),
         ("done_means", update_ops::Op::Set) => a.done_means = Some(value),
+        ("probe", update_ops::Op::Set) => a.probe = Some(value),
         ("job", update_ops::Op::Set) => a.job = Some(value),
         _ => {} // check() refused every field outside OP_FIELDS at parse
     }
@@ -1753,7 +1757,11 @@ fn apply_mutators(
             obj.insert("audience".into(), json!(v));
         }
     }
-    for (field, slot) in [("why", &args.why), ("done_means", &args.done_means)] {
+    for (field, slot) in [
+        ("why", &args.why),
+        ("done_means", &args.done_means),
+        ("probe", &args.probe),
+    ] {
         // A scope change consumes the why= value as the history entry's
         // reason; it never also rewrites the node's goal, which the change
         // did not touch.
