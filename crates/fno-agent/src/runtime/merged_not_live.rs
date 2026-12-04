@@ -67,6 +67,13 @@ fn install_and_restart(cwd: &Path) -> Result<bool, String> {
             out.status.code()
         ));
     }
+    let still_stale = crate::install_drift::reading(cwd)
+        .is_ok_and(|v| crate::install_drift::parse_drift(&v).status.as_deref() == Some("stale"));
+    if still_stale {
+        return Err(
+            "fno doctor update exited 0 but the deployed build still trails the source".to_string(),
+        );
+    }
     if !crate::autonomy_policy::restart_allowed(cwd) {
         return Ok(false);
     }
