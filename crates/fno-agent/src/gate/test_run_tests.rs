@@ -32,7 +32,7 @@ fn compile_subcommand_parse_covers_the_shapes_workers_type() {
         Some("build")
     );
     assert_eq!(compile_subcommand_of("cargo build --tests"), Some("build"));
-    // Out-of-scope commands stay admitted.
+    // A test compile refuses with the build; out-of-scope commands stay admitted.
     assert_eq!(
         compile_subcommand_of("cargo test -p fno-agent"),
         Some("test")

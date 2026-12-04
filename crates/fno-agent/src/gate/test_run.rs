@@ -245,12 +245,12 @@ fn refuses_frozen_build(worktree: &Path) -> bool {
 }
 
 /// The compile-door refusal (law D3323): an agent session's cargo build,
-/// check or clippy refuses like its cargo test. CI builds the pushed head;
+/// check, clippy or test refuses before rustc starts. CI builds the pushed head;
 /// the fleet incidents this closes measured 67 rust processes at once across
 /// seven worktrees. A human-typed call is never refused (D1746), and `fno
 /// doctor update`'s install build is the user's fno loading (law
-/// d-829648bb). A live `test:priority` grant lifts the test refusal only:
-/// it grants tests, not compiles. The declared why covers the shot build
+/// d-829648bb). A live `test:priority` grant lifts the refusal for `cargo
+/// test` only: it grants tests, not builds. The declared why covers the shot build
 /// only: a declared check or clippy refuses like an undeclared one, and the
 /// refusal names the CI log read.
 const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check, clippy and test refuse here, before rustc starts. CI builds and tests the pushed head: commit, push with `fno do pr push`; read a failed CI job's logs with `gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/<id>/logs`. Only the shot build declares itself (mux shots, a bug repro): `FNO_BUILD_WHY=\"<why>\" cargo build` runs, journalled; check and clippy admit under no why.";
