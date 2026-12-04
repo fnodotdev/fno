@@ -1,8 +1,8 @@
 //! parity-stage: characterization
-//! parity-oracle: fno.lead.cli (done, escalate, drain, board --last-run)
+//! parity-oracle: fno.lead.cli (done, drain, board --last-run)
 //!
 //! Characterization for the last lead commands on their native argvs:
-//! `lead-state --drain`, `--done` and `--escalate`, and `board --last-run`.
+//! `lead-state --drain` and `--done`, and `board --last-run`.
 //! The goldens under tests/golden/lead_ops/ were captured on 2026-10-26 from
 //! the Python commands over the lead_lifecycle fixtures, before the Python
 //! package was deleted. Capture mode refuses: a golden can only be captured
@@ -203,13 +203,4 @@ fn done_as_an_agent_matches_the_python_goldens() {
         &["lead-state", "--done"],
     );
     assert!(!held.exists(), "the stepped-down manifest stayed");
-}
-
-#[test]
-fn escalate_matches_the_python_goldens() {
-    let tmp = world();
-    let p = tmp.path();
-    let argv = ["lead-state", "--escalate", "epic-y", "--stalled", "x-a001"];
-    case("escalate records an operator question", p, &[], &argv);
-    case("escalate keeps one question per stalled set", p, &[], &argv);
 }

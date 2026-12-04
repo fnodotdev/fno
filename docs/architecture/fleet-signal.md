@@ -12,6 +12,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `lane-headroom-low` | `lane-headroom-low:<provider>:<reset epoch>` | never, for one reset | the window resets |
 | `session-zombie` | `session-zombie:<row label>` | never, for one row | the row retires |
 | `node-stale-before-dispatch` | `node-stale-before-dispatch:<node>` | never, for one node | the node closes |
+| `ask-not-surfaced` | `ask-not-surfaced:<question id>` | never, for one state | the index holds the row, or the asker files it again complete |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
@@ -45,6 +46,10 @@ A registry row can be served as `orphaned` or `harness_error`, quiet for an hour
 ## Stale nodes
 
 Before advance spends a worker on a bug node, it reads the node's freshness verdict. The node must be over 7 days old. A merged PR must have changed its cited paths, at least 2 days ago. The node's refusal must not have recurred in the correction journal since that PR. Then it closes with the PR named as the reason. The dispatch skips it with reason `stale-before-dispatch` and the next tick picks another node. Only a refusal-fold node has a recurrence the fleet measures. Any other bug node, and an unreadable journal, keeps the worker. A refused close also keeps the worker, and the condition does not retry. `fno backlog reopen` reverses a close, and the reopened node is dispatched because the condition already spoke for it. The proposal's second leg, a probe that passes, is not built: a node carries no probe.
+
+## Ask not surfaced
+
+The ask door writes the project journal, then the machine index, and the board reads the index only. An index write that fails leaves an open ask in the journal with no board row. Every 60 seconds the daemon reads each graph-named project journal. It writes the index row for an open ask older than 5 minutes, through the fold `fno inbox outstanding reindex` runs. It writes only a complete question, one the board never prints as `missing:`. The asker gets one wake either way. The wake says the ask is on the board, or names what the ask lacks and asks for a complete refile. An incomplete ask never reaches the board.
 
 ## The store
 

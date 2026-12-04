@@ -785,7 +785,7 @@ fn run_reindex(args: &[String]) -> i32 {
         .iter()
         .map(|root| crate::outstanding::project_log(root, "events.jsonl"))
         .collect();
-    match reindex_fold(&index, &journals) {
+    match reindex_fold(&index, &journals, &mut |_| true) {
         Ok((added, already, total)) => println!(
             "{} event(s) added; {} already indexed; {} total",
             added, already, total
@@ -803,9 +803,10 @@ fn run_reindex(args: &[String]) -> i32 {
 /// project journals degrade to zero rows; the machine index is the one store
 /// a failed read refuses, because reporting an unreadable index as an empty
 /// one would tell the operator the fold is current when it never ran.
-fn reindex_fold(
+pub(crate) fn reindex_fold(
     index: &std::path::Path,
     journals: &[PathBuf],
+    admit: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(usize, usize, usize), String> {
     let query = crate::event_store::EventQuery::of_types(&[
         "operator_question",
@@ -847,6 +848,9 @@ fn reindex_fold(
                 if preexisting.contains(&identity) {
                     already.insert(identity);
                 }
+                continue;
+            }
+            if !admit(line) {
                 continue;
             }
             if crate::event_store::append_envelope(index, line, None).is_err() {
