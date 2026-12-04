@@ -405,11 +405,16 @@ fn mail_discipline_settled_stale_and_per_warning_dedupe() {
         node: Some("n-3".to_string()),
         cause: "cause three".to_string(),
     };
-    let mut sent = BTreeMap::new();
-    sent.insert(
-        warning_fingerprint(&a),
-        serde_json::json!({"scope": "s", "ts": now}),
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = crate::signal::Store::at(store_dir.path());
+    store.record(
+        &crate::signal::condition(crate::signal::NOTICE_ROUTE, store_dir.path()),
+        &[warning_fingerprint(&a)],
+        "",
+        "s",
+        now,
     );
+    let sent = store.read();
     let repartitioned = OwnerGroup {
         owner: crate::owner_ladder::Owner {
             rung: crate::owner_ladder::Rung::User,
@@ -528,7 +533,7 @@ fn durable_receipt_records_and_reads_delivered() {
         },
         warnings: warnings.clone(),
     };
-    let unsent = unsent_of(&group, &BTreeMap::new(), now);
+    let unsent = unsent_of(&group, &crate::signal::Snapshot::default(), now);
     assert_eq!(unsent.len(), 2);
     assert!(
         mail_owner("sid-under-test", &group, &unsent, now, &mut durable_runner),
