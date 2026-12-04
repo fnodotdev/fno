@@ -13,10 +13,33 @@ fn an_answered_ask_reads_as_an_override_once() {
     );
     entries.insert("old".to_string(), json!({"guards": ["x"], "expires": 10}));
     save(&path, &entries);
-    assert_eq!(take_overrides(&path, 1_000, "k"), vec!["test-run guard"]);
-    assert!(take_overrides(&path, 1_000, "k").is_empty(), "spent once");
-    assert!(take_overrides(&path, 1_000, "old").is_empty(), "expired");
-    assert!(take_overrides(&path, 1_000, "none").is_empty());
+    let ask = take_overrides(&path, 1_000, "k").unwrap();
+    assert_eq!(ask.guards, vec!["test-run guard"]);
+    assert!(take_overrides(&path, 1_000, "k").is_none(), "spent once");
+    assert!(take_overrides(&path, 1_000, "old").is_none(), "expired");
+    assert!(take_overrides(&path, 1_000, "none").is_none());
+}
+
+/// The approved call's post payload may carry another cwd than the pre one
+/// (a `cd` in the command): the ask still resolves, and the row lands at the
+/// ask's own cwd.
+#[test]
+fn an_ask_survives_a_cwd_change_between_pre_and_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let pre = json!({"tool_name": "Bash", "cwd": "/a", "session_id": "s", "tool_input": {"command": "x  y"}});
+    let post = json!({"tool_name": "Bash", "cwd": "/b", "session_id": "s", "tool_input": {"command": "x y"}});
+    let (_, session, command) = parts(&post).unwrap();
+    let path = dir.path().join("s.json");
+    let (cwd, _, pre_command) = parts(&pre).unwrap();
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        ask_key(&pre_command),
+        json!({"guards": ["g"], "cwd": cwd.to_string_lossy(), "expires": 2_000}),
+    );
+    save(&path, &entries);
+    assert_eq!(session, "s");
+    let ask = take_overrides(&path, 1_000, &ask_key(&command)).unwrap();
+    assert_eq!(ask.cwd, "/a");
 }
 
 #[test]
