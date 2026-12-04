@@ -141,7 +141,7 @@ crossing	crates/fno/src/ui/client/update_menu.rs	let mut command = crate::proces
 crossing	crates/fno/src/ui/client/update_menu.rs	let err = std::process::Command::new(crate::server::fno_bin())
 crossing	crates/fno/src/ui/connections_view.rs	let mut command = crate::process_admission::tokio_command(fno_bin());
 crossing	crates/fno/src/ui/connections_view.rs	let mut cmd = crate::process_admission::tokio_command(fno_bin());
-crossing	crates/fno/src/ui/decisions_overlay.rs	let output = std::process::Command::new(crate::server::fno_bin())
+crossing	crates/fno/src/ui/decisions_overlay.rs	crate::process_admission::std_command(crate::server::fno_bin()).args([
 crossing	crates/fno/src/ui/decisions_table.rs	let status = std::process::Command::new(crate::server::fno_bin())
 crossing	crates/fno/src/ui/feed_overlay.rs	let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
 crossing	crates/fno/src/ui/needs_overlay.rs	let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
