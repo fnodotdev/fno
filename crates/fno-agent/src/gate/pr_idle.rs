@@ -4,8 +4,8 @@
 //! Each pass lists every open PR of every registry repo. It skips drafts,
 //! PRs whose body names a merge hold, and PRs whose body names a code PR in
 //! another repo that is still open (a docs PR merges after its code). When
-//! that code PR merges or closes, the docs PR clocks from zero. It reads each other PR through
-//! the status door, so a read rides the shared status cache and the account
+//! that code PR merges or closes, the docs PR clocks from zero. It reads
+//! each other PR through the status door, so a read rides the shared status cache and the account
 //! poller instead of new GitHub calls. For each PR the status door would
 //! clock, the pass also reads its issue-comment thread through the etag
 //! door (a 304 still costs the request; the door saves the body) and
@@ -521,8 +521,9 @@ fn paired_code_refs(body: &str, own_slug: &str) -> Vec<(String, u64)> {
 }
 
 /// Whether a named code PR still stands: its state reads `open`. A merged or
-/// closed PR frees the docs PR. A PR the read cannot reach counts as open,
-/// the quiet direction this arm takes on any read it cannot make.
+/// closed PR frees the docs PR, and so does a 404 (an issue number, or a
+/// deleted PR). Any other failed read counts as open, the quiet direction
+/// this arm takes on a read it cannot make.
 fn pair_is_open(root: &Path, slug: &str, pr: u64) -> bool {
     let path = format!("repos/{slug}/pulls/{pr}");
     match crate::pr_push::gh_api_pages_conditional("gh", root, &path) {
@@ -531,7 +532,8 @@ fn pair_is_open(root: &Path, slug: &str, pr: u64) -> bool {
             .and_then(|row| row.get("state"))
             .and_then(Value::as_str)
             .is_none_or(|state| state == "open"),
-        Err(_) => true,
+        // A 404 names an issue or a deleted PR: no code is coming.
+        Err(e) => !(e.contains("404") || e.contains("Not Found")),
     }
 }
 
