@@ -82,16 +82,17 @@ fn install_and_restart(cwd: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn pass(cwd: &Path, now: i64) {
+/// One pass: how many conditions it acted on, and why it did nothing.
+fn pass(cwd: &Path, now: i64) -> (u64, Option<&'static str>) {
     let Ok(reading) = crate::install_drift::reading(cwd) else {
-        return;
+        return (0, Some("unreadable"));
     };
     let drift = crate::install_drift::parse_drift(&reading);
     if drift.status.as_deref() != Some("stale") {
-        return;
+        return (0, Some("fresh"));
     }
     let (Some(source), Some(store)) = (drift.source_rev.clone(), Store::from_env()) else {
-        return;
+        return (0, Some("no_store"));
     };
     let cond = signal::condition(MERGED_NOT_LIVE, cwd);
     let key = format!("merged-not-live:{source}");
@@ -107,7 +108,7 @@ fn pass(cwd: &Path, now: i64) {
         )
     };
     match decide(age, published) {
-        Step::Wait => {}
+        Step::Wait => return (0, Some("waiting")),
         Step::Open => store.record(&cond, &[key], OPEN, OWNER, now),
         Step::Install => match install_and_restart(cwd) {
             Ok(restarted) => {
@@ -137,6 +138,7 @@ fn pass(cwd: &Path, now: i64) {
             }
         },
     }
+    (1, None)
 }
 
 pub struct Arm {
@@ -163,7 +165,7 @@ impl Drop for InFlight {
     }
 }
 
-pub fn maybe_tick(arm: &Arm, _home: crate::paths::AgentsHome) {
+pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     {
         let mut last = arm.last_tick.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(MERGED_NOT_LIVE_INTERVAL_S))
@@ -180,7 +182,21 @@ pub fn maybe_tick(arm: &Arm, _home: crate::paths::AgentsHome) {
     let cwd = arm.config_cwd.clone();
     std::thread::spawn(move || {
         let _gate = InFlight(flag);
-        pass(&cwd, signal::now_epoch());
+        let (acted, skip) = pass(&cwd, signal::now_epoch());
+        let _ = home.ensure_root();
+        let journal = crate::loop_runtime::Journal::new_raw(
+            home.events_jsonl(),
+            crate::daemon::global_events_path(&home),
+        );
+        crate::tick_ledger::emit_tick(
+            &journal,
+            "merged_not_live",
+            crate::tick_ledger::SCHED_DAEMON,
+            acted,
+            skip,
+            None,
+            MERGED_NOT_LIVE_INTERVAL_S,
+        );
     });
 }
 
