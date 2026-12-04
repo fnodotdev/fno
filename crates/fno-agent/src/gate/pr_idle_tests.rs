@@ -237,22 +237,26 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
 fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
     let row = |number: u64, draft: bool, body: Option<&str>| json!({"number": number, "draft": draft, "body": body});
     let listing = |body: &str| {
-        open_prs(vec![
-            row(7, false, Some("A plain change.")),
-            row(8, false, Some(body)),
-            row(
-                9,
-                false,
-                Some("Docs only. Do not merge this PR before that code merges."),
-            ),
-            row(10, true, Some("A draft.")),
-            row(
-                11,
-                false,
-                Some("A merge hold in the plan frontmatter blocks dispatch."),
-            ),
-            row(12, false, None),
-        ])
+        open_prs(
+            vec![
+                row(7, false, Some("A plain change.")),
+                row(8, false, Some(body)),
+                row(
+                    9,
+                    false,
+                    Some("Docs only. Do not merge this PR before that code merges."),
+                ),
+                row(10, true, Some("A draft.")),
+                row(
+                    11,
+                    false,
+                    Some("A merge hold in the plan frontmatter blocks dispatch."),
+                ),
+                row(12, false, None),
+            ],
+            "o/docs",
+            &mut |_, _| false,
+        )
     };
     let held_body = "## Merge hold\n\nThe merge waits for the release tag.";
     let skipped: HashSet<u64> = [7, 11, 12].into();
@@ -282,6 +286,39 @@ fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
         t0 + RERAISE_AFTER_MS,
         "the clock starts from zero"
     );
+    paired_code_pr_holds_the_docs_pr();
+}
+
+/// A docs PR whose body names an open code PR in another repo leaves the
+/// open set, and returns once that code PR merges or closes. The code PR's
+/// own `Docs:` line, a same-repo `#n` and a PR in the same repo name no
+/// pair.
+fn paired_code_pr_holds_the_docs_pr() {
+    let body = "Docs for o/code#543 and https://github.com/o/other/pull/9.\nDocs: o/docs#3\nSee #4 and docs#5.";
+    assert_eq!(
+        paired_code_refs(body, "o/docs"),
+        vec![("o/code".to_string(), 543), ("o/other".to_string(), 9)]
+    );
+    assert_eq!(
+        paired_code_refs("Pairs with `code#7`.", "O/docs"),
+        vec![("o/code".to_string(), 7)]
+    );
+    assert!(paired_code_refs("Docs: o/docs#3", "o/code").is_empty());
+    let pulls = || {
+        vec![
+            json!({"number": 1, "draft": false, "body": "Pairs with o/code#543"}),
+            json!({"number": 2, "draft": false, "body": "Docs: o/docs#1"}),
+        ]
+    };
+    let mut asked = Vec::new();
+    let waiting = open_prs(pulls(), "o/docs", &mut |slug, n| {
+        asked.push((slug.to_string(), n));
+        true
+    });
+    assert_eq!(waiting, HashSet::from([2]));
+    assert_eq!(asked, vec![("o/code".to_string(), 543)]);
+    let merged = open_prs(pulls(), "o/docs", &mut |_, _| false);
+    assert_eq!(merged, HashSet::from([1, 2]));
 }
 
 /// The comment sight end to end, three phases. Phase one: a live order
