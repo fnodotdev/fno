@@ -147,10 +147,8 @@ pub(super) async fn handle_stdin(
 /// Whether a whole read is one Esc press in the kitty keyboard encoding: a
 /// press or repeat of key 27 with no modifier. A release (`:3`) is no press.
 fn is_csi_u_esc(bytes: &[u8]) -> bool {
-    matches!(
-        bytes,
-        b"\x1b[27u" | b"\x1b[27;1u" | b"\x1b[27;1:1u" | b"\x1b[27;1:2u"
-    )
+    crate::keys::decode_csi_u(bytes)
+        .is_some_and(|k| k.code == 27 && k.mods == 1 && matches!(k.event, 1 | 2))
 }
 
 /// One of three control-flow outcomes of dispatching a prefix event: fall
