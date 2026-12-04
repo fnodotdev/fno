@@ -1469,7 +1469,14 @@ pub fn run_task(
                     started_wall,
                 )
             });
-            if task.prompt.is_some() && !persisted && !spawned && untouched_tree(dir, &grade_base) {
+            // A session that ran and exited non-zero left a transcript the
+            // next attempt's tool-budget grade would count, so it rebuilds.
+            if task.prompt.is_some()
+                && !persisted
+                && !spawned
+                && !trial_transcript_dir(dir).exists()
+                && untouched_tree(dir, &grade_base)
+            {
                 spare = Some((dir.clone(), grade_base.clone()));
             } else {
                 drop_trial_tree(repo_root, dir, golden, persisted);
