@@ -15,7 +15,9 @@
 //!
 //! Gates: on Linux the tests require an idle runner (`/proc/stat` admission,
 //! three consecutive 2-second readings under 10% CPU busy within 120s) and
-//! capture real execs through `strace -f -qq -e trace=execve`. On macOS the
+//! capture real execs through `strace -f --seccomp-bpf -qq -e trace=execve`
+//! (seccomp filtering keeps the tracer off every non-exec syscall, so the
+//! timed hook is not taxed per syscall). On macOS the
 //! same fixtures run WITHOUT idle admission, exec capture goes through a PATH
 //! shim directory (partial: it only sees PATH-mediated calls), and the
 //! budgets are reported but not enforced: `not gated: macOS run is advisory`.
@@ -481,8 +483,13 @@ fn sample_once(
 ) -> (f64, i32, String, String) {
     let start = Instant::now();
     let mut command = if let Some(trace) = trace {
+        // `--seccomp-bpf` makes the kernel filter every syscall but execve
+        // before strace sees it. Without it each syscall of the timed hook
+        // is ptrace-stopped twice, so a payload that makes thousands of
+        // stat calls (the 294-target large script) pays tracer time that
+        // grows with runner contention, which no spawn control prices.
         let mut c = Command::new("strace");
-        c.args(["-f", "-qq", "-e", "trace=execve", "-o"]);
+        c.args(["-f", "--seccomp-bpf", "-qq", "-e", "trace=execve", "-o"]);
         c.arg(trace);
         c.args(args);
         c
