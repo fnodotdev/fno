@@ -44,9 +44,10 @@ pub const NOTICE_ROUTE: &str = "notice-route";
 pub const PROVIDER_CAP: &str = "provider-cap";
 pub const LANE_HEADROOM_LOW: &str = "lane-headroom-low";
 pub const SESSION_ZOMBIE: &str = "session-zombie";
+pub const NODE_STALE_BEFORE_DISPATCH: &str = "node-stale-before-dispatch";
 
 /// The built-in table, one row per condition an arm reads.
-pub const TABLE: [Condition; 5] = [
+pub const TABLE: [Condition; 6] = [
     Condition {
         name: HELP,
         detect: "a <help> tag or RESULT: BLOCKED in a stopping turn",
@@ -102,6 +103,17 @@ pub const TABLE: [Condition; 5] = [
         remedy: "release the row's claims by holder lookup so the retire pass reaps it",
         receipt_s: 0,
         resolve: "the row retires",
+    },
+    Condition {
+        name: NODE_STALE_BEFORE_DISPATCH,
+        detect: "a bug node over 7 days old whose cited paths a merged PR changed, with no recurrence since",
+        key: "node-stale-before-dispatch:<node>",
+        respects: "a node with a live claim and a node whose recurrence cannot be read",
+        owner: "the dispatcher",
+        severity: "journal",
+        remedy: "close the node with the PR evidence and skip the worker",
+        receipt_s: 0,
+        resolve: "the node closes: reopening it is a new decision",
     },
 ];
 

@@ -308,6 +308,7 @@ pub(crate) fn premise_verdict_in(ctx: &PremiseCtx, node_id: &str, row: &Value) -
         .unwrap_or(i64::MAX);
     cites.sort();
     let mut changed: Vec<String> = Vec::new();
+    let mut latest_ts = 0;
     for path in &cites {
         let mut subjects: Vec<&str> = Vec::new();
         for fact in &ctx.stream {
@@ -318,6 +319,7 @@ pub(crate) fn premise_verdict_in(ctx: &PremiseCtx, node_id: &str, row: &Value) -
             }
             if fact.paths.iter().any(|p| p == path) {
                 subjects.push(&fact.subject);
+                latest_ts = latest_ts.max(fact.ts);
             }
         }
         if !subjects.is_empty() {
@@ -339,6 +341,7 @@ pub(crate) fn premise_verdict_in(ctx: &PremiseCtx, node_id: &str, row: &Value) -
     json!({
         "verdict": "changed",
         "evidence": format!("changed since {since}: {}", changed.join(", ")),
+        "latest_ts": latest_ts,
     })
 }
 

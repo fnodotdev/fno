@@ -1966,6 +1966,44 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
         return skip(&reason, Some(&node_id), None, None, None, None);
     }
 
+    // 4a. Stale before dispatch. A bug node a merged PR already fixed, with
+    //     no recurrence since, closes with that evidence instead of costing a
+    //     worker. The condition speaks once per node, so a node reopened
+    //     after the close is dispatched, never closed twice. A store that
+    //     cannot be read speaks.
+    if let Some(evidence) = super::stale_dispatch::stale_evidence(
+        &node_id,
+        node_cwd.as_deref(),
+        crate::signal::now_epoch(),
+    ) {
+        let cwd = Path::new(node_cwd.as_deref().unwrap_or("."));
+        let cond = crate::signal::condition(crate::signal::NODE_STALE_BEFORE_DISPATCH, cwd);
+        let key = format!("{}:{node_id}", crate::signal::NODE_STALE_BEFORE_DISPATCH);
+        let store = crate::signal::Store::from_env();
+        let now = crate::signal::now_epoch();
+        if store
+            .as_ref()
+            .map_or(true, |s| s.speak(&cond, &key, "closed", "dispatcher", now))
+        {
+            return match super::stale_dispatch::close(&node_id, node_cwd.as_deref(), &evidence) {
+                Ok(()) => skip(
+                    "stale-before-dispatch",
+                    Some(&node_id),
+                    Some(&evidence),
+                    None,
+                    None,
+                    None,
+                ),
+                Err(e) => {
+                    if let Some(s) = &store {
+                        s.resolve(&key, now);
+                    }
+                    failed(&node_id, &format!("stale close: {e}"))
+                }
+            };
+        }
+    }
+
     // 4b. Quota-aware defer. advance IS an autonomous path, so it may defer
     //     when the resolved provider has no headroom and defer_dispatch is
     //     on. Fail-open + opt-in: off by default, p0 never defers. The

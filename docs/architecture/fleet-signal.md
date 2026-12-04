@@ -11,6 +11,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `provider-cap` | `provider-cap:<provider>:<reset epoch>` | never, for one reset | the lane returns after the reset |
 | `lane-headroom-low` | `lane-headroom-low:<provider>:<reset epoch>` | never, for one reset | the window resets |
 | `session-zombie` | `session-zombie:<row label>` | never, for one row | the row retires |
+| `node-stale-before-dispatch` | `node-stale-before-dispatch:<node>` | never, for one node | the node closes |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
@@ -40,6 +41,10 @@ With `accounts.quota.observe` on, a lane whose quota read is LOW (a binding wind
 ## Session zombies
 
 A registry row can be served as `orphaned` or `harness_error`, quiet for an hour, on a done or unclaimed node. Its held claim stops the retire pass from reaping it. Each daemon retire tick first looks up the holder by the row's name and session id. It releases those claims before the registry sweep runs, so the same tick reaps the row. A holder whose pid still answers keeps its claim. The `agent_stop_claims_released` event, tagged `session-zombie`, names the reading that kept it. Open work on the node keeps the row. The event fires once per row key.
+
+## Stale nodes
+
+Before advance spends a worker on a bug node, it reads the node's freshness verdict. A node over 7 days old whose cited paths a merged PR changed, with no encounter or refusal after that PR, is closed with the PR named as the reason. The dispatch skips it with reason `stale-before-dispatch` and the next tick picks another node. A refusal-fold node reads its recurrence from the correction journal, and an unreadable journal keeps the worker. `fno backlog reopen` reverses a close, and the reopened node is dispatched because the condition already spoke for it. The proposal's second leg, a probe that passes, is not built: a node carries no probe.
 
 ## The store
 

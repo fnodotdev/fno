@@ -79,6 +79,7 @@ pub mod note_history;
 pub mod note_migrate;
 pub mod note_public;
 pub mod note_stale;
+pub mod stale_dispatch;
 pub mod orphan_plans;
 pub mod patch;
 pub mod pr_link;

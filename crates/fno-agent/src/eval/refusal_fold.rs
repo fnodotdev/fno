@@ -275,6 +275,38 @@ fn file_nodes(
     Ok(filed)
 }
 
+/// True when the journal holds a machine refusal under `key` newer than
+/// `since_ms`. None when the journal cannot be read, so a caller never reads
+/// a missing journal as a quiet one.
+pub(crate) fn recurred_since(key: &str, since_ms: i64) -> Option<bool> {
+    let home = crate::paths::AgentsHome::from_env_opt()?;
+    let journal = home.root().parent()?.join("events.jsonl");
+    let events = query_events(
+        &journal,
+        &EventQuery {
+            types: vec!["agent_corrected".to_string()],
+            since_ms: Some(since_ms),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    Some(events.iter().any(|event| {
+        let Ok(row) = serde_json::from_str::<Value>(&event.line) else {
+            return false;
+        };
+        let field = |name: &str| {
+            row.get("data")
+                .and_then(|d| d.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        event.ts_ms > since_ms
+            && field("corrected_by") == "machine"
+            && field("kind") == "refused"
+            && origin_key(field("command"), field("signature")) == key
+    }))
+}
+
 fn pass(journal: &Path, now: SystemTime) -> Result<usize, String> {
     let now_ms = now
         .duration_since(UNIX_EPOCH)
