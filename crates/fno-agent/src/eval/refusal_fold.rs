@@ -291,20 +291,33 @@ pub(crate) fn recurred_since(key: &str, since_ms: i64) -> Option<bool> {
     )
     .ok()?;
     Some(events.iter().any(|event| {
-        let Ok(row) = serde_json::from_str::<Value>(&event.line) else {
+        let Ok(line) = serde_json::from_str::<CorrectedLine>(&event.line) else {
             return false;
         };
-        let field = |name: &str| {
-            row.get("data")
-                .and_then(|d| d.get(name))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-        };
+        let d = line.data;
         event.ts_ms > since_ms
-            && field("corrected_by") == "machine"
-            && field("kind") == "refused"
-            && origin_key(field("command"), field("signature")) == key
+            && d.corrected_by == "machine"
+            && d.kind == "refused"
+            && origin_key(&d.command, &d.signature) == key
     }))
+}
+
+#[derive(serde::Deserialize)]
+struct CorrectedLine {
+    #[serde(default)]
+    data: Corrected,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Corrected {
+    #[serde(default)]
+    corrected_by: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    signature: String,
 }
 
 fn pass(journal: &Path, now: SystemTime) -> Result<usize, String> {

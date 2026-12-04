@@ -3,6 +3,7 @@
 //! PR, closes with the PR as its evidence before a worker is spent on it.
 //! The read is the freshness verdict advance never consulted before.
 
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -13,8 +14,38 @@ pub const MIN_AGE_S: i64 = 7 * 86_400;
 /// A PR merged more recently than this has had no time to recur.
 pub const QUIET_S: i64 = 2 * 86_400;
 
-fn ts_s(row: &Value, key: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(row.get(key)?.as_str()?)
+/// The node fields this condition reads, parsed once from the graph row.
+#[derive(Deserialize, Default)]
+pub struct Row {
+    #[serde(default)]
+    r#type: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    origin_evidence: Option<String>,
+    #[serde(default)]
+    encounters: Vec<Encounter>,
+}
+
+#[derive(Deserialize)]
+struct Encounter {
+    #[serde(default)]
+    created_at: String,
+}
+
+/// The freshness verdict fields this condition reads.
+#[derive(Deserialize, Default)]
+pub struct Verdict {
+    #[serde(default)]
+    verdict: String,
+    #[serde(default)]
+    evidence: String,
+    #[serde(default)]
+    latest_ts: Option<i64>,
+}
+
+fn ts_s(raw: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
         .ok()
         .map(|t| t.timestamp())
 }
@@ -23,24 +54,23 @@ fn ts_s(row: &Value, key: &str) -> Option<i64> {
 /// refusal-fold node has a recurrence the fleet measures, in the correction
 /// journal. Any other node is unmeasured (None), so a quiet encounter list
 /// never reads as a fixed bug. An unreadable journal is unmeasured too.
-fn recurred(row: &Value, since_s: i64) -> Option<bool> {
+fn recurred(row: &Row, since_s: i64) -> Option<bool> {
     let key = row
-        .get("origin_evidence")
-        .and_then(Value::as_str)
+        .origin_evidence
+        .as_deref()
         .filter(|k| k.starts_with("refusal-fold:"))?;
-    let encountered = row
-        .get("encounters")
-        .and_then(Value::as_array)
-        .is_some_and(|rows| rows.iter().any(|e| ts_s(e, "created_at") > Some(since_s)));
-    if encountered {
+    if row
+        .encounters
+        .iter()
+        .any(|e| ts_s(&e.created_at) > Some(since_s))
+    {
         return Some(true);
     }
     crate::refusal_fold::recurred_since(key, since_s * 1000)
 }
 
-fn old_bug(row: &Value, now_s: i64) -> bool {
-    row.get("type").and_then(Value::as_str) == Some("bug")
-        && ts_s(row, "created_at").is_some_and(|c| now_s - c >= MIN_AGE_S)
+fn old_bug(row: &Row, now_s: i64) -> bool {
+    row.r#type == "bug" && ts_s(&row.created_at).is_some_and(|c| now_s - c >= MIN_AGE_S)
 }
 
 /// The evidence line when dispatch should close `row` instead of spending a
@@ -48,34 +78,32 @@ fn old_bug(row: &Value, now_s: i64) -> bool {
 /// `recurred` reads the node's recurrence since the named PR merged, and a
 /// None answer keeps the worker.
 pub fn evidence(
-    row: &Value,
-    verdict: &Value,
+    row: &Row,
+    verdict: &Verdict,
     now_s: i64,
     recurred: impl FnOnce(i64) -> Option<bool>,
 ) -> Option<String> {
-    if !old_bug(row, now_s) || verdict.get("verdict").and_then(Value::as_str) != Some("changed") {
+    if !old_bug(row, now_s) || verdict.verdict != "changed" || !verdict.evidence.contains("(#") {
         return None;
     }
-    let named = verdict.get("evidence").and_then(Value::as_str)?;
-    if !named.contains("(#") {
-        return None;
-    }
-    let latest = verdict.get("latest_ts").and_then(Value::as_i64)?;
+    let latest = verdict.latest_ts?;
     if now_s - latest < QUIET_S {
         return None;
     }
-    (!recurred(latest)?).then(|| format!("{named}; no recurrence since"))
+    (!recurred(latest)?).then(|| format!("{}; no recurrence since", verdict.evidence))
 }
 
 /// The evidence for the node dispatch just picked. The git read runs only
 /// for an old bug node, so every other pick pays one graph read.
 pub fn stale_evidence(node_id: &str, cwd: Option<&str>, now_s: i64) -> Option<String> {
-    let row = read_row(node_id, cwd)?;
+    let raw = read_row(node_id, cwd)?;
+    let row: Row = serde_json::from_value(raw.clone()).ok()?;
     if !old_bug(&row, now_s) {
         return None;
     }
     let repo = Path::new(cwd.unwrap_or("."));
-    let verdict = super::freshness::premise_verdict(repo, node_id, &row);
+    let verdict: Verdict =
+        serde_json::from_value(super::freshness::premise_verdict(repo, node_id, &raw)).ok()?;
     evidence(&row, &verdict, now_s, |since| recurred(&row, since))
 }
 
