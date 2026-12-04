@@ -148,25 +148,25 @@ fn ac5_threshold_curve_cap_from_slowdowns() {
 fn read_events_excludes_rows_older_than_the_window() {
     let dir = tmp_dir("since");
     let home_dir = dir.join("home");
+    // Relative to the clock: a store sync prunes ephemeral rows past the TTL,
+    // so a fixed past date would vanish before the window ever applied.
+    let secs = chrono::SecondsFormat::Secs;
+    let old = (Utc::now() - chrono::Duration::days(10)).to_rfc3339_opts(secs, true);
+    let recent_dt = Utc::now() - chrono::Duration::hours(1);
     write_lines(
         &home_dir.join("events.jsonl"),
         &format!(
             "{}{}",
-            tick("2026-07-01T00:05:00Z", "70.0"),
-            tick(&stamp(0, 5), "80.0")
+            tick(&old, "70.0"),
+            tick(&recent_dt.to_rfc3339_opts(secs, true), "80.0")
         ),
     );
     let home = AgentsHome::at(&home_dir);
     crate::event_store::sync(&home.events_jsonl()).unwrap();
-    let floor = Utc.with_ymd_and_hms(2026, 8, 3, 0, 0, 0).unwrap();
+    let floor = Utc::now() - chrono::Duration::days(5);
     let pass = read_events(&home, floor.timestamp_millis());
-    let kept: Vec<i64> = pass.readings.iter().map(|r| r.ts_ms).collect();
-    assert_eq!(
-        kept,
-        vec![DateTime::parse_from_rfc3339(&stamp(0, 5))
-            .unwrap()
-            .timestamp_millis()]
-    );
+    let kept: Vec<i64> = pass.readings.iter().map(|r| r.ts_ms / 1000).collect();
+    assert_eq!(kept, vec![recent_dt.timestamp()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
