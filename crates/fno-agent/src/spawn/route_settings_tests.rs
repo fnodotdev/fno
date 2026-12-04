@@ -302,3 +302,39 @@ fn publish_session_entry_refuses_a_stranger_and_replaces_a_stale_twin() {
     let dest = publish_session_entry(&recorded, SESSION_ID).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"second");
 }
+
+#[test]
+fn worker_identity_joins_the_base_file_without_dropping_its_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let (_guard, saved) = state_pin(root.path());
+    let base = write_composed(
+        &env_of(&[("ANTHROPIC_MODEL", "m-1")]),
+        &Map::new(),
+        None,
+        None,
+        None,
+        root.path(),
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let extra = [
+        ("FNO_WORKER_NAME", "t-w1"),
+        ("FNO_NODE_CLAIM_HOLDER", "h-1"),
+    ];
+    let path = with_env(Some(Path::new(&base)), &extra, root.path()).unwrap();
+    let doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(doc["env"]["ANTHROPIC_MODEL"], "m-1");
+    assert_eq!(doc["env"]["FNO_WORKER_NAME"], "t-w1");
+    assert_eq!(doc["env"]["FNO_NODE_CLAIM_HOLDER"], "h-1");
+    assert_eq!(
+        path,
+        with_env(Some(Path::new(&base)), &extra, root.path()).unwrap()
+    );
+    let bare = with_env(None, &extra, root.path()).unwrap();
+    let doc: Value = serde_json::from_slice(&std::fs::read(&bare).unwrap()).unwrap();
+    assert_eq!(doc["env"]["FNO_WORKER_NAME"], "t-w1");
+    assert_eq!(doc["autoMemoryEnabled"], false);
+    state_restore(saved);
+}
