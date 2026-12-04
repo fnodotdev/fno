@@ -1039,8 +1039,12 @@ fn handover_launch_record_names_session(
 /// id equals this session's own. The session id is the identity proof; the
 /// `worker` half matches labels only - the row `name`, the harness title, or
 /// an alias - because a store adopt names its row after the bare session
-/// handle and the dispatch name rides the title. Rows come from the caller,
-/// so the join stays testable without a store.
+/// handle and the dispatch name rides the title. A `--bg` mint can leave
+/// `harness_session_id` unresolved and track the row as spawning on the
+/// claude job id alone, which is a pure prefix of the session uuid, so an
+/// unresolved row joins by that prefix. A resolved id that differs still
+/// refuses. Rows come from the caller, so the join stays testable without a
+/// store.
 pub(crate) fn handover_row_is_ours(
     entries: &[RegistryEntry],
     worker: &str,
@@ -1050,11 +1054,28 @@ pub(crate) fn handover_row_is_ours(
         return false;
     };
     entries.iter().any(|e| {
-        e.harness_session_id.as_deref().map(str::trim) == Some(own)
-            && (e.name == worker
-                || e.harness_title.as_deref() == Some(worker)
-                || e.aliases.iter().any(|a| a == worker))
+        let labelled = e.name == worker
+            || e.harness_title.as_deref() == Some(worker)
+            || e.aliases.iter().any(|a| a == worker);
+        if !labelled {
+            return false;
+        }
+        match e.harness_session_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id == own,
+            _ => job_id_prefixes_session(&e.short_id, own),
+        }
     })
+}
+
+/// True when `job_id` (the claude jobId a `--bg` mint records in `short_id`)
+/// is a full 8-character prefix of `session`. A shorter or empty id proves
+/// nothing.
+fn job_id_prefixes_session(job_id: &str, session: &str) -> bool {
+    let job = job_id.trim();
+    job.len() >= 8
+        && session.len() >= job.len()
+        && session.is_char_boundary(job.len())
+        && session[..job.len()].eq_ignore_ascii_case(job)
 }
 
 /// True when a registry row answering to `worker` carries this session's own

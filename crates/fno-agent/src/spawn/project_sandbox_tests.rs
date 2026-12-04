@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn codex_login_verdict_reads_stderr_text() {
+    assert_eq!(classify_codex_login("Not logged in\n", false), "logged_out");
+    assert_eq!(
+        classify_codex_login("Logged in using ChatGPT\n", true),
+        "logged_in"
+    );
+    assert_eq!(classify_codex_login("boom", false), "unknown");
+}
+
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     crate::claims::test_env_lock()
         .lock()
@@ -167,4 +177,24 @@ fn reset_keeps_harness_homes_and_refreshes_fno_state() {
     let cfg = cfg_after.expect("reset recreates a fresh config");
     assert!(cfg.contains("schema_version = 1"), "{cfg}");
     assert!(cfg.contains("state_dir"), "{cfg}");
+}
+
+// A process the sandbox env launched with a bare argv still counts as live:
+// the guard reads the environment, not only the command line.
+#[test]
+fn live_guard_finds_a_process_that_carries_the_root_only_in_env() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sandbox-root-env-only");
+    // macOS hides the env of a SIP-protected /bin binary, so run a copy.
+    let sleeper = temp.path().join("sleeper");
+    std::fs::copy("/bin/sleep", &sleeper).unwrap();
+    let mut child = Command::new(&sleeper)
+        .arg("30")
+        .env("FNO_MUX_DIR", root.join("fno/mux"))
+        .spawn()
+        .unwrap();
+    let found = processes_with_root(&root).contains(&child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(found, "env-only sandbox process missed by the live guard");
 }

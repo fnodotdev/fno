@@ -182,3 +182,60 @@ fn a_handover_window_adopts_only_through_a_launch_record_naming_its_worker() {
     std::env::remove_var("FNO_NODE_CLAIM_HOLDER");
     std::env::remove_var("FNO_AGENT_HOME");
 }
+
+/// A `claude --bg` worker is forked by the daemon, so the only env it sees is
+/// its `--settings` env block. The settings file the spawn writes must carry
+/// both carriers, and the rungs must adopt the handover from them alone.
+#[test]
+fn a_bg_worker_adopts_its_handover_from_the_settings_env_alone() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let vars = [
+        "FNO_NODE_CLAIM_HOLDER",
+        "FNO_WORKER_NAME",
+        "TARGET_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "FNO_AGENT_HOME",
+        "FNO_STATE_DIR",
+    ];
+    for var in vars {
+        std::env::remove_var(var);
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("FNO_AGENT_HOME", home.path());
+    std::env::set_var("FNO_STATE_DIR", home.path());
+    let holder = "spawn-handover:t-bg-worker";
+
+    let base = home.path().join("floor.json");
+    std::fs::write(&base, r#"{"env":{}}"#).unwrap();
+    let settings = crate::route_settings::with_env(
+        &base,
+        &[
+            ("FNO_WORKER_NAME", "t-bg-worker"),
+            ("FNO_NODE_CLAIM_HOLDER", holder),
+        ],
+        home.path(),
+    )
+    .unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    let carried = doc.pointer("/env").unwrap().as_object().unwrap().clone();
+
+    // The spawning shell has neither carrier; the worker has only the file's.
+    assert!(!claim_names_current_session(holder, &record(holder)));
+    for (key, value) in &carried {
+        std::env::set_var(key, value.as_str().unwrap());
+    }
+    assert!(claim_names_current_session(holder, &record(holder)));
+    std::env::remove_var("FNO_NODE_CLAIM_HOLDER");
+    assert!(
+        claim_names_current_session(holder, &record(holder)),
+        "the worker-name rung alone adopts a handover named for it"
+    );
+    for var in vars {
+        std::env::remove_var(var);
+    }
+}

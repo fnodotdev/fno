@@ -662,3 +662,18 @@ fn pause_rows() {
     assert!(out[0].starts_with("lead_wake"), "line: {}", out[0]);
     assert!(out[0].contains("tick_overdue"), "line: {}", out[0]);
 }
+
+#[test]
+fn drain_line_counts_open_nodes_not_mail() {
+    let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
+    let data = build_data(&readings, "x-bbbb");
+    let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
+    assert!(
+        lines.iter().any(|l| l == "open nodes: 9"),
+        "lines: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("undelivered")),
+        "lines: {lines:?}"
+    );
+}

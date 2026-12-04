@@ -724,7 +724,7 @@
       "title": "Epic Max Open Children"
      },
      "max_open_ideas": {
-      "default": 25,
+      "default": 400,
       "minimum": 0,
       "title": "Max Open Ideas",
       "type": "integer"
@@ -5111,11 +5111,11 @@
    "path": "backlog.max_open_ideas",
    "label": "Max open ideas per scope",
    "type": "int",
-   "default": 25,
+   "default": 400,
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 25; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.",
+   "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 400; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.",
    "edit": "editor"
   },
   {
@@ -5148,7 +5148,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/vault/{project}/backlog/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).",
+   "doc": "Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/.fno/render/{project}/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).",
    "edit": "editor"
   },
   {

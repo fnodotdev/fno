@@ -387,6 +387,12 @@ jobs:
           # The floor ships beside the tarballs; the update
           # check and the session-start hook read it (rate-limit-free route).
           printf '{"version": "%s", "min_supported": "%s"}\n' "${{ needs.resolve.outputs.version }}" "$(tr -d '[:space:]' < scripts/release/min-supported)" > dist/fno-release.json
+          # The gemini-cli plugin payloads ride every release: without an
+          # asset named darwin./linux.-prefixed, `gemini extensions install
+          # <repo-url>` falls back to the source tarball and fails its
+          # config check. See scripts/release/gemini-plugin-tarball.sh.
+          bash scripts/release/gemini-plugin-tarball.sh \
+            "${{ needs.resolve.outputs.sha }}" dist
 
       - name: Move the rolling nightly tag
         # The nightly CLI channel keeps its rolling pre-release; only the
@@ -514,6 +520,11 @@ jobs:
           # (main can move past it while the run parks on approval). A stable
           # promotion therefore republishes releases/latest/download/fno.sh.
           git show "${SHA}:scripts/install/fno.sh" > dist/fno.sh
+          # The gemini-cli plugin payloads ride every release: without an
+          # asset named darwin./linux.-prefixed, `gemini extensions install
+          # <repo-url>` falls back to the source tarball and fails its
+          # config check. See scripts/release/gemini-plugin-tarball.sh.
+          bash scripts/release/gemini-plugin-tarball.sh "${SHA}" dist
           echo "publishing:"
           ls -1 dist
 

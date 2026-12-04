@@ -456,7 +456,9 @@ pub fn apply(
         NudgeAction::Escalate => {
             let key = task_key(row);
             let marker = format!("pr-nudge: {key}");
-            let text = if state.authority_escalated {
+            let text = if let Some(why) = outside_pr_reason(&status) {
+                outside_pr_escalation_text(&marker, &row, &why)
+            } else if state.authority_escalated {
                 authority_escalation_text(&marker, &row)
             } else {
                 escalation_text(&marker, &row.session_id, state.undelivered)
@@ -691,6 +693,45 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
     )
 }
 
+/// The merge gate's own words for an outside-author refusal, when the status
+/// receipt carries one. A merge grant cannot clear it, so the ask names the
+/// refusal instead of offering the grant ruling.
+fn outside_pr_reason(status: &Option<Result<Value, i32>>) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Blocker {
+        code: String,
+        detail: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        blockers: Vec<Blocker>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        merge_decision: Decision,
+    }
+    let payload = status.as_ref()?.as_ref().ok()?;
+    let receipt = Receipt::deserialize(payload).ok()?;
+    receipt
+        .merge_decision
+        .blockers
+        .into_iter()
+        .find(|b| b.code == "outside_pr")
+        .map(|b| {
+            b.detail
+                .unwrap_or_else(|| "the PR author is outside the repo".to_string())
+        })
+}
+
+fn outside_pr_escalation_text(marker: &str, row: &OpenPrRow, why: &str) -> String {
+    let pr = row.pr.map(|n| n.to_string()).unwrap_or_default();
+    format!(
+        "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
+         gate refuses it: {why}. Nudges cannot clear that, so none will be sent.",
+        sid = row.session_id,
+    )
+}
+
 /// The operator-ask text. Nudges that never landed are named as such, so
 /// "3 nudges drew no activity" cannot stand in for nudges the session never
 /// saw.
@@ -820,15 +861,20 @@ fn newest_run_terminal(cwd: &std::path::Path, node: &str) -> bool {
 }
 
 /// The merge-authority hold, read from the receipt the status read already
-/// carried: the authority fold's own codes name a run or posture that
-/// forbids the merge, so driving it repeats a refusal. A CI verdict word is
+/// carried: the authority fold's own codes name a run, posture or author
+/// that forbids the merge, so driving it repeats a refusal. A CI verdict word is
 /// also a refused blocker but the worker owns the next push, so only the
 /// authority codes hold. Returns `(refused, authority_only)`: `refused` when
 /// any blocker is an authority code, `authority_only` when every blocker is
 /// one. An unread status or a stripped follower row (no merge_decision key)
 /// reads `(false, false)`: fail toward today's behavior.
 fn authority_refusal(status: &Result<Value, i32>) -> (bool, bool) {
-    const AUTHORITY_CODES: [&str; 3] = ["per_run_no_merge", "auto_merge_disabled", "posture_floor"];
+    const AUTHORITY_CODES: [&str; 4] = [
+        "per_run_no_merge",
+        "auto_merge_disabled",
+        "posture_floor",
+        "outside_pr",
+    ];
     let Ok(payload) = status else {
         return (false, false);
     };
@@ -1366,6 +1412,24 @@ mod tests {
                 ..held(LadderState::default(), None)
             };
             assert_eq!(decide(&mixed).0, NudgeAction::Pause);
+        }
+        {
+            // An outside-PR refusal holds like any authority code; a CI
+            // blocker riding along keeps the plain pause.
+            let status =
+                |blockers: Value| Ok(serde_json::json!({"merge_decision": {"blockers": blockers}}));
+            let outside = serde_json::json!([{"code": "outside_pr"}]);
+            assert_eq!(authority_refusal(&status(outside.clone())), (true, true));
+            let mut both = outside.as_array().unwrap().clone();
+            both.push(serde_json::json!({"code": "ci_red"}));
+            assert_eq!(authority_refusal(&status(both.into())), (true, false));
+            let named = Some(status(serde_json::json!([
+                {"code": "outside_pr", "detail": "author is CONTRIBUTOR"}
+            ])));
+            assert_eq!(
+                outside_pr_reason(&named).as_deref(),
+                Some("author is CONTRIBUTOR")
+            );
         }
         let hold = serde_json::json!({
             "reason": "main cli-ci red", "release_when": "main green",

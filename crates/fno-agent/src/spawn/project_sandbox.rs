@@ -161,7 +161,7 @@ pub(crate) fn env_table(manifest: &Manifest) -> (Vec<(String, String)>, Vec<Stri
 /// owner-pid family, the auth-scoped keychain override, the OAuth token, and
 /// the roster override. An inherited one stamps the live session into the
 /// sandbox store or points the sandbox at the live login.
-const UNSET_KEYS: [&str; 28] = [
+const UNSET_KEYS: [&str; 30] = [
     "FNO_SERVER",
     "FNO_SESSION",
     "FNO_PANE",
@@ -180,6 +180,8 @@ const UNSET_KEYS: [&str; 28] = [
     "OPENCODE_SESSION_ID",
     "PI_SESSION_ID",
     "PI_SESSION_FILE",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
     "HERMES_SESSION_ID",
     "TARGET_SESSION_ID",
     "FNO_HARNESS_NAME",
@@ -534,9 +536,30 @@ fn codex_login_pinned(codex_home: &Path) -> bool {
     codex_home.join("auth.json").is_file()
 }
 
+/// Live processes tied to `root`: argv carries it (`pgrep -f`), or only the
+/// environment does (a daemon the sandbox env launched with a bare argv).
 fn processes_with_root(root: &Path) -> Vec<u32> {
+    let needle = root.to_string_lossy();
     let mut cmd = Command::new("pgrep");
-    cmd.arg("-f").arg(root.to_string_lossy().as_ref());
+    cmd.arg("-f").arg(needle.as_ref());
+    let mut pids = pids_of(cmd);
+    let me = std::process::id();
+    for pid in crate::proc_table::process_table()
+        .0
+        .into_iter()
+        .map(|row| row.pid)
+    {
+        if pid != me
+            && !pids.contains(&pid)
+            && crate::runtime::process_owner::environment_contains(pid, needle.as_bytes())
+        {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+fn pids_of(cmd: Command) -> Vec<u32> {
     crate::bounded_cmd::output_with_timeout_result(cmd, 5)
         .map(|out| {
             String::from_utf8_lossy(&out.stdout)
@@ -555,16 +578,22 @@ fn codex_login_status(codex_home: &Path) -> &'static str {
     }
     match crate::bounded_cmd::output_with_timeout_result(cmd, 10) {
         Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if text.contains("Not logged in") {
-                "logged_out"
-            } else if out.status.success() {
-                "logged_in"
-            } else {
-                "unknown"
-            }
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            classify_codex_login(&text, out.status.success())
         }
         Err(_) => "unknown",
+    }
+}
+
+/// `codex login status` prints its verdict to stderr, so both streams count.
+fn classify_codex_login(text: &str, success: bool) -> &'static str {
+    if text.contains("Not logged in") {
+        "logged_out"
+    } else if success {
+        "logged_in"
+    } else {
+        "unknown"
     }
 }
 

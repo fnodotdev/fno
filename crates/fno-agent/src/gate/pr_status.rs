@@ -1513,6 +1513,15 @@ pub(crate) fn status_payload<P: GhProbe>(
         .and_then(Value::as_str)
         .unwrap_or("main")
         .to_string();
+    // The head's newest run identity: settled cache rows record it so their
+    // serve can bust when a same-head re-fire (a body edit) mints a newer
+    // run the key material never sees.
+    let runs_fingerprint = runs_fingerprint::from_projection(
+        pj.workflowRuns.as_ref().unwrap_or(&Value::Null),
+        pj.statusCheckRollup.as_ref(),
+    )
+    .map(|f| serde_json::to_value(&f).unwrap_or(Value::Null))
+    .unwrap_or(Value::Null);
     let inputs = compose::ComposeInputs {
         pr: pr.to_string(),
         pr_json,
@@ -1535,6 +1544,7 @@ pub(crate) fn status_payload<P: GhProbe>(
         platform_incident,
         ci_tier_keeper,
         ci_unmeasured: json!(ci_unmeasured),
+        runs_fingerprint,
     };
     let (code, payload, stderr) = compose::compose_payload(&inputs);
     // A green verdict at a head is a GitHub fact that never changes once
@@ -1707,6 +1717,7 @@ pub(crate) mod lists;
 pub(crate) mod logs;
 pub(crate) mod memo;
 pub(crate) mod reviews;
+pub(crate) mod runs_fingerprint;
 pub(crate) mod seams;
 #[cfg(test)]
 mod tests;

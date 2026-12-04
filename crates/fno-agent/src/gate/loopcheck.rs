@@ -900,15 +900,15 @@ pub(crate) fn decide_with_payload(
     // thing that can still time out - each timeout re-blocked the finished
     // session so it never went idle and never took its queued mail. Retire
     // the fire on the store's own stamp, before the probe and done() can pay
-    // for a read. A done node with no PR record uses the advisory
-    // terminal on a promise, after the same finding, local-work and probe
-    // holds. Batched, plan and explicitly advisory units have their own folds.
-    // A failed store read or an open node keeps the REST read (fail-open).
-    if !manifest.batched && !manifest.planned && !manifest.advisory && !manifest.no_ship {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()).filter(|t| {
-            matches!(t, DoneNodeTerminal::Merged(_))
-                || (matches!(t, DoneNodeTerminal::NoPr) && intent == Intent::Promise)
-        }) {
+    // for a read. A done node with no PR record uses the advisory terminal
+    // under any stopping intent: the node's own closure is the ruling, and a
+    // worker that never had a PR has no promise to make. The
+    // advisory and no_ship lanes take this fold too, whatever the done-when
+    // kind, after the same finding, local-work and probe holds. Batched and
+    // plan units keep their own folds. A failed store read or an open node
+    // keeps the REST read (fail-open).
+    if !manifest.batched && !manifest.planned {
+        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -980,7 +980,7 @@ pub(crate) fn decide_with_payload(
                     }
                     DoneNodeTerminal::NoPr => (
                         format!(
-                            "node {} done with no PR record; promise accepted as advisory without the REST read",
+                            "node {} done with no PR record; closed node accepted as advisory without the REST read",
                             node_id.as_deref().unwrap_or(""),
                         ),
                         TerminationReason::DoneAdvisory,

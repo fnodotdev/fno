@@ -2381,7 +2381,9 @@ fn a_whole_suite_waiter_joins_the_back_after_its_budget() {
         f_err.contains("lane=normal"),
         "after the budget F waits in the normal lane: {f_err}"
     );
-    assert!(start.elapsed() < Duration::from_secs(12), "{start:?}");
+    // Ordering and the lane line are the outcome; the ceiling is the 8s
+    // holder plus fixed slack for a loaded runner.
+    assert!(start.elapsed() < Duration::from_secs(8 + 12), "{start:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
