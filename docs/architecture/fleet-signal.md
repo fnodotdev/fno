@@ -11,6 +11,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `provider-cap` | `provider-cap:<provider>:<reset epoch>` | never, for one reset | the lane returns after the reset |
 | `lane-headroom-low` | `lane-headroom-low:<provider>:<reset epoch>` | never, for one reset | the window resets |
 | `session-zombie` | `session-zombie:<row label>` | never, for one row | the row retires |
+| `ask-not-surfaced` | `ask-not-surfaced:<question id>` | never, for one state | the index holds the row, or the asker files it again complete |
 | `merged-not-live` | `merged-not-live:<source crates rev>` | never, for one rev; a failed install opens `install-failed` and retries after a publish cycle | the deployed build matches the source rev |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
@@ -45,6 +46,10 @@ With `accounts.quota.observe` on, a lane whose quota read is LOW (a binding wind
 ## Session zombies
 
 A registry row can be served as `orphaned` or `harness_error`, quiet for an hour, on a done or unclaimed node. Its held claim stops the retire pass from reaping it. Each daemon retire tick first looks up the holder by the row's name and session id. It releases those claims before the registry sweep runs, so the same tick reaps the row. A holder whose pid still answers keeps its claim. The `agent_stop_claims_released` event, tagged `session-zombie`, names the reading that kept it. Open work on the node keeps the row. The event fires once per row key.
+
+## Ask not surfaced
+
+The ask door writes the project journal, then the machine index, and the board reads the index only. An index write that fails leaves an open ask in the journal with no board row. Every 60 seconds the daemon reads each graph-named project journal. It writes the index row for an open ask older than 5 minutes, through the fold `fno inbox outstanding reindex` runs. It writes only a complete question, one the board never prints as `missing:`. The asker gets one wake either way. The wake says the ask is on the board, or names what the ask lacks and asks for a complete refile. An incomplete ask never reaches the board.
 
 ## The store
 

@@ -1193,6 +1193,7 @@ pub fn maybe_tick(arm: &Arm, cwd: &Path) {
     tokio::task::spawn_blocking(move || {
         let _gate = crate::daemon::SweepGate(flag);
         land_queued();
+        crate::ask_surface::sweep(&cwd);
         if let Err(error) = beat(&cwd) {
             eprintln!("numbers-arm: {error}");
         }

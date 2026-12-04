@@ -157,7 +157,7 @@ fn write_store(path: &Path, store: &Map<String, Value>) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn now_unix() -> u64 {
+pub(crate) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
