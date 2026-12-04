@@ -42,9 +42,10 @@ pub struct Condition {
 pub const HELP: &str = "help";
 pub const NOTICE_ROUTE: &str = "notice-route";
 pub const PROVIDER_CAP: &str = "provider-cap";
+pub const LANE_HEADROOM_LOW: &str = "lane-headroom-low";
 
 /// The built-in table, one row per condition an arm reads.
-pub const TABLE: [Condition; 3] = [
+pub const TABLE: [Condition; 4] = [
     Condition {
         name: HELP,
         detect: "a <help> tag or RESULT: BLOCKED in a stopping turn",
@@ -77,6 +78,17 @@ pub const TABLE: [Condition; 3] = [
         remedy: "park, triage, ask, or move the members off the lane",
         receipt_s: 0,
         resolve: "the lane returns",
+    },
+    Condition {
+        name: LANE_HEADROOM_LOW,
+        detect: "a lane's quota read is LOW or EXHAUSTED with accounts.quota.observe on",
+        key: "lane-headroom-low:<provider>:<reset epoch>",
+        respects: "a pinned launch, a p0 node and a deferring window",
+        owner: "the dispatcher",
+        severity: "journal",
+        remedy: "route the new spawn to the fallback lane",
+        receipt_s: 0,
+        resolve: "the window resets: a new reset epoch is a new key",
     },
 ];
 

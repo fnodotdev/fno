@@ -431,6 +431,33 @@ pub fn advance_events_path(project_root: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// True when this reroute opened the lane-headroom-low condition for the
+/// lane and its reset, false for a repeat inside the same window. A store
+/// that cannot be read speaks.
+fn lane_headroom_opened(
+    provider: &str,
+    resets_at: Option<f64>,
+    window: &str,
+    node_cwd: Option<&str>,
+) -> bool {
+    let Some(store) = crate::signal::Store::from_env() else {
+        return true;
+    };
+    let cond = crate::signal::condition(
+        crate::signal::LANE_HEADROOM_LOW,
+        Path::new(node_cwd.unwrap_or(".")),
+    );
+    let reset = resets_at.map_or_else(|| "unknown".to_string(), |r| (r as i64).to_string());
+    let key = format!("{}:{provider}:{reset}", crate::signal::LANE_HEADROOM_LOW);
+    store.speak(
+        &cond,
+        &key,
+        window,
+        "dispatcher",
+        crate::signal::now_epoch(),
+    )
+}
+
 /// Best-effort event emit. Never panics; a failure prints one warning line.
 /// The row mirrors into the tick's store (the state root's events.jsonl, or
 /// the FNO_EVENTS_PATH pin), guarded separately so a dead primary journal
@@ -1950,6 +1977,7 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
     let mut failover_from: Option<String> = None;
     let mut failover_window: Option<String> = None;
     let mut failover_reason: Option<String> = None;
+    let mut failover_resets: Option<f64> = None;
     {
         let provider_id = input
             .provider
@@ -2001,6 +2029,7 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
             failover_from = Some(route.source_record.clone());
             failover_window = route.window.clone();
             failover_reason = Some(route.reason.clone());
+            failover_resets = route.retry_at;
         }
     }
 
@@ -2090,6 +2119,16 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
     // 7. Dispatched. Leave dispatch:<id> to expire by TTL: the worker now
     //    owns (or is acquiring) node:<id>, which guards later dispatches.
     if let Some(record) = &failover_record {
+        // The lane-headroom-low condition opens once per lane and reset, so
+        // the first reroute off a lane says so and the repeats are quiet.
+        let first_on_lane = failover_reason.as_deref()
+            == Some(super::quota_route::LANE_HEADROOM_LOW_REASON)
+            && lane_headroom_opened(
+                failover_from.as_deref().unwrap_or_default(),
+                failover_resets,
+                failover_window.as_deref().unwrap_or_default(),
+                node_cwd.as_deref(),
+            );
         // The cutover receipt (from -> to), emitted only now that a worker
         // actually launched. Paired with the advance_dispatched below, not
         // a competing decision.
@@ -2102,6 +2141,7 @@ pub fn advance(input: &AdvanceInput) -> AdvanceResult {
                 "harness_to": failover_harness.clone().unwrap_or_default(),
                 "window": failover_window.clone().unwrap_or_default(),
                 "reason": failover_reason.clone().unwrap_or_default(),
+                "first_on_lane": first_on_lane,
             }),
             ev_path,
         );

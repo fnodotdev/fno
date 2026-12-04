@@ -9,6 +9,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `help` | `help:<node, else session>:<class>` | the reason changes, or the class's route still climbs | a different reason lands |
 | `notice-route` | sha256 of the warning's `kind:node:cause` | 24 hours pass (`receipt_s = 86400`) | the receipt window passes |
 | `provider-cap` | `provider-cap:<provider>:<reset epoch>` | never, for one reset | the lane returns after the reset |
+| `lane-headroom-low` | `lane-headroom-low:<provider>:<reset epoch>` | never, for one reset | the window resets |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
@@ -30,6 +31,10 @@ receipt_s = 86400
 ```
 
 `receipt_s = 0` waits for a state change. The help row reads the session's project config. The notice-route and provider-cap rows read the daemon's config.
+
+## Lane headroom
+
+With `accounts.quota.observe` on, a lane whose quota read is LOW (a binding window at or above `accounts.quota.defer_threshold_pct`) or EXHAUSTED gets no new autonomous spawn. The dispatch reroutes to the next healthy member of the active combo, which needs `dispatch.on_exhaustion = "failover"`. A pinned launch, a p0 node, and a window that `defer_dispatch` already defers all keep their behavior, and a lane with no fallback stays put. The reroute lands in the `dispatch_failover` event with reason `lane-headroom-low`. Its `first_on_lane` field is true for the reroute that opened the condition for that lane and reset window, and false for the repeats.
 
 ## The store
 
