@@ -196,3 +196,22 @@ fn a_bare_read_in_a_checkout_with_no_pr_refuses_naming_the_number() {
     assert!(stderr.contains("fno do pr status <number>"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A read past its deadline answers a named wait, never a verdict.
+#[test]
+fn a_slow_read_answers_status_slow_unsettled() {
+    let dir = temp_cache_dir("slow");
+    let (code, stdout, stderr) = unknown_serve(
+        &dir,
+        "",
+        "Owner--Repo",
+        42,
+        "status_slow",
+        "the live read passed 10s",
+    );
+    assert_eq!(code, 3);
+    assert!(stdout.contains("\"settled\":false"), "{stdout}");
+    assert!(stdout.contains("status_slow"), "{stdout}");
+    assert!(stderr.contains("passed 10s"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
