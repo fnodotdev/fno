@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use super::super::bounded_command;
 use super::{command_call, home_dir, resolve_binary, s, which, Probes};
+use crate::process_admission::output_bounded as bounded_output;
 // The sibling collectors: report re-exports every submodule, so one glob
 // covers verdict (report's own) and the surface/dead-letter/advisory fns.
 use super::*;
@@ -173,7 +174,7 @@ fn resolve_installed_binary() -> Option<String> {
 }
 
 fn binary_version_json(binary: &str) -> Value {
-    match Command::new(binary).args(["version", "--json"]).output() {
+    match bounded_output(Command::new(binary).args(["version", "--json"]), 10) {
         Ok(out) if out.status.code() == Some(0) => {
             serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap_or(Value::Null)
         }
@@ -233,7 +234,7 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         agents_dir.to_string_lossy().into_owned(),
         "--include-mux".into(),
     ];
-    let output = match Command::new(&argv[0]).args(&argv[1..]).output() {
+    let output = match bounded_output(Command::new(&verdict_bin).args(argv.iter().skip(1)), 30) {
         Ok(o) if o.status.code() == Some(0) => o,
         _ => return unknown_components(),
     };
@@ -272,15 +273,16 @@ fn deployed_config_keys() -> Option<Vec<String>> {
 /// (the old registry.py heuristic skipped the same way).
 fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
     let source = source?;
-    let output = Command::new("git")
-        .args([
+    let output = bounded_output(
+        Command::new("git").args([
             "-C",
             &source.to_string_lossy(),
             "show",
             "HEAD:./crates/fno/src/config/config_cli/model/fields.json",
-        ])
-        .output()
-        .ok()?;
+        ]),
+        10,
+    )
+    .ok()?;
     if output.status.code() != Some(0) || output.stdout.is_empty() {
         return None;
     }
@@ -307,7 +309,7 @@ fn daemon_drift_warning() -> Value {
     let Some(binary) = resolve_installed_binary() else {
         return Value::Null;
     };
-    let Ok(out) = Command::new(&binary).args(["status", "--json"]).output() else {
+    let Ok(out) = bounded_output(Command::new(&binary).args(["status", "--json"]), 15) else {
         return Value::Null;
     };
     if out.status.code() != Some(0) {
@@ -434,9 +436,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 fn probe_is_mux(fno_path: &str) -> bool {
-    Command::new(fno_path)
-        .args(["mux", "ls", "--json"])
-        .output()
+    bounded_output(Command::new(fno_path).args(["mux", "ls", "--json"]), 10)
         .map(|o| o.status.code() == Some(0))
         .unwrap_or(false)
 }
@@ -466,10 +466,10 @@ fn orphan_report() -> Vec<Value> {
 
 fn pr_watch_liveness() -> Value {
     if let Some(binary) = resolve_binary() {
-        if let Ok(out) = Command::new(&binary)
-            .args(["pr-watch", "status", "--json"])
-            .output()
-        {
+        if let Ok(out) = bounded_output(
+            Command::new(&binary).args(["pr-watch", "status", "--json"]),
+            15,
+        ) {
             if let Ok(report) =
                 serde_json::from_str::<Value>(String::from_utf8_lossy(&out.stdout).trim())
             {
@@ -493,7 +493,7 @@ fn control_plane_arms_report() -> Value {
     let Some(binary) = resolve_binary() else {
         return json!({"red": [], "unknown_reason": "fno-agent binary not found"});
     };
-    let out = match Command::new(&binary).args(["status", "--json"]).output() {
+    let out = match bounded_output(Command::new(&binary).args(["status", "--json"]), 15) {
         Ok(o) => o,
         Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
     };
@@ -601,12 +601,8 @@ fn groom_command(flag: &str) -> Result<(i32, Value), String> {
     let Some(binary) = resolve_binary() else {
         return Err("fno-agent binary not found".into());
     };
-    let mut argv = vec![binary, "backlog".into(), "groom".into(), flag.to_string()];
-    let output = Command::new(&argv[0])
-        .args(&argv[1..])
-        .output()
+    let output = bounded_output(Command::new(&binary).args(["backlog", "groom", flag]), 60)
         .map_err(|e| e.to_string())?;
-    argv.clear();
     let parsed: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
         .map_err(|e| e.to_string())?;
     Ok((output.status.code().unwrap_or(-1), parsed))
@@ -712,10 +708,14 @@ fn canonical_repo_root() -> PathBuf {
         let pin = PathBuf::from(pin);
         return std::fs::canonicalize(&pin).unwrap_or(pin);
     }
-    if let Ok(out) = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .output()
-    {
+    if let Ok(out) = bounded_output(
+        std::process::Command::new("git").args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ]),
+        10,
+    ) {
         if out.status.code() == Some(0) {
             let gitdir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
             if let Some(parent) = gitdir.parent() {
@@ -814,9 +814,10 @@ fn source_checkout_sync(source: Option<&Path>) -> Value {
         }
         return report;
     };
-    let out = Command::new(&binary)
-        .args(["source-pin", "sync", "--source", &source.to_string_lossy()])
-        .output();
+    let out = bounded_output(
+        Command::new(&binary).args(["source-pin", "sync", "--source", &source.to_string_lossy()]),
+        120,
+    );
     let parsed: Value = match out {
         Ok(o) if o.status.code() == Some(0) => {
             serde_json::from_str(String::from_utf8_lossy(&o.stdout).trim()).unwrap_or(Value::Null)
@@ -1053,10 +1054,7 @@ fn launch_agent_failures() -> Value {
     let Some(binary) = resolve_binary() else {
         return json!({"applicable": false, "dead": []});
     };
-    let out = match Command::new(&binary)
-        .args(["loops", "table", "--json"])
-        .output()
-    {
+    let out = match bounded_output(Command::new(&binary).args(["loops", "table", "--json"]), 15) {
         Ok(o) => o,
         Err(_) => return json!({"applicable": false, "dead": []}),
     };
@@ -1232,15 +1230,16 @@ fn git_checkout_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn git_common_dir(path: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args([
+    let out = bounded_output(
+        Command::new("git").args([
             "-C",
             &path.to_string_lossy(),
             "rev-parse",
             "--git-common-dir",
-        ])
-        .output()
-        .ok()?;
+        ]),
+        10,
+    )
+    .ok()?;
     if out.status.code() != Some(0) {
         return None;
     }
@@ -1261,10 +1260,11 @@ pub(crate) fn session_start_bytes_line(preamble_line: &str) -> Option<String> {
     let captures = re.captures(preamble_line)?;
     let gate_bytes = captures.get(1)?.as_str().to_string();
     let binary = resolve_binary()?;
-    let out = Command::new(&binary)
-        .args(["session-start-bytes", "--gate-bytes", &gate_bytes])
-        .output()
-        .ok()?;
+    let out = bounded_output(
+        Command::new(&binary).args(["session-start-bytes", "--gate-bytes", &gate_bytes]),
+        15,
+    )
+    .ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
     line.starts_with("preamble:").then_some(line)
 }
