@@ -35,7 +35,9 @@ use super::{
     ArmBind, ArmPlan, PaneArm, PaneContext, PaneFacts, PaneRefusal, EXIT_CMD_NOT_FOUND,
     EXIT_REFUSAL,
 };
-use crate::claude_ask::{blank_slate_tokens, claude_plugin_root, py_repr, BLANK_SLATE_ENV};
+use crate::claude_ask::{
+    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, py_repr, BLANK_SLATE_ENV,
+};
 use crate::spawn_route::Target;
 
 /// The one claude pane arm. Stateless: every per-spawn fact rides the
@@ -171,6 +173,7 @@ pub(crate) fn claude_core_argv(
         &ctx.passthrough,
         claude_plugin_root().as_deref(),
     ));
+    argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
