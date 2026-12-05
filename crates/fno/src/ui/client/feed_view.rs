@@ -1001,6 +1001,7 @@ impl View {
         self.feed_drag = Some(SidelineDrag {
             start_width: self.feed_width,
             last_at: Instant::now(),
+            moved: false,
         });
         true
     }
