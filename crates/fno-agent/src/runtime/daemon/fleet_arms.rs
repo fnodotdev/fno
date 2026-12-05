@@ -285,7 +285,12 @@ impl FleetArms {
                 crate::boot_revival::hold_reason,
                 {
                     let prune_cwd = ctx.opts.agents_config_cwd.clone();
-                    move || crate::gc::mux_tab_sweep(None, &prune_cwd, false, false)
+                    move || {
+                        // Screenshot residue reaps itself; the pass fails
+                        // closed and never blocks the tab sweep.
+                        let _ = crate::gc::mux_shot_pin_sweep(None, &prune_cwd, false);
+                        crate::gc::mux_tab_sweep(None, &prune_cwd, false, false)
+                    }
                 },
                 crate::gc::production_roster_sweep,
                 crate::gc::production_team_sweep,
