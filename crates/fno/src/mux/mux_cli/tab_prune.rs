@@ -643,6 +643,7 @@ mod tests {
             pristine: true,
             used_shell_only: false,
             orphaned: false,
+            shot_pin_gone: false,
             release: None,
         }];
         let outcome = prune_live_tabs(&only, false, false, false);
@@ -661,6 +662,7 @@ mod tests {
             pristine: true,
             used_shell_only: false,
             orphaned: false,
+            shot_pin_gone: false,
             release: None,
         };
         let pair = vec![pristine_tab(11), pristine_tab(12)];
@@ -718,6 +720,7 @@ mod tests {
             pristine: false,
             used_shell_only: true,
             orphaned: false,
+            shot_pin_gone: false,
             release: None,
         }
     }
@@ -794,6 +797,7 @@ mod tests {
             pristine: false,
             used_shell_only: true,
             orphaned: false,
+            shot_pin_gone: false,
             release: None,
         };
         let label = live_tab_label(&tab);
@@ -864,6 +868,7 @@ mod tests {
             pristine: false,
             used_shell_only: false,
             orphaned: false,
+            shot_pin_gone: false,
             release: None,
         };
         let spent_shell = used_shell_tab(31);
