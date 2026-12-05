@@ -1461,17 +1461,12 @@ fn squad_prune(args: &[OsString]) -> i32 {
     let evidence = crate::squad_cascade::fold_cascade_verdicts(member_evidence());
     let (tabs, live_cwds, answered_names, unreachable) = live_tabs();
     let scope = sweep_scope(answered_names.len(), &unreachable);
-    // `--dead-only` ALONE skips the tab fold (store-only scope), but
-    // the combined `--tabs-only --dead-only` scope runs BOTH halves - the
-    // sweep modal's "both" queues exactly that pair, and gating tabs on bare
+    // `--dead-only` ALONE skips the tab fold (store-only scope), but the
+    // combined `--tabs-only --dead-only` scope runs BOTH halves - the sweep
+    // modal's "both" queues exactly that pair, and gating tabs on bare
     // `!dead_only` made it close zero tabs while reporting both.
     let tab_outcome = if scope.fold_tabs && (!dead_only || tabs_only || shot_pins) {
-        // `--shot-pins` folds only the shot's own leftover tabs.
-        let tabs: Vec<_> = if shot_pins {
-            tabs.iter().filter(|t| t.shot_pin_gone).cloned().collect()
-        } else {
-            tabs.clone()
-        };
+        let tabs = tab_prune::scoped_tabs(&tabs, shot_pins);
         prune_live_tabs_measuring_named(&tabs, include_named, dry_run, include_used_shells)
     } else {
         TabPruneOutcome {

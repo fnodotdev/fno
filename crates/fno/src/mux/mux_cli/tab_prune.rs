@@ -287,6 +287,14 @@ fn cwd_is_gone_shot_pin(cwd: &str) -> bool {
         })
 }
 
+/// `--shot-pins` folds only the shot's own leftover tabs; every other run folds all.
+pub(super) fn scoped_tabs(tabs: &[LiveTab], shot_pins: bool) -> Vec<LiveTab> {
+    tabs.iter()
+        .filter(|t| !shot_pins || t.shot_pin_gone)
+        .cloned()
+        .collect()
+}
+
 pub(super) fn prune_live_tabs(
     tabs: &[LiveTab],
     include_named: bool,
