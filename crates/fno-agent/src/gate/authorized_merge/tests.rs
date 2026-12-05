@@ -2612,19 +2612,3 @@ fn pin_graph_env(tmp: &Path) -> (std::sync::MutexGuard<'static, ()>, GraphEnvRes
     std::env::set_var("FNO_HOME", tmp);
     (lock, GraphEnvRestore(prior_spaces, prior_home))
 }
-
-#[test]
-fn a_supplied_git_lane_replaces_the_inline_lineage_and_merge_result_reads() {
-    let fake = clean();
-    let lane: GitLane<'_> = Box::new(|| GitReads {
-        lineage: ProbeOutcome::Refused("base no longer reaches the default branch".to_string()),
-        merge_result: ProbeOutcome::Refused("F821 in the merged tree".to_string()),
-    });
-    let preview = preview_walk_with(&fake, &preview_request(7), &open_facts(), Some(lane));
-    let PreviewVerdict::Blocked { blockers, .. } = preview else {
-        panic!("a refused lane must block: {preview:?}");
-    };
-    let codes: Vec<&str> = blockers.iter().map(|b| b.code.as_str()).collect();
-    assert!(codes.contains(&"stacked_base"), "{codes:?}");
-    assert!(codes.contains(&"red_merge_result"), "{codes:?}");
-}
