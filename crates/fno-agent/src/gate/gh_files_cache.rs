@@ -75,7 +75,7 @@ impl Drop for Window {
         memo()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|key, _| !(view_key(key) && key[2] == self.0));
+            .retain(|key, _| !(view_key(key) && key.get(2) == Some(&self.0)));
     }
 }
 

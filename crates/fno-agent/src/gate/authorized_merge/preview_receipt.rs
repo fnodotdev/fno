@@ -68,7 +68,7 @@ fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
             }
             scope.spawn(move || {
                 let args = crate::gate::gh_files_cache::pr_view_args(facts.number, field);
-                let _ = RealProbes.run_gh(cwd, &args);
+                RealProbes.run_gh(cwd, &args).ok();
             });
         }
         let lane = scope.spawn(|| GitReads {
