@@ -45,13 +45,6 @@ fn decide(age: Option<i64>) -> Step {
     }
 }
 
-/// Keyed on the deployed rev, not the source's: a merge moves the source
-/// rev and would restart the grace, so a fleet merging faster than one cycle
-/// never reached the install.
-fn key_for(deployed_rev: &str) -> String {
-    format!("merged-not-live:{deployed_rev}")
-}
-
 fn bin_beside(name: &str) -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?.parent()?.join(name);
     path.is_file().then_some(path)
@@ -142,7 +135,10 @@ fn pass(cwd: &Path, now: i64) -> (u64, Option<&'static str>) {
         return (0, Some("no_store"));
     };
     let cond = signal::condition(MERGED_NOT_LIVE, cwd);
-    let key = key_for(&deployed);
+    // Keyed on the deployed rev: a merge moves the source rev and would
+    // restart the grace, so a fleet merging faster than one cycle never
+    // reached the install.
+    let key = format!("merged-not-live:{deployed}");
     let snap = store.read();
     let age = snap
         .opened(&key, FAILED)
