@@ -469,6 +469,7 @@ pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
     let aliases = store_aliases(&texts, &registry_index);
     let states = delivery_states(&texts);
     let failures = failure_counts(&texts);
+    let tokens = crate::numbers::mail_tokens_held();
     for text in &texts {
         let mut rows: Vec<Value> = Vec::new();
         for line in text.lines() {
@@ -557,7 +558,7 @@ pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
                 "system": system_row,
             });
             if let (Some(number), Some(obj)) = (
-                l.id.as_deref().and_then(crate::numbers::mail_token_held),
+                l.id.as_deref().and_then(|id| tokens.get(id)),
                 row.as_object_mut(),
             ) {
                 obj.insert("number".into(), json!(number));

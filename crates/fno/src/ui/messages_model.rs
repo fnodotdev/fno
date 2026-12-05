@@ -201,7 +201,7 @@ impl MessagesSnapshot {
                 "{reason} (failed {}s ago)",
                 now.saturating_sub(self.error_at.unwrap_or(now))
             ),
-            (None, None) => "not read".into(),
+            (None, None) => String::new(),
             (Some(_), Some(reason)) => format!("stale: {reason}"),
             (Some(_), None) => String::new(),
         }

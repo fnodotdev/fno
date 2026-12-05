@@ -35,6 +35,11 @@ created_at INTEGER NOT NULL, \
 PRIMARY KEY (store, kind, num), \
 UNIQUE (store, key))";
 
+/// A mail token read looks a row up by `(kind, key)` with no store; the
+/// unique index leads with `store`, so without this the read scans the table.
+const KEY_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS fno_numbers_kind_key ON fno_numbers (kind, key)";
+
 const INSERT: &str = "INSERT OR IGNORE INTO fno_numbers \
 (kind, num, key, store, host, created_at) \
 SELECT ?1, COALESCE(MAX(num), 0) + 1, ?2, ?3, ?4, strftime('%s','now') \
@@ -171,6 +176,7 @@ fn open_write_at(graph: &Path) -> Result<Connection, String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     conn.execute_batch(DDL).map_err(|e| e.to_string())?;
+    conn.execute_batch(KEY_INDEX).map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -727,6 +733,33 @@ pub fn mail_token_held(id: &str) -> Option<String> {
         return None;
     }
     read_store(|conn| mail_number_in(conn?, id, &current_store())).map(|n| format!("fmail-{n}"))
+}
+
+/// Every mail token the store holds, hash id to `fmail-87`, in one read. A
+/// listing over thousands of messages calls this once, not
+/// [`mail_token_held`] per row. Same preference: this store's row, then the
+/// newest other row.
+pub fn mail_tokens_held() -> HashMap<String, String> {
+    read_store(|conn| {
+        let Some(conn) = conn else {
+            return HashMap::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT key, num FROM fno_numbers WHERE kind = 'm' \
+             ORDER BY store = ?1, created_at",
+        ) else {
+            return HashMap::new();
+        };
+        let rows = stmt.query_map(params![current_store()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        });
+        rows.map(|rows| {
+            rows.flatten()
+                .map(|(hash, n)| (hash, format!("fmail-{n}")))
+                .collect()
+        })
+        .unwrap_or_default()
+    })
 }
 
 /// The header token for a read path: the held number, else the hash. Never
