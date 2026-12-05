@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -89,6 +89,13 @@ pub fn server_init(path: &Path) -> std::io::Result<()> {
     let file = open_capped(path)?;
     let _ = SERVER.set(path.to_owned());
     redirect_stderr(path, &file)?;
+    drop(file);
+    // The pump is asynchronous: a panic that ends the process could outrun it.
+    let (log, previous) = (path.to_owned(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |info| {
+        write_record(&log, "panic", &info.to_string()).ok();
+        previous(info);
+    }));
     crate::debug_log::note_startup(
         &crate::setup::state_layout::home_of(&home_dir().join(".fno"), "logs").join("debug.log"),
         "fno mux",
@@ -97,17 +104,100 @@ pub fn server_init(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The server log as a child's stderr, for a child that must outlive the
+/// server and so cannot hold the stderr pipe. None before `server_init`.
+pub(crate) fn server_log_stdio() -> Option<std::process::Stdio> {
+    open_capped(SERVER.get()?)
+        .ok()
+        .map(std::process::Stdio::from)
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Point fd 2 at a pipe a thread drains through `write_record`, so raw stderr
+/// (`eprintln!`, panics, children that inherit fd 2) rotates at the cap like
+/// every other record. If the pipe cannot be made, fd 2 falls back to the log
+/// file itself: unbounded, but never lost.
 fn redirect_stderr(path: &Path, file: &File) -> std::io::Result<()> {
-    if SERVER.get().is_some_and(|p| p == path) && unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` is a writable array of two c_ints, as pipe(2) requires.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+        // SAFETY: `file` is an open fd for the whole call; fd 2 is ours to replace.
+        if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    // SAFETY: pipe(2) just returned these two fds and nothing else owns them.
+    let (read, write) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    for fd in fds {
+        // SAFETY: `fd` is an open pipe end owned by `read` or `write` above.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    let path = path.to_owned();
+    // Start the reader before fd 2 points at the pipe: a pipe nobody drains
+    // blocks the first writer once full, or fails it with EPIPE.
+    std::thread::Builder::new()
+        .name("mux-stderr".into())
+        .spawn(move || {
+            block_termination_signals();
+            pump_stderr(read, &path)
+        })?;
+    // SAFETY: `write` is an open pipe end for the whole call; fd 2 is ours to replace.
+    if unsafe { libc::dup2(write.as_raw_fd(), 2) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// The server's `sigwait` thread is the only one meant to consume SIGTERM and
+/// SIGINT, and it blocks them for threads created after it. This pump starts
+/// earlier, so it blocks them itself: left open, a SIGTERM delivered here kills
+/// the process by default action and skips the pane teardown.
+fn block_termination_signals() {
+    // SAFETY: `set` is initialised by sigemptyset before sigaddset and
+    // pthread_sigmask read it; all three only touch this thread's own mask.
+    unsafe {
+        let mut set = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+fn pump_stderr(mut pipe: impl Read, path: &Path) {
+    let mut chunk = [0u8; 8192];
+    let mut line = Vec::new();
+    let emit = |line: &mut Vec<u8>| {
+        if !line.is_empty() {
+            write_record(path, "stderr", &String::from_utf8_lossy(line)).ok();
+            line.clear();
+        }
+    };
+    loop {
+        let n = match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        for &byte in chunk.iter().take(n) {
+            if byte == b'\n' {
+                emit(&mut line);
+            } else {
+                line.push(byte);
+                if line.len() >= 16_384 {
+                    emit(&mut line);
+                }
+            }
+        }
+    }
+    emit(&mut line);
 }
 
 pub fn append(path: &Path, level: &str, message: &str) {
@@ -215,7 +305,6 @@ fn write_record(path: &Path, level: &str, message: &str) -> std::io::Result<()> 
                 .mode(0o600)
                 .open(path)?;
         }
-        redirect_stderr(path, &file)?;
         file.write_all(line.as_bytes())?;
     }
     Ok(())
@@ -321,6 +410,23 @@ mod tests {
         std::fs::write(&path, "small").unwrap();
         open_capped(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "small");
+    }
+
+    #[test]
+    fn pumped_stderr_stays_under_the_cap_and_keeps_partial_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let mut raw: Vec<u8> = Vec::new();
+        for n in 0..3200 {
+            raw.extend_from_slice(format!("{n} {}\n", "y".repeat(1024)).as_bytes());
+        }
+        raw.extend_from_slice(b"panic with no newline");
+        pump_stderr(raw.as_slice(), &path);
+        assert!(path.metadata().unwrap().len() < CAP, "live log under cap");
+        assert!(dir.path().join("server.log.1").exists());
+        let live = std::fs::read_to_string(&path).unwrap();
+        assert!(live.lines().all(|l| l.contains(" stderr ")));
+        assert!(live.trim_end().ends_with("stderr panic with no newline"));
     }
 
     #[test]
