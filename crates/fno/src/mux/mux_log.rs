@@ -93,7 +93,7 @@ pub fn server_init(path: &Path) -> std::io::Result<()> {
     // The pump is asynchronous: a panic that ends the process could outrun it.
     let (log, previous) = (path.to_owned(), std::panic::take_hook());
     std::panic::set_hook(Box::new(move |info| {
-        let _ = write_record(&log, "panic", &info.to_string());
+        write_record(&log, "panic", &info.to_string()).ok();
         previous(info);
     }));
     crate::debug_log::note_startup(
@@ -116,14 +116,18 @@ fn home_dir() -> PathBuf {
 /// file itself: unbounded, but never lost.
 fn redirect_stderr(path: &Path, file: &File) -> std::io::Result<()> {
     let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` is a writable array of two c_ints, as pipe(2) requires.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+        // SAFETY: `file` is an open fd for the whole call; fd 2 is ours to replace.
         if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
             return Err(std::io::Error::last_os_error());
         }
         return Ok(());
     }
+    // SAFETY: pipe(2) just returned these two fds and nothing else owns them.
     let (read, write) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
     for fd in fds {
+        // SAFETY: `fd` is an open pipe end owned by `read` or `write` above.
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
     let path = path.to_owned();
@@ -132,6 +136,7 @@ fn redirect_stderr(path: &Path, file: &File) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("mux-stderr".into())
         .spawn(move || pump_stderr(read, &path))?;
+    // SAFETY: `write` is an open pipe end for the whole call; fd 2 is ours to replace.
     if unsafe { libc::dup2(write.as_raw_fd(), 2) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -143,7 +148,7 @@ fn pump_stderr(mut pipe: impl Read, path: &Path) {
     let mut line = Vec::new();
     let emit = |line: &mut Vec<u8>| {
         if !line.is_empty() {
-            let _ = write_record(path, "stderr", &String::from_utf8_lossy(line));
+            write_record(path, "stderr", &String::from_utf8_lossy(line)).ok();
             line.clear();
         }
     };
@@ -154,7 +159,7 @@ fn pump_stderr(mut pipe: impl Read, path: &Path) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        for &byte in &chunk[..n] {
+        for &byte in chunk.iter().take(n) {
             if byte == b'\n' {
                 emit(&mut line);
             } else {
