@@ -829,11 +829,10 @@ fn release_hold(
     }
     // A row that carries its own hold beside the plan block parks the node
     // after the plan block goes, so the release must lift both homes.
-    let node_hold = entry.get("dispatch_hold").filter(|h| !h.is_null());
-    if node_hold.is_some() {
-        let (set_by, text) = node_hold_fields(entry);
+    let node_hold = node_hold_fields(entry);
+    if let Some((set_by, text)) = &node_hold {
         if let Some(refusal) =
-            release_evidence_refusal(node_id, &set_by, &text, evidence, graph, decisions_jsonl)
+            release_evidence_refusal(node_id, set_by, text, evidence, graph, decisions_jsonl)
         {
             return refusal.to_string();
         }
@@ -892,18 +891,21 @@ fn release_hold(
 }
 
 /// The node row's own hold fields the release guard reads: `set_by`, and
-/// the `reason` + `release_when` text that may name a question.
-fn node_hold_fields(entry: &Value) -> (String, String) {
-    let hold = entry.get("dispatch_hold");
+/// the `reason` + `release_when` text that may name a question. `None` when
+/// the row carries no hold of its own.
+fn node_hold_fields(entry: &Value) -> Option<(String, String)> {
+    let hold = entry.get("dispatch_hold").filter(|h| !h.is_null());
     let field = |k: &str| {
         hold.and_then(|h| h.get(k))
             .and_then(Value::as_str)
             .unwrap_or("")
     };
-    (
-        field("set_by").to_string(),
-        format!("{}\n{}", field("reason"), field("release_when")),
-    )
+    hold.map(|_| {
+        (
+            field("set_by").to_string(),
+            format!("{}\n{}", field("reason"), field("release_when")),
+        )
+    })
 }
 
 /// Release the node row's own hold field (the plan-less arm). The
@@ -927,7 +929,7 @@ fn release_node_hold(
         }
         _ => {}
     }
-    let (set_by, text) = node_hold_fields(entry);
+    let (set_by, text) = node_hold_fields(entry).unwrap_or_default();
     if let Some(refusal) =
         release_evidence_refusal(node_id, &set_by, &text, evidence, graph, decisions_jsonl)
     {
