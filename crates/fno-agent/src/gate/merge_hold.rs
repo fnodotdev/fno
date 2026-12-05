@@ -827,6 +827,17 @@ fn release_hold(
     ) {
         return refusal.to_string();
     }
+    // A row that carries its own hold beside the plan block parks the node
+    // after the plan block goes, so the release must lift both homes.
+    let node_hold = entry.get("dispatch_hold").filter(|h| !h.is_null());
+    if node_hold.is_some() {
+        let (set_by, text) = node_hold_fields(entry);
+        if let Some(refusal) =
+            release_evidence_refusal(node_id, &set_by, &text, evidence, graph, decisions_jsonl)
+        {
+            return refusal.to_string();
+        }
+    }
     let original = match std::fs::read_to_string(&probe) {
         Ok(t) => t,
         Err(e) => return receipt("error", 2, format!("plan read failed: {e}")).to_string(),
@@ -845,7 +856,19 @@ fn release_hold(
     if let Some(err) = write_proven(&probe, entry, &new_text, &original, HoldState::Absent) {
         return err.to_string();
     }
-    let by_id: BTreeMap<String, Value> = entries
+    let cleared_rows = if node_hold.is_some() {
+        match mutate_node_hold(graph, node_id, None) {
+            Ok(rows) => Some(rows),
+            Err(err) => return err.to_string(),
+        }
+    } else {
+        None
+    };
+    let rows = cleared_rows.as_deref().unwrap_or(entries);
+    let fresh = find_entry(rows, node_id)
+        .cloned()
+        .unwrap_or_else(|| entry.clone());
+    let by_id: BTreeMap<String, Value> = rows
         .iter()
         .filter_map(|e| {
             e.get("id")
@@ -853,7 +876,7 @@ fn release_hold(
                 .map(|id| (id.to_string(), e.clone()))
         })
         .collect();
-    let still_held_by = dispatch_hold_verdict(entry, &by_id).map(|v| v.guard_reason);
+    let still_held_by = dispatch_hold_verdict(&fresh, &by_id).map(|v| v.guard_reason);
     let mut out = receipt("released", 0, "");
     if let Some(obj) = out.as_object_mut() {
         obj.insert("node".into(), Value::String(node_id.to_string()));
@@ -866,6 +889,21 @@ fn release_hold(
         obj.insert("disarm".into(), Value::String("skipped".into()));
     }
     out.to_string()
+}
+
+/// The node row's own hold fields the release guard reads: `set_by`, and
+/// the `reason` + `release_when` text that may name a question.
+fn node_hold_fields(entry: &Value) -> (String, String) {
+    let hold = entry.get("dispatch_hold");
+    let field = |k: &str| {
+        hold.and_then(|h| h.get(k))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    };
+    (
+        field("set_by").to_string(),
+        format!("{}\n{}", field("reason"), field("release_when")),
+    )
 }
 
 /// Release the node row's own hold field (the plan-less arm). The
@@ -889,20 +927,10 @@ fn release_node_hold(
         }
         _ => {}
     }
-    let hold = entry.get("dispatch_hold");
-    let field = |k: &str| {
-        hold.and_then(|h| h.get(k))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    };
-    if let Some(refusal) = release_evidence_refusal(
-        node_id,
-        field("set_by"),
-        &format!("{}\n{}", field("reason"), field("release_when")),
-        evidence,
-        graph,
-        decisions_jsonl,
-    ) {
+    let (set_by, text) = node_hold_fields(entry);
+    if let Some(refusal) =
+        release_evidence_refusal(node_id, &set_by, &text, evidence, graph, decisions_jsonl)
+    {
         return refusal.to_string();
     }
     let fresh_rows = match mutate_node_hold(graph, node_id, None) {

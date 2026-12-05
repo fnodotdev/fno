@@ -287,3 +287,29 @@ fn an_exemption_frees_the_named_child_and_only_that_child() {
     );
     assert_eq!(std::fs::read_to_string(&fx.plan).unwrap(), PLAN_BODY);
 }
+
+#[test]
+fn release_with_both_homes_set_lifts_the_plan_block_and_the_node_field() {
+    let fx = fixture(json!({}));
+    let set: Value = serde_json::from_str(&run(
+        "hold-set",
+        &set_payload(fx.graph.display().to_string()),
+    ))
+    .unwrap();
+    assert_eq!(set["outcome"], "held", "{set}");
+    let node_hold = json!({
+        "reason": "condition R",
+        "release_when": "when W",
+        "review_on": "2026-12-01",
+        "set_by": "team",
+    });
+    mutate_node_hold(&fx.graph, "t-0001", Some(node_hold)).unwrap();
+
+    let decisions = fx._dir.path().join("decisions.jsonl");
+    let r = release_with_decisions(&fx.graph, "d-any", &decisions);
+    assert_eq!(r["outcome"], "released", "{r}");
+    assert_eq!(r.pointer("/hold/still_held_by"), Some(&Value::Null), "{r}");
+    let entry = hold_entry(&fx);
+    assert_eq!(entry.pointer("/dispatch_hold"), None);
+    assert!(matches!(dispatch_hold(&entry), HoldState::Absent));
+}
