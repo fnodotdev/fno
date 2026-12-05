@@ -336,8 +336,10 @@ pub(super) fn manifest_node_pr_target(
             0
         }
     });
-    rows.first()
-        .map(|(number, .., url, _)| (number.to_string(), repo_slug_from_row_url(*url)))
+    rows.first().map(|(number, .., url, _)| {
+        let slug = repo_slug_from_row_url(*url).filter(|s| !is_retired_repo(s));
+        (number.to_string(), slug)
+    })
 }
 
 /// The PR row url's `owner/repo`, the slug every PR read must pin. A bare
