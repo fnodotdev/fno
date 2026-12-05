@@ -9,6 +9,7 @@
 //! This module owns stage build, the `--check`/`--restage` deploy commands, the
 //! claude, opencode and agy arms plus the old env-export cleanup. The codex arm
 //! converges through `codex_converge`.
+use crate::bounded_cmd::OutputBounded;
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,7 +57,9 @@ fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, String> {
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let out = command.output().map_err(|e| format!("{}: {e}", cmd[0]))?;
+    let out = command
+        .output_bounded(crate::bounded_cmd::NET_SECS)
+        .map_err(|e| format!("{}: {e}", cmd[0]))?;
     if !out.status.success() {
         let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if detail.is_empty() {

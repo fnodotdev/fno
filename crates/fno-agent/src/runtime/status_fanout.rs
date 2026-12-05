@@ -1210,6 +1210,7 @@ impl HttpPost for CurlPost {
             quoted(&resp_path.display().to_string()),
             quoted(&hdr_path.display().to_string())
         ));
+        // unbounded wait is safe: the stdin config carries max-time
         let output = std::process::Command::new("curl")
             .arg("--config")
             .arg("-")

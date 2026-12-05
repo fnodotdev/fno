@@ -345,9 +345,9 @@ impl ConnectionsView {
 /// unreachable server reads as no models.
 fn probe_local_models(origin: &str, path: &str) -> Vec<String> {
     let url = format!("{}{path}", origin.trim().trim_end_matches('/'));
-    std::process::Command::new("curl")
-        .args(["-s", "-m", "2", &url])
-        .output()
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-s", "-m", "2", &url]);
+    crate::process_admission::output_bounded(&mut curl, 10)
         .map(|o| crate::provider_picker::parse_local_models(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default()
 }
