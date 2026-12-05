@@ -280,9 +280,17 @@ fn display_label(name: &str) -> String {
 pub(crate) enum MessagesMsg {
     /// The stat poll found the store unchanged: no read ran.
     Unchanged,
+    /// One thread's every row landed (or failed) for `chat_id`.
+    Thread {
+        chat_id: String,
+        rows: Result<Vec<Value>, crate::messages_model::ReadError>,
+    },
     /// A read landed (or failed) at this store fingerprint.
     Landed {
-        fp: Option<crate::messages_model::Fingerprint>,
+        fp: Option<(
+            crate::messages_model::Fingerprint,
+            crate::messages_model::Fingerprint,
+        )>,
         mail: Result<std::sync::Arc<Value>, String>,
     },
 }
@@ -374,6 +382,22 @@ pub(crate) struct MessagesBoard {
     /// The store fingerprint at the last kick: a changed fingerprint is the
     /// only reason to re-read (item 1).
     pub(crate) last_fingerprint: Option<crate::messages_model::Fingerprint>,
+    /// The selected thread's every row, spliced over the bounded list read
+    /// and kept across later bounded landings while the thread stays
+    /// selected. An empty entry marks a failed fetch, so it never loops.
+    full_rows: Option<(String, Vec<Value>)>,
+    /// The thread whose full read is in flight.
+    full_inflight: Option<String>,
+    /// A deep link missed the bounded window: the next read is unbounded.
+    unbounded_next: bool,
+    unbounded_tried: bool,
+    /// The transcript term of the fingerprint at the last good read. A
+    /// change here alone re-reads at most once a minute.
+    pub(crate) last_transcripts: Option<crate::messages_model::Fingerprint>,
+    /// When the last read landed, good or failed.
+    pub(crate) last_read: Option<Instant>,
+    /// Failed reads in a row: the backoff's exponent. A good read clears it.
+    pub(crate) fails: u32,
     /// The stat poll's own gate: the fingerprint walk runs at most every 5s.
     pub(crate) last_poll: Option<Instant>,
     esc: Vec<u8>,
@@ -433,6 +457,13 @@ impl MessagesBoard {
             inflight: false,
             keys_footer: false,
             last_fingerprint: None,
+            full_rows: None,
+            full_inflight: None,
+            unbounded_next: false,
+            unbounded_tried: false,
+            last_transcripts: None,
+            last_read: None,
+            fails: 0,
             last_poll: None,
             esc: Vec::new(),
             derived: RefCell::new(Derived::default()),
@@ -976,13 +1007,18 @@ impl MessagesBoard {
             }
             return rows;
         }
-        proj.get("threads")
+        let bounded = proj
+            .get("threads")
             .and_then(Value::as_array)
             .and_then(|ts| ts.iter().find(|t| text_of(t, "chat_id") == sel))
             .and_then(|t| t.get("rows"))
-            .and_then(Value::as_array)
-            .map(|rs| rs.iter().collect())
-            .unwrap_or_default()
+            .and_then(Value::as_array);
+        match &self.full_rows {
+            Some((id, rows)) if id == sel && bounded.is_none_or(|b| rows.len() >= b.len()) => {
+                rows.iter().collect()
+            }
+            _ => bounded.map(|rs| rs.iter().collect()).unwrap_or_default(),
+        }
     }
 
     /// The three columns' lines.
@@ -1705,9 +1741,30 @@ pub(crate) fn apply(view: &mut View, gen: u64, msg: MessagesMsg) {
                 b.inflight = false;
             }
         }
+        MessagesMsg::Thread { chat_id, rows } => {
+            let mut notice = None;
+            if let Some(b) = view.messages_board.as_mut().filter(|b| b.gen == gen) {
+                if b.full_inflight.as_deref() == Some(chat_id.as_str()) {
+                    b.full_inflight = None;
+                }
+                if b.sel_thread.as_deref() == Some(chat_id.as_str()) {
+                    if let Err(reason) = &rows {
+                        notice = Some(format!("older messages not loaded: {reason}"));
+                    }
+                    b.full_rows = Some((chat_id, rows.unwrap_or_default()));
+                    b.snapshot.touch();
+                }
+            }
+            if let Some(notice) = notice {
+                view.set_notice(notice);
+            }
+        }
         MessagesMsg::Landed { fp, mail } => {
             if let Some(b) = view.messages_board.as_mut().filter(|b| b.gen == gen) {
-                b.last_fingerprint = fp;
+                if let (Some((chats, transcripts)), true) = (fp, mail.is_ok()) {
+                    b.last_fingerprint = Some(chats);
+                    b.last_transcripts = Some(transcripts);
+                }
             }
             apply_gather(view, gen, mail);
         }
@@ -1720,9 +1777,11 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
         return;
     };
     b.inflight = false;
+    b.last_read = Some(Instant::now());
     let mut notice = None;
     match mail {
         Ok(v) => {
+            b.fails = 0;
             b.snapshot.apply(v);
             if let Some(id) = b.pending_message_id.take() {
                 let target = b.projection().and_then(|projection| {
@@ -1798,8 +1857,16 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
                         .position(|row| names_message(row, &id))
                         .unwrap_or(0);
                     b.selected_message_id = Some(id);
+                    b.unbounded_tried = false;
                     b.col = Col::Thread;
+                } else if !b.unbounded_tried {
+                    // The bounded window may have cut the thread: one
+                    // unbounded read before giving up.
+                    b.unbounded_tried = true;
+                    b.unbounded_next = true;
+                    b.pending_message_id = Some(id);
                 } else {
+                    b.unbounded_tried = false;
                     notice = Some(format!("message {id}: no conversation found"));
                 }
             }
@@ -1823,11 +1890,44 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
                 }
             }
         }
-        Err(reason) => b.snapshot.fail(reason, board_now()),
+        Err(reason) => {
+            b.fails += 1;
+            let retry = crate::messages_model::backoff_secs(b.fails);
+            b.snapshot
+                .fail(format!("{reason}; retrying in {retry}s"), board_now());
+        }
     }
     if let Some(notice) = notice {
         view.set_notice(notice);
     }
+}
+
+/// Whether the stat poll's fingerprints call for a read. A board that has
+/// never read, or whose last read failed, reads whenever its backoff lets
+/// it. A chats change reads at once. A transcript-only change reads at most
+/// once per `TRANSCRIPT_REREAD_SECS`.
+fn read_due(
+    must_read: bool,
+    now: Option<&(
+        crate::messages_model::Fingerprint,
+        crate::messages_model::Fingerprint,
+    )>,
+    last_chats: Option<crate::messages_model::Fingerprint>,
+    last_transcripts: Option<crate::messages_model::Fingerprint>,
+    since_read: Option<Duration>,
+) -> bool {
+    if must_read {
+        return true;
+    }
+    let Some((chats, transcripts)) = now else {
+        return false;
+    };
+    // A baseline never taken reads once, even when the cache is painting.
+    if last_chats.is_none() || last_chats.as_ref() != Some(chats) {
+        return true;
+    }
+    last_transcripts.as_ref() != Some(transcripts)
+        && since_read.is_none_or(|d| d.as_secs() >= crate::messages_model::TRANSCRIPT_REREAD_SECS)
 }
 
 /// Kick a poll at most every 5s (item 1). The poll runs off the input
@@ -1838,10 +1938,20 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &MessagesTx) {
     let Some(b) = view.messages_board.as_mut() else {
         return;
     };
+    kick_history(b, tx);
     if b.inflight {
         return;
     }
-    let never_read = b.snapshot.projection.is_none();
+    let all = std::mem::take(&mut b.unbounded_next);
+    let never_read = b.snapshot.projection.is_none() || all;
+    let since_read = b.last_read.map(|t| t.elapsed());
+    // A failed read waits out its backoff, a never-read board included.
+    if b.fails > 0
+        && !all
+        && since_read.is_some_and(|d| d.as_secs() < crate::messages_model::backoff_secs(b.fails))
+    {
+        return;
+    }
     if !never_read
         && b.last_poll
             .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
@@ -1851,31 +1961,74 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &MessagesTx) {
     b.last_poll = Some(Instant::now());
     b.inflight = true;
     let gen = b.gen;
-    let last = b.last_fingerprint;
+    let (last, last_tr, fails) = (b.last_fingerprint, b.last_transcripts, b.fails);
     let tx = tx.clone();
     tokio::spawn(async move {
         let fp = tokio::task::spawn_blocking(crate::messages_model::store_fingerprint)
             .await
             .ok()
             .flatten();
-        let changed = match (&fp, last) {
-            (Some(now), Some(last)) => now != &last,
-            // Never kicked: read once to learn the baseline even when the
-            // cache is painting.
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        if !never_read && !changed {
+        if !read_due(
+            never_read || fails > 0,
+            fp.as_ref(),
+            last,
+            last_tr,
+            since_read,
+        ) {
             let _ = tx.send((gen, MessagesMsg::Unchanged));
             return;
         }
-        let mail = crate::messages_model::gather()
-            .await
-            .map(std::sync::Arc::new);
+        let mail = if all {
+            crate::messages_model::gather_all().await.map_err(|e| e.0)
+        } else {
+            crate::messages_model::gather().await
+        }
+        .map(std::sync::Arc::new);
         if let Ok(v) = &mail {
             crate::messages_model::remember(v);
         }
         let _ = tx.send((gen, MessagesMsg::Landed { fp, mail }));
+    });
+}
+
+/// The selected chat thread holds fewer rows than its `rows_total`: read it
+/// whole once, off the input loop. A thread left behind drops its splice.
+fn kick_history(b: &mut MessagesBoard, tx: &MessagesTx) {
+    let sel = b.sel_thread.clone();
+    if b.full_rows
+        .as_ref()
+        .is_some_and(|(id, _)| Some(id) != sel.as_ref())
+    {
+        b.full_rows = None;
+    }
+    let Some(id) = sel.filter(|id| !id.contains(':')) else {
+        return;
+    };
+    if b.full_inflight.is_some() || b.full_rows.as_ref().is_some_and(|(held, _)| held == &id) {
+        return;
+    }
+    let cut = b
+        .threads()
+        .iter()
+        .find(|t| text_of(t, "chat_id") == id)
+        .is_some_and(|t| {
+            let held = t
+                .pointer("/rows")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            t.pointer("/rows_total")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize
+                > held
+        });
+    if !cut {
+        return;
+    }
+    b.full_inflight = Some(id.clone());
+    let (gen, tx) = (b.gen, tx.clone());
+    tokio::spawn(async move {
+        let rows = crate::messages_model::gather_thread(&id).await;
+        let _ = tx.send((gen, MessagesMsg::Thread { chat_id: id, rows }));
     });
 }
 
@@ -2812,6 +2965,48 @@ fn wheel(view: &mut View, rep: crate::mouse::MouseReport) {
 #[cfg(test)]
 #[path = "tests/messages_fixture.rs"]
 mod fixtures;
+
+#[cfg(test)]
+mod refresh_policy {
+    use super::read_due;
+    use std::time::Duration;
+
+    const A: (usize, u64, u64) = (1, 10, 100);
+    const B: (usize, u64, u64) = (2, 20, 200);
+
+    #[test]
+    fn a_transcript_only_move_reads_once_a_minute() {
+        let now = Some((A, B));
+        let polls: Vec<bool> = (0..13u64)
+            .map(|i| {
+                read_due(
+                    false,
+                    now.as_ref(),
+                    Some(A),
+                    Some(A),
+                    Some(Duration::from_secs(i * 5)),
+                )
+            })
+            .collect();
+        assert_eq!(polls.iter().filter(|due| **due).count(), 1);
+        assert!(polls[12], "the read lands at the 60s poll");
+    }
+
+    #[test]
+    fn a_chats_move_reads_at_once_and_a_still_store_never_does() {
+        let moved = Some((B, A));
+        assert!(read_due(
+            false,
+            moved.as_ref(),
+            Some(A),
+            Some(A),
+            Some(Duration::ZERO)
+        ));
+        let still = Some((A, A));
+        assert!(!read_due(false, still.as_ref(), Some(A), Some(A), None));
+        assert!(read_due(true, still.as_ref(), Some(A), Some(A), None));
+    }
+}
 
 fn board_now() -> u64 {
     chrono::Utc::now().timestamp().max(0) as u64
