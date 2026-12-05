@@ -13,6 +13,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 ### Changed
 
 * A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.
+
 * Folded the fno-homes crate into fno-proto's `homes` module. fno now depends on fno-proto unconditionally (optional = true is gone and the `app` feature no longer gates it). The resolver API is unchanged: `ClassHome`, `class_home`, `class_home_fast` and `default_class_home` now live at `fno_proto::homes`. The crate never published to crates.io, so no downstream can break. The crates.io line restarts at 0.0.1 for fno-proto and fno-mail. The old versions get yanked.
 
 * Renamed the docs stamp action `fno do docs bind` to `fno do docs link`. The old word is a shell builtin. Claude Code refuses a worktree-isolated session's command whose string names it. The stamp step was refused in every isolated worker that owed the step. The new spelling is the only one the help names. The old spelling stays one release as a hidden alias that dispatches to link. Skills, help lines and the docs step carry the new name. The docs step names the hand-stamp route while an installed binary predates the rename.

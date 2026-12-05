@@ -137,4 +137,6 @@ fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
     let local = env_of(&lan, "studio64", "Qwen4-35B-A3B-oQ6e-mtp");
     assert_eq!(local.get(pct).map(String::as_str), Some("65"));
     assert!(!env_of(&lan, "hosted", "m").contains_key(pct));
+    assert!(is_local_host("172.31.0.9") && !is_local_host("172.32.0.9"));
+    assert!(!is_local_host("10.0.0.1.evil.example"));
 }

@@ -585,12 +585,11 @@ fn local_compact_env() -> [(String, String); 2] {
 }
 
 fn is_local_host(host: &str) -> bool {
-    let octets: Vec<u8> = host.split('.').filter_map(|o| o.parse().ok()).collect();
-    let private_v4 = octets.len() == 4
-        && matches!(
-            octets[..],
-            [10, ..] | [127, ..] | [192, 168, ..] | [172, 16..=31, ..]
-        );
+    let octets: Option<Vec<u8>> = host.split('.').map(|o| o.parse().ok()).collect();
+    let private_v4 = matches!(
+        octets.as_deref(),
+        Some([10 | 127, _, _, _] | [192, 168, _, _] | [172, 16..=31, _, _])
+    );
     private_v4 || host == "localhost" || host.ends_with(".local")
 }
 
