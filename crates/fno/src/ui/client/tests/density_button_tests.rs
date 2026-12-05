@@ -93,3 +93,29 @@ fn the_strip_presents_tabs_density_and_the_tab_bar_bell() {
         "words end before the density seat at the 9-column panel: spans {spans9:?} vs {range9:?}"
     );
 }
+
+#[test]
+fn lone_tap_on_sideline_border_steps_width_then_collapses() {
+    let mut view = two_pane_view();
+    view.term = (30, 120);
+    set_density(&mut view, Density::Slim);
+    // A press arms the drag; no Drag report follows (touch sends none).
+    arm_sideline_drag(&mut view, Instant::now());
+    assert!(
+        view.sideline_drag.is_some_and(|d| !d.moved),
+        "no motion: a tap"
+    );
+    view.end_sideline_drag(5, 0);
+    view.tap_sideline_border();
+    assert_eq!(view.density, Density::Regular);
+    assert_eq!(view.sideline_width, canonical_width(Density::Regular));
+    view.tap_sideline_border();
+    assert_eq!(view.density, Density::Extended);
+    assert_eq!(view.sideline_width, canonical_width(Density::Extended));
+    assert!(view.panel_on);
+    view.tap_sideline_border();
+    assert!(
+        !view.panel_on,
+        "a tap from the widest step collapses the rail"
+    );
+}
