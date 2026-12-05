@@ -1287,6 +1287,28 @@ impl PreviewVerdict {
 /// a self-held slot whose one retest is already spent, reads none,
 /// mirroring the merge the effect path takes on the same settle.
 pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -> PreviewVerdict {
+    preview_walk_with(probes, request, facts, None)
+}
+
+/// The lineage and merge-result reads, run by a caller that started them
+/// beside the walk. Both take the cwd and the facts alone, so they never wait
+/// on a gh read.
+pub(crate) struct GitReads {
+    pub lineage: ProbeOutcome,
+    pub merge_result: ProbeOutcome,
+}
+
+/// A caller's handle on the git lane: called once, at the walk's step (6).
+pub(crate) type GitLane<'a> = Box<dyn FnOnce() -> GitReads + 'a>;
+
+/// `preview_walk` with the git lane supplied. None runs both reads inline,
+/// in decide's order.
+pub(crate) fn preview_walk_with<P: Probes>(
+    probes: &P,
+    request: &Request,
+    facts: &PrFacts,
+    git_lane: Option<GitLane<'_>>,
+) -> PreviewVerdict {
     let cwd = request.cwd.as_path();
     let mut blockers: Vec<Blocker> = Vec::new();
     let mut entries: Option<Vec<Value>> = None;
@@ -1403,13 +1425,22 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
     }
 
     // (6) lineage + merge result, in decide's order.
-    if let Some(reason) = probes.base_lineage(cwd, &facts).fail_open() {
+    let (lineage_read, merge_result_read) = match git_lane {
+        Some(lane) => {
+            let reads = lane();
+            (reads.lineage, reads.merge_result)
+        }
+        None => (
+            probes.base_lineage(cwd, facts),
+            probes.merge_result(cwd, facts),
+        ),
+    };
+    if let Some(reason) = lineage_read.fail_open() {
         blockers.push(Blocker::refused(
             "stacked_base",
             format!("stale base: {reason}"),
         ));
     }
-    let merge_result_read = probes.merge_result(cwd, &facts);
     // Mirrors decide's own proof below, before fail_open consumes the read.
     let merge_proven = merge_result_read == ProbeOutcome::Clear;
     if let Some(reason) = merge_result_read.fail_open() {
