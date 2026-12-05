@@ -366,6 +366,8 @@ fn home_dir() -> std::path::PathBuf {
 }
 
 /// Write `ref_name`'s files (or only `paths` of them) into `dest`.
+// Unbounded on purpose: the tar child reads the git archive pipe on stdin, and the bounded helper replaces stdin with null.
+#[allow(clippy::disallowed_methods)]
 pub(super) fn extract_ref(
     repo_root: &std::path::Path,
     ref_name: &str,
@@ -387,7 +389,7 @@ pub(super) fn extract_ref(
         .args(["-xf", "-", "-C"])
         .arg(dest)
         .stdin(stdout)
-        .output_bounded(LOCAL_SECS)
+        .output()
         .map_err(|e| e.to_string())?;
     let archived = archive.wait_with_output().map_err(|e| e.to_string())?;
     if !archived.status.success() {

@@ -5,7 +5,6 @@
 //! Any receipt failure prints Python's output unchanged plus an unmeasured
 //! line; Python's exit code always passes through.
 
-use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{Map, Value};
 use std::ffi::OsString;
 use std::io::Read;
@@ -114,6 +113,8 @@ fn append_text(python: &str, receipt: Result<String, String>) -> String {
     out
 }
 
+// Unbounded on purpose: the child inherits stdin and stderr from the terminal, and the bounded helper replaces both.
+#[allow(clippy::disallowed_methods)]
 pub fn run(args: &[OsString]) -> i32 {
     // The marker child is the plain render. With the python leg ported, that
     // render is the native spawn-overlay exec; re-entering the seam here
@@ -149,7 +150,7 @@ pub fn run(args: &[OsString]) -> i32 {
         .env(CHILD_ENV, "1")
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .output_bounded(LOCAL_SECS)
+        .output()
     {
         Ok(out) => out,
         Err(e) => {

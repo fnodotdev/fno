@@ -5,7 +5,6 @@
 //! shell chaining, so a worktree session runs them without a compound-command
 //! refusal.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -53,13 +52,15 @@ fn split_spec(spec: &str) -> Option<(&str, &str)> {
     (rev_is_safe(rev) && !path.is_empty()).then_some((rev, path))
 }
 
+// Unbounded on purpose: git stderr is inherited so the user sees it, and the bounded helper captures stderr.
+#[allow(clippy::disallowed_methods)]
 fn git_passthrough(cwd: &Path, args: &[&str], label: &str, out: &mut dyn Write) -> i32 {
     let result = Command::new("git")
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
-        .output_bounded(LOCAL_SECS);
+        .output();
     match result {
         Ok(o) if o.status.success() => {
             // A closed pipe (`| head`) ends the read quietly, like git itself.
