@@ -1312,7 +1312,33 @@ pub fn ack_turn(
         ));
     };
     check_ref(&kind, &ref_part, &RefStores::machine()).map_err(|e| e.to_string())?;
-    gate_turn_id(capture_dir, session, turn_id)?;
+    // The turn-id gate: refuse an id in neither the open set (the scan cursor)
+    // nor the ledger, so a typo cannot dispose nothing and read as done. A
+    // malformed ledger must not block the gate; the open set is the source.
+    let open = open_turn_ids(capture_dir, session);
+    let acked = read_acked_turn_ids(&ledger_path(capture_dir, session)).unwrap_or_default();
+    if !open.iter().any(|id| id == turn_id) && !acked.contains(turn_id) {
+        if open.is_empty() {
+            return Err(format!(
+                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
+            ));
+        }
+        let mut ranked: Vec<(usize, usize)> = open
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (levenshtein(turn_id, id.as_str()), i))
+            .collect();
+        ranked.sort_by_key(|(d, i)| (*d, *i));
+        let nearest: Vec<&str> = ranked
+            .iter()
+            .take(5)
+            .map(|(_, i)| open[*i].as_str())
+            .collect();
+        return Err(format!(
+            "turn id {turn_id:?} is not an open turn. Nearest open turn ids: {}",
+            nearest.join(", ")
+        ));
+    }
     let row = json!({
         "turn_id": turn_id,
         "ts": chrono::Utc::now().to_rfc3339(),
@@ -1351,41 +1377,6 @@ pub fn ack_turn(
         );
     }
     Ok(row)
-}
-
-/// Refuse an ack whose turn id names no turn in this session's operator queue,
-/// so a typo cannot dispose nothing and read as done. The open ids come from
-/// the scan cursor and the acked ids from the ledger; an id in neither was
-/// never a turn. The refusal names the unknown id and lists the nearest open
-/// ids by edit distance so the reader can pick the one they meant.
-fn gate_turn_id(capture_dir: &Path, session: &str, turn_id: &str) -> Result<(), String> {
-    let open = open_turn_ids(capture_dir, session);
-    // Best-effort: a malformed ledger must not block the turn-id gate; the open
-    // set is the primary source and ledger integrity is checked elsewhere.
-    let acked = read_acked_turn_ids(&ledger_path(capture_dir, session)).unwrap_or_default();
-    if open.iter().any(|id| id == turn_id) || acked.contains(turn_id) {
-        return Ok(());
-    }
-    if open.is_empty() {
-        return Err(format!(
-            "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
-        ));
-    }
-    let mut ranked: Vec<(usize, usize)> = open
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (levenshtein(turn_id, id.as_str()), i))
-        .collect();
-    ranked.sort_by_key(|(d, i)| (*d, *i));
-    let nearest: Vec<&str> = ranked
-        .iter()
-        .take(5)
-        .map(|(_, i)| open[*i].as_str())
-        .collect();
-    Err(format!(
-        "turn id {turn_id:?} is not an open turn. Nearest open turn ids: {}",
-        nearest.join(", ")
-    ))
 }
 
 /// The open (undispositioned) turn ids held in the scan cursor. A missing or
