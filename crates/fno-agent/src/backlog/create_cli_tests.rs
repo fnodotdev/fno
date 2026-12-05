@@ -299,3 +299,23 @@ fn concurrent_tombstone_records_keep_every_id() {
     let loaded = load_id_tombstones_in(dir.path());
     assert_eq!(loaded.len(), 80, "every concurrent id survives: {loaded:?}");
 }
+
+#[test]
+fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
+    let parse = |extra: &[&str]| {
+        let mut tail: Vec<String> = ["a title", "--why", "w"].map(String::from).to_vec();
+        tail.extend(extra.iter().map(|s| s.to_string()));
+        match parse_idea(&tail) {
+            ParsedIdea::Args(a) => a.add,
+            _ => panic!("tail must parse to args"),
+        }
+    };
+    let bad = parse(&["--audience", "user"]);
+    assert!(check_filing_flags(&bad).is_ok());
+    let r = check_audience_word(&bad).unwrap_err();
+    assert_eq!(r.exit, 1);
+    assert!(r.message.contains("not an audience"), "{}", r.message);
+    assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
+    assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
+    assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
+}

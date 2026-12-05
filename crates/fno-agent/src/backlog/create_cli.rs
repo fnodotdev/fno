@@ -1318,12 +1318,10 @@ fn prompt_missing_record_fields(args: &mut AddArgs) {
     }
 }
 
-pub(crate) fn create_node(
-    args: &AddArgs,
-    reuse: &dyn Fn(&[Value]) -> Option<Value>,
-) -> Result<Born, Refusal> {
-    refuse_tracker_owned("add")?;
-    refuse_unrunbooked_user_node(&args.title, args.details.as_deref(), &args.tag)?;
+/// The graph-free flag checks every filing runs, in the order the refusals
+/// have always fired. `idea` runs it before the prior-work read so a refused
+/// filing prints no foreign node id ahead of its error.
+fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal> {
     validate_priority(&args.priority, args.blocks_everything)?;
     if let Some(word) = &args.prefix {
         if !node_ref::valid_prefix_word(word) {
@@ -1335,7 +1333,7 @@ pub(crate) fn create_node(
             ));
         }
     }
-    let (difficulty, difficulty_source) = match &args.difficulty {
+    let difficulty_pair = match &args.difficulty {
         None => ("medium".to_string(), "defaulted"),
         Some(d) => (normalize_difficulty(d)?, "filed"),
     };
@@ -1371,6 +1369,29 @@ pub(crate) fn create_node(
             1,
         ));
     }
+    Ok(difficulty_pair)
+}
+
+/// An explicit `--audience` word that needs no graph or persona file to
+/// refuse: `customer:<persona>` and `ask` defer to the mint.
+fn check_audience_word(args: &AddArgs) -> Result<(), Refusal> {
+    match args.audience.as_deref().map(str::trim) {
+        Some(w) if !w.is_empty() && w != "ask" && !w.starts_with("customer:") => {
+            crate::backlog::audience::parse_audience(Some(w), "fno")
+                .map(|_| ())
+                .map_err(|e| refused(format!("Error: {}", e.0), 1))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn create_node(
+    args: &AddArgs,
+    reuse: &dyn Fn(&[Value]) -> Option<Value>,
+) -> Result<Born, Refusal> {
+    refuse_tracker_owned("add")?;
+    refuse_unrunbooked_user_node(&args.title, args.details.as_deref(), &args.tag)?;
+    let (difficulty, difficulty_source) = check_filing_flags(args)?;
     // The `new` word's domain suggestion (the wheel's suggest_domain): a
     // unique case-insensitive prefix match over the filed domains proposes
     // the full name and refuses until --domain spells it out or
@@ -2933,6 +2954,11 @@ pub fn run_idea(tail: &[String]) -> i32 {
         ParsedIdea::Args(mut a) => {
             prompt_missing_record_fields(&mut a.add);
             if a.wave_of.is_none() {
+                if let Err(r) = check_filing_flags(&a.add).and_then(|_| check_audience_word(&a.add))
+                {
+                    eprintln!("{}", r.message);
+                    return r.exit;
+                }
                 emit_prior_work(&a);
             }
             a
