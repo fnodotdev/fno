@@ -131,7 +131,7 @@ pub const TABLE: [Condition; 8] = [
     Condition {
         name: MERGED_NOT_LIVE,
         detect: "the deployed fno-agent's crates rev is an ancestor of the source checkout's",
-        key: "merged-not-live:<source crates rev>",
+        key: "merged-not-live:<deployed crates rev>",
         respects: "one CI publish cycle of grace, and the autonomy restart policy",
         owner: "the daemon",
         severity: "daemon",
