@@ -309,7 +309,9 @@ config:
       API_TIMEOUT_MS: "3000000"
 ```
 
-A `[1m]` worker injects `CLAUDE_CODE_AUTO_COMPACT_WINDOW=800000` as the compaction backstop. The variant already selects the 1M context. This variable only sets the compaction threshold, capped at the model window. A value of `1000000` is therefore a no-op. The lead compact nudge fires near 40%. The 800000 backstop fires near 80%. Override it through `extra_env` only to tune that backstop. The zai route replaces the backstop with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75`, so a zai worker compacts near 150K. A worker starts near 106K tokens, so a lower trigger would compact every turn. `extra_env` still overrides both.
+A `[1m]` worker injects `CLAUDE_CODE_AUTO_COMPACT_WINDOW=800000` as the compaction backstop. The variant already selects the 1M context. This variable only sets the compaction threshold, capped at the model window. A value of `1000000` is therefore a no-op. The lead compact nudge fires near 40%. The 800000 backstop fires near 80%. Override it through `extra_env` only to tune that backstop. The zai route replaces the backstop with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75`, so a zai worker compacts near 150K. A worker starts near 106K tokens, so a lower trigger would compact every turn. A provider whose `base_url` host is loopback, RFC 1918 or `.local` gets the same pair at `65`, so a local worker compacts near 130K. `extra_env` still overrides all of them.
+
+A standing local lane is config only. Cap its live workers with `agents.provider_limits.<vendor>.lanes = 2`. List an inline lane with that vendor's `route` first in `agents.profiles.<command>.by_difficulty.low.lanes`, then the default lane. A spawn past the cap skips the local lane and takes the next one.
 
 The built-in `zai` provider already routes the background (haiku) tier to the cheaper `glm-4.7`. Opus/sonnet run `glm-5.3`, while judgment-light background traffic stays cheap on the same provider.
 

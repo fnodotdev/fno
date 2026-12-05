@@ -567,6 +567,33 @@ fn zai_compact_env() -> [(String, String); 2] {
     ]
 }
 
+/// A local endpoint (loopback, RFC 1918 or `.local`) serves a model with a
+/// smaller effective window and slower prefill than a hosted lane, so its
+/// worker compacts at 130K: a 200K window times a 65 percent trigger, under
+/// the zai lane's 150K. `model_routing.extra_env` still overrides both.
+fn local_compact_env() -> [(String, String); 2] {
+    [
+        (
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            "200000".to_string(),
+        ),
+        (
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+            "65".to_string(),
+        ),
+    ]
+}
+
+fn is_local_host(host: &str) -> bool {
+    let octets: Vec<u8> = host.split('.').filter_map(|o| o.parse().ok()).collect();
+    let private_v4 = octets.len() == 4
+        && matches!(
+            octets[..],
+            [10, ..] | [127, ..] | [192, 168, ..] | [172, 16..=31, ..]
+        );
+    private_v4 || host == "localhost" || host.ends_with(".local")
+}
+
 /// [`claude_route`] with a caller-pinned routing block. When a Python caller
 /// holds settings a repository settings file owns (`dispatch` hands the
 /// account repository's `model_routing` over), the block rides the payload
@@ -656,6 +683,8 @@ pub fn claude_route_with(
     let mut env = model_pin_env(model);
     if provider.eq_ignore_ascii_case("zai") {
         env.extend(zai_compact_env());
+    } else if is_local_host(&base_url_host(&base_url)) {
+        env.extend(local_compact_env());
     }
     env.insert("ANTHROPIC_BASE_URL".to_string(), base_url.clone());
     env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), key);

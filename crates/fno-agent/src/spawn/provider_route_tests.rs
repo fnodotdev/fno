@@ -127,4 +127,14 @@ fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
         toml::from_str("[extra_env]\nCLAUDE_AUTOCOMPACT_PCT_OVERRIDE = \"50\"\n").unwrap();
     let zai = env_of(&tuned, "zai", "glm-5.3-flash[1m]");
     assert_eq!(zai.get(pct).map(String::as_str), Some("50"));
+    let lan: toml::Table = toml::from_str(
+        "[providers.studio64]\nprotocol = \"anthropic\"\n\
+         base_url = \"http://192.168.50.234:6464\"\napi_key_env = \"K\"\n\
+         [providers.hosted]\nprotocol = \"anthropic\"\n\
+         base_url = \"https://api.hosted.example/v1\"\napi_key_env = \"K\"\n",
+    )
+    .unwrap();
+    let local = env_of(&lan, "studio64", "Qwen4-35B-A3B-oQ6e-mtp");
+    assert_eq!(local.get(pct).map(String::as_str), Some("65"));
+    assert!(!env_of(&lan, "hosted", "m").contains_key(pct));
 }
