@@ -766,14 +766,13 @@ pub fn snapshot_with(
                 member.capped = true;
                 member.excerpt = Some(excerpt);
             }
-            let cs = crate::compaction::compaction_state(
+            if crate::compaction::possibly_compacting(
                 &crate::paths::AgentsHome::at(scan.compaction_home.clone()),
                 &harness,
                 compaction_id.as_deref().unwrap_or(""),
                 Some(t),
                 now_epoch,
-            );
-            if cs.possibly_compacting() {
+            ) {
                 member.held = Some("compacting".to_string());
             }
         } else if bridge_key.is_none() {
