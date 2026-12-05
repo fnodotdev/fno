@@ -1214,14 +1214,50 @@ pub(crate) fn failure_cause(payload: &Value) -> Value {
         }
         return finished(Some(format!("FAILED {nodeid}")), "pytest");
     }
-    // Fallback: the earliest error-shaped line, then the block tail.
+    // A fan-in gate runs no tests: its body echoes each needed job's result
+    // (`tests-py=failure smoke-rest=success`). Name the failed dependency so
+    // the reader goes to that job's log, not to the gate's own teardown.
+    if let Some(cause) = fan_in_cause(&block) {
+        return finished(Some(cause), "needs");
+    }
+    // Fallback: the earliest error-shaped line, then the last line that is
+    // not runner housekeeping. No line beats a wrong one.
     let patterns = error_patterns();
     for row in &block {
         if patterns.iter().any(|p| p.is_match(row)) {
             return finished(Some(row.to_string()), "error_line");
         }
     }
-    finished(block.last().cloned(), "tail")
+    finished(
+        block
+            .iter()
+            .rev()
+            .find(|row| !runner_housekeeping(row))
+            .cloned(),
+        "tail",
+    )
+}
+
+/// The `name=result` echo a fan-in gate prints: the needs that did not pass.
+fn fan_in_cause(block: &[String]) -> Option<String> {
+    let echo = Regex::new(r"^(?:[A-Za-z0-9_-]+=[a-z_]+\s*)+$").expect("static regex");
+    let row = block.iter().rev().find(|row| echo.is_match(row))?;
+    let failed: Vec<&str> = row
+        .split_whitespace()
+        .filter(|pair| pair.ends_with("=failure") || pair.ends_with("=cancelled"))
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "gate job runs no tests; upstream failed: {} (read that job's log)",
+        failed.join(", ")
+    ))
+}
+
+/// Lines the Actions runner prints around a step, never a step's own output.
+fn runner_housekeeping(row: &str) -> bool {
+    row.starts_with("Cleaning up ") || row.starts_with("Post job cleanup")
 }
 
 fn cargo_cause(block_text: &str) -> Option<String> {
