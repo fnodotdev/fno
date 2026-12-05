@@ -1225,7 +1225,11 @@ fn gather_messages(
         .as_ref()
         .map(|b| b.gen)
         .unwrap_or_default();
-    let mail = runtime.block_on(crate::messages_model::gather());
+    // A shot reads the whole store: a seeded root's mail is older than the
+    // bounded read's window.
+    let mail = runtime
+        .block_on(crate::messages_model::gather_all())
+        .map_err(|e| e.0);
     // A board with no threads paints a pane of chrome around nothing -
     // exactly the shot law d-9f18c4d5 exists to stop. Read the gather
     // before apply moves it, and refuse.
@@ -1424,7 +1428,9 @@ fn bell_shot(
     kind: Option<&ViewKind>,
 ) -> Result<(), ShotError> {
     let gen = crate::client::bell::open(view);
-    let mut projection = runtime.block_on(crate::messages_model::gather());
+    let mut projection = runtime
+        .block_on(crate::messages_model::gather_all())
+        .map_err(|e| e.0);
     if let (
         Some(
             ViewKind::BellAudit

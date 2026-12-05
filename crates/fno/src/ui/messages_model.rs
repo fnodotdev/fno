@@ -12,12 +12,26 @@ use std::sync::Arc;
 /// mutex; the first gather replaces it. Shared, never deep-copied: a live
 /// projection runs to tens of megabytes, and a copy on the input thread
 /// stalls keys.
-static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<Arc<Value>>>> =
+static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(Arc<Value>, std::time::Instant)>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
 /// The cached projection, if a read ever landed in this process.
 pub fn cached() -> Option<Arc<Value>> {
-    CACHE.lock().ok().and_then(|guard| guard.clone())
+    CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|(value, _)| value.clone()))
+}
+
+/// The cached projection when it landed within `max_age`: the bell adopts
+/// it instead of running a second read beside the Messages board's.
+pub fn cached_within(max_age: std::time::Duration) -> Option<Arc<Value>> {
+    CACHE.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < max_age)
+            .map(|(value, _)| value.clone())
+    })
 }
 
 /// Cache a landed projection for the next open (item 1). Called by the
@@ -28,7 +42,7 @@ pub(crate) fn remember(projection: &Arc<Value>) {
     let old = CACHE
         .lock()
         .ok()
-        .and_then(|mut guard| guard.replace(projection.clone()));
+        .and_then(|mut guard| guard.replace((projection.clone(), std::time::Instant::now())));
     drop(old);
 }
 
@@ -41,22 +55,27 @@ static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// The mail store's change signal (item 1): the chats dir's entry count and
 /// its messages.jsonl files' total length and newest mtime, read every 5s by
 /// the open board. No change, no re-read. The claude transcripts the You
-/// threads read ride in the same terms: the projects dir's `*.jsonl` files
-/// fold their count, total length and newest mtime in, so a growing session
-/// re-gathers the tab even when no chat moved.
+/// threads read are the second term: the projects dir's `*.jsonl` files'
+/// count, total length and newest mtime. A growing session re-gathers the
+/// tab even when no chat moved, but the board throttles that term.
 ///
 /// The dir resolves through the same ladder `fno-agent chats::chats_dir`
 /// applies (a `paths.chats` config override, else `<state>/chats`); the
 /// mirror lives here because the client crate cannot call the agent crate.
-pub fn store_fingerprint() -> Option<Fingerprint> {
-    let (mut count, mut total_len, mut newest) = chats_facts(&chats_dir()?)?;
-    if let Some(transcripts) = transcript_facts() {
-        count += transcripts.0;
-        total_len += transcripts.1;
-        newest = newest.max(transcripts.2);
-    }
-    Some((count, total_len, newest))
+pub fn store_fingerprint() -> Option<(Fingerprint, Fingerprint)> {
+    let chats = chats_facts(&chats_dir()?)?;
+    let transcripts = transcript_facts().unwrap_or((0, 0, 0));
+    Some((chats, transcripts))
 }
+
+/// Seconds a failed read waits before the next try: 30, 60, 120, 240, then
+/// the 300 cap.
+pub fn backoff_secs(fails: u32) -> u64 {
+    (30u64 << fails.saturating_sub(1).min(4)).min(300)
+}
+
+/// A changed transcript term alone re-reads at most this often.
+pub const TRANSCRIPT_REREAD_SECS: u64 = 60;
 
 /// The chats store's facts, plus the mail carrier's stamp beside it: the
 /// daemon rewrites `../carrier/stamp` when another machine's mail moves, the
@@ -191,6 +210,11 @@ impl MessagesSnapshot {
             std::thread::spawn(move || drop(old));
         }
     }
+    /// Mark derived rows stale after a splice that changed what the
+    /// projection's rows read as.
+    pub fn touch(&mut self) {
+        self.version = next_version();
+    }
     pub fn fail(&mut self, reason: String, now: u64) {
         self.error = Some(reason);
         self.error_at = Some(now)
@@ -216,18 +240,50 @@ fn next_version() -> u64 {
 /// org_model's 30s bound and fail-open shape. mail-threads has no public
 /// `fno` command, so this calls the internal door on the paired fno-agent.
 pub async fn gather() -> Result<Value, String> {
+    gather_with(&[]).await.map_err(|e| e.0)
+}
+
+/// Why a mail-threads read failed, in the words the board shows.
+#[derive(Debug, Clone)]
+pub struct ReadError(pub String);
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Every thread and every row: the old unbounded read, for a deep link
+/// that the bounded window missed.
+pub async fn gather_all() -> Result<Value, ReadError> {
+    gather_with(&["--window-days", "0", "--rows", "0"]).await
+}
+
+/// One thread's every row. The agent prints a projection holding just that
+/// thread.
+pub async fn gather_thread(chat_id: &str) -> Result<Vec<Value>, ReadError> {
+    let projection = gather_with(&["--thread", chat_id]).await?;
+    projection
+        .pointer("/threads/0/rows")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| ReadError(format!("mail-threads: no rows for {chat_id}")))
+}
+
+async fn gather_with(extra: &[&str]) -> Result<Value, ReadError> {
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         tokio::process::Command::new(crate::digest_overlay::fno_agent_bin())
             .args(["mail-threads", "--format", "json"])
+            .args(extra)
             .kill_on_drop(true)
             .output(),
     )
     .await;
     match output {
-        Err(_) => Err("mail-threads timed out after 30s".into()),
-        Ok(Err(error)) => Err(format!("mail-threads could not run: {error}")),
-        Ok(Ok(output)) if !output.status.success() => Err(format!(
+        Err(_) => Err(ReadError("mail-threads timed out after 30s".into())),
+        Ok(Err(error)) => Err(ReadError(format!("mail-threads could not run: {error}"))),
+        Ok(Ok(output)) if !output.status.success() => Err(ReadError(format!(
             "mail-threads exited {}: {}",
             output
                 .status
@@ -235,14 +291,20 @@ pub async fn gather() -> Result<Value, String> {
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "by signal".into()),
             String::from_utf8_lossy(&output.stderr).trim()
-        )),
+        ))),
         Ok(Ok(output)) => serde_json::from_slice(&output.stdout)
-            .map_err(|e| format!("mail-threads invalid JSON: {e}")),
+            .map_err(|e| ReadError(format!("mail-threads invalid JSON: {e}"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_read_backs_off_to_a_cap() {
+        let waits: Vec<u64> = (1..=7).map(super::backoff_secs).collect();
+        assert_eq!(waits, [30, 60, 120, 240, 300, 300, 300]);
+    }
+
     /// Another machine's mail never touches the local chats files; the
     /// carrier's stamp beside them is what moves the fingerprint.
     #[test]
