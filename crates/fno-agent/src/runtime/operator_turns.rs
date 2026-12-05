@@ -1312,6 +1312,7 @@ pub fn ack_turn(
         ));
     };
     check_ref(&kind, &ref_part, &RefStores::machine()).map_err(|e| e.to_string())?;
+    gate_turn_id(capture_dir, session, turn_id)?;
     let row = json!({
         "turn_id": turn_id,
         "ts": chrono::Utc::now().to_rfc3339(),
@@ -1350,6 +1351,88 @@ pub fn ack_turn(
         );
     }
     Ok(row)
+}
+
+/// Refuse an ack whose turn id names no turn in this session's operator queue,
+/// so a typo cannot dispose nothing and read as done. The open ids come from
+/// the scan cursor and the acked ids from the ledger; an id in neither was
+/// never a turn. The refusal names the unknown id and lists the nearest open
+/// ids by edit distance so the reader can pick the one they meant.
+fn gate_turn_id(capture_dir: &Path, session: &str, turn_id: &str) -> Result<(), String> {
+    let open = open_turn_ids(capture_dir, session);
+    // Best-effort: a malformed ledger must not block the turn-id gate; the open
+    // set is the primary source and ledger integrity is checked elsewhere.
+    let acked = read_acked_turn_ids(&ledger_path(capture_dir, session)).unwrap_or_default();
+    if open.iter().any(|id| id == turn_id) || acked.contains(turn_id) {
+        return Ok(());
+    }
+    if open.is_empty() {
+        return Err(format!(
+            "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
+        ));
+    }
+    let mut ranked: Vec<(usize, usize)> = open
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (levenshtein(turn_id, id.as_str()), i))
+        .collect();
+    ranked.sort_by_key(|(d, i)| (*d, *i));
+    let nearest: Vec<&str> = ranked
+        .iter()
+        .take(5)
+        .map(|(_, i)| open[*i].as_str())
+        .collect();
+    Err(format!(
+        "turn id {turn_id:?} is not an open turn. Nearest open turn ids: {}",
+        nearest.join(", ")
+    ))
+}
+
+/// The open (undispositioned) turn ids held in the scan cursor. A missing or
+/// unparseable scan file yields an empty set: the gate then refuses any id the
+/// ledger has not already acked, which is the honest reading of a session that
+/// never ran `list`. No transcript rotation check: the ids in the cursor are
+/// real turn ids whether or not the transcript has since rotated.
+fn open_turn_ids(capture_dir: &Path, session: &str) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(scan_path(capture_dir, session)) else {
+        return Vec::new();
+    };
+    let Ok(saved) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    saved
+        .get("turns")
+        .and_then(|v| v.as_array())
+        .map(|turns| {
+            turns
+                .iter()
+                .filter_map(|t| t.get("turn_id").and_then(|v| v.as_str()))
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Levenshtein edit distance, the metric the ack refusal ranks open turn ids
+/// by when a typo'd id must be matched to the one the reader meant. Kept local
+/// rather than pulled from the `strsim` crate already in the dep graph: a
+/// direct dep adds a Cargo.lock edge whose regen needs a local `cargo build`.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr: Vec<usize> = vec![0; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            curr[j + 1] = if ca == *cb {
+                prev[j]
+            } else {
+                1 + prev[j].min(curr[j]).min(prev[j + 1])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
 }
 
 /// Best-effort: the scan cursor's stored text for the acked turn, cut to the

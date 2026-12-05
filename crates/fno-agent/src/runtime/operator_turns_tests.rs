@@ -350,3 +350,108 @@ fn requests_refuses_a_bad_date_or_count_before_reading() {
     assert_eq!(run(&args(&["--top", "0"])), 2);
     assert_eq!(run(&args(&["--all"])), 2);
 }
+
+/// Writes a scan cursor holding the given open (undispositioned) turn ids, so
+/// the ack gate has an open set to check against.
+fn write_scan(dir: &Path, session: &str, open_ids: &[&str]) {
+    let turns: Vec<Value> = open_ids
+        .iter()
+        .map(|id| json!({"turn_id": id, "ts_epoch": NOW, "text": format!("ask {id}")}))
+        .collect();
+    let state = json!({
+        "transcript": "/fixture-transcript.jsonl",
+        "offset": 0,
+        "line_no": 0,
+        "head_sha256": "fixture",
+        "turns": turns,
+        "skipped": {}
+    });
+    std::fs::write(scan_path(dir, session), state.to_string()).unwrap();
+}
+
+/// Writes an ack ledger holding the given already-acked turn ids.
+fn write_ledger(dir: &Path, session: &str, acked_ids: &[&str]) {
+    let rows: Vec<Value> = acked_ids
+        .iter()
+        .map(|id| json!({"turn_id": id, "ts": "2026-09-06T21:00:00Z", "outcome": "nothing"}))
+        .collect();
+    write_jsonl(ledger_path(dir, session), &rows);
+}
+
+/// AC2-ERR and the node's ask: an unknown turn id is refused, the refusal names
+/// the id and the nearest open ids, and no ledger row is written. A typo must
+/// not dispose nothing and read as done (x-4b34).
+#[test]
+fn ack_refuses_an_unknown_turn_id() {
+    let dir = tmp_dir("ack-unknown-turn");
+    let home = crate::paths::AgentsHome::at(&dir.join("home"));
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&capture).unwrap();
+    write_scan(&capture, "s", &["u-1", "remote-zzz"]);
+    let err = ack_turn(&home, &capture, "s", "u-2", "nothing", "").unwrap_err();
+    assert!(
+        err.contains("u-2"),
+        "the refusal names the unknown id: {err}"
+    );
+    assert!(
+        err.contains("u-1"),
+        "the refusal lists the nearest open id: {err}"
+    );
+    assert!(
+        !capture.join("s.jsonl").exists(),
+        "the refusal writes no ledger row"
+    );
+}
+
+/// AC1-HP: a valid open turn id still acks exactly as before, writing its row.
+#[test]
+fn ack_accepts_an_open_turn_id() {
+    let dir = tmp_dir("ack-open-turn");
+    let home = crate::paths::AgentsHome::at(&dir.join("home"));
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&capture).unwrap();
+    write_scan(&capture, "s", &["u-1"]);
+    let row = ack_turn(&home, &capture, "s", "u-1", "nothing", "").unwrap();
+    assert_eq!(row["turn_id"].as_str(), Some("u-1"));
+    assert!(
+        capture.join("s.jsonl").exists(),
+        "the accept writes a ledger row"
+    );
+}
+
+/// AC3-ERR: with no scan file the open set is empty, so an id the ledger has
+/// not acked is refused, and the refusal points at `fno inbox operator list`
+/// to scan the queue. Ack never reads the transcript.
+#[test]
+fn ack_refuses_and_points_at_list_when_the_scan_file_is_absent() {
+    let dir = tmp_dir("ack-no-scan");
+    let home = crate::paths::AgentsHome::at(&dir.join("home"));
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&capture).unwrap();
+    let err = ack_turn(&home, &capture, "s", "u-1", "nothing", "").unwrap_err();
+    assert!(
+        err.contains("u-1"),
+        "the refusal names the unknown id: {err}"
+    );
+    assert!(
+        err.contains("list"),
+        "the refusal points at the list command: {err}"
+    );
+    assert!(
+        !capture.join("s.jsonl").exists(),
+        "the refusal writes no ledger row"
+    );
+}
+
+/// An id the ledger already acked is a known turn, so it still acks. Refusing
+/// re-acks is not this node's ask; the duplicate row is harmless.
+#[test]
+fn ack_accepts_an_already_acked_turn_id() {
+    let dir = tmp_dir("ack-acked-turn");
+    let home = crate::paths::AgentsHome::at(&dir.join("home"));
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&capture).unwrap();
+    write_ledger(&capture, "s", &["u-1"]);
+    let row = ack_turn(&home, &capture, "s", "u-1", "nothing", "").unwrap();
+    assert_eq!(row["turn_id"].as_str(), Some("u-1"));
+}
