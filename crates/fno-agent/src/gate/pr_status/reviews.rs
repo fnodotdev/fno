@@ -704,6 +704,11 @@ pub(crate) fn read_review_coverage(
     finish(data, &note, &pin)
 }
 
+/// The answer for a coverage probe that never returned a row.
+pub(crate) fn coverage_unknown() -> Value {
+    finish(None, "", "")
+}
+
 /// The shaped dict `run_status` reads: the producer's counts, the round
 /// budget keys verbatim, and the recompute/pin notes split onto their own
 /// keys. `latest` may be None: the read failed, and the answer is the

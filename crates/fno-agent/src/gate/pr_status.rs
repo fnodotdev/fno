@@ -1288,18 +1288,37 @@ pub(crate) fn status_payload<P: GhProbe>(
             None,
         )
     } else {
-        let reviews_input = reviews::optional_reviews(probe, cwd, pr, slug);
-        let lane = reviews::review_lane(cwd, pr, Some(&head_sha));
-        let coverage = reviews::read_review_coverage(cwd, pr, Some(&head_sha), lane, false);
-        // The cache layer passes the probe it already ran for the key
-        // material; a degraded path (no slug, no cache dir) probes here.
-        let hold_state = hold_probe.or_else(|| Some(seams::hold_verdict(cwd, pr, Some(&pr_json))));
+        let branch = pj.headRefName.as_deref().unwrap_or("");
+        // The reviews read is the only probe that needs the gh transport. The
+        // lane, coverage, hold and activity reads take the cwd alone, so they
+        // run beside it: a cold read is a chain of one-second spawns, and the
+        // chain is the cost.
+        let (reviews_input, (coverage, lane, hold_state, activity)) = std::thread::scope(|scope| {
+            let local = scope.spawn(|| {
+                let lane = reviews::review_lane(cwd, pr, Some(&head_sha));
+                let coverage = reviews::read_review_coverage(cwd, pr, Some(&head_sha), lane, false);
+                // The cache layer passes the probe it already ran for the key
+                // material; a degraded path (no slug, no cache dir) probes here.
+                let hold_state =
+                    hold_probe.or_else(|| Some(seams::hold_verdict(cwd, pr, Some(&pr_json))));
+                let activity = reviews::review_activity(cwd, branch, &head_sha);
+                (coverage, lane, hold_state, activity)
+            });
+            let reviews_input = reviews::optional_reviews(probe, cwd, pr, slug);
+            let local = local.join().unwrap_or_else(|_| {
+                (
+                    reviews::coverage_unknown(),
+                    true,
+                    Some(seams::HoldVerdict::Unreadable),
+                    Value::Null,
+                )
+            });
+            (reviews_input, local)
+        });
         let hold = match hold_state.as_ref() {
             Some(seams::HoldVerdict::Held(reason)) => json!(reason),
             _ => Value::Null,
         };
-        let branch = pj.headRefName.as_deref().unwrap_or("");
-        let activity = reviews::review_activity(cwd, branch, &head_sha);
         (reviews_input, coverage, lane, hold, activity, hold_state)
     };
 
