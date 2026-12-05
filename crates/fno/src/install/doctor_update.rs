@@ -578,6 +578,8 @@ fn stage_last_green(source: &Path, rev: &str) -> Result<PathBuf, String> {
     Ok(last_green_source(source))
 }
 
+const GIT_LOCAL_SECS: u64 = 30;
+
 fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
     let mut cmd = crate::process_admission::std_command(bin);
     cmd.args(args);
@@ -588,7 +590,7 @@ fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
 fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = crate::process_admission::std_command("git");
     cmd.arg("-C").arg(dir).args(args);
-    let out = cmd.output().ok()?;
+    let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !rev.is_empty() {
         Some(rev)
@@ -607,12 +609,11 @@ fn source_rev(source: &Path) -> Option<String> {
 /// than guess.
 pub(crate) fn rev_on_origin_main(repo: &Path, rev: &str) -> Option<bool> {
     for name in ["origin/main", "origin/HEAD"] {
-        let out = crate::process_admission::std_command("git")
-            .arg("-C")
+        let mut cmd = crate::process_admission::std_command("git");
+        cmd.arg("-C")
             .arg(repo)
-            .args(["merge-base", "--is-ancestor", rev, name])
-            .output()
-            .ok()?;
+            .args(["merge-base", "--is-ancestor", rev, name]);
+        let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
         match out.status.code() {
             Some(0) => return Some(true),
             Some(1) => return Some(false),
@@ -636,12 +637,11 @@ fn rust_subtree_rev(source: &Path) -> Option<String> {
 /// (installed is the ancestor, or the two diverge). None when git cannot
 /// answer, so the caller refuses to guess.
 pub(crate) fn published_is_older(repo: &Path, newest: &str, installed: &str) -> Option<bool> {
-    let out = crate::process_admission::std_command("git")
-        .arg("-C")
+    let mut cmd = crate::process_admission::std_command("git");
+    cmd.arg("-C")
         .arg(repo)
-        .args(["merge-base", "--is-ancestor", newest, installed])
-        .output()
-        .ok()?;
+        .args(["merge-base", "--is-ancestor", newest, installed]);
+    let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     match out.status.code() {
         Some(0) => Some(true),
         Some(1) => Some(false),

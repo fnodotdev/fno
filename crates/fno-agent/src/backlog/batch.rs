@@ -7,6 +7,7 @@
 //! Exit codes: open 3 exists / 1 invalid; join 2 no-batch / 4 full / 1
 //! invalid; ship 2 abandoned / 3 noop / 0 shipped; prepare always 0
 //! (fail-safe solo); the rest 0 or 1.
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -926,7 +927,7 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
     let fetch = std::process::Command::new("git")
         .args(["fetch", remote, refname, "--quiet"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(crate::bounded_cmd::NET_SECS);
     match fetch {
         Err(_) => {
             return (
@@ -1151,7 +1152,7 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
         let pushed = std::process::Command::new("git")
             .args(["push", "-u", "origin", &branch])
             .current_dir(&wt)
-            .output();
+            .output_bounded(crate::bounded_cmd::NET_SECS);
         match pushed {
             Ok(p) if p.status.success() => {}
             Ok(p) => {

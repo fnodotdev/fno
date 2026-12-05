@@ -215,6 +215,9 @@ pub enum MailState {
     Refused(String),
 }
 
+/// A menu action runs a local `fno-agent` state command; past this it is killed
+/// and the toast reads "did not start".
+const AGENT_TOOL_SECS: u64 = 30;
 /// How long a notice stays in the corner.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a question arrival toast stays top-right.
@@ -2537,13 +2540,9 @@ impl Root {
             let out = cx
                 .background_executor()
                 .spawn(async move {
-                    std::process::Command::new(bin)
-                        .args(&argv)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn()
-                        .and_then(|child| child.wait_with_output())
+                    let mut cmd = std::process::Command::new(bin);
+                    cmd.args(&argv);
+                    fno::sessions::process_admission::output_bounded(&mut cmd, AGENT_TOOL_SECS)
                 })
                 .await;
             let text = match out {

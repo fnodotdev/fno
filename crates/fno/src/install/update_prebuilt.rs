@@ -24,6 +24,8 @@ pub(crate) fn release_repo() -> String {
 /// One curl bound per file. The tarball is about 30 MB; a link that cannot
 /// move it in this window loses to the compile fallback anyway.
 const FETCH_SECS: &str = "45";
+const LOCAL_PROBE_SECS: u64 = 30;
+const UNPACK_SECS: u64 = 120;
 
 /// The four binaries every tarball must carry: the fno-agent triad and the
 /// `fno` front door. The standalone `footnote` harness left the tarball when
@@ -138,11 +140,9 @@ fn github_token() -> Option<String> {
             }
         }
     }
-    let out = crate::process_admission::std_command("gh")
-        .args(["auth", "token"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let mut cmd = crate::process_admission::std_command("gh");
+    cmd.args(["auth", "token"]);
+    let out = crate::process_admission::output_bounded(&mut cmd, LOCAL_PROBE_SECS).ok()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !t.is_empty()).then_some(t)
 }
@@ -219,6 +219,7 @@ pub(crate) fn fetch_release_assets() -> Result<Vec<serde_json::Value>, String> {
         use std::io::Write;
         let _ = stdin.write_all(curl_auth_config(github_token().as_deref()).as_bytes());
     }
+    // unbounded wait is safe: curl carries --max-time above
     let out = child.wait_with_output().map_err(|e| format!("curl: {e}"));
     let body = std::fs::read_to_string(&dest).unwrap_or_default();
     let headers = std::fs::read_to_string(&head).unwrap_or_default();
@@ -318,6 +319,7 @@ pub(crate) fn spawn_authed_curl(
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(curl_auth_config(github_token().as_deref()).as_bytes());
     }
+    // unbounded wait is safe: every caller passes --max-time
     child.wait_with_output().map_err(CurlRunError::Wait)
 }
 
@@ -346,6 +348,7 @@ pub(crate) fn curl_to(url: &str, dest: &Path) -> Result<(), String> {
         use std::io::Write;
         let _ = stdin.write_all(curl_auth_config(github_token().as_deref()).as_bytes());
     }
+    // unbounded wait is safe: curl carries --max-time above
     let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -411,13 +414,9 @@ pub(crate) fn download_verified(url: &str, staging: &Path) -> Result<PathBuf, St
     }
     let unpacked = staging.join("bin");
     std::fs::create_dir_all(&unpacked).map_err(|e| format!("{}: {e}", unpacked.display()))?;
-    let out = crate::process_admission::std_command("tar")
-        .arg("-xzf")
-        .arg(&tarball)
-        .arg("-C")
-        .arg(&unpacked)
-        .stdin(Stdio::null())
-        .output()
+    let mut tar = crate::process_admission::std_command("tar");
+    tar.arg("-xzf").arg(&tarball).arg("-C").arg(&unpacked);
+    let out = crate::process_admission::output_bounded(&mut tar, UNPACK_SECS)
         .map_err(|e| format!("tar: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -433,10 +432,9 @@ pub(crate) fn download_verified(url: &str, staging: &Path) -> Result<PathBuf, St
 /// anything is swapped. A tarball that would fail the post-deploy verify is
 /// refused here instead, so the caller compiles rather than wedging on it.
 fn proves_rev(unpacked: &Path, crates_rev: &str) -> Result<(), String> {
-    let out = crate::process_admission::std_command(unpacked.join("fno-agent"))
-        .args(["version", "--json"])
-        .stdin(Stdio::null())
-        .output()
+    let mut probe = crate::process_admission::std_command(unpacked.join("fno-agent"));
+    probe.args(["version", "--json"]);
+    let out = crate::process_admission::output_bounded(&mut probe, LOCAL_PROBE_SECS)
         .map_err(|e| format!("the downloaded fno-agent did not run: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("the downloaded fno-agent version --json is not JSON: {e}"))?;

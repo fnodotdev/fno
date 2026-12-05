@@ -15,6 +15,9 @@ const DEFAULT_SERVER: &str = "https://ntfy.sh";
 
 /// The default web-bridge port the serve route maps.
 const BRIDGE_PORT: u16 = 8722;
+/// The most a `tailscale` call may take: a daemon that is down would otherwise
+/// park the wizard.
+const TAILSCALE_SECS: u64 = 30;
 
 /// The ways the remote step fails: a tailnet read, or a config write.
 #[derive(Debug, thiserror::Error)]
@@ -82,13 +85,9 @@ pub struct CmdTailscale;
 
 impl Tailscale for CmdTailscale {
     fn status(&mut self) -> Result<(String, String), RemoteError> {
-        let out = std::process::Command::new("tailscale")
-            .arg("status")
-            .arg("--json")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|child| child.wait_with_output())
+        let mut status_cmd = std::process::Command::new("tailscale");
+        status_cmd.arg("status").arg("--json");
+        let out = crate::process_admission::output_bounded(&mut status_cmd, TAILSCALE_SECS)
             .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
         if !out.status.success() {
             return Err(RemoteError::Tailscale(
@@ -107,14 +106,12 @@ impl Tailscale for CmdTailscale {
     }
 
     fn serve(&mut self, port: u16) -> Result<String, RemoteError> {
-        let out = std::process::Command::new("tailscale")
+        let mut serve = std::process::Command::new("tailscale");
+        serve
             .arg("serve")
             .arg("--bg")
-            .arg(format!("http://127.0.0.1:{port}"))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|child| child.wait_with_output())
+            .arg(format!("http://127.0.0.1:{port}"));
+        let out = crate::process_admission::output_bounded(&mut serve, TAILSCALE_SECS)
             .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
         if !out.status.success() {
             return Err(RemoteError::Tailscale(

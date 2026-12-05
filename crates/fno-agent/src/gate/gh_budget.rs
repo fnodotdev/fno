@@ -34,6 +34,7 @@
 //! one JSON object on stdout. All three ops exit 0; the refusal is carried
 //! in the payload, never in the exit code, because `command_call` raises on a
 //! nonzero exit.
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
@@ -1024,10 +1025,16 @@ pub(crate) fn refused_output(line: String) -> std::process::Output {
 /// Command::output() behind the budget: the door for a direct gh spawn. A
 /// refusal never spawns a child; everything else is the command's own output.
 pub(crate) fn output(cmd: std::process::Command) -> std::io::Result<std::process::Output> {
+    output_within(cmd, crate::bounded_cmd::NET_SECS)
+}
+
+/// [`output`] under an explicit wall-clock budget: a gh stalled on a wedged
+/// network is killed with its process group at the deadline.
+fn output_within(cmd: std::process::Command, secs: u64) -> std::io::Result<std::process::Output> {
     if let Some(line) = admit_command(&cmd) {
         return Ok(refused_output(line));
     }
-    crate::pr_status::quota::dispatch_helper(cmd).output()
+    crate::pr_status::quota::dispatch_helper(cmd).output_bounded_unadmitted(secs)
 }
 
 /// Whether the in-process consult is armed. A unit-test build runs dozens of
@@ -1185,7 +1192,7 @@ pub(crate) fn local_gh_anonymous(gh: &str) -> bool {
     #[allow(clippy::disallowed_methods)]
     let out = std::process::Command::new(gh)
         .args(["api", "rate_limit"])
-        .output();
+        .output_bounded_unadmitted(crate::bounded_cmd::LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout)
             .map(|v| is_anonymous_core(&v))

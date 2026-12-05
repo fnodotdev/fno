@@ -955,6 +955,7 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
         .ok_or("curl stdin unavailable")?
         .write_all(config.as_bytes())
         .map_err(|e| format!("curl config write failed: {e}"))?;
+    // unbounded wait is safe: the stdin config carries max-time
     let out = child
         .wait_with_output()
         .map_err(|e| format!("curl wait failed: {e}"))?;
