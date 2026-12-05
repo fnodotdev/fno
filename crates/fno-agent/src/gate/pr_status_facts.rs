@@ -24,7 +24,17 @@ use std::path::{Path, PathBuf};
 /// would corrupt a combined string.
 pub(crate) trait GhProbe {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String>;
+
+    /// Independent reads answered together. The default runs them in order;
+    /// the real transport overlaps them, because a cold status read is a
+    /// chain of one-second spawns and the chain, not any one call, is the
+    /// cost. Answers keep the order of `calls`.
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        calls.iter().map(|args| self.run_gh(cwd, args)).collect()
+    }
 }
+
+pub(crate) type GhReply = Result<(bool, String, String), String>;
 
 pub(crate) struct RealGhProbe;
 
@@ -153,6 +163,25 @@ buckets refused",
 impl GhProbe for RealGhProbe {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
         Self::run(cwd, args, true)
+    }
+
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        if calls.len() < 2 {
+            return calls.iter().map(|args| self.run_gh(cwd, args)).collect();
+        }
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = calls
+                .iter()
+                .map(|args| scope.spawn(move || Self::run(cwd, args, true)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("a batched gh read panicked".to_string()))
+                })
+                .collect()
+        })
     }
 }
 
@@ -912,6 +941,16 @@ pub(crate) struct ZeroJobScan {
     pub check_runs: Vec<Value>,
 }
 
+/// The args of the runs listing read, so a caller can batch it.
+pub(crate) fn runs_listing_args(slug: &str, sha: &str) -> Vec<String> {
+    vec![
+        "api".to_string(),
+        format!("repos/{slug}/actions/runs?head_sha={sha}&per_page=100"),
+        "--paginate".to_string(),
+        "--slurp".to_string(),
+    ]
+}
+
 pub(crate) fn zero_job_scan<P: GhProbe>(
     probes: &P,
     cwd: &Path,
@@ -921,18 +960,20 @@ pub(crate) fn zero_job_scan<P: GhProbe>(
 ) -> Result<ZeroJobScan, String> {
     // The op owns the runs listing: paginated, because a busy head carries
     // more runs than one page and a zero-job failure past page 1 must still
-    // read red. No caller passes a pre-read page - one listing, one reader.
-    let path = format!("repos/{slug}/actions/runs?head_sha={sha}&per_page=100");
-    let runs: Vec<Value> = probes
-        .run_gh(
-            cwd,
-            &[
-                "api".to_string(),
-                path,
-                "--paginate".to_string(),
-                "--slurp".to_string(),
-            ],
-        )
+    // read red.
+    let read = probes.run_gh(cwd, &runs_listing_args(slug, sha));
+    zero_job_scan_with(probes, cwd, slug, read, check_runs)
+}
+
+/// `zero_job_scan` over a runs listing the caller already read.
+pub(crate) fn zero_job_scan_with<P: GhProbe>(
+    probes: &P,
+    cwd: &Path,
+    slug: &str,
+    listing_read: GhReply,
+    check_runs: &[Value],
+) -> Result<ZeroJobScan, String> {
+    let runs: Vec<Value> = listing_read
         .and_then(|(ok, stdout, _stderr)| {
             if ok {
                 Ok(stdout)
