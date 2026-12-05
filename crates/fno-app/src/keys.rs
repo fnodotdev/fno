@@ -281,6 +281,13 @@ pub fn alt_prefix_bytes(k: &Key, prefix: u8, prefix_alt: bool) -> Option<Vec<u8>
         s if s.len() == 1 => s.as_bytes()[0],
         _ => return None,
     };
+    // A terminal sends ESC then the shifted letter, so shift names the
+    // capital; the prefix byte must be that capital to match.
+    let byte = if k.shift {
+        byte.to_ascii_uppercase()
+    } else {
+        byte
+    };
     (byte == prefix).then(|| vec![0x1b, byte])
 }
 
@@ -556,6 +563,15 @@ mod tests {
         assert_eq!(alt_prefix_bytes(&alt("x"), b'b', true), None);
         assert_eq!(alt_prefix_bytes(&alt("b"), 0x02, false), None);
         assert_eq!(alt_prefix_bytes(&key("b"), b'b', true), None);
+        let shifted = Key {
+            shift: true,
+            ..alt("b")
+        };
+        assert_eq!(alt_prefix_bytes(&shifted, b'b', true), None);
+        assert_eq!(
+            alt_prefix_bytes(&shifted, b'B', true),
+            Some(vec![0x1b, b'B'])
+        );
         let alt_back = Key {
             key: "backspace",
             alt: true,
