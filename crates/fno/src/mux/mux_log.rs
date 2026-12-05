@@ -86,11 +86,7 @@ pub fn server(level: &str, message: &str) {
 }
 
 pub fn server_init(path: &Path) -> std::io::Result<()> {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
+    let file = open_capped(path)?;
     let _ = SERVER.set(path.to_owned());
     redirect_stderr(path, &file)?;
     crate::debug_log::note_startup(
@@ -156,7 +152,7 @@ impl Drop for FileLock {
     }
 }
 
-fn write_record(path: &Path, level: &str, message: &str) -> std::io::Result<()> {
+fn lock_for(path: &Path) -> std::io::Result<FileLock> {
     let lock_path = path.with_file_name(format!(
         "{}.lock",
         path.file_name().unwrap_or_default().to_string_lossy()
@@ -171,6 +167,33 @@ fn write_record(path: &Path, level: &str, message: &str) -> std::io::Result<()> 
     if unsafe { libc::flock(lock.0.as_raw_fd(), libc::LOCK_EX) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(lock)
+}
+
+fn rotated_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}.1",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// Open `path` for appending under the shared lock, first rotating a log
+/// already at the cap. The server spawn path and `server_init` use this, so a
+/// log a previous server filled never becomes the new server's stderr.
+pub(crate) fn open_capped(path: &Path) -> std::io::Result<File> {
+    let _lock = lock_for(path)?;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() >= CAP) {
+        std::fs::rename(path, rotated_path(path))?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+}
+
+fn write_record(path: &Path, level: &str, message: &str) -> std::io::Result<()> {
+    let _lock = lock_for(path)?;
     // Reopen under the shared lock: another client may have rotated this path.
     let mut file = OpenOptions::new()
         .create(true)
@@ -185,11 +208,7 @@ fn write_record(path: &Path, level: &str, message: &str) -> std::io::Result<()> 
         let text: String = text.chars().take(16_384).collect();
         let line = format!("{timestamp} {level} {text}\n");
         if file.metadata()?.len() + line.len() as u64 >= CAP {
-            let rotated = path.with_file_name(format!(
-                "{}.1",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ));
-            std::fs::rename(path, rotated)?;
+            std::fs::rename(path, rotated_path(path))?;
             file = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -283,6 +302,25 @@ mod tests {
             "unwritable",
         );
         assert!(tail(&dir.path().join("missing/client.log"), 40).is_empty());
+    }
+
+    #[test]
+    fn open_capped_rotates_a_full_log_before_the_server_inherits_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        std::fs::write(&path, vec![b'x'; CAP as usize]).unwrap();
+        let file = open_capped(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 0, "fresh live log");
+        assert_eq!(
+            std::fs::metadata(dir.path().join("server.log.1"))
+                .unwrap()
+                .len(),
+            CAP
+        );
+        drop(file);
+        std::fs::write(&path, "small").unwrap();
+        open_capped(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "small");
     }
 
     #[test]
