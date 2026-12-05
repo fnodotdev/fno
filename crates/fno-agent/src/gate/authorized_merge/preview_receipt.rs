@@ -44,7 +44,33 @@ fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
         return preview_walk(&RealProbes, request, facts);
     }
     let cwd = request.cwd.as_path();
+    let _window = crate::gate::gh_files_cache::Window::open(facts.number);
     std::thread::scope(|scope| {
+        // The changed-files and labels views also wait on no earlier read.
+        // The plan-fidelity gate and the coverage override valve ask for them
+        // in series, so they start here and the walk finds the answers
+        // memoized. Each starts only when its gate will ask: a view is a
+        // GraphQL read, and a PR with no ledger plan or no review lane never
+        // pays it. A failed prefetch stores nothing and the walk reads again.
+        let wanted = [
+            (
+                "files",
+                crate::merge_gates::plan_fidelity_reads_files(cwd, facts.number),
+            ),
+            (
+                "labels",
+                crate::pr_status::reviews::review_lane(cwd, facts.number, None),
+            ),
+        ];
+        for (field, wanted) in wanted {
+            if !wanted {
+                continue;
+            }
+            scope.spawn(move || {
+                let args = crate::gate::gh_files_cache::pr_view_args(facts.number, field);
+                RealProbes.run_gh(cwd, &args).ok();
+            });
+        }
         let lane = scope.spawn(|| GitReads {
             lineage: RealProbes.base_lineage(cwd, facts),
             merge_result: RealProbes.merge_result(cwd, facts),
