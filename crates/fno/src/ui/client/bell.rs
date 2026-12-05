@@ -445,7 +445,17 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &Tx) {
     let generation = panel.generation;
     let tx = tx.clone();
     tokio::spawn(async move {
-        let mut result = crate::messages_model::gather().await;
+        // The Messages board's read, when it landed within the bell's own
+        // 30s window, answers: the bell wants only the announcements.
+        let mut result =
+            match crate::messages_model::cached_within(std::time::Duration::from_secs(30)) {
+                Some(shared) => Ok(serde_json::json!({
+                    "announcements": shared.get("announcements").cloned().unwrap_or_default(),
+                })),
+                None => crate::messages_model::gather().await.inspect(|v| {
+                    crate::messages_model::remember(&std::sync::Arc::new(v.clone()));
+                }),
+            };
         if let Ok(Value::Object(map)) = &mut result {
             let facts = tokio::task::spawn_blocking(crate::decisions_overlay::bell_facts)
                 .await
