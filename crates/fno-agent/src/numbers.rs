@@ -735,6 +735,33 @@ pub fn mail_token_held(id: &str) -> Option<String> {
     read_store(|conn| mail_number_in(conn?, id, &current_store())).map(|n| format!("fmail-{n}"))
 }
 
+/// Every mail token the store holds, hash id to `fmail-87`, in one read. A
+/// listing over thousands of messages calls this once, not
+/// [`mail_token_held`] per row. Same preference: this store's row, then the
+/// newest other row.
+pub fn mail_tokens_held() -> HashMap<String, String> {
+    read_store(|conn| {
+        let Some(conn) = conn else {
+            return HashMap::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT key, num FROM fno_numbers WHERE kind = 'm' \
+             ORDER BY store = ?1, created_at",
+        ) else {
+            return HashMap::new();
+        };
+        let rows = stmt.query_map(params![current_store()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        });
+        rows.map(|rows| {
+            rows.flatten()
+                .map(|(hash, n)| (hash, format!("fmail-{n}")))
+                .collect()
+        })
+        .unwrap_or_default()
+    })
+}
+
 /// The header token for a read path: the held number, else the hash. Never
 /// mints, so a thread read makes no primary call per message. Delivery mints
 /// ([`mail_token`]).
