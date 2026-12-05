@@ -342,6 +342,25 @@ fn lone_press_release_on_sideline_border_steps_width_then_collapses() {
 }
 
 #[test]
+fn lone_press_release_on_density_button_steps_width() {
+    // A touch client sends press and release with no motion: that alone must
+    // cycle the density from the button.
+    let mut view = two_pane_view();
+    view.term = (30, 120);
+    view.density = Density::Slim;
+    view.sideline_width = canonical_width(Density::Slim);
+    let range = view.density_button_range(view.panel_w() as usize).unwrap();
+    let col = range.start as u16;
+    pre_pass(&mut view, press_left(0, col));
+    pre_pass(
+        &mut view,
+        report(MouseKind::Release(MouseButton::Left), 0, col, false),
+    );
+    assert_eq!(view.density, Density::Regular);
+    assert_eq!(view.sideline_width, canonical_width(Density::Regular));
+}
+
+#[test]
 fn drag_on_sideline_border_is_not_a_tap() {
     let mut view = two_pane_view();
     view.term = (30, 120);
