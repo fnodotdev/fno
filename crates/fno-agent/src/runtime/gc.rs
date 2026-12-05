@@ -919,6 +919,17 @@ pub fn mux_prune_args(dry_run: bool, include_used_shells: bool) -> Vec<&'static 
     args
 }
 
+/// The argv for the screenshot-residue pass: `--shot-pins` removes the
+/// `fno-shot-pin-*` workspaces a shot left and stops orphaned fno-app
+/// attaches. The store predicate still keeps a pin workspace with a live member.
+pub fn mux_shot_pin_args(dry_run: bool) -> Vec<&'static str> {
+    let mut args = vec!["mux", "workspace", "prune", "--shot-pins", "--json"];
+    if dry_run {
+        args.push("--dry-run");
+    }
+    args
+}
+
 /// (moved from the manual command) Shell out to the existing prune command
 /// - one sweep body, reused, not reimplemented. Fail-closed: a spawn
 /// failure, a non-zero exit, or an unparsable receipt is `Unread`, never a
@@ -943,7 +954,24 @@ pub fn mux_tab_sweep(
     dry_run: bool,
     include_used_shells: bool,
 ) -> crate::reap_render::MuxSweep {
-    let args = mux_prune_args(dry_run, include_used_shells);
+    run_mux_prune(root, cwd, mux_prune_args(dry_run, include_used_shells))
+}
+
+/// The retire arm's screenshot-residue pass. Same single-flight latch and
+/// fail-closed receipt as [`mux_tab_sweep`], keyed on its own argv.
+pub fn mux_shot_pin_sweep(
+    root: Option<&Path>,
+    cwd: &Path,
+    dry_run: bool,
+) -> crate::reap_render::MuxSweep {
+    run_mux_prune(root, cwd, mux_shot_pin_args(dry_run))
+}
+
+fn run_mux_prune(
+    root: Option<&Path>,
+    cwd: &Path,
+    args: Vec<&'static str>,
+) -> crate::reap_render::MuxSweep {
     // The spawn failure detail (exit code + first stderr line) travels out
     // of the latch closure here: run_or_join hands back only the stdout.
     let failure: std::sync::Arc<std::sync::Mutex<Option<(Option<i32>, String)>>> =
@@ -1600,6 +1628,10 @@ mod tests {
         assert_eq!(
             mux_prune_args(false, false),
             vec!["mux", "workspace", "prune", "--tabs-only", "--json"]
+        );
+        assert_eq!(
+            mux_shot_pin_args(false),
+            vec!["mux", "workspace", "prune", "--shot-pins", "--json"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
