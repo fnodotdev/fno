@@ -1261,7 +1261,7 @@ fn write_update(
 }
 
 /// True when the planned row's `parent` or `type` differs from the snapshot's.
-fn reparents_or_retypes(before: &[Value], after: &[Value], node_id: &str) -> bool {
+pub(crate) fn reparents_or_retypes(before: &[Value], after: &[Value], node_id: &str) -> bool {
     let find = |rows: &[Value]| {
         rows.iter()
             .find(|r| RowFacts::id_of(r) == Some(node_id))
