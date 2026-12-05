@@ -9,7 +9,7 @@
 //! `GhProbe` seam so tests run offline.
 
 use crate::org_board::prs::{classify_check, terminal_facts_landed};
-use crate::pr_status_facts::{failure_cause, zero_job_scan, GhProbe};
+use crate::pr_status_facts::{failure_cause, runs_listing_args, zero_job_scan, GhProbe, GhReply};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -266,7 +266,18 @@ pub(crate) fn map_mergeable(value: &Value) -> String {
 
 fn probe_json<P: GhProbe>(probe: &P, cwd: &Path, path: &str) -> Result<Value, RestReason> {
     let args = vec!["api".to_string(), path.to_string()];
-    let (ok, stdout, stderr) = match probe.run_gh(cwd, &args) {
+    reply_json(probe, cwd, path, probe.run_gh(cwd, &args))
+}
+
+/// `probe_json` over a reply the caller already collected, so a batched read
+/// fails with the same reason a lone one does.
+fn reply_json<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
+    path: &str,
+    reply: GhReply,
+) -> Result<Value, RestReason> {
+    let (ok, stdout, stderr) = match reply {
         Ok(triple) => triple,
         Err(why) => return Err(RestReason::new(why, "")),
     };
@@ -487,16 +498,28 @@ pub(crate) fn read_pr<P: GhProbe>(
         .to_string();
     let pulls_view: de::PullsTail = parse(pulls);
 
+    // Page 1 of check-runs, the runs listing and the legacy status read need
+    // only the head sha, so they go out together; later check-run pages
+    // follow only when total_count asks for them.
+    let first_path = format!("repos/{slug}/commits/{sha}/check-runs?per_page=100&page=1");
+    let status_path = format!("repos/{slug}/commits/{sha}/status");
+    let first = vec!["api".to_string(), first_path.clone()];
+    let status_args = vec!["api".to_string(), status_path.clone()];
+    let mut replies = probe
+        .run_gh_batch(cwd, &[first, runs_listing_args(slug, &sha), status_args])
+        .into_iter();
+    let (first_reply, runs_reply, status_reply) =
+        match (replies.next(), replies.next(), replies.next()) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => return Err(RestReason::new("a batched gh read returned short", "")),
+        };
+
     // Check-run pages: total_count bounds the loop; a runner that omits it
     // stops after page 1.
     let mut check_runs: Vec<Value> = Vec::new();
     let mut page = 1;
+    let mut payload = reply_json(probe, cwd, &first_path, first_reply)?;
     loop {
-        let payload = probe_json(
-            probe,
-            cwd,
-            &format!("repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}"),
-        )?;
         let page_view: de::CheckRunsPageTail = parse(&payload);
         let Some(rows) = page_view.check_runs.as_ref().and_then(Value::as_array) else {
             return Err(RestReason::new(
@@ -510,12 +533,17 @@ pub(crate) fn read_pr<P: GhProbe>(
             Some(total) if check_runs.len() < total as usize && page < 10 => page += 1,
             _ => break,
         }
+        payload = probe_json(
+            probe,
+            cwd,
+            &format!("repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}"),
+        )?;
     }
 
     // The zero-job scan: the runs listing, the timed-out relabel, and the
     // shared rule, in process now instead of through the op door.
-    let scan =
-        zero_job_scan(probe, cwd, slug, &sha, &check_runs).map_err(|e| RestReason::new(e, ""))?;
+    let scan = zero_job_scan(probe, cwd, slug, runs_reply, &check_runs)
+        .map_err(|e| RestReason::new(e, ""))?;
     let mut run_names: BTreeMap<String, String> = BTreeMap::new();
     let mut dynamic_runs: BTreeSet<String> = BTreeSet::new();
     for run in &scan.listing {
@@ -564,7 +592,7 @@ pub(crate) fn read_pr<P: GhProbe>(
 
     // Legacy StatusContexts: a separate check class, so a failed read is
     // always loud - green CheckRuns do not prove an unread context is green.
-    let status_payload = probe_json(probe, cwd, &format!("repos/{slug}/commits/{sha}/status"))?;
+    let status_payload = reply_json(probe, cwd, &status_path, status_reply)?;
     let statuses_view: de::StatusesTail = parse(&status_payload);
     let Some(status_rows) = statuses_view.statuses.as_ref().and_then(Value::as_array) else {
         return Err(RestReason::new(
