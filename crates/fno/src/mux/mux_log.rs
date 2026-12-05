@@ -90,6 +90,12 @@ pub fn server_init(path: &Path) -> std::io::Result<()> {
     let _ = SERVER.set(path.to_owned());
     redirect_stderr(path, &file)?;
     drop(file);
+    // The pump is asynchronous: a panic that ends the process could outrun it.
+    let (log, previous) = (path.to_owned(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = write_record(&log, "panic", &info.to_string());
+        previous(info);
+    }));
     crate::debug_log::note_startup(
         &crate::setup::state_layout::home_of(&home_dir().join(".fno"), "logs").join("debug.log"),
         "fno mux",
@@ -120,14 +126,15 @@ fn redirect_stderr(path: &Path, file: &File) -> std::io::Result<()> {
     for fd in fds {
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
-    if unsafe { libc::dup2(write.as_raw_fd(), 2) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    drop(write);
     let path = path.to_owned();
+    // Start the reader before fd 2 points at the pipe: a pipe nobody drains
+    // blocks the first writer once full, or fails it with EPIPE.
     std::thread::Builder::new()
         .name("mux-stderr".into())
         .spawn(move || pump_stderr(read, &path))?;
+    if unsafe { libc::dup2(write.as_raw_fd(), 2) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     Ok(())
 }
 
@@ -142,8 +149,10 @@ fn pump_stderr(mut pipe: impl Read, path: &Path) {
     };
     loop {
         let n = match pipe.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
         };
         for &byte in &chunk[..n] {
             if byte == b'\n' {
