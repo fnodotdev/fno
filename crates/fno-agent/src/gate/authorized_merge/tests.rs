@@ -1542,6 +1542,27 @@ fn a_crashed_dispatch_hold_probe_is_not_read_as_a_hold() {
     assert_eq!(class_of(&crashed, "dispatch_hold"), None);
 }
 
+#[test]
+fn a_crashed_dispatch_hold_probe_answers_unknown_on_the_merge_path() {
+    // The merge path's authority hold read the probe through fail_closed, so a
+    // crash came back as a plain Held. A declared hold stays Held; a crash is
+    // an instrument that could not answer.
+    let held = Fake {
+        dispatch_hold: Some(ProbeOutcome::Refused(
+            "dispatch_hold: held by tgt-x".to_string(),
+        )),
+        ..clean()
+    };
+    let crashed = Fake {
+        dispatch_hold: Some(ProbeOutcome::Inconclusive(
+            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    assert_eq!(run(&held, &request(Effect::Merge)).word(), "held");
+    assert_eq!(run(&crashed, &request(Effect::Merge)).word(), "unknown");
+}
+
 /// The lead check-in's red token, stubbed: the run name and the sha it
 /// failed on. A stub verdict, never a live merge.
 fn red_main() -> Value {
