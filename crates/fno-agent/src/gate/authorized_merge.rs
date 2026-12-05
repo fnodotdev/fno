@@ -1793,9 +1793,18 @@ fn main_authority_refusal<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) ->
 }
 
 fn authority_hold<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) -> Option<Outcome> {
-    probes
-        .dispatch_hold(cwd, facts)
-        .fail_closed()
+    // A crashed dispatch-hold probe is unreadable, not a declared hold: it
+    // answers Unknown, the class the preview walk gives dispatch_hold_unreadable.
+    let dispatch_hold = match probes.dispatch_hold(cwd, facts) {
+        ProbeOutcome::Inconclusive(reason) => {
+            return Some(Outcome::Unknown {
+                reason,
+                warnings: Vec::new(),
+            })
+        }
+        other => other.fail_closed(),
+    };
+    dispatch_hold
         .or_else(|| probes.pr_hold(cwd, facts).fail_closed())
         .or_else(|| probes.blocked_by(cwd, facts).fail_closed())
         .or_else(|| probes.merge_freeze(cwd, facts).fail_closed())
