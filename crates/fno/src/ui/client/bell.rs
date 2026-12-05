@@ -1241,13 +1241,17 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 } else {
                     (crate::theme::dim_fg(&view.theme), false)
                 };
+                let room = (cols - GUTTER).saturating_sub(span.start);
+                if room == 0 {
+                    continue;
+                }
                 paint(
                     cells,
                     cols,
                     r,
                     span.start,
-                    span.len(),
-                    &format!("{} {}", tab.label(), counts[i]),
+                    room.min(span.len()),
+                    &crate::chrome::fit_ellipsis(&format!("{} {}", tab.label(), counts[i]), room),
                     fg,
                     bold,
                 );
@@ -1257,7 +1261,7 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
             // here: the hint's place, until the next key clears it (the
             // question page's rule).
             let footer = match view.notice.as_ref() {
-                Some((text, _)) => crate::chrome::fit_ellipsis(text, width.saturating_sub(4)),
+                Some((text, _)) => text.clone(),
                 None if view.bell.tab == Tab::Questions && !view.bell.marks.is_empty() => format!(
                     "{} marked · c clear marked · space mark · Esc close",
                     view.bell.marks.len()
@@ -1269,8 +1273,8 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 cols,
                 r,
                 x0 + 2,
-                width.saturating_sub(2),
-                &footer,
+                width.saturating_sub(2 + GUTTER),
+                &fit(&footer, width),
                 Color::Default,
                 false,
             );
@@ -1309,8 +1313,8 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 cols,
                 r,
                 x0 + 2,
-                width.saturating_sub(2),
-                &label,
+                width.saturating_sub(2 + GUTTER),
+                &fit(&label, width),
                 color,
                 bold,
             );
@@ -1408,8 +1412,8 @@ pub(crate) fn paint_column(
             cols,
             r,
             x0 + 2,
-            w.saturating_sub(2),
-            &label,
+            w.saturating_sub(2 + GUTTER),
+            &fit(&label, w),
             color,
             bold,
         );
@@ -1425,6 +1429,16 @@ pub(crate) fn paint_column(
         }
     }
 }
+/// Columns kept clear on the panel's right edge: text ends in an ellipsis
+/// before it touches the border.
+const GUTTER: usize = 2;
+
+/// `text` fitted to the panel's text columns (`width` less the left
+/// inset and the right gutter), ending in an ellipsis when it overflows.
+fn fit(text: &str, width: usize) -> String {
+    crate::chrome::fit_ellipsis(text, width.saturating_sub(2 + GUTTER))
+}
+
 fn paint(
     cells: &mut [Cell],
     cols: usize,
@@ -1522,6 +1536,35 @@ mod tests {
             "expires": expires,
             "system": system,
         })
+    }
+
+    #[test]
+    fn long_rows_and_the_strip_end_in_an_ellipsis_before_the_right_gutter() {
+        let mut v = view_with_announcements(vec![ann(
+            "2026-01-01T00:00:00Z",
+            &"overflowing announcement text ".repeat(8),
+            false,
+            "",
+        )]);
+        v.bell.open = true;
+        v.bell.tab = Tab::Announcements;
+        let (rows_n, cols) = (24usize, 100usize);
+        let mut cells = vec![Cell::default(); rows_n * cols];
+        draw(&v, &mut cells, rows_n, cols);
+        for r in 0..rows_n - 1 {
+            for c in cols - GUTTER..cols {
+                assert_eq!(
+                    cells[r * cols + c].c,
+                    ' ',
+                    "row {r} col {c} touches the edge"
+                );
+            }
+        }
+        let row: String = (0..cols).map(|c| cells[cols + c].c).collect();
+        assert!(
+            row.trim_end().ends_with('\u{2026}'),
+            "row ends in an ellipsis: {row:?}"
+        );
     }
 
     fn announcement_texts(view: &View) -> Vec<String> {
