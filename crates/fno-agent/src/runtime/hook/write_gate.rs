@@ -1623,7 +1623,7 @@ fn generated_target(
     // The manifest arm can outright allow: the row's whole regen command
     // passed. Encode the three outcomes rather than fold them into the
     // bundle arm.
-    match manifest_row_reason(&rel, command, repo.tsv_rows.as_deref()) {
+    match manifest_row_reason(&root, &rel, command, repo.tsv_rows.as_deref()) {
         Some(verdict) => return verdict,
         None => {}
     }
@@ -1675,6 +1675,7 @@ fn installed_copy_reason(abs_str: &str) -> Option<String> {
 /// keep judging. Some(None): the row's whole regen passed, allow outright.
 /// Some(Some(reason)): refuse with the reason.
 fn manifest_row_reason(
+    root: &str,
     rel: &str,
     command: &str,
     rows: Option<&[(String, String, String, String)]>,
@@ -1702,10 +1703,33 @@ fn manifest_row_reason(
             {
                 message.push_str(" Without a build: python3 scripts/regen-generated-copies.py.");
             }
+            if script_regen_runs_fno(root, regen) {
+                message.push_str(&format!(
+                    " That script renders with the `fno` on PATH. Build it from this checkout first (cargo build --manifest-path crates/fno/Cargo.toml) and put target/debug on PATH, or a lagging install writes the wrong bytes."
+                ));
+            }
             return Some(Some(message));
         }
     }
     None
+}
+
+/// A `bash <script>` regen reads as a plain script, yet its body may run
+/// `fno`, so the installed binary decides what it writes. Read the script
+/// only on the refusal path, where the cost is already paid.
+fn script_regen_runs_fno(root: &str, regen: &str) -> bool {
+    let Some(script) = regen.trim().strip_prefix("bash ").map(str::trim) else {
+        return false;
+    };
+    if script.is_empty() || script.contains(char::is_whitespace) {
+        return false;
+    }
+    std::fs::read_to_string(Path::new(root).join(script)).is_ok_and(|body| {
+        body.lines()
+            .map(str::trim_start)
+            .filter(|l| !l.starts_with('#'))
+            .any(|l| l.split_whitespace().any(|tok| tok == "fno"))
+    })
 }
 
 /// One judged target against the cached bundle rows: a bundled copy keeps

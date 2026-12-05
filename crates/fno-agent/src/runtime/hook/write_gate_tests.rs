@@ -226,6 +226,38 @@ fn only_the_whole_regen_command_passes_the_generated_guard() {
 }
 
 #[test]
+fn script_regen_that_runs_fno_carries_the_build_note() {
+    let dir = synthetic_repo();
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/uses-fno.sh"),
+        "#!/usr/bin/env bash\n# fno is in a comment\ncapture a 0 fno config schema\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/plain.sh"),
+        "#!/usr/bin/env bash\nsed -e s/a/b/ in\n",
+    )
+    .unwrap();
+    let root = dir.to_string_lossy().into_owned();
+    assert!(script_regen_runs_fno(&root, "bash scripts/uses-fno.sh"));
+    assert!(!script_regen_runs_fno(&root, "bash scripts/plain.sh"));
+    assert!(!script_regen_runs_fno(&root, "bash scripts/missing.sh"));
+    assert!(!script_regen_runs_fno(&root, "make gen"));
+    let rows = vec![(
+        "docs/g.txt".to_string(),
+        "docs/g".to_string(),
+        "src".to_string(),
+        "bash scripts/uses-fno.sh".to_string(),
+    )];
+    let reason = manifest_row_reason(&root, "docs/g.txt", "echo x", Some(&rows))
+        .flatten()
+        .expect("a hand edit refuses");
+    assert!(reason.contains("`fno` on PATH"), "{reason}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn installed_stage_under_install_prefix_is_refused() {
     let path = std::env::temp_dir()
         .join("fno-state/install/plugin-stage/fno/hooks/stop.sh")
