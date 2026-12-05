@@ -5,6 +5,7 @@
 //! is its own future port leg.
 
 use super::GhProbe;
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -165,7 +166,7 @@ pub(crate) fn platform_incident_via(curl: &str) -> Value {
             "5",
             "https://www.githubstatus.com/api/v2/incidents.json",
         ])
-        .output();
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS);
     let Ok(out) = out else {
         return Value::Null;
     };

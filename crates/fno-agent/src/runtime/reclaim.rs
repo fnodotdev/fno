@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::bounded_cmd::OutputBounded;
 use crate::paths::{canonical_repo_root, dirs_home, AgentsHome};
 
 /// A running test keeps its own fake HOME; two hours means nobody is using it.
@@ -489,7 +490,7 @@ fn done_node_worktree_targets() -> (Vec<PathBuf>, String) {
 fn uv_cache_dir() -> Option<PathBuf> {
     let out = Command::new("uv")
         .args(["cache", "dir", "--color", "never"])
-        .output()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

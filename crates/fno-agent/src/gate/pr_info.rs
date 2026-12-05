@@ -16,6 +16,7 @@
 //! field names its source in `sources`, and every unserved field names its
 //! reason in `missing` - no blank field without a reason.
 
+use crate::bounded_cmd::{OutputBounded, NET_SECS};
 use crate::pr_status::{map_mergeable, map_pr_state, rest_reason, RestReason};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::{json, Value};
@@ -415,7 +416,7 @@ fn git_head_sha(cwd: &Path, pr: u64, urls: &[String]) -> Option<String> {
         let Some(out) = Command::new("git")
             .args(["ls-remote", url, &want])
             .current_dir(cwd)
-            .output()
+            .output_bounded(NET_SECS)
             .ok()
         else {
             continue;
@@ -451,7 +452,7 @@ fn git_files(
     let fetch = Command::new("git")
         .args(["fetch", "--no-tags", url, &spec])
         .current_dir(cwd)
-        .output()
+        .output_bounded(NET_SECS)
         .map_err(|e| format!("git fetch failed to spawn: {e}"))?;
     if !fetch.status.success() {
         return Err(format!(

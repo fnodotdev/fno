@@ -34,6 +34,7 @@
 //! one JSON object on stdout. All three ops exit 0; the refusal is carried
 //! in the payload, never in the exit code, because `command_call` raises on a
 //! nonzero exit.
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
@@ -1185,7 +1186,7 @@ pub(crate) fn local_gh_anonymous(gh: &str) -> bool {
     #[allow(clippy::disallowed_methods)]
     let out = std::process::Command::new(gh)
         .args(["api", "rate_limit"])
-        .output();
+        .output_bounded_unadmitted(crate::bounded_cmd::LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout)
             .map(|v| is_anonymous_core(&v))
