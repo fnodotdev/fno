@@ -57,25 +57,25 @@ fn keyed(args: &[String]) -> bool {
     files_key(args) || (view_key(args) && WINDOWS.load(Ordering::SeqCst) > 0)
 }
 
-/// One preview walk's memo window. The last guard to drop purges the view
-/// answers, so the next walk reads the PR fresh.
-pub(crate) struct Window;
+/// One preview walk's memo window over one PR. Closing it purges that PR's
+/// view answers, so overlapping walks of other PRs never keep them alive and
+/// the next walk reads the PR fresh.
+pub(crate) struct Window(String);
 
 impl Window {
-    pub(crate) fn open() -> Window {
+    pub(crate) fn open(pr: u64) -> Window {
         WINDOWS.fetch_add(1, Ordering::SeqCst);
-        Window
+        Window(pr.to_string())
     }
 }
 
 impl Drop for Window {
     fn drop(&mut self) {
-        if WINDOWS.fetch_sub(1, Ordering::SeqCst) == 1 {
-            memo()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|key, _| !view_key(key));
-        }
+        WINDOWS.fetch_sub(1, Ordering::SeqCst);
+        memo()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !(view_key(key) && key[2] == self.0));
     }
 }
 

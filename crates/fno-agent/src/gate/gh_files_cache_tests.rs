@@ -42,7 +42,7 @@ fn view_reads_memoize_only_while_a_walk_window_is_open() {
     remember(&args, (true, "[]".into()));
     assert_eq!(answer(&args), None, "no walk open: nothing is memoized");
     {
-        let _walk = Window::open();
+        let _walk = Window::open(7);
         remember(&args, (true, "[]".into()));
         assert_eq!(answer(&args), Some((true, "[]".to_string())));
         assert_eq!(
