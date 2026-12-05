@@ -295,6 +295,21 @@ pub(super) fn scoped_tabs(tabs: &[LiveTab], shot_pins: bool) -> Vec<LiveTab> {
         .collect()
 }
 
+/// Residue of a finished shot: closes even as the workspace's last tab.
+fn close_shot_pin_tab(tab: &LiveTab, dry_run: bool, open: &mut usize, out: &mut TabPruneOutcome) {
+    out.closed_named.push(live_tab_label(tab));
+    if dry_run {
+        out.would_close += 1;
+        *open -= 1;
+    } else if close_live_tab(tab) {
+        out.closed += 1;
+        *open -= 1;
+    } else {
+        out.kept_unreachable += 1;
+        out.kept += 1;
+    }
+}
+
 pub(super) fn prune_live_tabs(
     tabs: &[LiveTab],
     include_named: bool,
@@ -331,17 +346,7 @@ pub(super) fn prune_live_tabs(
             .get_mut(&(tab.session.as_str(), tab.squad_id))
             .expect("counted above");
         if tab.shot_pin_gone && tab.pane_count > 0 {
-            out.closed_named.push(live_tab_label(tab));
-            if dry_run {
-                out.would_close += 1;
-                *open -= 1;
-            } else if close_live_tab(tab) {
-                out.closed += 1;
-                *open -= 1;
-            } else {
-                out.kept_unreachable += 1;
-                out.kept += 1;
-            }
+            close_shot_pin_tab(tab, dry_run, open, &mut out);
             continue;
         }
         if *open < 2 {
