@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 /// wrapped gh whose stderr carries machine-local noise (config warnings)
 /// would corrupt a combined string.
 pub(crate) trait GhProbe {
-    fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String>;
+    fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply;
 
     /// Independent reads answered together. The default runs them in order;
     /// the real transport overlaps them, because a cold status read is a
@@ -139,7 +139,7 @@ buckets refused",
         Ok((ok, stdout, stderr))
     }
 
-    fn run(cwd: &Path, args: &[String], admit: bool) -> Result<(bool, String, String), String> {
+    fn run(cwd: &Path, args: &[String], admit: bool) -> GhReply {
         let spawn_failed = std::cell::Cell::new(false);
         let spawn = |spawn_args: &[&str]| {
             Self::bounded_gh(spawn_args, cwd, admit).inspect_err(|_| spawn_failed.set(true))
@@ -161,7 +161,7 @@ buckets refused",
 }
 
 impl GhProbe for RealGhProbe {
-    fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
+    fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply {
         Self::run(cwd, args, true)
     }
 
@@ -186,7 +186,7 @@ impl GhProbe for RealGhProbe {
 }
 
 impl GhProbe for JudgedGhProbe {
-    fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
+    fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply {
         RealGhProbe::run(cwd, args, false)
     }
 }
@@ -444,7 +444,7 @@ pub(crate) fn merge_blocker<P: GhProbe>(probes: &P, payload: &Value) -> Value {
 }
 
 /// The unmeasured read over the raw Actions runs listing the status reader
-/// already holds (`workflowRuns`, from `zero_job_scan`'s paginated read).
+/// already holds (`workflowRuns`, from `zero_job_scan_with`'s paginated read).
 /// PR 82 merged ready with all 7 runs on its head still queued:
 /// the check-run rollup carried only fno's own passing statuses, so the
 /// verdict read unknown and unknown added no blocker. The listing is the
@@ -921,7 +921,13 @@ fn zero_job_runs_op<P: GhProbe>(probes: &P, payload: &Value) -> Value {
     else {
         return json!({"error": "status-zero-job-runs needs a non-empty sha"});
     };
-    match zero_job_scan(probes, &cwd, slug, sha, check_runs) {
+    match zero_job_scan_with(
+        probes,
+        &cwd,
+        slug,
+        probes.run_gh(&cwd, &runs_listing_args(slug, sha)),
+        check_runs,
+    ) {
         Err(err) => json!({"error": err}),
         Ok(scan) => json!({
             "rows": scan.rows,
@@ -951,21 +957,7 @@ pub(crate) fn runs_listing_args(slug: &str, sha: &str) -> Vec<String> {
     ]
 }
 
-pub(crate) fn zero_job_scan<P: GhProbe>(
-    probes: &P,
-    cwd: &Path,
-    slug: &str,
-    sha: &str,
-    check_runs: &[Value],
-) -> Result<ZeroJobScan, String> {
-    // The op owns the runs listing: paginated, because a busy head carries
-    // more runs than one page and a zero-job failure past page 1 must still
-    // read red.
-    let read = probes.run_gh(cwd, &runs_listing_args(slug, sha));
-    zero_job_scan_with(probes, cwd, slug, read, check_runs)
-}
-
-/// `zero_job_scan` over a runs listing the caller already read.
+/// The zero-job scan over a runs listing the caller already read.
 pub(crate) fn zero_job_scan_with<P: GhProbe>(
     probes: &P,
     cwd: &Path,
