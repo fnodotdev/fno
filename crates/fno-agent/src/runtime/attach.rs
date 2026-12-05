@@ -5,6 +5,7 @@
 //! asked of the capability table's `features.attach` claim and refused by
 //! name. Split out of `client_commands.rs`, which is over the file budget.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::Path;

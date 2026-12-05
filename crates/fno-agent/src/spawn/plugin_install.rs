@@ -10,6 +10,7 @@
 //! claude, opencode and agy arms plus the old env-export cleanup. The codex arm
 //! converges through `codex_converge`.
 use crate::bounded_cmd::OutputBounded;
+#[allow(unused_imports)]
 use crate::bounded_cmd::LOCAL_SECS;
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};

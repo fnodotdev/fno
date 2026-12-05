@@ -10,7 +10,7 @@
 //! map stays best-effort: a missing or unparseable file contributes
 //! nothing, and the legacy defaults hold.
 
-#[cfg(test)]
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::path::PathBuf;

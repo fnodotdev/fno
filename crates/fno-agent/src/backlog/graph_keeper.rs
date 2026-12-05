@@ -29,6 +29,7 @@
 //! owns, so both the process-table walk and the socket-dir walk find it.
 
 use crate::backlog::row_facts::RowFacts;
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::graph_store::{self, FieldUpdate, MutateInput, StoreError};
 use crate::identity::{harness_of_session_id, shape_known_harness};

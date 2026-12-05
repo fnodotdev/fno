@@ -10,6 +10,7 @@
 //! start time against its executable's mtime. A probe that cannot decide
 //! reads `unknown` with the failure named, never `current`.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::drift;
 use crate::pid::Pid;

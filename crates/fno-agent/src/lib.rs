@@ -89,7 +89,7 @@ pub mod runtime;
 // A copied module must resolve its `crate::` paths in BOTH crates (pid,
 // proc_table and the identity modules name each other), so each is
 // re-exported at the lib root under the name its copy carries in fno.
-#[cfg(test)]
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 pub use eval::proc_table;
 pub use runtime::bus_read;

@@ -1,5 +1,5 @@
 //! Preserve client panics while the alternate screen owns the terminal.
-#[cfg(test)]
+#[allow(unused_imports)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::sync::{
     atomic::{AtomicBool, Ordering},

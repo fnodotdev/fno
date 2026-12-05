@@ -21,6 +21,7 @@
 //! during the outage can slip through, and the degrade is the trade the
 //! 2026-11-19 r2d2 outage asked for.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::store_remote::{Remote, SqlValue};
 use crate::team_names::NameHistoryEntry;

@@ -12,6 +12,7 @@
 /// still raced the flips the module header describes. Only a real hit is
 /// cached, so a call that lands inside a stub window returns the bare name for
 /// itself without poisoning the snapshot for everyone after it.
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 
 pub(crate) fn git_bin() -> std::path::PathBuf {

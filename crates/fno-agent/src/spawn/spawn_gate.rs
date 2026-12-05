@@ -15,6 +15,7 @@
 //! (LD5): the gate is protective infrastructure and must never become the thing
 //! that bricks spawning.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

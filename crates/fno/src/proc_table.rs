@@ -3,6 +3,7 @@
 //! macOS. Self-contained (it names only `crate::pid`), so build.rs copies it
 //! into fno, where the caller-identity walk reads it in process.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
 

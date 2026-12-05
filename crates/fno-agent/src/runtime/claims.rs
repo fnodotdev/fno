@@ -1,6 +1,7 @@
 //! Native claim types, liveness evidence and public table-backed operations.
 //! `claim_store` owns persistence. Legacy file decoding is migration-only.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

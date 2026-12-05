@@ -5,7 +5,7 @@
 //! branch, else open one, with the existence check and the content landing
 //! in one step.
 
-#[cfg(test)]
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

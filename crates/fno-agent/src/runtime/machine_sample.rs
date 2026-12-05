@@ -4,6 +4,7 @@
 //! sample and its journal readout.  Pure parsers live here so Linux and macOS
 //! can share the same tests.
 
+#[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
