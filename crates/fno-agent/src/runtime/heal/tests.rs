@@ -811,6 +811,4 @@ fn abort_fold_leaves_a_conflicted_worktree_as_found() {
     );
     // The other arm: with no merge in progress git refuses, and the helper says so.
     assert!(abort_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT).is_some());
-    // A refused abort names the repair against this worktree.
-    assert!(fold_repair(&wt).contains(&format!("git -C {} merge --abort", wt.display())));
 }

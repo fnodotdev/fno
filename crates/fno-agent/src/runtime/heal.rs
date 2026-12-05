@@ -1619,7 +1619,7 @@ fn abort_fold(git: &str, wt: &std::path::Path, timeout: std::time::Duration) -> 
 /// reason the abort refuses, so the line names it too.
 fn fold_repair(wt: &std::path::Path) -> String {
     format!(
-        "run `git -C {} merge --abort` (remove a stale .git index.lock first if git names one)",
+        "run `git -C '{}' merge --abort` (remove a stale .git index.lock first if git names one)",
         wt.display()
     )
 }
