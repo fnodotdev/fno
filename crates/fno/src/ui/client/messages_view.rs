@@ -1742,14 +1742,21 @@ pub(crate) fn apply(view: &mut View, gen: u64, msg: MessagesMsg) {
             }
         }
         MessagesMsg::Thread { chat_id, rows } => {
+            let mut notice = None;
             if let Some(b) = view.messages_board.as_mut().filter(|b| b.gen == gen) {
                 if b.full_inflight.as_deref() == Some(chat_id.as_str()) {
                     b.full_inflight = None;
                 }
                 if b.sel_thread.as_deref() == Some(chat_id.as_str()) {
+                    if let Err(reason) = &rows {
+                        notice = Some(format!("older messages not loaded: {reason}"));
+                    }
                     b.full_rows = Some((chat_id, rows.unwrap_or_default()));
                     b.snapshot.touch();
                 }
+            }
+            if let Some(notice) = notice {
+                view.set_notice(notice);
             }
         }
         MessagesMsg::Landed { fp, mail } => {
