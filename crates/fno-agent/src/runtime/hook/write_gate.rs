@@ -1704,9 +1704,9 @@ fn manifest_row_reason(
                 message.push_str(" Without a build: python3 scripts/regen-generated-copies.py.");
             }
             if script_regen_runs_fno(root, regen) {
-                message.push_str(&format!(
-                    " That script renders with the `fno` on PATH. Build it from this checkout first (cargo build --manifest-path crates/fno/Cargo.toml) and put target/debug on PATH, or a lagging install writes the wrong bytes."
-                ));
+                message.push_str(
+                    " That script renders with the `fno` on PATH. Build it from this checkout first (cargo build --manifest-path crates/fno/Cargo.toml) and put target/debug on PATH, or a lagging install writes the wrong bytes.",
+                );
             }
             return Some(Some(message));
         }
