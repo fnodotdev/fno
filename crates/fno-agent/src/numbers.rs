@@ -35,6 +35,11 @@ created_at INTEGER NOT NULL, \
 PRIMARY KEY (store, kind, num), \
 UNIQUE (store, key))";
 
+/// A mail token read looks a row up by `(kind, key)` with no store; the
+/// unique index leads with `store`, so without this the read scans the table.
+const KEY_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS fno_numbers_kind_key ON fno_numbers (kind, key)";
+
 const INSERT: &str = "INSERT OR IGNORE INTO fno_numbers \
 (kind, num, key, store, host, created_at) \
 SELECT ?1, COALESCE(MAX(num), 0) + 1, ?2, ?3, ?4, strftime('%s','now') \
@@ -171,6 +176,7 @@ fn open_write_at(graph: &Path) -> Result<Connection, String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     conn.execute_batch(DDL).map_err(|e| e.to_string())?;
+    conn.execute_batch(KEY_INDEX).map_err(|e| e.to_string())?;
     Ok(conn)
 }
 

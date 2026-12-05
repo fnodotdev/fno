@@ -1037,6 +1037,7 @@ impl MessagesBoard {
             if self.inflight {
                 // Skeleton rows (item 1): the list's shape before the read
                 // lands.
+                lines.push(TLine::meta("reading threads (gives up after 30s)"));
                 for _ in 0..3 {
                     lines.push(TLine::meta("\u{b7} \u{b7} \u{b7} \u{b7} \u{b7}"));
                 }
