@@ -412,7 +412,7 @@ fn ack_accepts_an_open_turn_id() {
     std::fs::create_dir_all(&capture).unwrap();
     write_scan(&capture, "s", &["u-1"]);
     let row = ack_turn(&home, &capture, "s", "u-1", "nothing", "").unwrap();
-    assert_eq!(row["turn_id"].as_str(), Some("u-1"));
+    assert_eq!(row.get("turn_id").and_then(|v| v.as_str()), Some("u-1"));
     assert!(
         capture.join("s.jsonl").exists(),
         "the accept writes a ledger row"
@@ -453,5 +453,5 @@ fn ack_accepts_an_already_acked_turn_id() {
     std::fs::create_dir_all(&capture).unwrap();
     write_ledger(&capture, "s", &["u-1"]);
     let row = ack_turn(&home, &capture, "s", "u-1", "nothing", "").unwrap();
-    assert_eq!(row["turn_id"].as_str(), Some("u-1"));
+    assert_eq!(row.get("turn_id").and_then(|v| v.as_str()), Some("u-1"));
 }

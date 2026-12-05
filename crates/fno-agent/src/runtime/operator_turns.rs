@@ -1323,17 +1323,12 @@ pub fn ack_turn(
                 "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
             ));
         }
-        let mut ranked: Vec<(usize, usize)> = open
+        let mut ranked: Vec<(usize, &String)> = open
             .iter()
-            .enumerate()
-            .map(|(i, id)| (levenshtein(turn_id, id.as_str()), i))
+            .map(|id| (levenshtein(turn_id, id), id))
             .collect();
-        ranked.sort_by_key(|(d, i)| (*d, *i));
-        let nearest: Vec<&str> = ranked
-            .iter()
-            .take(5)
-            .map(|(_, i)| open[*i].as_str())
-            .collect();
+        ranked.sort_by_key(|(d, _)| *d);
+        let nearest: Vec<&str> = ranked.iter().take(5).map(|(_, id)| id.as_str()).collect();
         return Err(format!(
             "turn id {turn_id:?} is not an open turn. Nearest open turn ids: {}",
             nearest.join(", ")
@@ -1412,6 +1407,8 @@ fn open_turn_ids(capture_dir: &Path, session: &str) -> Vec<String> {
 /// by when a typo'd id must be matched to the one the reader meant. Kept local
 /// rather than pulled from the `strsim` crate already in the dep graph: a
 /// direct dep adds a Cargo.lock edge whose regen needs a local `cargo build`.
+// Every index is a DP column in 0..=b.len(), the width both rows are built with.
+#[allow(clippy::indexing_slicing)]
 fn levenshtein(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
