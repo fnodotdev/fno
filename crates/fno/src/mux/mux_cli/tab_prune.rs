@@ -28,7 +28,7 @@ pub(super) struct LiveTab {
     /// default fold closes such a tab: a reaped worker leaves scrollback, so
     /// `pristine` alone never fires for it.
     pub(super) orphaned: bool,
-    /// Every pane is a spent shell (idle, no `fno_id`) whose cwd sits under a
+    /// Every pane is an idle or pristine shell (no `fno_id`) whose cwd sits under a
     /// `fno-shot-pin-*` dir that no longer exists: the shot that justified the
     /// workspace is over. Closes even as the workspace's last tab.
     pub(super) shot_pin_gone: bool,
@@ -184,8 +184,13 @@ pub(super) fn live_tabs() -> (
                     // `fno_id` clause here keeps an occupied pane out of the
                     // category even if its shell layer reads idle.
                     tab.used_shell_only &= pane.fno_id.is_none() && pane.shell_idle;
-                    tab.shot_pin_gone &=
-                        pane.fno_id.is_none() && pane.shell_idle && cwd_is_gone_shot_pin(&pane.cwd);
+                    // A shot's shell never ran anything, so it reads
+                    // `pristine_idle_shell` with `shell_idle` false.
+                    tab.shot_pin_gone &= shot_pin_pane_spent(
+                        pane.fno_id.is_none(),
+                        pane.shell_idle,
+                        pane.pristine_idle_shell,
+                    ) && cwd_is_gone_shot_pin(&pane.cwd);
                 }
             }
             _ => {
@@ -273,6 +278,12 @@ pub(super) fn live_tab_label(tab: &LiveTab) -> String {
         ),
         _ => format!("{} / {squad} / tab {} (unnamed)", tab.session, tab.tab_id),
     }
+}
+
+/// A shot's shell is unoccupied and idle: either it ran something and sits at a
+/// prompt, or it never ran anything (`pristine`, which reads `shell_idle` false).
+fn shot_pin_pane_spent(no_fno_id: bool, shell_idle: bool, pristine: bool) -> bool {
+    no_fno_id && (shell_idle || pristine)
 }
 
 /// A pane cwd under a `fno-shot-pin-<pid>` temp dir that has been deleted.
@@ -600,6 +611,14 @@ mod tests {
         assert_eq!(outcome.kept_unreachable, 0);
         assert_eq!(outcome.kept_not_probed, 0);
     }
+    #[test]
+    fn shot_pin_pane_counts_a_never_used_shell_but_not_a_busy_or_owned_one() {
+        assert!(shot_pin_pane_spent(true, false, true));
+        assert!(shot_pin_pane_spent(true, true, false));
+        assert!(!shot_pin_pane_spent(true, false, false));
+        assert!(!shot_pin_pane_spent(false, true, true));
+    }
+
     #[test]
     fn shot_pin_residue_closes_even_as_the_last_tab_and_a_live_shot_stays() {
         let gone = "/nonexistent-root/T/fno-shot-pin-4242";
