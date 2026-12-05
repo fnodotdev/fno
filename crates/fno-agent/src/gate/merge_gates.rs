@@ -488,13 +488,7 @@ fn ledger_plan_path(cwd: &Path, pr: u64) -> Option<String> {
 /// file). A read miss answers false, which skips the gate (fail-open: the
 /// fidelity guard never wedges a merge because gh hiccuped).
 fn pr_payload_is_code<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> bool {
-    let args = vec![
-        "pr".to_string(),
-        "view".to_string(),
-        pr.to_string(),
-        "--json".to_string(),
-        "files".to_string(),
-    ];
+    let args = crate::gate::gh_files_cache::pr_view_args(pr, "files");
     let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
         return false;
     };

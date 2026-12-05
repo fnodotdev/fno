@@ -44,7 +44,18 @@ fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
         return preview_walk(&RealProbes, request, facts);
     }
     let cwd = request.cwd.as_path();
+    let _window = crate::gate::gh_files_cache::Window::open();
     std::thread::scope(|scope| {
+        // The changed-files and labels views also wait on no earlier read.
+        // The walk's plan-fidelity gate and coverage override valve ask for
+        // them in series, so they start here and the walk finds the answers
+        // memoized. A failed prefetch stores nothing and the walk reads again.
+        for field in ["files", "labels"] {
+            scope.spawn(move || {
+                let args = crate::gate::gh_files_cache::pr_view_args(facts.number, field);
+                let _ = RealProbes.run_gh(cwd, &args);
+            });
+        }
         let lane = scope.spawn(|| GitReads {
             lineage: RealProbes.base_lineage(cwd, facts),
             merge_result: RealProbes.merge_result(cwd, facts),

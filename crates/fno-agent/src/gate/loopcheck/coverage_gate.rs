@@ -172,13 +172,7 @@ fn pr_author_login<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> Option<String>
 /// answers by the oracle's call ordinals, so a server-side `--jq` filter
 /// would desync every later plain-view read (the refs read) by one.
 fn pr_has_override_label<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> bool {
-    let args = vec![
-        "pr".to_string(),
-        "view".to_string(),
-        pr.to_string(),
-        "--json".to_string(),
-        "labels".to_string(),
-    ];
+    let args = crate::gate::gh_files_cache::pr_view_args(pr, "labels");
     match probes.run_gh(cwd, &args) {
         Ok((true, output)) => {
             let parsed: Value = match serde_json::from_str(&output) {
