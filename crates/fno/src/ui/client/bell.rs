@@ -1251,7 +1251,14 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                     r,
                     span.start,
                     room.min(span.len()),
-                    &crate::chrome::fit_ellipsis(&format!("{} {}", tab.label(), counts[i]), room),
+                    &crate::chrome::fit_ellipsis(
+                        &format!(
+                            "{} {}",
+                            tab.label(),
+                            counts.get(i).map_or("", String::as_str)
+                        ),
+                        room,
+                    ),
                     fg,
                     bold,
                 );
@@ -1551,16 +1558,13 @@ mod tests {
         let (rows_n, cols) = (24usize, 100usize);
         let mut cells = vec![Cell::default(); rows_n * cols];
         draw(&v, &mut cells, rows_n, cols);
+        let at = |r: usize, c: usize| cells.get(r * cols + c).map_or('?', |cell| cell.c);
         for r in 0..rows_n - 1 {
             for c in cols - GUTTER..cols {
-                assert_eq!(
-                    cells[r * cols + c].c,
-                    ' ',
-                    "row {r} col {c} touches the edge"
-                );
+                assert_eq!(at(r, c), ' ', "row {r} col {c} touches the edge");
             }
         }
-        let row: String = (0..cols).map(|c| cells[cols + c].c).collect();
+        let row: String = (0..cols).map(|c| at(1, c)).collect();
         assert!(
             row.trim_end().ends_with('\u{2026}'),
             "row ends in an ellipsis: {row:?}"
