@@ -311,3 +311,52 @@ fn clicks_select_one_input_owner_and_route_bytes() {
         "the board owning typing hides the pane cursor"
     );
 }
+
+#[test]
+fn lone_press_release_on_sideline_border_steps_width_then_collapses() {
+    // Touch sends press and release with no Drag between: that alone steps
+    // the width preset, and a tap from the widest one collapses the rail.
+    let mut view = two_pane_view();
+    view.term = (30, 120);
+    view.density = Density::Slim;
+    view.sideline_width = canonical_width(Density::Slim);
+    let tap = |view: &mut View| {
+        let col = view.panel_w() - 1;
+        pre_pass(view, press_left(5, col));
+        assert!(view.sideline_drag.is_some(), "the press grabbed the border");
+        let rel = report(MouseKind::Release(MouseButton::Left), 5, col, false);
+        pre_pass(view, rel);
+        assert!(view.sideline_drag.is_none(), "the release ended the grab");
+    };
+    tap(&mut view);
+    assert_eq!(view.density, Density::Regular);
+    assert_eq!(view.sideline_width, canonical_width(Density::Regular));
+    tap(&mut view);
+    assert_eq!(view.density, Density::Extended);
+    assert!(view.panel_on);
+    tap(&mut view);
+    assert!(
+        !view.panel_on,
+        "a tap from the widest step collapses the rail"
+    );
+}
+
+#[test]
+fn drag_on_sideline_border_is_not_a_tap() {
+    let mut view = two_pane_view();
+    view.term = (30, 120);
+    view.density = Density::Regular;
+    view.sideline_width = canonical_width(Density::Regular);
+    let col = view.panel_w() - 1;
+    pre_pass(&mut view, press_left(5, col));
+    pre_pass(
+        &mut view,
+        report(MouseKind::Drag(MouseButton::Left), 5, col + 6, false),
+    );
+    pre_pass(
+        &mut view,
+        report(MouseKind::Release(MouseButton::Left), 5, col + 6, false),
+    );
+    assert_eq!(view.density, Density::Regular, "a drag keeps the mode");
+    assert_eq!(view.sideline_width, canonical_width(Density::Regular) + 6);
+}
