@@ -276,9 +276,9 @@ pub fn alt_prefix_bytes(k: &Key, prefix: u8, prefix_alt: bool) -> Option<Vec<u8>
     if !prefix_alt || !k.alt || k.cmd || k.ctrl {
         return None;
     }
-    let byte = match k.key {
-        "space" => b' ',
-        s if s.len() == 1 => s.as_bytes()[0],
+    let byte = match (k.key, k.key.as_bytes()) {
+        ("space", _) => b' ',
+        (_, [b]) => *b,
         _ => return None,
     };
     // A terminal sends ESC then the shifted letter, so shift names the
