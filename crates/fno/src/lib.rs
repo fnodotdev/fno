@@ -47,6 +47,11 @@ pub mod notify_dispatch;
 pub mod pid;
 #[cfg(feature = "app")]
 pub mod proc_table;
+/// The name fno-agent's vendored twins import the bounded-spawn helpers by.
+#[cfg(feature = "app")]
+pub(crate) mod bounded_cmd {
+    pub use crate::process_admission::{OutputBounded, LOCAL_SECS};
+}
 pub mod product_boundary;
 pub mod provider_key;
 #[cfg(feature = "app")]

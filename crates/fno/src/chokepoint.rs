@@ -16,8 +16,8 @@
 //! The stamp stays one JSON line, `{pid, name, acquired_at, chokepoint}`, the
 //! shape Python's `fno.agents.lock` parses.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
-use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
