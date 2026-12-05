@@ -980,10 +980,6 @@ fn live_rows_for(subject: &str, rows: Vec<Value>, entries: &mut Option<Vec<Value
 
 /// The resolved node's live rulings from the machine decision store.
 fn live_decisions(node_id: &str) -> Result<Vec<Value>, String> {
-    let mut entries = match crate::backlog::decisions_cli::read_graph_entries() {
-        Ok(rows) if !rows.is_empty() => Some(rows),
-        _ => None,
-    };
     let rows = match crate::decision_index::read_store_rows(
         &crate::graph_get::default_graph_path(),
         &crate::decision_index::default_state_path("decisions.jsonl"),
@@ -993,7 +989,8 @@ fn live_decisions(node_id: &str) -> Result<Vec<Value>, String> {
         Err(reason) if reason.starts_with("no decision store") => Vec::new(),
         Err(reason) => return Err(format!("cannot read the decision index: {reason}")),
     };
-    Ok(live_rows_for(node_id, rows, &mut entries))
+    // Graph entries load lazily inside the listing, only when a row's expiry reads them.
+    Ok(live_rows_for(node_id, rows, &mut None))
 }
 
 // ---------------------------------------------------------------------------
