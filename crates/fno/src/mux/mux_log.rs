@@ -143,12 +143,31 @@ fn redirect_stderr(path: &Path, file: &File) -> std::io::Result<()> {
     // blocks the first writer once full, or fails it with EPIPE.
     std::thread::Builder::new()
         .name("mux-stderr".into())
-        .spawn(move || pump_stderr(read, &path))?;
+        .spawn(move || {
+            block_termination_signals();
+            pump_stderr(read, &path)
+        })?;
     // SAFETY: `write` is an open pipe end for the whole call; fd 2 is ours to replace.
     if unsafe { libc::dup2(write.as_raw_fd(), 2) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// The server's `sigwait` thread is the only one meant to consume SIGTERM and
+/// SIGINT, and it blocks them for threads created after it. This pump starts
+/// earlier, so it blocks them itself: left open, a SIGTERM delivered here kills
+/// the process by default action and skips the pane teardown.
+fn block_termination_signals() {
+    // SAFETY: `set` is initialised by sigemptyset before sigaddset and
+    // pthread_sigmask read it; all three only touch this thread's own mask.
+    unsafe {
+        let mut set = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
 }
 
 fn pump_stderr(mut pipe: impl Read, path: &Path) {
