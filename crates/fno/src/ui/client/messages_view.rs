@@ -2028,7 +2028,8 @@ fn kick_history(b: &mut MessagesBoard, tx: &MessagesTx) {
     let (gen, tx) = (b.gen, tx.clone());
     tokio::spawn(async move {
         let rows = crate::messages_model::gather_thread(&id).await;
-        let _ = tx.send((gen, MessagesMsg::Thread { chat_id: id, rows }));
+        tx.send((gen, MessagesMsg::Thread { chat_id: id, rows }))
+            .ok();
     });
 }
 
@@ -2989,7 +2990,7 @@ mod refresh_policy {
             })
             .collect();
         assert_eq!(polls.iter().filter(|due| **due).count(), 1);
-        assert!(polls[12], "the read lands at the 60s poll");
+        assert_eq!(polls.last(), Some(&true), "the read lands at the 60s poll");
     }
 
     #[test]

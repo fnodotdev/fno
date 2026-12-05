@@ -263,8 +263,9 @@ pub async fn gather_all() -> Result<Value, ReadError> {
 /// thread.
 pub async fn gather_thread(chat_id: &str) -> Result<Vec<Value>, ReadError> {
     let projection = gather_with(&["--thread", chat_id]).await?;
-    projection["threads"][0]["rows"]
-        .as_array()
+    projection
+        .pointer("/threads/0/rows")
+        .and_then(Value::as_array)
         .cloned()
         .ok_or_else(|| ReadError(format!("mail-threads: no rows for {chat_id}")))
 }
