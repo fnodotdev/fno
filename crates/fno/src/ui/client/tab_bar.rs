@@ -29,13 +29,17 @@ impl View {
         else {
             return spans;
         };
-        spans.push(TabSpan {
-            text: format!(" {} ", brand_label(&s.name)),
-            flags: cell_flags::BOLD,
-            fg: Color::Default,
-            hit: None,
-            role: SpanRole::Squad,
-        });
+        // The home workspace is named `fno`, which the mark above already
+        // says; a second label for it would draw the brand twice.
+        if s.name != "fno" {
+            spans.push(TabSpan {
+                text: format!(" {} ", s.name),
+                flags: cell_flags::BOLD,
+                fg: Color::Default,
+                hit: None,
+                role: SpanRole::Squad,
+            });
+        }
         for (i, t) in s.tabs.iter().enumerate() {
             let label = tab_group_label(tab_label_text(&t.name, i, t.named), t.panes.len());
             // US4: a leading max-severity rollup glyph so a background
