@@ -968,18 +968,23 @@ pub(crate) fn fresh_tick(
 /// The full pulls payload rides along so the live read never re-fetches the
 /// same PR seconds later (one `pulls/{n}` read per status, not two).
 fn read_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Result<Value, RestReason> {
-    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
-    let (ok, stdout, stderr) = probe.run_gh(cwd, &args).map_err(|e| RestReason {
-        text: e,
-        rate_limit_class: String::new(),
-    })?;
-    if !ok {
-        return Err(super::rest_reason(probe, cwd, &stderr));
-    }
-    let pulls: Value = serde_json::from_str(&stdout).map_err(|e| RestReason {
-        text: format!("unparseable PR read: {e}"),
-        rate_limit_class: String::new(),
-    })?;
+    let pulls: Value = match crate::pr_worktree::take_stashed_pulls(pr, slug) {
+        Some(pulls) => pulls,
+        None => {
+            let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+            let (ok, stdout, stderr) = probe.run_gh(cwd, &args).map_err(|e| RestReason {
+                text: e,
+                rate_limit_class: String::new(),
+            })?;
+            if !ok {
+                return Err(super::rest_reason(probe, cwd, &stderr));
+            }
+            serde_json::from_str(&stdout).map_err(|e| RestReason {
+                text: format!("unparseable PR read: {e}"),
+                rate_limit_class: String::new(),
+            })?
+        }
+    };
     let head_sha = pulls
         .pointer("/head/sha")
         .and_then(Value::as_str)

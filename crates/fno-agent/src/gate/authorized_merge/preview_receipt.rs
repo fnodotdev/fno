@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::{facts_from_pulls, preview_walk, Effect, EvalsGateRead, Probes, RealProbes, Request};
+use super::{
+    facts_from_pulls, is_terminal_state, preview_walk, preview_walk_with, Effect, EvalsGateRead,
+    GitLane, GitReads, PrFacts, PreviewVerdict, ProbeOutcome, Probes, RealProbes, Request,
+};
 
 /// The preview receipt for one request, in process. The status composer and
 /// the command share this one arm, so a status read pays no subprocess to its
@@ -26,8 +29,34 @@ pub(crate) fn preview_receipt(request: &Request) -> Value {
         None => RealProbes.pr_facts(cwd, request.pr),
     } {
         Err(reason) => serde_json::json!({ "outcome": "unknown", "reason": reason }),
-        Ok(facts) => preview_walk(&RealProbes, request, &facts).to_json(&facts.head_sha),
+        Ok(facts) => walk_with_git_lane(request, &facts).to_json(&facts.head_sha),
     }
+}
+
+/// The walk, with the lineage and merge-result reads started beside it. Both
+/// are git spawns (a base fetch, a merge-base, a pull-head fetch, the merge
+/// script) that wait on nothing the gh reads produce, and they were the
+/// longest unbroken run of the cold read. A terminal PR returns before the
+/// walk reaches them, so it starts no lane. A panic on the lane reads as an
+/// inconclusive merge result, never as a proof.
+fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
+    if is_terminal_state(&facts.state) {
+        return preview_walk(&RealProbes, request, facts);
+    }
+    let cwd = request.cwd.as_path();
+    std::thread::scope(|scope| {
+        let lane = scope.spawn(|| GitReads {
+            lineage: RealProbes.base_lineage(cwd, facts),
+            merge_result: RealProbes.merge_result(cwd, facts),
+        });
+        let join: GitLane<'_> = Box::new(move || {
+            lane.join().unwrap_or_else(|_| GitReads {
+                lineage: ProbeOutcome::Inconclusive("the lineage read panicked".into()),
+                merge_result: ProbeOutcome::Inconclusive("the merge-result read panicked".into()),
+            })
+        });
+        preview_walk_with(&RealProbes, request, facts, Some(join))
+    })
 }
 
 /// The preview receipt for a raw payload: parse, then the same in-process
