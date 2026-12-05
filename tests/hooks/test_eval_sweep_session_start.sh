@@ -114,6 +114,17 @@ after="$(grep -c 'claim acquire' "$FNO_CALL_LOG" || true)"
 [[ "$after" == "$before" ]] || fail "second within-window fire attempted a claim (throttle failed)"
 pass "US1: second fire within window skips (shared stamp)"
 
+# An eval sandbox (runner-marked root) never fires: each one is a fresh repo,
+# so stamp and claim key cannot dedupe them.
+rm -f "$CANON/.fno/.eval-sweep-stamp"
+: > "$CANON/.fno-evals-tree"
+: > "$FNO_CALL_LOG"
+eval_sweep_maybe_fire "$CANON"
+! grep -qE 'loops status|claim acquire' "$FNO_CALL_LOG" || fail "eval sandbox fired: $(cat "$FNO_CALL_LOG")"
+[[ ! -f "$CANON/.fno/.eval-sweep-stamp" ]] || fail "eval sandbox stamped"
+rm -f "$CANON/.fno-evals-tree"
+pass "US1: eval sandbox root skips the fire"
+
 # =========================================================================== #
 # US2: singleton claim arbiter
 # =========================================================================== #

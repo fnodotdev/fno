@@ -13,6 +13,7 @@
 mod digest;
 mod fold;
 mod isolation;
+mod sweep_lock;
 
 pub(crate) use fold::{default_read_transcript, extract_skill_runs};
 
@@ -382,6 +383,26 @@ fn run_sweep(args: &[String]) -> i32 {
         eprintln!("observer sweep: --since must be >= 1 (days)");
         return 2;
     }
+    // A lock that cannot be opened degrades to an unlocked sweep: the lock
+    // guards CPU, and losing it must not lose the eval record.
+    let _held = match crate::agents_config::machine_locks_dir()
+        .map(|dir| sweep_lock::try_take(&dir, &skill))
+    {
+        Some(Ok(sweep_lock::SweepLock::Busy(path))) => {
+            eprintln!(
+                "observer sweep: another --skill {skill} sweep is running (lock {}); \
+                 this one refuses. It folds the same machine corpus.",
+                path.display()
+            );
+            return 3;
+        }
+        Some(Ok(sweep_lock::SweepLock::Held(file))) => Some(file),
+        Some(Err(error)) => {
+            eprintln!("observer sweep: lock unavailable ({error}); sweeping unlocked");
+            None
+        }
+        None => None,
+    };
     if skill == "target" {
         return sweep_target(&cwd, since, repo, json_out);
     }

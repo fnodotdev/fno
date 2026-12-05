@@ -182,6 +182,10 @@ eval_sweep_maybe_fire() {
     local repo_root="${1:-$PWD}"
     local canonical
     canonical="$(_eval_sweep_canonical_root "$repo_root")"
+    # An eval sandbox is a fresh repo per worker, so its stamp is always
+    # missing and its claim key always unique: every eval worker would sweep
+    # the machine corpus. The runner marks each sandbox root.
+    [[ -e "$repo_root/.fno-evals-tree" || -e "$canonical/.fno-evals-tree" ]] && return 0
     # HOME-as-repo guard: the state root is not a checkout; never stamp it.
     _reconcile_repo_space_safe "$canonical" || return 0
     # Only fire in an already-initialized project; never create .fno in a virgin dir.
