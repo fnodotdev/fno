@@ -470,10 +470,9 @@ Once all feedback is addressed:
 - Ready for human review
 ```
 
-### 11. Post-Merge Retro-Triage Pass (if `.triage-pending` present)
+### 11. Post-Merge Retro-Triage Pass
 
-The retro-triage pass writes *actionable work* (backlog nodes for left-out
-items - declined review findings, carve-outs, deferred findings).
+The retro-triage pass writes *actionable work* (backlog nodes for left-out items - declined review findings, carve-outs, deferred findings).
 
 `scripts/lib/pr-merge.sh` drops `.fno/.triage-pending` (carrying the
 PR number and the merge-time mode) on a successful merge. Consume it via the
