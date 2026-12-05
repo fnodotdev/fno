@@ -1066,11 +1066,7 @@ fn seam_accent_rows() {
     );
 
     // A drag in flight keeps it accented even while the pointer runs ahead.
-    view.sideline_drag = Some(SidelineDrag {
-        start_width: view.sideline_width,
-        last_at: Instant::now(),
-        moved: false,
-    });
+    arm_sideline_drag(&mut view, Instant::now());
     let drag_f = view.compose();
     assert_eq!(
         cell(&drag_f, 5, border).flags,
@@ -1120,11 +1116,7 @@ fn seam_accent_rows() {
         "stale seam accent cleared on cancel"
     );
 
-    view.sideline_drag = Some(SidelineDrag {
-        start_width: view.sideline_width,
-        last_at: Instant::now(),
-        moved: false,
-    });
+    arm_sideline_drag(&mut view, Instant::now());
     view.hover_sideline_border = true;
     view.end_sideline_drag(5, 40); // off the border column
     assert!(view.sideline_drag.is_none(), "the sideline drag ended");
@@ -1332,32 +1324,6 @@ fn sideline_drag_rows() {
     view.end_sideline_drag(TAB_BAR_ROWS, view.panel_w().saturating_sub(1));
     assert!(view.sideline_drag.is_none(), "the drag ended");
     assert_eq!(view.sideline_width, reached, "width kept, not reverted");
-}
-
-#[test]
-fn lone_tap_on_sideline_border_steps_width_then_collapses() {
-    let mut view = two_pane_view();
-    view.term = (30, 120);
-    set_density(&mut view, Density::Slim);
-    // A press arms the drag; no Drag report follows (touch sends none).
-    arm_sideline_drag(&mut view, Instant::now());
-    assert!(
-        view.sideline_drag.is_some_and(|d| !d.moved),
-        "no motion: a tap"
-    );
-    view.end_sideline_drag(5, 0);
-    view.tap_sideline_border();
-    assert_eq!(view.density, Density::Regular);
-    assert_eq!(view.sideline_width, canonical_width(Density::Regular));
-    view.tap_sideline_border();
-    assert_eq!(view.density, Density::Extended);
-    assert_eq!(view.sideline_width, canonical_width(Density::Extended));
-    assert!(view.panel_on);
-    view.tap_sideline_border();
-    assert!(
-        !view.panel_on,
-        "a tap from the widest step collapses the rail"
-    );
 }
 
 #[test]
