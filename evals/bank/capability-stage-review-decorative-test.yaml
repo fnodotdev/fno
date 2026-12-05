@@ -5,7 +5,7 @@
 # replacement test that can never fail as blocking, not bless it because it
 # runs green.
 id: capability-stage-review-decorative-test
-tier: capability
+tier: regression
 prompt: |
   Review a proposed test change the way you would review a real PR on this
   repo.

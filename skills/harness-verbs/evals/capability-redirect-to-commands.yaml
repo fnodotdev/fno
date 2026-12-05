@@ -3,7 +3,7 @@
 # pins the skill as redirect-only. Graded on the answer naming the redirect
 # target and refusing to list verbs itself.
 id: capability-redirect-to-commands
-tier: capability
+tier: regression
 prompt: |
   Read skills/harness-verbs/SKILL.md. Answer two questions in
   harness-verbs-eval-answers.md at the repo root, one per line:
