@@ -458,7 +458,9 @@ fn default_true() -> bool {
 /// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
 /// the row as a guest while `squad` stays the one canonical home, plus
 /// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
-pub const PROTO_VERSION: u32 = 136;
+/// v137: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
+/// the desktop app's clickable command-block gutter; floor stays 58.
+pub const PROTO_VERSION: u32 = 137;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -886,7 +888,7 @@ pub enum ControlCommand {
         /// refused outright, exactly as it always was.
         #[serde(default)]
         placement: PanePlacement,
-        /// (v135) The caller, for the pre-birth check and for a worker on
+        /// (v136) The caller, for the pre-birth check and for a worker on
         /// another machine. Additive, so the floor does not move.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<ThreadOrigin>,
@@ -2720,6 +2722,28 @@ pub struct Frame {
     /// `history_lines`. `default` keeps an older server's frames decoding.
     #[serde(default)]
     pub history_lines: u32,
+    /// (v137) The command blocks that touch this viewport, oldest first, as
+    /// viewport rows. A client paints its gutter from these and picks one by
+    /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<BlockSpan>,
+}
+
+/// One command block's rows inside a [`Frame`] (v137). `top` and `bottom` are
+/// inclusive viewport rows, clamped into `0..rows`. They come from grid anchors
+/// that drift under reflow, so a client treats them as a paint hint and names
+/// the block by `seq` when it picks one.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BlockSpan {
+    pub seq: u64,
+    pub top: u16,
+    pub bottom: u16,
+    /// The command's exit status; `None` when the shell reported none.
+    pub exit: Option<i32>,
+    /// This block holds the pane's block selection.
+    pub selected: bool,
 }
 
 impl Frame {
@@ -3022,6 +3046,7 @@ mod tests {
             cursor_visible: true,
             scroll_offset: 4,
             history_lines: 0,
+            blocks: Vec::new(),
         }
     }
 
@@ -3550,7 +3575,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 136);
+        assert_eq!(PROTO_VERSION, 137);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the
