@@ -3354,6 +3354,15 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if self.main == MainView::Terminal {
+            if let Some(bytes) =
+                keys::alt_prefix_bytes(&key, fno::ui::keys::prefix(), fno::ui::keys::prefix_alt())
+            {
+                cx.stop_propagation();
+                self.mux_key(bytes, window, cx);
+                return;
+            }
+        }
         // The board takes no typing, and text keys reach the pane through the
         // input handler, which composes dead keys and IME drafts first.
         if self.main != MainView::Terminal || keys::is_text(&key) {
