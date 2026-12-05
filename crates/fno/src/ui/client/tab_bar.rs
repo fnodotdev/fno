@@ -110,11 +110,11 @@ impl View {
     /// only mouse route to a new tab. Below overflow this returns
     /// [`tab_bar_spans`] unchanged.
     pub(super) fn tab_bar_window(&self) -> Vec<TabSpan> {
-        // The bell's rightmost seat (plus one gap) is reserved before spans
+        // The strip ends where the bell's seat begins, reserved before spans
         // condense, so the `+` affordance never paints or clicks under it.
-        let width = (self.term.1 as usize)
-            .saturating_sub(self.panel_w() as usize)
-            .saturating_sub(bell::button_range(self).len() + 1);
+        let width = bell::button_range(self)
+            .start
+            .saturating_sub(self.panel_w() as usize);
         let span_w = |s: &TabSpan| tab_text_cols(&s.text);
         let full = self.tab_bar_spans();
         if full.iter().map(span_w).sum::<usize>() <= width {

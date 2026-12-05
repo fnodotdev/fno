@@ -394,15 +394,19 @@ pub(crate) fn button_label(view: &View) -> String {
     label
 }
 
-/// The bell's seat: the far right of the mux top bar (terminal row 0), one
-/// column in from the edge, so its last cell sits beside the pane border's
-/// top-right corner instead of on it. Shows whether or not the sideline is
-/// open. Full-terminal columns; a transient notice paints under it, never
-/// over.
+/// Columns kept clear right of the bell: a host terminal (an iPad app's `...`
+/// button, rounded corner chrome) can cover the last few cells of row 0 and
+/// clip the count.
+const BELL_RIGHT_INSET: usize = 5;
+
+/// The bell's seat: the far right of the mux top bar (terminal row 0), inset
+/// [`BELL_RIGHT_INSET`] columns from the edge so host corner chrome never
+/// covers it. Shows whether or not the sideline is open. Full-terminal
+/// columns; a transient notice paints under it, never over.
 pub(crate) fn button_range(view: &View) -> std::ops::Range<usize> {
     let width = unicode_width::UnicodeWidthStr::width(button_label(view).as_str());
     let cols = view.term.1 as usize;
-    cols.saturating_sub(width + 1)..cols.saturating_sub(1)
+    cols.saturating_sub(width + BELL_RIGHT_INSET)..cols.saturating_sub(BELL_RIGHT_INSET)
 }
 
 pub(super) fn button_at(view: &View, row: u16, col: u16) -> bool {
