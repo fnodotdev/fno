@@ -5,6 +5,7 @@
 //! started). The line rides as its own argv element and is never spliced
 //! into a script, so quotes, pipes and redirects pass through intact.
 
+#[cfg(test)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
 use std::time::Duration;

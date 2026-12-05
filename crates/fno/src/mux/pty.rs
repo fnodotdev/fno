@@ -10,6 +10,7 @@
 //! queue (AC2-EDGE).
 
 use crate::pid::Pid;
+#[cfg(test)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::shell_init::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};

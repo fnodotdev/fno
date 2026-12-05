@@ -2,6 +2,7 @@
 //! from the deleted `cli/src/fno/doctor.py` at the field-order the frozen
 //! goldens pin. Every collector degrades to a named-unknown shape.
 
+#[cfg(test)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

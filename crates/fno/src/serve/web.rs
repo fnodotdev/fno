@@ -19,6 +19,7 @@
 //!   vt::Pane --composite--> Frame --broadcast--> bridge --WS/JSON--> browser
 
 use crate::pid::{Pid, SignalResult};
+#[cfg(test)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
