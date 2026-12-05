@@ -852,9 +852,8 @@ fn release_hold(
         )
         .to_string();
     };
-    if let Some(err) = write_proven(&probe, entry, &new_text, &original, HoldState::Absent) {
-        return err.to_string();
-    }
+    // The node field clears first: the plan write's readback reads both
+    // homes, so it can only answer Absent once the node field is gone.
     let cleared_rows = if node_hold.is_some() {
         match mutate_node_hold(graph, node_id, None) {
             Ok(rows) => Some(rows),
@@ -867,6 +866,12 @@ fn release_hold(
     let fresh = find_entry(rows, node_id)
         .cloned()
         .unwrap_or_else(|| entry.clone());
+    if let Some(err) = write_proven(&probe, &fresh, &new_text, &original, HoldState::Absent) {
+        if let Some(hold) = entry.pointer("/dispatch_hold").filter(|h| !h.is_null()) {
+            mutate_node_hold(graph, node_id, Some(hold.clone())).ok();
+        }
+        return err.to_string();
+    }
     let by_id: BTreeMap<String, Value> = rows
         .iter()
         .filter_map(|e| {
