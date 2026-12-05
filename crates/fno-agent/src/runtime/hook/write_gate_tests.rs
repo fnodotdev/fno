@@ -218,6 +218,62 @@ fn sqlite3_open_of_a_missing_state_root_entry_warns_and_proceeds() {
 }
 
 #[test]
+fn an_env_prefix_does_not_change_what_the_regen_runs() {
+    // A compiled binary renders from the data baked into its own build, so
+    // the guard has to tell the difference from a regen that runs a repo
+    // script. The env prefix names a variable, not a program.
+    assert!(regen_needs_build(
+        "FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml"
+    ));
+    assert!(regen_needs_build(
+        "HELP_ROUTING_BLESS=1 cargo test -p fno-agent help_router"
+    ));
+    assert!(regen_needs_build("fno config schema --markdown --write"));
+    assert!(regen_needs_build(
+        "crates/fno-agent/target/debug/fno-agent harness-matrix --write"
+    ));
+    assert!(!regen_needs_build("python3 scripts/sync-codex-agents.py"));
+    assert!(!regen_needs_build(
+        "bash scripts/ci/regen-config-schema-goldens.sh"
+    ));
+}
+
+#[test]
+fn a_compiled_binary_regen_names_the_build_it_needs() {
+    let root = repo_root();
+    let judge = generated_judge(&root);
+    // The config guide renders from the schema compiled into the front door,
+    // so an installed fno writes the previous revision's bytes over it.
+    for cmd in [
+        "python3 -c \"open('docs/configuration-guide.md','w').write('x')\"",
+        "python3 -c \"open('docs/config.example.toml','w').write('x')\"",
+    ] {
+        match judge(cmd) {
+            Sec::Block(reason) => {
+                assert!(reason.contains("compiled binary"), "{cmd}: {reason}");
+                assert!(reason.contains("previous revision"), "{cmd}: {reason}");
+            }
+            _ => panic!("must refuse: {cmd}"),
+        }
+    }
+    // A repo-script regen needs no build, so the note stays off it.
+    let script = "python3 -c \"open('docs/reference/otel-schema.md','w').write('x')\"";
+    match judge(script) {
+        Sec::Block(reason) => assert!(!reason.contains("compiled binary"), "{reason}"),
+        _ => panic!("must refuse: {script}"),
+    }
+    // The plain-copy twins keep their build-free helper and take no note.
+    let twin = "python3 -c \"open('crates/fno/src/glob.rs','w').write('x')\"";
+    match judge(twin) {
+        Sec::Block(reason) => {
+            assert!(reason.contains("Without a build"), "{reason}");
+            assert!(!reason.contains("compiled binary"), "{reason}");
+        }
+        _ => panic!("must refuse: {twin}"),
+    }
+}
+
+#[test]
 fn only_the_whole_regen_command_passes_the_generated_guard() {
     let regen = "cargo run --bin x -- table > docs/loops.md";
     assert!(runs_the_regen(&format!(" {regen}\n"), regen));

@@ -1565,6 +1565,23 @@ fn runs_the_regen(command: &str, regen: &str) -> bool {
     command.trim() == regen.trim()
 }
 
+/// A regen that runs a repo script reproduces its copy from the source on
+/// disk. Any other regen runs a compiled binary, and that binary renders from
+/// the data baked into it at build time. An installed one therefore holds an
+/// older revision's table, and running it writes those bytes over the copy the
+/// worker just edited. A leading `ENV=value` names a variable, not a program,
+/// so it does not change what runs.
+fn regen_needs_build(regen: &str) -> bool {
+    const SCRIPT_RUNNERS: [&str; 4] = ["python3", "python", "bash", "sh"];
+    for word in regen.split_whitespace() {
+        if word.contains('=') {
+            continue;
+        }
+        return !SCRIPT_RUNNERS.contains(&word);
+    }
+    false
+}
+
 fn trace_gen(msg: &str) {
     if std::env::var_os("FNO_GUARD_TRACE").is_some() {
         eprintln!("write-gate: generated {msg}");
@@ -1701,6 +1718,11 @@ fn manifest_row_reason(
                 && regen.contains("cargo build --manifest-path crates/fno-agent")
             {
                 message.push_str(" Without a build: python3 scripts/regen-generated-copies.py.");
+            } else if regen_needs_build(regen) {
+                // The rest run a compiled binary. Its table is baked in at
+                // build time, so the installed copy renders the revision it
+                // was built from and overwrites the edit with stale bytes.
+                message.push_str(" This regen runs a compiled binary, which renders from the data baked into its own build: an installed one writes the previous revision's bytes over this file. Build this head, then run the regen from that build.");
             }
             return Some(Some(message));
         }
