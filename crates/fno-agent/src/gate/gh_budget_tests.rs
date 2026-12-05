@@ -989,3 +989,13 @@ fn every_gh_spawn_sits_behind_the_budget_seam() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn the_gh_door_kills_a_stalled_child_at_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let stub = crate::write_exec_stub(dir.path(), "gh-stall", "#!/bin/bash\nsleep 30\n");
+    let started = std::time::Instant::now();
+    let out = output_within(std::process::Command::new(&stub), 1).expect("stub must spawn");
+    assert!(!out.status.success(), "a killed child must read failed");
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}

@@ -1025,10 +1025,16 @@ pub(crate) fn refused_output(line: String) -> std::process::Output {
 /// Command::output() behind the budget: the door for a direct gh spawn. A
 /// refusal never spawns a child; everything else is the command's own output.
 pub(crate) fn output(cmd: std::process::Command) -> std::io::Result<std::process::Output> {
+    output_within(cmd, crate::bounded_cmd::NET_SECS)
+}
+
+/// [`output`] under an explicit wall-clock budget: a gh stalled on a wedged
+/// network is killed with its process group at the deadline.
+fn output_within(cmd: std::process::Command, secs: u64) -> std::io::Result<std::process::Output> {
     if let Some(line) = admit_command(&cmd) {
         return Ok(refused_output(line));
     }
-    crate::pr_status::quota::dispatch_helper(cmd).output()
+    crate::pr_status::quota::dispatch_helper(cmd).output_bounded_unadmitted(secs)
 }
 
 /// Whether the in-process consult is armed. A unit-test build runs dozens of
