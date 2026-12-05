@@ -1614,6 +1614,16 @@ fn abort_fold(git: &str, wt: &std::path::Path, timeout: std::time::Duration) -> 
     }
 }
 
+/// The repair a person runs when the heal could not undo a fold: the same
+/// abort, aimed at the PR's worktree. A stale `index.lock` is the usual
+/// reason the abort refuses, so the line names it too.
+fn fold_repair(wt: &std::path::Path) -> String {
+    format!(
+        "run `git -C {} merge --abort` (remove a stale .git index.lock first if git names one)",
+        wt.display()
+    )
+}
+
 /// Undo a fold that a failed push left in progress. A push killed at its
 /// remedy timeout dies mid-merge and leaves `MERGE_HEAD` set; a spawn that
 /// never ran leaves none. `None` when no fold is in progress or the abort
@@ -2831,7 +2841,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                     let undo = abort_fold(&a.git_bin, wt, remedy_timeout(a));
                     let left = match &undo {
                         None => "the fold is undone and the worktree is as found".to_string(),
-                        Some(why) => format!("the fold is not undone ({why})"),
+                        Some(why) => format!("the fold is not undone ({why}); {}", fold_repair(wt)),
                     };
                     println!(
                         "skip fold_conflict: PR {pr} conflicts folding origin/main by merge; {left}; the owner decides"
@@ -2860,7 +2870,8 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                              `fno do pr push --pr {pr}` folds it again and leaves the conflict for you. {door}"
                         ),
                         Some(why) => format!(
-                            "heal: {key} onto origin/main{at}. The heal could not undo its fold ({why}). {door}"
+                            "heal: {key} onto origin/main{at}. The heal could not undo its fold ({why}), so the worktree stays conflicted and refuses every push. To repair it, {}. {door}",
+                            fold_repair(wt)
                         ),
                     };
                     let run = format!("fno do pr push --pr {pr}");
@@ -2878,7 +2889,10 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                     // the door is not the caller that resolves it. Undo it so
                     // the worktree is not left conflicted for every later push.
                     if let Some(why) = undo_unfinished_fold(&a.git_bin, wt, remedy_timeout(a)) {
-                        detail = format!("{detail}; the fold is not undone ({why})");
+                        detail = format!(
+                            "{detail}; the fold is not undone ({why}); {}",
+                            fold_repair(wt)
+                        );
                     }
                     println!(
                         "skip rebase_failed: the push command refused ({detail}); \
