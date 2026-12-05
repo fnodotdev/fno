@@ -17,10 +17,6 @@ subprocess which only saw a 50-line tail of structured signals. This matters:
 the main thread knows why a decision was made; the subprocess only saw that
 something happened.
 
-| Checkpoint | Trigger | Script |
-|---|---|---|
-| Pre-promise | target skill body, before `<promise>` emission | built into `skills/target/references/pre-promise.md` |
-
 The pass calls `scripts/memory/write-memory-entry.sh` as its writer.
 The file format and dedup semantics are unchanged from the deprecated distill path.
 
