@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::backlog::api::{self as backlog_api, Store as GraphStore};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::merge_gates::breadcrumb;
 use crate::plan_doc::codec as fm_codec;
 use serde_json::json;
@@ -469,7 +470,7 @@ fn git_origin_url(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

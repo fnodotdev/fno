@@ -9,6 +9,7 @@
 //! reference, the example TOML, and the wizard plan, byte for byte as the
 //! Python generators printed them.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -401,7 +402,7 @@ fn usage_error(usage: &str, message: &str) -> i32 {
 fn repo_root() -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if out.status.success() && !text.is_empty() {

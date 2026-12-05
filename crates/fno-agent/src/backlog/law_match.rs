@@ -5,6 +5,7 @@
 //! (`list_decisions`) and the open-question fold (`read_open_questions`) and
 //! works only on rows handed to it.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::decision_index;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1901,7 +1902,7 @@ pub(crate) fn evidence_repo_root() -> std::path::PathBuf {
     if let Ok(output) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1937,7 +1938,7 @@ pub(crate) fn project_events_journal_in(cwd: &std::path::Path) -> std::path::Pat
     let main_root = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| {

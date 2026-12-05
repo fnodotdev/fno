@@ -5,6 +5,7 @@
 //! working copy. The worker step routes through `fno agent spawn --once`
 //! so provider rotation and the spawn cap stay in play.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use serde_json::json;
@@ -200,7 +201,7 @@ fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", ref_name])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -262,7 +263,7 @@ fn make_disposable_worktree(
         .arg(&path)
         .arg(ref_name)
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -305,7 +306,7 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .current_dir(dir)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -365,6 +366,8 @@ fn home_dir() -> std::path::PathBuf {
 }
 
 /// Write `ref_name`'s files (or only `paths` of them) into `dest`.
+// Unbounded on purpose: the tar child reads the git archive pipe on stdin, and the bounded helper replaces stdin with null.
+#[allow(clippy::disallowed_methods)]
 pub(super) fn extract_ref(
     repo_root: &std::path::Path,
     ref_name: &str,
@@ -526,11 +529,11 @@ fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
         .args(["worktree", "remove", "--force"])
         .arg(path)
         .current_dir(repo_root)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let _ = std::process::Command::new("git")
         .args(["worktree", "prune"])
         .current_dir(repo_root)
-        .output();
+        .output_bounded(LOCAL_SECS);
 }
 
 /// Every trial worktree is a fresh cwd, so claude keeps one projects dir
@@ -613,7 +616,7 @@ fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
     let Ok(out) = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return 0;
     };
@@ -800,7 +803,9 @@ fn tree_hash(workdir: &std::path::Path) -> Option<String> {
         if let Some(i) = index {
             cmd.env("GIT_INDEX_FILE", i);
         }
-        cmd.output().ok().filter(|o| o.status.success())
+        cmd.output_bounded(LOCAL_SECS)
+            .ok()
+            .filter(|o| o.status.success())
     };
     let real = git(&["rev-parse", "--git-path", "index"], None)?;
     let real = workdir.join(String::from_utf8_lossy(&real.stdout).trim());
@@ -1202,7 +1207,7 @@ fn prepare_fixture_tree(
             .arg(dir)
             .arg(sha)
             .current_dir(repo_root)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .map(|o| o.status.success())
             .unwrap_or(false);
         if !prepared {
@@ -1211,7 +1216,7 @@ fn prepare_fixture_tree(
             let _ = std::process::Command::new("git")
                 .args(["worktree", "prune"])
                 .current_dir(repo_root)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
             drop(std::fs::remove_dir_all(dir));
@@ -1220,7 +1225,7 @@ fn prepare_fixture_tree(
                 .arg(dir)
                 .arg(sha)
                 .current_dir(repo_root)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
         }

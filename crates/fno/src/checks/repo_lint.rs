@@ -20,6 +20,7 @@ pub mod seam_crossings;
 pub mod shellout_drift;
 pub mod state_roots;
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -204,7 +205,7 @@ pub fn git_capture(dir: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -764,7 +765,10 @@ where
     S: AsRef<std::ffi::OsStr>,
 {
     let bin = crate::digest_overlay::fno_agent_bin();
-    let out = Command::new(bin).args(args).output().ok()?;
+    let out = Command::new(bin)
+        .args(args)
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
     if !out.status.success() {
         return None;
     }

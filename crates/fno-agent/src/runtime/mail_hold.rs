@@ -19,6 +19,7 @@
 //! passes a hold the user set; a live conversation hold keeps both, so a
 //! live chat is never broken into. The receipt names when it ends.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -204,7 +205,7 @@ pub(crate) fn record_stamp(writer: &str, session_id: &str) {
     let ppid = std::os::unix::process::parent_id();
     let parent = Command::new("ps")
         .args(["-o", "command=", "-p", &ppid.to_string()])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|o| clip(String::from_utf8_lossy(&o.stdout).trim()))
         .unwrap_or_default();

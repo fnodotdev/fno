@@ -8,6 +8,7 @@
 //! The live emitter is the config-aware door: every call regenerates from
 //! the settings the caller resolves and prints a sourceable temp path.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -188,7 +189,7 @@ pub(crate) fn repo_root() -> Option<PathBuf> {
     }
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

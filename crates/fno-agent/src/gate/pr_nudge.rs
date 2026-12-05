@@ -19,6 +19,8 @@
 //! merge" nudge, because the hold forbids exactly that.
 
 use crate::backlog::row_facts::RowFacts;
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use crate::gc_sweep::OpenPrRow;
 use crate::harness::{AsHarness, Harness};
@@ -1704,7 +1706,7 @@ mod tests {
                 .arg("-C")
                 .arg(cwd)
                 .args(args)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .expect("git runs");
             assert!(
                 out.status.success(),

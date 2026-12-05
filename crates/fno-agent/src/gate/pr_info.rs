@@ -16,7 +16,7 @@
 //! field names its source in `sources`, and every unserved field names its
 //! reason in `missing` - no blank field without a reason.
 
-use crate::bounded_cmd::{OutputBounded, NET_SECS};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS, NET_SECS};
 use crate::pr_status::{map_mergeable, map_pr_state, rest_reason, RestReason};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::{json, Value};
@@ -139,7 +139,7 @@ fn resolve_pr(pr: Option<u64>, cwd: &Path, slug: &str) -> Result<Option<u64>, Re
     let branch = Command::new("git")
         .args(["branch", "--show-current"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| RestReason::new(format!("git branch read failed: {e}"), ""))?;
     if !branch.status.success() {
         return Err(RestReason::new("git branch read failed", ""));
@@ -399,7 +399,7 @@ fn remote_urls(cwd: &Path) -> Vec<String> {
             Command::new("git")
                 .args(["remote", "get-url", remote])
                 .current_dir(cwd)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .ok()
                 .filter(|out| out.status.success())
                 .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -467,7 +467,7 @@ fn git_files(
     let diff = Command::new("git")
         .args(["diff", "--name-only", &format!("{base}...FETCH_HEAD")])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git diff failed to spawn: {e}"))?;
     if !diff.status.success() {
         return Err(format!(
@@ -492,7 +492,7 @@ fn local_base(cwd: &Path, name: &str) -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", &candidate])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() && !out.stdout.is_empty() {
         Some(candidate)

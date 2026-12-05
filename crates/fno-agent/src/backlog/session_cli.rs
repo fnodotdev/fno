@@ -7,6 +7,7 @@
 //! resolves (a transient pid would read stale at once), and the session id.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -706,7 +707,7 @@ fn find_nodes_for_pr(rows: &[Value], pr: i64, repo: Option<&str>) -> Vec<String>
 pub(crate) fn resolve_current_repo_slug() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

@@ -24,6 +24,7 @@
 //! NAME when the hook carries `FNO_AGENT_SELF` - the name is the durable key
 //! a resumed worker corrects on, because the spawn-time id is not.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use crate::harness::{AsHarness, Harness};
 use crate::paths::AgentsHome;
@@ -982,14 +983,14 @@ fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
     let fno = crate::loopcheck::loopcheck_fno_bin();
     let panes_out = std::process::Command::new(&fno)
         .args(["mux", "pane", "ls", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !panes_out.status.success() {
         return None;
     }
     let keepers_out = std::process::Command::new(&fno)
         .args(["mux", "pane", "keeper", "list", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !keepers_out.status.success() {
         return None;

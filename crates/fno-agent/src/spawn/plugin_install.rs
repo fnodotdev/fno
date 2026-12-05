@@ -10,6 +10,8 @@
 //! claude, opencode and agy arms plus the old env-export cleanup. The codex arm
 //! converges through `codex_converge`.
 use crate::bounded_cmd::OutputBounded;
+#[allow(unused_imports)]
+use crate::bounded_cmd::LOCAL_SECS;
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1814,7 +1816,7 @@ fn pre_flip_harness_processes(parent: &Path) -> Result<Vec<u32>, String> {
         .map_err(|e| format!("parse {}: {e}", stamp.display()))?;
     let output = Command::new("ps")
         .args(["-axo", "pid=,comm="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("ps: {e}"))?;
     if !output.status.success() {
         return Err(format!("ps exited {}", output.status.code().unwrap_or(-1)));
@@ -4127,7 +4129,7 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("git binary available");
         assert!(
             out.status.success(),

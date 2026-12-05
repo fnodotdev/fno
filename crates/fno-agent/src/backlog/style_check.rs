@@ -8,6 +8,7 @@
 //! contract: sentence splitting, the condition keyword, flag masking, and the
 //! thematic-break line shape.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -1334,7 +1335,7 @@ pub(crate) fn repo_root() -> PathBuf {
     }
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1372,7 +1373,7 @@ fn run_git(argv: &[String], repo: &std::path::Path, label: &str) -> Result<(Stri
     let out = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(repo)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Err(e) => {
             eprintln!("style: {label} failed: {e}");
@@ -1480,7 +1481,7 @@ fn existed_at_base(rel: &str, diff_base: &str, repo: &std::path::Path) -> bool {
         .args(["-C"])
         .arg(repo)
         .args(["cat-file", "-e", &format!("{diff_base}:{rel}")])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|o| o.status.success())
         .unwrap_or(false)
 }

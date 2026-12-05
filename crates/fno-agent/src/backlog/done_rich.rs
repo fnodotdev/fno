@@ -3,6 +3,7 @@
 //! The bare node-id close stays in `workflows.rs`; both faces share the gates
 //! here, so a flag choice never skips the merge or promise gate.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::path::Path;
@@ -217,7 +218,7 @@ pub(super) fn warm_parent_promises(
 fn current_branch() -> Option<String> {
     let out = Command::new("git")
         .args(["branch", "--show-current"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!branch.is_empty()).then_some(branch)

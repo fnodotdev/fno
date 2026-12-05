@@ -19,6 +19,8 @@
 //! The record read is `accounts::records::load`, which holds the whole
 //! refusal surface, metadata fields and dangling agent pins included.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden as assert_golden_common, Golden};

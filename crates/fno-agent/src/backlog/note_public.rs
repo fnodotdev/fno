@@ -3,6 +3,7 @@
 //! BEFORE the append: nobody bound refuses and writes nothing. The contract
 //! lives in docs/architecture/backlog-graph-command-contracts.md.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::mpsc;
@@ -410,7 +411,7 @@ fn send_pointer(address: &str, why: &str, body: &str) -> String {
     cmd.args(["--to", address, "--", body]);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cmd.output());
+        let _ = tx.send(cmd.output_bounded(LOCAL_SECS));
     });
     match rx.recv_timeout(Duration::from_secs(SEND_TIMEOUT_SECONDS)) {
         Ok(Ok(out)) if out.status.success() => {

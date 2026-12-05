@@ -5,6 +5,7 @@
 //! resident), so the leak-proof shape is one process per request. Callers
 //! build this argv; humans never type it.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -95,7 +96,7 @@ pub(crate) fn fresh_store_state(
 pub(crate) fn keeper_processes_on(graph: &std::path::Path) -> Vec<(i32, i64)> {
     let Ok(out) = std::process::Command::new("ps")
         .args(["-Ao", "pid=,rss=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();
     };

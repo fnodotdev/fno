@@ -12,6 +12,7 @@
 //! an existing directory. Every stat must answer; a failed read or a spent
 //! probe budget keeps the space.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -186,7 +187,7 @@ fn registered_worktree_names(repos: &[PathBuf]) -> Option<Vec<String>> {
             .arg("-C")
             .arg(repo)
             .args(["worktree", "list", "--porcelain"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         else {
             continue;
         };

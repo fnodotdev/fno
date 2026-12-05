@@ -6,6 +6,8 @@
 //! ways a regression can: a forwarded argv cannot exit 0 with the usage on
 //! stdout, and a reintroduced loop hangs instead of answering.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::process::{Command, Stdio};
 
 fn doctor_help_exit_zero(spelling: &str) {

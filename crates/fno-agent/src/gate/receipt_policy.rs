@@ -9,6 +9,7 @@
 //! lists stay only in verify_evidence.rs - one owner, no keep-in-step
 //! comment (d-e11b2b3e).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -390,7 +391,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

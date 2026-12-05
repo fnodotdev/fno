@@ -4,6 +4,7 @@
 //! through the `lead` spawn-overlay kind. The term ledger page rides
 //! `lead-rundown --ledger` (rundown.rs). Contract: docs/architecture/lead.md.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::py_repr;
 use crate::state::RegistryEntry;
 use serde_json::{json, Map, Value};
@@ -1001,7 +1002,7 @@ fn verdict_read(here: &Path, scope: &str) -> (String, Option<String>) {
         cmd.args(["--scope", scope]);
     }
     cmd.arg("--json");
-    let out = match cmd.output() {
+    let out = match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => out,
         Err(e) => return (format!("unreadable {e}"), None),
     };

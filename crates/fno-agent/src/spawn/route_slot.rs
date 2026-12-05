@@ -11,6 +11,7 @@
 //! live counts are gathered by the caller (Python input adapters over the
 //! attribution owners); this module never reads state files or the network.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use crate::lenient_de::{parse, parse_map};
 use serde_json::{json, Map, Value};
@@ -2917,7 +2918,7 @@ fn inventory_command(project: &str) -> std::process::Command {
 /// incomplete terminal, never a pass.
 fn load_audit_snapshot(project: &str, node: &str, since: &str) -> Result<Value, String> {
     let inv = inventory_command(project)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("no fno front door for config facts: {e}"))?;
     if !inv.status.success() {
         return Err("inventory read failed for config facts".to_string());

@@ -7,6 +7,7 @@
 //! acceptance gate is an old-vs-new JSON diff on the live store, so a
 //! "cleaner" rule here is a parity bug.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -1534,7 +1535,7 @@ pub(crate) fn plans_dir_for_listing_from(anchor: &Path) -> Result<PathBuf, Strin
     let output = std::process::Command::new(crate::scrape::fno_bin())
         .args(["do", "plan", "path", "--slug", "_plans_dir_probe"])
         .current_dir(anchor)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("probe failed ({e})"))?;
     if !output.status.success() {
         return Err(format!(

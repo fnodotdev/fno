@@ -6,6 +6,7 @@
 //! false-positive rate is measured from (d-44800d59). v1 warns; turning a
 //! verdict into a refusal is a measured follow-up, never this command.
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,7 +76,7 @@ fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(repo)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     out.status
         .success()

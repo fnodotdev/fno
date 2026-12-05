@@ -2,6 +2,8 @@
 //! from the deleted `cli/src/fno/doctor.py` at the field-order the frozen
 //! goldens pin. Every collector degrades to a named-unknown shape.
 
+#[allow(unused_imports)]
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1264,6 +1266,7 @@ pub(crate) fn session_start_bytes_line(preamble_line: &str) -> Option<String> {
 mod tests {
     use super::canonical_repo_root;
     use super::git_checkout_identity;
+    use crate::process_admission::{OutputBounded, LOCAL_SECS};
     use std::path::PathBuf;
 
     /// The preamble collector's foreign-checkout refusal builds on one
@@ -1278,7 +1281,7 @@ mod tests {
         let init = std::process::Command::new("git")
             .args(["init", "-q"])
             .current_dir(&foreign)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("git init runs");
         assert!(init.status.success());
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

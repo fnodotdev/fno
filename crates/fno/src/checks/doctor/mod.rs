@@ -16,6 +16,7 @@ mod human;
 mod report;
 
 use crate::pid::Pid;
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::io::Write;
 
@@ -900,7 +901,7 @@ fn run_home(args: &[String]) -> i32 {
                     argv_full.extend(argv);
                     match std::process::Command::new(&argv_full[0])
                         .args(&argv_full[1..])
-                        .output()
+                        .output_bounded(LOCAL_SECS)
                     {
                         Ok(out) => {
                             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();

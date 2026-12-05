@@ -1,5 +1,6 @@
 //! Branch-local test-count changes for the PR description.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -306,7 +307,7 @@ pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, Stri
     let output = Command::new(git_bin)
         .args(["diff", "--unified=0", range, "--", "*.py", "*.rs", "*.sh"])
         .current_dir(dir)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("could not run git diff: {err}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -631,7 +632,7 @@ pub fn python_test_files(root: &Path) -> Vec<String> {
     let output = Command::new("git")
         .args(["ls-files", "*.py"])
         .current_dir(root)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
             .lines()

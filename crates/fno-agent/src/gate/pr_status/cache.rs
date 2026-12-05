@@ -10,6 +10,7 @@
 use super::compose::{serve_notes, verdict_line};
 use super::runs_fingerprint::RunsFingerprint;
 use super::RestReason;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::GhProbe;
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -769,7 +770,7 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let url = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();

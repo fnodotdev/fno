@@ -1,6 +1,8 @@
 //! Native claim types, liveness evidence and public table-backed operations.
 //! `claim_store` owns persistence. Legacy file decoding is migration-only.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -408,7 +410,7 @@ pub(crate) fn hostname() -> String {
 fn platform_machine_id() -> String {
     let out = match std::process::Command::new("/usr/sbin/ioreg")
         .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
         Err(_) => return String::new(),

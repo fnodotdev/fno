@@ -10,6 +10,7 @@
 //! (edge 7), and the expire that flips rows past their TTL (edge 2). With
 //! no primary set, the beat returns at once and opens no socket.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::machine_key::Refusal;
 use crate::mail_bus::{self, BusRow};
 use crate::mail_remote::{local_send_argv, outbox_path, seen_path};
@@ -722,7 +723,7 @@ fn inject_row(remote: &Remote, home: &std::path::Path, row: &BusRow) -> bool {
     let argv = local_send_argv(&row.to_name, &row.payload, row.raw, &row.from_id);
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    match cmd.output() {
+    match cmd.output_bounded(LOCAL_SECS) {
         Ok(output) => {
             let code = output.status.code();
             // The receiver's own style gate refusing the body replays the

@@ -5,6 +5,8 @@
 //! the CHILD's pid, and a keeper whose child exits unlinks its socket and
 //! exits. Every assertion names a pid; a survivor count proves nothing.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno::pty::KEEPER_PROTOCOL_VERSION;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

@@ -28,6 +28,7 @@
 //! adapter that shape was also drawn from has since been deleted, so no
 //! Python counterpart remains for that provider.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -729,7 +730,7 @@ fn linked_git_dir(cwd: &std::path::Path) -> Option<String> {
         .arg("-C")
         .arg(cwd)
         .args(["rev-parse", "--absolute-git-dir"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -834,7 +835,7 @@ fn plan_content_dir(cwd: &std::path::Path) -> Option<String> {
     let out = match std::process::Command::new(crate::scrape::fno_bin())
         .args(["do", "plan", "path", "--slug", "codex-sandbox-grant"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) => out,
         Err(_) if !cwd.exists() => {

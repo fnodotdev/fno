@@ -19,6 +19,8 @@
 //!   vt::Pane --composite--> Frame --broadcast--> bridge --WS/JSON--> browser
 
 use crate::pid::{Pid, SignalResult};
+#[allow(unused_imports)]
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -3027,7 +3029,9 @@ console.log("evictedRowCount: 18 cases ok");
         );
         let path = std::env::temp_dir().join(format!("fno-evicted-{}.mjs", std::process::id()));
         std::fs::write(&path, src).expect("temp dir writable");
-        let out = std::process::Command::new("node").arg(&path).output();
+        let out = std::process::Command::new("node")
+            .arg(&path)
+            .output_bounded(LOCAL_SECS);
         let _ = std::fs::remove_file(&path);
         match out {
             Err(e) => {
@@ -3138,7 +3142,9 @@ console.log("framePacer: 12 cases ok");
         );
         let path = std::env::temp_dir().join(format!("fno-pacer-{}.mjs", std::process::id()));
         std::fs::write(&path, src).expect("temp dir writable");
-        let out = std::process::Command::new("node").arg(&path).output();
+        let out = std::process::Command::new("node")
+            .arg(&path)
+            .output_bounded(LOCAL_SECS);
         let _ = std::fs::remove_file(&path);
         match out {
             Err(e) => {
@@ -3404,7 +3410,9 @@ console.log("backlog page helpers: 25 cases ok");
         let path =
             std::env::temp_dir().join(format!("fno-backlog-helpers-{}.mjs", std::process::id()));
         std::fs::write(&path, src).expect("temp dir writable");
-        let out = std::process::Command::new("node").arg(&path).output();
+        let out = std::process::Command::new("node")
+            .arg(&path)
+            .output_bounded(LOCAL_SECS);
         let _ = std::fs::remove_file(&path);
         match out {
             Err(e) => {

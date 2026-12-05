@@ -7,6 +7,7 @@
 //! argv-only and every missing source is typed. The receipt's key order and
 //! byte shape are the deleted Python command's (`json.dumps(indent=2)`).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1257,7 +1258,7 @@ fn default_repo_root() -> PathBuf {
     }
     let toplevel = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())

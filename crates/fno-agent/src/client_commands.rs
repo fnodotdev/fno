@@ -19,6 +19,7 @@
 
 use crate::adopt_identity::{AdoptError, AdoptSource};
 pub(crate) use crate::agents_event::append_agents_event;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::{liveness_probe, ClaudeHome};
 use crate::claude_resume::claude_resume_argv;
 use crate::harness::{AsHarness, Harness};
@@ -2946,7 +2947,7 @@ fn run_logs_claude(entry: &Value, args: &LogsArgs) -> i32 {
         let output = std::process::Command::new("claude")
             .arg("logs")
             .arg(short_id)
-            .output();
+            .output_bounded(LOCAL_SECS);
         let output = match output {
             Ok(o) => o,
             Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => {

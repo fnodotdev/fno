@@ -20,6 +20,7 @@ pub mod set;
 pub mod unset;
 
 use super::model::{self, py_repr};
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -870,7 +871,7 @@ pub(crate) fn attester_identity() -> (String, String) {
         .args(["attest", "identity", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return unproven;
     };
@@ -1059,7 +1060,7 @@ fn claim_call(op: &str, key: &str, flags: &[String]) -> Result<Value, ClaimError
     let out = Command::new(binary)
         .args(&argv)
         .stdin(Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| ClaimError::Other(format!("fno-agent claim could not run: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();

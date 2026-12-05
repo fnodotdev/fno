@@ -14,6 +14,7 @@
 //! hop the terminal arm uses, so this command and the terminal arm cannot
 //! disagree about who may merge.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -1285,7 +1286,7 @@ fn native_claim(operation: &str, key: Option<&str>, flags: &[String]) -> Result<
     let output = Command::new(&bin)
         .args(&argv)
         .stdin(Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| ClaimErr::Unavailable(format!("fno-agent claim could not run: {e}")))?;
     let rc = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

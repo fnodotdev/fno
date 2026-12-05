@@ -11,6 +11,8 @@
 //! The temp root folds to `<ROOT>` and its slug to `<ROOTSLUG>`. A fleet task
 //! id is random, so the escalation receipts fold it to `<ID>`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

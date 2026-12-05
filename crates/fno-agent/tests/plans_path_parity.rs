@@ -18,6 +18,8 @@
 //! the fixture root masked first. The pinned instant (2026-09-27 11:30 UTC)
 //! renders `20260927` on any UTC machine; date-code goldens depend on that.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden as assert_golden_common, Golden};
 use std::process::Command;
 

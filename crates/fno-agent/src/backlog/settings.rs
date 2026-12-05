@@ -10,6 +10,8 @@
 //! map stays best-effort: a missing or unparseable file contributes
 //! nothing, and the legacy defaults hold.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -693,7 +695,7 @@ fn door_repo_root() -> PathBuf {
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let line = String::from_utf8_lossy(&out.stdout).trim().to_string();

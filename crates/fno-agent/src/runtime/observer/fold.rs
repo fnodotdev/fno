@@ -28,6 +28,7 @@
 //! facts of a correction ruling, and `skill_drift.rs` lists the skills a lead
 //! session called since its last compaction.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::runtime::attended::xml_block;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use serde_json::{json, Map, Value};
@@ -1994,7 +1995,7 @@ pub(crate) fn skill_version_history(
     let Ok(out) = std::process::Command::new("git")
         .args(["log", "--follow", "--format=%h %aI", "--", &rel])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();
     };

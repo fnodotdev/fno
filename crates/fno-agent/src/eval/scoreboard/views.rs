@@ -12,6 +12,7 @@
 //! sorts that one object on both sides before comparing.
 
 use super::readers::{event_data, num, num_opt, parse_ts, pct, read_graph_nodes};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -620,7 +621,7 @@ pub(crate) fn skill_commit_history(
     if let Ok(out) = std::process::Command::new("git")
         .args(["log", "--follow", "--format=%h %aI", "--", rel])
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);

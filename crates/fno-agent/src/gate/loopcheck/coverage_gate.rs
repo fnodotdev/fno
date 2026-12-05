@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::authorized_merge::Probes;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status::reviews::{read_review_coverage, review_lane};
 use serde_json::{json, Value};
 use std::io::Read;
@@ -606,7 +607,7 @@ fn git_toplevel(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

@@ -26,6 +26,7 @@
 //!   invalid policy answers "no native handoff", the direction the Python
 //!   caller already takes on a policy error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use regex::Regex;
@@ -547,7 +548,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -2376,7 +2377,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         .arg("-C")
         .arg(cwd)
         .args(["status", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match dirty {
         Ok(o) if o.status.success() && o.stdout.is_empty() => {}
         _ => {
@@ -2398,7 +2399,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         .arg("-C")
         .arg(cwd)
         .args(["switch", "-c", &branch, &base])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}
         Ok(o) => {

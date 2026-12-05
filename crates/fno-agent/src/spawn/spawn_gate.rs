@@ -15,6 +15,8 @@
 //! (LD5): the gate is protective infrastructure and must never become the thing
 //! that bricks spawning.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -395,7 +397,9 @@ pub fn available_ram_gb() -> Option<f64> {
 
 #[cfg(target_os = "macos")]
 fn available_bytes() -> Option<u64> {
-    let out = std::process::Command::new("vm_stat").output().ok()?;
+    let out = std::process::Command::new("vm_stat")
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -468,7 +472,7 @@ pub fn swap_used_pct() -> Option<f64> {
 fn sysctl_swapusage_pct() -> Option<f64> {
     let out = std::process::Command::new("sysctl")
         .args(["-n", "vm.swapusage"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -540,7 +544,9 @@ pub(crate) const SWAPIN_REFUSE_BYTES_PER_S: f64 = MIB;
 /// sysconf). `None` = unreadable or unsupported platform.
 #[cfg(target_os = "macos")]
 fn swapin_pages() -> Option<(u64, u64)> {
-    let out = std::process::Command::new("vm_stat").output().ok()?;
+    let out = std::process::Command::new("vm_stat")
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
     if !out.status.success() {
         return None;
     }

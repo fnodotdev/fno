@@ -3,6 +3,8 @@
 //! session pid resolves), the holder and identity refusals, and the close release.
 //! Characterization for the deleted Python `graph/_session.py`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::PathBuf;
 use std::process::Command;
 

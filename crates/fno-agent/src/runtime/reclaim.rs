@@ -12,6 +12,7 @@
 //!
 //! The Python leg lived at `cli/src/fno/reclaim.py` until this port; the
 //! lanes are characterised in the in-module tests below.
+use crate::bounded_cmd::LOCAL_SECS;
 use serde_json::json;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -371,7 +372,7 @@ fn stale_test_scratch() -> Vec<PathBuf> {
 fn registered_worktrees() -> Vec<String> {
     let out = Command::new("git")
         .args(["worktree", "list", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     let Ok(out) = out else {
         return Vec::new();
     };
