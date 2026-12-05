@@ -312,8 +312,8 @@ impl View {
                 }
             }
         }
-        // The bell keeps the bar's rightmost seat (one column in from the
-        // edge); painted after the notice.
+        // The bell keeps the bar's rightmost seat (inset from the edge by
+        // `BELL_RIGHT_INSET`); painted after the notice.
         bell::paint_button(self, cells, cols);
     }
 
