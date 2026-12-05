@@ -3742,7 +3742,7 @@ crates/fno-agent/src/gate/authorized_merge.rs	clippy::let_underscore_must_use	le
 crates/fno-agent/src/gate/authorized_merge.rs	clippy::too_many_lines	fn authority_refusal<P: Probes>(
 crates/fno-agent/src/gate/authorized_merge.rs	clippy::too_many_lines	fn decide_with_warnings<P: Probes>(
 crates/fno-agent/src/gate/authorized_merge.rs	clippy::too_many_lines	fn effect<P: Probes>(probes: &P, request: &Request, authorized: &Authorized) -> Outcome {
-crates/fno-agent/src/gate/authorized_merge.rs	clippy::too_many_lines	pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -> PreviewVerdict {
+crates/fno-agent/src/gate/authorized_merge.rs	clippy::too_many_lines	pub(crate) fn preview_walk_with<P: Probes>(
 crates/fno-agent/src/gate/authorized_merge.rs	clippy::too_many_lines	pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
 crates/fno-agent/src/gate/authorized_merge.rs	clippy::unwrap_used	legacy_holder.unwrap()
 crates/fno-agent/src/gate/authorized_merge.rs	clippy::unwrap_used	primary_holder.unwrap()
