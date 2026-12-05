@@ -9,9 +9,7 @@
 //! `GhProbe` seam so tests run offline.
 
 use crate::org_board::prs::{classify_check, terminal_facts_landed};
-use crate::pr_status_facts::{
-    failure_cause, runs_listing_args, zero_job_scan_with, GhProbe, GhReply,
-};
+use crate::pr_status_facts::{failure_cause, runs_listing_args, zero_job_scan, GhProbe, GhReply};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -544,7 +542,7 @@ pub(crate) fn read_pr<P: GhProbe>(
 
     // The zero-job scan: the runs listing, the timed-out relabel, and the
     // shared rule, in process now instead of through the op door.
-    let scan = zero_job_scan_with(probe, cwd, slug, runs_reply, &check_runs)
+    let scan = zero_job_scan(probe, cwd, slug, runs_reply, &check_runs)
         .map_err(|e| RestReason::new(e, ""))?;
     let mut run_names: BTreeMap<String, String> = BTreeMap::new();
     let mut dynamic_runs: BTreeSet<String> = BTreeSet::new();

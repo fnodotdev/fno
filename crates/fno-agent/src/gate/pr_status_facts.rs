@@ -444,7 +444,7 @@ pub(crate) fn merge_blocker<P: GhProbe>(probes: &P, payload: &Value) -> Value {
 }
 
 /// The unmeasured read over the raw Actions runs listing the status reader
-/// already holds (`workflowRuns`, from `zero_job_scan_with`'s paginated read).
+/// already holds (`workflowRuns`, from `zero_job_scan`'s paginated read).
 /// PR 82 merged ready with all 7 runs on its head still queued:
 /// the check-run rollup carried only fno's own passing statuses, so the
 /// verdict read unknown and unknown added no blocker. The listing is the
@@ -921,7 +921,7 @@ fn zero_job_runs_op<P: GhProbe>(probes: &P, payload: &Value) -> Value {
     else {
         return json!({"error": "status-zero-job-runs needs a non-empty sha"});
     };
-    match zero_job_scan_with(
+    match zero_job_scan(
         probes,
         &cwd,
         slug,
@@ -958,7 +958,7 @@ pub(crate) fn runs_listing_args(slug: &str, sha: &str) -> Vec<String> {
 }
 
 /// The zero-job scan over a runs listing the caller already read.
-pub(crate) fn zero_job_scan_with<P: GhProbe>(
+pub(crate) fn zero_job_scan<P: GhProbe>(
     probes: &P,
     cwd: &Path,
     slug: &str,
