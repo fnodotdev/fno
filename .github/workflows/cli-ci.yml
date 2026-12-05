@@ -900,9 +900,6 @@ jobs:
         # (frozen goldens, no panes, no python driver) and compile with the
         # warm dev profile. The e2e binaries need a mux server and join only
         # once each proves CI-clean.
-        env:
-          HOME: ${{ runner.temp }}/fno-test-home
-          FNO_TEST_HERMETIC: "0"
         run: cargo test --locked --manifest-path crates/fno/Cargo.toml --test doctor_parity --test notify_dispatch_parity --test cli_registry
 
       - name: Preflight receipt-scope parity
