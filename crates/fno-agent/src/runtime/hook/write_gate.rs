@@ -14,6 +14,7 @@
 //! wins and later sections record nothing, exactly as when the harness denied
 //! the call before their siblings launched.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -1738,7 +1739,7 @@ fn load_bundle_rows(root: &str) -> Vec<String> {
             .arg(&parser)
             .arg("skill-bundles.yaml")
             .current_dir(root);
-        let out = c.output().ok()?;
+        let out = c.output_bounded(LOCAL_SECS).ok()?;
         if out.status.success() {
             Some(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {

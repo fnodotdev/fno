@@ -8,6 +8,8 @@
 //! command). The board itself is read in process, so the canned-payload mocks
 //! are gone; a spec names the graph the fixture writes instead.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

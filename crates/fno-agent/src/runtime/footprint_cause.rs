@@ -15,6 +15,7 @@
 //! interval (the gate reads the upper bound, never headroom), and an
 //! unreadable instrument refuses with `cpu_instrument`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -844,7 +845,10 @@ pub(crate) fn bg_socket_pid_map(deadline: Option<Instant>) -> BTreeMap<String, u
     socks.sort();
     let mut argv: Vec<String> = vec!["-F".into(), "pfn".into(), "--".into()];
     argv.extend(socks.iter().map(|p| p.display().to_string()));
-    let Ok(out) = std::process::Command::new("lsof").args(&argv).output() else {
+    let Ok(out) = std::process::Command::new("lsof")
+        .args(&argv)
+        .output_bounded(LOCAL_SECS)
+    else {
         return BTreeMap::new();
     };
     pid_map_from_lsof(&String::from_utf8_lossy(&out.stdout))
@@ -927,7 +931,10 @@ fn codex_rollout_pid_map(
         argv.push("-p".into());
         argv.push(pid.clone());
     }
-    let Ok(run) = std::process::Command::new("lsof").args(&argv).output() else {
+    let Ok(run) = std::process::Command::new("lsof")
+        .args(&argv)
+        .output_bounded(LOCAL_SECS)
+    else {
         return out;
     };
     let mut pid: Option<u32> = None;
@@ -996,7 +1003,7 @@ fn mux_pane_alive(session: &str, pane_id: u64) -> Option<bool> {
     }
     let out = std::process::Command::new(&fno)
         .args(["mux", "pane", "ls", "--session", session, "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
     let present = rows
@@ -1970,7 +1977,7 @@ pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
 pub(crate) fn fseventsd_via_ps() -> Option<FseventsdRow> {
     let out = std::process::Command::new("ps")
         .args(["-axo", "pid=,rss=,comm="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     fseventsd_row_from_ps(&String::from_utf8_lossy(&out.stdout))
 }

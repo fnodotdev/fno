@@ -929,6 +929,25 @@ pub fn output_bounded(
     Ok(bounded.output)
 }
 
+/// The budget for a probe of local state.
+pub const LOCAL_SECS: u64 = 30;
+/// The budget for a read that crosses the network: fetch, push, ls-remote, gh.
+pub const NET_SECS: u64 = 120;
+
+/// The method form for a builder chain: `.output_bounded(secs)` replaces
+/// `.output()` at the call site and nothing else changes.
+#[cfg(unix)]
+pub trait OutputBounded {
+    fn output_bounded(&mut self, secs: u64) -> io::Result<std::process::Output>;
+}
+
+#[cfg(unix)]
+impl OutputBounded for std::process::Command {
+    fn output_bounded(&mut self, secs: u64) -> io::Result<std::process::Output> {
+        output_bounded(self, secs)
+    }
+}
+
 /// The sibling forwards run before fno-agent and its configuration exist. These
 /// helpers are intentionally separate from the normal launch seam so the
 /// first-run recovery path cannot be blocked by the policy it is meant to

@@ -5,6 +5,7 @@
 //! asked of the capability table's `features.attach` claim and refused by
 //! name. Split out of `client_commands.rs`, which is over the file budget.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::Path;
 
@@ -29,7 +30,7 @@ fn attach_via_mux_thread(name: &str, harness: &str, events_path: &Path) -> Optio
     let output = std::process::Command::new(crate::scrape::fno_bin())
         .args(["mux", "thread", name])
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let code = output.status.code().unwrap_or(1);
     match code {
@@ -796,7 +797,7 @@ fn teleport_precheck(row_cwd: &str, here: &std::path::Path) -> Result<(), (i32, 
     }
     let clean = std::process::Command::new("git")
         .args(["-C", &here_str, "status", "--porcelain"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|out| out.status.success() && out.stdout.is_empty())
         .unwrap_or(false);
     if !clean {
@@ -893,7 +894,7 @@ mod tests {
             std::process::Command::new("git")
                 .args(args)
                 .current_dir(cwd)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .expect("git runs")
         };
         let repo = base.join("repo");

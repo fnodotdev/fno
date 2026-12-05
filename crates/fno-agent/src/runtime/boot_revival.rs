@@ -24,6 +24,7 @@
 //! and that PR's CI verdict, so nobody wakes idle.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use std::collections::HashSet;
 use std::path::Path;
@@ -1313,7 +1314,7 @@ pub(crate) fn boot_time() -> Option<u64> {
     }
     let out = std::process::Command::new("sysctl")
         .args(["-n", "kern.boottime"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     parse_boottime(&String::from_utf8_lossy(&out.stdout))
 }

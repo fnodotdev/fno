@@ -15,6 +15,7 @@
 //! The stamp stays one JSON line, `{pid, name, acquired_at, chokepoint}`, the
 //! shape Python's `fno.agents.lock` parses.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -301,7 +302,7 @@ fn read_stamp_fields(path: &Path) -> (Option<String>, Option<String>) {
 pub(crate) fn process_command(pid: u64) -> String {
     std::process::Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| {
             String::from_utf8_lossy(&out.stdout)

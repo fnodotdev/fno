@@ -7,6 +7,7 @@
 //! the auto-continue round-trip.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -831,7 +832,7 @@ fn scan_scope(
 fn checkout_root() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

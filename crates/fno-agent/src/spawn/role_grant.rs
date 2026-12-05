@@ -10,6 +10,7 @@
 //! `team-rescope` carries the team name. This module only sequences them and
 //! writes the registry under its lock.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::client_commands::{py_repr_str, read_registry_entries, resolve_entry_with_heal};
 use crate::paths::AgentsHome;
 use crate::spawn_promote::{calling_row, Calling};
@@ -623,7 +624,7 @@ fn send_term_command(address: &str, command: &str) -> String {
     let out = std::process::Command::new(crate::mail_cli::send_raw::agents_binary())
         .args(["mail", "send", address, command, "--raw"])
         .stdin(std::process::Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     let out = match out {
         Ok(o) => o,
         Err(e) => return format!("not delivered ({e})"),

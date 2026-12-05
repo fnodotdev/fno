@@ -5,6 +5,7 @@
 //! (vote, receipt, dedup, birth hook, readback) is non-fatal except the
 //! readback guard.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -277,7 +278,7 @@ pub(crate) fn repo_root(cwd: &Path) -> String {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {

@@ -3,6 +3,7 @@
 //! each one prints are the retired Python commands' words, frozen in
 //! `tests/golden/lead_lifecycle/`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::json;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ fn call_self(argv: &[String]) -> Result<std::process::Output, String> {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
     let out = Command::new(exe)
         .args(argv)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string().chars().take(200).collect::<String>())?;
     if out.status.success() {
         return Ok(out);
@@ -410,7 +411,7 @@ pub fn run_term(args: &[String]) -> i32 {
         argv.extend(["--reason".to_string(), reason]);
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
-    let out = match Command::new(exe).args(&argv).output() {
+    let out = match Command::new(exe).args(&argv).output_bounded(LOCAL_SECS) {
         Ok(out) => out,
         Err(e) => {
             eprintln!("lead: could not run the term write: {e}");

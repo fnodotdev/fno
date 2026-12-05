@@ -4,6 +4,7 @@
 //! into fno, where the caller-identity walk reads it in process.
 
 use crate::pid::Pid;
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 
 /// One row of the process table: the columns `ps -Ao
 /// pid,ppid,state,etime,%cpu,rss,command` reports, read without exec'ing
@@ -228,7 +229,7 @@ fn epoch_now() -> u64 {
 pub fn process_table_ps() -> (Vec<ProcRow>, usize) {
     let Ok(out) = std::process::Command::new("ps")
         .args(["-Ao", "pid,ppid,state,etime,%cpu,rss,command"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return (Vec::new(), 0);
     };

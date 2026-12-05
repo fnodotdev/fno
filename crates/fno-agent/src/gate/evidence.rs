@@ -7,6 +7,7 @@
 //! request on stdin (lane, text, reads, root, timeout), one JSON answer on
 //! stdout. A refusal is DATA (`ok: false`), not a process error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::Utc;
 use regex::Regex;
 use serde::Deserialize;
@@ -115,7 +116,7 @@ fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
     if let Ok(out) = Command::new("git")
         .arg("ls-files")
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout)
@@ -388,7 +389,7 @@ fn head_sha(root: &Path) -> String {
     Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

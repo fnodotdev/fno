@@ -8,6 +8,7 @@
 //! a bad spec leaves the graph exactly as it was.
 
 use super::workflows::text_at;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::plans_path::PinnedTimestamp;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -2792,7 +2793,7 @@ fn fanout_spawn_think(child: &Value, why_digest: &str, lane: &'static str) -> Fa
     }
     cmd.args(["--name", &name, "--", &prompt]);
     cmd.env("FNO_SPAWN_TRIGGER", format!("think_spawn:birth"));
-    let out = cmd.output();
+    let out = cmd.output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => FanoutRow {
             id: node_id,

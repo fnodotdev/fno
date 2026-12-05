@@ -13,6 +13,7 @@
 //! reads as a failed activation, never a crash).
 
 use crate::bounded_cmd::OutputBounded;
+use crate::bounded_cmd::LOCAL_SECS;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -240,7 +241,10 @@ fn run_launchctl_timed(args: &[&str], timeout_s: u64) -> (i32, bool) {
 /// stdout of `argv`, or "" when the command is missing, hangs, or fails.
 /// An unread answer never blocks a cure (fail-open).
 fn stdout_of(argv: &[&str]) -> String {
-    let Ok(output) = Command::new(argv[0]).args(&argv[1..]).output() else {
+    let Ok(output) = Command::new(argv[0])
+        .args(&argv[1..])
+        .output_bounded(LOCAL_SECS)
+    else {
         return String::new();
     };
     String::from_utf8_lossy(&output.stdout).to_string()

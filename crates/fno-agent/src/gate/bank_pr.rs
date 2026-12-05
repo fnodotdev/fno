@@ -5,6 +5,7 @@
 //! branch, else open one, with the existence check and the content landing
 //! in one step.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -307,7 +308,7 @@ mod tests {
         let log = Command::new("git")
             .args(["--git-dir", "../origin.git", "log", branch, "--format=%s"])
             .current_dir(&work)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .unwrap();
         let log = String::from_utf8_lossy(&log.stdout).to_string();
         assert_eq!(log.lines().next(), Some("both"));
@@ -346,7 +347,7 @@ mod tests {
         let log = Command::new("git")
             .args(["log", "--format=%s"])
             .current_dir(&tree)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .unwrap();
         let log = String::from_utf8_lossy(&log.stdout).to_string();
         assert_eq!(log.lines().next(), Some("add drafts"));

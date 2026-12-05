@@ -3,6 +3,7 @@
 //! backoff window serves the row row degraded and the loop rides it out, and
 //! the exit prints the gh spend, so a caller re-arms on truth.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -51,7 +52,7 @@ fn local_head_sha(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && sha.len() >= 40).then_some(sha)

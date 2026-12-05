@@ -21,6 +21,7 @@
 //! during the outage can slip through, and the degrade is the trade the
 //! 2026-11-19 r2d2 outage asked for.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::store_remote::{Remote, SqlValue};
 use crate::team_names::NameHistoryEntry;
 use std::collections::BTreeSet;
@@ -118,7 +119,7 @@ pub(crate) fn host_label() -> String {
             #[cfg(target_os = "macos")]
             if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
                 .args(["--get", "LocalHostName"])
-                .output()
+                .output_bounded(LOCAL_SECS)
             {
                 let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if out.status.success() && !name.is_empty() {

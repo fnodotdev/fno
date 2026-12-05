@@ -18,6 +18,7 @@
 //! `hooks/session-start.sh` runs `cli-hooks --no-codex --no-gemini --claude
 //! --repair-only` when the plugin root moves, so that path must stay quiet.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -120,7 +121,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !text.is_empty()).then_some(text)

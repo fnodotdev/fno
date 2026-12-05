@@ -19,6 +19,7 @@
 //! `cli/src/fno/test_runner.py` is the thin Python adapter that shells to
 //! this binary.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::{Pid, SignalResult};
 use std::io::Write as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -2856,7 +2857,7 @@ fn leaked_members(pgid: i32) -> Vec<String> {
     for flag in ["-g", "-s"] {
         let Ok(out) = std::process::Command::new("pgrep")
             .args([flag, &pgid.to_string()])
-            .output()
+            .output_bounded(LOCAL_SECS)
         else {
             continue;
         };
@@ -2871,7 +2872,7 @@ fn leaked_members(pgid: i32) -> Vec<String> {
         }
         let Ok(ps) = std::process::Command::new("ps")
             .args(["-o", "pid=,command=", "-p", &pids.join(",")])
-            .output()
+            .output_bounded(LOCAL_SECS)
         else {
             continue;
         };

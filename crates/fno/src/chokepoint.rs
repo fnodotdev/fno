@@ -17,6 +17,7 @@
 //! shape Python's `fno.agents.lock` parses.
 
 use crate::pid::Pid;
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -302,7 +303,7 @@ fn read_stamp_fields(path: &Path) -> (Option<String>, Option<String>) {
 pub(crate) fn process_command(pid: u64) -> String {
     std::process::Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| {
             String::from_utf8_lossy(&out.stdout)

@@ -8,6 +8,8 @@
 //! because its doors - the sweep's injected seams and the resume-hint
 //! resolver - are crate-private.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

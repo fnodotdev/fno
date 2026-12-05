@@ -4,6 +4,8 @@
 //! real `fno` binary as a subprocess (the CLI surface), so it exercises
 //! proto v4 + the server control loop + the CLI end to end.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::Scratch;
 

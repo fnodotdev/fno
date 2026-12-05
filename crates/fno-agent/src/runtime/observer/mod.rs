@@ -16,6 +16,7 @@ mod isolation;
 
 pub(crate) use fold::{default_read_transcript, extract_skill_runs};
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -1334,7 +1335,7 @@ fn replay_run(
             .args(["worktree", "remove", "--force"])
             .arg(&scratch)
             .current_dir(&repo_root)
-            .output();
+            .output_bounded(LOCAL_SECS);
         let _ = crate::claims::release(&claim_key, holder, None, None);
     };
 
@@ -1343,7 +1344,7 @@ fn replay_run(
         match std::process::Command::new("git")
             .args(cmd)
             .current_dir(&repo_root)
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             Ok(out) => (
                 out.status.code().unwrap_or(1),

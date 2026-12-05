@@ -5,6 +5,8 @@
 //! still-live worker via socket discovery. No monkeypatching — real `daemon`,
 //! `worker`, and `sleep` processes.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::client::{call, ensure_daemon, ClientError};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request};

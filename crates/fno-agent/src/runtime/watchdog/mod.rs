@@ -21,6 +21,7 @@ pub mod tick;
 pub mod unfinished;
 
 use crate::backlog::worked::FleetRow;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -289,7 +290,7 @@ pub(crate) fn branch_commit_count(cwd: &str) -> Option<i64> {
     }
     let out = std::process::Command::new("git")
         .args(["-C", cwd, "rev-list", "--count", "origin/main..HEAD"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

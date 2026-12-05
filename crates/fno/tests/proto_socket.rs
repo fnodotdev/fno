@@ -4,6 +4,8 @@
 //! tempdir (socket paths stay short - the sun_path limit is ~104 bytes on
 //! macOS), plus the built `fno` binary for the non-TTY gate.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;

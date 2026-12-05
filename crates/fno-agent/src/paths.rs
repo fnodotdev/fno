@@ -19,6 +19,7 @@
 //!   .orphaned/<short_id>-<ts>/   archived orphan state dirs
 //! ```
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 
 /// Environment variable that redirects the entire agents tree (used by tests
@@ -877,7 +878,7 @@ pub fn worktree_toplevel(cwd: &Path) -> Option<PathBuf> {
         .arg("-C")
         .arg(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())

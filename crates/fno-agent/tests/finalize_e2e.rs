@@ -12,6 +12,8 @@
 //! - legacy failures remain non-fatal; generic failures return nonzero to retry.
 //! - archived/missing manifest: legacy no-op, generic retry.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

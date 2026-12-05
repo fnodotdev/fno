@@ -22,6 +22,7 @@
 //! stop, the worktree probes, the clock - is injected, so the policy is
 //! unit-testable in isolation.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::graph_store::WorkState;
 use crate::pid::{Pid, SignalResult};
 pub use crate::proc_table::parse_etime;
@@ -689,7 +690,7 @@ fn count_mcp_children_of_spares(table: &[ProcRow]) -> usize {
 fn read_proc_table() -> Vec<ProcRow> {
     let output = match std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,etime=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o.stdout,
         _ => return Vec::new(),
@@ -727,7 +728,7 @@ fn parse_proc_line(line: &str) -> Option<ProcRow> {
 fn still_the_same(row: &ProcRow) -> bool {
     let output = match std::process::Command::new("ps")
         .args(["-p", &row.pid.to_string(), "-o", "ppid=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o.stdout,
         _ => return false,
@@ -957,7 +958,7 @@ pub fn mux_tab_sweep(
         move |_spent| {
             let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
             cmd.args(&args);
-            match cmd.output() {
+            match cmd.output_bounded(LOCAL_SECS) {
                 Ok(out) if out.status.code() == Some(0) => Some(out.stdout),
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr);

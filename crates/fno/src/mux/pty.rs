@@ -10,6 +10,7 @@
 //! queue (AC2-EDGE).
 
 use crate::pid::Pid;
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::shell_init::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::ffi::{OsStr, OsString};
@@ -2766,7 +2767,7 @@ mod tests {
     fn have_zsh() -> bool {
         std::process::Command::new("zsh")
             .arg("--version")
-            .output()
+            .output_bounded(LOCAL_SECS)
             .is_ok_and(|o| o.status.success())
     }
 
@@ -2803,7 +2804,7 @@ mod tests {
             .env_remove("USER_ZDOTDIR") // non-exporting user: the hop leaves USER_ZDOTDIR unset
             .env("ZDOTDIR", &hop)
             .env("HOME", &home)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("spawn zsh");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let _ = fs::remove_dir_all(&hop);
@@ -2841,7 +2842,7 @@ mod tests {
             .env_remove("USER_ZDOTDIR")
             .env("ZDOTDIR", &hop)
             .env("HOME", &home)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("spawn zsh");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);

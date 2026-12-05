@@ -2,6 +2,7 @@
 //! macOS. Self-contained (it names only `crate::pid`), so build.rs copies it
 //! into fno, where the caller-identity walk reads it in process.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
 
 /// One row of the process table: the columns `ps -Ao
@@ -227,7 +228,7 @@ fn epoch_now() -> u64 {
 pub fn process_table_ps() -> (Vec<ProcRow>, usize) {
     let Ok(out) = std::process::Command::new("ps")
         .args(["-Ao", "pid,ppid,state,etime,%cpu,rss,command"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return (Vec::new(), 0);
     };

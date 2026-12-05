@@ -25,6 +25,7 @@ mod validators_core;
 mod validators_fleet;
 mod validators_root;
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 pub use repr::{py_float, py_repr, py_str};
 
 use serde_json::{Map, Value};
@@ -963,7 +964,7 @@ pub fn native_claim_state(key: &str) -> String {
         .args(["claim", "status", key, "--json"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     output
         .ok()
         .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())

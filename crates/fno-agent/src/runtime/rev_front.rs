@@ -5,6 +5,7 @@
 //! shell chaining, so a worktree session runs them without a compound-command
 //! refusal.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -58,7 +59,7 @@ fn git_passthrough(cwd: &Path, args: &[&str], label: &str, out: &mut dyn Write) 
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
-        .output();
+        .output_bounded(LOCAL_SECS);
     match result {
         Ok(o) if o.status.success() => {
             // A closed pipe (`| head`) ends the read quietly, like git itself.

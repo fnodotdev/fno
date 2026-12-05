@@ -140,6 +140,8 @@ fn bundle_watch_set_from(text: &str) -> Vec<String> {
     set
 }
 
+// Unbounded on purpose: a standalone bin cannot reach the runtime timeout helpers, and this only runs a local git diff.
+#[allow(clippy::disallowed_methods)]
 fn changed_paths(base: &str, head: &str) -> Option<Vec<String>> {
     let range = format!("{base}...{head}");
     let output = Command::new("git")

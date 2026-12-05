@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::delivery_completion::pr_passes;
 use fno_agent::loopcheck::TerminationReason;
 use serde_json::{json, Value};

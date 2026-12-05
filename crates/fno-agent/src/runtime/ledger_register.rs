@@ -10,6 +10,7 @@
 //! and reset - a raised error on the stop-hook completion path is exactly the
 //! silent-skip-registration failure this writer exists to remove.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -196,7 +197,7 @@ fn git_cmd(cwd: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(cwd)
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -342,7 +343,7 @@ pub(crate) fn probe_harness_version(harness: &str) -> Option<String> {
     let version = Command::new(harness)
         .arg("--version")
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())

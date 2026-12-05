@@ -10,6 +10,7 @@
 //! first merge of a split closes nothing. `--force --reason` is the
 //! operator override.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ fn carveout_ledger_root(cwd: Option<&str>) -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         let text = String::from_utf8_lossy(&out.stdout);
         for block in text.split("\n\n") {

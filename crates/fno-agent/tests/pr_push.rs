@@ -3,6 +3,8 @@
 //! flight, refusals name their door. Process-level so the receipt line and
 //! refusal text are asserted on real stdout/stderr.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

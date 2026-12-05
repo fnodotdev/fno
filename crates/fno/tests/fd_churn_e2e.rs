@@ -3,6 +3,8 @@
 //! must release the pane's descriptors even when the keeper wedges, and
 //! connection plus pane churn must leave no residue.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{connect_with_retry, spawn_server, FakeClient, Scratch};

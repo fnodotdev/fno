@@ -6,6 +6,7 @@
 //! and the `fno` porcelain - none from the daemon's own home.
 
 use super::*;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 
 // Declared here, not in daemon.rs: that file is over its line budget and
 // may only shrink. This arm block plus this declaration is the sweep's
@@ -341,7 +342,7 @@ impl FleetArms {
                         // is the same merge proof in git form: an eligible
                         // tree reads merged-or-done and clean, and the
                         // --apply pass re-judges every guard per tree.
-                        match cleanup_command(&home, root).output() {
+                        match cleanup_command(&home, root).output_bounded(LOCAL_SECS) {
                             Ok(output) => {
                                 let out = (
                                     output.status.code(),
@@ -380,7 +381,7 @@ impl FleetArms {
                         if apply {
                             cmd.arg("--apply");
                         }
-                        match cmd.output() {
+                        match cmd.output_bounded(LOCAL_SECS) {
                             Ok(output) => worktree_sweep::WorktreeSweepOutput {
                                 exit_code: output.status.code(),
                                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

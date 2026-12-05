@@ -1,5 +1,6 @@
 //! Read-only session history assembled from the stores that already own it.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -64,7 +65,7 @@ fn with_default_stores(args: &[OsString]) -> Vec<OsString> {
     if !args.iter().any(|arg| arg == "--repo-slug") {
         let origin = std::process::Command::new("git")
             .args(["remote", "get-url", "origin"])
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()
             .filter(|done| done.status.success());
         let slug = origin.and_then(|done| slug_from_remote(&String::from_utf8_lossy(&done.stdout)));

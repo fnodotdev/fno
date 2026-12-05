@@ -9,6 +9,7 @@
 //! self-describing lines so every reader prints the same text without a
 //! second renderer.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -239,7 +240,7 @@ fn declared_timeout(tokens: &[&str]) -> Option<(String, u64)> {
 fn ps_rows() -> Result<Vec<(u32, u64, String)>, String> {
     let out = std::process::Command::new("ps")
         .args(["-axo", "pid=,etime=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("ps failed to run: {e}"))?;
     if !out.status.success() {
         return Err(format!(

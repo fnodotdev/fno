@@ -13,6 +13,8 @@
 //! case, so the sibling-of-binary lookup finds no fno-agent (the capture
 //! machine had none) and the empty-machine shape stays byte-stable.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::process::Command;
 
 const GOLDEN_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/doctor");

@@ -2,6 +2,7 @@
 //! plus the reverse map that closes ref-less nodes by merged branch name.
 //! Ported from graph/_reconcile.py.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -232,7 +233,7 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
     let probe = std::process::Command::new("git")
         .args(["rev-parse", "--git-common-dir"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let hit = match probe {
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {
             let rel = String::from_utf8_lossy(&out.stdout).trim().to_string();

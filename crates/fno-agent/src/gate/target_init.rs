@@ -17,6 +17,7 @@
 //! `_print_orientation_report` post-step) because the golden scenarios print
 //! it after a stub helper succeeded, where no bash hook could carry it.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -511,7 +512,7 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
         let out = std::process::Command::new("git")
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(cwd)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
             return None;
@@ -533,7 +534,7 @@ fn resolve_init_script() -> PathBuf {
         let out = std::process::Command::new("git")
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
             return None;
@@ -681,7 +682,7 @@ pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1067,7 +1068,7 @@ fn repo_root_of(cwd: &Path) -> Option<PathBuf> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1123,7 +1124,7 @@ fn bind_node_plan_path(node: &serde_json::Value, plan_path: &str) {
             &format!("plan_path={plan_path}"),
         ])
         .stdin(Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     match result {
         Ok(out) if out.status.success() => {
             eprintln!("fno do target init: bound graph node {node_id} to {plan_path}");

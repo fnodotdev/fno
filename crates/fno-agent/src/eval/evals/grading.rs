@@ -8,6 +8,8 @@
 
 /// The directory holding a build of the graded ref's `fno-agent` pair. The
 /// gate sets it; a grader's `fno` then runs that build and not the deployed one.
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+
 pub const HEAD_BIN_ENV: &str = "FNO_EVALS_HEAD_BIN";
 
 pub struct CheckResult {
@@ -334,7 +336,7 @@ fn grade_rubric(
             Some(base) => std::process::Command::new("/usr/bin/git")
                 .args(["diff", base])
                 .current_dir(workdir)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
                 .map_err(|e| format!("git diff failed: {e}")),
             None => Err("a diff work product needs a grade base".to_string()),

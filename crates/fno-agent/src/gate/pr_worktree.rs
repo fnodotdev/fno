@@ -4,6 +4,7 @@
 //! only an exact branch match selects the returned path. A missing listing or
 //! branch is a refusal, never a fallback to the caller's cwd.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{self, Read};
@@ -42,7 +43,7 @@ pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
     let output = Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("git worktree list could not run: {err}"))?;
     if !output.status.success() {
         return Err(format!(

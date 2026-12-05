@@ -19,6 +19,7 @@
 //! Surfaced as the `cargo_build_dirs` lane of `fno doctor reclaim`, the
 //! `fno-agent reclaim cargo-build-dirs` / `remove-for` subcommands, and the
 //! in-process `remove_for` the merge reaper calls.
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -357,7 +358,9 @@ pub(crate) fn resolve(manifest: &Path, fno_base: Option<&Path>) -> Result<Resolv
             cmd.env_remove("CARGO_BUILD_BUILD_DIR");
         }
     }
-    let out = cmd.output().map_err(|_| manifest.display().to_string())?;
+    let out = cmd
+        .output_bounded(LOCAL_SECS)
+        .map_err(|_| manifest.display().to_string())?;
     if !out.status.success() {
         return Err(manifest.display().to_string());
     }
@@ -399,7 +402,7 @@ fn registered_trees(root: &Path) -> Vec<PathBuf> {
         .arg("-C")
         .arg(root)
         .args(["worktree", "list", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     let trees: Vec<PathBuf> = match out {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -476,7 +479,7 @@ fn tracked_files(tree: &Path, dir: &Path) -> bool {
         .current_dir(tree)
         .args(["ls-files", "-z", "--"])
         .arg(relative)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return true;
     };
@@ -874,7 +877,7 @@ fn read_lsof_cwds(configure: impl FnOnce(&mut Command)) -> Result<Vec<PathBuf>, 
     let mut cmd = Command::new("lsof");
     configure(&mut cmd);
     cmd.arg("-Fn");
-    let Ok(output) = cmd.output() else {
+    let Ok(output) = cmd.output_bounded(LOCAL_SECS) else {
         return Err(());
     };
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -889,7 +892,7 @@ fn read_lsof_cwds(configure: impl FnOnce(&mut Command)) -> Result<Vec<PathBuf>, 
 fn matching_command_pids(command: &str) -> Result<Vec<u32>, ()> {
     let output = Command::new("ps")
         .args(["-Ao", "pid=,comm="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|_| ())?;
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -976,7 +979,11 @@ fn free_bytes(path: &Path) -> Option<u64> {
     if let Some(v) = std::env::var_os("FNO_CARGO_FREE_BYTES") {
         return v.to_str().and_then(|s| s.parse().ok());
     }
-    let out = Command::new("df").arg("-k").arg(path).output().ok()?;
+    let out = Command::new("df")
+        .arg("-k")
+        .arg(path)
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
     if !out.status.success() {
         return None;
     }

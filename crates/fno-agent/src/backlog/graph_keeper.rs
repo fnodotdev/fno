@@ -29,6 +29,7 @@
 //! owns, so both the process-table walk and the socket-dir walk find it.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::graph_store::{self, FieldUpdate, MutateInput, StoreError};
 use crate::identity::{harness_of_session_id, shape_known_harness};
 
@@ -3650,7 +3651,7 @@ pub fn orphaned_keeper_pids() -> Vec<i32> {
     let me = std::process::id() as i32;
     let Ok(out) = std::process::Command::new("ps")
         .args(["-eo", "pid=,command="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();
     };
@@ -3688,7 +3689,7 @@ pub fn orphaned_keeper_pids() -> Vec<i32> {
 fn keeper_alive(pid: i32) -> bool {
     let Ok(out) = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return true;
     };

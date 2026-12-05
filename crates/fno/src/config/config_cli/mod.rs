@@ -21,6 +21,7 @@ pub mod model;
 pub mod plugin_install;
 pub mod write;
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -120,7 +121,7 @@ pub fn repo_root() -> PathBuf {
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -138,7 +139,7 @@ pub fn canonical_repo_root(worktree: &Path) -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(worktree)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);

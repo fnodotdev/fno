@@ -89,6 +89,7 @@ pub mod runtime;
 // A copied module must resolve its `crate::` paths in BOTH crates (pid,
 // proc_table and the identity modules name each other), so each is
 // re-exported at the lib root under the name its copy carries in fno.
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 pub use eval::proc_table;
 pub use runtime::bus_read;
 pub use runtime::identity_markers;
@@ -1107,7 +1108,7 @@ mod tests {
                     let body = format!("#!/bin/sh\nprintf '%s' '{t}-{i}'\n");
                     let stub = crate::write_exec_stub(&dir, &format!("s{t}-{i}"), &body);
                     let out = std::process::Command::new(&stub)
-                        .output()
+                        .output_bounded(LOCAL_SECS)
                         .expect("exec stub");
                     assert!(
                         out.status.success(),

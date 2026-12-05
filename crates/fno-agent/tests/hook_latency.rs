@@ -27,6 +27,8 @@
 //! `--ignored --test-threads=1`. `FNO_HOOK_LATENCY_SAMPLES` overrides the
 //! recorded-sample count (10 warmups always excluded) for local runs.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;

@@ -10,6 +10,7 @@
 //! never mints an identity from argv, which can outlive the process it names.
 //! A mismatch is a reading, never a repair: nothing here writes.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::paths::AgentsHome;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -238,7 +239,7 @@ fn process_tree_from(ps_output: &str) -> HashMap<u64, String> {
 fn process_tree() -> HashMap<u64, String> {
     std::process::Command::new("ps")
         .args(["-axo", "ppid=,pid=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| process_tree_from(&String::from_utf8_lossy(&out.stdout)))

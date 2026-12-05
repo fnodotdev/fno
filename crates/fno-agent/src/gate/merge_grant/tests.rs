@@ -4,6 +4,7 @@
 //! tests are new here.
 
 use super::*;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -526,7 +527,7 @@ fn git(args: &[&str], cwd: &std::path::Path) {
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .expect("git runs");
     assert!(
         out.status.success(),

@@ -7,6 +7,7 @@
 //! lives here now, and the module serves the merge and review commands that
 //! import its survivors.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::loopcheck::{resolve_review_inputs, ReviewInputs};
 use crate::merge_grant::{parse_worktree_list, read_bound_manifest, BoundRead};
 use crate::pr_status_facts::GhProbe;
@@ -46,7 +47,7 @@ fn graphql_exec(cwd: &Path, args: &[String]) -> Option<String> {
     let out = std::process::Command::new(crate::scrape::fno_bin())
         .args(&argv)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -882,7 +883,7 @@ pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1048,7 +1049,7 @@ fn worktree_probe(
     let Ok(listed) = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         reading["note"] = json!("git worktree list could not run");
         return (
@@ -1099,7 +1100,7 @@ fn worktree_probe(
             "--untracked-files=no",
         ])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         reading["probed"] = json!(false);
         reading["note"] = json!("git status could not run");
@@ -1176,7 +1177,7 @@ fn local_head_is_ancestor(path: &str, local_head: &str, pr_head: &str) -> Result
             local_head,
             pr_head,
         ])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git merge-base could not run: {e}"))?;
     match out.status.code() {
         Some(0) => Ok(true),

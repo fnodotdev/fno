@@ -11,6 +11,8 @@
 //! lands as `unknown`, and a stale attestation still lands as a `stale`
 //! verdict rather than `reviewed`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::make_script;
