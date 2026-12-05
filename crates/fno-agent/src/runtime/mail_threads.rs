@@ -842,8 +842,12 @@ struct ReadBounds {
     thread: Option<String>,
 }
 
+/// A flag the list read could not take, in the words the caller sees.
+#[derive(Debug)]
+struct BoundsError(String);
+
 impl ReadBounds {
-    fn parse(args: &[String]) -> Result<Self, String> {
+    fn parse(args: &[String]) -> Result<Self, BoundsError> {
         let mut bounds = Self {
             window_days: (crate::mail_bus::MAIL_TTL_SECS / 86_400) as u64,
             rows: 50,
@@ -851,17 +855,19 @@ impl ReadBounds {
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
-            let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            let value = it
+                .next()
+                .ok_or_else(|| BoundsError(format!("{flag} needs a value")))?;
             let number = || {
                 value
                     .parse::<u64>()
-                    .map_err(|_| format!("{flag} needs a whole number, got {value}"))
+                    .map_err(|_| BoundsError(format!("{flag} needs a whole number, got {value}")))
             };
             match flag.as_str() {
                 "--window-days" => bounds.window_days = number()?,
                 "--rows" => bounds.rows = number()? as usize,
                 "--thread" => bounds.thread = Some(value.clone()),
-                other => return Err(format!("unknown flag {other}")),
+                other => return Err(BoundsError(format!("unknown flag {other}"))),
             }
         }
         Ok(bounds)
@@ -940,7 +946,7 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
             let bounds = match ReadBounds::parse(&args[2..]) {
                 Ok(bounds) => bounds,
                 Err(e) => {
-                    eprintln!("mail-threads: {e}");
+                    eprintln!("mail-threads: {}", e.0);
                     return 2;
                 }
             };

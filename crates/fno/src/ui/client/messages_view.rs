@@ -283,7 +283,7 @@ pub(crate) enum MessagesMsg {
     /// One thread's every row landed (or failed) for `chat_id`.
     Thread {
         chat_id: String,
-        rows: Result<Vec<Value>, String>,
+        rows: Result<Vec<Value>, crate::messages_model::ReadError>,
     },
     /// A read landed (or failed) at this store fingerprint.
     Landed {
@@ -1979,7 +1979,7 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &MessagesTx) {
             return;
         }
         let mail = if all {
-            crate::messages_model::gather_all().await
+            crate::messages_model::gather_all().await.map_err(|e| e.0)
         } else {
             crate::messages_model::gather().await
         }

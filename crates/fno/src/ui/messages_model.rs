@@ -240,26 +240,36 @@ fn next_version() -> u64 {
 /// org_model's 30s bound and fail-open shape. mail-threads has no public
 /// `fno` command, so this calls the internal door on the paired fno-agent.
 pub async fn gather() -> Result<Value, String> {
-    gather_with(&[]).await
+    gather_with(&[]).await.map_err(|e| e.0)
+}
+
+/// Why a mail-threads read failed, in the words the board shows.
+#[derive(Debug, Clone)]
+pub struct ReadError(pub String);
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// Every thread and every row: the old unbounded read, for a deep link
 /// that the bounded window missed.
-pub async fn gather_all() -> Result<Value, String> {
+pub async fn gather_all() -> Result<Value, ReadError> {
     gather_with(&["--window-days", "0", "--rows", "0"]).await
 }
 
 /// One thread's every row. The agent prints a projection holding just that
 /// thread.
-pub async fn gather_thread(chat_id: &str) -> Result<Vec<Value>, String> {
+pub async fn gather_thread(chat_id: &str) -> Result<Vec<Value>, ReadError> {
     let projection = gather_with(&["--thread", chat_id]).await?;
     projection["threads"][0]["rows"]
         .as_array()
         .cloned()
-        .ok_or_else(|| format!("mail-threads: no rows for {chat_id}"))
+        .ok_or_else(|| ReadError(format!("mail-threads: no rows for {chat_id}")))
 }
 
-async fn gather_with(extra: &[&str]) -> Result<Value, String> {
+async fn gather_with(extra: &[&str]) -> Result<Value, ReadError> {
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         tokio::process::Command::new(crate::digest_overlay::fno_agent_bin())
@@ -270,9 +280,9 @@ async fn gather_with(extra: &[&str]) -> Result<Value, String> {
     )
     .await;
     match output {
-        Err(_) => Err("mail-threads timed out after 30s".into()),
-        Ok(Err(error)) => Err(format!("mail-threads could not run: {error}")),
-        Ok(Ok(output)) if !output.status.success() => Err(format!(
+        Err(_) => Err(ReadError("mail-threads timed out after 30s".into())),
+        Ok(Err(error)) => Err(ReadError(format!("mail-threads could not run: {error}"))),
+        Ok(Ok(output)) if !output.status.success() => Err(ReadError(format!(
             "mail-threads exited {}: {}",
             output
                 .status
@@ -280,22 +290,22 @@ async fn gather_with(extra: &[&str]) -> Result<Value, String> {
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "by signal".into()),
             String::from_utf8_lossy(&output.stderr).trim()
-        )),
+        ))),
         Ok(Ok(output)) => serde_json::from_slice(&output.stdout)
-            .map_err(|e| format!("mail-threads invalid JSON: {e}")),
+            .map_err(|e| ReadError(format!("mail-threads invalid JSON: {e}"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    /// Another machine's mail never touches the local chats files; the
-    /// carrier's stamp beside them is what moves the fingerprint.
     #[test]
     fn a_failed_read_backs_off_to_a_cap() {
         let waits: Vec<u64> = (1..=7).map(super::backoff_secs).collect();
         assert_eq!(waits, [30, 60, 120, 240, 300, 300, 300]);
     }
 
+    /// Another machine's mail never touches the local chats files; the
+    /// carrier's stamp beside them is what moves the fingerprint.
     #[test]
     fn the_carrier_stamp_moves_the_fingerprint() {
         let root = tempfile::tempdir().unwrap();
