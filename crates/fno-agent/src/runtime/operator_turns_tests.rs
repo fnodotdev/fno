@@ -375,7 +375,7 @@ fn write_ledger(dir: &Path, session: &str, acked_ids: &[&str]) {
         .iter()
         .map(|id| json!({"turn_id": id, "ts": "2026-09-06T21:00:00Z", "outcome": "nothing"}))
         .collect();
-    write_jsonl(ledger_path(dir, session), &rows);
+    write_jsonl(&ledger_path(dir, session), &rows);
 }
 
 /// AC2-ERR and the node's ask: an unknown turn id is refused, the refusal names
