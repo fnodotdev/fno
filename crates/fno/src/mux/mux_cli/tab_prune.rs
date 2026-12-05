@@ -28,6 +28,10 @@ pub(super) struct LiveTab {
     /// default fold closes such a tab: a reaped worker leaves scrollback, so
     /// `pristine` alone never fires for it.
     pub(super) orphaned: bool,
+    /// Every pane is a spent shell (idle, no `fno_id`) whose cwd sits under a
+    /// `fno-shot-pin-*` dir that no longer exists: the shot that justified the
+    /// workspace is over. Closes even as the workspace's last tab.
+    pub(super) shot_pin_gone: bool,
     /// The first release evidence carried by any pane in the tab,
     /// printed on the tab's `closed_named` line so the reason names the
     /// harness, the session id, the reap time and the basis.
@@ -171,6 +175,7 @@ pub(super) fn live_tabs() -> (
                         pristine: true,
                         used_shell_only: true,
                         orphaned: false,
+                        shot_pin_gone: true,
                         release: None,
                     });
                     tab.pane_count += 1;
@@ -179,6 +184,8 @@ pub(super) fn live_tabs() -> (
                     // `fno_id` clause here keeps an occupied pane out of the
                     // category even if its shell layer reads idle.
                     tab.used_shell_only &= pane.fno_id.is_none() && pane.shell_idle;
+                    tab.shot_pin_gone &=
+                        pane.fno_id.is_none() && pane.shell_idle && cwd_is_gone_shot_pin(&pane.cwd);
                 }
             }
             _ => {
@@ -268,6 +275,18 @@ pub(super) fn live_tab_label(tab: &LiveTab) -> String {
     }
 }
 
+/// A pane cwd under a `fno-shot-pin-<pid>` temp dir that has been deleted.
+/// A live shot still has its dir, so existence is what keeps its pane.
+fn cwd_is_gone_shot_pin(cwd: &str) -> bool {
+    let path = std::path::Path::new(cwd);
+    !path.exists()
+        && path.components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .is_some_and(|name| name.starts_with("fno-shot-pin-"))
+        })
+}
+
 pub(super) fn prune_live_tabs(
     tabs: &[LiveTab],
     include_named: bool,
@@ -303,6 +322,20 @@ pub(super) fn prune_live_tabs(
         let open = open_tabs
             .get_mut(&(tab.session.as_str(), tab.squad_id))
             .expect("counted above");
+        if tab.shot_pin_gone && tab.pane_count > 0 {
+            out.closed_named.push(live_tab_label(tab));
+            if dry_run {
+                out.would_close += 1;
+                *open -= 1;
+            } else if close_live_tab(tab) {
+                out.closed += 1;
+                *open -= 1;
+            } else {
+                out.kept_unreachable += 1;
+                out.kept += 1;
+            }
+            continue;
+        }
         if *open < 2 {
             out.kept_last_in_squad += 1;
             out.kept += 1;
@@ -509,6 +542,7 @@ mod tests {
                 pristine: true,
                 used_shell_only: false,
                 orphaned: false,
+                shot_pin_gone: false,
                 release: None,
             },
             LiveTab {
@@ -521,6 +555,7 @@ mod tests {
                 pristine: false,
                 used_shell_only: false,
                 orphaned: false,
+                shot_pin_gone: false,
                 release: None,
             },
             LiveTab {
@@ -533,6 +568,7 @@ mod tests {
                 pristine: true,
                 used_shell_only: false,
                 orphaned: false,
+                shot_pin_gone: false,
                 release: None,
             },
         ];
@@ -551,6 +587,35 @@ mod tests {
         assert_eq!(outcome.kept_unreachable, 0);
         assert_eq!(outcome.kept_not_probed, 0);
     }
+    #[test]
+    fn shot_pin_residue_closes_even_as_the_last_tab_and_a_live_shot_stays() {
+        let gone = "/nonexistent-root/T/fno-shot-pin-4242";
+        assert!(cwd_is_gone_shot_pin(gone));
+        assert!(!cwd_is_gone_shot_pin("/nonexistent-root/T/other-dir"));
+        let live = std::env::temp_dir().join("fno-shot-pin-live-probe");
+        std::fs::create_dir_all(&live).unwrap();
+        assert!(!cwd_is_gone_shot_pin(live.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&live);
+
+        let tab = |gone: bool| LiveTab {
+            session: "main".into(),
+            squad_id: 7,
+            squad_name: None,
+            tab_id: 70,
+            tab_name: None,
+            pane_count: 1,
+            pristine: false,
+            used_shell_only: true,
+            orphaned: false,
+            shot_pin_gone: gone,
+            release: None,
+        };
+        let closed = prune_live_tabs(&[tab(true)], false, true, false);
+        assert_eq!((closed.would_close, closed.kept_last_in_squad), (1, 0));
+        let kept = prune_live_tabs(&[tab(false)], false, true, false);
+        assert_eq!((kept.would_close, kept.kept_last_in_squad), (0, 1));
+    }
+
     #[test]
     fn workspace_prune_never_folds_a_workspace_only_tab() {
         // The tab arm folds SURPLUS pristine tabs. A squad's only tab is not
@@ -671,6 +736,7 @@ mod tests {
                 pristine: false,
                 used_shell_only: false,
                 orphaned: false,
+                shot_pin_gone: false,
                 release: None,
             },
         ];
