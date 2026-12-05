@@ -1009,11 +1009,11 @@ pub fn apply_with_timeout(
 ) -> Result<PatchReceipt, PatchRefusal> {
     const ATTEMPTS: usize = 3;
     for attempt in 0..ATTEMPTS {
-        let version =
-            graph_store::base_version(graph).map_err(|e| PatchRefusal::error(e.to_string()))?;
-        let rows = graph_store::read_rows(graph)
+        // One read transaction returns the stamp and the rows, so the plan and
+        // its pre-image come from the same instant.
+        let (version, snapshot) = graph_store::read_snapshot(graph)
             .map_err(|e| PatchRefusal::error(format!("graph read failed: {e}")))?;
-        let planned = plan(rows, req)?;
+        let planned = plan(snapshot.rows.clone(), req)?;
         if planned.changes.is_empty() {
             return Ok(PatchReceipt {
                 node: planned.node_id,
@@ -1026,16 +1026,29 @@ pub fn apply_with_timeout(
                 unchanged: true,
             });
         }
-        match graph_store::locked_mutate(
-            graph,
-            MutateInput {
-                entries: planned.working,
-                canonical_path: None,
-                base_version: version,
-                plan_rungs: Some(planned.rungs),
-            },
-            lock_timeout,
-        ) {
+        // The first attempt keeps the whole-graph version check, so an
+        // uncontended patch lands as the goldens pin it. Only a retry after a
+        // conflict publishes over its snapshot, and not a parent or type
+        // change: its cycle and epic-depth checks read rows the write does
+        // not touch.
+        let reads_other_rows = attempt == 0
+            || super::update_cli::reparents_or_retypes(
+                &snapshot.rows,
+                &planned.working,
+                &planned.node_id,
+            );
+        let input = MutateInput {
+            entries: planned.working,
+            canonical_path: None,
+            base_version: version,
+            plan_rungs: Some(planned.rungs),
+        };
+        let published = if reads_other_rows {
+            graph_store::locked_mutate(graph, input, lock_timeout)
+        } else {
+            graph_store::locked_mutate_snapshot(graph, input, snapshot, lock_timeout)
+        };
+        match published {
             Ok(outcome) => {
                 // The receipt comes from the READBACK, never the intent: the
                 // store's own recompute had the last word on status.
