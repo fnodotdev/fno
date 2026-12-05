@@ -370,10 +370,18 @@ pub(crate) fn session_node_pr_repo(cwd: &Path, pr: u64) -> Option<String> {
     pr_repo_from_rows(&rows, pr)
 }
 
+/// A repo that took its last PR before the cutover (the `bllshttng/` owner
+/// and the archive its numbers moved to). Its numbers collide with live PRs,
+/// so a row naming one never pins a read away from the ambient origin.
+fn is_retired_repo(slug: &str) -> bool {
+    let slug = slug.to_lowercase();
+    slug.starts_with("bllshttng/") || slug == "fnodotdev/fno-workshop"
+}
+
 /// The pure half of [`session_node_pr_repo`]: the url slug of the numbered
 /// row naming `pr`. One distinct located slug answers; none, or two rows
 /// naming one number in two repos, keeps the ambient origin rather than
-/// guess.
+/// guess. A retired repo's row never counts.
 pub(super) fn pr_repo_from_rows(
     rows: &[(i64, Option<&str>, bool, Option<&str>)],
     pr: u64,
@@ -382,6 +390,7 @@ pub(super) fn pr_repo_from_rows(
         .iter()
         .filter(|(number, ..)| *number > 0 && *number as u64 == pr)
         .filter_map(|(.., url)| repo_slug_from_row_url(*url))
+        .filter(|slug| !is_retired_repo(slug))
         .collect();
     slugs.sort();
     slugs.dedup();
