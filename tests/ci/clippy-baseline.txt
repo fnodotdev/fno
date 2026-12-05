@@ -6820,7 +6820,7 @@ crates/fno-agent/src/runtime/gc_sweep.rs	clippy::let_underscore_must_use	let _ =
 crates/fno-agent/src/runtime/gc_sweep.rs	clippy::let_underscore_must_use	let _ = file.unlock();
 crates/fno-agent/src/runtime/gc_sweep.rs	clippy::let_underscore_must_use	let _ = lock.unlock();
 crates/fno-agent/src/runtime/gc_sweep.rs	clippy::let_underscore_must_use	let _ = write_reap_receipt(home, &receipt);
-crates/fno-agent/src/runtime/gc_sweep.rs	clippy::too_many_lines	pub fn read_graph_entries(home: &AgentsHome) -> Option<GraphRead> {
+crates/fno-agent/src/runtime/gc_sweep.rs	clippy::too_many_lines	fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
 crates/fno-agent/src/runtime/gc_sweep.rs	clippy::too_many_lines	pub(crate) fn commit_retirements(
 crates/fno-agent/src/runtime/gc_sweep.rs	clippy::too_many_lines	pub(crate) fn run_with_release(
 crates/fno-agent/src/runtime/gc_verify.rs	clippy::indexing_slicing	&& report.problems[0].reason.contains("0 on another contract"),

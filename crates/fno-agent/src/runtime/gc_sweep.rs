@@ -35,6 +35,8 @@ use serde_json::{json, Value};
 
 pub(crate) use crate::additional_prs::{PrStamp, PrState};
 use crate::events::EventEmitter;
+#[path = "graph_snapshot.rs"]
+pub(crate) mod graph_snapshot;
 use crate::gc::{
     gc_decide, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason, TreeAction,
 };
@@ -547,16 +549,42 @@ pub(crate) fn graph_path(home: &AgentsHome) -> PathBuf {
 /// from the SQLite archive the import actually maintains, not from a legacy
 /// JSON file that no longer exists.
 pub(crate) fn read_graph_rows(home: &AgentsHome) -> Option<Vec<Value>> {
+    static ROWS: graph_snapshot::Snapshot<Vec<Value>> = graph_snapshot::Snapshot::new();
+    ROWS.get_or_read(snapshot_token(home), || read_graph_rows_uncached(home))
+        .ok()
+}
+
+/// The change token every daemon arm shares: the working graph plus the
+/// archive spellings `archive_rows` folds in.
+fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
+    let state_root = home.root().parent().unwrap_or(home.root());
+    let mut extra = Vec::new();
+    for name in ["graph-archive.db", "graph-archive.json"] {
+        extra.push(crate::graph_store::archive_file_path(state_root, name));
+        extra.push(state_root.join(name));
+    }
+    graph_snapshot::token(&graph_path(home), &extra)
+}
+
+fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
     let store = crate::backlog::api::Store::new(&graph_path(home));
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = crate::backlog::api::rows(&store).ok()?;
+    let mut entries = crate::backlog::api::rows(&store).map_err(|_| ())?;
     entries.extend(crate::graph_store::archive_rows(state_root));
-    Some(entries)
+    Ok(entries)
 }
 
 /// Read the working graph plus the archive and build the reverse-join index
 /// and the open-do map.
 pub fn read_graph_entries(home: &AgentsHome) -> Option<GraphRead> {
+    static READ: graph_snapshot::Snapshot<GraphRead> = graph_snapshot::Snapshot::new();
+    READ.get_or_read(snapshot_token(home), || {
+        read_graph_entries_uncached(home).ok_or(())
+    })
+    .ok()
+}
+
+fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let entries = read_graph_rows(home)?;
     let index = graph_store::sessions_index(&entries);
     let work_index = graph_store::work_index(&entries);
