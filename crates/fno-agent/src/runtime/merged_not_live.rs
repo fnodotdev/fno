@@ -131,11 +131,14 @@ fn pass(cwd: &Path, now: i64) -> (u64, Option<&'static str>) {
     if drift.status.as_deref() != Some("stale") {
         return (0, Some("fresh"));
     }
-    let (Some(source), Some(store)) = (drift.source_rev.clone(), Store::from_env()) else {
+    let (Some(deployed), Some(store)) = (drift.binary_rev.clone(), Store::from_env()) else {
         return (0, Some("no_store"));
     };
     let cond = signal::condition(MERGED_NOT_LIVE, cwd);
-    let key = format!("merged-not-live:{source}");
+    // Keyed on the deployed rev: a merge moves the source rev and would
+    // restart the grace, so a fleet merging faster than one cycle never
+    // reached the install.
+    let key = format!("merged-not-live:{deployed}");
     let snap = store.read();
     let age = snap
         .opened(&key, FAILED)

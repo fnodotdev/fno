@@ -13,7 +13,7 @@ Every fleet problem is a condition: one row in a table, and one store that decid
 | `session-zombie` | `session-zombie:<row label>` | never, for one row | the row retires |
 | `node-stale-before-dispatch` | `node-stale-before-dispatch:<node>` | never, for one node | the node closes |
 | `ask-not-surfaced` | `ask-not-surfaced:<question id>` | never, for one state | the index holds the row, or the asker files it again complete |
-| `merged-not-live` | `merged-not-live:<source crates rev>` | never, for one rev; a failed install opens `install-failed` and retries after a publish cycle | the deployed build matches the source rev |
+| `merged-not-live` | `merged-not-live:<deployed crates rev>` | never, for one deployed rev (a merge moving the source rev does not restart the grace); a failed install opens `install-failed` and retries after a publish cycle | the deployed build matches the source rev |
 
 Each row also declares what detects it, the holds it respects, its owner, its severity, and its remedy. The table in the source is the full row.
 
