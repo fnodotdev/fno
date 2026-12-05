@@ -1251,6 +1251,49 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         String::from_utf8_lossy(&test_lane.stderr)
     );
 
+    // A lead's build:repro grant on this checkout admits cargo build with no
+    // declared why and still refuses cargo test.
+    let granted = fno_agent::claims::acquire(
+        fno_agent::test_run::REPRO_KEY,
+        &format!("worktree:{}", tree.display()),
+        fno_agent::claims::AcquireOpts {
+            ttl_ms: Some(600_000),
+            pid_unavailable: true,
+            reason: Some("repro".to_string()),
+            root: Some(root.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(granted, fno_agent::claims::AcquireOutcome::Acquired(_)),
+        "the repro grant must acquire"
+    );
+    let mut granted_build = Command::new(&shim_path).arg("build").spawn().unwrap();
+    wait_visible(granted_build.id(), "build");
+    let admitted = build_admit(&root, granted_build.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the granted build-admit");
+    assert!(
+        admitted.status.success(),
+        "a repro-granted checkout builds: {:?}",
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+    let still_refused = build_admit(&root, cargo_test_shim.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the granted test build-admit");
+    assert_eq!(
+        still_refused.status.code(),
+        Some(86),
+        "the repro grant never admits cargo test: {:?}",
+        String::from_utf8_lossy(&still_refused.stderr)
+    );
+    let _ = granted_build.kill();
+    let _ = granted_build.wait();
+
     // The journal: one refused row and one allowed row, keyed cargo build.
     // The store reader, never a raw file read: rows live behind the SQL
     // store at the path, not in plain bytes.

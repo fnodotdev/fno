@@ -124,6 +124,13 @@ fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
     !holds_test_priority(worktree)
 }
 
+/// Whether `worktree` holds the live `build:repro` grant a lead gives one
+/// checkout for a repro build.
+fn holds_repro_grant(worktree: &Path) -> bool {
+    let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    granted_lane(REPRO_KEY, None).is_some_and(|p| p.worktree == worktree)
+}
+
 /// Whether `worktree` holds the live `test:priority` grant a lead gives one
 /// checkout for local tests.
 fn holds_test_priority(worktree: &Path) -> bool {
@@ -253,7 +260,7 @@ fn refuses_frozen_build(worktree: &Path) -> bool {
 /// test` only: it grants tests, not builds. The declared why covers the shot build
 /// only: a declared check or clippy refuses like an undeclared one, and the
 /// refusal names the CI log read.
-const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check, clippy and test refuse here, before rustc starts. CI builds and tests the pushed head: commit, push with `fno do pr push`; read a failed CI job's logs with `gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/<id>/logs`. Only the shot build declares itself (mux shots, a bug repro): `FNO_BUILD_WHY=\"<why>\" cargo build` runs, journalled; check and clippy admit under no why.";
+const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check, clippy and test refuse here, before rustc starts. CI builds and tests the pushed head: commit, push with `fno do pr push`; read a failed CI job's logs with `gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/<id>/logs`. Only the shot build declares itself (mux shots, a bug repro): `FNO_BUILD_WHY=\"<why>\" cargo build` runs, journalled; check and clippy admit under no why. A lead can grant one checkout a repro build: fno agent claim acquire build:repro --holder worktree:<checkout> --ttl 30m -R \"<why>\"";
 
 /// The cargo subcommands the compile door refuses for an agent session, in
 /// the forms cargo --list advertises (`build, b`, `check, c`).
@@ -354,6 +361,14 @@ fn compile_verdict(cargo_pid: u32, worktree: &Path) -> CompileVerdict {
     // before rustc starts.
     if matches!(sub, "test" | "t") && holds_test_priority(worktree) {
         return CompileVerdict::Admit;
+    }
+    // A lead's repro grant admits the build alone, journalled like a
+    // declared one: test, check and clippy keep refusing.
+    if matches!(sub, "build" | "b") && holds_repro_grant(worktree) {
+        return CompileVerdict::Declared {
+            subcommand: sub,
+            why: "lead-granted repro build (build:repro)".to_string(),
+        };
     }
     match declared_build_why() {
         // The why admits the shot build only (D3323): check and clippy are
@@ -646,6 +661,12 @@ pub(crate) fn selects_direct_set(argv: &[String]) -> bool {
 /// worktree:<checkout> --ttl 30m --pid-unavailable -R "<why>"`.
 pub const PRIORITY_KEY: &str = "test:priority";
 
+/// The claim key naming the one checkout a lead lets run a repro build
+/// (D3323's bug-repro exception): set with `fno agent claim acquire
+/// build:repro --holder worktree:<checkout> --ttl 30m -R "<why>"`. It admits
+/// `cargo build` only; tests stay refused.
+pub const REPRO_KEY: &str = "build:repro";
+
 /// The priority lane a live `test:priority` claim names: that checkout's
 /// canonical worktree path, and the claim's expiry.
 #[derive(Clone, Debug, PartialEq)]
@@ -660,7 +681,13 @@ pub(crate) struct PriorityLane {
 /// its TTL is its liveness, and a claim with no TTL never names a lane. The
 /// holder path is canonicalized, with the raw path as fallback.
 fn priority_lane(root: Option<&Path>) -> Option<PriorityLane> {
-    let (state, rec) = crate::claims::status(PRIORITY_KEY, root);
+    granted_lane(PRIORITY_KEY, root)
+}
+
+/// The checkout a live claim on `key` names, under the rules of
+/// [`priority_lane`].
+fn granted_lane(key: &str, root: Option<&Path>) -> Option<PriorityLane> {
+    let (state, rec) = crate::claims::status(key, root);
     let rec = rec?;
     if !matches!(
         state,
