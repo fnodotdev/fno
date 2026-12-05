@@ -1379,6 +1379,20 @@ pub fn ack_turn(
     Ok(row)
 }
 
+/// The scan cursor's turn list: the only field the ack gate's open-id read
+/// uses, so the cursor's other fields (transcript, offset, head) are ignored.
+#[derive(serde::Deserialize)]
+struct TurnIdCursor {
+    #[serde(default)]
+    turns: Vec<TurnIdRow>,
+}
+
+/// One scan-cursor turn, reduced to the id the open-id read collects.
+#[derive(serde::Deserialize)]
+struct TurnIdRow {
+    turn_id: String,
+}
+
 /// The open (undispositioned) turn ids held in the scan cursor. A missing or
 /// unparseable scan file yields an empty set: the gate then refuses any id the
 /// ledger has not already acked, which is the honest reading of a session that
@@ -1388,20 +1402,10 @@ fn open_turn_ids(capture_dir: &Path, session: &str) -> Vec<String> {
     let Ok(raw) = std::fs::read_to_string(scan_path(capture_dir, session)) else {
         return Vec::new();
     };
-    let Ok(saved) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(cursor) = serde_json::from_str::<TurnIdCursor>(&raw) else {
         return Vec::new();
     };
-    saved
-        .get("turns")
-        .and_then(|v| v.as_array())
-        .map(|turns| {
-            turns
-                .iter()
-                .filter_map(|t| t.get("turn_id").and_then(|v| v.as_str()))
-                .map(|s| s.to_string())
-                .collect()
-        })
-        .unwrap_or_default()
+    cursor.turns.iter().map(|t| t.turn_id.clone()).collect()
 }
 
 /// Levenshtein edit distance, the metric the ack refusal ranks open turn ids
