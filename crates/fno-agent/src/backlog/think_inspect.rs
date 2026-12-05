@@ -972,8 +972,9 @@ fn configured_plans_path(repo: &Path) -> PathBuf {
 
 /// The decisions listing for one subject at `--state live`: the owner's read
 /// in decisions_cli, capped at the door's default limit.
-fn live_rows_for(subject: &str, rows: Vec<Value>, entries: &mut Option<Vec<Value>>) -> Vec<Value> {
-    let mut kept = crate::backlog::decisions_cli::live_rows_over(rows, entries, subject);
+fn live_rows_for(subject: &str, rows: Vec<Value>) -> Vec<Value> {
+    // Graph entries load lazily inside the listing, only when a row's expiry reads them.
+    let mut kept = crate::backlog::decisions_cli::live_rows_over(rows, &mut None, subject);
     kept.truncate(DECISIONS_DOOR_LIMIT);
     kept
 }
@@ -989,8 +990,7 @@ fn live_decisions(node_id: &str) -> Result<Vec<Value>, String> {
         Err(reason) if reason.starts_with("no decision store") => Vec::new(),
         Err(reason) => return Err(format!("cannot read the decision index: {reason}")),
     };
-    // Graph entries load lazily inside the listing, only when a row's expiry reads them.
-    Ok(live_rows_for(node_id, rows, &mut None))
+    Ok(live_rows_for(node_id, rows))
 }
 
 // ---------------------------------------------------------------------------
