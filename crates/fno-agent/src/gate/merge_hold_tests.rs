@@ -296,7 +296,7 @@ fn release_with_both_homes_set_lifts_the_plan_block_and_the_node_field() {
         &set_payload(fx.graph.display().to_string()),
     ))
     .unwrap();
-    assert_eq!(set["outcome"], "held", "{set}");
+    assert_eq!(set.pointer("/outcome"), Some(&json!("held")), "{set}");
     let node_hold = json!({
         "reason": "condition R",
         "release_when": "when W",
@@ -307,7 +307,7 @@ fn release_with_both_homes_set_lifts_the_plan_block_and_the_node_field() {
 
     let decisions = fx._dir.path().join("decisions.jsonl");
     let r = release_with_decisions(&fx.graph, "d-any", &decisions);
-    assert_eq!(r["outcome"], "released", "{r}");
+    assert_eq!(r.pointer("/outcome"), Some(&json!("released")), "{r}");
     assert_eq!(r.pointer("/hold/still_held_by"), Some(&Value::Null), "{r}");
     let entry = hold_entry(&fx);
     assert_eq!(entry.pointer("/dispatch_hold"), None);
