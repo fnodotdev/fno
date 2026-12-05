@@ -943,7 +943,7 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
                 eprintln!("mail-threads: only --format json is supported");
                 return 2;
             }
-            let bounds = match ReadBounds::parse(&args[2..]) {
+            let bounds = match ReadBounds::parse(args.get(2..).unwrap_or_default()) {
                 Ok(bounds) => bounds,
                 Err(e) => {
                     eprintln!("mail-threads: {}", e.0);
@@ -2187,17 +2187,24 @@ mod tests {
         let bounds = ReadBounds::parse(&[]).unwrap();
         let mut bounded = projection.clone();
         bound_projection(&mut bounded, now, &bounds);
-        let threads = bounded["threads"].as_array().unwrap();
-        assert_eq!(threads.len(), 1, "the 30-day-old thread leaves the window");
-        assert_eq!(threads[0]["rows"].as_array().unwrap().len(), 50);
-        assert_eq!(threads[0]["rows"][49]["id"], "m119");
-        assert_eq!(threads[0]["rows_total"], 120);
-        assert_eq!(bounded["system"]["s-1"].as_array().unwrap().len(), 50);
-        assert_eq!(bounded["system_totals"]["s-1"], 60);
-        assert_eq!(bounded["participants"].as_array().unwrap().len(), 2);
+        let len = |v: &Value, at: &str| v.pointer(at).and_then(Value::as_array).map(Vec::len);
+        assert_eq!(
+            len(&bounded, "/threads"),
+            Some(1),
+            "the 30-day-old thread leaves the window"
+        );
+        assert_eq!(len(&bounded, "/threads/0/rows"), Some(50));
+        assert_eq!(
+            bounded.pointer("/threads/0/rows/49/id"),
+            Some(&json!("m119"))
+        );
+        assert_eq!(bounded.pointer("/threads/0/rows_total"), Some(&json!(120)));
+        assert_eq!(len(&bounded, "/system/s-1"), Some(50));
+        assert_eq!(bounded.pointer("/system_totals/s-1"), Some(&json!(60)));
+        assert_eq!(len(&bounded, "/participants"), Some(2));
 
         let whole = one_thread(&projection, "new").unwrap();
-        assert_eq!(whole["threads"][0]["rows"].as_array().unwrap().len(), 120);
+        assert_eq!(len(&whole, "/threads/0/rows"), Some(120));
         assert!(one_thread(&projection, "ghost").is_none());
         assert!(ReadBounds::parse(&["--rows".into()]).is_err());
     }

@@ -2008,16 +2008,18 @@ fn kick_history(b: &mut MessagesBoard, tx: &MessagesTx) {
         return;
     }
     let cut = b
-        .projection()
-        .and_then(|p| {
-            p.get("threads")?
-                .as_array()?
-                .iter()
-                .find(|t| text_of(t, "chat_id") == id)
-        })
+        .threads()
+        .iter()
+        .find(|t| text_of(t, "chat_id") == id)
         .is_some_and(|t| {
-            let held = t.get("rows").and_then(Value::as_array).map_or(0, Vec::len);
-            t.get("rows_total").and_then(Value::as_u64).unwrap_or(0) as usize > held
+            let held = t
+                .pointer("/rows")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            t.pointer("/rows_total")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize
+                > held
         });
     if !cut {
         return;

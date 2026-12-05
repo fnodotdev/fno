@@ -450,7 +450,7 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &Tx) {
         let mut result =
             match crate::messages_model::cached_within(std::time::Duration::from_secs(30)) {
                 Some(shared) => Ok(serde_json::json!({
-                    "announcements": shared.get("announcements").cloned().unwrap_or_default(),
+                    "announcements": shared.pointer("/announcements").cloned().unwrap_or_default(),
                 })),
                 None => crate::messages_model::gather().await.inspect(|v| {
                     crate::messages_model::remember(&std::sync::Arc::new(v.clone()));
