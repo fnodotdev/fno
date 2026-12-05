@@ -1266,6 +1266,7 @@ pub(crate) fn session_start_bytes_line(preamble_line: &str) -> Option<String> {
 mod tests {
     use super::canonical_repo_root;
     use super::git_checkout_identity;
+    use crate::process_admission::{OutputBounded, LOCAL_SECS};
     use std::path::PathBuf;
 
     /// The preamble collector's foreign-checkout refusal builds on one

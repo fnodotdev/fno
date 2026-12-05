@@ -15444,3 +15444,6 @@ crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(terr
 crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert!(territory.holds_row(&entries[4]));
 crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert_eq!(asks[1].id, "q-none");
 crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert_eq!(entries[0]["id"], json!("x-1"));
+crates/fno-agent/src/backlog/note_public.rs	clippy::let_underscore_must_use	let _ = tx.send(cmd.output_bounded(LOCAL_SECS));
+crates/fno-agent/src/gate/pr_watch/install.rs	clippy::indexing_slicing	.args(&argv[1..])
+crates/fno-agent/src/gate/pr_watch/install.rs	clippy::indexing_slicing	let Ok(output) = Command::new(argv[0])
