@@ -398,6 +398,23 @@ fn usage_error(usage: &str, message: &str) -> i32 {
     2
 }
 
+/// The schema table is baked into the binary at build time, so a checkout
+/// whose source file differs from it would be rendered from the revision this
+/// binary was built from. Every copy this command writes would then carry the
+/// wrong bytes and look correct. Refuse and name the rebuild instead.
+///
+/// A path with no schema file is not a checkout, so it gets no verdict: the
+/// installed binary running outside the source tree keeps rendering its own
+/// table exactly as before.
+fn embedded_schema_is_stale(root: &Path) -> Option<PathBuf> {
+    let source = root.join("crates/fno/config_schema.json");
+    let on_disk = std::fs::read_to_string(&source).ok()?;
+    // A checkout materialized with the other line-ending convention holds the
+    // same schema, so the question is whether the text differs, not the bytes.
+    let differs = on_disk.replace("\r\n", "\n") != TABLE.replace("\r\n", "\n");
+    differs.then_some(source)
+}
+
 /// Git toplevel of the cwd (the repo the docs belong to), else the cwd.
 fn repo_root() -> PathBuf {
     let out = std::process::Command::new("git")
@@ -455,6 +472,14 @@ pub fn run(rest: &[String]) -> i32 {
         eprintln!("error: pick at most one of --json-schema / --markdown / --wizard-plan / --toml");
         return 2;
     }
+    let root = repo_root();
+    if let Some(source) = embedded_schema_is_stale(&root) {
+        eprintln!(
+            "error: {} differs from the schema compiled into this fno build, so this run would render the revision the binary was built from. Rebuild, then run it from that build: cd crates/fno && cargo build --bin fno",
+            source.display()
+        );
+        return 2;
+    }
     let table = table();
     if json_schema {
         println!("{}", render_json_schema(&table));
@@ -467,7 +492,6 @@ pub fn run(rest: &[String]) -> i32 {
         );
         return 0;
     }
-    let root = repo_root();
     let (rendered, targets, regen) = if toml {
         (
             render_example_toml(&table),
@@ -646,5 +670,57 @@ mod setting_spec_tests {
             .find(|s| s.key == "mux.restore.policy")
             .expect("the policy page");
         assert_eq!(policy.choices.len(), 4, "hold, idle, resume, unset");
+    }
+}
+
+#[cfg(test)]
+mod embedded_staleness_tests {
+    use super::*;
+
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// A directory laid out as a checkout, holding `body` at the schema path.
+    /// `None` leaves the file absent.
+    fn checkout(body: Option<&str>) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fno-schema-stale-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = dir.join("crates/fno/config_schema.json");
+        std::fs::create_dir_all(source.parent().expect("the crate dir")).unwrap();
+        if let Some(body) = body {
+            std::fs::write(&source, body).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_checkout_whose_schema_differs_from_the_build_is_refused() {
+        // The table is baked in at build time, so a checkout holding different
+        // bytes would render the revision this binary was built from and write
+        // those bytes over the copy. Refuse instead.
+        let dir = checkout(Some("{\"json_schema\":{}}\n"));
+        let hit = embedded_schema_is_stale(&dir).expect("a differing schema refuses");
+        assert!(hit.ends_with("crates/fno/config_schema.json"), "{hit:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The bytes this build carries: nothing to refuse.
+        let dir = checkout(Some(TABLE));
+        assert!(embedded_schema_is_stale(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The same schema under the other line-ending convention. A checkout
+        // materialized that way holds the same table, so it must not refuse.
+        let crlf = TABLE.replace('\n', "\r\n");
+        let dir = checkout(Some(&crlf));
+        assert!(embedded_schema_is_stale(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Not a checkout: no source file, so no verdict either way.
+        let dir = checkout(None);
+        assert!(embedded_schema_is_stale(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
