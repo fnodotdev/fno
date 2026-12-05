@@ -290,8 +290,14 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
 /// tail all read `None`: the hold must never be older news than the worker.
 /// The verdict scan is the provider-cap sweep's own, so quiet recovery and
 /// the lane readout cannot disagree on what "capped" means. A naive stamp
-/// no zone resolves holds one window from the error's stamp.
-fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> {
+/// no zone resolves holds one window from the error's stamp. `zone` is read
+/// only once a capped excerpt exists, so a healthy tail never touches config.
+fn quota_reset_ahead(
+    path: Option<&Path>,
+    codex: bool,
+    now: i64,
+    zone: impl FnOnce() -> Option<String>,
+) -> Option<i64> {
     let path = path?;
     // The window-miss unknown pairs with a None excerpt, so dropping the
     // third field reads the same not-blocked answer.
@@ -301,13 +307,30 @@ fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> 
         crate::provider_cap::capped_tail(path)
     };
     let excerpt = excerpt?;
-    let reset =
-        crate::provider_cap::reset_epoch_from_excerpt(&excerpt, None, now).or_else(|| {
+    let zone = zone();
+    let reset = crate::provider_cap::reset_epoch_from_excerpt(&excerpt, zone.as_deref(), now)
+        .or_else(|| {
             ts.as_deref()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp() + QUOTA_UNKNOWN_RESET_HOLD_S)
         })?;
     (reset > now).then_some(reset)
+}
+
+/// The zone this worker's vendor writes naive reset stamps in: the same
+/// account-then-record-then-vendor chain the provider-cap snapshot walks,
+/// keyed by the lane the row's model and account name.
+fn entry_reset_zone(entry: &RegistryEntry) -> Option<String> {
+    let provider = match entry.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => crate::provider_cap::provider_from_model(model),
+        None => entry.provider.clone().unwrap_or_else(|| "unknown".into()),
+    };
+    let account = entry
+        .account_record_id
+        .as_deref()
+        .or(entry.launch_account.as_deref())
+        .unwrap_or("unknown");
+    crate::provider_cap::reset_zone_for(Path::new(&entry.cwd), &provider, account)
 }
 
 /// The newest `help_route` row per emitting session, folded from the
@@ -1162,7 +1185,12 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // lane reading carries the block instead.
             let quota_reading =
                 if matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help) {
-                    quota_reset_ahead(path.as_deref(), entry.harness_kind() == Harness::Codex, now)
+                    quota_reset_ahead(
+                        path.as_deref(),
+                        entry.harness_kind() == Harness::Codex,
+                        now,
+                        || entry_reset_zone(entry),
+                    )
                 } else {
                     None
                 };

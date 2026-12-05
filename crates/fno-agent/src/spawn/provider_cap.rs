@@ -136,6 +136,34 @@ fn built_in_reset_zone(provider: &str) -> Option<&'static str> {
     (provider == "zai").then_some("Asia/Shanghai")
 }
 
+/// The zone a lane's naive vendor reset stamps are written in: the account's
+/// own setting, then the config record zones (by account, then provider),
+/// then the vendor's built-in zone.
+fn lane_reset_zone(
+    account_zones: &BTreeMap<String, String>,
+    record_zones: &BTreeMap<String, String>,
+    provider: &str,
+    account: &str,
+) -> Option<String> {
+    account_zones
+        .get(account)
+        .or_else(|| record_zones.get(account))
+        .or_else(|| record_zones.get(provider))
+        .cloned()
+        .or_else(|| built_in_reset_zone(provider).map(String::from))
+}
+
+/// [`lane_reset_zone`] resolved from the settings and records on disk, for a
+/// caller holding one session's provider and account rather than a scan.
+pub(crate) fn reset_zone_for(cwd: &Path, provider: &str, account: &str) -> Option<String> {
+    lane_reset_zone(
+        &account_reset_timezones(&settings_candidates(cwd)),
+        &record_reset_timezones(cwd),
+        provider,
+        account,
+    )
+}
+
 /// The id a claude row's transcript is asked for and looked up by. The bridge
 /// request and the member lookup must read this one answer: a spawned
 /// worker's full id lives in `harness_session_id`, so a request that skipped
@@ -792,12 +820,7 @@ pub fn snapshot_with(
         let capped: Vec<&CapMember> = members.iter().filter(|m| m.capped).collect();
         // Zone for the lane's vendor stamps: the account key first, then the
         // record id / route-provider keys the config record table adds.
-        let lane_tz = timezones
-            .get(&account)
-            .cloned()
-            .or_else(|| scan.record_zones.get(&account).cloned())
-            .or_else(|| scan.record_zones.get(&provider).cloned())
-            .or_else(|| built_in_reset_zone(&provider).map(String::from));
+        let lane_tz = lane_reset_zone(&timezones, &scan.record_zones, &provider, &account);
         let reset_raw = health_reset_at(&scan.runtime_state, &account).or_else(|| {
             // No health lock: the newest stamp among the capped members is
             // the lane's reset. An undated clock stamp resolves against the
