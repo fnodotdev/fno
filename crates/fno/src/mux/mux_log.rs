@@ -104,6 +104,14 @@ pub fn server_init(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The server log as a child's stderr, for a child that must outlive the
+/// server and so cannot hold the stderr pipe. None before `server_init`.
+pub(crate) fn server_log_stdio() -> Option<std::process::Stdio> {
+    open_capped(SERVER.get()?)
+        .ok()
+        .map(std::process::Stdio::from)
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

@@ -1187,7 +1187,12 @@ fn keeper_command(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    // stderr inherits: a keeper startup failure reaches the server's log.
+    // A keeper outlives this server, so it gets the log file itself: the
+    // stderr pipe dies with the server and would fail the keeper's next write.
+    // Without a server log (unit tests) stderr inherits.
+    if let Some(log) = crate::mux_log::server_log_stdio() {
+        cmd.stderr(log);
+    }
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
     // In-process unit tests reach this builder directly (Core::run_pane):
