@@ -44,3 +44,22 @@ fn a_passthrough_flag_keeps_its_own_value() {
         ["--strict-mcp-config"]
     );
 }
+
+#[test]
+fn a_configured_mcp_config_widens_the_blank_slate_and_a_passthrough_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
+    std::fs::write(
+        dir.path().join(".fno/config.toml"),
+        "[agents.claude]\nmcp_config = [\"/m/a.json\", \"/m/b.json\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        mcp_config_tokens(&[], dir.path()),
+        ["--mcp-config", "/m/a.json", "--mcp-config", "/m/b.json"]
+    );
+    let pass = vec!["--mcp-config".to_string(), "/mine.json".to_string()];
+    assert!(mcp_config_tokens(&pass, dir.path()).is_empty());
+    let empty = tempfile::tempdir().unwrap();
+    assert!(mcp_config_tokens(&[], empty.path()).is_empty());
+}

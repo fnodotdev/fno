@@ -1025,6 +1025,34 @@ pub(crate) fn blank_slate_tokens(
     out
 }
 
+/// The MCP servers a user widens the blank slate with: `agents.claude.mcp_config`,
+/// one path or a list, each passed as `--mcp-config <path>` beside
+/// `--strict-mcp-config`. Unset adds nothing, so the default worker keeps no
+/// MCP servers. A passthrough that already names `--mcp-config` wins.
+pub(crate) fn mcp_config_tokens(passthrough: &[String], cwd: &std::path::Path) -> Vec<String> {
+    if passthrough.iter().any(|t| t == "--mcp-config") {
+        return Vec::new();
+    }
+    let Some(value) =
+        crate::agents_config::config_value_deep(cwd, &["agents", "claude", "mcp_config"])
+    else {
+        return Vec::new();
+    };
+    let paths: Vec<String> = match value {
+        toml::Value::String(p) => vec![p],
+        toml::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    paths
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .flat_map(|p| ["--mcp-config".to_string(), p])
+        .collect()
+}
+
 /// Auto memory reads the user's files, so a worker runs without it.
 pub(crate) const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
@@ -1775,7 +1803,8 @@ pub fn bg_create(
         effort,
         flags,
     );
-    let blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    blank.extend(mcp_config_tokens(&argv, cwd));
     argv.splice(4..4, blank);
     // The serving `claude --bg` session is forked by the claude daemon with
     // the DAEMON's own env, so the env scrub below never reaches it. An
@@ -3217,7 +3246,8 @@ pub fn dispatch_claude_headless(
     flags.push_onto(&mut argv);
     let sandboxed = crate::sandbox_launch::armed();
     if !sandboxed {
-        let blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        blank.extend(mcp_config_tokens(&argv, cwd));
         argv.splice(2..2, blank);
     }
     if !use_stdin {
