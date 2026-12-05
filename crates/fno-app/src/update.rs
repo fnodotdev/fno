@@ -109,19 +109,19 @@ fn running_bundle() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// `Command::output` without the bare call the clippy gate bans: the child
-/// gets no stdin, and both pipes are read to the end.
+/// `Command::output` under a wall-clock budget: the child gets no stdin, both
+/// pipes drain on a reader thread, and a child past the budget is killed with
+/// its process group. The longest caller is curl at `--max-time 300`, so the
+/// budget sits just above it.
 trait Capture {
     fn capture(&mut self) -> std::io::Result<std::process::Output>;
 }
 
+const CAPTURE_SECS: u64 = 330;
+
 impl Capture for Command {
     fn capture(&mut self) -> std::io::Result<std::process::Output> {
-        self.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?
-            .wait_with_output()
+        fno::sessions::process_admission::output_bounded(self, CAPTURE_SECS)
     }
 }
 
