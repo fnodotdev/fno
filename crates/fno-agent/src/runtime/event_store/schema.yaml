@@ -4838,11 +4838,11 @@ event_types:
       properties:
         guard:
           type: string
-          description: "Guard name: graph-write-protect, worktree-write-protect, generated-write-guard, join-partition-write-guard, plan-location-guard, git-protection, or bg-process-guard."
+          description: "Guard name: graph-write-protect, worktree-write-protect, generated-write-guard, join-partition-write-guard, plan-location-guard, git-protection, bg-process-guard, or worktree-relocation-allow."
         decision:
           type: string
-          enum: [allow, block, nudge, override]
-          description: "One vocabulary across languages: a refusal is 'block' whether the guard's own output says block (bash) or deny (python permissionDecision). 'nudge' is an allow that carried a guard note. 'override' is a call that ran after its guard returned ask, so the person approved it."
+          enum: [allow, block, nudge, ask, override]
+          description: "One vocabulary across languages: a refusal is 'block' whether the guard's own output says block (bash) or deny (python permissionDecision). 'nudge' is an allow that carried a guard note. 'ask' is a call the guard handed to the person to approve. 'override' is a call that ran after its guard returned ask, so the person approved it."
         tool:
           type: string
           description: "Tool name from the payload; 'unknown' when the guard approved before parsing."
