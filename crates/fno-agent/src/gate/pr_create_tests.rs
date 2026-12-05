@@ -220,6 +220,10 @@ fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
     .unwrap();
     assert_eq!(a.base, "release/9");
     assert_eq!(a.not_duplicates, vec![7, 8]);
+    // No --title: the HEAD commit subject stands in.
+    let cwd = dir.path().to_str().unwrap();
+    let defaulted = parse_args(&args(&["--body-file", "b", "--cwd", cwd])).unwrap();
+    assert_eq!(defaulted.title, "change");
     assert_eq!(crate::pr_body_check::base_ref("release/9"), "release/9");
     assert_eq!(crate::pr_body_check::base_ref("main"), "origin/main");
     // The owners gate shares this file's exit-code contract, so its

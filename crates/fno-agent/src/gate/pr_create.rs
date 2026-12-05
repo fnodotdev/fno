@@ -41,7 +41,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Open-PR pages read before the scan gives up expanding (a warning names the
 /// bound); 100 rows per page.
 const MAX_PAGES: usize = 3;
-const USAGE: &str = "usage: fno do pr create --title <t> --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only --title <t> [--base <branch>]";
+const USAGE: &str = "usage: fno do pr create [--title <t>] --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only [--title <t>] [--base <branch>]";
 
 #[derive(Debug)]
 struct Args {
@@ -113,7 +113,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
     if a.title.is_empty() {
-        return Err(format!("--title is required\n{USAGE}"));
+        a.title = git(&a.cwd, &["log", "-1", "--format=%s", &a.head]).unwrap_or_default();
+    }
+    if a.title.is_empty() {
+        return Err(format!(
+            "--title is required (no HEAD commit subject to default from)\n{USAGE}"
+        ));
     }
     if !a.check_only && a.body_file.is_empty() {
         return Err(format!("--body-file is required\n{USAGE}"));
