@@ -215,6 +215,9 @@ fn parse_proc_stat_ticks(text: &str) -> Option<CpuTicks> {
     let f: Vec<u64> = row
         .split_whitespace()
         .skip(1)
+        // guest and guest_nice (fields 9 and 10) already sit inside user
+        // and nice, so summing them would count that time twice.
+        .take(8)
         .map(|v| v.parse().ok())
         .collect::<Option<_>>()?;
     let idle = f.get(3)? + f.get(4).copied().unwrap_or(0);
