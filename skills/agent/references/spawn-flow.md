@@ -37,9 +37,7 @@ see below):
   the per-provider capability truth. Quotes protect a trailing word that is
   ambiguously a provider. (megawalk drivers like `hermes`/`openclaw` are a
   different axis, not `spawn` providers.)
-- **`drive`** (alias `interactive`, optional): route codex/agy to a drivable
-  `--as pane` session instead of an autonomous `spawn`. No-op for claude. "drive it"
-  / "interactive" map here.
+- **`drive`** (alias `interactive`, optional): route codex/agy to a drivable `--as pane` session instead of an autonomous `spawn`. No-op for claude. "drive it" / "interactive" map here.
 - **`as <name>`** (optional): explicit agent name. Default is derived
   (`<command>-<node-id>-<slug>` / `<command>-<slug>`). "call it X" / "name it X" map here.
 - **`merge`** (optional): do NOT inject the no-merge intent. Default injects it
