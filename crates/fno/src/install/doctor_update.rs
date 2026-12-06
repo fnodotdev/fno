@@ -3098,8 +3098,17 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let code = if failed.is_empty() {
         let installed_fields: Vec<(&str, String)> = {
             let mut f: Vec<(&str, String)> = Vec::new();
-            if let Some(r) = &rev {
-                f.push(("new_rev", r.clone()));
+            // The journal row and the `installed` mail name the build the
+            // binaries self-report: the crates rev, which trails HEAD past a
+            // docs-only commit. The marker stays on HEAD because every skew
+            // read compares it against HEAD.
+            let carried = if rust_outcome.is_some() {
+                rust_subtree_rev(&resolved).or_else(|| rev.clone())
+            } else {
+                rev.clone()
+            };
+            if let Some(r) = carried {
+                f.push(("new_rev", r));
             }
             if let Some(o) = &old_rev {
                 f.push(("old_rev", o.clone()));
