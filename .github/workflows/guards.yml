@@ -693,6 +693,13 @@ jobs:
         timeout-minutes: 5
         run: bash tests/ci/test_check_file_budget.sh
 
+      # The pre-push read of added crate:: paths against the crate root and of
+      # bare serde defaults against the type's Default.
+      - name: Crate-root and serde-default read selftest
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_check_crate_root_and_serde_default.sh
+
       # String-key JSON reads and Result<_, String> are shrink-only per
       # crate relative to the merge base (docs/rust-style.md R1 and R6).
       - name: String-key reads are shrink-only

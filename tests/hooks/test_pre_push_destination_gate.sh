@@ -223,7 +223,43 @@ else
     fail "case D5: expected exit 0 with check: clean, got rc=$rc out='$out'"
 fi
 
-# ---- Installer cases ----# Case 9: --check with no hook -> exit 1, names absent.
+# ---- rustc-read cases: a crate:: path the root never declares ----
+
+RS_REPO="$(new_repo h-rustc)"
+mkdir -p "$RS_REPO/scripts/ci" "$RS_REPO/crates/demo/src"
+cp "$REPO_ROOT/scripts/ci/check-crate-root-and-serde-default.sh" "$RS_REPO/scripts/ci/"
+printf '[package]\nname = "demo"\n' > "$RS_REPO/crates/demo/Cargo.toml"
+printf 'pub mod m;\n' > "$RS_REPO/crates/demo/src/lib.rs"
+cd "$RS_REPO"
+git add -A
+git -c user.email=t@t -c user.name=t commit -q -m base
+RS_BASE="$(git rev-parse HEAD)"
+printf 'use crate::missing::Thing;\n' > crates/demo/src/m.rs
+git add -A
+git -c user.email=t@t -c user.name=t commit -q -m "undeclared path"
+RS_BAD="$(git rev-parse HEAD)"
+
+# Case R1: the push adds an undeclared crate:: path -> blocked, names it.
+out="$(run_hook "refs/heads/rs $RS_BAD refs/heads/rs $RS_BASE
+")"; rc=$?
+if [[ $rc -eq 1 && "$out" == *"PUSH BLOCKED"* && "$out" == *"crate::missing"* ]]; then
+    pass "case R1: range adding an undeclared crate:: path -> exit 1, names it"
+else
+    fail "case R1: expected exit 1 naming crate::missing, got rc=$rc out='$out'"
+fi
+
+# Case R2: the remote tip is a commit this clone never fetched -> skipped,
+# never blocked on the check's own blind spot.
+out="$(run_hook "refs/heads/rs $RS_BAD refs/heads/rs 1111111111111111111111111111111111111111
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case R2: unreadable remote tip -> exit 0, not blocked"
+else
+    fail "case R2: expected exit 0 with no block, got rc=$rc out='$out'"
+fi
+
+# ---- Installer cases ----
+# Case 9: --check with no hook -> exit 1, names absent.
 R1="$(new_repo i-fresh)"
 SLOT="$(slot "$R1")"
 out="$(cd "$R1" && bash "$INSTALLER" --check 2>&1)"; rc=$?
