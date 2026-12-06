@@ -235,9 +235,10 @@ const VALUE_FLAGS: &[&str] = &[
     "--lines",
 ];
 
-/// The first all-digits tail token that is not a flag value, the positional
-/// PR operand.
-fn pr_operand(tail: &[String]) -> Option<u64> {
+/// The first positional tail token that names a PR: all digits, a GitHub
+/// pull URL, or `owner/repo#n`. A URL or slug spelling carries its repo, so
+/// the door never answers for the cwd repo's PR of the same number.
+fn pr_target(tail: &[String]) -> Option<(u64, Option<String>)> {
     let mut skip_value = false;
     for arg in tail {
         if skip_value {
@@ -249,10 +250,56 @@ fn pr_operand(tail: &[String]) -> Option<u64> {
             continue;
         }
         if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_digit()) {
-            return arg.parse().ok();
+            return arg.parse().ok().map(|n| (n, None));
+        }
+        if let Some(found) = qualified_pr(arg) {
+            return Some(found);
         }
     }
     None
+}
+
+/// `https://github.com/owner/repo/pull/N[/...]` or `owner/repo#N`.
+fn qualified_pr(arg: &str) -> Option<(u64, Option<String>)> {
+    let path = arg
+        .strip_prefix("https://github.com/")
+        .or_else(|| arg.strip_prefix("http://github.com/"));
+    let (slug, number) = match path {
+        Some(path) => {
+            let mut parts = path.split('/');
+            let (owner, repo, kind, n) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if kind != "pull" {
+                return None;
+            }
+            (format!("{owner}/{repo}"), n)
+        }
+        None => {
+            let (slug, n) = arg.split_once('#')?;
+            let (owner, repo) = slug.split_once('/')?;
+            if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+                return None;
+            }
+            (slug.to_string(), n)
+        }
+    };
+    let n = number.split(['?', '#']).next()?;
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((n.parse().ok()?, Some(slug)))
+}
+
+/// The positional PR number, repo spelling dropped.
+fn pr_operand(tail: &[String]) -> Option<u64> {
+    pr_target(tail).map(|(n, _)| n)
+}
+
+/// The repo a PR-reading op reads: the operand's own repo, else `--repo`.
+fn pr_repo(tail: &[String]) -> Option<String> {
+    pr_target(tail)
+        .and_then(|(_, repo)| repo)
+        .or_else(|| option_value(tail, "--repo"))
 }
 
 /// `--expect-head SHA` pins the read: the payload carries the sha the door
@@ -301,6 +348,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let mut payload = json!({
                 "op": "status-read",
                 "cwd": current_cwd_string(),
+                "repo": pr_repo(tail),
                 "pr": pr_operand(tail).unwrap_or(0),
                 "refresh": tail.iter().any(|a| a == "--refresh" || a == "--no-cache"),
                 "deadline_s": if tail.iter().any(|a| a == "--no-deadline") { 0 } else { 10 },
@@ -312,6 +360,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let mut payload = json!({
                 "op": "status-wait",
                 "cwd": current_cwd_string(),
+                "repo": pr_repo(tail),
                 "pr": pr_operand(tail).unwrap_or(0),
                 "until": option_value(tail, "--until")
                     .unwrap_or_else(|| "settled".to_string()),
@@ -382,6 +431,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let payload = json!({
                 "op": "status-logs",
                 "cwd": current_cwd_string(),
+                "repo": pr_repo(tail),
                 "pr": pr_operand(tail).unwrap_or(0),
                 "job": option_value(tail, "--job"),
                 "lines": option_value(tail, "--lines")

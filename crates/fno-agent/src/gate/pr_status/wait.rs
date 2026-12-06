@@ -404,8 +404,8 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
     // rows record for THIS pr, so a cross-repo additional_prs row pins its
     // own repo and a number no row names keeps the ambient origin (the
     // cutover shape: repo A checkout, repo B node).
-    let slug_override: Option<String> =
-        crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
+    let slug_override: Option<String> = super::cache::payload_repo(payload)
+        .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
     if until == "slot" {
         // The base ref resolves once; an unresolved one retries per tick.
         let pinned = slug_override

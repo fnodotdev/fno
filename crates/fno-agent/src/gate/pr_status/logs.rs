@@ -295,7 +295,8 @@ pub(crate) fn run_logs_door(payload: &Value) -> (i32, String, String) {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cwd = Path::new(cwd_str);
-    let Some(slug) = super::cache::git_slug(cwd) else {
+    let Some(slug) = super::cache::payload_repo(payload).or_else(|| super::cache::git_slug(cwd))
+    else {
         return (
             4,
             String::new(),
