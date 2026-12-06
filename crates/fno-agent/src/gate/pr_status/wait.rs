@@ -618,8 +618,14 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
-/// Whether every failed row is the ci-required aggregate itself: the row is
-/// keyed by its workflow file, not the job display name.
+/// The aggregate's job name, which is also its check-run name.
+const AGGREGATE_JOB: &str = "ci-required";
+
+/// Whether every failed row is the ci-required aggregate itself. The row
+/// matches by its workflow file or by its job name. The aggregate fails
+/// seconds after a hold label lands, and the runs listing can lag the
+/// check-runs listing then: the row's workflow falls back to its check-suite
+/// id, and the file test alone would read the hold as a real failure.
 fn hold_only_red(latest: &[Value]) -> bool {
     let failed: Vec<crate::pr_status::de::RowTail> = latest
         .iter()
@@ -628,10 +634,12 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .collect();
     !failed.is_empty()
         && failed.iter().all(|row| {
-            row.workflow
-                .as_deref()
-                .unwrap_or("")
-                .ends_with("/ci-required.yml")
+            row.name.as_deref() == Some(AGGREGATE_JOB)
+                || row
+                    .workflow
+                    .as_deref()
+                    .unwrap_or("")
+                    .ends_with("/ci-required.yml")
         })
 }
 
