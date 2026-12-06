@@ -2636,6 +2636,14 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         .map(PathBuf::from)
         .unwrap_or_default();
     let mut tailscale = crate::setup_attention_remote::CmdTailscale;
+    // The report's `done` lines travel as JSON to an agent host, and redaction is by key name, so only a person at the prompt gets a link that carries the token.
+    let bridge_token = if prompting {
+        crate::web_core::live_bridge(crate::proto::DEFAULT_SESSION)
+            .ok()
+            .map(|b| b.token)
+    } else {
+        None
+    };
     let out = crate::setup_attention_remote::step(
         rows,
         invites,
@@ -2644,6 +2652,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         &set_invites,
         &mut tailscale,
         &home,
+        bridge_token.as_deref(),
     );
     rep.done.extend(out.done);
     rep.skipped.extend(out.skipped);
