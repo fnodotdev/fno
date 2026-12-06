@@ -18,6 +18,7 @@
 //! a dead probe is not.
 
 use super::*;
+use crate::authorized_merge::step_timer::timed;
 use crate::authorized_merge::Probes;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status::reviews::{read_review_coverage, review_lane};
@@ -652,7 +653,7 @@ fn ordinary_verdict<P: Probes>(
     // A stock install with no review lane configured opts out of coverage
     // entirely. Checked FIRST so neither the head fetch nor the events read
     // runs for a PR nobody configured review for.
-    if !review_lane(cwd, pr, None) {
+    if !timed("coverage: review_lane", || review_lane(cwd, pr, None)) {
         return none(GateState::Covered, NO_LANE_NOTE);
     }
     // The head fetch is an instrument, and it can fail. A missing head is
@@ -669,7 +670,10 @@ fn ordinary_verdict<P: Probes>(
     // The valve, checked before the events read so an overridden PR skips
     // the recompute entirely. A label held but REFUSED (author-applied, or
     // an unreadable actor) keeps its refusal for the uncovered answer below.
-    let (override_valid, override_note, override_refusal) = override_valve(probes, cwd, pr);
+    let (override_valid, override_note, override_refusal) =
+        timed("coverage: override_valve", || {
+            override_valve(probes, cwd, pr)
+        });
     if override_valid {
         return (
             GateVerdict {
@@ -681,7 +685,9 @@ fn ordinary_verdict<P: Probes>(
             None,
         );
     }
-    let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
+    let inputs = timed("coverage: resolve_review_inputs", || {
+        resolve_review_inputs(cwd, None, None, None, None, None)
+    });
     // The configured code-review requirement, the same two arms the lane
     // floor resolves: an explicit `code-review` reviewer, or the self-review
     // floor on a lane-less install whose payload is code. The floor arm
@@ -695,8 +701,12 @@ fn ordinary_verdict<P: Probes>(
                 inputs.author_harness.as_deref(),
                 inputs.author_harness_pinned_none,
             )
-            && crate::pr_status::reviews::payload_is_code(cwd, pr, Some(&head)));
-    let row_value = read_review_coverage(cwd, pr, Some(&head), recompute, recompute);
+            && timed("coverage: payload_is_code", || {
+                crate::pr_status::reviews::payload_is_code(cwd, pr, Some(&head))
+            }));
+    let row_value = timed("coverage: read_review_coverage", || {
+        read_review_coverage(cwd, pr, Some(&head), recompute, recompute)
+    });
     let human_required = inputs.human_required;
     let human_owed = human_required && !coverage_has_human_approval(&row_value);
     let (covered, failed) =
@@ -715,18 +725,24 @@ fn ordinary_verdict<P: Probes>(
     // this point in the flow, not the facts payload from the head fetch:
     // the oracle re-asked the door here, so a miss at this point must
     // refuse even when the earlier read carried the ref.
-    let head_branch = crate::merge_gates::pr_base_head_refs(probes, cwd, pr)
-        .map(|(_, head_ref)| head_ref)
-        .unwrap_or_default();
+    let head_branch = timed("coverage: pr_base_head_refs", || {
+        crate::merge_gates::pr_base_head_refs(probes, cwd, pr)
+    })
+    .map(|(_, head_ref)| head_ref)
+    .unwrap_or_default();
     if covered && head_branch.is_empty() {
         return none(GateState::Unanswered, "pr head branch fetch failed");
     }
-    let events_text = review_journal_text(
-        &inputs.project_events,
-        &inputs.global_events,
-        &inputs.repo_slug,
-    );
-    let blockers = disposition_blockers(&events_text, &head_branch, &head);
+    let events_text = timed("coverage: review_journal_text", || {
+        review_journal_text(
+            &inputs.project_events,
+            &inputs.global_events,
+            &inputs.repo_slug,
+        )
+    });
+    let blockers = timed("coverage: disposition_blockers", || {
+        disposition_blockers(&events_text, &head_branch, &head)
+    });
     // Python's disposition refusal, rebuilt from the blocker rows: a
     // truncated chain keeps its own sentence and names the remainder; open
     // findings name their keys and teach the fix-delta remedy, and a
@@ -754,7 +770,9 @@ fn ordinary_verdict<P: Probes>(
     // carries its own sentence; otherwise the keys and the sentence stand or
     // fall as one), so one conjunct carries the trigger.
     if !disposition_named.is_empty() || !covered {
-        match read_reviews_payload(probes, cwd, pr) {
+        match timed("coverage: read_reviews_payload", || {
+            read_reviews_payload(probes, cwd, pr)
+        }) {
             Ok(rows) => reviews_payload = Some(rows),
             Err(why) => unread_note = format!("reviews read unavailable: {why}"),
         }
@@ -1035,7 +1053,9 @@ pub(crate) fn verdict<P: Probes>(probes: &P, cwd: &Path, pr: u64, recompute: boo
     // reads (an empty slug is NoLaw for the scoped probe, never a skip of
     // the standing one).
     let slug = git_origin_slug(cwd).unwrap_or_default();
-    let (waiver, authority_unknown) = operator_waiver(&fno_bin, cwd, &slug, pr as i64, &head, hard);
+    let (waiver, authority_unknown) = timed("coverage: operator_waiver", || {
+        operator_waiver(&fno_bin, cwd, &slug, pr as i64, &head, hard)
+    });
     if let Some(description) = waiver {
         // The live head is the pin: a waiver covers exactly the head its
         // subject names, so the merge still refuses a push that races it.
