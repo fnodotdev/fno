@@ -1770,6 +1770,11 @@ fn manifest_row_reason(
                 // was built from and overwrites the edit with stale bytes.
                 message.push_str(" This regen runs a compiled binary, which renders from the data baked into its own build: an installed one writes the previous revision's bytes over this file. Build this head, then run the regen from that build.");
             }
+            if let Some(workflow) = ci_regen_workflow(regen) {
+                message.push_str(&format!(
+                    " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow rebuilds that head and commits this file to the PR branch."
+                ));
+            }
             if script_regen_runs_fno(root, regen) {
                 message.push_str(
                     " That script renders with the `fno` on PATH. Build it from this checkout first (cargo build --manifest-path crates/fno/Cargo.toml) and put target/debug on PATH, or a lagging install writes the wrong bytes.",
@@ -1779,6 +1784,25 @@ fn manifest_row_reason(
         }
     }
     None
+}
+
+/// The CI workflow that regenerates a compiled-binary row on the PR branch, so
+/// a worker barred from cargo still lands the page. docs-regen.yml owns the
+/// doc rows, wire-regen.yml the TypeScript bindings.
+fn ci_regen_workflow(regen: &str) -> Option<&'static str> {
+    const DOCS: [&str; 4] = [
+        "HELP_ROUTING_BLESS",
+        "harness-matrix --write",
+        "loops table",
+        "fno config schema",
+    ];
+    if DOCS.iter().any(|needle| regen.contains(needle)) {
+        Some("docs-regen")
+    } else if regen.contains("gen-ts") {
+        Some("wire-regen")
+    } else {
+        None
+    }
 }
 
 /// A `bash <script>` regen reads as a plain script, yet its body may run
