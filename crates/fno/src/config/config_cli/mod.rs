@@ -657,6 +657,24 @@ pub fn merged_config(repo_root: &Path) -> Value {
     raw
 }
 
+/// The per-user layer alone: what `fno config set` without `--local` writes
+/// and reads back. A `FNO_CONFIG` pin is the only layer on both sides, so it
+/// answers with the merged read.
+pub fn global_layer(repo_root: &Path) -> Value {
+    if pinned() {
+        return merged_config(repo_root);
+    }
+    prefer_toml(vec![global_settings_path()])
+        .iter()
+        .filter(|path| path.is_file())
+        .find_map(|path| {
+            let mut raw = parse_config_file(path)?;
+            alias_legacy_keys(&mut raw);
+            Some(unwrap_config_dict(&raw))
+        })
+        .unwrap_or_else(|| Value::Object(Map::new()))
+}
+
 /// `resolve_source`: which file decided a dotted key, replaying the loader's
 /// merge. `(decider, overridden)`, `None` when no file sets the key.
 pub fn resolve_source(key: &str, repo_root: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
