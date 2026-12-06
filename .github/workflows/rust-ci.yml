@@ -856,7 +856,9 @@ jobs:
 
       - name: cargo audit (fno-app)
         working-directory: crates/fno-app
-        run: cargo audit
+        # Same RUSTSEC-2024-0449 ignore as the fno leg: fno-app's lock carries
+        # unsafe-libyaml through serde_yaml_ng.
+        run: cargo audit --ignore RUSTSEC-2024-0449
 
       - name: cargo audit (fno-mail)
         working-directory: crates/fno-mail
