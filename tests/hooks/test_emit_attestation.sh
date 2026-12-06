@@ -1052,6 +1052,38 @@ CR_RC=0
 [[ $CR_RC -eq 0 ]] && pass "caller-scope hold admits the cross-repo emit" \
   || fail "caller-scope hold emit failed (exit $CR_RC)"
 
+# CR-6: the disposition comment posts from the TARGET repo. The subcommand
+# resolves its repo and PR from its cwd, so a --repo-root emit that left it at
+# the caller's cwd commented on the wrong repo (or none).
+CR_POST_CWD="$TMP/cr-post-cwd.txt"
+CR_POST_FILE="$TMP/cr-post-file.txt"
+cat > "$TMP/fno-cr-post-stub" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "do" && "\${2:-}" == "review" && "\${3:-}" == "classify" ]]; then
+  echo '{"findings_blocking":0,"findings_nonblocking":0,"findings":[],"dispositions":[{"finding_key":"a:1:x","outcome":"declined","reason":"r"}]}'
+  exit 0
+fi
+if [[ "\${1:-}" == "do" && "\${2:-}" == "review" && "\${3:-}" == "post-dispositions" ]]; then
+  printf '%s\\n' "\$PWD" > "$CR_POST_CWD"
+  printf '%s\\n' "\$5" > "$CR_POST_FILE"
+  exit 0
+fi
+exec "$TMP/fno-cr-stub" "\$@"
+STUB
+chmod +x "$TMP/fno-cr-post-stub"
+echo '[]' > "$TMP/cr-findings.json"
+rm -f "$CR_POST_CWD" "$CR_POST_FILE"
+CR_RC=0
+(cd "$REPO" && env -u ANTHROPIC_MODEL -u ANTHROPIC_BASE_URL \
+  CASE_CLAIMS=held FNO="$TMP/fno-cr-post-stub" FNO_AGENT_BIN="$TMP/fno-cr-stub" \
+  bash "$EMITTER" code-review pass --repo-root "$TARGET" --findings-file ../cr-findings.json) >/dev/null 2>&1 || CR_RC=$?
+[[ "$(cat "$CR_POST_CWD" 2>/dev/null)" == "$(cd "$TARGET" && pwd -P)" ]] \
+  && pass "cross-repo emit posts dispositions from the TARGET repo" \
+  || fail "post-dispositions cwd: want $TARGET, got '$(cat "$CR_POST_CWD" 2>/dev/null)' (emit rc $CR_RC)"
+[[ "$(cat "$CR_POST_FILE" 2>/dev/null)" == "$REPO/../cr-findings.json" ]] \
+  && pass "relative findings path survives the cd as an absolute path" \
+  || fail "post-dispositions findings file: got '$(cat "$CR_POST_FILE" 2>/dev/null)'"
+
 echo ""
 echo "emit-attestation: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
