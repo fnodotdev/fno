@@ -225,11 +225,11 @@ set -euo pipefail
 # guide moved to skills/using-fno/GUIDE.md behind the `fno whoami guide`
 # door; the measured total dropped 9,842 bytes (34013 -> 24171) and the
 # ceiling follows the measurement down, per the band rule.
-# 2026-12-05: 25169 -> 25860, +691 for the first three pitfalls entries (stale
+# 2026-12-05: 25169 -> 26092, +923 for the first three pitfalls entries (stale
 # index.lock, fold of a parked branch, clean-merge contract break). The corpus
 # was empty, so no tradeable restatement funds them; zero spare, each entry
 # leaves when its guard node lands.
-CEILING_BYTES=25860
+CEILING_BYTES=26092
 # The stub cap: the injected using-fno body must stay a stub. The full guide
 # lives in skills/using-fno/GUIDE.md behind `fno whoami guide`; a stub over
 # 2048 bytes re-opens the truncation wound (the harness cuts hook
