@@ -551,11 +551,11 @@ pub fn read_store_live(graph: &Path, jsonl: &Path) -> Result<Index, String> {
 }
 
 /// `read_store_live` with the expiry pass answered from graph rows in hand.
-pub fn read_store_live_with(graph: &Path, jsonl: &Path, rows: &[Value]) -> Result<Index, String> {
-    let (store_rows, damaged) = read_store_rows(graph, jsonl)?;
+pub fn read_store_live_with(graph: &Path, jsonl: &Path, rows: &[Value]) -> Option<Index> {
+    let (store_rows, damaged) = read_store_rows(graph, jsonl).ok()?;
     let mut index = derive_rows(store_rows, damaged);
     drop_expired_in(&mut index, rows);
-    Ok(index)
+    Some(index)
 }
 
 /// `read_store_live` over the machine's default paths, resolved the way

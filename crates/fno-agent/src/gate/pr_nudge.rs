@@ -1087,9 +1087,8 @@ fn live_decisions(
     let jsonl = state_dir.join("decisions.jsonl");
     match graph_rows {
         Some(rows) => crate::decision_index::read_store_live_with(&graph, &jsonl, rows),
-        None => crate::decision_index::read_store_live(&graph, &jsonl),
+        None => crate::decision_index::read_store_live(&graph, &jsonl).ok(),
     }
-    .ok()
 }
 
 #[cfg(test)]
