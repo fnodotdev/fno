@@ -784,14 +784,36 @@ fn finish(data: Option<Value>, note: &str, pin: &str) -> Value {
 /// kept for any head.
 pub(crate) fn review_lane(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
     let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
+    match lane_start(&inputs) {
+        LaneStart::Required => true,
+        LaneStart::Off => false,
+        LaneStart::PayloadDecides => payload_is_code(cwd, pr, head),
+    }
+}
+
+/// The config half of the lane predicate: what local inputs settle before any
+/// PR read. `PayloadDecides` is the self-review floor, the one arm that needs
+/// the PR's diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaneStart {
+    Required,
+    Off,
+    PayloadDecides,
+}
+
+pub(crate) fn lane_start(inputs: &ReviewInputs) -> LaneStart {
     if inputs.lane_configured || inputs.code_review_configured || inputs.human_required {
-        return true;
+        return LaneStart::Required;
     }
     let floor_applies = crate::loopcheck::self_review_floor_applies(
         inputs.author_harness.as_deref(),
         inputs.author_harness_pinned_none,
     );
-    inputs.self_review_floor_on && floor_applies && payload_is_code(cwd, pr, head)
+    if inputs.self_review_floor_on && floor_applies {
+        LaneStart::PayloadDecides
+    } else {
+        LaneStart::Off
+    }
 }
 
 /// The lane answer for the `lane` op. With `code_payload` set it answers for

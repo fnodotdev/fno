@@ -21,7 +21,7 @@ use super::*;
 use crate::authorized_merge::step_timer::timed;
 use crate::authorized_merge::Probes;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use crate::pr_status::reviews::{read_review_coverage, review_lane};
+use crate::pr_status::reviews::{lane_start, payload_is_code, read_review_coverage, LaneStart};
 use serde_json::{json, Value};
 use std::io::Read;
 
@@ -651,15 +651,37 @@ fn ordinary_verdict<P: Probes>(
         );
     }
     // A stock install with no review lane configured opts out of coverage
-    // entirely. Checked FIRST so neither the head fetch nor the events read
-    // runs for a PR nobody configured review for.
-    if !timed("coverage: review_lane", || review_lane(cwd, pr, None)) {
+    // entirely. Decided FIRST from local inputs, so neither the head fetch nor
+    // the events read runs for a PR nobody configured review for.
+    let inputs = timed("coverage: resolve_review_inputs", || {
+        resolve_review_inputs(cwd, None, None, None, None, None)
+    });
+    let lane = lane_start(&inputs);
+    if lane == LaneStart::Off {
+        return none(GateState::Covered, NO_LANE_NOTE);
+    }
+    // The floor's payload probe (`gh` pulls/files) and the head fetch
+    // (`gh` pr view) read independent sources, so they overlap instead of
+    // summing. The probe runs without a head: it only keys the memo.
+    let (facts, lane_required) = std::thread::scope(|scope| {
+        let payload = (lane == LaneStart::PayloadDecides).then(|| {
+            scope.spawn(|| timed("coverage: review_lane", || payload_is_code(cwd, pr, None)))
+        });
+        let facts = probes.pr_facts(cwd, Some(pr));
+        let required = payload.map_or(true, |probe| {
+            probe
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (facts, required)
+    });
+    if !lane_required {
         return none(GateState::Covered, NO_LANE_NOTE);
     }
     // The head fetch is an instrument, and it can fail. A missing head is
     // not "no coverage" - it is "the probe that pins coverage to what would
     // actually merge could not run". Refuse to answer rather than guess.
-    let facts = match probes.pr_facts(cwd, Some(pr)) {
+    let facts = match facts {
         Ok(facts) => facts,
         Err(_) => return none(GateState::Unanswered, "pr head fetch failed"),
     };
@@ -686,9 +708,6 @@ fn ordinary_verdict<P: Probes>(
             None,
         );
     }
-    let inputs = timed("coverage: resolve_review_inputs", || {
-        resolve_review_inputs(cwd, None, None, None, None, None)
-    });
     // The configured code-review requirement, the same two arms the lane
     // floor resolves: an explicit `code-review` reviewer, or the self-review
     // floor on a lane-less install whose payload is code. The floor arm
