@@ -296,13 +296,24 @@ fn checks_owner_mapping_report_and_gate() {
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
         src.join("lib.rs"),
-        "pub fn f() {}\n#[cfg(test)]\nmod tests {}\n",
+        "pub fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
     )
     .unwrap();
     assert_eq!(
         owner_test_files("crates/x/src/lib.rs", &[], dir.path()),
         vec!["crates/x/src/lib.rs".to_string()]
     );
+    // A file that only declares `mod tests;` owns nothing itself; its
+    // out-of-line tests file is the owner.
+    std::fs::write(src.join("heal.rs"), "#[cfg(test)]\nmod tests;\n").unwrap();
+    assert!(owner_test_files("crates/x/src/heal.rs", &[], dir.path()).is_empty());
+    std::fs::create_dir_all(src.join("heal")).unwrap();
+    std::fs::write(src.join("heal/tests.rs"), "").unwrap();
+    assert_eq!(
+        owner_test_files("crates/x/src/heal.rs", &[], dir.path()),
+        vec!["crates/x/src/heal/tests.rs".to_string()]
+    );
+    assert!(is_test_path("crates/x/src/heal/tests.rs"));
     std::fs::write(src.join("plain.rs"), "pub fn g() {}\n").unwrap();
     assert!(owner_test_files("crates/x/src/plain.rs", &[], dir.path()).is_empty());
     let integration = dir.path().join("crates/x/tests");
