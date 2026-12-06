@@ -309,9 +309,9 @@ fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
 /// then drop the state files of sessions that no longer carry one.
 pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow], grace_secs: i64) {
     let now = crate::daemon::now_epoch_secs();
-    let graph = crate::gc_sweep::read_graph_rows(home);
+    let reads = SweepReads::read(home);
     for row in rows {
-        let held = merge_hold_in(home, row, graph.as_deref());
+        let held = merge_hold_in(home, row, &reads);
         let state = load_state(home, &row.session_id);
         apply(
             home,
@@ -327,36 +327,65 @@ pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow],
     cleanup_state_files(home, rows);
 }
 
-/// Every hold that forbids the merge this ladder would drive, over graph
-/// rows the caller read once for the whole sweep (`None`: unreadable).
-fn merge_hold_in(home: &AgentsHome, row: &OpenPrRow, graph: Option<&[Value]>) -> bool {
-    merge_order_hold(home, &row.node)
-        || authorized_merge_hold(home, row)
+/// What every row of one sweep reads: the live decision index and the graph
+/// rows keyed by id. Read once per sweep, never once per open-PR row.
+struct SweepReads {
+    /// `None`: neither decision leg is readable.
+    decisions: Option<crate::decision_index::Index>,
+    /// `None`: the graph is unreadable, so every row reads held.
+    graph_by_id: Option<std::collections::BTreeMap<String, Value>>,
+}
+
+impl SweepReads {
+    fn read(home: &AgentsHome) -> Self {
+        let graph = crate::gc_sweep::read_graph_rows(home);
+        Self {
+            decisions: live_decisions(home, graph.as_ref().map(|rows| rows.as_slice())),
+            graph_by_id: graph.as_ref().map(|rows| rows_by_id(rows)),
+        }
+    }
+}
+
+/// Every hold that forbids the merge this ladder would drive, over the reads
+/// the caller took once for the whole sweep.
+fn merge_hold_in(home: &AgentsHome, row: &OpenPrRow, reads: &SweepReads) -> bool {
+    merge_order_hold(home, reads.decisions.as_ref(), &row.node)
+        || authorized_merge_hold(reads.decisions.as_ref(), row)
         || merge_freeze_hold(home, row)
-        || node_dispatch_hold_rows(&row.node, graph)
+        || node_dispatch_hold_by_id(&row.node, reads.graph_by_id.as_ref())
         || question_hold(row)
 }
 
 fn nudge_pause_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
-    let graph = crate::gc_sweep::read_graph_rows(home);
-    merge_hold_in(home, row, graph.as_deref()) || loop_pause_hold(home, row)
+    merge_hold_in(home, row, &SweepReads::read(home)) || loop_pause_hold(home, row)
 }
 
 /// The node's `dispatch_hold` (plan frontmatter, or the node row when there
 /// is no plan), walked up its ancestors as the merge gate walks it. An
 /// invalid hold also pauses: the gate refuses that merge too. So does an
 /// unreadable graph, which the gate's probe never reads as unheld.
+#[cfg(test)]
 fn node_dispatch_hold_rows(node: &str, entries: Option<&[Value]>) -> bool {
-    let Some(entries) = entries else {
-        return true;
-    };
-    let by_id: std::collections::BTreeMap<String, Value> = entries
+    node_dispatch_hold_by_id(node, entries.map(rows_by_id).as_ref())
+}
+
+fn rows_by_id(entries: &[Value]) -> std::collections::BTreeMap<String, Value> {
+    entries
         .iter()
         .filter_map(|e| RowFacts::id_of(e).map(|id| (id.to_string(), e.clone())))
-        .collect();
+        .collect()
+}
+
+fn node_dispatch_hold_by_id(
+    node: &str,
+    by_id: Option<&std::collections::BTreeMap<String, Value>>,
+) -> bool {
+    let Some(by_id) = by_id else {
+        return true;
+    };
     by_id
         .get(node)
-        .is_some_and(|entry| crate::backlog_ready::hold_verdict_receipt(entry, &by_id).is_some())
+        .is_some_and(|entry| crate::backlog_ready::hold_verdict_receipt(entry, by_id).is_some())
 }
 
 fn loop_pause_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
@@ -1039,7 +1068,14 @@ fn clean_label(label: &str) -> String {
 /// The live decision store this home's node sits under: the graph
 /// decisions merged with the journal's rows, retired/superseded rows
 /// already dropped. `None` when neither leg is readable.
-fn live_decisions(home: &AgentsHome) -> Option<crate::decision_index::Index> {
+/// `graph_rows`, when the sweep already holds them, answer the expiry pass
+/// in memory instead of a by-id re-read of every node a decision names.
+fn live_decisions(
+    home: &AgentsHome,
+    graph_rows: Option<&[Value]>,
+) -> Option<crate::decision_index::Index> {
+    #[cfg(test)]
+    DECISION_READS.with(|n| n.set(n.get() + 1));
     // The state dir is where the decisions journal, its store and the graph
     // live; the read merges the graph decisions with the journal's rows.
     let state_dir = home
@@ -1047,20 +1083,31 @@ fn live_decisions(home: &AgentsHome) -> Option<crate::decision_index::Index> {
         .parent()
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(".fno"));
-    crate::decision_index::read_store_live(
-        &crate::state_layout::graph_anchor(&state_dir),
-        &state_dir.join("decisions.jsonl"),
-    )
+    let graph = crate::state_layout::graph_anchor(&state_dir);
+    let jsonl = state_dir.join("decisions.jsonl");
+    match graph_rows {
+        Some(rows) => crate::decision_index::read_store_live_with(&graph, &jsonl, rows),
+        None => crate::decision_index::read_store_live(&graph, &jsonl),
+    }
     .ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    static DECISION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The merge-order pause (the only allowed one): a live decision with the
 /// subject `merge-order:<node>:after:<lead>` names this node, and the lead
 /// node is not done yet. A retracted or superseded decision does not count
 /// (`derive_live` retires both).
-fn merge_order_hold(home: &AgentsHome, node: &str) -> bool {
+fn merge_order_hold(
+    home: &AgentsHome,
+    index: Option<&crate::decision_index::Index>,
+    node: &str,
+) -> bool {
     let subject_prefix = format!("merge-order:{node}:after:");
-    let Some(index) = live_decisions(home) else {
+    let Some(index) = index else {
         return false;
     };
     let mut newest: Option<(String, String, String)> = None; // (ts, decision_id, lead)
@@ -1148,14 +1195,14 @@ fn question_hold_in(row: &OpenPrRow, journals: &[std::path::PathBuf]) -> bool {
     .is_empty()
 }
 
-fn authorized_merge_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
+fn authorized_merge_hold(index: Option<&crate::decision_index::Index>, row: &OpenPrRow) -> bool {
     let Some(pr) = row.pr else {
         return false;
     };
     let Some(slug) = crate::backlog::pr_link::resolve_current_repo_slug(Some(&row.cwd)) else {
         return false;
     };
-    let Some(index) = live_decisions(home) else {
+    let Some(index) = index else {
         return false;
     };
     let subject = crate::pr_admission::hold_subject(&slug, pr);
@@ -1316,11 +1363,11 @@ pub fn plan_with(
     runner: Runner,
 ) -> Vec<(String, String)> {
     let now = crate::daemon::now_epoch_secs();
-    let graph = crate::gc_sweep::read_graph_rows(home);
+    let reads = SweepReads::read(home);
     rows.iter()
         .map(|row| {
             let state = load_state(home, &row.session_id);
-            let merge_order = merge_hold_in(home, row, graph.as_deref());
+            let merge_order = merge_hold_in(home, row, &reads);
             let loop_paused = loop_pause_hold(home, row);
             let action = decide_with_read(
                 row,
@@ -1450,6 +1497,16 @@ mod tests {
             node_dispatch_hold_rows("x-free", None),
             "an unreadable graph never reads as unheld"
         );
+
+        // One sweep reads the decision index once, however many rows it holds.
+        let sweep_dir = tempfile::tempdir().unwrap();
+        let sweep_home = AgentsHome::at(sweep_dir.path().join("agents"));
+        DECISION_READS.with(|n| n.set(0));
+        let reads = SweepReads::read(&sweep_home);
+        for _ in 0..15 {
+            let _ = merge_order_hold(&sweep_home, reads.decisions.as_ref(), "x-a");
+        }
+        assert_eq!(DECISION_READS.with(|n| n.get()), 1);
 
         // The terminal-run lookup: newest entry per node wins.
         let done = serde_json::json!({
