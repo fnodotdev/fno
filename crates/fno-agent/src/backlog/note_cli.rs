@@ -740,7 +740,11 @@ pub fn run_comment(args: &[String]) -> i32 {
 /// Append one `ruling` row to a node's thread, stamped with the writer's
 /// identity. The write door for commands that change a node's standing and
 /// owe the thread a record of who did it and why.
-pub(crate) fn post_ruling(graph: &Path, node_id: &str, body: String) -> Result<(), String> {
+pub(crate) fn post_ruling(
+    graph: &Path,
+    node_id: &str,
+    body: String,
+) -> Result<(), super::api::ApiError> {
     let ident = comment_identity(None);
     let input = super::api::CommentCreateInput {
         body,
@@ -757,9 +761,7 @@ pub(crate) fn post_ruling(graph: &Path, node_id: &str, body: String) -> Result<(
         working_node: ident.working_node,
         reads: None,
     };
-    super::api::comment_create(&super::api::Store::new(graph), node_id, input)
-        .map(|_| ())
-        .map_err(|e| e.0)
+    super::api::comment_create(&super::api::Store::new(graph), node_id, input).map(|_| ())
 }
 
 fn first_line(text: &str) -> &str {

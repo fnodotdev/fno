@@ -17,28 +17,31 @@ the question. The thread gets one ruling row: who lifted it, the evidence,
 and the hold's reason and release_when.
 ";
 
+/// A usage refusal: the message the command prints before exit 2.
+struct Usage(String);
+
 struct Args {
     node: String,
     evidence: String,
     why: Option<String>,
 }
 
-fn parse(tail: &[String]) -> Result<Args, String> {
+fn parse(tail: &[String]) -> Result<Args, Usage> {
     let (mut node, mut evidence, mut why) = (None, None, None);
     let mut it = tail.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--evidence" => evidence = it.next().cloned(),
             "--why" => why = it.next().cloned(),
-            other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
+            other if other.starts_with("--") => return Err(Usage(format!("unknown flag {other}"))),
             other if node.is_none() => node = Some(other.to_string()),
-            other => return Err(format!("unexpected argument {other}")),
+            other => return Err(Usage(format!("unexpected argument {other}"))),
         }
     }
-    let node = node.ok_or("a NODE id is required")?;
+    let node = node.ok_or_else(|| Usage("a NODE id is required".into()))?;
     let evidence = evidence
         .filter(|e| !e.trim().is_empty())
-        .ok_or("--evidence DECISION_ID is required")?;
+        .ok_or_else(|| Usage("--evidence DECISION_ID is required".into()))?;
     Ok(Args {
         node,
         evidence,
@@ -54,7 +57,7 @@ pub fn run(tail: &[String]) -> i32 {
     let args = match parse(tail) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("Error: {e}");
+            eprintln!("Error: {}", e.0);
             return 2;
         }
     };
@@ -101,7 +104,10 @@ pub fn run(tail: &[String]) -> i32 {
         args.evidence
     );
     if let Err(e) = super::note_cli::post_ruling(&default_graph_path(), &node_id, body) {
-        eprintln!("warning: the hold lifted but the thread record failed: {e}");
+        eprintln!(
+            "warning: the hold lifted but the thread record failed: {}",
+            e.0
+        );
         return 1;
     }
     0
