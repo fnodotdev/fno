@@ -434,3 +434,11 @@ fn binding_slice_reads_candidate_ancestors_without_the_whole_graph() {
     assert!(ids.contains(&"x-epic"), "{ids:?}");
     assert!(!ids.contains(&"x-other"), "{ids:?}");
 }
+
+#[test]
+fn an_unarmed_pr_gets_no_disarm_write_on_a_hold_read() {
+    let mut f = facts(9);
+    assert_eq!(disarm_note(Path::new("/repo"), &f), None);
+    f.armed = true;
+    assert!(disarm_note(Path::new("/repo"), &f).is_some());
+}
