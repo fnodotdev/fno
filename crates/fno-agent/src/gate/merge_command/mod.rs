@@ -302,9 +302,11 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path) -> FlowResult {
         hold_clear(&mut flow, pr);
         return flow;
     }
-    let verdict = crate::gate_probes::dispatch_hold_with(cwd, || {
-        crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, Some(number))
-    });
+    let verdict = crate::gate_probes::dispatch_hold_with(
+        cwd,
+        || crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, Some(number)),
+        true,
+    );
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),
         crate::authorized_merge::ProbeOutcome::Refused(reason) => {

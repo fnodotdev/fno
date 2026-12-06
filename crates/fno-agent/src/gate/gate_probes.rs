@@ -671,12 +671,19 @@ pub(crate) fn run_slot_probe(mut cmd: Command) -> Option<Run> {
 /// first known hold wins. An unavailable source remains distinct from a
 /// declared hold, so each caller can preserve its own failure policy.
 pub(crate) fn dispatch_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
-    dispatch_hold_with(cwd, || Ok(facts.clone()))
+    dispatch_hold_with(cwd, || Ok(facts.clone()), true)
+}
+
+/// The same probe for a caller that only reads: a positive verdict refuses
+/// but never disarms GitHub's queue.
+pub(crate) fn dispatch_hold_read(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+    dispatch_hold_with(cwd, || Ok(facts.clone()), false)
 }
 
 pub(crate) fn dispatch_hold_with(
     cwd: &Path,
     facts: impl FnOnce() -> Result<PrFacts, String>,
+    disarm: bool,
 ) -> ProbeOutcome {
     let graph_path = crate::backlog::settings::graph_path_at(Some(cwd));
     let light = crate::graph_store::read_rows_where(
@@ -701,7 +708,7 @@ pub(crate) fn dispatch_hold_with(
         Ok(projection) if projection.is_empty() => ProbeOutcome::Clear,
         Ok(projection) => match facts() {
             Err(error) => ProbeOutcome::Inconclusive(format!("dispatch-hold-unknown: {error}")),
-            Ok(facts) => dispatch_hold_narrowed(cwd, &facts, &graph_path, projection),
+            Ok(facts) => dispatch_hold_narrowed(cwd, &facts, &graph_path, projection, disarm),
         },
     }
 }
@@ -711,12 +718,13 @@ fn dispatch_hold_narrowed(
     facts: &PrFacts,
     graph_path: &Path,
     projection: Vec<Value>,
+    disarm: bool,
 ) -> ProbeOutcome {
     let candidates = binding_candidates(graph_path, facts).unwrap_or_default();
     let mut entries = read_binding_slice(graph_path, &candidates).unwrap_or_default();
     entries.extend(projection);
     entries.extend(candidates);
-    dispatch_hold_rows(cwd, facts, &entries)
+    dispatch_hold_rows_scoped(cwd, facts, &entries, disarm)
 }
 
 /// The rows the dispatch-hold ladder can touch: the candidate ids plus
@@ -856,7 +864,17 @@ fn binding_candidates(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> 
 
 /// The pure half over already-read rows, so the candidate selection and the
 /// ladder walk are unit-testable without a graph on disk.
+#[cfg(test)]
 pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]) -> ProbeOutcome {
+    dispatch_hold_rows_scoped(root, facts, entries, true)
+}
+
+fn dispatch_hold_rows_scoped(
+    root: &Path,
+    facts: &PrFacts,
+    entries: &[Value],
+    disarm: bool,
+) -> ProbeOutcome {
     if entries.is_empty() {
         return ProbeOutcome::Clear;
     }
@@ -897,7 +915,7 @@ pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]
             continue;
         }
         if let Some(v) = crate::backlog_ready::hold_verdict_receipt(entry, &by_id) {
-            match hold_outcome(root, facts, &v) {
+            match hold_outcome(root, facts, &v, disarm) {
                 refusal @ ProbeOutcome::Refused(_) => return refusal,
                 unknown => {
                     unavailable.get_or_insert(unknown);
@@ -947,7 +965,7 @@ pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]
             continue;
         }
         if let Some(v) = crate::backlog_ready::hold_verdict_receipt(e, &by_id) {
-            match hold_outcome(root, facts, &v) {
+            match hold_outcome(root, facts, &v, disarm) {
                 refusal @ ProbeOutcome::Refused(_) => return refusal,
                 unknown => {
                     unavailable.get_or_insert(unknown);
@@ -964,6 +982,21 @@ pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]
     unavailable.unwrap_or(ProbeOutcome::Clear)
 }
 
+/// The disarm write, issued only for a PR GitHub's queue already owns. A read
+/// (a check-in, a status) reaches this probe for PRs outside its scope, and an
+/// unarmed PR has nothing to disarm.
+fn disarm_note(root: &Path, facts: &PrFacts) -> Option<String> {
+    if !facts.armed {
+        return None;
+    }
+    let repo = crate::merge_grant::qualified_repo_from_pr_url(&facts.url).unwrap_or_default();
+    Some(crate::merge_hold::disarm_automerge(
+        root,
+        facts.number,
+        &repo,
+    ))
+}
+
 /// One hold-verdict receipt as the spawned `merge_hold_reason` worded it: a
 /// held block names its fields, an INVALID read refuses to assume unheld,
 /// and a positive verdict also disarms an armed server-side queue.
@@ -971,14 +1004,14 @@ fn hold_outcome(
     root: &Path,
     facts: &PrFacts,
     v: &crate::backlog_ready::HoldVerdictReceipt,
+    disarm: bool,
 ) -> ProbeOutcome {
     if v.unavailable {
         return ProbeOutcome::Inconclusive(format!("{}: {}", v.guard_reason, v.detail));
     }
-    let pr_number = facts.number;
-    let repo = crate::merge_grant::qualified_repo_from_pr_url(&facts.url).unwrap_or_default();
-    let note = crate::merge_hold::disarm_automerge(root, pr_number, &repo);
-    eprintln!("hold: auto-merge disarm for PR {pr_number}: {note}");
+    if let Some(note) = disarm.then(|| disarm_note(root, facts)).flatten() {
+        eprintln!("hold: auto-merge disarm for PR {}: {note}", facts.number);
+    }
     if !v.held {
         return ProbeOutcome::Refused(format!(
             "{}: {}; refusing to assume unheld",
