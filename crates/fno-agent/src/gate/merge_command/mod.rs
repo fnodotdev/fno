@@ -357,12 +357,35 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     let mut repo = cwd.to_path_buf();
     let mut pr_raw: Option<String> = None;
     let mut accept_flake = false;
-    for arg in argv {
+    let mut named_repo: Option<String> = None;
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
         if arg.starts_with("--invoker=") {
             continue;
         }
         if arg == "--accept-flake" {
             accept_flake = true;
+            continue;
+        }
+        if arg == "--repo" || arg.starts_with("--repo=") {
+            let value = match arg.strip_prefix("--repo=") {
+                Some(v) => Some(v.to_string()),
+                None => args.next().cloned(),
+            };
+            match value.filter(|v| is_repo_slug(v)) {
+                Some(slug) => named_repo = Some(slug),
+                None => {
+                    flow.lines
+                        .push((true, "Error: --repo takes owner/repo\n".into()));
+                    flow.exit_code = 1;
+                    return flow;
+                }
+            }
+            continue;
+        }
+        if let Some((slug, number)) = qualified_operand(arg) {
+            named_repo = Some(slug);
+            pr_raw = Some(number);
             continue;
         }
         match arg.chars().next() {
@@ -394,6 +417,21 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         return flow;
     }
     let pr: i64 = raw.parse().expect("validated pr digits");
+
+    // The merge runs against the cwd checkout's origin. A repo the operand
+    // names, or one the session node's rows record for this number, that is
+    // not that origin would merge the cwd repo's PR of the same number.
+    let node_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(&repo, pr as u64);
+    let origin = crate::pr_list::origin_slug(&repo, None).ok();
+    if let Some(why) = repo_mismatch(
+        named_repo.as_deref().or(node_repo.as_deref()),
+        origin.as_deref(),
+        pr,
+    ) {
+        emit(&mut flow, pr, "failed", &why, "none", true, None);
+        flow.exit_code = 1;
+        return flow;
+    }
 
     match resolve_pr_worktree(pr, &repo) {
         Ok(wt) if !wt.as_os_str().is_empty() => repo = wt,
@@ -982,6 +1020,51 @@ fn emit(
     flow.lines.push((err, format!("{}\n", Value::Object(row))));
 }
 
+fn is_repo_slug(raw: &str) -> bool {
+    match raw.split_once('/') {
+        Some((owner, name)) => {
+            !owner.is_empty() && !name.is_empty() && !name.contains('/') && !raw.contains('#')
+        }
+        None => false,
+    }
+}
+
+/// `https://github.com/owner/repo/pull/N[/...]` or `owner/repo#N`: the repo
+/// slug and the PR number text.
+fn qualified_operand(arg: &str) -> Option<(String, String)> {
+    let (slug, number) = match arg
+        .strip_prefix("https://github.com/")
+        .or_else(|| arg.strip_prefix("http://github.com/"))
+    {
+        Some(path) => {
+            let mut parts = path.split('/');
+            let (owner, name, kind, n) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if kind != "pull" {
+                return None;
+            }
+            (format!("{owner}/{name}"), n)
+        }
+        None => {
+            let (slug, n) = arg.split_once('#')?;
+            (slug.to_string(), n)
+        }
+    };
+    let number = number.split(['?', '#']).next()?;
+    (is_repo_slug(&slug) && is_pr_number(number)).then(|| (slug, number.to_string()))
+}
+
+/// The refusal text when the repo a PR belongs to is not the cwd origin.
+/// `None` when no repo is named, the origin is unreadable, or they agree.
+fn repo_mismatch(named: Option<&str>, origin: Option<&str>, pr: i64) -> Option<String> {
+    let (named, origin) = (named?, origin?);
+    (!named.eq_ignore_ascii_case(origin)).then(|| {
+        format!(
+            "PR {pr} belongs to {named}, but this checkout's origin is {origin}; merging from here would target {origin}#{pr}. Run the merge from a {named} checkout"
+        )
+    })
+}
+
 fn is_pr_number(raw: &str) -> bool {
     let mut chars = raw.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_digit() && c != '0')
@@ -1484,3 +1567,7 @@ mod manifest_posture_tests;
 #[cfg(test)]
 #[path = "fold_base_tests.rs"]
 mod fold_base_tests;
+
+#[cfg(test)]
+#[path = "repo_operand_tests.rs"]
+mod repo_operand_tests;
