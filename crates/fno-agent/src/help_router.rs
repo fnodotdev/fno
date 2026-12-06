@@ -691,6 +691,9 @@ fn recipient_has_read(to: &str, key: &RouteKey<'_>) -> bool {
 /// The recipient's transcript: the Claude projects store under every
 /// account root, else the codex rollout. An id outside the uuid shape names
 /// neither, and a harness that keeps no per-session file proves no read.
+/// An opencode or agy recipient is that case: it never holds the lease, so
+/// its delivered route climbs once the lease passes. Silence is not a read,
+/// and holding the lease would leave the question without an owner.
 fn recipient_transcript(to: &str) -> Option<PathBuf> {
     if !fno_mail::session::is_uuid_shape(to) {
         return None;
