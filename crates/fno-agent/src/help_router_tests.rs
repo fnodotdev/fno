@@ -131,6 +131,11 @@ fn durable_then_failed(argv: &[String], _cwd: &str) -> (i32, String, String) {
     }
 }
 
+fn mail_refused_resume_failed(argv: &[String], _cwd: &str) -> (i32, String, String) {
+    record(argv);
+    (1, String::new(), String::new())
+}
+
 fn journal_row(home: &crate::paths::AgentsHome, row: &Value) {
     crate::claims::append_event_line(&home.events_jsonl(), row, std::time::Duration::from_secs(2))
         .expect("route row lands");
@@ -261,6 +266,33 @@ fn a_failed_timer_wake_retires_after_one_try() {
         calls_mentioning("run-timer-lost"),
         2,
         "two sweeps, and one try runs a mail and a resume"
+    );
+}
+
+/// A wake whose mail was refused and whose resume exited nonzero reached
+/// nobody: the row reads failed, never queued.
+#[test]
+fn a_wake_that_reached_nobody_records_failed() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _stub = StubbedRun::install(mail_refused_resume_failed);
+    journal_row(
+        &home,
+        &aged_row(
+            600,
+            "run-timer-nobody",
+            "x-timer",
+            json!({"class": "wait", "route": "timer", "to": "run-timer-nobody", "backoff_secs": 300, "turn": "turn-nobody"}),
+        ),
+    );
+    sweep(&home, dir.path());
+    let rows = journal_text(&home);
+    assert!(
+        rows.contains("\"delivery\":\"failed\"") && !rows.contains("\"delivery\":\"queued\""),
+        "a wake no lane took reads failed: {rows}"
     );
 }
 
