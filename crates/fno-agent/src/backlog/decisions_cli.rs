@@ -2807,6 +2807,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_laneless_scheme_subject_reads_the_whole_graph_and_a_laned_one_none() {
+        let graph = Path::new("absent-graph.json");
+        assert!(matches!(
+            soft_scope_at(graph, "pr-hold:o/r#7", None),
+            SoftScope::Whole
+        ));
+        assert!(matches!(
+            soft_scope_at(graph, "pr-hold:o/r#7", Some("law")),
+            SoftScope::Nothing
+        ));
+    }
+
     /// AC2-HP: the scan reads consolidation.rejected from the ## Gate records
     /// body form exactly like the frontmatter form, one reader for both.
     #[test]
