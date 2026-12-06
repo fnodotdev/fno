@@ -119,6 +119,21 @@ fn sequential_mode_names_every_other_project_on_its_prefix() {
 }
 
 #[test]
+fn an_unreadable_pool_is_set_aside_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    record_id_tombstone_in(dir.path(), "x-1111");
+    let pool = dir.path().join("db/id-tombstones.json");
+    std::fs::write(&pool, b"[\"x-1111\",\"x-22").unwrap();
+    record_id_tombstone_in(dir.path(), "x-3333");
+    let kept = std::fs::read(dir.path().join("db/id-tombstones.json.corrupt")).unwrap();
+    assert_eq!(
+        kept, b"[\"x-1111\",\"x-22",
+        "the damaged bytes stay for repair"
+    );
+    assert!(load_id_tombstones_in(dir.path()).contains("x-3333"));
+}
+
+#[test]
 fn tombstone_round_trip_and_mint_exclusion() {
     let dir = tempfile::tempdir().unwrap();
     record_id_tombstone_in(dir.path(), "x-6666");

@@ -986,6 +986,14 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
             return;
         }
     };
+    // An unparsable pool loads as empty, and writing that back would replace
+    // every recorded id with this one. Set the damaged bytes aside instead.
+    let unreadable = std::fs::read(&home)
+        .is_ok_and(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).is_err());
+    if unreadable {
+        eprintln!("fno-agent: id-tombstone pool unreadable; kept as .corrupt");
+        std::fs::rename(&home, home.with_extension("json.corrupt")).ok();
+    }
     let mut ids = load_id_tombstones_in(dir);
     let inserted = ids.insert(id.to_string());
     if !inserted {
