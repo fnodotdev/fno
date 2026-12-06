@@ -253,8 +253,9 @@ fn route_held_by_ruling(
 }
 
 /// Resolve and deliver one off-session route. The provenance states follow
-/// Q10: queued (durable receipt, no live lane), failed (no lane took it), handed (a live lane took
-/// it), read (proven in the recipient transcript at the sweep). An
+/// Q10: queued (durable receipt, no live lane), failed (no lane took it),
+/// handed (a live lane took it), read (proven in the recipient transcript
+/// at the sweep). An
 /// unresolvable recipient never skips the leads: a holder the records
 /// cannot name takes the ladder from its first rung, and a route that
 /// climbs past every lead rung files on the user page. A live ruling on
