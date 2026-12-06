@@ -76,7 +76,6 @@ health-alerts.log	logs/health-alerts.log	append	daemon
 # rule the retired events journal keeps.
 health-history.jsonl	db/history/health-history.jsonl	append	daemon
 evals-history.jsonl	db/history/evals-history.jsonl	append	daemon
-lesson-candidates.jsonl	db/history/lesson-candidates.jsonl	append	daemon
 ledger.json	db/history/ledger.json	overwrite	daemon
 # install/ - install markers; new wins.
 installed-rev	install/installed-rev	marker	daemon
