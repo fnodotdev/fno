@@ -99,6 +99,19 @@ fn parse_public(tail: &[String]) -> Result<PublicArgs, String> {
     Ok(out)
 }
 
+/// A long flag (`--file`), or a short one (`-f`: a dash and one letter as the
+/// first word). `-1 on that` and `- item` stay legal note text.
+fn looks_like_flag(text: &str) -> bool {
+    if text.starts_with("--") {
+        return true;
+    }
+    let first = text.split_whitespace().next().unwrap_or("");
+    let mut chars = first.chars();
+    chars.next() == Some('-')
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.next().is_none()
+}
+
 fn read_text(args: &PublicArgs) -> Result<String, String> {
     let raw = match (&args.body_file, &args.text) {
         (Some(_), Some(_)) => return Err("pass the note text or --body-file, not both".into()),
@@ -591,9 +604,9 @@ pub fn run(tail: &[String]) -> i32 {
     // A body that looks like a flag is a mistyped flag, not a note: a bare
     // `note <id> --list` once wrote the literal text over state. File bodies
     // are deliberate and exempt.
-    if args.body_file.is_none() && text.starts_with("--") {
+    if args.body_file.is_none() && looks_like_flag(&text) {
         eprintln!(
-            "Error: note refused: the body starts with '--' ({text}), so it is a mistyped \
+            "Error: note refused: the body starts with a flag ({text}), so it is a mistyped \
              flag, not a note. Nothing was written. Read the feed: `fno backlog notes history \
              {task_id}` or `fno backlog get {task_id}`. To write flag-shaped text, pass --body-file."
         );
