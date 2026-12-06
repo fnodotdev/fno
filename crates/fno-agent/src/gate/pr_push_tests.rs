@@ -392,3 +392,18 @@ fn open_prs_gh(dir: &std::path::Path, heads: &[&str]) -> PathBuf {
         &format!("#!/bin/sh\necho '[{}]'\n", rows.join(",")),
     )
 }
+
+#[test]
+fn a_fold_merge_names_the_test_files_it_brought_in() {
+    let log = "\u{1e}abc1234\n\ncrates/a/src/lib.rs\ncrates/a/src/decide_door_tests.rs\ntests/smoke/x.sh\n\u{1e}def5678\n\ncrates/a/src/lib.rs\n";
+    assert_eq!(
+        fold_test_files(log),
+        vec![(
+            "abc1234".to_string(),
+            vec![
+                "crates/a/src/decide_door_tests.rs".to_string(),
+                "tests/smoke/x.sh".to_string()
+            ]
+        )]
+    );
+}

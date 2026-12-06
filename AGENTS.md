@@ -39,12 +39,6 @@ Main moved inline `mod tests` to `#[path]` files. Keep main's include and compar
 - graduates-to: Fold of a parked branch keeps main's #[path] test include and ports only the delta tests
 - added: 2026-12-05
 
-### A clean textual auto-merge can still break a contract
-Run the test files the merge touched before you push. PR 556 merged clean, yet its test asserted a user-turn quote that an agent-lane row must not carry.
-- specimens: crates/fno-agent/src/backlog/decide_door_tests.rs:499
-- graduates-to: A clean textual auto-merge in a fold runs the touched contract tests before the push
-- added: 2026-12-05
-
 ## Repository
 
 ```
