@@ -20,7 +20,7 @@ const PYTHON_MOUNTS: [&str; 1] = ["stub-manifest"];
 /// carried, compacted to one line each.
 const HELP_ROWS: &[(&str, &str)] = &[
     ("attestation retract <args>...", "Revoke a passing review_attestation by naming the pair that passed (--reviewer, --attester, --head, --reason/-R); refused when no matching pass exists."),
-    ("merge <pr_number> [flags]", "Merge a PR with the fno-canonical guards. Emits a JSON line {pr, outcome, reason, strategy[, cleanup]}; exit 0 merged, 1 failed, 2 skipped|held, 3 merge-landed-cleanup-failed, 127 gh-missing."),
+    ("merge <pr_number> [flags]", "Merge a PR with the fno-canonical guards. The door first runs one architect judgment (docs/architecture/merge-architect.md), which takes minutes, so run it as a background command: a foreground call can hit the 120 second limit. Emits a JSON line {pr, outcome, reason, strategy[, cleanup]}; exit 0 merged, 1 failed, 2 skipped|held, 3 merge-landed-cleanup-failed, 127 gh-missing."),
     ("verify --kind merged|reviews --pr-number <n> --state-file <f>", "Verify an external PR gate: merged audits GitHub merge state (one bounded remediation); reviews flips the external-review gate when a reviewer has no qualifying reply. Exit 0 clean/degrade, 1 blocked/flipped, 2 substrate failure."),
     ("status <pr>|main [--refresh] [--expect-head SHA|HEAD]", "One authoritative CI verdict from statusCheckRollup; prints a JSON line {pr, verdict, settled, green, checks[, evals_gate]}. The evals gate is warning evidence, separate from CI. It does not block a merge by itself or cancel the head's runs. exit 0 green, 1 red, 2 pending, 3 unknown, 4 read failed, 6 head_mismatch, 127 gh-missing. `main` reads every workflow run at main's head sha instead: red if any one failed, pending while any one runs. --refresh bypasses the coalescing cache for one live read (manual use only). A live read past 10s answers the newest row degraded (exit 3, blocker status_slow) and a detached read fills the cache; --no-deadline waits for the live read instead. --expect-head SHA pins the read: when the PR head is not SHA the answer is settled false plus a head_mismatch blocker at exit 6; a MERGED or CLOSED PR names itself as one that will never test SHA. HEAD spells the local checkout's own sha, read free from git."),
     ("wait <pr> [--until settled|red|green|review|slot] [--timeout 15m] [--interval 60] [--expect-head SHA|HEAD]", "The sanctioned watcher through the coalescing cache; exits the status command's own code. A red a push can fix cancels the head's runs; an evals-gate red and an outside hold cancel nothing (a budget-held gate re-greens at the daily reset); a red made only of cancelled runs, left by the attempt before a rerun, or superseded by a newer run of its workflow waits for that run; CONFLICTING exits 5 with a rebase receipt. --expect-head SHA (or HEAD for the checkout's own sha) exits 6 the moment a live read shows the PR head is not it (a degraded backoff serve names no head and rides out)."),
@@ -68,11 +68,11 @@ fn print_help() {
 }
 
 /// The help row matching a spelling name exactly, for per-spelling --help.
-fn spelling_help(sub: &str) -> Option<&'static str> {
+fn spelling_help(sub: &str) -> Option<(&'static str, &'static str)> {
     HELP_ROWS
         .iter()
         .find(|(name, _)| name.split_whitespace().next() == Some(sub))
-        .map(|(_, wording)| *wording)
+        .copied()
 }
 
 /// Parse `--purpose X` / `--purpose=X` off the graphql-exec tail; `Err` when
@@ -163,8 +163,8 @@ through the fno front door"
     }
     let tail = &args[1..];
     if tail.iter().any(|arg| arg == "--help" || arg == "-h") {
-        if let Some(wording) = spelling_help(sub) {
-            println!("Usage: fno do pr {sub}");
+        if let Some((usage, wording)) = spelling_help(sub) {
+            println!("Usage: fno do pr {usage}");
             println!();
             println!("    {wording}");
             return 0;

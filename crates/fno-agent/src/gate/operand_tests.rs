@@ -1,4 +1,4 @@
-use super::{pr_number, pr_operand, pr_repo};
+use super::{pr_number, pr_operand, pr_repo, spelling_help};
 
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
@@ -27,4 +27,11 @@ fn a_url_or_slug_operand_carries_its_own_repo() {
     let bare = argv(&["541"]);
     assert_eq!((pr_number(&bare), pr_repo(&bare)), (Some(541), None));
     assert_eq!(pr_number(&argv(&["https://github.com/o/r/issues/3"])), None);
+}
+
+#[test]
+fn merge_help_keeps_its_pr_number_and_names_the_architect_wait() {
+    let (usage, wording) = spelling_help("merge").expect("merge row");
+    assert!(usage.contains("<pr_number>"), "{usage}");
+    assert!(wording.contains("architect judgment"), "{wording}");
 }
