@@ -263,7 +263,7 @@ Two facts hold a reopen against the children rollup, which otherwise re-derives 
 
 ### Lift a met dispatch hold
 
-`fno backlog move release-hold <id> --evidence <decision-id> [--why "<text>"]` clears a node's `dispatch_hold` once its `release_when` is met. A lead may run it for a hold an agent set. A hold the user set, or one that names a question, lifts only on a live operator or chat_attested ruling at the node or the question, and `--evidence` names that ruling. The command posts one `ruling` row on the node's thread. The row names who lifted the hold, the evidence, and the old `reason` and `release_when`. `fno backlog update` still refuses `dispatch_hold` as a field.
+`fno backlog move release-hold <id> --evidence <decision-id> [--why "<text>"]` clears a node's `dispatch_hold` once its `release_when` is met. A lead can run it for a hold an agent set. Some holds need a ruling first: a hold the user set, and a hold that names a question. For these, `--evidence` must name a live operator or chat_attested ruling at the node or the question. The command posts one `ruling` row on the node's thread. The row names who lifted the hold, the evidence, and the old `reason` and `release_when`. `fno backlog update` still refuses `dispatch_hold` as a field.
 
 ## Deferred kinds
 
