@@ -156,3 +156,35 @@ fn the_debounce_warns_on_a_fresh_push_and_an_actions_run_and_never_blocks() {
         other => panic!("expected an allow, got {other:?}"),
     }
 }
+
+#[test]
+fn a_stale_index_lock_is_named_on_an_index_write_and_never_outranks_a_refusal() {
+    use super::super::{judge_verdict, Verdict};
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = feature(dir.path());
+    fake.stale_lock = Some(dir.path().join("index.lock"));
+    let c = ctx(dir.path(), &fake);
+    match judge_verdict(&bash("git commit -m x"), &c) {
+        Verdict::Warn(n) => assert!(n.contains("index.lock") && n.contains("rm '"), "{n}"),
+        v => panic!("no notice: {v:?}"),
+    }
+    assert!(matches!(
+        judge_verdict(&bash("git status"), &c),
+        Verdict::Allow
+    ));
+    assert!(matches!(
+        judge_verdict(&bash("git commit --no-verify -m x"), &c),
+        Verdict::Block(_)
+    ));
+    fake_clear_check(dir.path());
+}
+
+fn fake_clear_check(dir: &Path) {
+    use super::super::{judge_verdict, Verdict};
+    let fake = feature(dir);
+    let c = ctx(dir, &fake);
+    assert!(matches!(
+        judge_verdict(&bash("git commit -m x"), &c),
+        Verdict::Allow
+    ));
+}

@@ -37,6 +37,9 @@ pub(super) trait Probes {
     fn branch_node_ids(&self, head_ref: &str) -> Vec<String>;
     fn in_flight(&self, branch: &str) -> Option<Value>;
     fn push_stamps_dir(&self) -> PathBuf;
+    /// The zero-byte `index.lock` of this checkout's git dir when no live
+    /// git process can own it, else None.
+    fn stale_index_lock(&self) -> Option<PathBuf>;
     fn emit_push_bypass(&self, branch: &str);
 }
 
@@ -348,6 +351,22 @@ impl Probes for RealProbes {
 
     fn push_stamps_dir(&self) -> PathBuf {
         crate::pr_push::default_stamps_dir()
+    }
+
+    fn stale_index_lock(&self) -> Option<PathBuf> {
+        let dir = self.git(&["rev-parse", "--absolute-git-dir"], 1)?;
+        let lock = PathBuf::from(dir.trim()).join("index.lock");
+        if std::fs::metadata(&lock).ok()?.len() != 0 {
+            return None;
+        }
+        let (code, _, procs) = self
+            .read_program("ps".as_ref(), &["-axo", "comm="], Duration::from_secs(2))
+            .ok()?;
+        // An unreadable process table proves nothing about a holder.
+        let live_git = procs
+            .lines()
+            .any(|l| l.trim().rsplit('/').next() == Some("git"));
+        (code == 0 && !live_git).then_some(lock)
     }
 
     fn emit_push_bypass(&self, branch: &str) {
