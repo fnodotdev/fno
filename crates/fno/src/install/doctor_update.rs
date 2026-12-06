@@ -1983,6 +1983,13 @@ fn refresh_rust_bins(
             return "failed".into();
         }
     }
+    if !dry_run {
+        if let Some(why) = path_winner_refusal(&install_root.join("bin")) {
+            eprintln!("{why}");
+            failed.push("rust bins refresh (install root shadowed)".into());
+            return "failed".into();
+        }
+    }
     // CI already built this crates/ rev on its main merge: download it. A
     // local compile ran 2 hours at load 297, so it is the fallback only.
     let prebuilt = match subtree.as_deref() {
@@ -2307,6 +2314,43 @@ pub(crate) fn claim_refusals_with(
         }
     }
     refusals
+}
+
+/// Refuse before deploying when the machine's PATH-winning fno-agent lives
+/// in a directory this run's deploy would never write: the bytes would land
+/// in a scoped root and only the post-deploy claim would notice.
+fn path_winner_refusal(install_bin: &Path) -> Option<String> {
+    let winner = on_path(&format!("fno-agent{}", exe_suffix()))?
+        .canonicalize()
+        .ok()?;
+    let mut reached = triad_install_dirs();
+    reached.push(
+        install_bin
+            .canonicalize()
+            .unwrap_or_else(|_| install_bin.to_path_buf()),
+    );
+    unreached_path_winner(&winner, install_bin, &reached)
+}
+
+/// The refusal text when `winner`'s directory is not among `reached`, else
+/// None. Pure so a test can feed both arms.
+pub(crate) fn unreached_path_winner(
+    winner: &Path,
+    install_bin: &Path,
+    reached: &[PathBuf],
+) -> Option<String> {
+    let dir = winner.parent()?;
+    if reached.iter().any(|r| r == dir) {
+        return None;
+    }
+    Some(format!(
+        "fno doctor update: the machine's PATH fno-agent is {}, but this run would deploy to {}, which does not reach {}; refusing before deploying (CARGO_HOME {:?}, HOME {:?}). Re-run with CARGO_HOME and HOME unscoped, or from the shell whose PATH you use",
+        winner.display(),
+        install_bin.display(),
+        dir.display(),
+        std::env::var_os("CARGO_HOME").unwrap_or_default(),
+        std::env::var_os("HOME").unwrap_or_default()
+    ))
 }
 
 fn cargo_default_home() -> PathBuf {
