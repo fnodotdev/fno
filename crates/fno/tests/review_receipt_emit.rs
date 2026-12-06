@@ -98,9 +98,11 @@ impl Rig {
         ) else {
             return 0;
         };
-        conn.query_row("SELECT count(*) FROM events", [], |row| row.get::<_, i64>(0))
-            .map(|n| n as usize)
-            .unwrap_or(0)
+        conn.query_row("SELECT count(*) FROM events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|n| n as usize)
+        .unwrap_or(0)
     }
 }
 
