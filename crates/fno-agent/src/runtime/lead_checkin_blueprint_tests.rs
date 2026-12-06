@@ -492,6 +492,7 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
     let _ = std::fs::remove_dir_all(&dir);
     a_multi_root_scope_never_offers_its_own_subtree();
     an_open_planless_scope_root_routes_like_an_idea_child();
+    a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots();
 }
 
 /// A scope spelled with several members is not one node id. The offer
@@ -627,6 +628,58 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
             .iter()
             .all(|l| !l.contains("offer:") && !l.contains("skip")),
         "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A user-only row names its own skip line whichever list it sits on. The
+/// scope-root path used to add the empty-scope line beside it; the queue path
+/// never did.
+fn a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-uo-lines-{}", std::process::id()));
+    let user_only = json!({"id": "x-uo", "status": "idea", "difficulty": "medium",
+            "tags": ["user-only"]});
+    let skip_lines = |board: Value, entries: &[Value], scope: &str| {
+        let reading = blueprint_reading_owned(
+            &dir,
+            "",
+            board,
+            Some("sess-1"),
+            vec![],
+            0,
+            Ok(4),
+            "high",
+            Ok(HashMap::new()),
+            Ok(0),
+            vec![],
+            &[],
+            entries,
+            scope,
+        )
+        .unwrap();
+        render_lines(&reading)
+            .into_iter()
+            .filter(|l| l.contains("skip"))
+            .collect::<Vec<_>>()
+    };
+    let queued = skip_lines(
+        unplanned_board_tagged(std::slice::from_ref(&user_only), Some(0)),
+        &[],
+        "",
+    );
+    let root = skip_lines(
+        unplanned_board(&[], Some(0)),
+        std::slice::from_ref(&user_only),
+        "x-uo",
+    );
+    assert!(
+        queued.iter().any(|l| l.contains("x-uo")),
+        "queue row names its skip: {queued:?}"
+    );
+    assert_eq!(root, queued, "root and queue row print the same skip lines");
+    assert!(
+        root.iter().all(|l| !l.contains("no unplanned node")),
+        "{root:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
