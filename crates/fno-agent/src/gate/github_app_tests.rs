@@ -757,3 +757,28 @@ fn a_held_app_channel_routes_the_placement_away_and_an_open_one_does_not() {
     std::env::remove_var("FNO_STATE_DIR");
     std::env::remove_var("FNO_GH_BUDGET_TEST_ARMED");
 }
+
+#[test]
+fn a_resolve_budget_caps_each_call_and_refuses_one_past_the_deadline() {
+    assert_eq!(
+        ResolveBudget::max_time("GET api.github.com/app/installations"),
+        Ok(MINT_TIMEOUT_SECS),
+        "no resolve in flight keeps the per-call bound"
+    );
+    {
+        let _budget = ResolveBudget::start(RESOLVE_BUDGET_SECS);
+        let t = ResolveBudget::max_time("POST x").unwrap();
+        assert!(
+            (1..=RESOLVE_BUDGET_SECS).contains(&t),
+            "capped to the budget: {t}"
+        );
+    }
+    assert_eq!(ResolveBudget::max_time("POST x"), Ok(MINT_TIMEOUT_SECS));
+    let _spent = ResolveBudget::start(0);
+    let err = ResolveBudget::max_time("POST api.github.com/app/installations/9/access_tokens")
+        .unwrap_err();
+    assert!(
+        err.contains("access_tokens") && err.contains("budget"),
+        "{err}"
+    );
+}
