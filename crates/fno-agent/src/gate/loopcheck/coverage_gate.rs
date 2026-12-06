@@ -664,7 +664,7 @@ fn ordinary_verdict<P: Probes>(
         Err(_) => return none(GateState::Unanswered, "pr head fetch failed"),
     };
     let head = facts.head_sha;
-    let head_branch = facts.head_ref;
+    let facts_head_ref = facts.head_ref;
     if head.is_empty() {
         return none(GateState::Unanswered, "pr head fetch failed");
     }
@@ -736,11 +736,21 @@ fn ordinary_verdict<P: Probes>(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // The chain read needs the PR's head branch to scope its older rounds,
-    // read from the facts the head fetch above already returned. On a covered
-    // row an empty ref is an instrument failure, answered UNANSWERED instead
-    // of silently narrowing the chain; on an uncovered row it keeps today's
+    // The chain read needs the PR's head branch to scope its older rounds.
+    // The head facts carry it; only a head read that omitted the ref (an
+    // older deployed `fno do pr info`) pays the refs read. On a covered row an
+    // empty ref is an instrument failure, answered UNANSWERED instead of
+    // silently narrowing the chain; on an uncovered row it keeps today's
     // refusal.
+    let head_branch = if facts_head_ref.is_empty() {
+        timed("coverage: pr_base_head_refs", || {
+            crate::merge_gates::pr_base_head_refs(probes, cwd, pr)
+        })
+        .map(|(_, head_ref)| head_ref)
+        .unwrap_or_default()
+    } else {
+        facts_head_ref
+    };
     if covered && head_branch.is_empty() {
         return none(GateState::Unanswered, "pr head branch fetch failed");
     }
