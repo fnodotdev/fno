@@ -67,13 +67,29 @@ pub fn is_target_family(message: &str) -> bool {
 /// gate is load-bearing: a `/think` or `/review` prompt that MENTIONS the
 /// flag arms no carrier, and neither does prose.
 pub fn message_carries_no_merge(message: &str) -> bool {
-    is_target_family(message) && padded(message).contains(&format!(" {} ", table().flag))
+    is_target_family(message)
+        && padded(control_segment(message)).contains(&format!(" {} ", table().flag))
 }
 
 /// True when a /target-family message carries the bare legacy token.
 /// Word-padded, so the flag form never matches here.
 fn message_carries_bare_token(message: &str) -> bool {
-    is_target_family(message) && padded(message).contains(&format!(" {} ", table().legacy_token))
+    is_target_family(message)
+        && padded(control_segment(message)).contains(&format!(" {} ", table().legacy_token))
+}
+
+/// The part of a message that can carry control tokens: everything before the
+/// first standalone `--`. Text after it is free prose (a lead ruling, a
+/// brief), and a flag spelled inside prose is a mention, never a refusal.
+fn control_segment(message: &str) -> &str {
+    let mut offset = 0;
+    for tok in message.split_inclusive(char::is_whitespace) {
+        if tok.trim_end() == "--" {
+            return &message[..offset];
+        }
+        offset += tok.len();
+    }
+    message
 }
 
 fn padded(message: &str) -> String {
@@ -92,9 +108,12 @@ pub fn normalize_legacy_no_merge(command: &str) -> String {
     if parts.is_empty() || !is_family_spelling(parts[0]) {
         return command.to_string();
     }
+    // Words after a standalone `--` are prose: a trailing token there is not
+    // in the trailing position the legacy injectors produced.
+    let prose_start = parts.iter().position(|p| *p == "--");
     if parts.len() >= 2 && parts[1] == legacy {
         parts[1] = flag;
-    } else if parts.len() >= 3 && parts[parts.len() - 1] == legacy {
+    } else if prose_start.is_none() && parts.len() >= 3 && parts.last() == Some(&legacy) {
         let last = parts.len() - 1;
         parts[last] = flag;
     } else {

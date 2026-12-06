@@ -4342,7 +4342,6 @@ crates/fno-agent/src/gate/merge_posture.rs	clippy::indexing_slicing	let carrier 
 crates/fno-agent/src/gate/merge_posture.rs	clippy::indexing_slicing	let family = &raw["target_family"];
 crates/fno-agent/src/gate/merge_posture.rs	clippy::indexing_slicing	parts[1] = flag;
 crates/fno-agent/src/gate/merge_posture.rs	clippy::indexing_slicing	parts[last] = flag;
-crates/fno-agent/src/gate/merge_posture.rs	clippy::indexing_slicing	} else if parts.len() >= 3 && parts[parts.len() - 1] == legacy {
 crates/fno-agent/src/gate/merge_provenance_tests.rs	clippy::indexing_slicing	.map(|r| r["data"]["path"].as_str().unwrap())
 crates/fno-agent/src/gate/merge_provenance.rs	clippy::indexing_slicing	.position(|w| w[0] == "pr" && w[1] == "merge")
 crates/fno-agent/src/gate/merge_provenance.rs	clippy::indexing_slicing	Some(i) => &command[i + 1..],
