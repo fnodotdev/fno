@@ -1431,6 +1431,24 @@ fn commit_citation_failures(log: &str) -> Vec<String> {
     failures
 }
 
+/// Test files each merge commit touched, from `git log --merges -m --first-parent --name-only --format=%x1e%h`: the diff of a merge against its first parent is what the fold brought in. A clean textual merge can still break a test contract, so these are the files CI must run green before the fold counts as done. The shared `is_test_path` misses the `*_tests.rs` files the crates use, so that suffix joins it here.
+fn fold_test_files(log: &str) -> Vec<(String, Vec<String>)> {
+    let is_test = |p: &str| {
+        crate::gate::test_delta::is_test_path(p)
+            || p.rsplit('/')
+                .next()
+                .is_some_and(|n| n.ends_with("_tests.rs"))
+    };
+    log.split('\u{1e}')
+        .filter_map(|record| {
+            let mut lines = record.lines().map(str::trim).filter(|l| !l.is_empty());
+            let sha = lines.next()?.to_string();
+            let files: Vec<String> = lines.filter(|p| is_test(p)).map(str::to_string).collect();
+            (!files.is_empty()).then_some((sha, files))
+        })
+        .collect()
+}
+
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
 fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
     let (ok, _, err) = match run_labeled(
@@ -1667,6 +1685,36 @@ pub fn run_push(argv: &[String]) -> i32 {
             eprintln!("pr-push: refusing: {line}");
         }
         return 3;
+    }
+
+    // (5b2) Fold guard. A fold merge in the pushed range that brought in test
+    // files is named here: no local cargo test runs (D3323), so the fold is
+    // not done until CI runs those files green. A read failure says so and
+    // goes on, since the notice gates nothing.
+    match run_labeled(
+        "pr-push",
+        &git,
+        &[
+            "log",
+            "--merges",
+            "-m",
+            "--first-parent",
+            "--name-only",
+            "--format=%x1e%h",
+            "origin/main..HEAD",
+        ],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => {
+            for (sha, files) in fold_test_files(&out) {
+                eprintln!(
+                    "pr-push: fold merge {sha} touched test files: {}. A clean textual merge can still break a contract these assert. The fold is not done until CI runs them green: `fno do pr wait <pr> --until settled --expect-head HEAD`.",
+                    files.join(", ")
+                );
+            }
+        }
+        _ => eprintln!("pr-push: the fold test-file read failed; no fold notice this push"),
     }
 
     // (5c) The configured test cap, the same gate the guards workflow runs in
