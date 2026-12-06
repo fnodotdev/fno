@@ -237,6 +237,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
+/// The repo the operand named (a URL or `owner/repo#n`, or `--repo`).
+pub(crate) fn payload_repo(payload: &Value) -> Option<String> {
+    payload["repo"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+}
+
 fn status_read(payload: &Value) -> (i32, String, String) {
     let cwd_str = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
     let cwd = Path::new(cwd_str);
@@ -257,7 +265,8 @@ fn status_read(payload: &Value) -> (i32, String, String) {
     // read: the repo the node's rows record for THIS pr, so a cross-repo
     // additional_prs row pins its own repo and a number no row names keeps
     // the ambient origin.
-    let session_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
+    let session_repo = payload_repo(payload)
+        .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
     let deadline_s = payload["deadline_s"].as_u64().unwrap_or(0);
     let (mut code, mut out, mut stderr_lines, calls) = bounded_status(
         cwd_str,
