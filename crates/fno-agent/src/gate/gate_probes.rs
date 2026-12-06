@@ -671,23 +671,16 @@ pub(crate) fn run_slot_probe(mut cmd: Command) -> Option<Run> {
 /// first known hold wins. An unavailable source remains distinct from a
 /// declared hold, so each caller can preserve its own failure policy.
 pub(crate) fn dispatch_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
-    dispatch_hold_with(cwd, || Ok(facts.clone()))
+    dispatch_hold_with(cwd, || Ok(facts.clone()), true)
 }
 
 /// The same probe for a caller that only reads: a positive verdict refuses
 /// but never disarms GitHub's queue.
 pub(crate) fn dispatch_hold_read(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
-    dispatch_hold_scoped(cwd, || Ok(facts.clone()), false)
+    dispatch_hold_with(cwd, || Ok(facts.clone()), false)
 }
 
 pub(crate) fn dispatch_hold_with(
-    cwd: &Path,
-    facts: impl FnOnce() -> Result<PrFacts, String>,
-) -> ProbeOutcome {
-    dispatch_hold_scoped(cwd, facts, true)
-}
-
-fn dispatch_hold_scoped(
     cwd: &Path,
     facts: impl FnOnce() -> Result<PrFacts, String>,
     disarm: bool,
@@ -871,6 +864,7 @@ fn binding_candidates(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> 
 
 /// The pure half over already-read rows, so the candidate selection and the
 /// ladder walk are unit-testable without a graph on disk.
+#[cfg(test)]
 pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]) -> ProbeOutcome {
     dispatch_hold_rows_scoped(root, facts, entries, true)
 }
