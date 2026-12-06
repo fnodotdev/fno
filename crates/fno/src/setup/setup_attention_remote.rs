@@ -78,6 +78,8 @@ struct ViewSinkRow {
 #[derive(serde::Deserialize)]
 struct InviteRow {
     email: String,
+    #[serde(default)]
+    role: String,
 }
 
 /// The real seam: two `tailscale` child processes through the spawn seam the crate gates on.
@@ -239,19 +241,39 @@ pub fn step(
         Some(next) => next,
         None => return out,
     };
-    // Fill the invites owner row: the tailnet login answers the HQ door.
-    let parse_invite = |r: &Value| {
+    // Fill the invites owner row: the tailnet login answers the HQ door. A row
+    // the login already holds below editor cannot answer, so it is lifted.
+    let mut next_invites = invites.clone();
+    let mine = next_invites.iter().position(|r| {
         serde_json::from_value::<InviteRow>(r.clone())
             .map(|s| s.email == login)
             .unwrap_or(false)
-    };
-    let mut next_invites = invites.clone();
-    if !next_invites.iter().any(|r| parse_invite(r)) {
-        next_invites.push(json!({
-            "email": login,
-            "scope": "*",
-            "role": "owner",
-        }));
+    });
+    let owner_row = json!({
+        "email": login,
+        "scope": "*",
+        "role": "owner",
+    });
+    match mine {
+        None => next_invites.push(owner_row),
+        Some(i) => {
+            let role = next_invites
+                .get(i)
+                .and_then(|r| serde_json::from_value::<InviteRow>(r.clone()).ok())
+                .map(|r| r.role)
+                .unwrap_or_default();
+            if !matches!(
+                role.trim().to_ascii_lowercase().as_str(),
+                "owner" | "editor"
+            ) {
+                if let Some(slot) = next_invites.get_mut(i) {
+                    *slot = owner_row;
+                }
+                out.done.push(format!(
+                    "attention-remote: invite for {login} was role \"{role}\" and cannot answer; set to owner"
+                ));
+            }
+        }
     }
     // The serve route: the bridge port mapped at the tailnet root.
     match tailscale.serve(BRIDGE_PORT) {
@@ -277,7 +299,7 @@ pub fn step(
             url = url.trim_end_matches('/'),
         ));
         out.done.push(format!(
-            "attention-remote: HQ link {view_base}/hq (open a question at {view_base}/hq?question=<id>)"
+            "attention-remote: HQ link {view_base}/hq#t=<bridge token> (the page loads without it but its data routes answer 401; the token is the `token` field of the bridge's web-<session>.json state file, and `fno mux serve --web` prints a ready link)"
         ));
     }
     if let Err(e) = set_invites(&Value::Array(next_invites).to_string()) {
