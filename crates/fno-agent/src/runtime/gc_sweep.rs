@@ -548,22 +548,26 @@ pub(crate) fn graph_path(home: &AgentsHome) -> PathBuf {
 /// reader (`graph_store::archive_rows`), so an archived node's status reads
 /// from the SQLite archive the import actually maintains, not from a legacy
 /// JSON file that no longer exists.
-pub(crate) fn read_graph_rows(home: &AgentsHome) -> Option<Vec<Value>> {
-    static ROWS: graph_snapshot::Snapshot<Vec<Value>> = graph_snapshot::Snapshot::new();
-    ROWS.get_or_read(snapshot_token(home), || read_graph_rows_uncached(home))
-        .ok()
+pub(crate) fn read_graph_rows(home: &AgentsHome) -> Option<std::sync::Arc<Vec<Value>>> {
+    let (graph, extra) = snapshot_inputs(home);
+    graph_snapshot::shared_rows(&graph, &extra, || read_graph_rows_uncached(home))
 }
 
-/// The change token every daemon arm shares: the working graph plus the
-/// archive spellings `archive_rows` folds in.
-fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
+/// The working graph path plus the archive spellings `archive_rows` folds
+/// in: the inputs of the change token every daemon arm shares.
+fn snapshot_inputs(home: &AgentsHome) -> (PathBuf, Vec<PathBuf>) {
     let state_root = home.root().parent().unwrap_or(home.root());
     let mut extra = Vec::new();
     for name in ["graph-archive.db", "graph-archive.json"] {
         extra.push(crate::graph_store::archive_file_path(state_root, name));
         extra.push(state_root.join(name));
     }
-    graph_snapshot::token(&graph_path(home), &extra)
+    (graph_path(home), extra)
+}
+
+fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
+    let (graph, extra) = snapshot_inputs(home);
+    graph_snapshot::token(&graph, &extra)
 }
 
 fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
@@ -577,11 +581,15 @@ fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
 /// Read the working graph plus the archive and build the reverse-join index
 /// and the open-do map.
 pub fn read_graph_entries(home: &AgentsHome) -> Option<GraphRead> {
-    static READ: graph_snapshot::Snapshot<GraphRead> = graph_snapshot::Snapshot::new();
+    static READ: graph_snapshot::Snapshot<std::sync::Arc<GraphRead>> =
+        graph_snapshot::Snapshot::new();
     READ.get_or_read(snapshot_token(home), || {
-        read_graph_entries_uncached(home).ok_or(())
+        read_graph_entries_uncached(home)
+            .map(std::sync::Arc::new)
+            .ok_or(())
     })
     .ok()
+    .map(|read| (*read).clone())
 }
 
 fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
@@ -597,7 +605,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let (pr_number, pr_state) = pr_facts(&entries);
-    for entry in &entries {
+    for entry in entries.iter() {
         let Some(node_id) = RowFacts::id_of(entry) else {
             continue;
         };
@@ -1241,8 +1249,8 @@ pub(crate) fn read_graph_node_states(
     let entries = read_graph_rows(home)?;
     let primaries = crate::additional_prs::primary_index(&entries);
     let mut states = HashMap::new();
-    for entry in entries {
-        let Some(id) = RowFacts::id_of(&entry) else {
+    for entry in entries.iter() {
+        let Some(id) = RowFacts::id_of(entry) else {
             continue;
         };
         let additional = entry

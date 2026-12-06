@@ -87,7 +87,7 @@ fn graph_index() -> Result<BTreeMap<String, Value>, String> {
     let rows = crate::gc_sweep::read_graph_rows(&home)
         .ok_or_else(|| "graph unreadable (no rows answered)".to_string())?;
     let mut index = BTreeMap::new();
-    for row in rows {
+    for row in rows.iter() {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
             if !id.is_empty() {
                 index.insert(id.to_string(), row.clone());
