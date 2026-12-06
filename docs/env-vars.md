@@ -190,7 +190,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_MAIL_PREVIOUS_HOST` | rs | Comma list of bus host labels this machine held before a rename (`mail_arm.rs`). The pull reads pending rows under these labels too and records them in `mail-host-names`. Set it once for a rename that predates that file. |
 | `FNO_MAIL_SUBJECT` | rs | The peeled `mail send --subject`; the front exports it, the envelope render and the bus-append door stamp it as `meta.subject`. |
 | `FNO_MERGE_AUTHORITY` | rs | Selects the `fno do pr merge` authority arm: `durable_grant` swaps the manifest posture for the durable-grant resolution a parked worker rides; unset or any other value rides the manifest fields as written. |
-| `FNO_MERGE_GH_READ_SECS` | rs | Overrides `bounds.merge_gh_read_secs`, the merge-gate GH read bound; 0 reads as unset because a zero bound would refuse every read. |
+| `FNO_MERGE_GH_READ_SECS` | rs | Overrides `bounds.merge_gh_read_secs`, the merge-gate GH read bound; `fno do pr merge --gh-read-secs N` outranks it for one merge; 0 reads as unset because a zero bound would refuse every read. |
 | `FNO_MERGE_STEP_TRACE` | rs | Non-empty: each probe of the authorized-merge decide chain prints a began and a took line on stderr. `fno do pr merge` sets it for its child, so a timeout names the step the child was inside. Unset prints nothing. |
 | `FNO_MUSE_BIN` | rs | The `muse` binary `-H muse` launches for `muse serve` and `muse exec`; unset, fno-agent looks on PATH. |
 | `FNO_MUX_ADMISSION_NAMESPACE` | rs | unclear: crates/fno/src/sessions/process_admission.rs:733 |

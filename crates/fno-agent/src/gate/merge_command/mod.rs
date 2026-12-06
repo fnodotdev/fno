@@ -36,6 +36,15 @@ fn command_timeout(cwd: &Path) -> Duration {
     Duration::from_secs(crate::agents_config::merge_gh_read_secs(cwd))
 }
 
+/// A `--gh-read-secs` flag reaches the hop children, which are separate
+/// processes, through the env knob they already read. No flag adds nothing.
+fn read_secs_env() -> Option<(&'static str, String)> {
+    match crate::agents_config::merge_gh_read_flag() {
+        0 => None,
+        secs => Some(("FNO_MERGE_GH_READ_SECS", secs.to_string())),
+    }
+}
+
 /// One flow's collected output: every stdout/stderr line in write order, the
 /// final receipt, and the authorized receipt's observed head when one rendered.
 pub struct FlowResult {
@@ -362,9 +371,31 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     let mut pr_raw: Option<String> = None;
     let mut accept_flake = false;
     let mut named_repo: Option<String> = None;
+    let mut gh_read_secs = 0;
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
         if arg.starts_with("--invoker=") {
+            continue;
+        }
+        if arg == "--gh-read-secs" || arg.starts_with("--gh-read-secs=") {
+            let value = match arg.strip_prefix("--gh-read-secs=") {
+                Some(v) => Some(v.to_string()),
+                None => args.next().cloned(),
+            };
+            match value
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+            {
+                Some(secs) => gh_read_secs = secs,
+                None => {
+                    flow.lines.push((
+                        true,
+                        "Error: --gh-read-secs takes a positive number of seconds\n".into(),
+                    ));
+                    flow.exit_code = 1;
+                    return flow;
+                }
+            }
             continue;
         }
         if arg == "--accept-flake" {
@@ -402,6 +433,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
             }
         }
     }
+    crate::agents_config::set_merge_gh_read_flag(gh_read_secs);
     let Some(raw) = pr_raw.as_deref() else {
         flow.lines.push((true, "pr_number required\n".into()));
         flow.exit_code = 1;
@@ -1182,6 +1214,7 @@ fn command_call(command: &str, payload: &Value, timeout: Duration) -> Result<Val
     let mut child = Command::new(&bin)
         .arg(command)
         .env(crate::authorized_merge::step_timer::TRACE_ENV, "1")
+        .envs(read_secs_env())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
