@@ -896,11 +896,20 @@ jobs:
 
       - name: Front-door hermetic parity tests
         # The fno crate's other integration binaries had no CI leg, so a
-        # change could break them and land green. cli_registry and
-        # notify_dispatch_parity are hermetic and compile with the warm dev
-        # profile. The e2e binaries need a mux server, so each joins once it
-        # proves CI-clean.
-        run: cargo test --locked --manifest-path crates/fno/Cargo.toml --test cli_registry --test notify_dispatch_parity
+        # change could break them and land green. These binaries are hermetic
+        # (no mux server) and compile with the warm dev profile. The pane and
+        # mux driven binaries run in the two mux integration shards. A binary
+        # that cannot run on a runner needs a row in
+        # scripts/ci/fno-test-exclusions.tsv.
+        run: >-
+          cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
+          --test cli_registry --test notify_dispatch_parity
+          --test config_cli_parity
+          --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
+          --test mail_sent_door --test mail_unread_door
+
+      - name: fno test binaries are run or excluded
+        run: bash scripts/ci/check-fno-test-binaries.sh
 
       - name: Preflight receipt-scope parity
         # Runs HERE, not only in the smoke registry. The guard's own subject is
@@ -1218,13 +1227,15 @@ jobs:
         working-directory: crates/fno
         run: >-
           bash ${{ github.workspace }}/scripts/ci/cargo-test-retry.sh
-          cargo test --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
+          cargo test --no-fail-fast --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
           --test cross_door_property --test persistence --test search_e2e
           --test org_fold_degrade --test agent_edge_e2e --test squad_prune
           --test focus_report_hold_e2e --test layout_e2e --test mouse_e2e
           --test squad_prune_receipt --test pane_ls_identity
           --test board_menu_keys_e2e --test squad_prune_live_pane
-          --test server_axis_alias_e2e --test server_spine -- --test-threads=1
+          --test server_axis_alias_e2e --test server_spine
+          --test pane_spawn_offloop_e2e --test workspace_sidecar_e2e
+          -- --test-threads=1
 
   test-mux-integration:
     needs: [pr-affected]
