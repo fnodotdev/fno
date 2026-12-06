@@ -548,7 +548,7 @@ pub fn owners_of(census: &DiffCensus, py_tests: &[String], root: &Path) -> Vec<S
 }
 
 /// Whether a path is a test file by convention: a `tests/` segment, a
-/// `test_*.py` or `conftest.py` basename, or a `*_test.rs` name. Rust inline
+/// `test_*.py`, `conftest.py` or `tests.rs` basename, or a `*_test.rs` name. Rust inline
 /// tests live in production files, so a `.rs` file matching none of these is
 /// production even when it carries `#[cfg(test)]`.
 pub fn is_test_path(path: &str) -> bool {
@@ -558,6 +558,7 @@ pub fn is_test_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     (name.starts_with("test_") && name.ends_with(".py"))
         || name == "conftest.py"
+        || name == "tests.rs"
         || name.ends_with("_test.rs")
 }
 
@@ -675,8 +676,17 @@ pub fn owner_test_files(path: &str, py_tests: &[String], root: &Path) -> Vec<Str
         }
     } else if path.ends_with(".rs") && path.contains("/src/") {
         if let Ok(content) = std::fs::read_to_string(root.join(path)) {
-            if content.contains("#[cfg(test)]") {
+            if content
+                .lines()
+                .any(|l| declaration_bucket("rs", l.trim_start()).is_some())
+            {
                 owners.push(path.to_string());
+            }
+        }
+        if let Some((dir, _)) = path.rsplit_once('/') {
+            let out_of_line = format!("{dir}/{stem}/tests.rs");
+            if root.join(&out_of_line).is_file() {
+                owners.push(out_of_line);
             }
         }
         if let Some((crate_dir, _)) = path.split_once("/src/") {
