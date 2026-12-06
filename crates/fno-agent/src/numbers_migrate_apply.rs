@@ -809,6 +809,19 @@ fn stored_map(db: &Path) -> Result<StoredPairs, MigrateError> {
         .map_err(MigrateError::from)
 }
 
+/// The pairs a previous apply stored join the map, so a run also rewrites
+/// what still cites a retired hex: a second project's apply carries nothing
+/// fresh, and the stores the map already covered read back unchanged.
+fn merge_stored(
+    graph_db: &Path,
+    mapped: &mut BTreeMap<String, String>,
+) -> Result<(), MigrateError> {
+    for (hex, label) in stored_map(graph_db)? {
+        mapped.entry(hex).or_insert(label);
+    }
+    Ok(())
+}
+
 /// `--apply [--json]`.
 pub(crate) fn apply(json_out: bool) -> i32 {
     let graph = crate::graph_get::default_graph_path();
@@ -845,20 +858,9 @@ pub(crate) fn apply(json_out: bool) -> i32 {
         return 1;
     }
     let retired = map.mapped.len();
-    // The pairs a previous apply stored join the map, so this run also
-    // rewrites what still cites a retired hex: a second project's apply
-    // carries nothing fresh, and the stores the map already covered read
-    // back unchanged.
-    match stored_map(&graph_db) {
-        Ok(stored) => {
-            for (hex, label) in stored {
-                map.mapped.entry(hex).or_insert(label);
-            }
-        }
-        Err(error) => {
-            eprintln!("migrate ids: {error}");
-            return 1;
-        }
+    if let Err(error) = merge_stored(&graph_db, &mut map.mapped) {
+        eprintln!("migrate ids: {error}");
+        return 1;
     }
     if map.mapped.is_empty() {
         println!("migrate ids: no hex key is left to retire");
