@@ -907,6 +907,10 @@ jobs:
           --test config_cli_parity
           --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
           --test mail_sent_door --test mail_unread_door
+          --test config_doctor_parity --test config_load_parity
+          --test config_set_parity --test doctor_cost
+          --test doctor_help_fast --test fleet_door_binary
+          --test review_receipt_emit
 
       - name: fno test binaries are run or excluded
         run: bash scripts/ci/check-fno-test-binaries.sh
@@ -1298,6 +1302,8 @@ jobs:
           --test product_boundary --test attach_override_retire
           --test attach_override_ac1 --test attach_override_ac5
           --test backlog_door --test org_fold_live --test thread_portal_arg
+          --test config_route_parity --test help_walk
+          --test fd_churn_e2e --test human_admission_e2e
           -- --test-threads=1
 
   test:

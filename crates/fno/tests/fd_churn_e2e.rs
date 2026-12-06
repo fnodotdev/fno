@@ -54,7 +54,7 @@ fn run_pane(scratch: &Scratch) -> u64 {
             "run",
             "--server",
             "main",
-            "/bin/zsh",
+            "/bin/sh",
             "-c",
             "sleep 600",
         ])
