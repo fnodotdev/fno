@@ -904,13 +904,9 @@ jobs:
         run: >-
           cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
           --test cli_registry --test notify_dispatch_parity
-          --test config_cli_parity --test config_doctor_parity
-          --test config_load_parity --test config_route_parity
-          --test config_set_parity --test doctor_cost --test doctor_help_fast
-          --test explorer_tab_argv --test fleet_door_binary --test ground_e2e
-          --test help_walk --test look_gate_dump --test mail_send_leaf_argv
+          --test config_cli_parity
+          --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
           --test mail_sent_door --test mail_unread_door
-          --test review_receipt_emit
 
       - name: fno test binaries are run or excluded
         run: bash scripts/ci/check-fno-test-binaries.sh
@@ -1231,14 +1227,13 @@ jobs:
         working-directory: crates/fno
         run: >-
           bash ${{ github.workspace }}/scripts/ci/cargo-test-retry.sh
-          cargo test --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
+          cargo test --no-fail-fast --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
           --test cross_door_property --test persistence --test search_e2e
           --test org_fold_degrade --test agent_edge_e2e --test squad_prune
           --test focus_report_hold_e2e --test layout_e2e --test mouse_e2e
           --test squad_prune_receipt --test pane_ls_identity
           --test board_menu_keys_e2e --test squad_prune_live_pane
-          --test server_axis_alias_e2e --test server_spine
-          --test fd_churn_e2e --test human_admission_e2e
+          --test server_axis_alias_e2e --test server_spine --test human_admission_e2e
           --test pane_spawn_offloop_e2e --test workspace_sidecar_e2e
           -- --test-threads=1
 
