@@ -33,12 +33,6 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-### A stale index.lock fails every git write in its worktree
-Check `ps` for a live git first. If none runs, `rm` the 0-byte `index.lock` in that worktree's git dir.
-- specimens: crates/fno-agent/src/runtime/heal.rs:1622
-- graduates-to: Worktree git doors name a stale zero-byte index.lock when no live git holds it
-- added: 2026-12-05
-
 ### Folding a parked branch: keep main's test include, port only the delta tests
 Main moved inline `mod tests` to `#[path]` files. Keep main's include and compare test fn-name sets on both sides, then port only the missing ones.
 - specimens: crates/fno-agent/src/backlog/decide_door.rs:1914
