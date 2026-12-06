@@ -1449,6 +1449,48 @@ fn fold_test_files(log: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// The file a `#[path = "..."] mod tests;` include in `main_src` names, or `None` when main holds no such include.
+fn main_tests_include(main_src: &str) -> Option<String> {
+    let mut path: Option<String> = None;
+    for line in main_src.lines().map(str::trim) {
+        if line.starts_with("mod tests;") {
+            if let Some(p) = path {
+                return Some(p);
+            }
+        }
+        path = line
+            .strip_prefix("#[path")
+            .and_then(|r| r.split('"').nth(1))
+            .map(str::to_string);
+    }
+    None
+}
+
+/// True when `head_src` carries an inline `mod tests {` body.
+fn has_inline_tests(head_src: &str) -> bool {
+    head_src.lines().map(str::trim).any(|l| {
+        l.strip_prefix("mod tests")
+            .is_some_and(|rest| rest.trim_start().starts_with('{'))
+    })
+}
+
+/// Names of the `#[test]` fns in `src`: the first `fn` after each `#[test]` line.
+fn test_fn_names(src: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut armed = false;
+    for line in src.lines().map(str::trim) {
+        if line == "#[test]" {
+            armed = true;
+        } else if armed {
+            if let Some(rest) = line.strip_prefix("fn ") {
+                names.insert(rest.split('(').next().unwrap_or("").trim().to_string());
+                armed = false;
+            }
+        }
+    }
+    names
+}
+
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
 fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
     let (ok, _, err) = match run_labeled(
@@ -1715,6 +1757,75 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
         }
         _ => eprintln!("pr-push: the fold test-file read failed; no fold notice this push"),
+    }
+
+    // (5b3) A fold that put an inline `mod tests {` back over a file whose
+    // tests main already moved to a `#[path]` include. Refused: the fold keeps
+    // main's include and ports only the test fns main lacks. A read failure
+    // says so and goes on, since the git reads here only feed this check.
+    match run_labeled(
+        "pr-push",
+        &git,
+        &[
+            "diff",
+            "--name-only",
+            "--diff-filter=M",
+            "origin/main",
+            "HEAD",
+            "--",
+            "*.rs",
+        ],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => {
+            let show = |rev: &str, path: &str| match run_labeled(
+                "pr-push",
+                &git,
+                &["show", &format!("{rev}:{path}")],
+                &cwd,
+                READ_TIMEOUT,
+            ) {
+                Ok((true, body, _)) => Some(body),
+                _ => None,
+            };
+            let mut refused = false;
+            for path in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let (Some(main_src), Some(head_src)) =
+                    (show("origin/main", path), show("HEAD", path))
+                else {
+                    continue;
+                };
+                let Some(include) = main_tests_include(&main_src) else {
+                    continue;
+                };
+                if !has_inline_tests(&head_src) {
+                    continue;
+                }
+                let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+                let main_tests = show("origin/main", &dir.join(&include).to_string_lossy())
+                    .map(|t| test_fn_names(&t))
+                    .unwrap_or_default();
+                let missing: Vec<String> = test_fn_names(&head_src)
+                    .difference(&main_tests)
+                    .cloned()
+                    .collect();
+                let delta = if missing.is_empty() {
+                    "main's file already has every inline test fn: drop the inline module"
+                        .to_string()
+                } else {
+                    format!("port only these fns main lacks: {}", missing.join(", "))
+                };
+                eprintln!(
+                    "pr-push: refusing: {path} has an inline `mod tests {{` but origin/main moved its tests to {include}. Keep main's `#[path]` include; {delta}."
+                );
+                refused = true;
+            }
+            if refused {
+                return 3;
+            }
+        }
+        _ => eprintln!("pr-push: the inline-tests read failed; no inline-tests check this push"),
     }
 
     // (5c) The configured test cap, the same gate the guards workflow runs in

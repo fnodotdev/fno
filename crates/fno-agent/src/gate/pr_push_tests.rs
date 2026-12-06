@@ -407,3 +407,18 @@ fn a_fold_merge_names_the_test_files_it_brought_in() {
         )]
     );
 }
+
+#[test]
+fn an_inline_tests_module_over_a_main_path_include_names_the_missing_fns() {
+    let main = "fn a() {}\n#[cfg(test)]\n#[path = \"a_tests.rs\"]\nmod tests;\n";
+    let inline = "fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn old() {}\n    #[test]\n    fn added() {}\n}\n";
+    assert_eq!(main_tests_include(main).as_deref(), Some("a_tests.rs"));
+    assert_eq!(main_tests_include(inline), None);
+    assert!(has_inline_tests(inline) && !has_inline_tests(main));
+    let main_tests = test_fn_names("#[test]\nfn old() {}\n");
+    let missing: Vec<_> = test_fn_names(inline)
+        .difference(&main_tests)
+        .cloned()
+        .collect();
+    assert_eq!(missing, vec!["added".to_string()]);
+}
