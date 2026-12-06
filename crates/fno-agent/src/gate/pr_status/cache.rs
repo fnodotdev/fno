@@ -239,9 +239,8 @@ fn now_ms() -> i64 {
 
 /// The repo the operand named (a URL or `owner/repo#n`, or `--repo`).
 pub(crate) fn payload_repo(payload: &Value) -> Option<String> {
-    payload
-        .get("repo")
-        .and_then(Value::as_str)
+    payload["repo"]
+        .as_str()
         .filter(|r| !r.is_empty())
         .map(str::to_owned)
 }
