@@ -33,7 +33,7 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-### A stale index.lock fails every git write as "Unable to write index"
+### A stale index.lock fails every git write in its worktree
 Check `ps` for a live git first. If none runs, `rm` the 0-byte `index.lock` in that worktree's git dir.
 - specimens: crates/fno-agent/src/runtime/heal.rs:1622
 - graduates-to: x-9f58
