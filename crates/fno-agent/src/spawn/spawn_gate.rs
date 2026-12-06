@@ -1639,6 +1639,11 @@ fn decide_gate(
             provider,
             &mut lane_warnings,
         )?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        spawn_gate_lanes::check_lane_meter(config_cwd, provider, now, &mut lane_warnings)?;
         for w in &lane_warnings {
             eprintln!("{w}");
         }
