@@ -79,12 +79,15 @@ impl OpenPrs {
         }
     }
 
-    /// Any open head naming the node id segment carries it: `feat/x-1-slug`,
-    /// `feature/x-1-slug` and `bugfix/x-1-slug` all hold node x-1. The
-    /// trailing dash keeps `x-1` from matching `x-1d`.
+    /// Any open head with a path segment that starts with the node id carries
+    /// it: `feat/x-1-slug`, `feature/x-1-slug` and `bugfix/x-1-slug` all hold
+    /// node x-1. The trailing dash keeps `x-1` from matching `x-1d`, and the
+    /// segment start keeps it from matching `box-x-1-a`.
     fn holds_node(&self, node: &str) -> bool {
         let needle = format!("{node}-");
-        self.heads.iter().any(|h| h.contains(&needle))
+        self.heads
+            .iter()
+            .any(|h| h.split('/').any(|seg| seg.starts_with(&needle)))
     }
 }
 
