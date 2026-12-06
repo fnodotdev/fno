@@ -59,3 +59,18 @@ fn alias_map_and_comparison_treat_old_and_new_as_one_repo() {
         &aliases
     ));
 }
+
+#[test]
+fn a_moved_repo_url_is_stored_under_its_new_slug() {
+    let aliases = BTreeMap::from([(
+        "fnodotdev/fno-web".to_string(),
+        "footnote-sh/fno-web".to_string(),
+    )]);
+    assert_eq!(
+        canonical_pr_url("https://github.com/fnodotdev/fno-web/pull/278", &aliases),
+        "https://github.com/footnote-sh/fno-web/pull/278"
+    );
+    let live = "https://github.com/fnodotdev/fno/pull/9";
+    assert_eq!(canonical_pr_url(live, &aliases), live);
+    assert_eq!(canonical_pr_url("not a url", &aliases), "not a url");
+}

@@ -309,6 +309,19 @@ pub fn canonical_repo_slug(slug: &str, aliases: &BTreeMap<String, String>) -> St
     aliases.get(&lower).cloned().unwrap_or(lower)
 }
 
+/// `url` with its repo moved to the aliased slug when the rename map names
+/// one; any other url, and a url that is no GitHub PR, comes back verbatim.
+pub fn canonical_pr_url(url: &str, aliases: &BTreeMap<String, String>) -> String {
+    let (Some(slug), Some(number)) = (repo_slug_from_url(Some(url)), pr_number_from_url(Some(url)))
+    else {
+        return url.to_string();
+    };
+    match aliases.get(&slug.to_lowercase()) {
+        Some(new) => pr_url_from_slug(new, number),
+        None => url.to_string(),
+    }
+}
+
 /// [`canonical_repo_slug`] with the alias map read from `cwd`'s config and
 /// cache rows: the one-line form a reader resolving one stored slug wants.
 /// A caller resolving many slugs reads [`repo_alias_map`] once instead.
