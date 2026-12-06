@@ -1142,6 +1142,9 @@ pub fn native_lane(params: &Value, name: &str, route: Option<&Route>, cwd: &Path
         "provider": route.provider,
         "node": params.get("node").and_then(Value::as_str).unwrap_or(""),
         "launcher_session": session,
+        // The pool-spare worker inherits none of this process's env, so the
+        // armed carrier rides the launch record instead.
+        "no_merge": std::env::var("TARGET_NO_MERGE").is_ok_and(|v| v == "1"),
     });
     if let Some(h) = harness {
         ask["launcher_harness"] = Value::String(h);

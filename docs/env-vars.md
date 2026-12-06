@@ -389,7 +389,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `TARGET_ALLOW_IN_REVIEW` | rs | Set to 1, it lets follow-up scope on a node that has a PR fork a child node. It never re-runs the parent. |
 | `TARGET_CLAIM_TTL` | rs | unclear: crates/fno-agent/src/gate/target_start.rs:1052 |
 | `TARGET_INPUT` | rs | unclear: crates/fno-agent/src/gate/target_gates.rs:473 |
-| `TARGET_NO_MERGE` | rs | The merge-refusal carrier. The Rust spawn lane (`merge_posture::apply_env_from_message`) arms it when the command carries `--no-merge` and clears it otherwise, so every child it spawns inherits the verdict. |
+| `TARGET_NO_MERGE` | rs | The merge-refusal carrier. The Rust spawn lane (`merge_posture::apply_env_from_message`) arms it when the command carries `--no-merge` and clears it otherwise, so every child it spawns inherits the verdict. A native-lane worker is a pool spare that inherits no launcher env, so the verdict also rides its launch record, and `fno do target init` reads it there. |
 | `TARGET_PLAN_PATH` | rs | unclear: crates/fno-agent/src/gate/target_gates.rs:474 |
 | `TARGET_SESSION_ID` | rs | Run id a driver pre-assigns its workers; init adopts it verbatim as session id and claim owner, and the decide door matches it against a live claim's `target-session:<id>` holder to say whether this caller holds the node. |
 | `TARGET_SIZE` | rs | Size profile the init door hands the writer. The blast read also takes it from the caller's env as an operator pin that a low-blast downgrade must not strip. Read in crates/fno-agent/src/gate/target_init.rs `run`. |

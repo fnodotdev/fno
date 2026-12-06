@@ -244,3 +244,46 @@ fn the_streamed_scan_amends_the_record_with_the_launched_head() {
     assert_eq!(got, None);
     assert_eq!(sink, "plain output\n".as_bytes());
 }
+
+/// A spawn-carried `--no-merge` rides the pending record the pool-spare
+/// worker later claims, so `target init` can read it with no inherited env.
+#[test]
+fn the_no_merge_amend_survives_the_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    crate::launch_record::write_record(
+        dir.path(),
+        crate::launch_record::Launch {
+            harness: "claude".into(),
+            resume: None,
+            name: Some("w-nm".into()),
+            node: None,
+            slot: None,
+            provider: None,
+            cwd: cwd.clone(),
+        },
+        "lead-1",
+        Some("claude"),
+        &cwd,
+        1_000_000,
+    )
+    .unwrap();
+    assert!(crate::launch_record::amend_launch_no_merge(
+        dir.path(),
+        "w-nm"
+    ));
+    let child = crate::launch_record::Child {
+        harness: "claude".into(),
+        session_id: "sess-nm".into(),
+        cwd,
+        name: Some("w-nm".into()),
+        started_at_ms: 1_000_500,
+        job_short: None,
+    };
+    assert!(crate::launch_record::claim(dir.path(), &child).is_some());
+    assert!(crate::launch_record::claimed_no_merge(
+        dir.path(),
+        "sess-nm"
+    ));
+    assert!(!crate::launch_record::claimed_no_merge(dir.path(), "other"));
+}
