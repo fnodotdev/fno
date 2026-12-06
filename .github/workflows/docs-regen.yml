@@ -89,7 +89,7 @@ jobs:
         run: |
           # Staged first: a new launch page is untracked, which neither
           # `git diff` nor `commit -a` sees.
-          git add -A -- docs skills/agent/references crates/fno/config.example.toml
+          git add -A -- docs skills/agent/references crates/fno/config.example.toml crates/fno/tests/golden/config_schema
           if git diff --cached --quiet; then
             echo "generated docs already match"
             exit 0
