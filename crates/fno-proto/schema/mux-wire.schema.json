@@ -92,7 +92,7 @@
             }
           ],
           "default": null,
-          "description": "(v135) Where a thread opens, snapshotted at Enter: the card's\nworkspace, tab id, anchor pane, split, and the portal or `portal_new`.\nIt wins over the three word fields above, which older clients send."
+          "description": "(v136) Where a thread opens, snapshotted at Enter: the card's\nworkspace, tab id, anchor pane, split, and the portal or `portal_new`.\nIt wins over the three word fields above, which older clients send."
         },
         "permission_mode": {
           "default": null,
@@ -1079,6 +1079,47 @@
         }
       ]
     },
+    "BlockSpan": {
+      "description": "One command block's rows inside a [`Frame`] (v137). `top` and `bottom` are\ninclusive viewport rows, clamped into `0..rows`. They come from grid anchors\nthat drift under reflow, so a client treats them as a paint hint and names\nthe block by `seq` when it picks one.",
+      "properties": {
+        "bottom": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit": {
+          "description": "The command's exit status; `None` when the shell reported none.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "selected": {
+          "description": "This block holds the pane's block selection.",
+          "type": "boolean"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "top": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "top",
+        "bottom",
+        "selected"
+      ],
+      "type": "object"
+    },
     "BuildMark": {
       "description": "The mark's wire form. `position` rides only on `Waiting` and is omitted\nwhen the lane read cannot name it (the hourglass alone is honest).",
       "properties": {
@@ -1820,6 +1861,35 @@
         },
         {
           "additionalProperties": false,
+          "description": "(v137) Select the block named by `seq` (the whole command + output span)\nand bring it into view, as a click on its gutter. A `seq` the pane no\nlonger retains replies with a `Notice`.",
+          "properties": {
+            "BlockPick": {
+              "properties": {
+                "pane": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "seq": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "pane",
+                "seq"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "BlockPick"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "(v8) Re-send the selected (else newest) block's command line to the pane\nPTY. Refused unless the pane is known-idle - a rerun injected into a busy\nagent corrupts its composer (false-ready is the forbidden direction).",
           "properties": {
             "BlockRerun": {
@@ -2091,7 +2161,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v135) The composer's one-shot `!` run: start, keys, move to a tab.",
+          "description": "(v136) The composer's one-shot `!` run: start, keys, move to a tab.",
           "properties": {
             "ShellRun": {
               "$ref": "#/$defs/ShellRunRequest"
@@ -4092,7 +4162,7 @@
                       "type": "null"
                     }
                   ],
-                  "description": "(v135) The caller, for the pre-birth check and for a worker on\nanother machine. Additive, so the floor does not move."
+                  "description": "(v136) The caller, for the pre-birth check and for a worker on\nanother machine. Additive, so the floor does not move."
                 },
                 "placement": {
                   "$ref": "#/$defs/PanePlacement",
@@ -4424,6 +4494,13 @@
     "Frame": {
       "description": "A complete rendered screen: `rows * cols` cells in row-major order plus the\ncursor. Self-contained by construction - drawing a `Frame` never requires\nany earlier message.",
       "properties": {
+        "blocks": {
+          "description": "(v137) The command blocks that touch this viewport, oldest first, as\nviewport rows. A client paints its gutter from these and picks one by\n`seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.",
+          "items": {
+            "$ref": "#/$defs/BlockSpan"
+          },
+          "type": "array"
+        },
         "cells": {
           "items": {
             "$ref": "#/$defs/Cell"
@@ -6575,7 +6652,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v135) Where a one-shot `!` run stands, sent only to its client.",
+          "description": "(v136) Where a one-shot `!` run stands, sent only to its client.",
           "properties": {
             "ShellRun": {
               "$ref": "#/$defs/ShellRunUpdate"
@@ -7821,7 +7898,7 @@
       ]
     },
     "ThreadOrigin": {
-      "description": "(v135) Who asks a thread reach. It resolves the workspace of a worker that\nhas no row in this registry: one that is not born yet, or one that runs on\nanother machine.",
+      "description": "(v136) Who asks a thread reach. It resolves the workspace of a worker that\nhas no row in this registry: one that is not born yet, or one that runs on\nanother machine.",
       "properties": {
         "check": {
           "default": false,
@@ -7966,7 +8043,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 136,
+  "proto_version": 137,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"
