@@ -207,11 +207,15 @@ fn close_releases_the_blueprint_holder_and_stamps_the_row() {
             "plan ready",
             "--launch",
             "claude /fno:target x-ffff6666",
+            "--json",
         ],
         &[],
         false,
     );
     assert_eq!(code, 0, "{}{}", stdout, stderr);
+    let closed: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("--json stdout is one JSON object ({e}): {stdout:?}"));
+    assert_eq!(closed["claim_released"], true);
     assert!(
         lockfile(&graph, "x-ffff6666").is_none(),
         "the close releases"
