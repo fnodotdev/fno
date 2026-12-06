@@ -3102,7 +3102,10 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             // binaries self-report: the crates rev, which trails HEAD past a
             // docs-only commit. The marker stays on HEAD because every skew
             // read compares it against HEAD.
-            let carried = if rust_outcome.is_some() {
+            let carried = if matches!(
+                rust_outcome.as_deref(),
+                Some("refreshed" | "fresh" | "refreshed-no-marker")
+            ) {
                 rust_subtree_rev(&resolved).or_else(|| rev.clone())
             } else {
                 rev.clone()
