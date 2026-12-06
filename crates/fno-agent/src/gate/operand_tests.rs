@@ -1,4 +1,4 @@
-use super::{pr_operand, pr_repo};
+use super::{pr_number, pr_operand, pr_repo};
 
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
@@ -18,15 +18,13 @@ fn a_url_or_slug_operand_carries_its_own_repo() {
         "https://github.com/footnote-sh/fno-web/pull/287/files",
         "--refresh",
     ]);
-    assert_eq!(pr_operand(&url), Some(287));
+    assert_eq!(pr_number(&url), Some(287));
+    assert_eq!(pr_operand(&url), None);
     assert_eq!(pr_repo(&url).as_deref(), Some("footnote-sh/fno-web"));
     let slug = argv(&["owner/repo#12"]);
-    assert_eq!(pr_operand(&slug), Some(12));
+    assert_eq!(pr_number(&slug), Some(12));
     assert_eq!(pr_repo(&slug).as_deref(), Some("owner/repo"));
     let bare = argv(&["541"]);
-    assert_eq!((pr_operand(&bare), pr_repo(&bare)), (Some(541), None));
-    assert_eq!(
-        pr_operand(&argv(&["https://github.com/o/r/issues/3"])),
-        None
-    );
+    assert_eq!((pr_number(&bare), pr_repo(&bare)), (Some(541), None));
+    assert_eq!(pr_number(&argv(&["https://github.com/o/r/issues/3"])), None);
 }

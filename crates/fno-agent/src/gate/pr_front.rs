@@ -290,9 +290,27 @@ fn qualified_pr(arg: &str) -> Option<(u64, Option<String>)> {
     Some((n.parse().ok()?, Some(slug)))
 }
 
-/// The positional PR number, repo spelling dropped.
-fn pr_operand(tail: &[String]) -> Option<u64> {
+/// The positional PR number of the arms that read a repo (`status`, `wait`,
+/// `logs`, `info`), URL and slug spellings included. The coverage arms keep
+/// the digits-only [`pr_operand`]: they take no repo, so a foreign PR's
+/// number must never reach them.
+fn pr_number(tail: &[String]) -> Option<u64> {
     pr_target(tail).map(|(n, _)| n)
+}
+
+/// The first all-digits tail token that is not a flag value.
+fn pr_operand(tail: &[String]) -> Option<u64> {
+    let mut skip_value = false;
+    for arg in tail {
+        if skip_value {
+            skip_value = false;
+        } else if VALUE_FLAGS.contains(&arg.as_str()) {
+            skip_value = true;
+        } else if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_digit()) {
+            return arg.parse().ok();
+        }
+    }
+    None
 }
 
 /// The repo a PR-reading op reads: the operand's own repo, else `--repo`.
@@ -349,7 +367,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
                 "op": "status-read",
                 "cwd": current_cwd_string(),
                 "repo": pr_repo(tail),
-                "pr": pr_operand(tail).unwrap_or(0),
+                "pr": pr_number(tail).unwrap_or(0),
                 "refresh": tail.iter().any(|a| a == "--refresh" || a == "--no-cache"),
                 "deadline_s": if tail.iter().any(|a| a == "--no-deadline") { 0 } else { 10 },
             });
@@ -361,7 +379,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
                 "op": "status-wait",
                 "cwd": current_cwd_string(),
                 "repo": pr_repo(tail),
-                "pr": pr_operand(tail).unwrap_or(0),
+                "pr": pr_number(tail).unwrap_or(0),
                 "until": option_value(tail, "--until")
                     .unwrap_or_else(|| "settled".to_string()),
                 "timeout": option_value(tail, "--timeout")
@@ -388,7 +406,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             // The pin answers the operand's number when one is named (the
             // repo the session node's rows record for it), else the node's
             // own newest PR repo.
-            let operand = pr_operand(tail);
+            let operand = pr_number(tail);
             let node_repo = match operand {
                 Some(pr) => crate::gate::loopcheck::pr_read::session_node_pr_repo(
                     std::path::Path::new(&cwd),
@@ -404,7 +422,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let mut ask = json!({
                 "op": "status-pr-info",
                 "cwd": cwd,
-                "repo": option_value(tail, "--repo").or(node_repo),
+                "repo": pr_repo(tail).or(node_repo),
             });
             if let Some(pr) = operand {
                 ask["pr"] = json!(pr);
@@ -432,7 +450,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
                 "op": "status-logs",
                 "cwd": current_cwd_string(),
                 "repo": pr_repo(tail),
-                "pr": pr_operand(tail).unwrap_or(0),
+                "pr": pr_number(tail).unwrap_or(0),
                 "job": option_value(tail, "--job"),
                 "lines": option_value(tail, "--lines")
                     .and_then(|v| v.parse::<u64>().ok())
