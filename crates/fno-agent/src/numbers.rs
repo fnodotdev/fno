@@ -654,15 +654,24 @@ pub(crate) fn resolve_node_ref(text: &str) -> Option<String> {
     read_store(|conn| resolve_node_ref_in(conn, text, &current_store()))
 }
 
-/// Every number a node holds, as text: `x-15`. A new hash must avoid these,
-/// or one typed token would name two nodes.
-pub fn node_number_texts() -> std::collections::BTreeSet<String> {
-    let Some(conn) = open_read() else {
-        return Default::default();
-    };
-    let Ok(mut stmt) =
-        conn.prepare("SELECT substr(kind, 3) || '-' || num FROM fno_numbers WHERE kind LIKE 'n:%'")
-    else {
+/// Every number a node holds, as text (`x-15`), and every node id the table
+/// ever numbered. A new hash must avoid the numbers, or one typed token would
+/// name two nodes. It must avoid the ids too. The primary mints these rows,
+/// every machine caches them, and a removed node's row stays, so they are the
+/// one record of a peer's removed ids that this machine reads. The
+/// per-machine tombstone file is not. A node removed before its number
+/// landed, or on a cache the pull has not reached, leaves no row here.
+pub fn numbered_node_pool() -> std::collections::BTreeSet<String> {
+    open_read()
+        .map(|conn| numbered_node_pool_in(&conn))
+        .unwrap_or_default()
+}
+
+fn numbered_node_pool_in(conn: &Connection) -> std::collections::BTreeSet<String> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT substr(kind, 3) || '-' || num FROM fno_numbers WHERE kind LIKE 'n:%' \
+         UNION SELECT key FROM fno_numbers WHERE kind LIKE 'n:%'",
+    ) else {
         return Default::default();
     };
     let rows = stmt.query_map([], |row| row.get::<_, String>(0));
