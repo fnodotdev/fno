@@ -7107,8 +7107,8 @@ crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex
 crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"(^|[^[:alnum:]_])dd[[:space:]][^;|&]*of={tok}")).unwrap(),
 crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"(^|[^[:alnum:]_])sponge[[:space:]]+{tok}")).unwrap(),
 crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"[0-9]*(>>|>)[[:space:]]*{tok}")).unwrap(),
-crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"{lead}dd[[:space:]].*of={pp}")).unwrap(),
-crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"{lead}dd[[:space:]].*of={rpp}")).unwrap(),
+crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"{lead}dd[[:space:]][^;|&]*of={pp}")).unwrap(),
+crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"{lead}dd[[:space:]][^;|&]*of={rpp}")).unwrap(),
 crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"{op}[[:space:]]*{pp}")).unwrap(),
 crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(&format!(r"{op}[[:space:]]*{rpp}")).unwrap(),
 crates/fno-agent/src/runtime/hook/write_gate.rs	clippy::unwrap_used	regex::Regex::new(r#"<<-?[[:space:]]*(['"])([A-Za-z_][A-Za-z0-9_]*)(['"])"#).unwrap();
