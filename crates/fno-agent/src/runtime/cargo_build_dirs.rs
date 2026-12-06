@@ -69,11 +69,12 @@ pub fn fno_build_base(root: &Path) -> PathBuf {
     {
         return expand_home(&PathBuf::from(raw));
     }
-    // The class cache home: rebuildables leave the state root. The
-    // daemon's class pass moves the legacy `cache/cargo-build` copy across;
-    // `managed_bases` drains a legacy spelling that survives a conflict
-    // park or an older daemon.
-    crate::paths_cli::cache_home(root).join("cargo-build")
+    // The root's cache folder, the one `fno config build-dir` answers: the
+    // machine cache home for the default root, `<root>/cache` for any other.
+    // The daemon's class pass moves the legacy `cache/cargo-build` copy
+    // across; `managed_bases` drains a legacy spelling that survives a
+    // conflict park or an older daemon.
+    crate::state_layout::cache_dir(&build_state_root(root)).join("cargo-build")
 }
 
 /// The CARGO_BUILD_BUILD_DIR value: `<fno base>/{workspace-path-hash}`.
