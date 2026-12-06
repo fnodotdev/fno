@@ -479,3 +479,70 @@ fn invoked_script_contents_join_the_scan_and_chained_regens_refuse() {
         Sec::Allow
     ));
 }
+
+fn bash_payload(command: &str) -> Payload {
+    Payload {
+        raw: command.to_string(),
+        tool: "Bash".to_string(),
+        file_path: String::new(),
+        command: command.to_string(),
+        cwd: String::new(),
+        session_id: String::new(),
+        fp_norm: String::new(),
+        cmd_norm: norm(&command.replace("\\\n", " ").replace('\n', " ; ")),
+    }
+}
+
+#[test]
+fn interpreter_writes_to_state_and_config_files_are_seen_and_reads_pass() {
+    let cwd = Path::new("/");
+    for cmd in [
+        "python3 -c \"open('/Users/x/.fno/graph.db','w').write('x')\"",
+        "node -e \"require('fs').writeFileSync('/Users/x/.fno/graph.json','x')\"",
+        "python3 - <<'EOF'\nopen('/Users/x/.fno/spaces/s/worktrees/w/target-state.md','w').write('x')\nEOF",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Block(_)),
+            "must refuse: {cmd}"
+        );
+    }
+    let cfg = "python3 -c \"open('/Users/x/.fno/config.toml','w').write('x')\"";
+    assert!(matches!(
+        graph_section(&bash_payload(cfg), cwd),
+        Sec::Warn(_)
+    ));
+    for cmd in [
+        "python3 -c \"print(open('/Users/x/.fno/graph.db').read())\"",
+        "rg \"open('/Users/x/.fno/graph.db', 'w')\" scripts/x.py",
+        "echo /Users/x/.fno/graph.db",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Allow),
+            "must allow: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn a_copy_never_pairs_with_a_protected_path_in_another_clause() {
+    let cwd = Path::new("/");
+    for cmd in [
+        "cp plan.md plan.bak\nsqlite3 -readonly ~/.fno/graph.db .tables",
+        "cp plan.md plan.bak; cat ~/.fno/graph.db",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Allow),
+            "must allow: {cmd}"
+        );
+    }
+    for cmd in [
+        "cp plan.md ~/.fno/graph.db",
+        "cp -f a \\\n ~/.fno/graph.db",
+        "echo hi; cp plan.md ~/.fno/graph.db",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Block(_)),
+            "must refuse: {cmd}"
+        );
+    }
+}

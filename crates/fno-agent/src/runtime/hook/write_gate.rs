@@ -330,7 +330,8 @@ pub fn run(_args: &[String]) -> i32 {
                     .and_then(Value::as_str)
                     .unwrap_or(""),
             )
-            .replace('\n', " "),
+            .replace("\\\n", " ")
+            .replace('\n', " ; "),
         ),
     };
 
@@ -447,7 +448,11 @@ fn graph_state_arms(p: &Payload, cwd: &Path) -> Sec {
     match p.tool.as_str() {
         "Edit" | "Write" => graph_edit_write(p, cwd),
         "Bash" => {
-            if bash_targets_protected(&p.cmd_norm) {
+            if bash_targets_protected(&p.cmd_norm)
+                || idiom_targets(&p.command)
+                    .iter()
+                    .any(|t| is_protected_state_path(t))
+            {
                 Sec::Block(format!("{MANIFEST_REASON}{BASH_BLOCK_SUFFIX}"))
             } else {
                 Sec::Allow
@@ -481,13 +486,50 @@ fn config_toml_write(p: &Payload) -> bool {
     }
     match p.tool.as_str() {
         "Edit" | "Write" => is_config(&p.file_path),
-        "Bash" => bash_writes(
-            &p.cmd_norm,
-            r"[^[:space:];|&<>]*\.fno/config\.toml",
-            r"\.fno/config\.toml",
-        ),
+        "Bash" => {
+            bash_writes(
+                &p.cmd_norm,
+                r"[^[:space:];|&<>]*\.fno/config\.toml",
+                r"\.fno/config\.toml",
+            ) || idiom_targets(&p.command).iter().any(|t| is_config(t))
+        }
         _ => false,
     }
+}
+
+/// Interpreter write-call targets of one Bash command, paths as written. The
+/// shell-operator arms never see `open(p, 'w')` or `writeFileSync(p, ..)`.
+fn idiom_targets(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    bash_idiom_targets(cmd, false, &mut out);
+    out
+}
+
+fn is_protected_state_path(t: &str) -> bool {
+    static PROTECTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)$|/spaces/.*target-state\.md$",
+        )
+        .expect("fixed pattern")
+    });
+    PROTECTED.is_match(&norm(t))
+}
+
+/// The config section's judgement of an interpreter write call: the same
+/// home-root refusal and state-root note the shell families reach.
+fn config_idiom_arm(cmd: &str, payload_cwd: &str, roots: &[Root], state: &Root, sid: &str) -> Sec {
+    for t in idiom_targets(cmd) {
+        let Some(abs) = abs_of(&t, payload_cwd) else {
+            continue;
+        };
+        if let Some(reason) = home_root_refusal(&abs, sid) {
+            return Sec::Block(reason);
+        }
+        if let Some(note) = clutter_note(&abs, roots, state, sid) {
+            return Sec::Warn(note);
+        }
+    }
+    Sec::Allow
 }
 
 fn graph_edit_write(p: &Payload, cwd: &Path) -> Sec {
@@ -576,8 +618,8 @@ fn bash_writes(cmd: &str, path: &str, clause_path: &str) -> bool {
         format!(r#"{lead}sponge[[:space:]]+{pp}"#),
         // cp / mv / install / truncate with the protected path as the (last)
         // argument; dd of=path.
-        format!(r#"{lead}(cp|mv|install|truncate)[[:space:]].*[[:space:]]{pp}"#),
-        format!(r#"{lead}dd[[:space:]].*of={pp}"#),
+        format!(r#"{lead}(cp|mv|install|truncate)[[:space:]][^;|&]*[[:space:]]{pp}"#),
+        format!(r#"{lead}dd[[:space:]][^;|&]*of={pp}"#),
     ];
     // In-place editors bind the editor to the protected path WITHIN its own
     // command clause: `echo see .fno/graph.json; sed -i x notes.md` mentions
@@ -925,7 +967,10 @@ fn config_section(p: &Payload, _cwd: &Path) -> Sec {
             if p.command.is_empty() {
                 return Sec::Allow;
             }
-            config_bash_arm(&p.cmd_norm, &p.cwd, &roots, &state, sd)
+            match config_bash_arm(&p.cmd_norm, &p.cwd, &roots, &state, sd) {
+                Sec::Allow => config_idiom_arm(&p.command, &p.cwd, &roots, &state, sd),
+                other => other,
+            }
         }
         _ => Sec::Allow,
     }
@@ -992,25 +1037,25 @@ fn config_bash_arm(
     // cp / mv / install / truncate with the path as the (last) argument.
     families.push((
         regex::Regex::new(&format!(
-            r"{lead}(cp|mv|install|truncate)[[:space:]].*[[:space:]]{pp}"
+            r"{lead}(cp|mv|install|truncate)[[:space:]][^;|&]*[[:space:]]{pp}"
         ))
         .unwrap(),
         3,
     ));
     families.push((
         regex::Regex::new(&format!(
-            r"{lead}(cp|mv|install|truncate)[[:space:]].*[[:space:]]{rpp}"
+            r"{lead}(cp|mv|install|truncate)[[:space:]][^;|&]*[[:space:]]{rpp}"
         ))
         .unwrap(),
         3,
     ));
     // dd of=.
     families.push((
-        regex::Regex::new(&format!(r"{lead}dd[[:space:]].*of={pp}")).unwrap(),
+        regex::Regex::new(&format!(r"{lead}dd[[:space:]][^;|&]*of={pp}")).unwrap(),
         2,
     ));
     families.push((
-        regex::Regex::new(&format!(r"{lead}dd[[:space:]].*of={rpp}")).unwrap(),
+        regex::Regex::new(&format!(r"{lead}dd[[:space:]][^;|&]*of={rpp}")).unwrap(),
         2,
     ));
     // In-place editors, clause-bounded.
