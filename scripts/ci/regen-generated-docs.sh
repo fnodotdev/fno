@@ -5,9 +5,9 @@
 # binary, from a build of THIS checkout:
 #
 #   docs/architecture/help-routing.md                          HELP_ROUTING_BLESS=1 cargo test
-#   docs/harnesses/{capability,command}-matrix.md              fno-agent harness-matrix --write
-#   skills/agent/references/launch-*.md                        fno-agent harness-matrix --write
-#   docs/loops.md                                              fno-agent loops table --markdown
+#   docs/harnesses/{capability,command}-matrix.md              harness-matrix --write
+#   skills/agent/references/launch-*.md                        harness-matrix --write
+#   docs/loops.md                                              loops table --markdown
 #   docs/configuration-guide.md, docs/config.example.toml,
 #   crates/fno/config.example.toml                             fno config schema --write
 #
