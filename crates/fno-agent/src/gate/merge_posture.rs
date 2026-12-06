@@ -113,7 +113,7 @@ pub fn normalize_legacy_no_merge(command: &str) -> String {
     let prose_start = parts.iter().position(|p| *p == "--");
     if parts.len() >= 2 && parts[1] == legacy {
         parts[1] = flag;
-    } else if prose_start.is_none() && parts.len() >= 3 && parts[parts.len() - 1] == legacy {
+    } else if prose_start.is_none() && parts.len() >= 3 && parts.last() == Some(&legacy) {
         let last = parts.len() - 1;
         parts[last] = flag;
     } else {
