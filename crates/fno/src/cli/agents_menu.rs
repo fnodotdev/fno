@@ -623,6 +623,34 @@ pub fn walk(node: &'static Node) -> Vec<(Vec<&'static str>, &'static Node)> {
     out
 }
 
+/// Leaves whose door prints no usage of its own, outside the hidden `internal`
+/// family: a `--help` there is answered from the table's note.
+const NOTE_ONLY_HELP: &[&str] = &[
+    "fleet orphans",
+    "audit harness",
+    "claim backlog",
+    "claim export",
+    "workspace register-worker",
+    "workspace worktree",
+    "workspace worker",
+    "workspace remote",
+];
+
+/// The usage line for `fno agent <path> --help` on a leaf with no door usage
+/// of its own: every hidden `internal` leaf and the `NOTE_ONLY_HELP` rows.
+pub fn note_only_help(path: &[&str]) -> Option<String> {
+    let joined = path.join(" ");
+    let eligible = (path.first() == Some(&"internal") && path.len() > 2)
+        || NOTE_ONLY_HELP
+            .iter()
+            .any(|row| joined == *row || joined.starts_with(&format!("{row} ")));
+    if !eligible {
+        return None;
+    }
+    let (_, node) = walk(&ROOT).into_iter().find(|(p, _)| p == path)?;
+    Some(format!("usage: fno agent {joined} - {}\n", node.about))
+}
+
 /// The spellings a node answered to before this table: its legacy words
 /// when they differ from its path, and its listed older spellings. The
 /// rundown page shares `lead ledger` with `org chart ledger`, which keeps it.
@@ -819,6 +847,13 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
         (Some("help"), Some("agents")) => return help(&args[2..]),
         (Some("agents"), _) => {}
         _ => return None,
+    }
+    if let Some(words) = args.iter().map(|a| a.to_str()).collect::<Option<Vec<_>>>() {
+        if let [_, path @ .., "--help" | "-h"] = words.as_slice() {
+            if let Some(text) = note_only_help(path) {
+                return Some(Agents::Help(text));
+            }
+        }
     }
     if let Some(command) = args.get(1).and_then(|a| a.to_str()) {
         if let Some(instead) = crate::role_migration::retired_verb(command) {
