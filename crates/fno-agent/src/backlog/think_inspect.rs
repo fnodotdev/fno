@@ -76,7 +76,6 @@ pub struct Inputs<'a> {
     pub graph: Option<(Option<Vec<Value>>, Option<String>)>,
     pub archive: Option<Vec<Value>>,
     pub plans_path: Option<PathBuf>,
-    pub home: Option<PathBuf>,
     pub run: &'a dyn Fn(&[&str], &Path) -> Outcome,
     pub decisions: &'a dyn Fn(&str) -> Result<Vec<Value>, String>,
 }
@@ -374,9 +373,8 @@ fn is_retro_synthesis(name: &str) -> bool {
         .is_some_and(|stem| stem.contains("retro-synthesis"))
 }
 
-/// The lesson corpus: pitfall headings, newest retro syntheses, and the
-/// pending lesson-candidate count.
-pub fn pitfalls_section(repo: &Path, plans_path: &Path, home: &Path) -> Value {
+/// The lesson corpus: pitfall headings and the newest retro syntheses.
+pub fn pitfalls_section(repo: &Path, plans_path: &Path) -> Value {
     let (source, entries) = pitfall_headings(repo);
     let mut retros: Vec<PathBuf> = Vec::new();
     if plans_path.is_dir() {
@@ -392,16 +390,6 @@ pub fn pitfalls_section(repo: &Path, plans_path: &Path, home: &Path) -> Value {
     retros.sort();
     retros.reverse();
     retros.truncate(5);
-    let candidates =
-        crate::state_layout::place_in(&home.join(".fno"), "history", "lesson-candidates.jsonl");
-    let count = read_text(&candidates)
-        .map(|body| {
-            py_splitlines(&body)
-                .into_iter()
-                .filter(|l| !py_strip(l).is_empty())
-                .count()
-        })
-        .unwrap_or(0);
     json!({
         "source": source,
         "entries": entries,
@@ -409,7 +397,6 @@ pub fn pitfalls_section(repo: &Path, plans_path: &Path, home: &Path) -> Value {
             .iter()
             .map(|p| p.display().to_string())
             .collect::<Vec<String>>(),
-        "lesson_candidates": count,
     })
 }
 
@@ -1095,8 +1082,7 @@ pub fn build_receipt(seed: &str, repo: &Path, inputs: &Inputs<'_>) -> Value {
         .plans_path
         .clone()
         .unwrap_or_else(|| configured_plans_path(&repo));
-    let home = inputs.home.clone().unwrap_or_else(crate::paths::dirs_home);
-    let pitfalls = pitfalls_section(&repo, &pitfalls_plans, &home);
+    let pitfalls = pitfalls_section(&repo, &pitfalls_plans);
 
     let mut warnings: Vec<String> = Vec::new();
     if text(&repository, "status") != "ok" {
@@ -1209,11 +1195,10 @@ pub fn render_receipt(receipt: &Value) -> String {
         ),
         format!("database: detected={detected}"),
         format!(
-            "pitfalls: source={} entries={} syntheses={} candidates={}",
+            "pitfalls: source={} entries={} syntheses={}",
             shown(pitfalls, "source", ""),
             len_of(pitfalls, "entries"),
-            len_of(pitfalls, "retro_syntheses"),
-            shown(pitfalls, "lesson_candidates", "0")
+            len_of(pitfalls, "retro_syntheses")
         ),
     ];
     if let Some(warnings) = receipt.get("warnings").and_then(Value::as_array) {
@@ -1332,7 +1317,6 @@ pub fn run(args: &[String]) -> i32 {
         graph: None,
         archive: None,
         plans_path: None,
-        home: None,
         run: &real_command,
         decisions: &live_decisions,
     };
