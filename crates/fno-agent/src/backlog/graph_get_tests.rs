@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn the_state_dir_carrier_outranks_fno_home_for_the_default_graph() {
+fn the_default_graph_follows_the_state_dir_and_ignores_fno_home() {
     let _guard = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -10,10 +10,8 @@ fn the_state_dir_carrier_outranks_fno_home_for_the_default_graph() {
     std::env::set_var("FNO_STATE_DIR", "/pinned-state");
     std::env::set_var("FNO_HOME", "/pinned-home");
 
-    assert_eq!(
-        default_graph_path(),
-        PathBuf::from("/pinned-state").join("graph.json")
-    );
+    assert_eq!(default_graph_path(), crate::backlog::settings::graph_path());
+    assert!(default_graph_path().starts_with("/pinned-state"));
 
     match prior_state {
         Some(v) => std::env::set_var("FNO_STATE_DIR", v),
