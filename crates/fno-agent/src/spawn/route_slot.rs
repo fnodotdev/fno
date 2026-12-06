@@ -347,9 +347,6 @@ fn allowed(value: &str, enum_values: &[&str]) -> bool {
 
 const BAND_RANK_KEYS: [&str; 4] = ["low", "medium", "high", "max"];
 
-/// A lane's `utc_hours` window `H-H` in UTC hours; the end may wrap midnight
-/// (`15-01`). `start == end` refuses as empty: a lane that is always open
-/// omits the field.
 fn utc_hour_now() -> u8 {
     ((slot_now() as u64) / 3600 % 24) as u8
 }

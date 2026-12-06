@@ -641,6 +641,25 @@ mod tests {
         std::env::remove_var("FNO_CONFIG");
     }
 
+    /// A dict-shaped write carries lanes too: `agents.profiles` whole, or a
+    /// profile's `by_difficulty`. The walk reaches them, and a lane list
+    /// outside `profiles` (the consult name list) stays out of scope.
+    #[test]
+    fn the_lane_check_walks_a_written_subtree() {
+        let data = serde_json::json!({"agents": {"profiles": {"target": {
+            "by_difficulty": {"low": {"lanes": [{"band": "b"}]}}
+        }}, "consult": {"lanes": [{"band": "b"}]}}});
+        let line = |key: &str| refuse_bad_lanes(&data, key).err().map(|r| r.message);
+        let want = "slot=config agents.profiles.target.by_difficulty.low.lanes[0] \
+                    has unknown field 'band'";
+        assert_eq!(line("agents.profiles").as_deref(), Some(want));
+        assert_eq!(
+            line("agents.profiles.target.by_difficulty").as_deref(),
+            Some(want)
+        );
+        assert_eq!(line("agents.consult"), None);
+    }
+
     /// Setup reads what the global write replaces, so a pinned row survives
     /// an added one and no row of the default global file is copied in.
     fn setup_rewrites_the_rows_the_writer_replaces(pin: &std::path::Path) {
