@@ -131,7 +131,6 @@ tests/py/integration/test_no_hardcoded_paths.py	keep	dev-only live-contract test
 tests/py/integration/test_worktree_cargo_build_base.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/integration/test_worktree_manager.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/journeys/test_growth_studio_faucet.py	keep	dev-only live-contract test, run by the tests-py job
-tests/py/lint/test_append_lesson_candidate.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_check_parity_test_provenance.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_check_pitfalls.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_check_preamble_budget.py	keep	dev-only live-contract test, run by the tests-py job
