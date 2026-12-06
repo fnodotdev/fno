@@ -46,12 +46,12 @@ The fno skills ship together. At each moment in `references/toolbag.md` (a red t
 
 A person's own skill joins the loop as a registered reviewer: `references/own-skills.md`.
 
-That is the whole job when a backlog node or plan is already bound. `fno do target start` prints an orientation report (node, worktree, tests, done-when) - read it and go. Each phase and branch below names its reference.
+When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints an orientation report (node, worktree, tests, `done-when`). Read it and go. Each phase and branch below names its reference.
 
 **Which path you are on is a READ, not a guess** - dispatch off the node's real state (`fno backlog get <id>`), never self-classification:
 
-- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. The **size profile** (S/M/L) still sets the post-build phases (M adds docs + external; L adds adversarial, browser, clean - `references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session across wave boundaries. A flat single-file plan also skips `ph_write`.
-- **design-rung node** (a plan is bound but its frontmatter still reads `status: design`): take the `/blueprint`-first branch in init-state.md, then the spine.
+- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. The **size profile** (S/M/L) still sets the post-build phases. M adds docs + external. L adds adversarial, browser, clean (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session across wave boundaries. A flat single-file plan also skips `ph_write`.
+- **design-rung node** (a plan is bound, frontmatter still `status: design`): take the `/blueprint`-first branch in init-state.md, then the spine.
 - **bare idea** (no plan): take the `/blueprint`-first branch in init-state.md, then the spine.
 
 - **A `<help>` starts a workflow, never a stop.** Emit the `class` attribute. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget. Take the routed step. The router blocks the in-session classes with their next move. It mails the off-session ones to the rung that owns them. It climbs the question ladder until a named owner rules. STOP only for irreversible, money, public surface, or taste. The class table: [help-routing.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/help-routing.md).
@@ -75,7 +75,7 @@ The manifest is WRITE-ONCE for agent tools: `fno do target init` writes it at se
 There are NO gate booleans, NO `current_phase`, NO `status` field, NO `quality_check_passed` or similar. Do not attempt to write them.
 </HARD-GATE>
 
-> **Multi-CLI:** If not on Claude Code, see `references/cli-tool-mapping.md` for tool equivalents.
+> **Multi-CLI:** On a CLI other than Claude Code, see `references/cli-tool-mapping.md` for tool equivalents.
 
 ## Gotchas
 
@@ -91,7 +91,7 @@ A target run that loses time to a node it does not own is exactly what the deman
 
 ## Completion: what you do
 
-Emit `<promise>MISSION COMPLETE: ...</promise>` when the PR is up and CI is green - **promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md), the external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing; a premature promise never short-circuits the gate. **While waiting on an async check with nothing to do, arm ONE watcher and idle on a `<watching>` tag** (the exact protocol is [How to end every turn](#how-to-end-every-turn)) - never re-read the poller and re-post the same status on a nudge; that is pure noise. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
+When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. That is pure noise. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
 ### How to end every turn
 
 The stop hook reads your final message and makes ONE decision from it. There are exactly three clean ways to end a turn, and one to never use. The "Stop hook error: continue working" line you see is simply the hook **blocking** a turn that ended without one of the first three - it is not a failure, it is the block signal, and it never appears when you end cleanly.

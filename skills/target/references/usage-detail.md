@@ -150,7 +150,7 @@ For the full execution-mode comparison, interactive-mode wizard, override-flag t
 
 Load [references/size-profiles.md](size-profiles.md) for the full capability matrix and [references/flag-migration.md](flag-migration.md) for the override-flag list.
 
-For walk-away / overnight execution, run target unattended via the external loop wrapper (`scripts/run-target-loop.sh`); fresh-context restarts are governed by `config.target.restart_after_n_turns`.
+For walk-away / overnight execution, run target unattended via the external loop wrapper (`scripts/run-target-loop.sh`). Fresh-context restarts are governed by `config.target.restart_after_n_turns`.
 
 ## Optional: external loop wrapper
 
@@ -160,7 +160,7 @@ For walk-away / overnight execution, drive this skill from a terminal via the ex
 bash scripts/run-target-loop.sh path/to/plan/
 ```
 
-The wrapper re-invokes the CLI until the session terminates (DonePRGreen, Budget, NoProgress, or Interrupted). The in-Claude-Code interactive experience remains the recommended default for walk-up feature work. Note: the legacy `fno loop` command is removed (step-5 group 3); `fno agent loop check` is the stop authority and `fno agent loop run` is the loop runtime.
+The wrapper re-invokes the CLI until the session terminates (DonePRGreen, Budget, NoProgress, or Interrupted). The in-Claude-Code interactive experience remains the recommended default for walk-up feature work. Note: the legacy `fno loop` command is removed (step-5 group 3). `fno agent loop check` is the stop authority and `fno agent loop run` is the loop runtime.
 
 ## Process
 
@@ -172,15 +172,15 @@ If `override <reason>` is passed: the operator-override machinery was removed in
 
 ### 0a. Background dispatch (`bg`) and batched mode (`batched`)
 
-**only if** the argument leads with `bg <node...>` / `bg --all-ready` (dispatch ready nodes as unsupervised `claude --bg /target` workers - each keeps an agent-view row and an attachable pane, so "unsupervised" not "headless") or `batched <node>` (a batch-lane member run on a shared branch): neither is a normal pipeline. Load [references/bg-and-batched-modes.md](bg-and-batched-modes.md) for the constrained flow before doing anything else.
+If the argument leads with `bg <node...>` / `bg --all-ready` or `batched <node>`, neither is a normal pipeline. `bg` dispatches ready nodes as unsupervised `claude --bg /target` workers. Each keeps an agent-view row and an attachable pane, so "unsupervised" not "headless". `batched` is a batch-lane member run on a shared branch. Load [references/bg-and-batched-modes.md](bg-and-batched-modes.md) for the constrained flow before doing anything else.
 
 ### 0b. Reconcile mode (`--reconcile <manifest>`)
 
-If ARGUMENTS carry a `--reconcile <manifest-path>` token, this is a **G4 de-stub pass** for a `contract` dependent whose blocker just merged (spawned by `fno backlog advance` / `backlog.reconcile_dispatch`). It is a constrained `/target`: pull main, run the executable drift gate (`fno do pr stub-manifest reconcile-validate`), de-stub + finalize + flip the EXISTING draft PR ready on authorize, or refuse (carveout + draft-held PR comment) on drift/missing-manifest. It never creates a new PR and never merges. Load [references/reconcile-mode.md](reconcile-mode.md) for the full contract before proceeding.
+If ARGUMENTS carry a `--reconcile <manifest-path>` token, this is a **G4 de-stub pass** for a `contract` dependent whose blocker just merged (spawned by `fno backlog advance` / `backlog.reconcile_dispatch`). It is a constrained `/target`. Pull main and run the executable drift gate (`fno do pr stub-manifest reconcile-validate`). Then de-stub + finalize + flip the EXISTING draft PR ready on authorize. Or refuse (carveout + draft-held PR comment) on drift/missing-manifest. It never creates a new PR and never merges. Load [references/reconcile-mode.md](reconcile-mode.md) for the full contract before proceeding.
 
 ### 3f-pm. Plan Mode Front Door (Mode 1, Claude Code only)
 
-**only if** a Claude Code native Plan-Mode plan was just approved AND the run is attended: after init and before preflight, back-fill the approved native plan into an executable one. This whole step is a no-op on CLIs without the capture hook, in any unattended / headless run, and whenever no fresh sidecar exists - so `/target` behaves exactly as today there (US4). Full procedure (detection results, backfill adapter, synthesize-validate-confirm): [references/plan-mode-frontdoor.md](plan-mode-frontdoor.md).
+If a Claude Code native Plan-Mode plan was just approved AND the run is attended, back-fill it into an executable plan. Do this after init and before preflight. This whole step is a no-op on CLIs without the capture hook, in any unattended / headless run, and whenever no fresh sidecar exists. There `/target` behaves exactly as today (US4). Full procedure (detection results, backfill adapter, synthesize-validate-confirm): [references/plan-mode-frontdoor.md](plan-mode-frontdoor.md).
 
 ## Model Fallback (Interactive)
 

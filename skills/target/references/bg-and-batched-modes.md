@@ -33,4 +33,4 @@ The daemon consults `should_close` after the member returns and, when the batch 
 
 ## Moved from SKILL.md: bg gotcha
 
-- **A `bg` worker is unsupervised, NOT headless.** `/target bg` dispatches and continues without blocking, but the worker is not invisible: it registers an agent-view row and keeps an attachable pane, so it stays observable and drivable after launch (`fno agent session logs <name>`, or attach). "Fire-and-forget" describes only the dispatching session's non-blocking stance, never the worker's nature.
+- **A `bg` worker is unsupervised, NOT headless.** `/target bg` dispatches and continues without blocking. The worker is not invisible. It registers an agent-view row and keeps an attachable pane. It stays observable and drivable after launch (`fno agent session logs <name>`, or attach). "Fire-and-forget" describes only the dispatching session's non-blocking stance, never the worker's nature.

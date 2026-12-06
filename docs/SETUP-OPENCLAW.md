@@ -62,7 +62,7 @@ The reader plugin uses openclaw's `before_agent_reply` hook (`src/plugins/hook-t
 
 ### Option A (preferred, portable): SKILL.md-side sentinel
 
-The runtime writes `.fno/target-promise.signal` when the assistant emits a `<promise>` tag (`crates/fno-agent/src/runtime/loop_target.rs:803`). No plugin code required.
+When the assistant emits a `<promise>` tag, the runtime writes `.fno/target-promise.signal` (`crates/fno-agent/src/runtime/loop_target.rs:803`). No plugin code required.
 
 No action needed if you are running a recent footnote checkout.
 

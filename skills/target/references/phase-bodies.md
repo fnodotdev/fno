@@ -129,11 +129,11 @@ After completing each phase:
 
 The delivery pipeline runs in order (blueprint/plan -> do -> validate -> docs -> ship -> review -> external review). `/think` is a research command outside this path. It never runs automatically as a pipeline phase. When deeper investigation is warranted, run it as a deliberate choice before `/blueprint`. The ship step requests the fno review lane on the final HEAD by default. Phases are not enforced by gates. Completion proof is the world itself: PR green and reviewed. The acceptance-criteria check that runs before `/execute waves` is documented in [references/phase-transition-guards.md](phase-transition-guards.md).
 
-The phase-routing table, invocation logic, scratchpad writes (after think and after spec), confirmation check (for `confirm: true` skills), Linear status sync, and the validate-phase artifact write live in [references/phase-invocations.md](phase-invocations.md) and [references/scratchpad-writes.md](scratchpad-writes.md).
+These live in [references/phase-invocations.md](phase-invocations.md) and [references/scratchpad-writes.md](scratchpad-writes.md). The phase-routing table. The invocation logic. The scratchpad writes (after think and after spec). The confirmation check (for `confirm: true` skills). The Linear status sync. The validate-phase artifact write.
 
 #### Postcondition Checking
 
-Per-phase postcondition verifiers were removed in the control-plane collapse. Postcondition checking collapsed into the external-truth `done()` reads performed by `fno agent loop check` when a `<promise>` is seen: PR exists for HEAD + CI green + reviewed. Run the review and validate phases thoroughly; the loop-check command verifies the outcome against the world, not against state booleans.
+Per-phase postcondition verifiers were removed in the control-plane collapse. Postcondition checking collapsed into the external-truth `done()` reads. When a `<promise>` is seen, `fno agent loop check` performs them: PR exists for HEAD + CI green + reviewed. Run the review and validate phases thoroughly. The loop-check command verifies the outcome against the world, not against state booleans.
 
 #### Atomic Commit Discipline (NON-NEGOTIABLE for M/L)
 
@@ -141,7 +141,7 @@ For Medium and Large size profiles, each completed task or wave MUST produce an 
 
 **Rules:**
 
-1. After completing each task in `fno:execute waves`, create a commit scoped to that task's files with a conventional commit message referencing the task
+1. After completing each task in `fno:execute waves`, create a commit scoped to that task's files. Use a conventional commit message referencing the task
 2. If a wave has multiple sequential tasks, commit after each task
 3. If a wave has parallel tasks (subagent mode), each agent commits its own work
 4. Commit messages follow the project's `commit_style` from config.toml
@@ -157,7 +157,7 @@ Task {N.M}: {task title from plan}
 
 **Why this matters:** Large undifferentiated diffs are hard to review, hard to revert, and break `git bisect`. Atomic commits per task make the review phase more effective and let the user revert individual tasks without losing everything.
 
-**For Small (`-S`) size:** Atomic commits are encouraged but not enforced. A single feature may only have one logical commit, which is fine.
+**For Small (`-S`) size:** Atomic commits are encouraged but not enforced. A single feature can have only one logical commit, which is fine.
 
 **FORBIDDEN:** Deferring all commits to the end of execution. If you reach the review phase with a single commit covering multiple tasks, that is a failure of commit discipline.
 
@@ -167,11 +167,11 @@ The clean phase (3.5), review phase (4) deferred-gate semantics, and direction-a
 
 #### Failure Recovery
 
-When validation fails or the same error fires repeatedly, target has structured recovery: validation-failure recovery (rollback to checkpoint after 3 same-phase failures), circuit breaker (rotate approach after 3 same-error failures), and standard error responses for /execute waves and review failures. See [references/failure-recovery.md](failure-recovery.md).
+When validation fails or the same error fires repeatedly, target has structured recovery. It has validation-failure recovery (rollback to checkpoint after 3 same-phase failures). It has a circuit breaker (rotate approach after 3 same-error failures). It also has standard error responses for /execute waves and review failures. See [references/failure-recovery.md](failure-recovery.md).
 
 #### Secondary Repo Inline Commit
 
-When a plan task touches a secondary repo (e.g., a frontend plan with a backend migration), branch+commit+PR inline before returning to the main repo. See [references/secondary-repo-commit.md](secondary-repo-commit.md). For >3 files or meaningful parallel work, model the other repo as its own backlog node (linked by `blocked_by`) and let spawn-into-project dispatch it.
+When a plan task touches a secondary repo (e.g., a frontend plan with a backend migration), branch+commit+PR inline before returning to the main repo. See [references/secondary-repo-commit.md](secondary-repo-commit.md). For >3 files or meaningful parallel work, model the other repo as its own backlog node (linked by `blocked_by`). Let spawn-into-project dispatch it.
 
 #### Auto-Merge Mechanics
 
