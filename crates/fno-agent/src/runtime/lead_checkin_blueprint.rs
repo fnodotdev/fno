@@ -458,6 +458,7 @@ pub(crate) fn r_blueprint(
         .collect();
     let mut idle: Vec<Value> = Vec::new();
     let mut idea_routed = 0;
+    let skips_before_roots = skips.len();
     let mut idle_beyond_cap = 0usize;
     // The scope's own roots sit above every queue, so an open planless root
     // with no child reaches no list of its own. It routes after the idea
@@ -626,7 +627,15 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": id, "reason": format!("at ceiling {running} of {ceiling}")}))
         }),
     };
-    if rows.is_empty() && running == 0 && candidates.is_empty() && target_ready.is_empty() {
+    // A root or idea child that skipped already names why it did not start, as
+    // an unplanned-queue row does; the empty-scope line would say it twice.
+    let root_skipped = skips.len() > skips_before_roots;
+    if rows.is_empty()
+        && running == 0
+        && candidates.is_empty()
+        && target_ready.is_empty()
+        && !root_skipped
+    {
         let reason = match idea_children {
             Ok(n) if *n > 0 => {
                 let ids: Vec<&str> = idle
