@@ -96,7 +96,7 @@ case "$sub" in
     exit "${MOCK_ASK_RC:-0}"
     ;;
   "agents spawn")
-    # spawn/host emit PRETTY (multi-line) JSON on captured stdout, never a bare
+    # spawn emits PRETTY (multi-line) JSON on captured stdout, never a bare
     # line; MOCK_SPAWN_OUT carries that JSON. Recorded to SPAWN_LOG so a test can
     # assert the command/provider/--cwd argv and that ask was NOT called.
     echo "$*" >> "$SPAWN_LOG"
@@ -140,7 +140,7 @@ fi
 
 # ---- ab-77b691dc: --fresh / --here are PASS-THROUGH to fno agent spawn ----
 # spawn.sh forwards the flags but never defaults them, so a target-class
-# dispatcher can request canonical cwd while plain interactive ask/host/spawn
+# dispatcher can request canonical cwd while plain interactive ask/spawn
 # keep the caller cwd (AC3).
 reset_log
 MOCK_SPAWN_OUT="$(claude_receipt a1b2c3d4 tgt-fresh)" MOCK_SPAWN_RC=0 MOCK_CLAIM_STATE=free \
@@ -435,7 +435,7 @@ else
   fail "AC1-EDGE gemini parity: $OUT (spawn_log: $(cat "$SPAWN_LOG"))"
 fi
 
-# ---- ab-ca822421: prose handoff uses autonomous spawn, never host/once ------
+# ---- ab-ca822421: prose handoff uses autonomous spawn, never once ------
 reset_log
 handoff_seed='Read /tmp/handoff.md and continue from where it left off. GUARDRAIL: stop before outward actions.'
 OUT="$(MOCK_SPAWN_OUT="$(spawn_json handoff1 codex)" MOCK_SPAWN_RC=0 MOCK_CLAIM_STATE=free \
@@ -513,7 +513,7 @@ fi
 # ===========================================================================
 # US2 - interactive `-i` dispatch -> `fno agent spawn --as pane` (drivable)
 # ===========================================================================
-# ---- AC2-HP: `-i` (mode=interactive) routes codex -> spawn --as pane--------------
+# ---- AC2-HP: `-i` (mode=interactive) routes codex -> spawn --as pane --------
 reset_log
 OUT="$(MOCK_SPAWN_OUT="$(spawn_json a1b2c3d4 codex)" MOCK_SPAWN_RC=0 MOCK_CLAIM_STATE=free \
        run_spawn --name tgt-x --provider codex --message "build it" --node ab-deadbeef --mode interactive)"
@@ -522,7 +522,7 @@ if [[ "$OUT" == *"result=launched"* ]] && [[ "$OUT" == *"short_id=a1b2c3d4"* ]] 
    && grep -q "spawn --harness codex .*--as pane" "$SPAWN_LOG" && ! grep -q -- "agents host" "$SPAWN_LOG" && [[ ! -s "$ASK_LOG" ]]; then
   pass "AC2-HP -i -> spawn --as pane launched (mode=interactive, no grid handle), ask not called"
 else
-  fail "AC2-HP host route: $OUT (spawn_log: $(cat "$SPAWN_LOG"))"
+  fail "AC2-HP interactive route: $OUT (spawn_log: $(cat "$SPAWN_LOG"))"
 fi
 
 # ---- AC2-ERR: interactive spawn-failed in the readiness window -> failed + bytes --

@@ -106,7 +106,7 @@ skip path.
    FAILED. This is the cardinal guard.
 2. **claude stays on the subscription lane.** claude spawns via
    `fno agent spawn` (-> client-side `claude --bg --name`; the harness axis is retired and the session's own harness seats it).
-   NEVER `-p` / `--bare`, and NEVER route claude through `host`.
+   NEVER `-p` / `--bare`, and NEVER route claude through a pane.
 3. **Obey `confirm-decision.sh`; never re-derive its decision.** Run the helper
    and follow its `confirm_required` field. spawn is a free lane: `auto`
    (default) and `never` skip; only the cautious opt-in `config.agents.confirm:

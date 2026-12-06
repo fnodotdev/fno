@@ -38,7 +38,7 @@ see below):
   ambiguously a provider. (megawalk drivers like `hermes`/`openclaw` are a
   different axis, not `spawn` providers.)
 - **`drive`** (alias `interactive`, optional): route codex/agy to a drivable
-  `host` session instead of an autonomous `spawn`. No-op for claude. "drive it"
+  `--as pane` session instead of an autonomous `spawn`. No-op for claude. "drive it"
   / "interactive" map here.
 - **`as <name>`** (optional): explicit agent name. Default is derived
   (`<command>-<node-id>-<slug>` / `<command>-<slug>`). "call it X" / "name it X" map here.
@@ -350,12 +350,8 @@ Read `spawn.sh`'s single outcome line and relay it faithfully:
   launched through the provider's spawn lane. The default Rust substrate is a
   drivable pane; this is not a one-shot reply or a refuse-to-stop loop.
 - `result=launched ... mode=seed ...` -> a verbatim free-text seed is running in
-  a provider-native pane (the opening turn was sent as-is). Give `fno mux attach
-  <session>` (the receipt's `hint=`) for live interaction and `fno agent mail send` for
-  asynchronous follow-up.
-- `result=launched ... mode=interactive ...` -> a drivable `--as pane` session
-  for a `-i` launch. Give `fno mux attach <session>` (the receipt's `hint=`).
-  Note: no proactive push when it waits on input.
+  a provider-native pane (the opening turn was sent as-is). Give `fno mux attach <session>` (the receipt's `hint=`) for live interaction and `fno agent mail send` for asynchronous follow-up.
+- `result=launched ... mode=interactive ...` -> a drivable `--as pane` session for a `-i` launch. Give `fno mux attach <session>` (the receipt's `hint=`). Note: no proactive push when it waits on input.
 - `result=replied ...` (an explicit `headless` substrate one-shot) -> the one-shot returned its
   answer synchronously; the **reply follows the outcome line** and IS the
   deliverable. Relay it (preview ~15 lines; full reply in `fno agent session logs <name>`).

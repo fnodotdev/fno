@@ -142,7 +142,8 @@ fi
 # ---- Command selection (Locked Decisions 1 + 2; Group 1) -------
 # Creation is always `spawn`. claude routes to the client-side `claude
 # --bg --name` (subscription lane, JSON receipt); a codex/gemini build/seed
-# runs autonomous by default and, under `-i`, as a drivable owned-PTY pane. A one-shot exchange is the `headless` substrate
+# runs autonomous by default and, under `-i`, as a drivable owned-PTY pane.
+# A one-shot exchange is the `headless` substrate
 # (: subsumes the retired `ask` command) -> `spawn --once`
 # (reply on stdout). A codex/gemini passthrough never reaches here (normalize.sh
 # refuses it); a claude passthrough runs the slash command via `spawn`.
@@ -436,7 +437,7 @@ maybe_auto_worktree   # self-gating: no-op unless code payload + main checkout
 # ---- Spawn (subscription lane only) -------------------------------------
 # Run the GENUINE command. claude `spawn` builds `claude --bg --name <name> <msg>`
 # client-side (Group 1 moved the create off `ask`); codex/gemini
-# `spawn`/`host` are daemon-managed PTY workers (Locked Decision 1) and
+# `spawn` workers are daemon-managed PTY workers (Locked Decision 1) and
 # `spawn --once` is the ephemeral one-shot. Name is POSITIONAL (Locked
 # Decision 8). Never default to claude `-p`/`--bare` (amended from
 # "never -p"): `pane`/`thread` use owned-PTY / `claude --bg`, never `-p`; `-p` is
