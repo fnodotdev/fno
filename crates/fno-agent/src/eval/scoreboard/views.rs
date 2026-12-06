@@ -995,14 +995,13 @@ pub(crate) fn build_lanes(
         })
         .collect();
 
-    let active_statuses = ["live", "busy", "ready", "idle", "spawning"];
     let mut occupancy: BTreeMap<(String, String, String), i64> = BTreeMap::new();
     for row in registry_rows {
         let status = row
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if active_statuses.contains(&status) {
+        if crate::AgentStatus::LIVE_STATUSES.contains(&status) {
             *occupancy.entry(lane_key(row)).or_default() += 1;
         }
     }
