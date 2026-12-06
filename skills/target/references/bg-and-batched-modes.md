@@ -30,3 +30,7 @@ If ARGUMENTS lead with `batched <node>` (dispatched by the active-backlog daemon
 4. **Do NOT create a PR.** Batched mode skips the ship phase entirely. The batch opens one PR for all members. At batch close, `fno backlog batch ship` runs its single `/fno:ship pr create`. Emit `<promise>MISSION COMPLETE: batched member committed to <branch></promise>`. loop-check sees `batched: true` + the promise and terminates the member as `DoneBatched`.
 
 The daemon consults `should_close` after the member returns and, when the batch closes (full / next node is a different domain / drain), runs `fno backlog batch ship` to open the batch PR and record the shared PR ref on every member. On merge, `fno backlog reconcile` closes each member by that shared pr_number. If a batched member FAILS/BLOCKS, the daemon abandons the batch (`fno backlog batch ship` requeues members as individual PRs). v1 has no revert surgery - a bad batch costs at most the same CI as no batching.
+
+## Moved from SKILL.md: bg gotcha
+
+- **A `bg` worker is unsupervised, NOT headless.** `/target bg` dispatches and continues without blocking, but the worker is not invisible: it registers an agent-view row and keeps an attachable pane, so it stays observable and drivable after launch (`fno agent session logs <name>`, or attach). "Fire-and-forget" describes only the dispatching session's non-blocking stance, never the worker's nature.

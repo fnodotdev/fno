@@ -60,3 +60,11 @@ See [usage-detail.md](usage-detail.md) for model-optimization rationale (when to
 - **/fno:ship pr create + `<promise>`**: always. That is the deliverable.
 
 When unsure whether ceremony applies, prefer running it. But never let "did every phase fire?" gate the promise - completion is the world (PR green + reviewed), not a phase checklist.
+
+## Moved from SKILL.md: provider parity and pipeline
+
+Provider parity is hook-driven. The shared state machine and completion gates stay canonical; provider-specific behavior must come from the hooks layer and provider-scoped agent artifacts rather than from forked per-provider pipelines. Gemini runs sequential main-thread only: a parallel wave downgrades and records the reason. There is no project-agent upgrade path, that mode was retired when Google deprecated the Gemini CLI.
+
+## The full pipeline + phase philosophy
+
+For a from-idea run, a multi-phase run, or any **M/L** ready node, the whole phase map (think -> blueprint -> do -> clean -> review -> validate -> docs -> ship -> external) and the compose-don't-hardcode rationale (which skill runs each phase, on which model, and when a phase applies) live in [references/pipeline-and-philosophy.md](pipeline-and-philosophy.md) - load it to see which post-build phases (docs, external, adversarial) your size profile runs. A flat or small (S) ready plan does not need it: the spine is the happy path. Completion is the world (PR green + reviewed), never a phase checklist.

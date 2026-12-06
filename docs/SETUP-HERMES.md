@@ -61,7 +61,7 @@ The reader plugin gets structured access to the final assistant message and writ
 
 ### Option A (preferred, portable): SKILL.md-side sentinel
 
-This is already baked into `skills/target/SKILL.md`. When the assistant emits a `<promise>` tag, the skill instructs it to also write `.fno/target-promise.signal`. No bot-side code required.
+The runtime writes `.fno/target-promise.signal` when the assistant emits a `<promise>` tag (`crates/fno-agent/src/runtime/loop_target.rs:803`). No bot-side code required.
 
 No action needed if you are running a recent footnote checkout.
 

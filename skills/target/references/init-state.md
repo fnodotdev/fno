@@ -238,3 +238,94 @@ Evaluator is backward compatible: plans without a `kill_criteria:` block return 
 When an abort fires, the agent's user-facing text MUST include the literal tag `<aborted reason="{name}">MISSION ABORTED: {reason}</aborted>` in place of the `<promise>` tag. Do NOT output BOTH tags - if both appear, the stop hook treats the abort as winning (safer default) and logs the ambiguity.
 
 See [kill-criteria.md](kill-criteria.md) for predicate syntax and examples.
+
+## Moved from SKILL.md: start phase and run modes
+
+**Enter the worktree after the receipt (harness step, do this before implementing).** The `fno do target start` receipt names a `worktree:` path and ends with a `cd <path> to continue` line - but a shell `cd` does not persist across tool calls, so prefixing every later command with `cd <worktree> &&` is the failure this step prevents. Instead call the harness **EnterWorktree** tool with `path` set to that receipt worktree line; the session then runs from inside the worktree and every file edit is worktree-relative. This is location-agnostic: any path in `git worktree list` is enterable on first entry, so it works the same for a configured `worktrees_base`, the deprecated conductor base, or the harness-native `.claude/worktrees/` default - never hardcode a base path, read it from the receipt. Two caveats worth knowing: **ExitWorktree never removes a path-entered worktree** (it only returns you to the launch dir; removal is `scripts/setup/archive-worktree.sh`'s job), and after entering, **same-session switches to another worktree are restricted to `.claude/worktrees/`** - irrelevant for a one-node session, surprising only if you try to hop worktrees mid-run.
+
+**If the invocation carried a `--no-merge` flag, pass it through to `fno do target start` (or to `fno do target init`).** The flag is the sole prose-level carrier of a refusal. `start` resolves its argument to a bare node id before calling init, and the fold reads no free text. A `no-merge` word in the argument sets nothing. There is deliberately no `--auto-merge` twin: granting stays on config / `TARGET_AUTO_MERGE`.
+
+If the invocation carries a leading `steps`, `ordinary`, or `regular` word or a trailing `--steps` token, run steps mode. It is a non-looping target an outer skill advances one instructed step at a time. The driver passes `--steps` to `fno do target init`, which stamps `turn_mode: steps` on the manifest. Only the literal `steps` stamps. The other two are input synonyms. The stop gate allows every stop, class `steps-mode`, without releasing the node claim. It does not finalize, so state survives for the next step and the loop-check never runs. The seed resolver whose port was once owed here died with the Python module that held it. A fresh handoff of a steps-worded command resolves through the driver's own pass-through.
+
+- **only if** you are already inside a worktree (an attended `/target` in a linked worktree): `fno do target start` is a no-op there ("already isolated; nothing created") - run `fno do target init --input "<original arg>"` (add `--plan-path <path>` for a plan, `--no-merge` for the refusal posture) instead. `start` is the cold-start-from-canonical command; `init` is what writes the manifest, claims the node, and prints the orienter.
+- **Follow-up work beyond an existing PR (node in_review):** run `fno do target start "<node> <one-sentence scope>"`. The binding check files a child node with that scope as its details, and start goes on with the child. The child gets the branch, claim, manifest and `Fixes` line, and the parent stays open. A bare `start <node>` on such a node refuses and names this form. An init that prints `target binding: FORKED` exits 3 and names `fno do target start <child> --no-merge`. Run that line. Never retry the parent, set `TARGET_ALLOW_IN_REVIEW`, or edit state to get past it.
+- **only if** you were handed a bare idea (no plan): run `/blueprint "<idea>"` directly, then implement. `/think` is a research command outside the delivery path (operator ruling), never an automatic prerequisite to `/blueprint`. `/blueprint` self-grounds a bare idea through its own discovery gate ([references/discovery-gate.md](../../blueprint/references/discovery-gate.md) in the blueprint skill). That gate runs `fno do think inspect` for a receipt and asks its own unknowns. It does not require a `/think` doc. When a question needs deeper investigation than the receipt gives, run `/think` first, as a deliberate choice.
+- **only if** the node's rung is `design` (a plan IS bound, but its frontmatter still reads `status: design` - a `/think` doc that was never blueprinted): run `/blueprint <plan_path>` FIRST, then implement. A bound `plan_path` alone does NOT mean the plan is executable: `/blueprint` is what appends the Execution Strategy and flips the doc to `ready`. Skipping it here builds off a design doc that has no execution plan. Autonomous selection never hands you this rung (it is gated); you only reach it when a human named the node explicitly, which IS the consent to carry it the rest of the way.
+- **only if** `$TARGET_BRIEF` is set in the environment (a dispatcher passed a per-node brief via `dispatch_brief`, US3): read it as extra mission context - the scope/"why" the dispatcher wanted this worker to carry. It is plain text (capped at 8 KB) and travels via env, never the command line; treat it as guidance for this node, not as a command to execute.
+- **only if** the run carries `authority: full` (invoked as `/target beastmode`, surfaced on the `attended` line of `fno do target status`): a judgment call that would emit `<help>` and stall is decided and recorded instead - [references/beastmode-authority.md](beastmode-authority.md).
+
+- **only if** dispatching nodes to run unsupervised (`bg`) or running a batch-lane member (`batched`): [references/bg-and-batched-modes.md](bg-and-batched-modes.md).
+
+### 1-3f. Initialization
+
+The full initialization sequence lives in [references/init-state.md](init-state.md). It loads workspace config, project config, size profile and init state. It detects the input type, cross-project work and Linear. Then it runs plan validation, the discovery gate, the checkpoint and the kill criteria.
+
+Quick summary:
+- **HARD-GATE (location), resolved from policy, never asked:** Before invoking `init-target-state.sh`, consult the shared location verdict (the SAME one `/execute`, `/fix`, and the SessionStart heads-up use, so there is no per-skill drift):
+
+  ```bash
+  PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(cat "$HOME/.fno/install/plugin-root" 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null)}}"
+  LOC_HELPER="$PLUGIN_ROOT/hooks/helpers/check-impl-location.sh"
+  [[ -f "$LOC_HELPER" ]] && bash "$LOC_HELPER" || echo "verdict=ok"
+  ```
+
+  If the output carries `verdict=canonical-protected` (you are on the canonical checkout's protected branch, where sibling terminals share `.fno/`): run `fno do target start <node>` and continue the pipeline from the `worktree:` path in its receipt. This holds for attended and unattended runs alike - there is nothing to ask. `/target <node>` is itself the consent, worktree-first is principle 0, and `.claude/rules/worktrees.md` is the single place that settles where the worktree goes. `fno do target start` is the documented one-command cold start (worktree off `origin/main`, no hand-rolled `git worktree add`, no hardcoded base path) and is exactly what a canonical-protected verdict calls for; it never prompts. The helper emits no attendance signal and runs before `fno do target init` (the only thing that resolves attendance), so a branch on attended-vs-unattended here has no machine input to branch on - resolve unconditionally instead of asking.
+  - **Refusal backstop:** `init-target-state.sh` itself refuses a canonical-protected branch and prints the worktree / `git checkout -b feature/<slug>` / `TARGET_LOCATION_OK=main-acknowledged` options. See backlog.
+- **MANDATORY:** Bootstrap the session with `fno do target init --input "<original arg>"` (add `--plan-path <path>` for plan inputs). This discoverable command wraps the canonical `hooks/helpers/init-target-state.sh` (with `TARGET_START=1` + `TARGET_INPUT`/`TARGET_PLAN_PATH`), records the `owner_cwd` worktree binding, and REFUSES to write a stub. Do NOT substitute `fno do state init` - it writes an empty stub the stop hook archives (and will redirect you here). If `fno` is unavailable, run `hooks/helpers/init-target-state.sh` directly with `TARGET_START=1` and `TARGET_INPUT` set.
+  This is a DEGRADED path, and the degrade is not free - the wrapper does eight things the script does not do on its own, two of which the script now delegates back to `fno`, leaving six genuinely uncovered. All eight are listed so the cost is stated once where you decide to take it:
+
+  | Wrapper-only behavior | Covered on the direct path |
+  |---|---|
+  | `config.review.reviewers` capability refusal | yes - the script calls `fno do target check-review-gate` |
+  | `config.review.github_apps` reachability refusal | yes - same call |
+  | `TARGET_BEASTMODE` scrub (never self-grant from an inherited env) | **no** - set it explicitly, see below |
+  | retro-triage dispatch preflight | **no** |
+  | blast-radius size modulation | **no** |
+  | node -> `plan_path` back-fill | **no** |
+  | `TARGET_UNATTENDED` derived from `FNO_AGENT_SELF` / `FNO_BG` | **no** |
+  | `--no-merge` carrier | **no** |
+
+  The two review refusals are covered because the script shells back to `fno` for them; if `fno` is genuinely absent rather than merely unwrapped, it prints a note saying the capability gate was not checked and proceeds. That is the honest limit: the verdict tables are Python, so a truly `fno`-free bootstrap cannot run them at all.
+  On this path you MUST also set `TARGET_BEASTMODE` explicitly - `1` when the invocation carried the `beastmode` / `beast` modifier, empty otherwise. The helper reads the bare env var and cannot tell an explicit grant from one inherited from an ancestor shell or a spawning parent; `fno do target init` scrubs that for you, and this path has no such scrub.
+- **`fno do target init` owns the node claim - do NOT claim it yourself.** Init acquires `node:<id>` via `fno agent claim` (TTL-anchored to the durable session PID) and records `target_claim_key`/`holder`/`ttl` in the manifest on success. A `note: legacy graph-claim skipped (non-fatal)` line is EXPECTED and is not a failure - the authoritative `fno agent claim` runs right after it. Never run `fno agent claim acquire` manually to "fix" it: a claim from a transient shell PID dies instantly and goes `stale`, clobbering init's good claim. To confirm ownership, run `fno agent claim status node:<id>` and check that the live `holder` equals your own session_id (`fno whoami` prints it). Do NOT trust the `target_claim_*` manifest fields for this: they are an init-time SNAPSHOT and can lie after the supervisor PID is respawned - the live lockfile holder is the only ownership truth. A `suspect` state (TTL-unexpired but dead pid) still belongs to your session; it is never up for grabs.
+- If the bound plan carries `join: auto`, init hands out the remaining tasks. The native probe is `fno backlog join width <plan>`. The dispatch command is `fno backlog join <node>`. If the plan carries `join: manual`, no automatic join runs. Manual is the default. A person or titled lead runs `fno backlog join <node>` for the remaining waves. Exit 2 names no live node claim. Exit 3 names width one. Exit 4 names no usable plan. Exit 5 names an existing join. Each refusal is nonfatal to init. The joiner contract is in [execute waves](../../execute/references/waves.md).
+
+- **Rulings govern the run from init.** Obey rulings in the stage block and the plan's `## Gate records` `decisions_acknowledged` entries. Never re-derive or re-ask them.
+  - Challenge unsupported directives from the user or lead once.
+  - Name the alternative and each side's cost. Follow the answer.
+  - A second challenge on the same subject in one session violates this rule.
+- For every plan input, run `validate-plan.sh` against the resolved plan file or folder, including single-file quick plans.
+- For idea inputs, run the discovery gate before /blueprint.
+- Evaluate the plan's `kill_criteria:` block every iteration (see [references/kill-criteria.md](kill-criteria.md)).
+
+### 3g. Preflight Check (MANDATORY unless --skip-preflight)
+
+After `init-target-state.sh` completes and before any pipeline phase fires, run the environment preflight:
+
+```bash
+if [[ "${TARGET_SKIP_PREFLIGHT:-0}" != "1" ]]; then
+  bash "${SKILL_DIR}/scripts/preflight/run-checks.sh" || {
+    PREFLIGHT_EXIT=$?
+    # Touch the cancel sentinel so the loop-check command terminates with Interrupted.
+    touch .fno/.target-cancelled
+    echo ""
+    echo "preflight failed: one or more environment checks failed."
+    echo "Fix the issues listed above, then re-run /target."
+    echo "To skip preflight (not recommended): /target --skip-preflight \"...\""
+    echo "<promise>MISSION BLOCKED: preflight failure - fix environment checks then re-run</promise>"
+    exit 0
+  }
+fi
+```
+
+**Override:** Pass `--skip-preflight` to bypass (not recommended - blocks surface real problems): `/target --skip-preflight "my feature"`. Even when skipped, the skip is recorded in target-state.md so it's auditable.
+
+**What gets checked:** See [references/preflight-checks.md](preflight-checks.md) for the full check catalog (working tree clean, branch state, deps installed, auth valid, disk space). Checks that produce `warn` or `unknown` do not block - only `fail` status blocks.
+
+### 3h. Phase Handoff Artifacts (best-effort)
+
+**Flat single-file plans skip `ph_write` entirely** - it is scaffolding a one-shot change never misses (G4). For a multi-phase run only, each phase may write a small structured artifact and read the prior phase's, so a transition has a clean handoff without reconstructing context from the full transcript. It is best-effort, never a gate: `loop-check` never reads these, so a missing artifact never blocks completion. The helper, per-phase write/read schema, prior-phase map, and concurrency note are in [references/phase-handoff.md](phase-handoff.md) - load it only when the run spans phases.
+
+## Moved from SKILL.md: runs that owe no PR
+
+When a run owes no PR, see [Runs that owe no PR](https://github.com/fnodotdev/fno/blob/main/docs/architecture/unified-loop.md#runs-that-owe-no-pr) for the init flag, plan gate, completed-node rule, and delivery evidence path.
