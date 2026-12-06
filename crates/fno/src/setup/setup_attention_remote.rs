@@ -266,7 +266,9 @@ pub fn step(
                 role.trim().to_ascii_lowercase().as_str(),
                 "owner" | "editor"
             ) {
-                next_invites[i] = owner_row;
+                if let Some(slot) = next_invites.get_mut(i) {
+                    *slot = owner_row;
+                }
                 out.done.push(format!(
                     "attention-remote: invite for {login} was role \"{role}\" and cannot answer; set to owner"
                 ));
