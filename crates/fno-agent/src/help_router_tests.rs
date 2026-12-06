@@ -363,6 +363,37 @@ fn an_unread_route_climbs_once_on_its_own_key() {
     );
 }
 
+/// A recipient on a harness with no readable per-session file (opencode,
+/// agy) has no transcript to prove a read, so its handed route climbs once
+/// at lease expiry instead of holding the lease.
+#[test]
+fn a_recipient_with_no_readable_transcript_climbs_at_lease_expiry() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _stub = StubbedRun::install(reached);
+    let opencode = "ses_0123456789abcdefghijklmnop";
+    assert!(recipient_transcript(opencode).is_none());
+    journal_row(
+        &home,
+        &aged_row(
+            3600,
+            "run-no-transcript",
+            "x-no-transcript",
+            json!({"class": "env-denied", "route": "off-session", "to": opencode, "delivery": "handed", "leg": "mail", "ladder": 0, "turn": "turn-nt"}),
+        ),
+    );
+    sweep(&home, dir.path());
+    let rows = journal_text(&home);
+    assert_eq!(
+        rows.matches("\"route\":\"climbed\"").count(),
+        1,
+        "an unreadable recipient must climb once: {rows}"
+    );
+}
+
 /// A holder the route addressed directly and never read the delivery
 /// hands the route to the ladder's first rung, the node lead, and not to
 /// the rung above it.
