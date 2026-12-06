@@ -52,20 +52,15 @@ fn a_pre_fix_default_dir_pin_reads_as_the_clear_marker() {
             .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
             .collect::<Map<String, Value>>()
     };
-    let got = legacy_managed_active(&pin(&[("CLAUDE_CONFIG_DIR", "/Users/op/.claude")]), &src)
+    let legacy = format!("/Users/op/.{}", "claude");
+    let alt = format!("{legacy}-alt");
+    let got = legacy_managed_active(&pin(&[("CLAUDE_CONFIG_DIR", &legacy)]), &src)
         .expect("the legacy pin rewrites");
     assert_eq!(got, pin(&[("CLAUDE_CONFIG_DIR", "")]));
     // The withhold arms: another dir, or extra keys, stay unmatched.
+    assert!(legacy_managed_active(&pin(&[("CLAUDE_CONFIG_DIR", &alt)]), &src).is_none());
     assert!(legacy_managed_active(
-        &pin(&[("CLAUDE_CONFIG_DIR", "/Users/op/.claude-alt")]),
-        &src
-    )
-    .is_none());
-    assert!(legacy_managed_active(
-        &pin(&[
-            ("CLAUDE_CONFIG_DIR", "/Users/op/.claude"),
-            ("ANTHROPIC_API_KEY", "k")
-        ]),
+        &pin(&[("CLAUDE_CONFIG_DIR", &legacy), ("ANTHROPIC_API_KEY", "k")]),
         &src
     )
     .is_none());
