@@ -27,3 +27,20 @@ fn env_action_matrix() {
         (EnvAction::Hold, None)
     );
 }
+
+#[test]
+fn prose_after_a_double_dash_arms_nothing() {
+    // The respawn prompt shape that stamped flag-no-merge by accident: the
+    // lead ruling after `--` mentions the flag and the bare token.
+    let prompt = "/fno:target x-73ab -- lead ruling: no local cargo test; do not pass --no-merge, say no-merge";
+    assert!(!message_carries_no_merge(prompt));
+    assert_eq!(posture_action(prompt, None), (EnvAction::Clear, None));
+    assert_eq!(normalize_legacy_no_merge(prompt), prompt);
+    // A flag before the separator still arms.
+    assert!(message_carries_no_merge(
+        "/fno:target x-1 --no-merge -- notes"
+    ));
+    assert!(message_carries_no_merge(
+        "/fno:target --no-merge x-1 -- notes"
+    ));
+}
