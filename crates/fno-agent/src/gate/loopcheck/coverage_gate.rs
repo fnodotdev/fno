@@ -668,7 +668,7 @@ fn ordinary_verdict<P: Probes>(
             scope.spawn(|| timed("coverage: review_lane", || payload_is_code(cwd, pr, None)))
         });
         let facts = probes.pr_facts(cwd, Some(pr));
-        let required = payload.map_or(true, |probe| {
+        let required = payload.is_none_or(|probe| {
             probe
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
