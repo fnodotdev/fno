@@ -28,6 +28,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The inline slot-lane vocabulary and the one check spawn and `config set` share.
+pub mod slot_lane;
+
 /// The UI surface a pack declares: mods, layouts, and (over
 /// `pack_ui_schema_version`) the declared-view blocks a host draws. Its
 /// published schema is `schema/pack-ui.schema.json`; the types stay under

@@ -421,6 +421,46 @@ pub(crate) fn validate_block(data: &Value, block_parts: &[String], owner: &str) 
     ))
 }
 
+/// Every lane list in a written key's subtree that sits below
+/// `agents.profiles` meets the check `fno agent spawn` runs on it, so the door
+/// refuses what spawn would, in spawn's words. A whole-profile or
+/// `by_difficulty` write carries lanes too, so the walk covers the subtree.
+pub(crate) fn refuse_bad_lanes(data: &Value, key: &str) -> Res<()> {
+    let parts = storage_parts(key);
+    match get_nested(data, &parts) {
+        Some(node) => refuse_bad_lanes_in(node, &parts),
+        None => Ok(()),
+    }
+}
+
+fn refuse_bad_lanes_in(node: &Value, path: &[String]) -> Res<()> {
+    match node {
+        Value::Array(lanes)
+            if path.last().is_some_and(|name| name == "lanes")
+                && path.iter().any(|part| part == "profiles") =>
+        {
+            let base = path.join(".");
+            for (index, lane) in lanes.iter().enumerate() {
+                if let Some(line) =
+                    fno_proto::slot_lane::lane_fault(&format!("{base}[{index}]"), lane)
+                {
+                    return Err(Refusal::new(line, 2));
+                }
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for (name, child) in map {
+                let mut here = path.to_vec();
+                here.push(name.clone());
+                refuse_bad_lanes_in(child, &here)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tree edits
 // ---------------------------------------------------------------------------
