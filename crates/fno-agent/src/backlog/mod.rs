@@ -96,6 +96,7 @@ pub(crate) mod reconcile_cli;
 pub mod reid_cli;
 pub mod relatedness;
 pub mod relations;
+pub mod release_hold;
 pub mod render;
 pub mod requests;
 pub mod row_facts;
