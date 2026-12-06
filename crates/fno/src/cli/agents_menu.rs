@@ -857,9 +857,6 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
         (Some("agents"), _) => {}
         _ => return None,
     }
-    if let Some(text) = note_only_help_argv(args) {
-        return Some(Agents::Help(text));
-    }
     if let Some(command) = args.get(1).and_then(|a| a.to_str()) {
         if let Some(instead) = crate::role_migration::retired_verb(command) {
             return Some(Agents::Refuse(format!(

@@ -2077,13 +2077,15 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
     }
-    // The worktree family's door claims before any forwarding: the Python
-    // mounts die with the family port, so these argv shapes must answer
-    // natively or not at all.
+    // A leaf whose door prints no usage answers `--help` from the menu note,
+    // ahead of the worktree door that would claim the `workspace` leaves.
     if let Some(text) = fno::agents_menu::note_only_help_argv(&args) {
         print!("{text}");
         fno::cli_usage::exit(0);
     }
+    // The worktree family's door claims before any forwarding: the Python
+    // mounts die with the family port, so these argv shapes must answer
+    // natively or not at all.
     if let Some(launch) = fno::worktree_door::classify(&args) {
         fno::cli_usage::exit(launch.run());
     }
