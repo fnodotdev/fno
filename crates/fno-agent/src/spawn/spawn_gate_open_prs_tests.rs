@@ -89,7 +89,7 @@ fn a_node_with_an_open_branch_pr_is_exempt_without_a_graph_link() {
     // No feature/ head: only the segment match admits these.
     let held = open(&["feat/x-77-copy-menu", "bugfix/x-77-deskew"]);
     assert!(gate_with(td.path(), &seat, |_| false, held).is_ok());
-    let other = open(&["feature/x-77b-other", "feature/x-1-a"]);
+    let other = open(&["feature/x-77b-other", "feature/x-1-a", "feat/box-x-77-a"]);
     assert!(gate_with(td.path(), &seat, |_| false, other).is_err());
 }
 
