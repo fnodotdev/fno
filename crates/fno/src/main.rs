@@ -2080,6 +2080,10 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
     // The worktree family's door claims before any forwarding: the Python
     // mounts die with the family port, so these argv shapes must answer
     // natively or not at all.
+    if let Some(text) = fno::agents_menu::note_only_help_argv(&args) {
+        print!("{text}");
+        fno::cli_usage::exit(0);
+    }
     if let Some(launch) = fno::worktree_door::classify(&args) {
         fno::cli_usage::exit(launch.run());
     }

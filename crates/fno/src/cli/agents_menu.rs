@@ -651,6 +651,15 @@ pub fn note_only_help(path: &[&str]) -> Option<String> {
     Some(format!("usage: fno agent {joined} - {}\n", node.about))
 }
 
+/// [`note_only_help`] for a whole `agents <path> --help` argv.
+pub fn note_only_help_argv(args: &[OsString]) -> Option<String> {
+    let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    match words.as_slice() {
+        ["agents", path @ .., "--help" | "-h"] => note_only_help(path),
+        _ => None,
+    }
+}
+
 /// The spellings a node answered to before this table: its legacy words
 /// when they differ from its path, and its listed older spellings. The
 /// rundown page shares `lead ledger` with `org chart ledger`, which keeps it.
@@ -848,12 +857,8 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
         (Some("agents"), _) => {}
         _ => return None,
     }
-    if let Some(words) = args.iter().map(|a| a.to_str()).collect::<Option<Vec<_>>>() {
-        if let [_, path @ .., "--help" | "-h"] = words.as_slice() {
-            if let Some(text) = note_only_help(path) {
-                return Some(Agents::Help(text));
-            }
-        }
+    if let Some(text) = note_only_help_argv(args) {
+        return Some(Agents::Help(text));
     }
     if let Some(command) = args.get(1).and_then(|a| a.to_str()) {
         if let Some(instead) = crate::role_migration::retired_verb(command) {
