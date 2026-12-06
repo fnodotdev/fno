@@ -73,8 +73,8 @@ fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
     // entries, and the function delegates everything else. Assert the
     // skip arm directly through a colon subject on the law lane.
     let entries = entries_for(Some("pr-hold:o/r#7"), Some("law"));
-    assert_eq!(
-        entries, None,
+    assert!(
+        entries.is_none(),
         "scheme subject on the law lane skips the read"
     );
     // A colon-free non-id subject keeps the CLI's soft read (which may

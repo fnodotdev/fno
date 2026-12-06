@@ -3451,22 +3451,39 @@ fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// union answers every question the full read answered for this PR; the
 /// rest of the store never enters the decision.
 fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
-    let mut projection = crate::graph_store::read_rows_where(
-        graph_path,
-        &crate::backlog::RowQuery {
-            fields: Some(
-                ["id", "cwd", "project", "tags", "status"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
-            ),
-            ..Default::default()
-        },
-    )
-    .ok()?;
+    let mut entries = node_projection(graph_path)?.as_ref().clone();
     let mut carriers = bound_node_rows(graph_path, facts)?;
-    projection.append(&mut carriers);
-    Some(projection)
+    entries.append(&mut carriers);
+    Some(entries)
+}
+
+/// The light projection is the same for every PR in a pass, so the daemon
+/// reads it once per graph change (the shared snapshot) instead of once per
+/// open PR and probe.
+fn node_projection(graph_path: &Path) -> Option<std::sync::Arc<Vec<Value>>> {
+    static PROJECTION: crate::gc_sweep::graph_snapshot::Snapshot<std::sync::Arc<Vec<Value>>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
+    PROJECTION
+        .get_or_read(
+            crate::gc_sweep::graph_snapshot::token(graph_path, &[]),
+            || {
+                crate::graph_store::read_rows_where(
+                    graph_path,
+                    &crate::backlog::RowQuery {
+                        fields: Some(
+                            ["id", "cwd", "project", "tags", "status"]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .map(std::sync::Arc::new)
+                .map_err(|_| ())
+            },
+        )
+        .ok()
 }
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
