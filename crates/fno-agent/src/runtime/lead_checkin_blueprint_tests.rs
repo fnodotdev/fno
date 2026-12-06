@@ -572,6 +572,7 @@ fn a_multi_root_scope_never_offers_its_own_subtree() {
 /// owes a blueprint, medium goes to a target. A closed root, a root with
 /// a plan and a locked root print no line. A root the idea rows already
 /// carry prints once.
+#[test]
 fn an_open_planless_scope_root_routes_like_an_idea_child() {
     let dir = std::env::temp_dir().join(format!("fno-bp-roots-{}", std::process::id()));
     let entries = vec![
@@ -626,6 +627,51 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         lines
             .iter()
             .all(|l| !l.contains("offer:") && !l.contains("skip")),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fourth open planless root, and a contained idea child past the idle
+/// cap, each print a skip: the cap bounds the lines, never hides a row.
+#[test]
+fn rows_beyond_the_idea_line_cap_print_a_skip() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-cap-{}", std::process::id()));
+    let entries: Vec<Value> = ["x-c1", "x-c2", "x-c3", "x-c4"]
+        .iter()
+        .map(|id| json!({"id": id, "type": "epic", "status": "idea", "difficulty": "medium"}))
+        .collect();
+    let idle: Vec<Value> = (1..=4)
+        .map(|n| json!({"id": format!("x-i{n}"), "status": "idea", "contained_in": "x-c1"}))
+        .collect();
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board(&[], Some(0)),
+        Some("sess-1"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Ok(HashMap::new()),
+        Ok(4),
+        vec![],
+        &idle,
+        &entries,
+        "x-c1,x-c2,x-c3,x-c4",
+    )
+    .unwrap();
+    let lines = render_lines(&reading);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  skip x-c4 : beyond the 3")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("1 more contained idea children beyond the 3 idle lines")),
         "{lines:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
