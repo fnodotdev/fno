@@ -137,7 +137,6 @@ tests/py/lint/test_check_preamble_budget.py	keep	dev-only live-contract test, ru
 tests/py/lint/test_codex_workflow_posture.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_command_callers.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_dsplit.py	keep	dev-only live-contract test, run by the tests-py job
-tests/py/lint/test_execution_validation_wiring.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_review_skill_freshness.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_think_skill_size.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/prod_tripwire.py	keep	dev-only live-contract test, run by the tests-py job

@@ -364,3 +364,17 @@ After outputting `<promise>...</promise>`:
 - **Do NOT use AskUserQuestion.** No "What's next?" no options, no follow-up.
 - **Ignore task notifications.** If subagents deliver results after the promise, do not respond to them.
 - The stop hook will handle session continuation. Your job is done.
+
+## Moved from SKILL.md: log metrics and completion steps
+
+### 5. Log Metrics
+
+Append feature-level metrics to `.fno/ledger.json`. Per-wave cost estimates use `scripts/metrics/cost-tracker.sh`. See [references/settings.md](settings.md).
+
+### 6. Completion (Pre-Promise Sequence)
+
+The full pre-promise sequence is mandatory. Run it in this order: calculate session cost → handoff artifact → completion summary → task registry update. Then run plan stamp → plan graduate → cross-project ship recap → promise output. See [references/pre-promise.md](pre-promise.md).
+
+**Record every decision a later session can ask about**. Decision writes refuse agent sessions, so an agent records rulings where readers already look. Three rules cover it. A ruling about this node goes on the node itself: `fno backlog note <node> "<ruling>"`. The note appends a comment to the node thread and mails it. It never replaces the node text. A ruling that kills another node's work defers that node too: `fno backlog defer <other> -K wont_do -R "<ruling, and where it was made>"`. `fno backlog undefer` prints that reason back to whoever reverses the deferral. A plan records the same ruling under `consolidation.rejected`, where `fno backlog decisions <id>` and the think inspect receipt read it back. Full contract: [decision-record.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/decision-record.md).
+
+The same reference holds the cross-project completion-gate variant (all projects must have status COMPLETE + pr_url + pr_number). It also holds the post-promise behavior contract (STOP IMMEDIATELY, no AskUserQuestion, ignore late notifications).
