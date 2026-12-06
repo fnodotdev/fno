@@ -70,6 +70,10 @@ pub struct Record {
     pub child_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at_ms: Option<i64>,
+    /// The launcher's merge refusal. A pool-spare worker inherits none of the
+    /// launcher's env, so the verdict rides the record the child claims.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_merge: bool,
 }
 
 /// The session that starts and wants its launcher.
@@ -821,8 +825,33 @@ fn write_record_with(
         launch_short_id: None,
         child_session: None,
         claimed_at_ms: None,
+        no_merge: false,
     };
     write_atomic(&pending_dir(root).join(file_key(&record)), &record)
+}
+
+/// Stamp the launcher's merge refusal onto the newest pending record named
+/// `name`, before the child can claim it. False when no record matched.
+pub fn amend_launch_no_merge(root: &Path, name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(pending_dir(root)) else {
+        return false;
+    };
+    let newest = entries
+        .flatten()
+        .filter_map(|e| read_record(&e.path()).map(|r| (e.path(), r)))
+        .filter(|(_, r)| r.launch.name.as_deref() == Some(name))
+        .max_by_key(|(_, r)| r.launched_at_ms);
+    let Some((path, mut record)) = newest else {
+        return false;
+    };
+    record.no_merge = true;
+    write_atomic(&path, &record).is_ok()
+}
+
+/// Whether the launch record a session claimed carries the launcher's merge
+/// refusal.
+pub fn claimed_no_merge(root: &Path, session_id: &str) -> bool {
+    claimed_edge(root, session_id).is_some_and(|r| r.no_merge)
 }
 
 /// A launcher's node is inherited only when its full session and harness

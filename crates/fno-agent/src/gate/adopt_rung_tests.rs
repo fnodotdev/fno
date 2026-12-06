@@ -46,6 +46,7 @@ fn seed_launch(root: &Path, child: &str, worker: Option<&str>, node: Option<&str
         launch_short_id: None,
         child_session: Some(child.into()),
         claimed_at_ms: Some(0),
+        no_merge: false,
     };
     let dir = root.join("launches").join("claimed");
     std::fs::create_dir_all(&dir).unwrap();

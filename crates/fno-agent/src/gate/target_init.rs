@@ -623,7 +623,7 @@ fn run_helper(
     // Asymmetric on purpose: --no-merge SETS the refusal but never clears an
     // inherited one, so a stray flag omission cannot upgrade a run to
     // mergeable.
-    if args.no_merge {
+    if args.no_merge || spawn_carried_no_merge() {
         cmd.env("TARGET_NO_MERGE", "1");
     }
     // Advisory removes a PR obligation, so only the explicit flag grants it.
@@ -644,6 +644,18 @@ fn run_helper(
             script_path.display()
         ))),
     }
+}
+
+/// A native-lane worker is a pool spare that inherits none of the launcher's
+/// env, so a spawn-carried `--no-merge` reaches it only on the launch record
+/// its session claimed.
+fn spawn_carried_no_merge() -> bool {
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return false;
+    };
+    crate::claims::ambient_session_candidates()
+        .iter()
+        .any(|session| crate::launch_record::claimed_no_merge(home.root(), session))
 }
 
 /// The substrate read `env_marks_unattended` spells: a spawn stamp (FNO_AGENT_SELF
