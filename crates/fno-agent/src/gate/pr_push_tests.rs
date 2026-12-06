@@ -407,3 +407,12 @@ fn a_fold_merge_names_the_test_files_it_brought_in() {
         )]
     );
 }
+
+#[test]
+fn inline_tests_over_a_main_path_include_are_caught() {
+    let main = "fn a() {}\n#[cfg(test)]\n#[path = \"a_tests.rs\"]\nmod tests;\n";
+    let inline = "fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n";
+    assert!(inline_tests_over_path_include(main, inline));
+    assert!(!inline_tests_over_path_include(main, main));
+    assert!(!inline_tests_over_path_include(inline, inline));
+}

@@ -1449,6 +1449,23 @@ fn fold_test_files(log: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// True when `main_src` already moved its tests behind a `#[path = "..."] mod tests;` include and `head_src` carries an inline `mod tests {` body again. A fold of a parked branch that predates the extraction brings the old inline module back; keeping main's include and porting only the missing test fns is the fold's job.
+fn inline_tests_over_path_include(main_src: &str, head_src: &str) -> bool {
+    let mut prev_path = false;
+    let mut main_has_include = false;
+    for line in main_src.lines().map(str::trim) {
+        if line.starts_with("mod tests;") && prev_path {
+            main_has_include = true;
+        }
+        prev_path = line.starts_with("#[path");
+    }
+    main_has_include
+        && head_src.lines().map(str::trim).any(|l| {
+            l.strip_prefix("mod tests")
+                .is_some_and(|rest| rest.trim_start().starts_with('{'))
+        })
+}
+
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
 fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
     let (ok, _, err) = match run_labeled(
@@ -1715,6 +1732,57 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
         }
         _ => eprintln!("pr-push: the fold test-file read failed; no fold notice this push"),
+    }
+
+    // (5b3) A fold that put an inline `mod tests {` back over a file whose
+    // tests main already moved to a `#[path]` include. Refused: the fold keeps
+    // main's include and ports only the test fns main lacks. A read failure
+    // says so and goes on, since the git reads here only feed this check.
+    match run_labeled(
+        "pr-push",
+        &git,
+        &[
+            "diff",
+            "--name-only",
+            "--diff-filter=M",
+            "origin/main",
+            "HEAD",
+            "--",
+            "*.rs",
+        ],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => {
+            let show = |rev: &str, path: &str| match run_labeled(
+                "pr-push",
+                &git,
+                &["show", &format!("{rev}:{path}")],
+                &cwd,
+                READ_TIMEOUT,
+            ) {
+                Ok((true, body, _)) => Some(body),
+                _ => None,
+            };
+            let mut refused = false;
+            for path in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let (Some(main_src), Some(head_src)) =
+                    (show("origin/main", path), show("HEAD", path))
+                else {
+                    continue;
+                };
+                if inline_tests_over_path_include(&main_src, &head_src) {
+                    eprintln!(
+                        "pr-push: refusing: {path} has an inline `mod tests {{` but origin/main moved its tests to a `#[path]` file. Keep main's `#[path]` include, compare the test fn names on both sides, and port only the fns main lacks."
+                    );
+                    refused = true;
+                }
+            }
+            if refused {
+                return 3;
+            }
+        }
+        _ => eprintln!("pr-push: the inline-tests read failed; no inline-tests check this push"),
     }
 
     // (5c) The configured test cap, the same gate the guards workflow runs in

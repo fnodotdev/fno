@@ -33,12 +33,6 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-### Folding a parked branch: keep main's test include, port only the delta tests
-Main moved inline `mod tests` to `#[path]` files. Keep main's include and compare test fn-name sets on both sides, then port only the missing ones.
-- specimens: crates/fno-agent/src/backlog/decide_door.rs:1914
-- graduates-to: Fold of a parked branch keeps main's #[path] test include and ports only the delta tests
-- added: 2026-12-05
-
 ## Repository
 
 ```
