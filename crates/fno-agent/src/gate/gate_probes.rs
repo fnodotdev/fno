@@ -982,11 +982,12 @@ fn dispatch_hold_rows_scoped(
     unavailable.unwrap_or(ProbeOutcome::Clear)
 }
 
-/// The disarm write, issued only for a PR GitHub's queue already owns. A read
-/// (a check-in, a status) reaches this probe for PRs outside its scope, and an
-/// unarmed PR has nothing to disarm.
-fn disarm_note(root: &Path, facts: &PrFacts) -> Option<String> {
-    if !facts.armed {
+/// The disarm write, issued only for a PR GitHub's queue already owns, and
+/// only when the caller is a write door. A read (a check-in, a status)
+/// reaches this probe for PRs outside its scope, and an unarmed PR has
+/// nothing to disarm.
+fn disarm_note(root: &Path, facts: &PrFacts, disarm: bool) -> Option<String> {
+    if !disarm || !facts.armed {
         return None;
     }
     let repo = crate::merge_grant::qualified_repo_from_pr_url(&facts.url).unwrap_or_default();
@@ -1009,7 +1010,7 @@ fn hold_outcome(
     if v.unavailable {
         return ProbeOutcome::Inconclusive(format!("{}: {}", v.guard_reason, v.detail));
     }
-    if let Some(note) = disarm.then(|| disarm_note(root, facts)).flatten() {
+    if let Some(note) = disarm_note(root, facts, disarm) {
         eprintln!("hold: auto-merge disarm for PR {}: {note}", facts.number);
     }
     if !v.held {

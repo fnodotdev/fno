@@ -173,7 +173,7 @@ pub(crate) fn run_op(op: &str, payload: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let mut flow = hold_check_flow(pr, &cwd);
+            let mut flow = hold_check_flow(pr, &cwd, false);
             let mut stdout = String::new();
             let mut stderr = String::new();
             for (err, line) in std::mem::take(&mut flow.lines) {
@@ -221,7 +221,7 @@ fn run_hold_check_operand(args: &[String]) -> i32 {
         eprintln!("hold-check: invalid pr number: {raw}\n");
         return 1;
     };
-    let mut flow = hold_check_flow(pr, &cwd);
+    let mut flow = hold_check_flow(pr, &cwd, true);
     if flow.exit_code == 0 {
         if let Some((blocker, repo)) = visual_hold(pr, &cwd) {
             let why = format!("{}: {}", blocker.code, blocker.detail);
@@ -290,7 +290,9 @@ fn docs_hold(pr: i64, cwd: &Path) -> Option<String> {
 
 /// The operator report over the same local hold read the merge and hook use.
 /// An unavailable read stays distinct from a declared hold in the receipt.
-pub(crate) fn hold_check_flow(pr: i64, cwd: &Path) -> FlowResult {
+/// `disarm` is true only for the operator door: a status or cache-key read
+/// refuses a held PR but never writes to GitHub's queue.
+pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
     let mut flow = FlowResult::new();
     let Some(number) = u64::try_from(pr).ok().filter(|number| *number > 0) else {
         flow.lines
@@ -305,7 +307,7 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path) -> FlowResult {
     let verdict = crate::gate_probes::dispatch_hold_with(
         cwd,
         || crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, Some(number)),
-        true,
+        disarm,
     );
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),
