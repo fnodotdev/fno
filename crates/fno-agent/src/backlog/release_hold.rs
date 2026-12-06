@@ -18,6 +18,7 @@ and the hold's reason and release_when.
 ";
 
 /// A usage refusal: the message the command prints before exit 2.
+#[derive(Debug)]
 struct Usage(String);
 
 struct Args {
