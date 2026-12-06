@@ -902,7 +902,7 @@ jobs:
         # that cannot run on a runner needs a row in
         # scripts/ci/fno-test-exclusions.tsv.
         run: >-
-          cargo test --locked --manifest-path crates/fno/Cargo.toml
+          cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
           --test cli_registry --test notify_dispatch_parity
           --test config_cli_parity --test config_doctor_parity
           --test config_load_parity --test config_route_parity
