@@ -45,6 +45,16 @@ fn read_secs_env() -> Option<(&'static str, String)> {
     }
 }
 
+/// Clears the flow's `--gh-read-secs` on every return, so a daemon that runs
+/// the flow in-process never bounds later reads with a finished flow's flag.
+struct ClearReadFlag;
+
+impl Drop for ClearReadFlag {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_gh_read_flag(0);
+    }
+}
+
 /// One flow's collected output: every stdout/stderr line in write order, the
 /// final receipt, and the authorized receipt's observed head when one rendered.
 pub struct FlowResult {
@@ -434,6 +444,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         }
     }
     crate::agents_config::set_merge_gh_read_flag(gh_read_secs);
+    let _clear_flag = ClearReadFlag;
     let Some(raw) = pr_raw.as_deref() else {
         flow.lines.push((true, "pr_number required\n".into()));
         flow.exit_code = 1;
