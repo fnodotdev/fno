@@ -44,3 +44,18 @@ fn prose_after_a_double_dash_arms_nothing() {
         "/fno:target --no-merge x-1 -- notes"
     ));
 }
+
+#[test]
+fn flag_mentioned_in_prose_arms_nothing() {
+    // A spawn message where the flag sits inside a sentence.
+    let prose =
+        "/target Find where target init stamps flag-no-merge without an explicit --no-merge flag";
+    assert!(!message_carries_no_merge(prose));
+    assert_eq!(posture_action(prose, None), (EnvAction::Clear, None));
+    // Flag positions still arm: leading run (with size/mode words) and trailing.
+    assert!(message_carries_no_merge("/target L --no-merge x-1"));
+    assert!(message_carries_no_merge("/target bg x-1 --no-merge"));
+    assert!(message_carries_no_merge("/target add a feature --no-merge"));
+    // inject still adds the flag to a prose message that merely mentions it.
+    assert!(inject_no_merge(prose).starts_with("/target --no-merge Find"));
+}

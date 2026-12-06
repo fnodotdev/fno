@@ -67,8 +67,35 @@ pub fn is_target_family(message: &str) -> bool {
 /// gate is load-bearing: a `/think` or `/review` prompt that MENTIONS the
 /// flag arms no carrier, and neither does prose.
 pub fn message_carries_no_merge(message: &str) -> bool {
-    is_target_family(message)
-        && padded(control_segment(message)).contains(&format!(" {} ", table().flag))
+    is_target_family(message) && flag_in_control_position(control_segment(message))
+}
+
+/// Modifier words that may precede the flag without being prose: the size
+/// letters and the mode words a /target command leads with.
+const MODIFIER_WORDS: &[&str] = &[
+    "S", "M", "L", "bg", "batched", "resume", "cancel", "override", "combo",
+];
+
+/// A token that is plain prose: alphabetic only and not a modifier word.
+/// Node ids, slugs, paths and `--flags` all carry a digit or punctuation.
+fn is_prose_word(token: &str) -> bool {
+    token.chars().all(|c| c.is_ascii_alphabetic()) && !MODIFIER_WORDS.contains(&token)
+}
+
+/// The flag counts only in the leading run of control tokens (before the
+/// first prose word) or as the trailing token, the two positions the injectors
+/// produce. A flag after a prose word is a mention inside free text.
+fn flag_in_control_position(segment: &str) -> bool {
+    let flag = table().flag.as_str();
+    let mut tokens = segment.split_whitespace();
+    tokens.next();
+    let rest: Vec<&str> = tokens.collect();
+    if rest.last() == Some(&flag) {
+        return true;
+    }
+    rest.iter()
+        .take_while(|t| !is_prose_word(t))
+        .any(|t| *t == flag)
 }
 
 /// True when a /target-family message carries the bare legacy token.
@@ -127,7 +154,7 @@ pub fn normalize_legacy_no_merge(command: &str) -> String {
 /// commands pass through untouched.
 pub fn inject_no_merge(command: &str) -> String {
     let flag = table().flag.as_str();
-    if !is_target_family(command) || padded(command).contains(&format!(" {flag} ")) {
+    if !is_target_family(command) || message_carries_no_merge(command) {
         return command.to_string();
     }
     let mut parts: Vec<&str> = command.split_whitespace().collect();
