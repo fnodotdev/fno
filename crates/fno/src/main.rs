@@ -417,6 +417,10 @@ enum Role {
     /// re-wrapped for attribution. Hidden command; the harness invokes it,
     /// never a typist. The command and its tail pass through byte-verbatim.
     MailSeedProvenance(Vec<OsString>),
+    /// `fno agent mail backfill`: the transcript import, executed by the
+    /// fno-agent mail door. The command and its tail pass through
+    /// byte-verbatim.
+    MailBackfill(Vec<OsString>),
     /// `fno agent mail drain-self`: the drain-self leaf. The command and its
     /// tail pass through byte-verbatim.
     MailDrainSelf(Vec<OsString>),
@@ -1415,6 +1419,11 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
                 .collect(),
         )),
         "seed-provenance" => Some(Role::MailSeedProvenance(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
+        "backfill" => Some(Role::MailBackfill(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
                 .collect(),
@@ -2507,6 +2516,9 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
             &["mail"],
             &rest,
         )),
+        Role::MailBackfill(rest) => {
+            fno::cli_usage::exit(fno_agent_exec("fno agent mail backfill", &["mail"], &rest))
+        }
         Role::MailTeam(rest) => {
             fno::cli_usage::exit(fno_agent_exec("fno agent mail team", &["mail"], &rest))
         }
