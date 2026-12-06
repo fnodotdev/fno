@@ -185,7 +185,7 @@ static_re!(link_re, r"\[([^\]]+)\]\([^)]*\)");
 static_re!(quote_re, r#""[^"]*""#);
 // The CI wording gate spares these single-quoted keys, so the authoring lint
 // does too; a general single-quote mask would swallow contractions.
-static_re!(quote_key_re, r"'(?:verbs?|verb_source|verb_hint)'");
+static_re!(quote_key_re, r"'(?:verbs?|verb_source|verb_hint)'"); // verb-wording: allow
 static_re!(url_re, r"[A-Za-z][A-Za-z0-9_.+-]*://\S*");
 static_re!(
     path_re,
