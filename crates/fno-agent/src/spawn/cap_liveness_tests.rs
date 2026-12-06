@@ -108,6 +108,30 @@ fn a_stale_report_drops_the_occupant() {
     std::env::remove_var("FNO_CLAIMS_ROOT");
 }
 
+#[test]
+fn a_working_row_with_no_report_stamp_keeps_its_slot_until_the_leg_ages_out() {
+    let _g = claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = empty_roster_dir();
+    let leg = |received: u64| crate::state::InsideLegReport {
+        state: crate::state::InsideLegState::Working,
+        received_at: stamp_ago(received),
+        ..Default::default()
+    };
+    let mut working = pidless_reported_row("t-working", "spawn", "codex");
+    working.inside_leg = Some(leg(60));
+    let mut aged = pidless_reported_row("t-aged", "spawn", "codex");
+    aged.inside_leg = Some(leg(25 * 3600));
+    let reg = write_reg(&dir, &[working, aged]);
+    let mut warnings = Vec::new();
+    let rows = live_rows(&reg, &mut warnings);
+    assert_eq!(rows.len(), 1, "{warnings:?}");
+    assert_eq!(rows[0].name, "t-working");
+    std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
+    std::env::remove_var("FNO_CLAIMS_ROOT");
+}
+
 /// Every way a live-status row drops lands in its own count, a dropped
 /// lead row in its own, and the kept rows plus the tally are every
 /// live-status row read. Both roster-backed rows ride our own live pid,
