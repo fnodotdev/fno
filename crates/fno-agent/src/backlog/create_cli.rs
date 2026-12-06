@@ -627,7 +627,8 @@ pub(crate) fn alias_pool_at(graph: &std::path::Path) -> std::collections::BTreeS
 }
 
 /// Mint a fresh, collision-free node id against the snapshot's ids, the
-/// legacy archive pool, the mint tombstones, every id a plan
+/// legacy archive pool, the mint tombstones (this machine's file only: the
+/// numbered-node rows carry the ids a peer minted), every id a plan
 /// frontmatter names, and every retired alias. The tail never reads as a
 /// node number: a replica's unsynced all-digit hash and the primary's next
 /// number can collide inside the sync window. Must run inside the locked write.
@@ -648,7 +649,7 @@ pub(crate) fn mint_node_id(
     let tombstones = load_id_tombstones();
     let plan_ids = plan_frontmatter_ids();
     let aliases = alias_pool();
-    let numbers = crate::numbers::node_number_texts();
+    let numbers = crate::numbers::numbered_node_pool();
     let minted = mint_node_id_with_prefix(
         existing,
         &[&archive_ids, &tombstones, &plan_ids, &aliases, &numbers],
@@ -749,7 +750,7 @@ pub(crate) fn mint_node_id_prefixed(
     let tombstones = load_id_tombstones();
     let plan_ids = plan_frontmatter_ids();
     let aliases = alias_pool();
-    let numbers = crate::numbers::node_number_texts();
+    let numbers = crate::numbers::numbered_node_pool();
     let minted = mint_node_id_with_prefix(
         existing,
         &[&archive_ids, &tombstones, &plan_ids, &aliases, &numbers],
@@ -796,7 +797,7 @@ fn mint_node_id_with_prefix(
         let candidate = format!("{prefix}{}", &hex_lower(&bytes)[..width]);
         // An all-digit tail reads as a node number (`x-1111`), so a fresh
         // hash with one could collide with a number the primary mints for a
-        // different node before the sync lands. `numbers::node_number_texts`
+        // different node before the sync lands. `numbers::numbered_node_pool`
         // only knows the local cache; the guard removes the class outright.
         let reads_as_number = candidate[prefix.len()..]
             .bytes()
