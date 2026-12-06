@@ -284,7 +284,7 @@ fn with_live<T>(
 
 /// The vendors whose quota endpoint a probe reads without an account record:
 /// a route-only lane has no record to list, so the report adds one row each.
-const LANE_VENDORS: [&str; 1] = ["zai"];
+pub(crate) const LANE_VENDORS: [&str; 1] = ["zai"];
 
 /// One synthetic row per lane vendor whose route resolves (record plus key).
 /// The route carries a placeholder model: only the endpoint and key are read.

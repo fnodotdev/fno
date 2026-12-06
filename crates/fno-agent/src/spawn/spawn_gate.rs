@@ -1639,6 +1639,11 @@ fn decide_gate(
             provider,
             &mut lane_warnings,
         )?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        spawn_gate_lanes::check_lane_meter(config_cwd, provider, now, &mut lane_warnings)?;
         for w in &lane_warnings {
             eprintln!("{w}");
         }
@@ -1865,9 +1870,9 @@ fn decide_gate(
                 // The two cap modifiers, in order: --max replaces the
                 // configured number for this one call; a recorded usage-limit
                 // window on the account, or on the route's lane when the
-                // spawn names no account, drops the cap by 2 for the window
-                // after the 429's own. The refusal names the effective cap
-                // and which modifier set it.
+                // spawn names no account, drops the cap by 2 (never below 1
+                // on an open lane) for the window after the 429's own. The
+                // refusal names the effective cap and which modifier set it.
                 let cap_account = input.account.as_deref().unwrap_or("default");
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1888,9 +1893,10 @@ fn decide_gate(
                     );
                 let (cap_value, cap_source) = match flags.max_provider {
                     Some(max) => (max, "max-override"),
-                    None if penalty_until.is_some() => {
-                        (configured_cap.saturating_sub(2), "quota-penalty")
-                    }
+                    None if penalty_until.is_some() => (
+                        configured_cap.saturating_sub(2).max(configured_cap.min(1)),
+                        "quota-penalty",
+                    ),
                     None => (configured_cap, "configured"),
                 };
                 let mut lane_warnings = Vec::new();
