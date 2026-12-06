@@ -18,6 +18,7 @@ COUNTER="$REPO_ROOT/scripts/memory/read-count-hook.sh"
 RETIREE="$REPO_ROOT/scripts/memory/retire-unread-pass.sh"
 WRITER="$REPO_ROOT/scripts/memory/write-memory-entry.sh"
 HOOKS_JSON="$REPO_ROOT/hooks/hooks.json"
+FRONT_SESSION_START="$REPO_ROOT/crates/fno-agent/src/runtime/hook/front/session_start.rs"
 
 log()  { printf '[read-count-retire] %s\n' "$*"; }
 fail() { printf '[read-count-retire] FAIL: %s\n' "$*" >&2; exit 1; }
@@ -236,14 +237,20 @@ printf '{"cwd":"%s","session_id":"sid-hook"}' "$PROJ2" | bash "$RETIREE" --proba
 [[ -f "$MEM2/.archived/project_second_old.md" ]] || fail "stdin-derived run did not archive the zero-read entry"
 pass "stdin-derived memory dir works"
 
-# ── AC12: registration is valid JSON and names both scripts ───────────
+# ── AC12: registration is valid JSON and reaches both scripts ───────────
 log "AC12: hooks.json carries both entries"
 jq -e '.hooks.PreToolUse[] | select(.matcher == "Read")' "$HOOKS_JSON" >/dev/null \
     || fail "no PreToolUse Read matcher entry"
 jq -e '.hooks.PreToolUse[] | select(.matcher == "Read") | .hooks[0].command' "$HOOKS_JSON" \
     | grep -q "read-count-hook.sh" || fail "Read matcher does not call the counter"
+# SessionStart runs every leg through one front-door process, so the retire
+# pass is a registered leg there rather than its own hooks.json command.
 jq -r '.hooks.SessionStart[].hooks[].command' "$HOOKS_JSON" \
-    | grep -q "retire-unread-pass.sh" || fail "no SessionStart entry calls the retire pass"
+    | grep -q "hook-front.sh.* SessionStart" || fail "no SessionStart entry calls the hook front"
+grep -q 'Leg::new("retire-unread-pass"' "$FRONT_SESSION_START" \
+    || fail "the SessionStart front does not register the retire-unread-pass leg"
+grep -q -- '--leg retire-unread-pass' "$RETIREE" \
+    || fail "retire-unread-pass.sh does not exec its front leg"
 jq -e . "$HOOKS_JSON" >/dev/null || fail "hooks.json does not parse"
 pass "AC12: registration valid and complete"
 
