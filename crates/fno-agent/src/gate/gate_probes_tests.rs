@@ -438,7 +438,8 @@ fn binding_slice_reads_candidate_ancestors_without_the_whole_graph() {
 #[test]
 fn an_unarmed_pr_gets_no_disarm_write_on_a_hold_read() {
     let mut f = facts(9);
-    assert_eq!(disarm_note(Path::new("/repo"), &f), None);
+    assert_eq!(disarm_note(Path::new("/repo"), &f, true), None);
     f.armed = true;
-    assert!(disarm_note(Path::new("/repo"), &f).is_some());
+    assert!(disarm_note(Path::new("/repo"), &f, true).is_some());
+    assert_eq!(disarm_note(Path::new("/repo"), &f, false), None);
 }

@@ -268,7 +268,7 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     let hold_word = match payload.get("hold_probe_word").and_then(Value::as_str) {
         Some(word) => word.to_string(),
         None => {
-            let mut flow = crate::merge_command::hold_check_flow(pr as i64, &cwd);
+            let mut flow = crate::merge_command::hold_check_flow(pr as i64, &cwd, false);
             let mut stderr = String::new();
             for (err, line) in std::mem::take(&mut flow.lines) {
                 if err {
