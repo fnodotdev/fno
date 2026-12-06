@@ -421,6 +421,29 @@ pub(crate) fn validate_block(data: &Value, block_parts: &[String], owner: &str) 
     ))
 }
 
+/// A lane list written under `agents.profiles` meets the check `fno agent
+/// spawn` runs on it, so the door refuses what spawn would, in spawn's words.
+pub(crate) fn refuse_bad_lanes(data: &Value, key: &str) -> Res<()> {
+    let parts = storage_parts(key);
+    let is_lane_list = parts.len() >= 4
+        && parts[0] == "agents"
+        && parts[1] == "profiles"
+        && parts.last().map(String::as_str) == Some("lanes");
+    if !is_lane_list {
+        return Ok(());
+    }
+    let Some(Value::Array(lanes)) = get_nested(data, &parts) else {
+        return Ok(());
+    };
+    let base = parts.join(".");
+    for (index, lane) in lanes.iter().enumerate() {
+        if let Some(line) = fno_proto::slot_lane::lane_fault(&format!("{base}[{index}]"), lane) {
+            return Err(Refusal::new(line, 2));
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tree edits
 // ---------------------------------------------------------------------------

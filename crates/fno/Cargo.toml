@@ -96,7 +96,7 @@ fno-mail = { path = "../fno-mail", version = "0.0.1" }
 # The wire contract plus the homes module (the one class-home resolver):
 # unconditional now, because its base (serde + serde_json) already sits in
 # the light set a contract build carries.
-fno-proto = { path = "../fno-proto", version = "0.0.2" }
+fno-proto = { path = "../fno-proto", version = "0.0.3" }
 # `fno mux serve --web`: the read-only web bridge's HTTP + WebSocket
 # surface. axum handles the untrusted-input HTTP parsing and WS handshake so
 # the web-facing bridge does not hand-roll that security-sensitive code.

@@ -6,8 +6,8 @@
 
 use super::{
     deep_set, final_value, is_merge_gating, locked_update, optout_release_command, parse_argv,
-    prepare_leases, resolve_parent_block, storage_parts, target_path, validate_block, Lease,
-    LeaseBook, Parsed, Refusal, Res,
+    prepare_leases, refuse_bad_lanes, resolve_parent_block, storage_parts, target_path,
+    validate_block, Lease, LeaseBook, Parsed, Refusal, Res,
 };
 use crate::config_cli::model::{self, py_repr, py_str};
 use crate::trusted_config::TrustedKey;
@@ -78,6 +78,7 @@ pub fn set_values(
         for (key, owner, field) in &resolved {
             let (value, block) = final_value(key, &values[key], owner, field)?;
             deep_set(&mut data, &storage_parts(key), value.clone());
+            refuse_bad_lanes(&data, key)?;
             finals.push((key.clone(), value));
             if let Some((parts, owner)) = block {
                 match blocks.iter_mut().find(|(seen, _)| *seen == parts) {
@@ -590,6 +591,53 @@ mod tests {
             "unknown config key 'build.sccache_no_such'"
         );
         assert_eq!(refusal.code, 1);
+        std::env::remove_var("FNO_CONFIG");
+    }
+
+    /// `fno agent spawn` refuses an inline lane field outside its closed
+    /// vocabulary. The door refuses the same lane with the same line, and a
+    /// refused batch writes nothing.
+    #[test]
+    fn set_refuses_the_lane_fields_spawn_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pin = dir.path().join("config.toml");
+        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        std::env::set_var("FNO_CONFIG", &pin);
+        let set = |value: &str| {
+            set_values(
+                &[(
+                    "agents.profiles.target.lanes".to_string(),
+                    value.to_string(),
+                )],
+                "global",
+                None,
+            )
+        };
+        for (value, line) in [
+            (
+                r#"[{"name":"x","provider":"claude"}]"#,
+                "slot=config agents.profiles.target.lanes[0] has unknown field 'name'",
+            ),
+            (
+                r#"["claude-sonnet-5-5", {"provider":"claude","args":[]}]"#,
+                "slot=config agents.profiles.target.lanes[1] .args must be a non-empty list of strings; got []",
+            ),
+            (
+                r#"[{"utc_hours":"5-5"}]"#,
+                "slot=config agents.profiles.target.lanes[0] .utc_hours must be H-H with 0 <= H <= 23 and start != end; got \"5-5\"",
+            ),
+        ] {
+            let Err(refusal) = set(value) else {
+                panic!("{value} was accepted");
+            };
+            assert_eq!(refusal.message, line);
+            assert!(
+                std::fs::read_to_string(&pin).map_or(true, |text| !text.contains("lanes")),
+                "a refused set wrote {value}"
+            );
+        }
+        set(r#"[{"provider":"claude","route":"studio64/qwen4"}, "claude-sonnet-5-5"]"#)
+            .expect("lanes spawn accepts");
         std::env::remove_var("FNO_CONFIG");
     }
 
