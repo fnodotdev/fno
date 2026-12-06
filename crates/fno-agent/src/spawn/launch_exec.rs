@@ -87,11 +87,7 @@ fn exec_lane(payload: &Value) -> Result<i32, String> {
     let tokens = compose_argv(payload, &harness, &cwd).map_err(|e| e.to_string())?;
     write_dispatch_record(payload, &harness, &name, &launcher_session, &cwd)
         .map_err(|e| e.to_string())?;
-    if payload
-        .get("no_merge")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if payload["no_merge"].as_bool().unwrap_or(false) {
         crate::launch_record::amend_launch_no_merge(home_for_dispatch().root(), &name);
     }
 
