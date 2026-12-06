@@ -127,7 +127,7 @@ fn a_working_row_with_no_report_stamp_keeps_its_slot_until_the_leg_ages_out() {
     let mut warnings = Vec::new();
     let rows = live_rows(&reg, &mut warnings);
     assert_eq!(rows.len(), 1, "{warnings:?}");
-    assert_eq!(rows[0].name, "t-working");
+    assert_eq!(rows.first().map(|r| r.name.as_str()), Some("t-working"));
     std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
     std::env::remove_var("FNO_CLAIMS_ROOT");
 }
