@@ -359,14 +359,20 @@ impl Probes for RealProbes {
         if std::fs::metadata(&lock).ok()?.len() != 0 {
             return None;
         }
-        let (code, _, procs) = self
-            .read_program("ps".as_ref(), &["-axo", "comm="], Duration::from_secs(2))
-            .ok()?;
+        let out = crate::loopcheck::bounded_read_unadmitted(
+            "ps".as_ref(),
+            &["-axo", "comm="],
+            &self.cwd,
+            "git-protection",
+            Duration::from_secs(2),
+        )
+        .ok()?;
         // An unreadable process table proves nothing about a holder.
+        let procs = String::from_utf8_lossy(&out.stdout);
         let live_git = procs
             .lines()
             .any(|l| l.trim().rsplit('/').next() == Some("git"));
-        (code == 0 && !live_git).then_some(lock)
+        (out.status.success() && !live_git).then_some(lock)
     }
 
     fn emit_push_bypass(&self, branch: &str) {
