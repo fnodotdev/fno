@@ -423,11 +423,14 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     // not that origin would merge the cwd repo's PR of the same number.
     let node_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(&repo, pr as u64);
     let origin = crate::pr_list::origin_slug(&repo, None).ok();
-    if let Some(why) = repo_mismatch(
-        named_repo.as_deref().or(node_repo.as_deref()),
-        origin.as_deref(),
-        pr,
-    ) {
+    // A row's url can carry an owner the repo has since left, so a node-derived
+    // repo compares by repo name; a repo the caller typed compares in full.
+    let pinned = match (named_repo.as_deref(), node_repo.as_deref()) {
+        (Some(named), _) => Some(named.to_string()),
+        (None, Some(node)) => same_repo_name(node, origin.as_deref()),
+        (None, None) => None,
+    };
+    if let Some(why) = repo_mismatch(pinned.as_deref(), origin.as_deref(), pr) {
         emit(&mut flow, pr, "failed", &why, "none", true, None);
         flow.exit_code = 1;
         return flow;
@@ -1052,6 +1055,18 @@ fn qualified_operand(arg: &str) -> Option<(String, String)> {
     };
     let number = number.split(['?', '#']).next()?;
     (is_repo_slug(&slug) && is_pr_number(number)).then(|| (slug, number.to_string()))
+}
+
+/// The node-derived `slug`, rewritten to the origin's own slug when only the
+/// owner differs, so a renamed owner never reads as a foreign repo.
+fn same_repo_name(slug: &str, origin: Option<&str>) -> Option<String> {
+    let origin = origin?;
+    let name = |s: &str| s.rsplit('/').next().unwrap_or(s).to_ascii_lowercase();
+    if name(slug) == name(origin) {
+        Some(origin.to_string())
+    } else {
+        Some(slug.to_string())
+    }
 }
 
 /// The refusal text when the repo a PR belongs to is not the cwd origin.
