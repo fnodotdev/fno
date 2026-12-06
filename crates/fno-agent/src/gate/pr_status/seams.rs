@@ -257,7 +257,7 @@ pub(crate) enum HoldVerdict {
 pub(crate) fn hold_verdict(cwd: &Path, pr: u64, pr_json: Option<&Value>) -> HoldVerdict {
     if let Some(payload) = pr_json {
         if let Ok(facts) = crate::authorized_merge::facts_from_pulls(payload, Some(pr)) {
-            return match crate::gate_probes::dispatch_hold(cwd, &facts) {
+            return match crate::gate_probes::dispatch_hold_read(cwd, &facts) {
                 crate::authorized_merge::ProbeOutcome::Clear => HoldVerdict::Clear,
                 crate::authorized_merge::ProbeOutcome::Refused(r) => HoldVerdict::Held(r),
                 crate::authorized_merge::ProbeOutcome::Inconclusive(_) => HoldVerdict::Unreadable,
