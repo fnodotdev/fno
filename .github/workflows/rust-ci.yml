@@ -853,3 +853,15 @@ jobs:
         # async-std trees, and curve25519-dalek 4.1.3 through magic-wormhole's
         # spake2 and x25519-dalek.
         run: cargo audit --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441 --ignore RUSTSEC-2026-0620
+
+      - name: cargo audit (fno-app)
+        working-directory: crates/fno-app
+        run: cargo audit
+
+      - name: cargo audit (fno-mail)
+        working-directory: crates/fno-mail
+        run: cargo audit
+
+      - name: cargo audit (fno-proto)
+        working-directory: crates/fno-proto
+        run: cargo audit
