@@ -952,7 +952,11 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
             .next()
             .unwrap_or(url)
     );
-    let max_time = ResolveBudget::max_time(&step)?;
+    let Some(max_time) = ResolveBudget::max_time() else {
+        return Err(format!(
+            "{step} skipped: the {RESOLVE_BUDGET_SECS}s app token resolve budget was spent"
+        ));
+    };
     let auth = format!("Authorization: Bearer {bearer}");
     let config = format!(
         "silent\nshow-error\nmax-time = {max_time}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n",
@@ -1010,22 +1014,20 @@ impl ResolveBudget {
         ResolveBudget
     }
 
-    /// The curl `max-time` for the next call, or the refusal naming the step
-    /// the spent budget stopped.
-    fn max_time(step: &str) -> Result<u64, String> {
+    /// The curl `max-time` for the next call, or None once the budget is spent.
+    fn max_time() -> Option<u64> {
         let Some(deadline) = RESOLVE_DEADLINE.with(std::cell::Cell::get) else {
-            return Ok(MINT_TIMEOUT_SECS);
+            return Some(MINT_TIMEOUT_SECS);
         };
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return Err(format!(
-                "{step} skipped: the {RESOLVE_BUDGET_SECS}s app token resolve budget was spent"
-            ));
+            return None;
         }
-        Ok(left
-            .as_secs_f64()
-            .ceil()
-            .clamp(1.0, MINT_TIMEOUT_SECS as f64) as u64)
+        Some(
+            left.as_secs_f64()
+                .ceil()
+                .clamp(1.0, MINT_TIMEOUT_SECS as f64) as u64,
+        )
     }
 }
 
