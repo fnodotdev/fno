@@ -572,7 +572,9 @@ fn a_multi_root_scope_never_offers_its_own_subtree() {
 /// An open planless root of the scope routes like an idea child: high
 /// owes a blueprint, medium goes to a target. A closed root, a root with
 /// a plan and a locked root print no line. A root the idea rows already
-/// carry prints once.
+/// carry prints once. A fourth routed root and a fourth contained child
+/// print a skip: the idea-line cap bounds the lines, never hides a row.
+#[test]
 fn an_open_planless_scope_root_routes_like_an_idea_child() {
     let dir = std::env::temp_dir().join(format!("fno-bp-roots-{}", std::process::id()));
     let entries = vec![
@@ -585,11 +587,17 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
                 "plan_path": "/plans/x-r-plan.md"}),
         json!({"id": "x-r-lock", "type": "epic", "status": "idea", "difficulty": "high",
                 "locked_by": "sess-9"}),
+        json!({"id": "x-r-over", "type": "epic", "status": "idea", "difficulty": "medium"}),
     ];
-    let idea_rows = [
+    let mut idea_rows = vec![
         json!({"id": "x-r-mid", "parent": "x-r-hi", "status": "idea",
             "difficulty": "medium"}),
     ];
+    idea_rows.extend(
+        (1..=4).map(
+            |n| json!({"id": format!("x-r-i{n}"), "status": "idea", "contained_in": "x-r-hi"}),
+        ),
+    );
     let reading = blueprint_reading_owned(
         &dir,
         "",
@@ -604,7 +612,7 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         vec![],
         &idea_rows,
         &entries,
-        "x-r-hi,x-r-mid,x-r-low,x-r-done,x-r-plan,x-r-lock",
+        "x-r-hi,x-r-mid,x-r-low,x-r-done,x-r-plan,x-r-lock,x-r-over",
     )
     .unwrap();
     let lines = render_lines(&reading);
@@ -623,10 +631,19 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
     for parked in ["x-r-done", "x-r-plan", "x-r-lock"] {
         assert!(lines.iter().all(|l| !l.contains(parked)), "{lines:?}");
     }
+    assert!(lines.iter().all(|l| !l.contains("offer:")), "{lines:?}");
+    let skips: Vec<&String> = lines.iter().filter(|l| l.contains("skip")).collect();
+    assert_eq!(skips.len(), 2, "{lines:?}");
     assert!(
-        lines
+        skips
             .iter()
-            .all(|l| !l.contains("offer:") && !l.contains("skip")),
+            .any(|l| l.starts_with("  skip x-r-over : beyond the 3")),
+        "{lines:?}"
+    );
+    assert!(
+        skips
+            .iter()
+            .any(|l| l.contains("1 more contained idea children beyond the 3 idle lines")),
         "{lines:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
