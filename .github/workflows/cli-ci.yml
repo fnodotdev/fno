@@ -894,6 +894,15 @@ jobs:
         # target compiles here.
         run: cargo test --locked --manifest-path crates/fno/Cargo.toml --test config_schema_parity
 
+      - name: Front-door hermetic parity tests
+        # The fno crate's other integration binaries had no CI leg, so a
+        # change could break them and land green. cli_registry is hermetic
+        # and compiles with the warm dev profile. doctor_parity and
+        # notify_dispatch_parity are already red on main (stale goldens) and
+        # the e2e binaries need a mux server, so each joins once it proves
+        # CI-clean.
+        run: cargo test --locked --manifest-path crates/fno/Cargo.toml --test cli_registry
+
       - name: Preflight receipt-scope parity
         # Runs HERE, not only in the smoke registry. The guard's own subject is
         # a Rust file (verify_evidence.rs), so this leg rides the cargo job that
