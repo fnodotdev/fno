@@ -4610,7 +4610,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default ~/.fno/cache/cargo-build). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.",
+   "doc": "Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default <cache home>/cargo-build: ~/Library/Caches/fno on macOS, $XDG_CACHE_HOME/fno on Linux). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.",
    "edit": "editor"
   },
   {
@@ -5158,7 +5158,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Render the default board page (~/.fno/cache/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.",
+   "doc": "Render the default board page (<cache home>/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.",
    "edit": "toggle"
   },
   {

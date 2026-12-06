@@ -53,7 +53,7 @@ sccache = false
 # postmortems_dir = <unset>   # optional; no default
 # Where target worktrees are created, one dir per node. Move it to a larger volume when the state disk fills.
 # worktrees_base = <unset>   # optional; no default
-# Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default ~/.fno/cache/cargo-build). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.
+# Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default <cache home>/cargo-build: ~/Library/Caches/fno on macOS, $XDG_CACHE_HOME/fno on Linux). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.
 # cargo_targets_base = <unset>   # optional; no default
 # Rebuildable caches root: cargo build base, gh-facts, pr-status, pages and hook budgets move here (default macOS ~/Library/Caches/fno, Linux XDG cache; env FNO_CACHE_HOME wins).
 # cache_dir = <unset>   # optional; no default
@@ -151,7 +151,7 @@ staleness_days = 21
 max_open_ideas = 400
 # Auto-rendered boards (GLOBAL config file only): the daemon re-renders each {path, scope, projection=local|backlog|roadmap} target after a graph change; local (the default) writes the board page, backlog and roadmap warn-skip. Never use the state root. See [A local HTML file](backlog-usage.md#a-local-html-file).
 render_targets = []
-# Render the default board page (~/.fno/cache/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.
+# Render the default board page (<cache home>/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.
 render_default = true
 # Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/.fno/render/{project}/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).
 # render_path = <unset>   # optional; no default
