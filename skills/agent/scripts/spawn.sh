@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # spawn.sh - the honest-receipt core of /fno:agent (spawn command).
 #
-# Runs the GENUINE `fno agent spawn|host <name> "<message>" --harness <h>`
+# Runs the GENUINE `fno agent spawn <name> "<message>" --harness <h>`
 # launch and reports ONLY a real captured receipt (short-id or one-shot reply). This is the cardinal guard (AC5-FR):
 # the motivating session was a non-execution that *looked* like a command and
 # was reported as success. Here the success/FAILED decision is deterministic
@@ -46,7 +46,7 @@ SELF=""                # caller's own claim holder (target_claim_holder). Lets
 # the legacy claude path equivalent: exec + build -> claude resolves to `spawn`
 # (Group 1: ask never creates), so an old caller that passes none
 # of these still launches a persistent claude thread peer.
-MODE="exec"            # exec | interactive  (-i routes codex/gemini -> host)
+MODE="exec"            # exec | interactive  (-i routes codex/gemini -> spawn --as pane)
 PAYLOAD_MODE="build"   # build (node-id /target) | seed | handoff | passthrough
 SUBSTRATE=""           # ""|pane|thread|headless. INTERNAL selector only: the
                        # spawn axis flags are retired, so this chooses the
@@ -140,23 +140,19 @@ if [[ -z "$PROVIDER" ]]; then
 fi
 
 # ---- Command selection (Locked Decisions 1 + 2; Group 1) -------
-# Creation is always spawn/host. claude routes to `spawn` (client-side `claude
-# --bg --name`, subscription lane, JSON receipt); a codex/gemini build/seed
-# routes to `spawn` (exec, autonomous) by default and `host` (interactive,
-# human-driven) under `-i`. A one-shot exchange is the `headless` substrate
+# Creation is always `spawn`. claude routes to the client-side `claude
+# --bg --name` (subscription lane, JSON receipt); a codex/gemini build/seed
+# runs autonomous by default and, under `-i`, as a drivable owned-PTY pane. A one-shot exchange is the `headless` substrate
 # (: subsumes the retired `ask` command) -> `spawn --once`
 # (reply on stdout). A codex/gemini passthrough never reaches here (normalize.sh
 # refuses it); a claude passthrough runs the slash command via `spawn`.
-if [[ "$PROVIDER" == "claude" ]]; then
-  COMMAND="spawn"
-elif [[ "$MODE" == "interactive" ]]; then
-  COMMAND="host"
-else
-  COMMAND="spawn"
+COMMAND="spawn"
+if [[ "$PROVIDER" != "claude" && "$MODE" == "interactive" && -z "$SUBSTRATE" ]]; then
+  SUBSTRATE="pane"
 fi
 
 # an explicit --substrate (thread|headless) always selects
-# the spawn command (never host). `headless` yields a one-shot reply receipt;
+# the spawn lane. `headless` yields a one-shot reply receipt;
 # `thread` (and pane/default) yields the JSON short-id receipt. REPLY drives
 # the receipt-family branch below.
 REPLY=0
@@ -165,10 +161,10 @@ if [[ -n "$SUBSTRATE" ]]; then
   [[ "$SUBSTRATE" == "headless" ]] && REPLY=1
 fi
 
-# A non-host launch needs a task; only a bare interactive host may be idle
-# (AC2-EDGE). Reject an empty exec payload before any billed launch.
-if [[ -z "$MESSAGE" && "$COMMAND" != "host" ]]; then
-  fail "missing --message (only a host/interactive launch may have an empty task)"
+# A non-interactive launch needs a task; only a bare interactive pane may be
+# idle (AC2-EDGE). Reject an empty exec payload before any billed launch.
+if [[ -z "$MESSAGE" && "$MODE" != "interactive" ]]; then
+  fail "missing --message (only an interactive launch may have an empty task)"
 fi
 
 sanitize() { printf '%s' "$1" | tr '\n\r' '  ' | sed 's/"/'"'"'/g' | cut -c1-300; }
@@ -447,7 +443,7 @@ maybe_auto_worktree   # self-gating: no-op unless code payload + main checkout
 # reachable only via the explicit `--substrate headless` command (which the Rust
 # client, not this script, translates to `claude -p`). --yolo is appended only
 # when the user explicitly passed it (normalize.sh strips it for claude). A bare interactive
-# host omits the message positional (a valid idle session). The cmd array
+# pane omits the message positional (a valid idle session). The cmd array
 # always carries at least `agents <command> --harness <h> --name <n>`, so
 # "${cmd[@]}" is never an empty expansion (bash 3.2 set -u safe).
 #
@@ -561,7 +557,7 @@ fi
 #                          (the teardown receipt rides stderr). Success = rc==0
 #                          (checked above) AND a non-empty reply; the reply IS
 #                          the deliverable. Empty reply -> FAILED, never faked.
-#   spawn|host           -> stdout is JSON carrying {"short_id",...} (pretty
+#   spawn                -> stdout is JSON carrying {"short_id",...} (pretty
 #                          multi-line from the daemon; one compact line from
 #                          the client-side claude spawn). Parse `.short_id`
 #                          with jq, validate whole-string 8-hex.
@@ -661,41 +657,36 @@ else
 fi
 
 # ---- Report (mode-aware) ------------------------------------------------
-# host is interactive: STAGED, not running yet - the user drives it later.
 # Plain spawn may be autonomous work or a seeded interactive pane; report the
-# payload intent rather than labeling every non-host launch as exec work.
-if [[ "$COMMAND" == "host" ]]; then
-  printf 'result=launched short_id=%s name=%s mode=interactive staged="not running yet" drive="fno agent grid %s"\n' \
-    "$short_id" "$NAME" "$NAME"
+# payload intent rather than labeling every launch as exec work.
+# Surface the auto-worktree cwd so an isolated launch is never silent. Quote
+# the value (like hint/trace): a path with spaces must not split the receipt's
+# space-separated key=value fields.
+wt_field=""; [[ -n "$AUTO_WT" ]] && wt_field=" cwd=\"$AUTO_WT\""
+report_mode="exec"
+[[ "$PAYLOAD_MODE" == "handoff" ]] && report_mode="spawn"
+[[ "$PAYLOAD_MODE" == "seed" ]] && report_mode="seed"
+[[ "$MODE" == "interactive" && "$PROVIDER" != "claude" ]] && report_mode="interactive"
+if [[ -n "$PANE_SESSION" ]]; then
+  # Pane worker: observe via mux, not `fno agent session logs` (a pane row has no
+  # log_path). Surface the coordinates and quote the ref (a session name may
+  # contain a space); shell-quote the session in the hint so `fno mux attach
+  # <session>` stays copy-pasteable.
+  pane_result="launched"
+  [[ "$PANE_STATUS" == "spawning" ]] && pane_result="pending"
+  printf 'result=%s short_id=%s name=%s mode=%s%s pane="%s:%s" hint="fno mux attach %s"\n' \
+    "$pane_result" "$short_id" "$NAME" "$report_mode" "$wt_field" "$PANE_SESSION" "$PANE_ID" "$(printf '%q' "$PANE_SESSION")"
 else
-  # Surface the auto-worktree cwd so an isolated launch is never silent. Quote
-  # the value (like hint/trace): a path with spaces must not split the receipt's
-  # space-separated key=value fields.
-  wt_field=""; [[ -n "$AUTO_WT" ]] && wt_field=" cwd=\"$AUTO_WT\""
-  report_mode="exec"
-  [[ "$PAYLOAD_MODE" == "handoff" ]] && report_mode="spawn"
-  [[ "$PAYLOAD_MODE" == "seed" ]] && report_mode="seed"
-  if [[ -n "$PANE_SESSION" ]]; then
-    # Pane worker: observe via mux, not `fno agent session logs` (a pane row has no
-    # log_path). Surface the coordinates and quote the ref (a session name may
-    # contain a space); shell-quote the session in the hint so `fno mux attach
-    # <session>` stays copy-pasteable.
-    pane_result="launched"
-    [[ "$PANE_STATUS" == "spawning" ]] && pane_result="pending"
-    printf 'result=%s short_id=%s name=%s mode=%s%s pane="%s:%s" hint="fno mux attach %s"\n' \
-      "$pane_result" "$short_id" "$NAME" "$report_mode" "$wt_field" "$PANE_SESSION" "$PANE_ID" "$(printf '%q' "$PANE_SESSION")"
-  else
-    # Address the hint by short_id on thread/headless, where it is the session-id
-    # prefix: registration can silently fail (the receipt only validates the
-    # short_id's shape, never that a row landed), and a session-shaped token
-    # heals from the harness store on a registry miss while a bare name never
-    # can. `trace` stays name-based - it has no heal, so a short there would
-    # trade one refusal for another. Other substrates keep the name: their
-    # short_id is a name-slug, not session-shaped, so it gains nothing.
-    hint_token="$NAME"
-    case "$SUBSTRATE" in thread|headless) hint_token="$short_id" ;; esac
-    printf 'result=launched short_id=%s name=%s mode=%s%s hint="fno agent session logs %s" trace="fno agent fleet trace %s"\n' \
-      "$short_id" "$NAME" "$report_mode" "$wt_field" "$hint_token" "$NAME"
-  fi
+  # Address the hint by short_id on thread/headless, where it is the session-id
+  # prefix: registration can silently fail (the receipt only validates the
+  # short_id's shape, never that a row landed), and a session-shaped token
+  # heals from the harness store on a registry miss while a bare name never
+  # can. `trace` stays name-based - it has no heal, so a short there would
+  # trade one refusal for another. Other substrates keep the name: their
+  # short_id is a name-slug, not session-shaped, so it gains nothing.
+  hint_token="$NAME"
+  case "$SUBSTRATE" in thread|headless) hint_token="$short_id" ;; esac
+  printf 'result=launched short_id=%s name=%s mode=%s%s hint="fno agent session logs %s" trace="fno agent fleet trace %s"\n' \
+    "$short_id" "$NAME" "$report_mode" "$wt_field" "$hint_token" "$NAME"
 fi
 exit 0

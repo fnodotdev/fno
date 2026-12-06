@@ -9,8 +9,8 @@ Load this file only when the spawn is NOT a default claude pane build/seed: a na
 | Provider | Dispatch | Worker | Receipt |
 |---|---|---|---|
 | `claude` | `fno agent spawn` (default `pane` owned-PTY; `thread` -> `claude --bg`; `headless` -> `claude -p`) | owned pane, or persistent thread (`thread`) | compact JSON `.short_id` (reply on `headless`) |
-| `codex` | `fno agent spawn` (exec) / `fno agent host` (`-i`); `headless` -> `codex --exec` | daemon-managed PTY worker | pretty JSON `.short_id` |
-| `agy` | `fno agent spawn` (exec) / `fno agent host` (`-i`); `headless` -> `agy -p` | daemon-managed PTY worker | pretty JSON `.short_id` |
+| `codex` | `fno agent spawn` (exec) / `fno agent spawn --as pane` (`-i`); `headless` -> `codex --exec` | daemon-managed PTY worker | pretty JSON `.short_id` |
+| `agy` | `fno agent spawn` (exec) / `fno agent spawn --as pane` (`-i`); `headless` -> `agy -p` | daemon-managed PTY worker | pretty JSON `.short_id` |
 
 The `gemini` CLI is deprecated (Google retired it); `agy` is its first-class successor. `normalize` still resolves a `gemini` token for legacy seed and handoff payloads, so an old command runs - new dispatches name `agy`.
 
@@ -27,5 +27,5 @@ Every `spawn` captures (best-effort, non-blocking) the worker's full resume UUID
 ## Observing a worker's state (the observability boundary)
 
 - **exec (default):** codex/agy never surface a "waiting" state in the exec lane. When an action needs approval, codex auto-rejects it and continues; agy aborts the run. Watch via `fno agent session list` (status -> `exited`) and `fno agent session logs <name>`.
-- **interactive (`-i`):** the TUI genuinely waits at approval prompts. See it via `fno agent grid <name>` / `fno agent drive <name> --mode interactive`.
+- **interactive (`-i`):** the TUI genuinely waits at approval prompts. Launched as a drivable pane: attach with `fno mux attach <session>` (the receipt names it).
 - **no proactive push** fires for a codex/agy worker today. When a claude `--bg` `/target` worker stalls, it does fire `fno inbox notify`.

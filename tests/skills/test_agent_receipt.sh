@@ -95,7 +95,7 @@ case "$sub" in
     printf '%s' "${MOCK_ASK_OUT:-}"
     exit "${MOCK_ASK_RC:-0}"
     ;;
-  "agents spawn"|"agents host")
+  "agents spawn")
     # spawn/host emit PRETTY (multi-line) JSON on captured stdout, never a bare
     # line; MOCK_SPAWN_OUT carries that JSON. Recorded to SPAWN_LOG so a test can
     # assert the command/provider/--cwd argv and that ask was NOT called.
@@ -511,31 +511,21 @@ else
 fi
 
 # ===========================================================================
-# US2 - interactive `-i` dispatch -> `fno agent host` (staged, drivable)
+# US2 - interactive `-i` dispatch -> `fno agent spawn --as pane` (drivable)
 # ===========================================================================
-# ---- AC2-HP: `-i` (mode=interactive) routes codex -> host ------------------
+# ---- AC2-HP: `-i` (mode=interactive) routes codex -> spawn --as pane--------------
 reset_log
 OUT="$(MOCK_SPAWN_OUT="$(spawn_json a1b2c3d4 codex)" MOCK_SPAWN_RC=0 MOCK_CLAIM_STATE=free \
        run_spawn --name tgt-x --provider codex --message "build it" --node ab-deadbeef --mode interactive)"
 if [[ "$OUT" == *"result=launched"* ]] && [[ "$OUT" == *"short_id=a1b2c3d4"* ]] \
-   && [[ "$OUT" == *"mode=interactive"* ]] && [[ "$OUT" == *"fno agent grid tgt-x"* ]] \
-   && grep -q "host --harness codex" "$SPAWN_LOG" && [[ ! -s "$ASK_LOG" ]]; then
-  pass "AC2-HP -i -> host launched (mode=interactive + grid handle), ask not called"
+   && [[ "$OUT" == *"mode=interactive"* ]] && [[ "$OUT" != *"agent grid"* ]] \
+   && grep -q "spawn --harness codex .*--as pane" "$SPAWN_LOG" && ! grep -q -- "agents host" "$SPAWN_LOG" && [[ ! -s "$ASK_LOG" ]]; then
+  pass "AC2-HP -i -> spawn --as pane launched (mode=interactive, no grid handle), ask not called"
 else
   fail "AC2-HP host route: $OUT (spawn_log: $(cat "$SPAWN_LOG"))"
 fi
 
-# ---- AC2-UI: staged, not running yet --------------------------------------
-reset_log
-OUT="$(MOCK_SPAWN_OUT="$(spawn_json feedface codex)" MOCK_SPAWN_RC=0 MOCK_CLAIM_STATE=free \
-       run_spawn --name tgt-x --provider codex --message "build it" --node ab-deadbeef --mode interactive)"
-if [[ "$OUT" == *"staged="* ]] && [[ "$OUT" == *"not running"* ]]; then
-  pass "AC2-UI interactive launch reports staged / not running yet"
-else
-  fail "AC2-UI staged: $OUT"
-fi
-
-# ---- AC2-ERR: host spawn-failed in the readiness window -> failed + bytes --
+# ---- AC2-ERR: interactive spawn-failed in the readiness window -> failed + bytes --
 reset_log
 OUT="$(MOCK_SPAWN_ERR="error: auth failed during host settle" MOCK_SPAWN_RC=1 MOCK_CLAIM_STATE=free \
        run_spawn --name tgt-x --provider codex --message "build it" --node ab-deadbeef --mode interactive)"
@@ -551,8 +541,8 @@ reset_log
 OUT="$(MOCK_SPAWN_OUT="$(spawn_json ba5eba11 codex)" MOCK_SPAWN_RC=0 MOCK_CLAIM_STATE=free \
        run_spawn --name tgt-bare --provider codex --payload-mode seed --mode interactive)"
 if [[ "$OUT" == *"result=launched"* ]] && [[ "$OUT" == *"short_id=ba5eba11"* ]] \
-   && grep -q "host --harness codex" "$SPAWN_LOG"; then
-  pass "AC2-EDGE bare interactive host (empty message) -> launched, not a validation error"
+   && grep -q "spawn --harness codex .*--as pane" "$SPAWN_LOG"; then
+  pass "AC2-EDGE bare interactive pane (empty message) -> launched, not a validation error"
 else
   fail "AC2-EDGE bare host: $OUT (spawn_log: $(cat "$SPAWN_LOG"))"
 fi

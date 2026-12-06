@@ -57,7 +57,7 @@ case "$1 $2 $3" in
     printf '%s\n' '{"resume_strategy":{"forms":{"interactive_attach":{"tokens":["claude","attach","{short_id}"]}}}}'; exit 0 ;;
   "agents spawn-guard"*)  printf '{"verdict":"dispatchable"}\n'; exit 0 ;;
   "agents list "*)         printf '{"agents":[]}\n'; exit 0 ;;
-  "agents spawn "*|"agents host "*)
+  "agents spawn "*)
     # Record the arg vector so a test can assert the --cwd the worker launches
     # at (the whole point of the delegation path: repo root, not a worktree).
     printf '%s\n' "$*" >> "${SPAWN_ARGS_LOG:-/dev/null}"
