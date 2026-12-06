@@ -348,7 +348,7 @@ Read `spawn.sh`'s single outcome line and relay it faithfully:
   launched through the provider's spawn lane. The default Rust substrate is a
   drivable pane; this is not a one-shot reply or a refuse-to-stop loop.
 - `result=launched ... mode=seed ...` -> a verbatim free-text seed is running in a provider-native pane (the opening turn was sent as-is). Give `fno mux attach <session>` (the receipt's `hint=`) for live interaction and `fno agent mail send` for asynchronous follow-up.
-- `result=launched ... mode=interactive ...` -> a drivable `--as pane` session for a `-i` launch. Give `fno mux attach <session>` (the receipt's `hint=`). Nothing pushes a notice when the TUI waits.
+- `result=launched ... mode=interactive ...` -> a drivable `--as pane` session for a `-i` launch. Give `fno mux attach <session>` (the receipt's `hint=`). No proactive push fires on a wait.
 - `result=replied ...` (an explicit `headless` substrate one-shot) -> the one-shot returned its
   answer synchronously; the **reply follows the outcome line** and IS the
   deliverable. Relay it (preview ~15 lines; full reply in `fno agent session logs <name>`).
