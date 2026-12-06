@@ -706,7 +706,7 @@
         "type": "null"
        }
       ],
-      "default": null,
+      "default": "x",
       "title": "Id Prefix"
      },
      "id_hex_width": {
@@ -5067,7 +5067,7 @@
    "path": "backlog.id_prefix",
    "label": "Node ID prefix",
    "type": "str (optional)",
-   "default": null,
+   "default": "x",
    "wizard": "always",
    "question": "Backlog node-ID prefix?",
    "default_source": "repo-slug",
