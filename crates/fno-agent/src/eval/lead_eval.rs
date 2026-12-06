@@ -1672,7 +1672,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
 pub(crate) fn checkin_journals(home: &AgentsHome) -> Vec<PathBuf> {
     let mut journals = vec![home.events_jsonl(), crate::daemon::global_events_path(home)];
     if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
+        let mut cwds = HashSet::new();
         for entry in &registry.entries {
+            if !cwds.insert(entry.cwd.as_str()) {
+                continue;
+            }
             let journal = crate::paths::space_dir(Path::new(&entry.cwd)).join("events.jsonl");
             if journal.exists() && !journals.contains(&journal) {
                 journals.push(journal);

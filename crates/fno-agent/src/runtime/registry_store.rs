@@ -356,12 +356,39 @@ fn read_snapshot<T>(
     Ok(value)
 }
 
+/// The last decoded document and the revision it was decoded at. The daemon's
+/// arms each read the whole registry every tick; the revision moves on every
+/// write, so an unchanged revision is an unchanged document and the row
+/// payloads are parsed once per write instead of once per call.
+static DECODED: std::sync::Mutex<Option<(PathBuf, i64, std::sync::Arc<Value>)>> =
+    std::sync::Mutex::new(None);
+
+fn load_versioned(connection: &Connection, path: &Path) -> Result<(Value, i64), StateError> {
+    read_snapshot(connection, path, |t| {
+        let revision = revision(t, path)?;
+        let hit = DECODED.lock().ok().and_then(|slot| match slot.as_ref() {
+            Some((cached, at, document)) if cached == path && *at == revision => {
+                Some(document.clone())
+            }
+            _ => None,
+        });
+        if let Some(document) = hit {
+            return Ok(((*document).clone(), revision));
+        }
+        let document = load_document(t, path)?;
+        if let Ok(mut slot) = DECODED.lock() {
+            *slot = Some((
+                path.to_path_buf(),
+                revision,
+                std::sync::Arc::new(document.clone()),
+            ));
+        }
+        Ok((document, revision))
+    })
+}
+
 pub fn read(path: &Path) -> Result<Value, StateError> {
-    let load = |c: &Connection| read_snapshot(c, path, |t| load_document(t, path));
-    match read_settled(path, load) {
-        Some(document) => Ok(document),
-        None => load(&open(path)?),
-    }
+    read_versioned(path).map(|(document, _)| document)
 }
 
 pub(crate) struct Write {
@@ -536,11 +563,7 @@ fn revision(connection: &Connection, path: &Path) -> Result<i64, StateError> {
 }
 
 pub(crate) fn read_versioned(path: &Path) -> Result<(Value, i64), StateError> {
-    let load = |c: &Connection| {
-        read_snapshot(c, path, |t| {
-            Ok((load_document(t, path)?, revision(t, path)?))
-        })
-    };
+    let load = |c: &Connection| load_versioned(c, path);
     match read_settled(path, load) {
         Some(versioned) => Ok(versioned),
         None => load(&open(path)?),

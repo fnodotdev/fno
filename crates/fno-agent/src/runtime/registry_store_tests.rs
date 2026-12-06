@@ -98,3 +98,25 @@ fn a_lost_store_under_a_standing_fence_refuses_to_reimport_empty() {
     super::read(&path2).unwrap();
     assert!(path2.is_dir(), "a fresh install gets its fence");
 }
+
+#[test]
+fn a_cached_read_follows_the_revision_across_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let agents = temp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let path = agents.join("registry.json");
+    let names = |doc: serde_json::Value| -> Vec<String> {
+        doc["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let doc = |name: &str| json!({"schema_version": 4, "agents": [{"name": name, "harness": "claude", "claude_session_uuid": "s"}]});
+    super::replace_document(&path, doc("first"));
+    assert_eq!(names(super::read(&path).unwrap()), ["first"]);
+    assert_eq!(names(super::read(&path).unwrap()), ["first"]);
+    super::replace_document(&path, doc("second"));
+    assert_eq!(names(super::read(&path).unwrap()), ["second"]);
+}
