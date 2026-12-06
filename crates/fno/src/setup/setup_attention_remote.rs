@@ -215,6 +215,19 @@ fn sink_rows_next(
     }
 }
 
+/// The HQ link line. A live bridge's token makes the link open as is; with no live bridge the line names where the token will live and the command that prints a ready link. The token belongs to one bridge start, so a restart makes this link answer 401 and `fno mux serve --web` prints a new one.
+fn hq_link_line(view_base: &str, bridge_token: Option<&str>) -> String {
+    match bridge_token.filter(|t| !t.is_empty()) {
+        Some(token) => format!(
+            "attention-remote: HQ link {} (this token belongs to the running bridge; after a bridge restart, `fno mux serve --web` prints a fresh link)",
+            crate::web_core::bridge_url(view_base, "/hq", "", token)
+        ),
+        None => format!(
+            "attention-remote: HQ link {view_base}/hq#t=<bridge token> (no live bridge to read the token from; start one with `fno mux serve --web`, which prints a ready link)"
+        ),
+    }
+}
+
 /// The prompting step. `rows` are the current `attention.sinks` rows, `invites` the current `web.invites` rows; `set_sinks` and `set_invites` are the validated `fno config set` doors; `tailscale` carries the status and serve seams.
 pub fn step(
     rows: Vec<Value>,
@@ -224,6 +237,7 @@ pub fn step(
     set_invites: &dyn Fn(&str) -> Result<PathBuf, RemoteError>,
     tailscale: &mut dyn Tailscale,
     home: &Path,
+    bridge_token: Option<&str>,
 ) -> Outcome {
     let mut out = Outcome::default();
     let me = machine();
@@ -298,9 +312,7 @@ pub fn step(
             "attention-remote: subscribe to {url}/{topic} in the ntfy app",
             url = url.trim_end_matches('/'),
         ));
-        out.done.push(format!(
-            "attention-remote: HQ link {view_base}/hq#t=<bridge token> (the page loads without it but its data routes answer 401; the token is the `token` field of the bridge's web-<session>.json state file, and `fno mux serve --web` prints a ready link)"
-        ));
+        out.done.push(hq_link_line(&view_base, bridge_token));
     }
     if let Err(e) = set_invites(&Value::Array(next_invites).to_string()) {
         out.needs_human.push(format!(
@@ -317,5 +329,21 @@ pub fn summary_line(rows: &[Value]) -> String {
         "attention-remote: configured".to_string()
     } else {
         format!("attention-remote: skipped - set it up later with `{REENTER}`")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hq_link_line;
+
+    #[test]
+    fn the_hq_link_carries_the_live_token_or_names_the_start_command() {
+        let live = hq_link_line("https://m.tail.ts.net", Some("tok123"));
+        assert!(live.contains("https://m.tail.ts.net/hq#t=tok123"), "{live}");
+        for none in [None, Some("")] {
+            let line = hq_link_line("https://m.tail.ts.net", none);
+            assert!(line.contains("/hq#t=<bridge token>"), "{line}");
+            assert!(line.contains("fno mux serve --web"), "{line}");
+        }
     }
 }
