@@ -12,3 +12,4 @@ fleet_door_binary	fno loops is retired and exits 2, so the fleet spelling list i
 help_walk	needs the fno-agent-worker binary, and fno agent mail admin sent --help exits 2
 review_receipt_emit	the emit door exits 0 where the test expects 1 at review_receipt_emit.rs:147
 fd_churn_e2e	the CI runner has no /bin/zsh, so pane run cannot spawn a shell
+human_admission_e2e	the CI runner never meets the process ceiling, so the waiver assertion at human_admission_e2e.rs:50 fails

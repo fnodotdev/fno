@@ -1233,7 +1233,7 @@ jobs:
           --test focus_report_hold_e2e --test layout_e2e --test mouse_e2e
           --test squad_prune_receipt --test pane_ls_identity
           --test board_menu_keys_e2e --test squad_prune_live_pane
-          --test server_axis_alias_e2e --test server_spine --test human_admission_e2e
+          --test server_axis_alias_e2e --test server_spine
           --test pane_spawn_offloop_e2e --test workspace_sidecar_e2e
           -- --test-threads=1
 
