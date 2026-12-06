@@ -183,6 +183,9 @@ static_re!(code_double_re, r"``([^`]+)``");
 static_re!(code_single_re, r"`([^`]+)`");
 static_re!(link_re, r"\[([^\]]+)\]\([^)]*\)");
 static_re!(quote_re, r#""[^"]*""#);
+// The CI wording gate spares these single-quoted keys, so the authoring lint
+// does too; a general single-quote mask would swallow contractions.
+static_re!(quote_key_re, r"'(?:verbs?|verb_source|verb_hint)'");
 static_re!(url_re, r"[A-Za-z][A-Za-z0-9_.+-]*://\S*");
 static_re!(
     path_re,
@@ -332,7 +335,7 @@ pub fn mask(text: &str) -> String {
 fn mask_inline(line: &str) -> String {
     // None of the patterns can match a line without punctuation or marker
     // characters; the fast path keeps long plain bodies linear.
-    if !line.contains(['<', '`', '[', '"', '-', '/', ':', '_', '.']) {
+    if !line.contains(['<', '`', '[', '"', '\'', '-', '/', ':', '_', '.']) {
         return line.to_string();
     }
     let mut line = comment_span_re().replace_all(line, "").into_owned();
@@ -344,6 +347,7 @@ fn mask_inline(line: &str) -> String {
         .into_owned();
     line = link_re().replace_all(&line, "${1}").into_owned();
     line = quote_re().replace_all(&line, PLACEHOLDER).into_owned();
+    line = quote_key_re().replace_all(&line, PLACEHOLDER).into_owned();
     line = flag_re().replace_all(&line, "${1}x").into_owned();
     line = url_re().replace_all(&line, PLACEHOLDER).into_owned();
     line = path_re().replace_all(&line, PLACEHOLDER).into_owned();
