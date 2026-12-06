@@ -986,7 +986,7 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
     if code == 0 {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
-            "{step} got no answer within {max_time}s ({})",
+            "{step} got no answer (bound {max_time}s; curl: {})",
             why.lines().next().unwrap_or("curl gave no reason").trim()
         ));
     }
