@@ -86,7 +86,7 @@ impl Core {
                     self.write_user_burst(pane, &bytes, Some(client));
                 } else if let Some(queued) = self.shell_runs.starting.get_mut(&(client, run)) {
                     let room = STARTING_INPUT_CAP.saturating_sub(queued.len());
-                    queued.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                    queued.extend(bytes.iter().take(room));
                 }
             }
             ShellRunRequest::ToTab { run } => {
@@ -362,7 +362,10 @@ mod tests {
                 bytes: b"x".to_vec(),
             },
         );
-        assert_eq!(core.shell_runs.starting[&(9, 3)], b"abc\n");
+        assert_eq!(
+            core.shell_runs.starting.get(&(9, 3)).map(Vec::as_slice),
+            Some(b"abc\n".as_slice())
+        );
         assert!(!core.shell_runs.starting.contains_key(&(9, 4)));
     }
 }
