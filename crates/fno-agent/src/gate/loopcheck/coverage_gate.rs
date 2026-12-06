@@ -664,6 +664,7 @@ fn ordinary_verdict<P: Probes>(
         Err(_) => return none(GateState::Unanswered, "pr head fetch failed"),
     };
     let head = facts.head_sha;
+    let head_branch = facts.head_ref;
     if head.is_empty() {
         return none(GateState::Unanswered, "pr head fetch failed");
     }
@@ -704,8 +705,25 @@ fn ordinary_verdict<P: Probes>(
             && timed("coverage: payload_is_code", || {
                 crate::pr_status::reviews::payload_is_code(cwd, pr, Some(&head))
             }));
-    let row_value = timed("coverage: read_review_coverage", || {
-        read_review_coverage(cwd, pr, Some(&head), recompute, recompute)
+    // The coverage row and the journal text read independent sources (gh
+    // and the event stores), so they overlap instead of summing.
+    let (row_value, events_text) = std::thread::scope(|scope| {
+        let journal = scope.spawn(|| {
+            timed("coverage: review_journal_text", || {
+                review_journal_text(
+                    &inputs.project_events,
+                    &inputs.global_events,
+                    &inputs.repo_slug,
+                )
+            })
+        });
+        let row = timed("coverage: read_review_coverage", || {
+            read_review_coverage(cwd, pr, Some(&head), recompute, recompute)
+        });
+        let events_text = journal
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (row, events_text)
     });
     let human_required = inputs.human_required;
     let human_owed = human_required && !coverage_has_human_approval(&row_value);
@@ -718,28 +736,14 @@ fn ordinary_verdict<P: Probes>(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // The chain read needs the PR's head branch to scope its older rounds;
-    // on a covered row a probe miss is an instrument failure, answered
-    // UNANSWERED instead of silently narrowing the chain. On an uncovered
-    // row the miss keeps today's refusal. The refs are their own read at
-    // this point in the flow, not the facts payload from the head fetch:
-    // the oracle re-asked the door here, so a miss at this point must
-    // refuse even when the earlier read carried the ref.
-    let head_branch = timed("coverage: pr_base_head_refs", || {
-        crate::merge_gates::pr_base_head_refs(probes, cwd, pr)
-    })
-    .map(|(_, head_ref)| head_ref)
-    .unwrap_or_default();
+    // The chain read needs the PR's head branch to scope its older rounds,
+    // read from the facts the head fetch above already returned. On a covered
+    // row an empty ref is an instrument failure, answered UNANSWERED instead
+    // of silently narrowing the chain; on an uncovered row it keeps today's
+    // refusal.
     if covered && head_branch.is_empty() {
         return none(GateState::Unanswered, "pr head branch fetch failed");
     }
-    let events_text = timed("coverage: review_journal_text", || {
-        review_journal_text(
-            &inputs.project_events,
-            &inputs.global_events,
-            &inputs.repo_slug,
-        )
-    });
     let blockers = timed("coverage: disposition_blockers", || {
         disposition_blockers(&events_text, &head_branch, &head)
     });
