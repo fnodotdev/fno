@@ -6,7 +6,7 @@
 
 use crate::gate::merge_hold;
 use crate::graph_get::default_graph_path;
-use serde_json::{json, Value};
+use serde_json::json;
 
 const HELP: &str = "Usage: fno backlog move release-hold NODE --evidence DECISION_ID [--why TEXT]
 
@@ -61,44 +61,30 @@ pub fn run(tail: &[String]) -> i32 {
             return 2;
         }
     };
-    let held = read_receipt(&merge_hold::run(
+    let held: Receipt = read_receipt(&merge_hold::run(
         "hold-verdict",
         &json!({"node": args.node}),
     ));
-    let released = read_receipt(&merge_hold::run(
+    let released: Receipt = read_receipt(&merge_hold::run(
         "hold-release",
         &json!({"node": args.node, "evidence": args.evidence}),
     ));
-    let outcome = released
-        .get("outcome")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if outcome != "released" {
-        let detail = released.get("detail").and_then(Value::as_str).unwrap_or("");
-        eprintln!("refused: {} {detail}", outcome.trim());
-        return released
-            .get("exit_code")
-            .and_then(Value::as_i64)
-            .map_or(1, |c| c.clamp(1, 125) as i32);
+    if released.outcome != "released" {
+        eprintln!("refused: {} {}", released.outcome.trim(), released.detail);
+        return released.exit_code.clamp(1, 125) as i32;
     }
-    let field = |k: &str| {
-        held.get(k)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
     let body = ruling_text(
         &args.evidence,
         args.why.as_deref(),
-        &field("set_by"),
-        &field("reason"),
-        &field("release_when"),
+        &held.set_by,
+        &held.reason,
+        &held.release_when,
     );
-    let node_id = released
-        .get("node")
-        .and_then(Value::as_str)
-        .unwrap_or(&args.node)
-        .to_string();
+    let node_id = if released.node.is_empty() {
+        args.node.clone()
+    } else {
+        released.node.clone()
+    };
     println!(
         "released the dispatch_hold on {node_id} (evidence {})",
         args.evidence
@@ -113,8 +99,26 @@ pub fn run(tail: &[String]) -> i32 {
     0
 }
 
-fn read_receipt(raw: &str) -> Value {
-    serde_json::from_str(raw).unwrap_or_else(|_| json!({"outcome": "error", "detail": raw}))
+/// The fields of a `merge_hold` receipt this command reads.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Receipt {
+    outcome: String,
+    detail: String,
+    exit_code: i64,
+    node: String,
+    set_by: String,
+    reason: String,
+    release_when: String,
+}
+
+fn read_receipt(raw: &str) -> Receipt {
+    serde_json::from_str(raw).unwrap_or_else(|_| Receipt {
+        outcome: "error".into(),
+        detail: raw.into(),
+        exit_code: 1,
+        ..Receipt::default()
+    })
 }
 
 fn ruling_text(
