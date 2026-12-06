@@ -256,6 +256,39 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
             _ => panic!("must refuse: {cmd}"),
         }
     }
+    // A worker barred from cargo is told the CI job that writes the page.
+    for (cmd, workflow) in [
+        (
+            "python3 -c \"open('docs/architecture/help-routing.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('docs/loops.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('docs/harnesses/capability-matrix.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('docs/configuration-guide.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('crates/fno-proto/schema/ts/x.ts','w').write('x')\"",
+            "wire-regen",
+        ),
+    ] {
+        match judge(cmd) {
+            Sec::Block(reason) => {
+                assert!(
+                    reason.contains(&format!("the {workflow} workflow")),
+                    "{cmd}: {reason}"
+                )
+            }
+            _ => panic!("must refuse: {cmd}"),
+        }
+    }
     // A repo-script regen needs no build, so the note stays off it.
     let script = "python3 -c \"open('docs/reference/otel-schema.md','w').write('x')\"";
     match judge(script) {
