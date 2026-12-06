@@ -28,11 +28,7 @@ The plugin only supplies what opencode cannot infer on its own:
   and returns its result synchronously (via a blocking `session.prompt`), or a
   `task_id` when `run_in_background: true` (via `promptAsync`); `task_result`
   fetches a backgrounded result. Guards: depth 3, 5 concurrent sync
-  delegations, 120s sync timeout, empty-output detection. Restriction gate:
-  an agent whose `agents/*.md` declares `tools` or `disallowedTools` is
-  refused by name, with no child created, when opencode holds no permission
-  record for it (not registered, or registered bare). The installer does the
-  translation; the plugin only refuses closed. Fix: `fno config plugin install opencode`.
+  delegations, 120s sync timeout, empty-output detection.
 
 opencode does the rest **natively** — it auto-loads `.opencode/agents/*.md`,
 discovers skills through the `.opencode/skills/` farm (its scan paths are
