@@ -20,6 +20,7 @@ fn refuses_each_identity_override() {
         "GIT_COMMITTER_NAME=x git commit -m x",
         "export GIT_AUTHOR_NAME=x && git commit -m x",
         "env GIT_COMMITTER_EMAIL=a@b git commit -m x",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.email GIT_CONFIG_VALUE_0=a@b git commit -m x",
         "sudo env GIT_AUTHOR_EMAIL=a@b git commit -m x",
         "bash -c 'git -c user.email=a@b commit -m x'",
         "echo ok\nGIT_AUTHOR_NAME=x git commit -m y",
@@ -40,6 +41,7 @@ fn allows_ordinary_git_and_lookalikes() {
         "git -C sub status",
         "echo GIT_AUTHOR_EMAIL=x",
         "GIT_DIR=x git status",
+        "GIT_CONFIG_KEY_0=core.editor git commit",
         "GIT_AUTHOR_DATE=2026-01-01 git commit -m x",
         "echo 'unterminated GIT_AUTHOR_NAME=x",
     ] {

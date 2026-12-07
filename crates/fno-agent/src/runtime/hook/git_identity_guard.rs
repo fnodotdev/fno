@@ -83,7 +83,10 @@ fn find(tokens: &[String], depth: usize) -> Option<String> {
 fn env_assignment(stage: &[String]) -> Option<String> {
     for tok in stage {
         if let Some((name, _)) = tok.split_once('=') {
-            if ENV_NAMES.contains(&name) {
+            // GIT_CONFIG_KEY_<n>=user.email is `git -c` through the environment.
+            let config_key = name.starts_with("GIT_CONFIG_KEY_")
+                && tok.split_once('=').is_some_and(|(_, v)| identity_key(v));
+            if ENV_NAMES.contains(&name) || config_key {
                 return Some(tok.clone());
             }
             continue;
