@@ -30,17 +30,17 @@ pub struct JoinSlot {
 /// down, slot 3 splits the second down.
 pub fn slot_for_live(live: &[String]) -> JoinSlot {
     let filled = live.len() % JOIN_TAB_CAP;
-    let group = &live[live.len() - filled..];
-    let (word, anchor) = match filled {
-        0 => {
+    let group = live.get(live.len() - filled..).unwrap_or_default();
+    let (word, anchor) = match group {
+        [first] => ("right", first),
+        [first, _] => ("down", first),
+        [_, second, ..] => ("down", second),
+        [] => {
             return JoinSlot {
                 flags: vec![("--tab", "new".to_string())],
                 word: "new",
             }
         }
-        1 => ("right", &group[0]),
-        2 => ("down", &group[0]),
-        _ => ("down", &group[1]),
     };
     JoinSlot {
         flags: vec![("--split", word.to_string()), ("--from", anchor.clone())],
@@ -132,14 +132,18 @@ fn read_rows(graph: &Path, filter: crate::backlog::api::NodeFilter) -> Option<Ve
 
 /// Names of the live workers on `node_ids`, oldest first.
 fn live_workers(node_ids: &[String]) -> Option<Vec<String>> {
-    let argv = ["agent", "session", "list", "--json"].map(str::to_string);
-    let out =
-        super::advance::bounded_command_env(Path::new(&crate::scrape::fno_bin()), &argv, 30, &[])
-            .ok()?;
-    if out.code != 0 {
+    let out = super::advance_dispatch::exec_agents(
+        &["session", "list"],
+        &["--json".to_string()],
+        &std::collections::BTreeMap::new(),
+        false,
+        30,
+    )
+    .ok()?;
+    if !out.status.success() {
         return None;
     }
-    let listed: Registry = serde_json::from_str(&out.stdout).ok()?;
+    let listed: Registry = serde_json::from_slice(&out.stdout).ok()?;
     Some(live_names(listed, node_ids))
 }
 

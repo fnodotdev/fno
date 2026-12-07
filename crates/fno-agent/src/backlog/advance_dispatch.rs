@@ -586,9 +586,22 @@ pub(crate) fn exec_agents_spawn(
     env: &std::collections::BTreeMap<String, String>,
     clear_env: bool,
 ) -> std::io::Result<std::process::Output> {
+    exec_agents(&["spawn"], args, env, clear_env, 600)
+}
+
+/// Exec `fno agents <verb...> <args>` under a `secs` bound. The one place
+/// the dispatch family reaches the front door, so the seam count holds.
+pub(crate) fn exec_agents(
+    verb: &[&str],
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    clear_env: bool,
+    secs: u64,
+) -> std::io::Result<std::process::Output> {
     let exe = crate::scrape::fno_bin();
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["agents", "spawn"]);
+    cmd.arg("agents");
+    cmd.args(verb);
     cmd.args(args);
     if clear_env {
         cmd.env_clear();
@@ -596,7 +609,7 @@ pub(crate) fn exec_agents_spawn(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    crate::bounded_cmd::output_with_timeout_result(cmd, 600)
+    crate::bounded_cmd::output_with_timeout_result(cmd, secs)
 }
 
 /// The spawn-seam failure vocabulary shared with the Python owner.
