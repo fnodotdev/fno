@@ -33,6 +33,47 @@ impl ServerState {
     }
 }
 
+/// What the lane walk does with one server's recorded state.
+pub(crate) enum Verdict {
+    Skip(String),
+    Note(String),
+    Clear,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct StateRow {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    start: Option<String>,
+    #[serde(default)]
+    waiting: f64,
+    #[serde(default)]
+    reason: String,
+}
+
+pub(crate) fn walk_verdict(state: &Value, label: &str, server: &str) -> Verdict {
+    let row: StateRow = serde_json::from_value(state.clone()).unwrap_or_default();
+    match row.state.as_str() {
+        "down" => {
+            let start = row
+                .start
+                .map(|s| format!("; start it: {s}"))
+                .unwrap_or_default();
+            Verdict::Skip(format!("slot skip {label} server {server} is down{start}"))
+        }
+        "full" => Verdict::Skip(format!(
+            "slot skip {label} server {server} is full ({} requests waiting)",
+            row.waiting
+        )),
+        "load_unread" => Verdict::Note(format!(
+            "slot note {label} server {server} load unread ({}); proceeding on the lane cap alone",
+            row.reason
+        )),
+        _ => Verdict::Clear,
+    }
+}
+
 pub(crate) fn curl_reply(url: &str) -> Reply {
     let mut cmd = std::process::Command::new("curl");
     cmd.args([

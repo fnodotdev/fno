@@ -1730,32 +1730,13 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
         if let Some(vendor_name) = vendor.as_deref() {
             if let Some(state) = server_states.get(vendor_name) {
                 let label = lane_label(rung, row_name);
-                match state.get("state").and_then(Value::as_str) {
-                    Some("down") => {
-                        let start = state
-                            .get("start")
-                            .and_then(Value::as_str)
-                            .map(|s| format!("; start it: {s}"))
-                            .unwrap_or_default();
-                        chain.push(json!(format!(
-                            "slot skip {label} server {vendor_name} is down{start}"
-                        )));
+                match crate::spawn::server_probe::walk_verdict(state, &label, vendor_name) {
+                    crate::spawn::server_probe::Verdict::Skip(line) => {
+                        chain.push(json!(line));
                         continue;
                     }
-                    Some("full") => {
-                        let waiting = state.get("waiting").and_then(Value::as_f64).unwrap_or(0.0);
-                        chain.push(json!(format!(
-                            "slot skip {label} server {vendor_name} is full ({waiting} requests waiting)"
-                        )));
-                        continue;
-                    }
-                    Some("load_unread") => {
-                        let reason = state.get("reason").and_then(Value::as_str).unwrap_or("");
-                        chain.push(json!(format!(
-                            "slot note {label} server {vendor_name} load unread ({reason}); proceeding on the lane cap alone"
-                        )));
-                    }
-                    _ => {}
+                    crate::spawn::server_probe::Verdict::Note(line) => chain.push(json!(line)),
+                    crate::spawn::server_probe::Verdict::Clear => {}
                 }
             }
         }
