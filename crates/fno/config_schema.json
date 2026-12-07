@@ -879,6 +879,18 @@
     "title": "BuildBlock",
     "type": "object"
    },
+   "ExperimentalBlock": {
+    "description": "Features still in progress (nested under 'config.experimental'). Each key is a boolean that is off until set. A feature names the release that retires its key.",
+    "properties": {
+     "pane_share": {
+      "default": false,
+      "title": "Pane Share",
+      "type": "boolean"
+     }
+    },
+    "title": "ExperimentalBlock",
+    "type": "object"
+   },
    "CiBlock": {
     "description": "CI settings for this repo (nested under 'config.ci').",
     "properties": {
@@ -4607,6 +4619,9 @@
    "build": {
     "$ref": "#/$defs/BuildBlock"
    },
+   "experimental": {
+    "$ref": "#/$defs/ExperimentalBlock"
+   },
    "paths": {
     "$ref": "#/$defs/PathsBlock"
    },
@@ -4900,6 +4915,17 @@
    "question": "",
    "default_source": "",
    "doc": "Agent build freeze: while set, the rustc wrapper's doors refuse an agent session's compile and test run with exit 86 and name CI as the gate; the user's own cargo and the install build still compile.",
+   "edit": "toggle"
+  },
+  {
+   "path": "experimental.pane_share",
+   "label": "Pane share (experimental)",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
    "edit": "toggle"
   },
   {
