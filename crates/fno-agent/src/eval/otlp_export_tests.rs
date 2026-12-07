@@ -173,39 +173,51 @@ fn records_carry_severity_body_and_host() {
 
     let doc: Value = serde_json::from_str(&body(&[&stalled, &failed, &installed, &reaped], false))
         .expect("the export body is JSON");
-    let records = &doc["resourceLogs"][0]["scopeLogs"][0]["logRecords"];
-    let seen: Vec<(&str, &str)> = (0..4)
-        .map(|i| {
+    let records = doc
+        .pointer("/resourceLogs/0/scopeLogs/0/logRecords")
+        .and_then(Value::as_array)
+        .unwrap();
+    let seen: Vec<(&str, i64, &str)> = records
+        .iter()
+        .map(|r| {
             (
-                records[i]["severityText"].as_str().unwrap(),
-                records[i]["body"]["stringValue"].as_str().unwrap(),
+                r.pointer("/severityText").and_then(Value::as_str).unwrap(),
+                r.pointer("/severityNumber")
+                    .and_then(Value::as_i64)
+                    .unwrap(),
+                r.pointer("/body/stringValue")
+                    .and_then(Value::as_str)
+                    .unwrap(),
             )
         })
         .collect();
     assert_eq!(
         seen,
         [
-            ("WARN", "Worker stalled"),
-            ("ERROR", "Update finished"),
-            ("INFO", "Update finished"),
-            ("INFO", "Session reaped"),
+            ("WARN", 13, "Worker stalled"),
+            ("ERROR", 17, "Update finished"),
+            ("INFO", 9, "Update finished"),
+            ("INFO", 9, "Session reaped"),
         ]
     );
-    assert_eq!(records[0]["severityNumber"], 13);
-    assert_eq!(records[1]["severityNumber"], 17);
 
-    let attrs = doc["resourceLogs"][0]["resource"]["attributes"]
-        .as_array()
+    let attrs = doc
+        .pointer("/resourceLogs/0/resource/attributes")
+        .and_then(Value::as_array)
         .unwrap();
     assert_eq!(
-        attrs.iter().any(|a| a["key"] == "host.name"),
+        attrs
+            .iter()
+            .any(|a| a.pointer("/key").and_then(Value::as_str) == Some("host.name")),
         !crate::claims::hostname().is_empty(),
         "host.name rides the resource whenever the machine has a name"
     );
 
     let titled: Value = serde_json::from_str(&body(&[&stalled], true)).unwrap();
     assert_eq!(
-        titled["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"],
-        "worker_stalled title"
+        titled
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0/body/stringValue")
+            .and_then(Value::as_str),
+        Some("worker_stalled title")
     );
 }
