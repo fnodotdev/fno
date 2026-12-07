@@ -6123,7 +6123,6 @@ crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = e
 crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter.emit("keeper_socket_unlinked", &json!({"path": sock_str}));
 crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter.emit("reconcile_error", &json!({"error": err.to_string()}));
 crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter.emit_fields(
-crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter.emit_fields("agent_late_bind", json_obj(&fields));
 crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter.emit_fields("drive_crashed", fields);
 crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter_sweep
 crates/fno-agent/src/runtime/daemon.rs	clippy::let_underscore_must_use	let _ = emitter_sweep.emit(
@@ -6147,7 +6146,6 @@ crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	async fn handle_as
 crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	async fn handle_rm_with(
 crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	async fn handle_switchboard(ctx: &Ctx, req: &Request) -> Response {
 crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	async fn spawn_claude_stream_lane(
-crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	fn late_bind_codex_sessions_with_transition(
 crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	fn recover_with_policy(
 crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonError> {
 crates/fno-agent/src/runtime/daemon.rs	clippy::too_many_lines	pub fn keeper_registry_sweep(
@@ -6193,6 +6191,9 @@ crates/fno-agent/src/runtime/daemon/keeper_stop.rs	clippy::indexing_slicing	even
 crates/fno-agent/src/runtime/daemon/keeper_stop.rs	clippy::indexing_slicing	payload["worker_servers_reaped"] = json!(count);
 crates/fno-agent/src/runtime/daemon/keeper_stop.rs	clippy::let_underscore_must_use	let _ = ctx.emitter.emit(
 crates/fno-agent/src/runtime/daemon/keeper_stop.rs	clippy::let_underscore_must_use	let _ = ctx.emitter.emit("agent_stopped", &event);
+crates/fno-agent/src/runtime/daemon/late_bind.rs	clippy::let_underscore_must_use	let _ = emitter.emit_fields(
+crates/fno-agent/src/runtime/daemon/late_bind.rs	clippy::let_underscore_must_use	let _ = emitter.emit_fields("agent_late_bind", json_obj(&fields));
+crates/fno-agent/src/runtime/daemon/late_bind.rs	clippy::too_many_lines	pub(super) fn late_bind_codex_sessions_with_transition(
 crates/fno-agent/src/runtime/daemon/list_rows.rs	clippy::indexing_slicing	assert_eq!(rows[0]["name"], "warden", "newest reaped_at first");
 crates/fno-agent/src/runtime/daemon/list_rows.rs	clippy::indexing_slicing	assert_eq!(rows[1]["cause"], "not recorded");
 crates/fno-agent/src/runtime/daemon/list_rows.rs	clippy::indexing_slicing	fixture["now"].as_str().expect("fixture now is a string"),
