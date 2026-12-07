@@ -10279,7 +10279,7 @@ impl Core {
                 agents,
             } => {
                 if let Some(rows) = agents {
-                    self.agents = rows;
+                    self.set_agent_rows(rows);
                 }
                 self.agent_launch_update(id, update, retry);
                 Flow::Continue
