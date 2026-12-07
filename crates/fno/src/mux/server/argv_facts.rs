@@ -102,13 +102,14 @@ fn pane_settings_blob(theme: &str) -> String {
     )
     .and_then(|v| v.as_bool())
         == Some(false);
-    let mut blob = serde_json::json!({ "theme": theme });
-    if !opted_out {
-        blob["permissions"] = serde_json::json!({
-            "allow": crate::must_enable::shipped().claude(),
-        });
+    if opted_out {
+        return serde_json::json!({ "theme": theme }).to_string();
     }
-    blob.to_string()
+    serde_json::json!({
+        "theme": theme,
+        "permissions": { "allow": crate::must_enable::shipped().claude() },
+    })
+    .to_string()
 }
 
 /// Add the Claude Code theme and fno's allow rows to a claude launch:
