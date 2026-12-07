@@ -185,3 +185,26 @@ fn env_masked_hides_the_key_value_only() {
     std::env::remove_var("FNO_TEST_ZAI_KEY");
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
+
+#[test]
+fn one_server_record_serves_codex_through_its_openai_table() {
+    let fx = fixture();
+    std::env::set_var("FNO_TEST_SERVER_KEY", "k");
+    fx.write(
+        "[model_routing.providers.studio]\n\
+         api_key_env = \"FNO_TEST_SERVER_KEY\"\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         openai = { base_url = \"http://10.0.0.2:6464/v1\", wire_api = \"chat\" }\n\
+         [model_routing.providers.claude-only]\n\
+         api_key_env = \"FNO_TEST_SERVER_KEY\"\n\
+         anthropic = { base_url = \"http://10.0.0.4:6464\" }\n",
+    );
+    let route = resolve_codex_route(fx.cwd(), "studio", "m").unwrap();
+    assert_eq!(route.provider, "studio");
+    assert!(route.config_args[1].contains("base_url = 'http://10.0.0.2:6464/v1'"));
+    assert!(route.config_args[1].contains("wire_api = 'chat'"));
+    let err = resolve_codex_route(fx.cwd(), "claude-only", "m").unwrap_err();
+    assert!(matches!(err, CodexRouteError::Unrouted(_)), "{err}");
+    std::env::remove_var("FNO_TEST_SERVER_KEY");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}

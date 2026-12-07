@@ -148,9 +148,52 @@ pub enum ClaudeRoute {
 pub struct ProviderRecord {
     pub protocol: Protocol,
     pub base_url: Option<String>,
+    pub wire_api: Option<String>,
+    /// The `anthropic` and `openai` endpoint tables: one server speaking
+    /// both protocols declares both on one record.
+    pub anthropic: Option<Endpoint>,
+    pub openai: Option<Endpoint>,
     pub api_key_env: Option<String>,
     pub api_key_file: Option<String>,
     pub tier_models: BTreeMap<TierAlias, String>,
+}
+
+/// One protocol's endpoint on a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub base_url: String,
+    pub wire_api: Option<String>,
+}
+
+impl ProviderRecord {
+    /// The endpoint this record serves for `protocol` (`anthropic` or
+    /// `openai`): the per-protocol table first, then the legacy flat
+    /// `protocol` + `base_url` pair, which reads as a one-protocol server.
+    pub fn endpoint_for(&self, protocol: &str) -> Option<Endpoint> {
+        let table = match protocol {
+            "anthropic" => self.anthropic.as_ref(),
+            "openai" => self.openai.as_ref(),
+            _ => None,
+        };
+        if let Some(endpoint) = table {
+            return Some(endpoint.clone());
+        }
+        if self.protocol.as_str() != protocol {
+            return None;
+        }
+        self.base_url.clone().map(|base_url| Endpoint {
+            base_url,
+            wire_api: self.wire_api.clone(),
+        })
+    }
+}
+
+fn endpoint_table(table: &toml::Table, name: &str) -> Option<Endpoint> {
+    let table = table.get(name)?.as_table()?;
+    Some(Endpoint {
+        base_url: field(table, "base_url")?,
+        wire_api: field(table, "wire_api"),
+    })
 }
 
 /// The string fields a record carries before the tier fold.
@@ -158,6 +201,9 @@ pub struct ProviderRecord {
 struct RawRecord {
     protocol: Option<String>,
     base_url: Option<String>,
+    wire_api: Option<String>,
+    anthropic: Option<Endpoint>,
+    openai: Option<Endpoint>,
     api_key_env: Option<String>,
     api_key_file: Option<String>,
     haiku_model: Option<String>,
@@ -180,6 +226,9 @@ impl From<&toml::Table> for RawRecord {
         RawRecord {
             protocol: field(table, "protocol"),
             base_url: field(table, "base_url"),
+            wire_api: field(table, "wire_api"),
+            anthropic: endpoint_table(table, "anthropic"),
+            openai: endpoint_table(table, "openai"),
             api_key_env: field(table, "api_key_env"),
             api_key_file: field(table, "api_key_file"),
             haiku_model: field(table, "haiku_model"),
@@ -198,6 +247,9 @@ impl RawRecord {
         RawRecord {
             protocol: config.protocol.or(self.protocol),
             base_url: config.base_url.or(self.base_url),
+            wire_api: config.wire_api.or(self.wire_api),
+            anthropic: config.anthropic.or(self.anthropic),
+            openai: config.openai.or(self.openai),
             api_key_env: config.api_key_env.or(self.api_key_env),
             api_key_file: config.api_key_file.or(self.api_key_file),
             haiku_model: config.haiku_model.or(self.haiku_model),
@@ -228,6 +280,9 @@ impl RawRecord {
         ProviderRecord {
             protocol: Protocol::parse(self.protocol.as_deref()),
             base_url: self.base_url,
+            wire_api: self.wire_api,
+            anthropic: self.anthropic,
+            openai: self.openai,
             api_key_env: self.api_key_env,
             api_key_file: self.api_key_file,
             tier_models: tiers,
@@ -404,12 +459,23 @@ pub fn block_from_json(value: &serde_json::Value) -> Option<toml::Table> {
 /// fields the config leaves absent.
 pub fn record_table(cwd: &Path, name: &str) -> Option<toml::Table> {
     let record = provider_record(cwd, name)?;
+    // A server declaring endpoint tables has no flat pair, and the footnote
+    // harness reads the flat shape: the anthropic table (its default wire)
+    // fills it, then the openai table.
+    let (protocol, base_url) = match record.base_url.clone() {
+        Some(url) => (record.protocol.as_str().to_string(), Some(url)),
+        None => match (
+            record.endpoint_for("anthropic"),
+            record.endpoint_for("openai"),
+        ) {
+            (Some(ep), _) => ("anthropic".to_string(), Some(ep.base_url)),
+            (None, Some(ep)) => ("openai".to_string(), Some(ep.base_url)),
+            (None, None) => (record.protocol.as_str().to_string(), None),
+        },
+    };
     let mut table = toml::Table::new();
-    table.insert(
-        "protocol".into(),
-        toml::Value::String(record.protocol.as_str().to_string()),
-    );
-    if let Some(v) = record.base_url {
+    table.insert("protocol".into(), toml::Value::String(protocol));
+    if let Some(v) = base_url {
         table.insert("base_url".into(), toml::Value::String(v));
     }
     if let Some(v) = record.api_key_env {
@@ -639,21 +705,26 @@ pub fn claude_route_with(
             }
         }
     };
-    if record.protocol.as_str() != "anthropic" {
-        return ClaudeRoute::Skipped {
-            notices: vec![format!(
-                "model-routing: provider '{provider}' uses the '{}' protocol, which a claude worker cannot use; {fallback}",
-                record.protocol.as_str()
-            )],
+    let Some(endpoint) = record.endpoint_for("anthropic") else {
+        let spoken = if record.openai.is_some() {
+            "openai"
+        } else {
+            record.protocol.as_str()
         };
-    }
-    let Some(base_url) = record.base_url else {
+        if spoken != "anthropic" {
+            return ClaudeRoute::Skipped {
+                notices: vec![format!(
+                    "model-routing: provider '{provider}' uses the '{spoken}' protocol, which a claude worker cannot use; {fallback}"
+                )],
+            };
+        }
         return ClaudeRoute::Skipped {
             notices: vec![format!(
                 "model-routing: provider '{provider}' has no base_url; {fallback}"
             )],
         };
     };
+    let base_url = endpoint.base_url;
     let key = resolve_key_with(
         env_get,
         record.api_key_env.as_deref().unwrap_or_default(),
