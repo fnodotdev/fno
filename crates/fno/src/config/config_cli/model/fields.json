@@ -1816,7 +1816,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -3918,7 +3918,7 @@
   "agents.codex.headless_yolo",
   "agents.gemini.headless_yolo",
   "dispatch.harness",
-  "dispatch.substrate",
+  "dispatch.as",
   "dispatch.command",
   "dispatch.allowed_commands",
   "dispatch.command_registry",

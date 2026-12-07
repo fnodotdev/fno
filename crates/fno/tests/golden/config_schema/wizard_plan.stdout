@@ -1293,13 +1293,13 @@
       "doc": "DEPRECATED: the stage table (config.agents.profiles.<command>.provider) is the home for the harness axis; this key reads as the fallback rung beneath it for one release. Migrate with `fno config set agents.profiles.target.provider <harness>`. Formerly the configured harness for autonomous dispatch."
     },
     {
-      "path": "dispatch.substrate",
+      "path": "dispatch.as",
       "type": "str",
       "default": "",
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Default dispatch substrate (thread|headless|pane). Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven)."
+      "doc": "Default dispatch lane, the `fno agent spawn --as` word (thread|headless|pane). Formerly `dispatch.substrate`; the first config load renames it in a TOML file. Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven)."
     },
     {
       "path": "dispatch.command",
@@ -1510,7 +1510,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Deprecated compatibility fallback for existing configs; used only when dispatch.substrate is unset. Configure new routing under config.dispatch."
+      "doc": "Deprecated compatibility fallback for existing configs; used only when dispatch.as is unset. Configure new routing under config.dispatch."
     },
     {
       "path": "think_spawn.attended",
