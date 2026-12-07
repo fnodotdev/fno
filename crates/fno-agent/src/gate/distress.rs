@@ -549,6 +549,23 @@ fn help_quiet(
     !speaks && crate::help_router::settled(class, rung)
 }
 
+/// The first question id (`q-` plus hex) a help reason names.
+fn question_id(reason: &str) -> Option<&str> {
+    let at = reason.find("q-")?;
+    let tail = &reason[at..];
+    let end = tail[2..]
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .map_or(tail.len(), |i| i + 2);
+    (end > 2).then(|| &tail[..end])
+}
+
+/// A help naming a question id an earlier help on the node already named:
+/// with a ruling on record the question is parked on its owner, so the
+/// reworded repeat adds no row, climb or mail.
+fn repeats_ruled_question(prior_reasons: &[String], reason: &str) -> bool {
+    question_id(reason).is_some_and(|q| prior_reasons.iter().any(|p| question_id(p) == Some(q)))
+}
+
 /// Every committed `blocked` row for one session, narrowed by a predicate on
 /// the parsed envelope. `runs` holds every id the session files under.
 /// Committed rows, not journal bytes: the store commit
@@ -803,6 +820,18 @@ fn append_blocked_event(
     })
     .len() as u64;
     let sender = runs.last().copied().unwrap_or(run);
+    if rung > 0 && crate::help_router::node_ruled(node) {
+        let prior: Vec<String> = blocked_rows_for(project_events, &runs, |v| {
+            v.pointer("/data/class").and_then(|x| x.as_str()) == Some(distress.class.as_str())
+        })
+        .iter()
+        .filter_map(|v| v.pointer("/data/reason").and_then(|x| x.as_str()))
+        .map(str::to_string)
+        .collect();
+        if repeats_ruled_question(&prior, &reason) {
+            return Appended::Skip;
+        }
+    }
     if help_quiet(cwd, sender, node, distress.class, rung, &reason) {
         return Appended::Quiet;
     }
