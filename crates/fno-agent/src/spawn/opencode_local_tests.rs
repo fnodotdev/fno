@@ -45,7 +45,10 @@ fn an_undeclared_provider_refuses_and_a_native_one_passes_through() {
     let (dir, _guard) = fixture("");
     let native: BTreeSet<String> = ["zai-coding-plan".to_string()].into();
     let err = resolve(&dir, "studio64/x", Some(&native), &|_| None).unwrap_err();
-    assert!(err.contains("model_routing.providers.studio64"), "{err}");
+    assert!(
+        err.to_string().contains("model_routing.providers.studio64"),
+        "{err}"
+    );
     assert_eq!(
         resolve(&dir, "zai-coding-plan/glm-5.3", Some(&native), &|_| None),
         Ok(None)

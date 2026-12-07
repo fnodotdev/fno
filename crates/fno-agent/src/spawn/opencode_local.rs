@@ -16,6 +16,17 @@ use crate::provider_route::{provider_record, ModelDecl};
 const OUTPUT_LIMIT: u64 = 32768;
 const DEFAULT_KEY_ENV: &str = "OPENAI_API_KEY";
 
+/// A `provider/model` whose provider is neither a declared server nor one
+/// opencode knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndeclaredProvider(pub String);
+
+impl std::fmt::Display for UndeclaredProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The provider entry and the env that carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpencodeLocal {
@@ -80,7 +91,7 @@ pub fn resolve(
     model: &str,
     native: Option<&BTreeSet<String>>,
     env_get: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<OpencodeLocal>, String> {
+) -> Result<Option<OpencodeLocal>, UndeclaredProvider> {
     let Some((provider, model_id)) = model.trim().split_once('/') else {
         return Ok(None);
     };
@@ -93,11 +104,11 @@ pub fn resolve(
         return if known {
             Ok(None)
         } else {
-            Err(format!(
+            Err(UndeclaredProvider(format!(
                 "opencode model provider {provider:?} is not one opencode ships and \
                  has no model_routing.providers.{provider} record with an openai endpoint; \
                  declare the server or name a native provider/model"
-            ))
+            )))
         };
     };
     let record = record.expect("an endpoint came from the record");

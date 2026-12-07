@@ -503,7 +503,7 @@ pub fn dispatch_opencode_once(
         .transpose()
     {
         Ok(local) => local.flatten().map(|l| l.env).unwrap_or_default(),
-        Err(msg) => return AskOutcome::err(msg, 2),
+        Err(msg) => return AskOutcome::err(msg.to_string(), 2),
     };
     let events = home.events_jsonl();
 
