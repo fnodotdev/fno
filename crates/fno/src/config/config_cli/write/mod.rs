@@ -153,7 +153,21 @@ pub(crate) fn storage_parts(key: &str) -> Vec<String> {
     if parts.first().map(String::as_str) == Some("providers") {
         parts[0] = "accounts".to_string();
     }
+    if let Some(root) = parts.first_mut() {
+        if let Some(current) = crate::role_migration::current_spelling(root) {
+            *root = current;
+        }
+    }
     parts
+}
+
+/// A key whose root is a retired spelling still works. Each door that takes
+/// a key from the user calls this once, so the warning prints once per key
+/// and not once per internal lookup.
+pub(crate) fn warn_retired_root(key: &str) {
+    let bare = key.strip_prefix("config.").unwrap_or(key);
+    let root = bare.split('.').next().unwrap_or(bare);
+    crate::role_migration::warn_retired(root);
 }
 
 /// `_resolve_parent_block`: the model that owns the key's leaf and the

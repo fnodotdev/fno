@@ -730,6 +730,43 @@ pub fn contains_legacy_vocabulary(text: &str) -> bool {
         .any(|word| WORDS.iter().any(|(old, _)| word.eq_ignore_ascii_case(old)))
 }
 
+/// The current spelling of a retired flag, driver value or config root, or
+/// `None` when `raw` holds no retired word. Call sites name no old word: the
+/// vocabulary check keeps those inside this module.
+pub fn current_spelling(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut changed = false;
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let alpha = rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        let end = rest
+            .find(|c: char| c.is_ascii_alphabetic() != alpha)
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        let current = alpha
+            .then(|| WORDS.iter().find(|(old, _)| run.eq_ignore_ascii_case(old)))
+            .flatten();
+        match current {
+            Some((_, new)) => {
+                out.push_str(new);
+                changed = true;
+            }
+            None => out.push_str(run),
+        }
+        rest = tail;
+    }
+    changed.then_some(out)
+}
+
+/// `current_spelling`, plus one stderr line telling the user to switch.
+pub fn warn_retired(raw: &str) -> Option<String> {
+    let current = current_spelling(raw)?;
+    eprintln!(
+        "warning: {raw} is deprecated; use {current} instead. The alias will be removed in a future release."
+    );
+    Some(current)
+}
+
 pub fn retired_verb(verb: &str) -> Option<&'static str> {
     match verb {
         "king" => Some("fno agent hq <action>"),
