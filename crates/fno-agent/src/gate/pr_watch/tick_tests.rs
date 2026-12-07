@@ -35,4 +35,17 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
     assert_eq!(stranded_cut_token(0), None);
     assert_eq!(stranded_cut_token(1), Some("progressing"));
     assert_eq!(stranded_cut_token(7), Some("progressing"));
+    // The merge queue follows the same rule: a handled row is progress, and a
+    // budget row is a deferral, not work handled.
+    assert_eq!(merge_cut_token(&QueueCounts::default()), None);
+    let budget_only = QueueCounts {
+        budget: 4,
+        ..Default::default()
+    };
+    assert_eq!(merge_cut_token(&budget_only), None);
+    let held = QueueCounts {
+        held: 2,
+        ..Default::default()
+    };
+    assert_eq!(merge_cut_token(&held), Some("progressing"));
 }

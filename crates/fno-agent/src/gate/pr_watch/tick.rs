@@ -930,14 +930,34 @@ fn phase_merge(t: &mut Tick, slice: f64) -> Result<(), DoorError> {
     clock::note("merge", format!("queue={}", queue.len()));
     let mut counts = QueueCounts::default();
     let store = state::default_store_path(&t.cwd);
-    dispatch::run_execute_queue(
+    let drained = dispatch::run_execute_queue(
         &t.live,
         &queue,
         &store,
         t.retries,
         &chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         &mut counts,
-    )?;
+    );
+    match drained {
+        Ok(()) => {}
+        Err(DoorError::Cut) => {
+            let Some(token) = merge_cut_token(&counts) else {
+                return Err(DoorError::Cut);
+            };
+            // Rows landed before the slice ran out. The grant queue is read
+            // from durable state each tick, so the rest wait for the next one.
+            let done = counts.executed + counts.held + counts.failed + counts.skipped;
+            let detail = format!(
+                "{head} slice spent after {done} of {} queue row(s); remainder carries to next tick",
+                queue.len()
+            );
+            t.live
+                .emitter
+                .row("pr_watch_merge", interval, done, Some(token), Some(&detail));
+            return Ok(());
+        }
+        Err(other) => return Err(other),
+    }
     let starved = counts.budget > 0 && counts.executed + counts.held + counts.failed == 0;
     let verdicts = out.get("verdicts").cloned().unwrap_or(json!({}));
     let int = |v: Option<&Value>, d: i64| v.and_then(Value::as_i64).unwrap_or(d);
@@ -1180,6 +1200,14 @@ fn phase_heal(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
 /// the starved cut row.
 fn stranded_cut_token(completed_roots: usize) -> Option<&'static str> {
     (completed_roots > 0).then_some("progressing")
+}
+
+/// A merge cut after a queue row was handled is the designed carry: the next
+/// tick reads the queue again and resumes. A cut before any row was handled
+/// is a wedge and keeps the starved cut row.
+fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
+    let handled = counts.executed + counts.held + counts.failed + counts.skipped;
+    (handled > 0).then_some("progressing")
 }
 
 /// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
