@@ -178,11 +178,11 @@ pub(crate) fn wait_status(
                 .take(8)
                 .collect::<String>();
             let (stdout, stderr) = emit_tick(&payload, &lines, calls, ticks);
-            let stderr = format!(
-                "{stderr}wait: PR {pr} is CONFLICTING at {head}. Integrate the \
-                 base (`fno do pr push`), then re-arm the wait.\n"
+            return (
+                5,
+                stdout,
+                format!("{stderr}{}", conflict_receipt(pr, &head)),
             );
-            return (5, stdout, stderr);
         }
         // The pinned wait: the caller named the sha it pushed, so a live read
         // at any other head would answer settled about the wrong commit (the
@@ -274,6 +274,13 @@ pub(crate) fn wait_status(
         }
         sleeper(nap);
     }
+}
+
+fn conflict_receipt(pr: u64, head: &str) -> String {
+    format!(
+        "wait: PR {pr} is CONFLICTING at {head}. Integrate the \
+         base (`fno do pr push`), then re-arm the wait.\n"
+    )
 }
 
 /// The review loop: wake when a NEW review posts past the first-read
@@ -435,6 +442,15 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             inner: RealGhProbe,
             calls: std::sync::atomic::AtomicUsize::new(0),
         };
+        // A review at a conflicting head is wasted: the rebase that clears
+        // the conflict moves the head, and coverage is keyed by head. One
+        // probe up front refuses at once, as the status waits do. An
+        // unreadable probe rides on into the loop.
+        if let Some(slug) = pinned.as_deref() {
+            if let Some(head) = conflicting_open_head(&probe, cwd, slug, pr) {
+                return (5, String::new(), conflict_receipt(pr, &head));
+            }
+        }
         let counter = || {
             // No hold skip: the read chain (app-token swap, GraphQL route)
             // answers through a live hold, so a rate-limited tick still
@@ -829,6 +845,33 @@ fn review_count<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Optio
     }
     let body: Value = serde_json::from_str(&stdout).ok()?;
     body.as_array().map(|a| a.len() as i64)
+}
+
+/// The first 8 chars of the head sha when the PR is open and GitHub reports
+/// it conflicting (`mergeable_state` "dirty"); None otherwise, and None when
+/// the read fails (no-answer, never "conflicting"). `mergeable` is null
+/// while GitHub computes it, so only the settled "dirty" state refuses.
+fn conflicting_open_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct PullRead {
+        state: String,
+        mergeable_state: String,
+        head: PullHead,
+    }
+    #[derive(serde::Deserialize)]
+    struct PullHead {
+        sha: String,
+    }
+    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+    let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
+    }
+    let read: PullRead = serde_json::from_str(&stdout).ok()?;
+    if read.state != "open" || read.mergeable_state != "dirty" {
+        return None;
+    }
+    Some(read.head.sha.chars().take(8).collect())
 }
 
 /// The PR's base branch via one REST read; None when the read fails.

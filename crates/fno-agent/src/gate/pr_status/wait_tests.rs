@@ -446,3 +446,35 @@ fn a_slot_wait_wakes_on_the_release_and_never_reads_unreadable_as_free() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("stayed busy"), "{err}");
 }
+
+struct PullBody(&'static str);
+
+impl GhProbe for PullBody {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> crate::gate::pr_status_facts::GhReply {
+        Ok((true, self.0.to_string(), String::new()))
+    }
+}
+
+#[test]
+fn the_review_wait_refuses_a_conflicting_open_pr_before_it_sleeps() {
+    let cwd = Path::new(".");
+    let dirty = r#"{"state":"open","mergeable_state":"dirty","head":{"sha":"abcdef1234567890"}}"#;
+    assert_eq!(
+        conflicting_open_head(&PullBody(dirty), cwd, "o/r", 9).as_deref(),
+        Some("abcdef12")
+    );
+    let receipt = conflict_receipt(9, "abcdef12");
+    assert!(receipt.contains("is CONFLICTING at abcdef12"), "{receipt}");
+    for clean in [
+        r#"{"state":"open","mergeable_state":"clean","head":{"sha":"abcdef1234"}}"#,
+        r#"{"state":"open","mergeable_state":"unknown","head":{"sha":"abcdef1234"}}"#,
+        r#"{"state":"closed","mergeable_state":"dirty","head":{"sha":"abcdef1234"}}"#,
+        "not json",
+    ] {
+        assert_eq!(
+            conflicting_open_head(&PullBody(clean), cwd, "o/r", 9),
+            None,
+            "{clean}"
+        );
+    }
+}
