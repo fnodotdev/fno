@@ -202,7 +202,10 @@ fn grade_exit(
 /// A cargo probe that starts on an empty shared cache cold-builds inside its
 /// bound, so a timeout there names that cause instead of reading as a hang.
 fn cold_cache_note(command: &str, cache: &std::path::Path) -> &'static str {
-    let cold = std::fs::read_dir(cache).map_or(true, |mut d| d.next().is_none());
+    let cold = std::fs::read_dir(cache)
+        .ok()
+        .and_then(|mut d| d.next())
+        .is_none();
     if cold && command.contains("cargo") {
         " (cold cargo cache: the first build can outlast the bound; the next tick reuses the cache)"
     } else {
