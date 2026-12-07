@@ -104,11 +104,20 @@ fn lead_turn_rows() {
     let since = "2026-11-19T19:45:00.000Z";
     let nodes = undispatched_operator_nodes(&graph, &["lead-1"], since, "+0 hours");
     assert_eq!(nodes, vec![("x-bare".to_string(), "bare idea".to_string())]);
-    let reason = undispatched_reason(&nodes);
+    let reason = undispatched_reason(&nodes, Some(2));
     assert!(
         reason.contains("fno agent spawn \"/fno:target x-bare\""),
         "{reason}"
     );
     assert!(reason.contains("fno backlog defer x-bare"), "{reason}");
+    // A level 1 lead's org is epic leads: it routes, never dispatches.
+    let routed = undispatched_reason(&nodes, Some(1));
+    assert!(
+        routed.contains("fno agent mail send <epic-lead>"),
+        "{routed}"
+    );
+    assert!(routed.contains("--promote <epic>"), "{routed}");
+    assert!(!routed.contains("/fno:target"), "{routed}");
+    assert_eq!(undispatched_reason(&nodes, None), reason);
     assert!(undispatched_operator_nodes(&graph, &["other"], since, "+0 hours").is_empty());
 }
