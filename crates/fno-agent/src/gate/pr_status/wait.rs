@@ -852,17 +852,26 @@ fn review_count<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Optio
 /// the read fails (no-answer, never "conflicting"). `mergeable` is null
 /// while GitHub computes it, so only the settled "dirty" state refuses.
 fn conflicting_open_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct PullRead {
+        state: String,
+        mergeable_state: String,
+        head: PullHead,
+    }
+    #[derive(serde::Deserialize)]
+    struct PullHead {
+        sha: String,
+    }
     let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
     let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
     if !ok {
         return None;
     }
-    let body: Value = serde_json::from_str(&stdout).ok()?;
-    if body.get("state")?.as_str()? != "open" || body.get("mergeable_state")?.as_str()? != "dirty" {
+    let read: PullRead = serde_json::from_str(&stdout).ok()?;
+    if read.state != "open" || read.mergeable_state != "dirty" {
         return None;
     }
-    let sha = body.pointer("/head/sha")?.as_str()?;
-    Some(sha.chars().take(8).collect())
+    Some(read.head.sha.chars().take(8).collect())
 }
 
 /// The PR's base branch via one REST read; None when the read fails.
