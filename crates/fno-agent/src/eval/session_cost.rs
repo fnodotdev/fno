@@ -1001,6 +1001,21 @@ fn metrics_json(metrics: &SessionMetrics) -> Value {
     if metrics.unpriced {
         payload["unpriced_model"] = json!(metrics.primary_model());
     }
+    if let Some(fields) = payload.as_object_mut() {
+        if !metrics.unpriced {
+            if let Some((source, version)) =
+                crate::model_price::pricing_provenance(&crate::model_price::state_dir())
+            {
+                fields.insert("pricing_source".into(), json!(source));
+                fields.insert("pricing_version".into(), json!(version));
+            }
+        }
+        // A transcript parse sums this session's own messages.
+        fields.insert(
+            "usage_basis".into(),
+            json!(crate::model_price::USAGE_PER_RUN),
+        );
+    }
     payload
 }
 

@@ -347,7 +347,7 @@ pub(crate) fn build_scoreboard(
     let mut wedge_cost = 0.0f64;
     let mut other_cost = 0.0f64;
     for r in &windowed {
-        let cost = num(r.get("cost_usd"));
+        let cost = num(crate::model_price::row_cost(|k| r.get(k)));
         let tr = r.get("termination_reason").and_then(Value::as_str);
         let nid = r
             .get("graph_node_id")
@@ -723,7 +723,7 @@ pub(crate) fn build_skill_scoreboard(
             .get("graph_node_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let cost = num(r.get("cost_usd"));
+        let cost = num(crate::model_price::row_cost(|k| r.get(k)));
         let touches = nid
             .and_then(|nid| touches_by_node.get(nid))
             .copied()
@@ -1299,12 +1299,17 @@ pub(crate) fn build_efficiency(
                 class = "shipped_untracked";
             }
             if let Some(nid) = nid {
-                *build_cost_by_node.entry(nid.to_string()).or_default() += num(r.get("cost_usd"));
+                *build_cost_by_node.entry(nid.to_string()).or_default() +=
+                    num(crate::model_price::row_cost(|k| r.get(k)));
             }
         } else if is_planned_row(r) {
             class = "planned";
             if let Some(nid) = nid {
-                upsert_plan_cost(&mut plan_cost_by_node, nid, num(r.get("cost_usd")));
+                upsert_plan_cost(
+                    &mut plan_cost_by_node,
+                    nid,
+                    num(crate::model_price::row_cost(|k| r.get(k))),
+                );
             }
         } else if r.get("termination_reason").and_then(Value::as_str) == Some("delegated") {
             // A handed-off thread is not waste; keep it out of `unshipped`.
@@ -1330,7 +1335,7 @@ pub(crate) fn build_efficiency(
         });
         let b = &mut buckets[idx].1;
         b.n += 1;
-        b.spend_usd += num(r.get("cost_usd"));
+        b.spend_usd += num(crate::model_price::row_cost(|k| r.get(k)));
         if let Some(t) = tokens {
             b.tokens.push(Value::from(t));
         }

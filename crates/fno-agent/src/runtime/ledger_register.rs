@@ -835,6 +835,27 @@ pub(crate) fn build_entry(
             .map(|f| json!(crate::session_cost::py_round(f, 2)))
             .unwrap_or(Value::Null),
     );
+    // Provenance rides only with a measured cost: a null cost has no price
+    // to attribute and no basis to sum under.
+    let priced = cost_usd.is_some();
+    for key in ["pricing_source", "pricing_version"] {
+        e.insert(
+            key.into(),
+            state_str(cj, key)
+                .filter(|_| priced)
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null),
+        );
+    }
+    e.insert(
+        "usage_basis".into(),
+        if priced {
+            json!(state_str(cj, "usage_basis")
+                .unwrap_or_else(|| crate::model_price::USAGE_PER_RUN.to_string()))
+        } else {
+            Value::Null
+        },
+    );
     e.insert(
         "tokens_total".into(),
         tokens_total.map(|f| json!(f as i64)).unwrap_or(Value::Null),
