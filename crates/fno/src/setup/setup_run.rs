@@ -367,6 +367,13 @@ pub const STEPS: &[Step] = &[
         effect: "review later with `fno config accounts`; login needs a browser, so setup only names the command",
     },
     Step {
+        id: "local-inference",
+        layer: Layer::Global,
+        kind: Kind::Approve,
+        question: "Declare a local inference server (LM Studio, Ollama, vLLM, llama.cpp, MLX)?",
+        effect: "probes --base-url (or each default local port), then writes one model_routing.providers.<name> record with the protocols it answers, its first model's window and a lane cap; writes nothing when no server answers",
+    },
+    Step {
         id: "guardrails",
         layer: Layer::Global,
         kind: Kind::Act,
@@ -595,6 +602,23 @@ pub fn parse_opts(tail: &[OsString]) -> Result<Opts, String> {
                 o.only = v.split(',').map(|s| s.trim().to_string()).collect();
             }
             "--check" => o.check = true,
+            "--base-url" | "--name" | "--lanes" => {
+                i += 1;
+                let v = tail
+                    .get(i)
+                    .and_then(|a| a.to_str())
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag {
+                    "--base-url" => o.base_url = Some(v.to_string()),
+                    "--name" => o.name = Some(v.to_string()),
+                    _ => {
+                        o.lanes = Some(
+                            v.parse()
+                                .map_err(|_| format!("--lanes needs a whole number, got {v}"))?,
+                        )
+                    }
+                }
+            }
             _ => return Err(format!("unknown flag {flag}; {USAGE}")),
         }
         i += 1;
@@ -666,10 +690,13 @@ pub struct Opts {
     export: bool,
     out: Option<String>,
     join: Option<String>,
+    base_url: Option<String>,
+    name: Option<String>,
+    lanes: Option<u64>,
 }
 
 /// The argv tail `parse_opts` accepts, repeated for refusals.
-const USAGE: &str = "usage: fno config setup run [--help] [--yes] [--once] [--scope global|project|both] [--only <id,...>] [--list] [--json] [--dry-run] [--check] [--scan-repos] [--scan-dirs <dir,...>] [--export] [--out <file>] [--join <file or ->]";
+const USAGE: &str = "usage: fno config setup run [--help] [--yes] [--once] [--scope global|project|both] [--only <id,...>] [--list] [--json] [--dry-run] [--check] [--scan-repos] [--scan-dirs <dir,...>] [--export] [--out <file>] [--join <file or ->] [--base-url <url>] [--name <id>] [--lanes <n>]";
 
 /// Every non-usage refusal exit: the same code the Python CLI uses for a
 /// bad flag or value.
@@ -1115,6 +1142,59 @@ fn step_guardrails(exe: &Path, rep: &mut Report) {
         }
         Err(e) => {
             let message = format!("guardrails: {e}");
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+        }
+    }
+}
+
+/// The local-inference step: one record for the server `--base-url` names
+/// (or the first default local port that answers), written in one `config
+/// set` so it lands whole or not at all.
+fn step_local_inference(exe: &Path, opts: &Opts, rep: &mut Report) {
+    use crate::setup_local_inference::{plan, Outcome, Wanted};
+    let wanted = Wanted {
+        base_url: opts.base_url.as_deref(),
+        name: opts.name.as_deref(),
+        lanes: opts.lanes,
+    };
+    let prober = crate::config::config_doctor::local_inference::curl_probe;
+    let declared = match plan(&wanted, &prober) {
+        Ok(Outcome::Declared(d)) => d,
+        Ok(Outcome::Silent(message)) => {
+            rep.skipped.push(message);
+            return;
+        }
+        Err(message) => {
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+            return;
+        }
+    };
+    let pairs: Vec<(&str, &str)> = declared
+        .pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    match config_set(exe, &pairs, false) {
+        Ok(path) => {
+            rep.done.push(format!(
+                "local-inference: declared model_routing.providers.{} ({} keys)",
+                declared.name,
+                pairs.len()
+            ));
+            rep.paths.push(path.display().to_string());
+            rep.skipped.extend(
+                declared
+                    .notes
+                    .iter()
+                    .map(|n| format!("local-inference: {n}")),
+            );
+        }
+        Err(e) => {
+            let message = format!("local-inference: {e}");
             rep.rows
                 .push(row("needs_human", "config_set_refused", message.clone()));
             rep.needs_human.push(message);
@@ -3224,6 +3304,7 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Global, "accounts") => rep
                 .skipped
                 .push("accounts: review with `fno config accounts`; login needs a browser".into()),
+            (Layer::Global, "local-inference") => step_local_inference(&exe, &opts, &mut rep),
             (Layer::Global, "guardrails") => step_guardrails(&exe, &mut rep),
             (Layer::Global, "pr-watcher") => step_pr_watcher(&exe, &mut rep, &mut loaded),
             (Layer::Global, "auto-heal") => step_auto_heal(&exe, &mut rep),

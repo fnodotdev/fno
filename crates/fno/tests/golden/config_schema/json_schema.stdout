@@ -1696,6 +1696,18 @@
     "ModelProvider": {
       "description": "One secondary model provider for role-based routing (z.ai, DeepSeek, ...).\n\nAnthropic-protocol only for the claude lane (the vendor's compatible\nendpoint, not its OpenAI ``/v4`` path); the key comes from\n``api_key_env`` / ``api_key_file``, never settings.yaml. ``zai`` is built\nin; list a provider here to override it or add another.",
       "properties": {
+        "anthropic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Anthropic"
+        },
         "api_key_env": {
           "default": "",
           "title": "Api Key Env",
@@ -1718,6 +1730,30 @@
           "title": "Base Url",
           "type": "string"
         },
+        "endpoints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderProbes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoints"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "haiku_model": {
           "anyOf": [
             {
@@ -1729,6 +1765,72 @@
           ],
           "default": null,
           "title": "Haiku Model"
+        },
+        "harness": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ModelProviderHarness"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Harness"
+        },
+        "lifecycle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderLifecycle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lifecycle"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limits"
+        },
+        "models": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ModelProviderModel"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Models"
+        },
+        "openai": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Openai"
         },
         "protocol": {
           "default": "anthropic",
@@ -1764,6 +1866,270 @@
         }
       },
       "title": "ModelProvider",
+      "type": "object"
+    },
+    "ModelProviderEndpoint": {
+      "description": "One protocol endpoint of a local inference server: the base URL for that protocol and, for openai, the wire API (responses or chat).",
+      "properties": {
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url"
+        },
+        "wire_api": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wire Api"
+        }
+      },
+      "title": "ModelProviderEndpoint",
+      "type": "object"
+    },
+    "ModelProviderHarness": {
+      "description": "Per-harness profile for a server: permission mode, wire API and extra args for one of claude, codex, opencode.",
+      "properties": {
+        "args": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Args"
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Permission Mode"
+        },
+        "wire_api": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wire Api"
+        }
+      },
+      "title": "ModelProviderHarness",
+      "type": "object"
+    },
+    "ModelProviderLifecycle": {
+      "description": "How a local server is started. Doctor prints it when the server is down and never runs it.",
+      "properties": {
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start"
+        },
+        "survives_restart": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Survives Restart"
+        },
+        "where": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Where"
+        }
+      },
+      "title": "ModelProviderLifecycle",
+      "type": "object"
+    },
+    "ModelProviderLimits": {
+      "description": "Capacity of a local server: concurrent requests it holds and the lane cap fno spends.",
+      "properties": {
+        "lanes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lanes"
+        },
+        "max_concurrent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Concurrent"
+        }
+      },
+      "title": "ModelProviderLimits",
+      "type": "object"
+    },
+    "ModelProviderModel": {
+      "description": "One model a local server holds: window, compaction point, thinking and the per-protocol served names.",
+      "properties": {
+        "compact_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compact At"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
+        "names": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Names"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking"
+        }
+      },
+      "title": "ModelProviderModel",
+      "type": "object"
+    },
+    "ModelProviderProbes": {
+      "description": "Probe paths of a local server: health, ready, status and metrics.",
+      "properties": {
+        "health": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Health"
+        },
+        "metrics": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metrics"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ready"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "title": "ModelProviderProbes",
       "type": "object"
     },
     "ModelRoutingBlock": {
