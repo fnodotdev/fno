@@ -11,8 +11,6 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
 /// Panes in one join tab: a 2x2 grid.
 pub const JOIN_TAB_CAP: usize = 4;
 
@@ -56,6 +54,36 @@ pub fn placement_refused(out: &std::process::Output) -> bool {
     !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no worker started")
 }
 
+/// The graph columns the slot read needs.
+#[derive(serde::Deserialize, Default)]
+struct NodeRow {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    parent: Option<String>,
+}
+
+/// The registry rows `fno agent session list --json` prints.
+#[derive(serde::Deserialize, Default)]
+struct Registry {
+    #[serde(default)]
+    agents: Vec<AgentRow>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct AgentRow {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    node: Option<String>,
+    #[serde(default)]
+    liveness: String,
+    #[serde(default)]
+    created_at: String,
+}
+
 /// The slot for `node_id`, or `None` when it has no epic, no sibling is live
 /// or still to come, or a read failed.
 pub fn slot_for_node(node_id: &str) -> Option<JoinSlot> {
@@ -68,12 +96,7 @@ pub fn slot_for_node(node_id: &str) -> Option<JoinSlot> {
         },
     )?
     .into_iter()
-    .find_map(|row| {
-        row.get("parent")
-            .and_then(Value::as_str)
-            .filter(|p| !p.trim().is_empty())
-            .map(str::to_string)
-    })?;
+    .find_map(|row| row.parent.filter(|p| !p.trim().is_empty()))?;
     let siblings = read_rows(
         &graph,
         crate::backlog::api::NodeFilter {
@@ -83,32 +106,28 @@ pub fn slot_for_node(node_id: &str) -> Option<JoinSlot> {
     )?;
     let mut ids = Vec::new();
     let mut pending = false;
-    for row in &siblings {
-        let Some(id) = row.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if id == node_id {
-            continue;
-        }
-        pending |= row
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|s| PENDING.contains(&s));
-        ids.push(id.to_string());
+    for row in siblings.into_iter().filter(|r| r.id != node_id) {
+        pending |= PENDING.contains(&row.status.as_str());
+        ids.push(row.id);
     }
     let live = live_workers(&ids)?;
     (pending || !live.is_empty()).then(|| slot_for_live(&live))
 }
 
-fn read_rows(graph: &Path, filter: crate::backlog::api::NodeFilter) -> Option<Vec<Value>> {
-    crate::graph_store::read_rows_where(
+fn read_rows(graph: &Path, filter: crate::backlog::api::NodeFilter) -> Option<Vec<NodeRow>> {
+    let rows = crate::graph_store::read_rows_where(
         graph,
         &crate::backlog::RowQuery {
             filter,
             ..Default::default()
         },
     )
-    .ok()
+    .ok()?;
+    Some(
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .collect(),
+    )
 }
 
 /// Names of the live workers on `node_ids`, oldest first.
@@ -120,31 +139,24 @@ fn live_workers(node_ids: &[String]) -> Option<Vec<String>> {
     if out.code != 0 {
         return None;
     }
-    let listed: Value = serde_json::from_str(&out.stdout).ok()?;
-    Some(live_names(&listed, node_ids))
+    let listed: Registry = serde_json::from_str(&out.stdout).ok()?;
+    Some(live_names(listed, node_ids))
 }
 
-fn live_names(listed: &Value, node_ids: &[String]) -> Vec<String> {
-    let mut rows: Vec<(&str, &str)> = listed
-        .get("agents")
-        .and_then(Value::as_array)
+fn live_names(listed: Registry, node_ids: &[String]) -> Vec<String> {
+    let mut rows: Vec<(String, String)> = listed
+        .agents
         .into_iter()
-        .flatten()
-        .filter(|a| a.get("liveness").and_then(Value::as_str) == Some("alive"))
+        .filter(|a| a.liveness == "alive" && !a.name.is_empty())
         .filter(|a| {
-            a.get("node")
-                .and_then(Value::as_str)
+            a.node
+                .as_deref()
                 .is_some_and(|n| node_ids.iter().any(|id| id == n))
         })
-        .filter_map(|a| {
-            Some((
-                a.get("created_at").and_then(Value::as_str).unwrap_or(""),
-                a.get("name").and_then(Value::as_str)?,
-            ))
-        })
+        .map(|a| (a.created_at, a.name))
         .collect();
     rows.sort();
-    rows.into_iter().map(|(_, name)| name.to_string()).collect()
+    rows.into_iter().map(|(_, name)| name).collect()
 }
 
 #[cfg(test)]
@@ -201,6 +213,7 @@ mod tests {
             {"name": "other", "node": "x-9", "liveness": "alive", "created_at": "2026-12-07T10:00:00Z"},
         ]});
         let ids = vec!["x-1".to_string(), "x-2".to_string()];
-        assert_eq!(live_names(&listed, &ids), vec!["a", "b"]);
+        let listed: Registry = serde_json::from_value(listed).unwrap();
+        assert_eq!(live_names(listed, &ids), vec!["a", "b"]);
     }
 }
