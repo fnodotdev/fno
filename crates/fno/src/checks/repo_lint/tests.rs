@@ -190,3 +190,25 @@ fn door_prefix_answers_the_documented_default() {
     assert!(allowlist.contains("x"));
     assert!(allowlist.contains("ab"));
 }
+
+#[test]
+fn seam_crossings_update_keeps_ownership_comments_on_their_site() {
+    let row = |p: &str| format!("crossing\t{p}\tlaunch()");
+    let prior = format!(
+        "{}# The Rundown arm owns draining this site\n{}\n# orphaned: its site is gone\n{}\n",
+        seam_crossings::baseline_header(),
+        row("a.rs"),
+        row("gone.rs"),
+    );
+    let rows = [row("a.rs"), row("b.rs")];
+    let out = seam_crossings::render_baseline(&rows, &prior);
+    let lines: Vec<&str> = out.lines().collect();
+    let at = lines.iter().position(|l| *l == row("a.rs")).unwrap();
+    assert_eq!(lines[at - 1], "# The Rundown arm owns draining this site");
+    assert!(!out.contains("orphaned"), "{out}");
+    assert_eq!(
+        seam_crossings::render_baseline(&rows, &out),
+        out,
+        "a second regeneration is byte-identical"
+    );
+}
