@@ -1,5 +1,5 @@
 $ codex --help
-version: codex-cli 0.169.0
+version: codex-cli 0.174.0
 
 Codex CLI
 
@@ -71,6 +71,12 @@ Options:
       --strict-config
           Error out when config.toml contains fields that are not recognized by this version of
           Codex
+
+      --cloud
+          Open the session on Codex Cloud
+
+      --env <ENV_ID>
+          Use this saved Cloud environment when starting a thread with --cloud
 
   -i, --image <FILE>...
           Optional image(s) to attach to the initial prompt

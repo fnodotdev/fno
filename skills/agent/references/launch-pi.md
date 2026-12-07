@@ -45,7 +45,7 @@ These tables are read from the harness's own `--help`. The harness-launch-docs w
 
 ### `pi --help`
 
-Captured from `1.5.2`.
+Captured from `1.8.0`.
 
 #### Commands
 
@@ -77,7 +77,8 @@ Captured from `1.5.2`.
 | `--session <path\|id>` | Open a session by file path or full/partial ID |
 | `--session-id <id>` | Use the current directory's existing session with the ID, creating it otherwise |
 | `--fork <path\|id>` | Fork a session by file path or full/partial ID into the current directory |
-| `--session-dir <dir>` | Directory for session storage and lookup |
+| `--session-dir <dir>` | Directory for session storage and lookup (overrides PI_CODING_AGENT_SESSION_DIR and the sessionDir setting) |
+| `--agent-dir <dir>` | Config directory for settings, auth, and resources (overrides PI_CODING_AGENT_DIR) |
 | `--no-session` | Don't save session (ephemeral) |
 | `--name, -n <name>` | Set session display name |
 | `--models <patterns>` | Comma-separated model patterns for Ctrl+P cycling Supports globs (anthropic/*, *sonnet*) and fuzzy matching |

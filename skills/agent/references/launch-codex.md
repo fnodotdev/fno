@@ -47,7 +47,7 @@ These tables are read from the harness's own `--help`. The harness-launch-docs w
 
 ### `codex --help`
 
-Captured from `codex-cli 0.169.0`.
+Captured from `codex-cli 0.174.0`.
 
 #### Commands
 
@@ -91,6 +91,8 @@ Captured from `codex-cli 0.169.0`.
 | `--remote <ADDR>` | Connect the TUI to a remote app server endpoint. Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`. |
 | `--remote-auth-token-env <ENV_VAR>` | Name of the environment variable containing the bearer token to send to a remote app server websocket |
 | `--strict-config` | Error out when config.toml contains fields that are not recognized by this version of Codex |
+| `--cloud` | Open the session on Codex Cloud |
+| `--env <ENV_ID>` | Use this saved Cloud environment when starting a thread with --cloud |
 | `-i, --image <FILE>...` | Optional image(s) to attach to the initial prompt |
 | `-m, --model <MODEL>` | Model the agent should use |
 | `--oss` | Use open-source provider |
