@@ -137,7 +137,12 @@ pub(crate) fn handle_plan_docs(state: &StoreState, params: &Value) -> Result<Val
                     "plan_docs graduate needs plan_path".into(),
                 ));
             };
-            let result = super::stamp::cmd_graduate(
+            let graduate = if params.get("strict").and_then(Value::as_bool) == Some(true) {
+                super::stamp::cmd_graduate_cli
+            } else {
+                super::stamp::cmd_graduate
+            };
+            let result = graduate(
                 &caller_path(params, plan_path),
                 params
                     .get("dry_run")
@@ -257,6 +262,7 @@ fn argv_params(params: &Value) -> Result<Value, String> {
         _ => return Err(format!("error: unknown plan command {command:?}")),
     };
     out.insert("op".into(), Value::from(op));
+    out.insert("strict".into(), Value::Bool(command == "graduate"));
     out.insert("urls".into(), Value::Array(urls));
     Ok(Value::Object(out))
 }
