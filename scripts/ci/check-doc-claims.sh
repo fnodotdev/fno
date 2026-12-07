@@ -65,7 +65,10 @@ candidates() {
   elif [ "$#" -gt 0 ]; then
     printf '%s\n' "$@"
   else
-    git diff --name-only --diff-filter=ACMR "$BASE" --
+    # Three dots: the branch's own commits, so a branch behind the base does
+    # not inherit the docs the base changed. Then the uncommitted delta.
+    git diff --name-only --diff-filter=ACMR "$BASE"...HEAD --
+    git diff --name-only --diff-filter=ACMR HEAD --
     git ls-files -o --exclude-standard
   fi
 }
