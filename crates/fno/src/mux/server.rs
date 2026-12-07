@@ -10463,16 +10463,7 @@ impl Core {
                     session: self.session_name.clone(),
                     clients: self.clients.len() as u32,
                     squads: self.session.squads.len() as u32,
-                    // Count layout leaves, the state every Layout frame reports.
-                    // `self.panes` gains a pane only when its off-loop spawn
-                    // lands, so it can read 0 after a client already saw pane 1.
-                    panes: self
-                        .session
-                        .squads
-                        .iter()
-                        .flat_map(|s| s.tabs.iter())
-                        .map(|t| tree::leaves(&t.root).len())
-                        .sum::<usize>() as u32,
+                    panes: self.session.layout_pane_count() as u32,
                 });
                 Flow::Continue
             }
