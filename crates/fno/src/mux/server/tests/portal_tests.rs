@@ -3475,54 +3475,87 @@ fn opencode_serve_seat_drives_a_compatible_serve() {
     // the serve-attach capability, with a healthy serve recorded and a
     // version-compatible TUI, reaches Drive: the pane execs the serve
     // attach with the row's session id and the password rides child env.
-    let (mut core, _client_id, _p1, mut rx) = thread_core();
-    let mut row = bg_row("oc-worker", "/tmp/seen", None);
-    row.harness = Some("opencode".into());
-    row.harness_session_id = Some("ses_full0123".into());
-    serve_attach::set_serve_bin("/bin/cat");
-    serve_attach::set_pinned_state("http://127.0.0.1:1", Some(4096), Some(4043), "served-token");
-    serve_attach::set_pinned_health(true, Some("1.18.33"));
-    serve_attach::set_pinned_tui_version(Some("1.18.33"));
-    let panes_before = core.panes.len();
-    let (tx, rxq) = tokio::sync::oneshot::channel::<ServerMsg>();
-    core.portal_ctl(
-        "ses_full0123",
-        0,
-        PanePlacement::default(),
-        Some(vec![row]),
-        tx,
-    );
-    match rxq.blocking_recv().expect("reply") {
-        ServerMsg::Notice { text } => assert!(
-            !text.contains("no live viewport"),
-            "a served row never reads as locate-only: {text}"
+    // Both generations: 1.x execs `attach <url> --session`, 2.x execs
+    // `--server <url> --session`.
+    let arms: [(&str, Option<&str>, &str, [&str; 4]); 2] = [
+        (
+            "1.x",
+            None,
+            "1.18.33",
+            ["attach", "http://127.0.0.1:1", "--session", "ses_full0123"],
         ),
-        other => panic!("expected a Notice landing, got {other:?}"),
+        (
+            "2.x",
+            Some("2.x"),
+            "2.2.2",
+            [
+                "--server",
+                "http://127.0.0.1:1",
+                "--session",
+                "ses_full0123",
+            ],
+        ),
+    ];
+    for (arm, api, version, tail) in arms {
+        let (mut core, _client_id, _p1, mut rx) = thread_core();
+        let mut row = bg_row("oc-worker", "/tmp/seen", None);
+        row.harness = Some("opencode".into());
+        row.harness_session_id = Some("ses_full0123".into());
+        serve_attach::set_serve_bin("/bin/cat");
+        serve_attach::set_pinned_state(
+            "http://127.0.0.1:1",
+            Some(4096),
+            Some(4043),
+            "served-token",
+        );
+        serve_attach::set_pinned_api(api);
+        serve_attach::set_pinned_health(true, Some(version));
+        serve_attach::set_pinned_tui_version(Some(version));
+        let panes_before = core.panes.len();
+        let (tx, rxq) = tokio::sync::oneshot::channel::<ServerMsg>();
+        core.portal_ctl(
+            "ses_full0123",
+            0,
+            PanePlacement::default(),
+            Some(vec![row]),
+            tx,
+        );
+        match rxq.blocking_recv().expect("reply") {
+            ServerMsg::Notice { text } => assert!(
+                !text.contains("no live viewport"),
+                "{arm}: a served row never reads as locate-only: {text}"
+            ),
+            other => panic!("{arm}: expected a Notice landing, got {other:?}"),
+        }
+        let _ = rx.try_recv();
+        assert_eq!(
+            core.panes.len(),
+            panes_before + 1,
+            "{arm}: the viewer spawned"
+        );
+        let seat = core.portals.get(&0).expect("portal recorded").seat;
+        let entry = core.panes.get(&seat).expect("seat pane entry");
+        assert_eq!(
+            entry.cmd.as_deref(),
+            Some("cat"),
+            "{arm}: the stub bin spawned"
+        );
+        let mut want = vec!["/bin/cat".to_string()];
+        want.extend(tail.iter().map(|t| t.to_string()));
+        assert_eq!(
+            serve_attach::last_serve_argv(),
+            Some(want),
+            "{arm}: the generation's shape rendered with the row's full session id"
+        );
+        assert_eq!(
+            serve_attach::last_serve_env(),
+            Some(vec![(
+                "OPENCODE_SERVER_PASSWORD".to_string(),
+                "served-token".to_string()
+            )]),
+            "{arm}: the password rode child env, never argv"
+        );
     }
-    let _ = rx.try_recv();
-    assert_eq!(core.panes.len(), panes_before + 1, "the viewer spawned");
-    let seat = core.portals.get(&0).expect("portal recorded").seat;
-    let entry = core.panes.get(&seat).expect("seat pane entry");
-    assert_eq!(entry.cmd.as_deref(), Some("cat"), "the stub bin spawned");
-    assert_eq!(
-        serve_attach::last_serve_argv(),
-        Some(vec![
-            "/bin/cat".to_string(),
-            "attach".to_string(),
-            "http://127.0.0.1:1".to_string(),
-            "--session".to_string(),
-            "ses_full0123".to_string(),
-        ]),
-        "the 1.x shape rendered with the row's full session id"
-    );
-    assert_eq!(
-        serve_attach::last_serve_env(),
-        Some(vec![(
-            "OPENCODE_SERVER_PASSWORD".to_string(),
-            "served-token".to_string()
-        )]),
-        "the password rode child env, never argv"
-    );
 }
 
 #[test]
