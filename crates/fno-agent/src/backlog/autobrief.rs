@@ -160,7 +160,7 @@ fn handle_known(rows: &[crate::state::RegistryEntry], handle: &str) -> bool {
 /// The live lead of the node's own project or epic, as `(session, scope)`.
 /// Only the node-lead rung answers: a climb to the higher-up is the head
 /// lead, the very seat this reroute exists to avoid.
-pub(crate) fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(String, String)> {
+fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(String, String)> {
     use crate::owner_ladder::{resolve, Ask, Rung};
     let owner = resolve(
         &Ask {
