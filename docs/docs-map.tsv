@@ -64,7 +64,6 @@ docs/architecture/fno-agent-drive.md	contribute	contributor	keep	-	0	design note
 docs/architecture/fno-agent-followup.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-gemini-ask-rust.md	contribute	contributor	merge	architecture/fno-agent-ask-auto-route.md	0	one command's port history over four pages
 docs/architecture/fno-agent-gemini-commands.md	contribute	contributor	keep	-	0	design note for contributors
-docs/architecture/fno-agent-interactive-drive.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-lifecycle.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-list-logs.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-mcp-channel.md	contribute	contributor	keep	-	0	design note for contributors
