@@ -24,7 +24,7 @@ Two arms still work, because they read fno's own numbers. The cpu-admission arm 
 
 ## Which memory signal is authoritative, and which state is dark
 
-Swap is the pressure signal, but only for a machine that has a swap file. On the machine this feature was specified against, `ram_usage` read 81.5 GB of 103 GB. `swap_usage` and `swap_total` were both 0, and `sysctl vm.swapusage` confirmed no swap file exists. A swap-only rule reports infinite headroom there. A free-RAM rule is no better: `memory_pressure` called that same machine 87 percent free while the compressor held 7.3 GB. So the memory arm reads `swap_usage` for a machine with a swap file. On a machine without one, `vm_stat` used (Activity Monitor's Memory Used) is the arm, and a machine where neither sensor answers gets no reading at all. Neither number alone is the answer.
+Swap is the pressure signal, but only for a machine that has a swap file. On the machine this feature was specified against, `ram_usage` read 81.5 GB of 103 GB. `swap_usage` and `swap_total` were both 0, and `sysctl vm.swapusage` confirmed no swap file exists. A swap-only rule reports infinite headroom there. A free-RAM rule is no better: `memory_pressure` called that same machine 87 percent free while the compressor held 7.3 GB. So the memory arm reads `swap_usage` for a machine with a swap file. Without one, `vm_stat` used (Activity Monitor's Memory Used) is the arm. A machine where neither sensor answers gets no reading. Neither number alone is the answer.
 
 ## The two verdicts are different alarms
 
