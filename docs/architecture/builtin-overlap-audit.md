@@ -19,12 +19,12 @@ Cut one leg: the `/simplify` call in the target Clean phase. Delegate nothing el
 
 | fno surface | Where | Built-in that covers it | Harnesses without it |
 |---|---|---|---|
-| `/fno:review` default lane (finders, dedup, three-state verify, cite-or-drop, one attestation) | `skills/review/references/single-lane.md` (246 lines), `scripts/emit-attestation.sh` (786) | `/code-review` finds bugs. It writes no head-pinned attestation | all except claude and codex. Codex has `/review` and `/code-review` (`harness_capabilities.toml:478`) |
+| `/fno:review` default lane (finders, dedup, three-state verify, cite-or-drop, one attestation) | `skills/review/references/single-lane.md` (246 lines), `skills/review/scripts/emit-attestation.sh` (786) | `/code-review` finds bugs. It writes no head-pinned attestation | all except claude and codex. Codex has `/review` and `/code-review` (`harness_capabilities.toml:478`) |
 | `--comment`, `--fix` flags | `crates/fno/src/review_invocation_core.rs` (372) | same flags on `/code-review` (`commands.md:69`) | same as above |
 | `/fno:review cleanup` | `skills/review/references/cleanup.md` (23) | `/simplify`: the same four angles, reuse, simplification, efficiency, altitude (`commands.md:143`) | every harness except claude |
 | `/fno:review --fresh` | `references/fresh.md` (60) | subagent dispatch. `fresh_review = "native"` on claude only | native: claude. package: opencode, pi. none: the rest (`harness_capabilities.toml:10,265,495,600,778,991`) |
 | `/fno:review peer` | `references/peer.md` (348), `post-peer-review.sh`, `consume-peer-verdict.sh` | none. `/code-review` has no second-provider lane | n/a: no built-in |
-| `/fno:review prove-it`, `research`, `declare` | `references/prove-it.md`, `research-verify.md`, `scripts/validate-prove-it.sh` (454) | none | n/a |
+| `/fno:review prove-it`, `research`, `declare` | `references/prove-it.md`, `research-verify.md`, `skills/review/scripts/validate-prove-it.sh` (454) | none | n/a |
 | security review | no fno surface. `rg -i 'security-review'` over `skills`, `agents`, `docs/architecture` returned no hit | `/security-review` | all harnesses except claude. fno has nothing to cut here |
 | `/fno:ship pr check` | `skills/ship/references/check.md` (598) | `/autofix-pr` (cloud), Desktop **Auto-fix** | all harnesses except claude. Even on claude both need the GitHub App or Desktop |
 | CI wait and fix nudges | `crates/fno-agent/src/gate/pr_nudge.rs` (2445), `pr_push.rs` (2174) | the cloud auto-fix webhook loop | all harnesses except claude |
