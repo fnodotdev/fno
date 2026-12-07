@@ -560,7 +560,7 @@ The `/megawalk` skill launched `fno agent loop run --driver megawalk` in the bac
 
 ## The megatron driver (removed)
 
-The megatron fleet-orchestration driver (`loop_megatron.rs`, `cli/src/fno/megatron/`, the `/megatron` skill, and the `--driver megatron` arm) was removed in the cutlist. `-C` spawn-into-project plus auto-worktree now covers multi-repo work. A multi-repo feature is one backlog node per project linked by `blocked_by`, each shipping its own PR. The megawalk arm is also removed (above). The unified loop's live driver is `target`. The `lead` and `term` walk arms joined later in their own loop files.
+The megatron fleet-orchestration driver (`loop_megatron.rs`, the Python megatron package, the `/megatron` skill, and the `--driver megatron` arm) was removed in the cutlist. `-C` spawn-into-project plus auto-worktree now covers multi-repo work. A multi-repo feature is one backlog node per project linked by `blocked_by`, each shipping its own PR. The megawalk arm is also removed (above). The unified loop's live driver is `target`. The `lead` and `term` walk arms joined later in their own loop files.
 
 ### Batch-queue deprecation (task 3.2)
 
