@@ -46,6 +46,8 @@ new_repo() {
     mkdir -p "$r"
     git -C "$r" init -q --initial-branch=main 2>/dev/null \
         || { git -C "$r" init -q && git -C "$r" checkout -q -b main; }
+    git -C "$r" config user.name t
+    git -C "$r" config user.email t@t
     git -C "$r" commit -q --allow-empty -m init
     echo "$r"
 }
