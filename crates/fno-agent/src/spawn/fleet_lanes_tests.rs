@@ -28,7 +28,5 @@ fn the_no_swap_memory_value_reports_used_not_the_free_percentage() {
     // Live read: 15.10M used pages of 4096 B on a 128 GiB machine, where
     // memory_pressure said 93 percent free.
     let used_gb = 15_103_393.0 * 4096.0 / 1e9;
-    let value = used_to_memory_value(used_gb, 137.438_953_472);
-    assert_eq!(value["free_fraction"], json!(0.55));
-    assert_eq!(value["available_gb"], json!(75.6));
+    assert_eq!(free_from_used(used_gb, 137.438_953_472), (0.55, 75.6));
 }

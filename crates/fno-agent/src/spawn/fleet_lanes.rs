@@ -189,13 +189,19 @@ fn read_vm_stat_used(total_hint: Option<f64>) -> (Option<(f64, f64)>, Option<Str
     }
 }
 
+/// `(free_fraction, available_gb)` from used and total GB.
+fn free_from_used(used_gb: f64, total_gb: f64) -> (f64, f64) {
+    (
+        ((1.0 - used_gb / total_gb).clamp(0.0, 1.0) * 100.0).round() / 100.0,
+        round1((total_gb - used_gb).max(0.0)),
+    )
+}
+
 /// The fallback arm's value: used from `vm_stat`, reported as the fraction
 /// still free so the org overlay's `1 - free` reads Memory Used.
 fn used_to_memory_value(used_gb: f64, total_gb: f64) -> Value {
-    json!({
-        "free_fraction": (((1.0 - used_gb / total_gb).clamp(0.0, 1.0)) * 100.0).round() / 100.0,
-        "available_gb": round1((total_gb - used_gb).max(0.0)),
-    })
+    let (free_fraction, available_gb) = free_from_used(used_gb, total_gb);
+    json!({"free_fraction": free_fraction, "available_gb": available_gb})
 }
 
 impl ArmReading {
