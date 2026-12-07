@@ -1113,6 +1113,18 @@
       "title": "EvalsBlock",
       "type": "object"
     },
+    "ExperimentalBlock": {
+      "description": "Features still in progress (nested under 'config.experimental'). Each key is a boolean that is off until set. A feature names the release that retires its key.",
+      "properties": {
+        "pane_share": {
+          "default": false,
+          "title": "Pane Share",
+          "type": "boolean"
+        }
+      },
+      "title": "ExperimentalBlock",
+      "type": "object"
+    },
     "FailoverBlock": {
       "description": "Provider rotation failover configuration (nested under 'config.accounts.failover').",
       "properties": {
@@ -4656,6 +4668,9 @@
     },
     "evals": {
       "$ref": "#/$defs/EvalsBlock"
+    },
+    "experimental": {
+      "$ref": "#/$defs/ExperimentalBlock"
     },
     "github": {
       "$ref": "#/$defs/GithubBlock"
