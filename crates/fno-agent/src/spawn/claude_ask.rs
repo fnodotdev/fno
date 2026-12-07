@@ -3215,9 +3215,26 @@ pub fn dispatch_claude_headless(
     // skip (a headless one-shot cannot answer permission prompts).
     let mut argv: Vec<String> = vec!["claude".into(), "-p".into()];
     // A routed one-shot carries the route's settings file, as bg_create does.
+    // A route or sandbox file already folds fno's command rules (D3653); the
+    // plain lane owns none, so a rules-only file carries them, which matters
+    // once an explicit --permission-mode puts the classifier back in play.
     if let Some(settings) = flags.route.as_ref().map(|r| r.settings).or(flags.settings) {
         argv.push("--settings".to_string());
         argv.push(settings.to_string());
+    } else {
+        let rules = crate::spawn::auto_approve::command_rules(flags.role);
+        if !rules.is_empty() {
+            match crate::model_env_scrub::write_scrub_settings(&[], &rules) {
+                Ok(path) => {
+                    argv.push("--settings".to_string());
+                    argv.push(path.display().to_string());
+                }
+                Err(e) => eprintln!(
+                    "fno: could not write the command-rules settings file for this \
+                     one-shot: {e}"
+                ),
+            }
+        }
     }
     match permission_mode.filter(|m| !m.is_empty()) {
         Some(m) => {
