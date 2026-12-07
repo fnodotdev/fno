@@ -231,6 +231,7 @@ pub fn deliver_via_control_sock_state(
     inject_with_submit(
         &mut transport,
         &typed_text,
+        &composer_clear_keys("claude"),
         Duration::from_millis(enter_delay_ms),
     )
     .map_err(|e| match e {

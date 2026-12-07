@@ -638,6 +638,22 @@ fn one_line(text: &str) -> String {
     fno_mail::turn::non_submitting(text)
 }
 
+/// The keys that empty `harness`'s composer before a turn is typed, read off
+/// its capability row's `composer_clear_keys`. Empty when the row declares
+/// none: nothing is guessed, because a wrong key on an empty composer can
+/// exit or submit (Ctrl-C arms exit in claude).
+pub(crate) fn composer_clear_keys(harness: &str) -> String {
+    crate::harness_capabilities::HarnessContract::packaged()
+        .ok()
+        .and_then(|contract| {
+            contract
+                .capabilities(harness)
+                .ok()
+                .map(|c| c.composer_clear_keys.concat())
+        })
+        .unwrap_or_default()
+}
+
 /// The content-confirm marker for a typed inject: the typed text up to its first line break.
 pub(crate) fn typed_marker(text: &str) -> String {
     let typed = one_line(text);
@@ -668,16 +684,24 @@ pub(crate) fn steer_line(text: &str) -> String {
 /// key included -- as literal text in the recipient input box, unsent. So
 /// we type the turn exactly as a human would: the lines (LF breaks do not
 /// submit; the node's spike proved that per harness), then a wire-level
-/// CR. The CR is a distinct write, NOT `\r` appended to the text. Refuses
+/// CR. The CR is a distinct write, NOT `\r` appended to the text. A
+/// non-empty `clear_keys` is its own write ahead of the line, so residue a
+/// past delivery left in the composer never prefixes the turn. Refuses
 /// text carrying a detach sentinel before any write. Extracted so the raw
 /// sequence is unit-testable against a `Fake` transport (settle=ZERO).
 fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
     transport: &mut T,
     text: &str,
+    clear_keys: &str,
     settle: Duration,
 ) -> Result<(), DriveError> {
     if contains_detach_sentinel(text) {
         return Err(DriveError::UnsafeText);
+    }
+    if !clear_keys.is_empty() {
+        transport
+            .send_line(clear_keys)
+            .map_err(|e| DriveError::Io(e.to_string()))?;
     }
     let line = one_line(text);
     transport

@@ -144,12 +144,16 @@ pub fn deliver_via_keeper_socket_in(
     // the turn is accepted, and matched as the FULL line - never a truncated
     // prefix, which sibling messages can share.
     let marker = typed_marker(text);
-    inject_with_submit(&mut transport, text, Duration::from_millis(enter_delay_ms)).map_err(
-        |e| match e {
-            DriveError::UnsafeText => "unsafe-text",
-            _ => "io-error",
-        },
-    )?;
+    inject_with_submit(
+        &mut transport,
+        text,
+        &composer_clear_keys(&target.hosted_harness),
+        Duration::from_millis(enter_delay_ms),
+    )
+    .map_err(|e| match e {
+        DriveError::UnsafeText => "unsafe-text",
+        _ => "io-error",
+    })?;
     // The subscriber seat must keep draining: the keeper's pty-reader thread
     // relays every Output chunk to this connection with a BLOCKING write
     // under the client lock, so an unread socket backpressures the keeper
