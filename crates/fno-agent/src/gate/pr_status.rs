@@ -298,11 +298,30 @@ fn reply_json<P: GhProbe>(
 /// does next: back off (secondary), wait for reset (core), log in (auth),
 /// pause (transport), or check the PR number (not found).
 ///
-/// The fleet-backoff record arm Python's classifier carried (`_quota.
-/// record_refusal`) lands with the cache port, where the gh_budget door is
-/// already in scope.
+/// A secondary verdict opens the fleet backoff (the `_quota.record_refusal`
+/// arm), so a refusal on one session parks the others on the same bucket.
 pub(crate) fn rest_reason<P: GhProbe>(probe: &P, cwd: &Path, stderr: &str) -> RestReason {
     rest_reason_for(probe, cwd, stderr, "PR")
+}
+
+/// Open the fleet backoff for a secondary refusal. Only stderr carrying HTTP
+/// 403/429 qualifies: the local `gh budget:` refusal says "rate limit" with
+/// neither marker, and it must not park the fleet. The channel is
+/// unattributed because the read rode the gh_run chain. A unit-test build
+/// writes nothing unless FNO_GH_BUDGET_TEST_ARMED opts in: a stubbed refusal
+/// must never land in the operator's live ledger.
+fn record_secondary_refusal(stderr: &str) {
+    if !crate::gh_budget::core_recording_armed() {
+        return;
+    }
+    if !stderr.contains("HTTP 403") && !stderr.contains("HTTP 429") {
+        return;
+    }
+    if let Err(e) =
+        crate::gh_budget::record_refusal_real(crate::gh_budget::now_ms(), "secondary", "unknown")
+    {
+        eprintln!("gh budget: refusal not recorded: {e}");
+    }
 }
 
 /// Which read of the PR a REST path is: the label a not-found refusal names.
@@ -426,6 +445,7 @@ core remaining)"
 could not be checked; classified secondary rather than trust the wording"
                 .to_string(),
         };
+        record_secondary_refusal(stderr);
         return RestReason::new(
             format!("{base} | secondary rate limit (request rate, not budget: {budget})"),
             "secondary",
