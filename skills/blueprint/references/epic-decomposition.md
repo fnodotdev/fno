@@ -119,7 +119,7 @@ is known):
    This is the reconciliation step: discovery mints at finding granularity and delivery ships at PR granularity, and `adopt` (not `/think`) is what draws the one-plan-one-node boundary between them.
    See `extraction-vs-think.md`.
 
-   Before the epic is blueprinted (no plan yet), blueprint it first. `fno backlog contain` refuses an epic as the owner, because an epic ships no PR of its own. To fold nodes into one PR now, name a feature node as the owner: `fno backlog contain <feature> <id>...`. A decompose that leaves an adoptee out names it in the unadopted warning.
+   Before the epic is blueprinted (no plan yet), blueprint it first. `fno backlog contain` refuses an epic as the owner, because an epic ships no PR of its own. To fold nodes into one PR now, name a feature node as the owner: `fno backlog contain <feature> <id>...`. A decompose that leaves one out names it in the unadopted warning.
 
    There is no epic-scoped child listing command, so let decompose tell you. It is
    idempotent, so running it and refining the spec is safe: any child no group
