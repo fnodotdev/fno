@@ -3327,6 +3327,140 @@
     {
      "name": "wire_api",
      "default": null
+    },
+    {
+     "name": "engine",
+     "default": null
+    },
+    {
+     "name": "anthropic",
+     "default": null
+    },
+    {
+     "name": "openai",
+     "default": null
+    },
+    {
+     "name": "models",
+     "default": null
+    },
+    {
+     "name": "harness",
+     "default": null
+    },
+    {
+     "name": "limits",
+     "default": null
+    },
+    {
+     "name": "endpoints",
+     "default": null
+    },
+    {
+     "name": "lifecycle",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderEndpoint": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "base_url",
+     "default": null
+    },
+    {
+     "name": "wire_api",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderHarness": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "permission_mode",
+     "default": null
+    },
+    {
+     "name": "wire_api",
+     "default": null
+    },
+    {
+     "name": "args",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderLifecycle": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "start",
+     "default": null
+    },
+    {
+     "name": "where",
+     "default": null
+    },
+    {
+     "name": "survives_restart",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderLimits": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "max_concurrent",
+     "default": null
+    },
+    {
+     "name": "lanes",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderModel": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "context",
+     "default": null
+    },
+    {
+     "name": "compact_at",
+     "default": null
+    },
+    {
+     "name": "thinking",
+     "default": null
+    },
+    {
+     "name": "names",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderProbes": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "health",
+     "default": null
+    },
+    {
+     "name": "ready",
+     "default": null
+    },
+    {
+     "name": "status",
+     "default": null
+    },
+    {
+     "name": "metrics",
+     "default": null
     }
    ]
   },

@@ -27,7 +27,7 @@ pub struct Response {
     pub body: String,
 }
 
-type Prober<'a> = &'a dyn Fn(&Request) -> Response;
+pub(crate) type Prober<'a> = &'a dyn Fn(&Request) -> Response;
 
 /// A declared server as the probes read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +131,20 @@ struct Listing {
 #[derive(serde::Deserialize)]
 struct ListedModel {
     id: String,
+    loaded_context_length: Option<u64>,
+    max_model_len: Option<u64>,
+    context_length: Option<u64>,
+    max_context_length: Option<u64>,
+}
+
+impl ListedModel {
+    /// The window the server reports: the loaded one first, then the cap.
+    fn window(&self) -> Option<u64> {
+        self.loaded_context_length
+            .or(self.max_model_len)
+            .or(self.context_length)
+            .or(self.max_context_length)
+    }
 }
 
 fn clean(v: Option<String>) -> Option<String> {
@@ -376,6 +390,13 @@ fn spoken_protocols(server: &Server, prober: Prober, key: Option<&str>) -> Vec<&
         .first()
         .and_then(|m| m.3.first().cloned())
         .unwrap_or_else(|| "probe".to_string());
+    match server.origin() {
+        Some(origin) => spoken_at(&origin, &model, prober, key),
+        None => Vec::new(),
+    }
+}
+
+fn spoken_at(origin: &str, model: &str, prober: Prober, key: Option<&str>) -> Vec<&'static str> {
     let chat = format!(
         r#"{{"model":"{model}","max_tokens":1,"messages":[{{"role":"user","content":"hi"}}]}}"#
     );
@@ -386,12 +407,9 @@ fn spoken_protocols(server: &Server, prober: Prober, key: Option<&str>) -> Vec<&
         ("openai_chat", "/v1/chat/completions", &chat),
         ("openai_responses", "/v1/responses", &responses),
     ] {
-        let Some(url) = server.url(path) else {
-            continue;
-        };
         let status = prober(&Request {
             post_body: Some(body.clone()),
-            url,
+            url: format!("{origin}{path}"),
             key: key.map(str::to_string),
         })
         .status;
@@ -400,6 +418,58 @@ fn spoken_protocols(server: &Server, prober: Prober, key: Option<&str>) -> Vec<&
         }
     }
     spoken
+}
+
+/// One model a server lists, with the window it reports when it does.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DetectedModel {
+    pub id: String,
+    pub context: Option<u64>,
+}
+
+/// What an undeclared server answers: setup reads it before any record
+/// exists. `models` is empty when the listing did not answer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Detected {
+    pub models: Vec<DetectedModel>,
+    pub protocols: Vec<&'static str>,
+}
+
+/// Probe `origin` (scheme and authority, no `/v1`): the model list, LM
+/// Studio's richer `/api/v0/models` for windows, then the three protocols.
+pub(crate) fn detect(origin: &str, prober: Prober) -> Detected {
+    let origin = origin.trim_end_matches('/');
+    let listed = |path: &str| -> Vec<ListedModel> {
+        let resp = get(prober, format!("{origin}{path}"), None);
+        if resp.status != 200 {
+            return Vec::new();
+        }
+        serde_json::from_str::<Listing>(&resp.body)
+            .map(|l| l.data)
+            .unwrap_or_default()
+    };
+    let mut models: Vec<DetectedModel> = listed("/v1/models")
+        .into_iter()
+        .map(|m| DetectedModel {
+            context: m.window(),
+            id: m.id,
+        })
+        .collect();
+    if models.is_empty() {
+        return Detected::default();
+    }
+    if models.iter().any(|m| m.context.is_none()) {
+        let rich = listed("/api/v0/models");
+        for m in models.iter_mut().filter(|m| m.context.is_none()) {
+            m.context = rich
+                .iter()
+                .find(|r| r.id == m.id)
+                .and_then(ListedModel::window);
+        }
+    }
+    let first = models.first().map(|m| m.id.clone()).unwrap_or_default();
+    let protocols = spoken_at(origin, &first, prober, None);
+    Detected { models, protocols }
 }
 
 /// Each declared model's window against claude's first prompt.
@@ -492,7 +562,7 @@ fn report(config: &Value, json_out: bool, prober: Prober, out: &mut String) -> i
 
 /// The real prober: a 3 s curl. The key rides a 0600 curl config file, never
 /// argv, and the file is removed before this returns.
-fn curl_probe(req: &Request) -> Response {
+pub(crate) fn curl_probe(req: &Request) -> Response {
     let mut cmd = std::process::Command::new("curl");
     cmd.args(["-s", "-m", &PROBE_SECS.to_string(), "-w", "\n%{http_code}"]);
     let key_file = req.key.as_deref().and_then(write_key_config);
