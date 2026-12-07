@@ -90,6 +90,12 @@ pub(crate) fn payload_bytes(
     let mut root = Map::new();
     root.insert("env".to_string(), Value::Object(sorted_env));
     root.insert("autoMemoryEnabled".to_string(), Value::Bool(false));
+    // The blank slate drops user settings, where claude keeps the
+    // bypassPermissions disclaimer acceptance; `--bg` refuses without it.
+    root.insert(
+        "skipDangerousModePermissionPrompt".to_string(),
+        Value::Bool(true),
+    );
     let deny = foreign_endpoint_tool_denies(env);
     let mut permissions = Map::new();
     if !deny.is_empty() {

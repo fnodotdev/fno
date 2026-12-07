@@ -31,6 +31,10 @@ fn every_settings_file_a_worker_reads_turns_auto_memory_off() {
         doc.pointer("/autoMemoryEnabled"),
         Some(&serde_json::json!(false))
     );
+    assert_eq!(
+        doc.pointer("/skipDangerousModePermissionPrompt"),
+        Some(&serde_json::json!(true))
+    );
 }
 
 #[test]

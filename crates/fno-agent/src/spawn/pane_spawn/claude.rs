@@ -315,7 +315,10 @@ fn drop_rules_only_settings(argv: Vec<String>) -> Vec<String> {
             // The writer always emits `env`, so an empty one is no route.
             doc.as_object().map(|obj| {
                 obj.iter().all(|(key, value)| match key.as_str() {
-                    "permissions" | "theme" | "autoMemoryEnabled" => true,
+                    "permissions"
+                    | "theme"
+                    | "autoMemoryEnabled"
+                    | "skipDangerousModePermissionPrompt" => true,
                     "env" => value.as_object().is_some_and(|env| env.is_empty()),
                     _ => false,
                 })
