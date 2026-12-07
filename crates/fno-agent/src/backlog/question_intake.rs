@@ -361,6 +361,19 @@ fn is_reversible_word(word: &str) -> bool {
     matches!(word, "yes" | "costly" | "no")
 }
 
+/// A node whose `dispatch_hold` the user set: only the user's ruling lifts
+/// it, so a gate-override question about it is the user's to answer.
+pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
+    let raw = crate::gate::merge_hold::run(
+        "hold-verdict",
+        &json!({"node": node, "graph": graph.display().to_string()}),
+    );
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("set_by").and_then(Value::as_str).map(str::to_owned))
+        .is_some_and(|s| s.eq_ignore_ascii_case("user"))
+}
+
 /// A question that would clear a visual-approval hold: the gate's own
 /// subject (`visual approval PR <n> at <head>`), or a title that names a PR
 /// and the visual hold, the shape a lead writes by hand.
@@ -911,7 +924,11 @@ choice starts>'.",
         };
         let class = parsed.class.trim();
         let user_only = crate::question_ladder::class_word(&parsed.why_user)
-            .is_some_and(|c| rules.user_only(c));
+            .is_some_and(|c| rules.user_only(c))
+            || (class == "gate-override"
+                && node.is_some_and(|n| {
+                    holds_set_by_user(n, &crate::graph_get::default_graph_path())
+                }));
         let reversible = parsed.reversible.trim().eq_ignore_ascii_case("yes");
         if !user_only && (rules.asker_decides(class) || reversible) && !retraction_ask {
             let decide = match node {

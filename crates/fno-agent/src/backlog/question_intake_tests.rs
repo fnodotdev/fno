@@ -284,6 +284,33 @@ fn a_none_class_does_not_mask_a_why_user_deny_class() {
     );
 }
 
+#[test]
+fn only_a_user_set_hold_reads_as_the_users_to_lift() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let row = |id: &str, set_by: &str| {
+        json!({
+            "id": id, "title": "t", "status": "in_progress",
+            "dispatch_hold": {
+                "reason": "r", "release_when": "w", "set_by": set_by,
+                "review_on": "2099-01-01",
+            },
+        })
+    };
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            row("t-0001", "user"),
+            row("t-0002", "team"),
+            json!({"id": "t-0003", "title": "t"}),
+        ],
+    )
+    .unwrap();
+    assert!(super::holds_set_by_user("t-0001", &graph));
+    assert!(!super::holds_set_by_user("t-0002", &graph));
+    assert!(!super::holds_set_by_user("t-0003", &graph));
+}
+
 fn junk_law() -> crate::law_match::LawRow {
     crate::law_match::LawRow {
         decision_id: "d-junk0001".to_string(),
