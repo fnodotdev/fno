@@ -1,6 +1,6 @@
 # Review, CI-fix and merge against Claude Code built-ins
 
-Claude Code now ships `/code-review`, `/security-review`, `/simplify`, `/autofix-pr`, Desktop **Auto-fix**, and Desktop `Merge when ready`. This audit asks which fno surface a built-in already covers, and which harnesses lack the built-in. Sources: the vendor commands doc (`~/c3po/internal/claude/docs/code/commands.md`), the web doc (`claude-code-on-the-web.md`), the Desktop doc (`desktop.md`), and this repo at `origin/main` a99e7d9ec0.
+Claude Code now ships `/code-review`, `/security-review`, `/simplify`, `/autofix-pr`, Desktop **Auto-fix**, and Desktop `Merge when ready`. This audit asks which fno surface a built-in already covers, and which harnesses lack the built-in. Sources: the vendor docs `commands.md`, `claude-code-on-the-web.md`, and `desktop.md` (cited by file name below), and this repo at `origin/main` a99e7d9ec0.
 
 ## Bottom line
 
