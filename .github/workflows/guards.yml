@@ -791,6 +791,17 @@ jobs:
           bash tests/ci/test_check_doc_entry_scope.sh
           bash scripts/ci/check-doc-entry-scope.sh
 
+      # A repo path, file:line specimen, or relative link a changed doc cites
+      # must exist in the tree. Reads only files changed against the PR base.
+      - name: Changed docs cite paths that exist + self-test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          DOC_CLAIMS_BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          bash tests/ci/test_check_doc_claims.sh
+          bash scripts/ci/check-doc-claims.sh
+
       # Graduated from the AGENTS.md reachable-paths pitfall entry.
       - name: Reachable-paths lint + self-test
         if: ${{ !cancelled() }}
