@@ -17,6 +17,39 @@ pub(super) fn portal_reach_cmd(id: &str, portal: u8) -> Command {
 }
 
 #[test]
+fn a_stale_mux_ref_on_a_live_attachable_row_is_dropped_on_intake() {
+    // A claude daemon relaunch keeps the FNO_PANE it inherited, so the row
+    // names a pane no layout holds. The snapshot door clears the ref so the
+    // reach opens the attach lane. A pane in the layout, an exited row, and
+    // a row with no attach target keep theirs.
+    let (mut core, _client_id, p1, _rx) = thread_core();
+    let sess = core.session_name.clone();
+    let mut stale = bg_row("stale", "/tmp/seen", Some("abcd1234"));
+    stale.mux = Some((sess.clone(), 9_999_999));
+    let mut hosted = bg_row("hosted", "/tmp/seen", Some("beef5678"));
+    hosted.mux = Some((sess.clone(), p1));
+    let mut gone = bg_row("gone", "/tmp/seen", Some("cafe0000"));
+    gone.mux = Some((sess.clone(), 9_999_998));
+    gone.exited = true;
+    let mut no_attach = bg_row("no-attach", "/tmp/seen", None);
+    no_attach.mux = Some((sess.clone(), 9_999_997));
+
+    core.set_agent_rows(vec![stale, hosted, gone, no_attach]);
+
+    let mux_of = |name: &str| {
+        core.agents
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.mux.clone())
+            .expect("row present")
+    };
+    assert_eq!(mux_of("stale"), None, "the dead ref is dropped");
+    assert_eq!(mux_of("hosted"), Some((sess.clone(), p1)));
+    assert_eq!(mux_of("gone"), Some((sess.clone(), 9_999_998)));
+    assert_eq!(mux_of("no-attach"), Some((sess, 9_999_997)));
+}
+
+#[test]
 fn portal_target_folds_the_deprecated_thread_pane_alias() {
     // AC2-HP: a pre-v64 client sends `thread_pane: true` and no `portal`.
     // It must resolve to portal 0 - where it always landed - so the

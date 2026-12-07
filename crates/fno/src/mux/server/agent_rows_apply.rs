@@ -63,7 +63,7 @@ impl Core {
                 self.portal_noticed = true;
             }
         }
-        self.agents = rows;
+        self.set_agent_rows(rows);
         self.branch_by_cwd = branches;
         self.tail_by_session = tails;
         self.ctx_by_session = ctx;
