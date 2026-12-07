@@ -472,7 +472,8 @@ pub(crate) fn detect(origin: &str, prober: Prober) -> Detected {
                 .and_then(ListedModel::window);
         }
     }
-    let protocols = spoken_at(origin, &models[0].id, prober, None);
+    let first = models.first().map(|m| m.id.clone()).unwrap_or_default();
+    let protocols = spoken_at(origin, &first, prober, None);
     Detected { models, protocols }
 }
 
