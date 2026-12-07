@@ -356,4 +356,10 @@ fn node_cost_sums_per_run_rows_and_refuses_cumulative_ones() {
     let only_cumulative = vec![row("n2", 9.0, Some("cumulative"))];
     let cost = node_cost_usd(&json!({}), "n2", &LedgerIndex::build(&only_cumulative));
     assert_eq!(cost, None, "a cumulative row alone is unmeasured, not 9.0");
+    let node = json!({"cost_sessions": [{"cost_usd": 7.0, "usage_basis": "cumulative"}]});
+    let cost = node_cost_usd(&node, "n3", &LedgerIndex::build(&[]));
+    assert_eq!(
+        cost, None,
+        "cumulative cost_sessions are unmeasured, not 0.0"
+    );
 }

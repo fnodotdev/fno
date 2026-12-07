@@ -110,19 +110,18 @@ impl LedgerIndex {
 /// One node's cost: its own cost_sessions sum (a measured sum even at 0),
 /// else the parsed ledger costs, else unmeasured (None), never 0.
 pub(crate) fn node_cost_usd(node: &Value, id: &str, ledger: &LedgerIndex) -> Option<f64> {
-    let cost_sessions: &[Value] = node
+    let cost_sessions: Vec<&Value> = node
         .get("cost_sessions")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .into_iter()
+        .flatten()
+        .filter(|s| crate::model_price::is_per_run(s.get("usage_basis")))
+        .collect();
     if !cost_sessions.is_empty() {
         return Some(
             cost_sessions
                 .iter()
-                .filter_map(|s| {
-                    crate::model_price::per_run_cost(s.get("usage_basis"), s.get("cost_usd"))
-                        .and_then(Value::as_f64)
-                })
+                .filter_map(|s| s.get("cost_usd").and_then(Value::as_f64))
                 .sum::<f64>(),
         );
     }

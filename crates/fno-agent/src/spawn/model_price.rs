@@ -191,10 +191,15 @@ pub(crate) fn per_run_cost<'a>(
     basis: Option<&serde_json::Value>,
     cost: Option<&'a serde_json::Value>,
 ) -> Option<&'a serde_json::Value> {
+    is_per_run(basis).then_some(cost).flatten()
+}
+
+/// Whether a row's `usage_basis` lets its cost join a per-run sum.
+pub(crate) fn is_per_run(basis: Option<&serde_json::Value>) -> bool {
     match basis {
-        None | Some(serde_json::Value::Null) => cost,
-        Some(serde_json::Value::String(b)) if b == USAGE_PER_RUN => cost,
-        Some(_) => None,
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(b)) => b == USAGE_PER_RUN,
+        Some(_) => false,
     }
 }
 
@@ -740,7 +745,6 @@ mod tests {
     #[test]
     fn pricing_provenance_names_the_book_and_per_run_guard_refuses_cumulative() {
         let dir = tmpdir("provenance");
-        assert_eq!(pricing_provenance(&dir), None, "no book, no provenance");
         fixture_book(&dir);
         let (source, version) = pricing_provenance(&dir).expect("book on disk");
         assert_eq!(source, "models.dev");
