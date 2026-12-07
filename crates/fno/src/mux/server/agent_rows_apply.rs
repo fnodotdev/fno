@@ -30,6 +30,35 @@ pub(super) fn resolve_project(cwd: &str) -> ProjectRef {
 }
 
 impl Core {
+    /// A same-session `mux` ref whose pane is in no layout and backs no live
+    /// detached pty, on a row the registry reads live with an attach target:
+    /// the ref is stale (a daemon relaunch inherits `FNO_PANE`), the session
+    /// is not. Such a row is paneless and attachable, so its reach opens the
+    /// attach lane instead of refusing on a pane that is gone.
+    pub(crate) fn mux_ref_dead_on_attachable(&self, a: &RegistryAgent) -> bool {
+        let Some((sess, pane)) = &a.mux else {
+            return false;
+        };
+        sess == &self.session_name
+            && !a.exited
+            && a.attach_id.is_some()
+            && self.session.find_pane(*pane).is_none()
+            && !self.panes.get(pane).is_some_and(|e| e.pty.is_child_alive())
+            && self.detached_pane_for_agent(a).is_none()
+    }
+
+    /// The one door a registry snapshot enters `self.agents` through: a stale
+    /// same-session `mux` ref on a live attachable row is cleared here, so
+    /// every reader (row build, reach, thread door) sees a paneless row.
+    pub(crate) fn set_agent_rows(&mut self, mut rows: Vec<RegistryAgent>) {
+        for a in &mut rows {
+            if self.mux_ref_dead_on_attachable(a) {
+                a.mux = None;
+            }
+        }
+        self.agents = rows;
+    }
+
     /// The `CoreMsg::AgentRows` arm body: adopt the fresh row set, repaint the
     /// sideline, and drain what the new registry read unblocks.
     pub(super) fn apply_agent_rows(
