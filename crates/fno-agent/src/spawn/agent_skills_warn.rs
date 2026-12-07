@@ -47,24 +47,32 @@ fn listed_skills(text: &str) -> Vec<String> {
     let Some(end) = rest.find("\n---") else {
         return Vec::new();
     };
-    let Ok(fm) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&rest[..end]) else {
+    let Ok(fm) = serde_yaml_ng::from_str::<Frontmatter>(&rest[..end]) else {
         return Vec::new();
     };
-    let trimmed = |items: Vec<&str>| -> Vec<String> {
-        items
-            .into_iter()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect()
+    let items: Vec<&str> = match &fm.skills {
+        Some(Skills::List(list)) => list.iter().map(String::as_str).collect(),
+        Some(Skills::Csv(csv)) => csv.split(',').collect(),
+        None => Vec::new(),
     };
-    match fm.get("skills") {
-        Some(serde_yaml_ng::Value::Sequence(seq)) => {
-            trimmed(seq.iter().filter_map(|v| v.as_str()).collect())
-        }
-        Some(serde_yaml_ng::Value::String(s)) => trimmed(s.split(',').collect()),
-        _ => Vec::new(),
-    }
+    items
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+struct Frontmatter {
+    skills: Option<Skills>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Skills {
+    List(Vec<String>),
+    Csv(String),
 }
 
 #[cfg(test)]
