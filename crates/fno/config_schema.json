@@ -4918,17 +4918,6 @@
    "edit": "toggle"
   },
   {
-   "path": "experimental.pane_share",
-   "label": "Pane share (experimental)",
-   "type": "bool",
-   "default": false,
-   "wizard": "never",
-   "question": "",
-   "default_source": "",
-   "doc": "Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
-   "edit": "toggle"
-  },
-  {
    "path": "build.sccache",
    "label": "Shared compile cache",
    "type": "bool",
@@ -4937,6 +4926,17 @@
    "question": "",
    "default_source": "",
    "doc": "Shared compile cache: while true and sccache is installed, the rustc wrapper compiles through sccache, so a fresh worktree reuses the dependency compiles of other worktrees. The project file settles it over the global one. SCCACHE_DISABLE=1 wins over it.",
+   "edit": "toggle"
+  },
+  {
+   "path": "experimental.pane_share",
+   "label": "Pane share (experimental)",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
    "edit": "toggle"
   },
   {
