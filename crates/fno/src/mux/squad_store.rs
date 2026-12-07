@@ -450,7 +450,7 @@ static SERVER_SCOPE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn scope_to_server(session_name: &str) {
     #[cfg(not(test))]
     if session_name != crate::proto::DEFAULT_SESSION {
-        let _ = SERVER_SCOPE.set(session_name.to_string());
+        SERVER_SCOPE.get_or_init(|| session_name.to_string());
     }
     #[cfg(test)]
     let _ = session_name;
