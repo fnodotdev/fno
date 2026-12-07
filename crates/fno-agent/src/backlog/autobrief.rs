@@ -160,7 +160,7 @@ fn handle_known(rows: &[crate::state::RegistryEntry], handle: &str) -> bool {
 /// The live lead of the node's own project or epic, as `(session, scope)`.
 /// Only the node-lead rung answers: a climb to the higher-up is the head
 /// lead, the very seat this reroute exists to avoid.
-fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(String, String)> {
+pub(crate) fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(String, String)> {
     use crate::owner_ladder::{resolve, Ask, Rung};
     let owner = resolve(
         &Ask {
@@ -177,6 +177,14 @@ fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(S
         owner.session.filter(|s| !s.trim().is_empty())?,
         owner.scope?,
     ))
+}
+
+/// The live lead of a node's project or epic, read from the registry and the
+/// ladder world for `cwd`. Any unreadable step answers None.
+pub(crate) fn live_node_lead(node_id: &str, cwd: &std::path::Path) -> Option<(String, String)> {
+    let home = crate::paths::AgentsHome::from_env();
+    let world = crate::owner_ladder::world(&home, cwd).ok()?;
+    node_lead_session(node_id, &world)
 }
 
 /// A reply handle the registry does not know routes to the node's lead, and
