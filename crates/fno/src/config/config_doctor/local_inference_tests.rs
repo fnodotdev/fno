@@ -36,7 +36,7 @@ fn an_up_server_reads_reachable_and_names_the_protocols_it_answers() {
         }
         _ => answer(404, ""),
     };
-    let row = check(&servers[0], &prober);
+    let row = check(servers.first().expect("one server"), &prober);
     assert!(row.reachable);
     assert_eq!(row.protocols, ["anthropic"]);
     assert_eq!(row.auth, "ok");

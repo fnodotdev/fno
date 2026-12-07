@@ -308,11 +308,6 @@ pub fn check(server: &Server, prober: Prober) -> Row {
         .key_env
         .as_deref()
         .and_then(|env| crate::provider_key::resolve_key(env, server.key_file.as_deref()));
-    let model = server
-        .models
-        .first()
-        .and_then(|m| m.3.first().cloned())
-        .unwrap_or_else(|| "probe".to_string());
     let health = server.health.as_deref().unwrap_or("/");
     let up = server
         .url(health)
@@ -339,29 +334,7 @@ pub fn check(server: &Server, prober: Prober) -> Row {
         });
         return row;
     }
-    // A protocol is spoken when its path answers with anything but 404/405.
-    let chat = format!(
-        r#"{{"model":"{model}","max_tokens":1,"messages":[{{"role":"user","content":"hi"}}]}}"#
-    );
-    let responses = format!(r#"{{"model":"{model}","max_output_tokens":1,"input":"hi"}}"#);
-    for (name, path, body) in [
-        ("anthropic", "/v1/messages", &chat),
-        ("openai_chat", "/v1/chat/completions", &chat),
-        ("openai_responses", "/v1/responses", &responses),
-    ] {
-        let Some(url) = server.url(path) else {
-            continue;
-        };
-        let status = prober(&Request {
-            post_body: Some(body.clone()),
-            url,
-            key: key.clone(),
-        })
-        .status;
-        if !matches!(status, 0 | 404 | 405) {
-            row.protocols.push(name);
-        }
-    }
+    row.protocols = spoken_protocols(server, prober, key.as_deref());
     let listing = server
         .url("/v1/models")
         .map(|u| get(prober, u, key.as_deref()))
@@ -391,7 +364,52 @@ pub fn check(server: &Server, prober: Prober) -> Row {
             .collect();
         row.models = ModelsRow { declared, missing };
     }
-    row.window = server
+    row.window = window_rows(server);
+    if let Some(url) = server.metrics.as_deref().and_then(|p| server.url(p)) {
+        let metrics = get(prober, url, None);
+        if metrics.status == 200 {
+            row.load = Some(load(&metrics.body));
+        }
+    }
+    row
+}
+
+/// A protocol is spoken when its path answers with anything but 404/405.
+fn spoken_protocols(server: &Server, prober: Prober, key: Option<&str>) -> Vec<&'static str> {
+    let model = server
+        .models
+        .first()
+        .and_then(|m| m.3.first().cloned())
+        .unwrap_or_else(|| "probe".to_string());
+    let chat = format!(
+        r#"{{"model":"{model}","max_tokens":1,"messages":[{{"role":"user","content":"hi"}}]}}"#
+    );
+    let responses = format!(r#"{{"model":"{model}","max_output_tokens":1,"input":"hi"}}"#);
+    let mut spoken = Vec::new();
+    for (name, path, body) in [
+        ("anthropic", "/v1/messages", &chat),
+        ("openai_chat", "/v1/chat/completions", &chat),
+        ("openai_responses", "/v1/responses", &responses),
+    ] {
+        let Some(url) = server.url(path) else {
+            continue;
+        };
+        let status = prober(&Request {
+            post_body: Some(body.clone()),
+            url,
+            key: key.map(str::to_string),
+        })
+        .status;
+        if !matches!(status, 0 | 404 | 405) {
+            spoken.push(name);
+        }
+    }
+    spoken
+}
+
+/// Each declared model's window against claude's first prompt.
+fn window_rows(server: &Server) -> Vec<WindowRow> {
+    server
         .models
         .iter()
         .map(|(id, context, compact_at, _)| {
@@ -414,14 +432,7 @@ pub fn check(server: &Server, prober: Prober) -> Row {
                 problems,
             }
         })
-        .collect();
-    if let Some(url) = server.metrics.as_deref().and_then(|p| server.url(p)) {
-        let metrics = get(prober, url, None);
-        if metrics.status == 200 {
-            row.load = Some(load(&metrics.body));
-        }
-    }
-    row
+        .collect()
 }
 
 fn concurrency(server: &Server) -> Concurrency {
@@ -526,7 +537,7 @@ fn curl_probe(req: &Request) -> Response {
     cmd.arg(&req.url);
     let out = crate::process_admission::output_bounded(&mut cmd, PROBE_SECS + 2);
     if let Some(path) = key_file {
-        let _ = std::fs::remove_file(path);
+        drop(std::fs::remove_file(path));
     }
     let Ok(out) = out else {
         return Response {
