@@ -199,7 +199,7 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
 /// transcript never carried, and the store, not the transcript, is the
 /// ruling's address. No node, or a store the read cannot open, rules
 /// nothing out: the route still sends.
-fn node_ruled(node: Option<&str>) -> bool {
+pub(crate) fn node_ruled(node: Option<&str>) -> bool {
     let Some(node) = node.map(str::trim).filter(|n| !n.is_empty()) else {
         return false;
     };
