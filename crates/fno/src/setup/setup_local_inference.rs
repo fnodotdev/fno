@@ -31,6 +31,8 @@ pub enum Outcome {
     /// No server answered: nothing is written; the message names the
     /// command that re-enters the step.
     Silent(String),
+    /// The request itself is wrong (a name that is not a config key).
+    Refused(String),
 }
 
 /// `http://host:1234/v1/` -> `http://host:1234`.
@@ -135,9 +137,9 @@ pub fn existing_lanes(config_get_json: &str, name: &str) -> Option<u64> {
 
 /// Probe the named origin, or each picker default in turn, and build the
 /// declaration for the first server that lists a model.
-pub fn plan(wanted: &Wanted, prober: Prober) -> Result<Outcome, String> {
+pub fn plan(wanted: &Wanted, prober: Prober) -> Outcome {
     if let Some(name) = wanted.name.filter(|n| !valid_name(n)) {
-        return Err(format!(
+        return Outcome::Refused(format!(
             "--name {name}: use letters, digits, - and _ only (it is a config key)"
         ));
     }
@@ -154,16 +156,16 @@ pub fn plan(wanted: &Wanted, prober: Prober) -> Result<Outcome, String> {
         let name = wanted
             .name
             .map_or_else(|| default_name(origin), str::to_string);
-        return Ok(Outcome::Declared(declaration(&name, origin, &found, lanes)));
+        return Outcome::Declared(declaration(&name, origin, &found, lanes));
     }
     let tried = origins.join(", ");
     let again = match wanted.base_url {
         Some(url) => format!("fno config setup run --only local-inference --base-url {url}"),
         None => "fno config setup run --only local-inference --base-url <url>".to_string(),
     };
-    Ok(Outcome::Silent(format!(
+    Outcome::Silent(format!(
         "local-inference: no server answered at {tried}; start it, then run `{again}`"
-    )))
+    ))
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ fn lmstudio_base_url_writes_the_openai_table_and_a_models_entry() {
         name: None,
         lanes: None,
     };
-    let Ok(Outcome::Declared(d)) = plan(&wanted, &lmstudio) else {
+    let Outcome::Declared(d) = plan(&wanted, &lmstudio) else {
         panic!("a server that lists a model is declared");
     };
     assert_eq!(d.name, "lmstudio");
@@ -72,7 +72,7 @@ fn an_anthropic_server_gets_the_claude_profile_and_the_safety_line() {
         name: Some("box"),
         lanes: Some(6),
     };
-    let Ok(Outcome::Declared(d)) = plan(&wanted, &prober) else {
+    let Outcome::Declared(d) = plan(&wanted, &prober) else {
         panic!("declared");
     };
     let p = "model_routing.providers.box";
@@ -95,7 +95,7 @@ fn no_answer_writes_nothing_and_names_the_re_entry_command() {
         name: None,
         lanes: None,
     };
-    let Ok(Outcome::Silent(message)) = plan(&wanted, &|_: &Request| reply(0, "")) else {
+    let Outcome::Silent(message) = plan(&wanted, &|_: &Request| reply(0, "")) else {
         panic!("a silent server declares nothing");
     };
     assert!(message
@@ -116,7 +116,7 @@ fn a_dotted_model_id_is_named_not_written() {
         name: Some("box"),
         lanes: None,
     };
-    let Ok(Outcome::Declared(d)) = plan(&wanted, &prober) else {
+    let Outcome::Declared(d) = plan(&wanted, &prober) else {
         panic!("declared");
     };
     assert!(d.pairs.iter().all(|(k, _)| !k.contains(".models.")));
@@ -130,7 +130,10 @@ fn a_name_that_is_not_a_config_key_is_refused() {
         name: Some("a.b"),
         lanes: None,
     };
-    assert!(plan(&wanted, &|_: &Request| reply(0, "")).is_err());
+    assert!(matches!(
+        plan(&wanted, &|_: &Request| reply(0, "")),
+        Outcome::Refused(_)
+    ));
 }
 
 #[test]

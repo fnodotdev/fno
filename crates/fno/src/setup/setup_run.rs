@@ -1161,12 +1161,12 @@ fn step_local_inference(exe: &Path, opts: &Opts, rep: &mut Report) {
     };
     let prober = crate::config::config_doctor::local_inference::curl_probe;
     let declared = match plan(&wanted, &prober) {
-        Ok(Outcome::Declared(d)) => d,
-        Ok(Outcome::Silent(message)) => {
+        Outcome::Declared(d) => d,
+        Outcome::Silent(message) => {
             rep.skipped.push(message);
             return;
         }
-        Err(message) => {
+        Outcome::Refused(message) => {
             rep.rows
                 .push(row("needs_human", "config_set_refused", message.clone()));
             rep.needs_human.push(message);

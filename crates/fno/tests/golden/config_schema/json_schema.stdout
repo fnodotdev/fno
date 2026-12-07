@@ -1769,10 +1769,10 @@
         "harness": {
           "anyOf": [
             {
-              "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/ModelProviderHarness"
-              }
+              },
+              "type": "object"
             },
             {
               "type": "null"
@@ -1808,10 +1808,10 @@
         "models": {
           "anyOf": [
             {
-              "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/ModelProviderModel"
-              }
+              },
+              "type": "object"
             },
             {
               "type": "null"
@@ -1905,10 +1905,10 @@
         "args": {
           "anyOf": [
             {
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             {
               "type": "null"
@@ -2049,10 +2049,10 @@
         "names": {
           "anyOf": [
             {
-              "type": "object",
               "additionalProperties": {
                 "type": "string"
-              }
+              },
+              "type": "object"
             },
             {
               "type": "null"
