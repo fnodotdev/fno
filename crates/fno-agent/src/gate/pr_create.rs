@@ -3,7 +3,8 @@
 //! hour: the graph was down, so no claim or fold check could see the others.
 //! This command reads open PRs from the GitHub REST API (no graph read: the
 //! outage is exactly when the guard must work) and refuses when an open PR
-//! touches the same changed files with an overlapping subject. The refusal
+//! touches the same changed files with an overlapping subject, or the same
+//! Rust test-module file whatever its subject. The refusal
 //! names the PR, its branch and its author; an explicit `--not-duplicate <n>`
 //! passes it. On pass it execs `gh pr create --title --body-file`.
 //! `--check-only` runs the scan and the gates without creating (exit 0 clean,
@@ -390,7 +391,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
                 String::new()
             };
             format!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
                 pr.number, pr.number, pr.title, pr.branch
             )
         }
@@ -1164,7 +1165,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 String::new()
             };
             eprintln!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)",
                 pr.number
             );
             eprintln!("  PR:     #{} {}", pr.number, pr.title);
