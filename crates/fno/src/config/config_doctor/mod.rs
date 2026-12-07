@@ -12,6 +12,7 @@
 //! degrades each one the way the Python leg did.
 
 pub mod checks;
+pub mod local_inference;
 pub mod phone_sink;
 pub mod post_merge;
 pub mod reporters;
@@ -42,7 +43,10 @@ const HELP: &str = concat!(
     "  --review      Report whether every config.review.reviewers entry can actually\n",
     "                run in this session (read-only). Diagnostic twin of the refusal\n",
     "                `fno do target init` performs.\n",
-    "  -J, --json    With --post-merge, emit the verdict as a single JSON object.\n",
+    "  --local       Probe every declared local inference server: reachable,\n",
+    "                protocols, auth, models, window, lane cap, load (read-only).\n",
+    "                A down server is a row with its declared start command.\n",
+    "  -J, --json    With --post-merge or --local, emit the verdict as a single JSON object.\n",
     "  --help        Show this message and exit.\n",
 );
 
@@ -50,6 +54,7 @@ const HELP: &str = concat!(
 pub fn run(args: &[OsString]) -> i32 {
     let mut post_merge = false;
     let mut review = false;
+    let mut local = false;
     let mut json_out = false;
     for arg in args {
         let word = arg.to_string_lossy();
@@ -60,6 +65,7 @@ pub fn run(args: &[OsString]) -> i32 {
             }
             "--post-merge" => post_merge = true,
             "--review" => review = true,
+            "--local" => local = true,
             "--json" | "-J" => json_out = true,
             other if other.starts_with('-') => {
                 return usage_error(&format!("No such option: {other}"));
@@ -68,7 +74,10 @@ pub fn run(args: &[OsString]) -> i32 {
         }
     }
     let mut out = String::new();
-    let code = if review {
+    let code = if local {
+        let config = crate::config_cli::merged_config(&post_merge::repo_root());
+        local_inference::run(&config, json_out, &mut out)
+    } else if review {
         match reporters::review_capability(json_out, &mut out) {
             Ok(code) => code,
             Err(err) => {

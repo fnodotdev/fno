@@ -1,0 +1,440 @@
+//! `fno config doctor --local`: one row per declared local inference server.
+//!
+//! Reads the `model_routing.providers` records that name a LAN or loopback
+//! host (or declare `endpoints`) and probes each over HTTP with a 3 s curl:
+//! reachable, which protocols answer, auth, the declared model names, window
+//! against first-prompt size, lane cap against server slots, queue load. A
+//! down server is a row with `reachable: false` and the declared start
+//! command, never an error exit, and nothing here runs that command.
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::Write as _;
+
+/// claude's measured first prompt on a blank-slate worker, background lane.
+const CLAUDE_FIRST_PROMPT: u64 = 49_100;
+const PROBE_SECS: u64 = 3;
+
+/// One HTTP probe. `status` 0 means no connection.
+pub struct Request {
+    pub post_body: Option<String>,
+    pub url: String,
+    pub key: Option<String>,
+}
+
+pub struct Response {
+    pub status: u16,
+    pub body: String,
+}
+
+type Prober<'a> = &'a dyn Fn(&Request) -> Response;
+
+/// A declared server as the probes read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Server {
+    pub name: String,
+    anthropic: Option<String>,
+    openai: Option<String>,
+    key_env: Option<String>,
+    key_file: Option<String>,
+    paths: BTreeMap<String, String>,
+    start: Option<String>,
+    host: Option<String>,
+    lanes: Option<u64>,
+    max_concurrent: Option<u64>,
+    models: Vec<(String, Option<u64>, Option<u64>, Vec<String>)>,
+}
+
+fn text(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or_default();
+    authority
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn is_lan(host: &str) -> bool {
+    let octets: Option<Vec<u8>> = host.split('.').map(|o| o.parse().ok()).collect();
+    matches!(
+        octets.as_deref(),
+        Some([10 | 127, _, _, _] | [192, 168, _, _] | [172, 16..=31, _, _])
+    ) || host == "localhost"
+        || host.ends_with(".local")
+}
+
+/// The declared local servers in a merged config.
+pub fn servers_from_config(config: &Value) -> Vec<Server> {
+    let caps = &config["agents"]["provider_limits"];
+    let Some(records) = config["model_routing"]["providers"].as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, rec) in records {
+        let endpoint = |proto: &str| {
+            rec.get(proto)
+                .and_then(|t| text(t, "base_url"))
+                .or_else(|| {
+                    (text(rec, "protocol").unwrap_or_else(|| "anthropic".into()) == proto)
+                        .then(|| text(rec, "base_url"))
+                        .flatten()
+                })
+        };
+        let (anthropic, openai) = (endpoint("anthropic"), endpoint("openai"));
+        let has_paths = rec.get("endpoints").is_some_and(Value::is_object);
+        let lan = [&anthropic, &openai]
+            .iter()
+            .filter_map(|u| u.as_deref())
+            .any(|u| is_lan(&host_of(u)));
+        if !(lan || (has_paths && (anthropic.is_some() || openai.is_some()))) {
+            continue;
+        }
+        let paths = rec
+            .get("endpoints")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let explicit = caps.get(name).and_then(|c| {
+            c.as_u64()
+                .or_else(|| c.get("lanes").and_then(Value::as_u64))
+        });
+        let models = rec
+            .get("models")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(id, d)| {
+                        let names = d
+                            .get("names")
+                            .and_then(Value::as_object)
+                            .map(|n| {
+                                n.values()
+                                    .filter_map(|v| v.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| vec![id.clone()]);
+                        (
+                            id.clone(),
+                            d.get("context").and_then(Value::as_u64),
+                            d.get("compact_at").and_then(Value::as_u64),
+                            names,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(Server {
+            name: name.clone(),
+            anthropic,
+            openai,
+            key_env: text(rec, "api_key_env"),
+            key_file: text(rec, "api_key_file"),
+            paths,
+            start: rec.get("lifecycle").and_then(|l| text(l, "start")),
+            host: rec.get("lifecycle").and_then(|l| text(l, "where")),
+            lanes: explicit.or_else(|| rec["limits"]["lanes"].as_u64()),
+            max_concurrent: rec["limits"]["max_concurrent"].as_u64(),
+            models,
+        });
+    }
+    out
+}
+
+impl Server {
+    fn origin(&self) -> Option<String> {
+        let base = self.anthropic.as_deref().or(self.openai.as_deref())?;
+        let base = base.trim_end_matches('/');
+        Some(base.strip_suffix("/v1").unwrap_or(base).to_string())
+    }
+
+    fn url(&self, path: &str) -> Option<String> {
+        Some(format!("{}{path}", self.origin()?))
+    }
+}
+
+fn get(prober: Prober, url: String, key: Option<&str>) -> Response {
+    prober(&Request {
+        post_body: None,
+        url,
+        key: key.map(str::to_string),
+    })
+}
+
+/// One server's row.
+pub fn check(server: &Server, prober: Prober) -> Value {
+    let key = server
+        .key_env
+        .as_deref()
+        .and_then(|env| crate::provider_key::resolve_key(env, server.key_file.as_deref()));
+    let model = server
+        .models
+        .first()
+        .and_then(|m| m.3.first().cloned())
+        .unwrap_or_else(|| "probe".to_string());
+    let health = server.paths.get("health").map_or("/", String::as_str);
+    let up = server
+        .url(health)
+        .map(|u| get(prober, u, None).status)
+        .unwrap_or(0);
+    let reachable = up != 0;
+    let mut row = json!({
+        "name": server.name,
+        "reachable": reachable,
+        "protocols": [],
+        "auth": "unprobed",
+        "models": {"declared": [], "missing": []},
+        "window": [],
+        "concurrency": concurrency(server),
+        "load": Value::Null,
+        "local_network": {"verdict": "unprobed"},
+    });
+    if !reachable {
+        row["lifecycle"] = json!({"start": server.start, "where": server.host});
+        return row;
+    }
+    // A protocol is spoken when its path answers with anything but 404/405.
+    let chat = format!(
+        r#"{{"model":"{model}","max_tokens":1,"messages":[{{"role":"user","content":"hi"}}]}}"#
+    );
+    let responses = format!(r#"{{"model":"{model}","max_output_tokens":1,"input":"hi"}}"#);
+    let mut protocols = Vec::new();
+    for (name, path, body) in [
+        ("anthropic", "/v1/messages", &chat),
+        ("openai_chat", "/v1/chat/completions", &chat),
+        ("openai_responses", "/v1/responses", &responses),
+    ] {
+        let Some(url) = server.url(path) else {
+            continue;
+        };
+        let status = prober(&Request {
+            post_body: Some(body.clone()),
+            url,
+            key: key.clone(),
+        })
+        .status;
+        if !matches!(status, 0 | 404 | 405) {
+            protocols.push(name);
+        }
+    }
+    row["protocols"] = json!(protocols);
+    let listing = server
+        .url("/v1/models")
+        .map(|u| get(prober, u, key.as_deref()))
+        .unwrap_or(Response {
+            status: 0,
+            body: String::new(),
+        });
+    row["auth"] = json!(match listing.status {
+        200 => "ok".to_string(),
+        401 | 403 => format!(
+            "rejected: check api_key_env {} and api_key_file {}",
+            server.key_env.as_deref().unwrap_or("(unset)"),
+            server.key_file.as_deref().unwrap_or("(unset)")
+        ),
+        0 => "unprobed".to_string(),
+        other => format!("status {other}"),
+    });
+    let served: Vec<String> = serde_json::from_str::<Value>(&listing.body)
+        .ok()
+        .and_then(|v| {
+            Some(
+                v.get("data")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|m| m.get("id")?.as_str().map(String::from))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    if listing.status == 200 {
+        let declared: Vec<&String> = server.models.iter().flat_map(|m| &m.3).collect();
+        let missing: Vec<&String> = declared
+            .iter()
+            .copied()
+            .filter(|n| !served.contains(n))
+            .collect();
+        row["models"] = json!({"declared": declared, "missing": missing});
+    }
+    row["window"] = json!(server
+        .models
+        .iter()
+        .map(|(id, context, compact_at, _)| {
+            let mut problems = Vec::new();
+            if let Some(c) = context {
+                if CLAUDE_FIRST_PROMPT >= *c {
+                    problems.push(format!("claude's first prompt ({CLAUDE_FIRST_PROMPT}) does not fit context {c}"));
+                }
+                if compact_at.is_some_and(|a| a >= *c) {
+                    problems.push(format!("compact_at must be under context {c}"));
+                }
+            }
+            json!({"model": id, "context": context, "compact_at": compact_at, "ok": problems.is_empty(), "problems": problems})
+        })
+        .collect::<Vec<_>>());
+    if let Some(path) = server.paths.get("metrics") {
+        if let Some(url) = server.url(path) {
+            let metrics = get(prober, url, None);
+            if metrics.status == 200 {
+                row["load"] = load(&metrics.body);
+            }
+        }
+    }
+    row
+}
+
+fn concurrency(server: &Server) -> Value {
+    let verdict = match (server.lanes, server.max_concurrent) {
+        (Some(l), Some(m)) if l > m => "over: lanes exceed server slots",
+        (Some(l), Some(m)) if l == m => "warn: lanes equal server slots",
+        (Some(_), Some(_)) => "ok",
+        _ => "unset",
+    };
+    json!({"lanes": server.lanes, "max_concurrent": server.max_concurrent, "verdict": verdict})
+}
+
+/// Running and waiting counts from a Prometheus body, by engine metric name.
+fn load(body: &str) -> Value {
+    let read = |names: &[&str]| {
+        body.lines().find_map(|line| {
+            let (name, value) = line.split_once(' ')?;
+            names
+                .contains(&name)
+                .then(|| value.trim().parse::<f64>().ok())
+                .flatten()
+        })
+    };
+    let running = read(&["splash_frontend_active", "infernix_requests_running"]);
+    let waiting = read(&["splash_frontend_waiting", "infernix_requests_waiting"]);
+    json!({"running": running, "waiting": waiting, "full": waiting.is_some_and(|w| w > 0.0)})
+}
+
+/// The `--local` door: print the report, exit 0.
+pub fn run(config: &Value, json_out: bool, out: &mut String) -> i32 {
+    report(config, json_out, &curl_probe, out)
+}
+
+fn report(config: &Value, json_out: bool, prober: Prober, out: &mut String) -> i32 {
+    let rows: Vec<Value> = servers_from_config(config)
+        .iter()
+        .map(|s| check(s, prober))
+        .collect();
+    if json_out {
+        out.push_str(&json!({ "servers": rows }).to_string());
+        out.push('\n');
+        return 0;
+    }
+    if rows.is_empty() {
+        out.push_str("no local inference server declared under model_routing.providers\n");
+    }
+    for row in &rows {
+        let name = row["name"].as_str().unwrap_or_default();
+        if row["reachable"] == json!(true) {
+            out.push_str(&format!(
+                "{name}: reachable; protocols {}; auth {}; concurrency {}\n",
+                row["protocols"], row["auth"], row["concurrency"]["verdict"]
+            ));
+            if row["load"]["full"] == json!(true) {
+                out.push_str(&format!("{name}: full (requests waiting)\n"));
+            }
+            for w in row["window"].as_array().into_iter().flatten() {
+                for p in w["problems"].as_array().into_iter().flatten() {
+                    out.push_str(&format!(
+                        "{name}: window: {}\n",
+                        p.as_str().unwrap_or_default()
+                    ));
+                }
+            }
+        } else {
+            out.push_str(&format!("{name}: reachable: false\n"));
+            if let Some(start) = row["lifecycle"]["start"].as_str() {
+                out.push_str(&format!(
+                    "{name}: declared lifecycle.start (run it on {}): {start}\n",
+                    row["lifecycle"]["where"]
+                        .as_str()
+                        .unwrap_or("the server host")
+                ));
+            }
+        }
+    }
+    0
+}
+
+/// The real prober: a 3 s curl. The key rides a 0600 curl config file, never
+/// argv, and the file is removed before this returns.
+fn curl_probe(req: &Request) -> Response {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-s", "-m", &PROBE_SECS.to_string(), "-w", "\n%{http_code}"]);
+    let key_file = req.key.as_deref().and_then(write_key_config);
+    if let Some(path) = &key_file {
+        cmd.arg("-K").arg(path);
+    }
+    if let Some(body) = &req.post_body {
+        cmd.args([
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "-d",
+            body,
+        ]);
+    }
+    cmd.arg(&req.url);
+    let out = crate::process_admission::output_bounded(&mut cmd, PROBE_SECS + 2);
+    if let Some(path) = key_file {
+        let _ = std::fs::remove_file(path);
+    }
+    let Ok(out) = out else {
+        return Response {
+            status: 0,
+            body: String::new(),
+        };
+    };
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    Response {
+        status: code.trim().parse().unwrap_or(0),
+        body: body.to_string(),
+    }
+}
+
+fn write_key_config(key: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if key.contains(['"', '\n', '\\']) {
+        return None;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "fno-doctor-local-{}-{}.curl",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .ok()?;
+    writeln!(file, "header = \"Authorization: Bearer {key}\"").ok()?;
+    writeln!(file, "header = \"x-api-key: {key}\"").ok()?;
+    writeln!(file, "header = \"anthropic-version: 2023-06-01\"").ok()?;
+    Some(path)
+}
+
+#[cfg(test)]
+#[path = "local_inference_tests.rs"]
+mod tests;
