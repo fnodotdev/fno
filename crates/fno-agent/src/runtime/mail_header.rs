@@ -5,7 +5,9 @@
 //! The header replaces the tag at the source (the envelope renderer writes
 //! it; no display-time rewrite). User law d-b720d23c: the header carries
 //! exactly two facts, the sender (the shape, and who to answer) and the
-//! msg id (reply resolution and drain dedup join on it). When a body is
+//! msg id (reply resolution and drain dedup join on it). The turn's last
+//! line, outside the header, names the reply verb
+//! (`reply: fno mail reply --to <id>`); readers strip it. When a body is
 //! present the subject drops - the body IS the content - and the body
 //! follows whole. A header-only mail (empty body) keeps a third field:
 //! the sender's `--subject`, else the summary, because there is no body
@@ -24,6 +26,29 @@ pub use crate::mail_ids::{delivered_msg_id_with, ids_in_text_with, is_header_lin
 
 /// The summary cut: at most this many words of the body's first sentence.
 pub const SUMMARY_MAX_WORDS: usize = 12;
+
+/// The reply line a delivered turn ends with. The header keeps its two
+/// facts; this last line names the verb that answers by mail, so a receiver
+/// does not answer in its own pane.
+pub const REPLY_TRAILER_PREFIX: &str = "reply: fno mail reply --to ";
+
+/// The trailing reply line for message `id`.
+pub fn reply_trailer(id: &str) -> String {
+    format!("{REPLY_TRAILER_PREFIX}{id}")
+}
+
+/// `body` without its last line when that line is a reply trailer. Readers
+/// call this before any other body step, so a stored turn reads as the
+/// sender wrote it.
+pub fn strip_reply_trailer(body: &str) -> &str {
+    let trimmed = body.trim_end_matches(['\r', '\n']);
+    let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
+    if last.starts_with(REPLY_TRAILER_PREFIX) {
+        head
+    } else {
+        body
+    }
+}
 
 /// Which spelling a delivered header's sender takes: fno-mail owns the type,
 /// since only fno-mail builds a live turn.
@@ -132,6 +157,7 @@ pub fn render_held_release_at(
         .map(|message| {
             let body = unwrap_held_body(&message.body);
             let (body, existing_header) = strip_leading_header(&body);
+            let body = strip_reply_trailer(&body).to_string();
             // The bus row's sender is the raw session handle; the live header
             // carried the name. Trust that name only when the header's id is
             // this message's id, so a forged body cannot rename its sender.
@@ -177,6 +203,7 @@ pub fn render_held_release_at(
             third.as_deref(),
         ));
         lines.push(item.body.clone());
+        lines.push(reply_trailer(&token(&message.id)));
     }
     // Fold lines trail the whole-rendered unique mail, oldest newest first
     // (the locked held-mail ruling's order), name as the tiebreak. A group
@@ -278,7 +305,7 @@ fn parse_sent_at(value: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
 /// --envelopes` still rewrites the bytes at rest).
 pub fn display_body(body: &str) -> String {
     let (rest, header) = strip_leading_header(body);
-    let rest = strip_body_fence(&rest).to_string();
+    let rest = strip_body_fence(strip_reply_trailer(&rest)).to_string();
     let rest = strip_paired_envelope(&rest);
     match header.as_deref().and_then(header_summary) {
         Some(summary) => strip_display_repeat(&rest, &summary),
