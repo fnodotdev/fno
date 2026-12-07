@@ -452,6 +452,42 @@ fn locked_graduate(
     result
 }
 
+/// Emit `plan_graduated`; the event omits session_id when the doc carries none.
+fn emit_graduate_event(events_path: Option<&Path>, mut data: Value, has_session: bool) {
+    if !has_session {
+        if let Some(obj) = data.as_object_mut() {
+            obj.remove("session_id");
+        }
+    }
+    emit_plan_event(events_path, "plan_graduated", data);
+}
+
+/// The URL count graduate waits for: the doc's `expected_url_count`, else the
+/// declared wave count, else 1.
+fn graduate_expected(fields: &Fields, plan_path: &Path) -> i64 {
+    let expected_raw = match fields.get("expected_url_count") {
+        Some(Fv::Scalar(s)) => s.clone(),
+        // Count waves, not PRs: a multi-wave join-manual plan declares its
+        // ships in the Execution Strategy, so graduate waits for every
+        // wave's URL instead of defaulting to one.
+        _ => match crate::wave::declared_wave_count(plan_path) {
+            Some(count) => count.to_string(),
+            None => "1".to_string(),
+        },
+    };
+    match expected_raw.trim().parse::<i64>() {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!(
+                "warning: expected_url_count={expected_raw:?} is not an integer; \
+                 defaulting to 1. Cross-project plans may graduate early if this \
+                 was set by an earlier writer."
+            );
+            1
+        }
+    }
+}
+
 /// The second slot names why the plan stayed short of `done`; None when it
 /// graduated or was already done.
 fn do_graduate(
@@ -479,7 +515,7 @@ fn do_graduate(
     let _expected_count = plan_expected_url_count(&fields);
     if canonical_status(status.as_deref()) != "in_review" {
         if !dry_run {
-            let mut data = stamp_event_data(
+            let data = stamp_event_data(
                 &target,
                 session_id.as_deref().unwrap_or(""),
                 "idempotent_noop",
@@ -490,13 +526,7 @@ fn do_graduate(
                     status.as_deref().unwrap_or("(unset)")
                 )),
             );
-            // The graduate no-op omits session_id when the doc carries none.
-            if session_id.is_none() {
-                if let Some(obj) = data.as_object_mut() {
-                    obj.remove("session_id");
-                }
-            }
-            emit_plan_event(events_path, "plan_graduated", data);
+            emit_graduate_event(events_path, data, session_id.is_some());
         }
         let why = (canonical_status(status.as_deref()) != "done").then(|| {
             format!(
@@ -507,27 +537,7 @@ fn do_graduate(
         return (OpResult::ok(), why);
     }
 
-    let expected_raw = match fields.get("expected_url_count") {
-        Some(Fv::Scalar(s)) => s.clone(),
-        // Count waves, not PRs: a multi-wave join-manual plan declares its
-        // ships in the Execution Strategy, so graduate waits for every
-        // wave's URL instead of defaulting to one.
-        _ => match crate::wave::declared_wave_count(plan_path) {
-            Some(count) => count.to_string(),
-            None => "1".to_string(),
-        },
-    };
-    let expected: i64 = match expected_raw.trim().parse::<i64>() {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!(
-                "warning: expected_url_count={expected_raw:?} is not an integer; \
-                 defaulting to 1. Cross-project plans may graduate early if this \
-                 was set by an earlier writer."
-            );
-            1
-        }
-    };
+    let expected = graduate_expected(&fields, plan_path);
 
     if (urls.len() as i64) >= expected {
         fields.insert("status", Fv::Scalar("done".to_string()));
@@ -559,12 +569,7 @@ fn do_graduate(
         if let Some(obj) = data.as_object_mut() {
             obj.insert("expected_url_count".into(), Value::Number(expected.into()));
         }
-        if session_id.is_none() {
-            if let Some(obj) = data.as_object_mut() {
-                obj.remove("session_id");
-            }
-        }
-        emit_plan_event(events_path, "plan_graduated", data);
+        emit_graduate_event(events_path, data, session_id.is_some());
         return (OpResult::ok(), None);
     }
     let why = format!("{} URL(s) present; {} required", urls.len(), expected);
@@ -580,12 +585,7 @@ fn do_graduate(
         if let Some(obj) = data.as_object_mut() {
             obj.insert("expected_url_count".into(), Value::Number(expected.into()));
         }
-        if session_id.is_none() {
-            if let Some(obj) = data.as_object_mut() {
-                obj.remove("session_id");
-            }
-        }
-        emit_plan_event(events_path, "plan_graduated", data);
+        emit_graduate_event(events_path, data, session_id.is_some());
     }
 
     (OpResult::ok(), Some(why))
