@@ -183,16 +183,10 @@ use attestation_journal::missing_primary_attestations;
 pub use attestation_journal::unattested_reviewers_scan_text;
 mod args;
 
-/// The `--driver` value the loop code matches on. The retired spelling
-/// `king` still works and warns once on stderr.
+/// The `--driver` value the loop code matches on. A retired spelling still
+/// works and warns once on stderr.
 pub fn canonical_driver(raw: &str) -> String {
-    if raw == "king" {
-        eprintln!(
-            "warning: --driver king is deprecated; use --driver lead instead. The alias will be removed in a future release."
-        );
-        return "lead".to_string();
-    }
-    raw.to_string()
+    crate::spawn::role_migration::warn_retired(raw).unwrap_or_else(|| raw.to_string())
 }
 mod block_reason;
 mod bot_nudge;

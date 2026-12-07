@@ -153,23 +153,22 @@ pub(crate) fn storage_parts(key: &str) -> Vec<String> {
     if parts.first().map(String::as_str) == Some("providers") {
         parts[0] = "accounts".to_string();
     }
-    if parts.first().map(String::as_str) == Some("king") {
-        parts[0] = "lead".to_string();
+    if let Some(current) = parts
+        .first()
+        .and_then(|root| crate::role_migration::current_spelling(root))
+    {
+        parts[0] = current;
     }
     parts
 }
 
-/// A key written with the retired `king.` root still works. Each door that
-/// takes a key from the user calls this once, so the warning prints once
-/// per key and not once per internal lookup.
-pub(crate) fn warn_legacy_root(key: &str) {
+/// A key whose root is a retired spelling still works. Each door that takes
+/// a key from the user calls this once, so the warning prints once per key
+/// and not once per internal lookup.
+pub(crate) fn warn_retired_root(key: &str) {
     let bare = key.strip_prefix("config.").unwrap_or(key);
-    if bare == "king" || bare.starts_with("king.") {
-        eprintln!(
-            "warning: the config key {key} is deprecated; use {} instead. The alias will be removed in a future release.",
-            bare.replacen("king", "lead", 1)
-        );
-    }
+    let root = bare.split('.').next().unwrap_or(bare);
+    crate::role_migration::warn_retired(root);
 }
 
 /// `_resolve_parent_block`: the model that owns the key's leaf and the
@@ -1508,16 +1507,6 @@ pub(crate) fn parse_argv(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_king_key_stores_and_resolves_as_its_lead_key() {
-        assert_eq!(storage_parts("king.enabled"), ["lead", "enabled"]);
-        assert_eq!(
-            resolve_parent_block("king.enabled").map(|(owner, _)| owner),
-            resolve_parent_block("lead.enabled").map(|(owner, _)| owner)
-        );
-        assert!(resolve_parent_block("lead.enabled").is_some());
-    }
 
     #[test]
     fn restore_refuses_metadata_without_a_config_path() {
