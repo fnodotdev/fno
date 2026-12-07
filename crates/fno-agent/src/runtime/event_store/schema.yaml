@@ -17,6 +17,15 @@
 #      both validators agree on the shape.
 #   4. CI parity test (crates/fno-agent/tests/event_validate_parity.rs) runs both validators
 #      against the corpus; both must give the same verdict on every record.
+#   5. Pick a `retention` class (see the `retention:` block near the end) or
+#      take the default; a `source` the type names must be in the envelope
+#      source enum.
+#   6. Regenerate the projections: `python3 scripts/regen-generated-copies.py`
+#      rewrites events_schema.json and its crates/fno twin from this file
+#      without a compile (`--check` compares instead). The store refuses an
+#      append of a type the compiled-in schema lacks ("unknown event type"),
+#      and the refusal surfaces only as a row-lost line on stderr, so a type
+#      added without this step fails every emit in CI.
 #
 # Data keys are OPEN: data.required must be present, data.forbidden is
 #   refused, and an undeclared key validates for every type. Extra keys
@@ -9870,6 +9879,10 @@ limits:
   max_data_bytes: 65536
   data_size_encoding: compact-json-ascii-v1
 
+# Retention classes an entry's `retention:` may name: ephemeral, gate,
+# telemetry, durable (codegen/event_retention.rs rejects any other). An entry
+# with no `retention:` takes `default`. Registering a new event type is the
+# numbered list in the header, ending in scripts/regen-generated-copies.py.
 retention:
   default: durable
   minimum_ephemeral_ttl_hours: 672
