@@ -179,3 +179,32 @@ fn endpoint_for_reads_the_protocol_table_then_the_legacy_flat_pair() {
     let notice = notices.first().expect("a skip notice");
     assert!(notice.contains("which a claude worker cannot use"));
 }
+
+#[test]
+fn a_declared_model_window_sets_the_claude_compact_pair_and_thinking_off() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio64]\n\
+         anthropic = { base_url = \"http://192.168.50.234:6464\" }\n\
+         api_key_env = \"K\"\n\
+         [providers.studio64.models.\"qwen4-35b-a3b-splash\"]\n\
+         context = 262144\ncompact_at = 130000\nthinking = false\n\
+         names = { anthropic = \"qwen4-pinned\" }\n",
+    )
+    .expect("block parses");
+    let route = claude_route_with(
+        Some(&block),
+        Path::new("/nonexistent-fno-cwd"),
+        "studio64",
+        "qwen4-35b-a3b-splash",
+        &RouteCtx::Peer("studio64".into()),
+        &|_: &str| Some("k".to_string()),
+    );
+    let ClaudeRoute::Routed { env, .. } = route else {
+        panic!("a declared server routes");
+    };
+    let get = |k: &str| env.get(k).map(String::as_str);
+    assert_eq!(get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some("262144"));
+    assert_eq!(get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"), Some("50"));
+    assert_eq!(get("MAX_THINKING_TOKENS"), Some("0"));
+    assert_eq!(get("ANTHROPIC_MODEL"), Some("qwen4-pinned"));
+}

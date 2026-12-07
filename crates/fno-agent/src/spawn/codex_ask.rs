@@ -883,6 +883,10 @@ pub fn codex_create(
         1..1,
         super::codex_blank_slate::blank_slate_for_user(harness_args),
     );
+    argv.splice(
+        1..1,
+        super::codex_blank_slate::local_route_tokens(route, harness_args),
+    );
     if let Some(route) = route {
         crate::codex_route::splice_route(&mut argv, route);
     }

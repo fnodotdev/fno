@@ -70,6 +70,7 @@ pub mod occupancy_classify;
 pub mod occupancy_login;
 pub mod omp;
 pub mod opencode_ask;
+pub mod opencode_local;
 pub mod opencode_config;
 pub mod opencode_install;
 pub(crate) mod opencode_pane_grant;

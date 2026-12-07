@@ -156,6 +156,165 @@ pub struct ProviderRecord {
     pub api_key_env: Option<String>,
     pub api_key_file: Option<String>,
     pub tier_models: BTreeMap<TierAlias, String>,
+    /// The server declaration beyond the endpoints: models, harness
+    /// profiles, limits, probe paths, lifecycle hints.
+    pub decl: ServerDecl,
+}
+
+/// What a local inference server declares beside its endpoints. Every field
+/// is optional: a hosted vendor record carries none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerDecl {
+    pub engine: Option<String>,
+    pub models: BTreeMap<String, ModelDecl>,
+    pub harness: BTreeMap<String, HarnessProfile>,
+    pub limits: ServerLimits,
+    /// `health`, `ready`, `status`, `metrics` paths.
+    pub endpoints: BTreeMap<String, String>,
+    pub lifecycle: Lifecycle,
+}
+
+/// One model a server serves: the real window, the compaction point, and the
+/// name each protocol knows it by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelDecl {
+    pub context: Option<u64>,
+    pub compact_at: Option<u64>,
+    pub thinking: Option<bool>,
+    /// protocol (`anthropic`, `openai`) -> the model name that protocol uses.
+    pub names: BTreeMap<String, String>,
+}
+
+impl ModelDecl {
+    /// The claude auto-compact env this model's window implies: the window
+    /// itself, and the percent trigger that lands on `compact_at`.
+    pub fn compact_env(&self) -> Vec<(String, String)> {
+        let Some(context) = self.context.filter(|c| *c > 0) else {
+            return Vec::new();
+        };
+        let mut env = vec![(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            context.to_string(),
+        )];
+        if let Some(at) = self.compact_at {
+            let pct = ((at * 100 + context / 2) / context).clamp(1, 100);
+            env.push((
+                "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+                pct.to_string(),
+            ));
+        }
+        env
+    }
+}
+
+/// A per-harness profile on a server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HarnessProfile {
+    pub permission_mode: Option<String>,
+    pub args: Vec<String>,
+    pub wire_api: Option<String>,
+}
+
+/// What the server can hold against what fno will send it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerLimits {
+    pub max_concurrent: Option<u64>,
+    pub lanes: Option<u64>,
+}
+
+/// How the operator starts the server; fno prints it and never runs it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lifecycle {
+    pub start: Option<String>,
+    pub host: Option<String>,
+}
+
+impl ServerDecl {
+    fn from_table(table: &toml::Table) -> ServerDecl {
+        let sub = |name: &str| table.get(name).and_then(toml::Value::as_table);
+        let uint = |t: &toml::Table, name: &str| {
+            t.get(name)
+                .and_then(toml::Value::as_integer)
+                .and_then(|v| u64::try_from(v).ok())
+        };
+        let strings = |t: &toml::Table| -> BTreeMap<String, String> {
+            t.iter()
+                .filter_map(|(k, v)| {
+                    let v = v.as_str()?.trim();
+                    (!v.is_empty()).then(|| (k.clone(), v.to_string()))
+                })
+                .collect()
+        };
+        let models = sub("models")
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|(id, v)| {
+                        let m = v.as_table()?;
+                        Some((
+                            id.clone(),
+                            ModelDecl {
+                                context: uint(m, "context"),
+                                compact_at: uint(m, "compact_at"),
+                                thinking: m.get("thinking").and_then(toml::Value::as_bool),
+                                names: m
+                                    .get("names")
+                                    .and_then(toml::Value::as_table)
+                                    .map(strings)
+                                    .unwrap_or_default(),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let harness = sub("harness")
+            .map(|profiles| {
+                profiles
+                    .iter()
+                    .filter_map(|(name, v)| {
+                        let h = v.as_table()?;
+                        Some((
+                            name.clone(),
+                            HarnessProfile {
+                                permission_mode: field(h, "permission_mode"),
+                                wire_api: field(h, "wire_api"),
+                                args: h
+                                    .get("args")
+                                    .and_then(toml::Value::as_array)
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|v| v.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let limits = sub("limits")
+            .map(|l| ServerLimits {
+                max_concurrent: uint(l, "max_concurrent"),
+                lanes: uint(l, "lanes"),
+            })
+            .unwrap_or_default();
+        let lifecycle = sub("lifecycle")
+            .map(|l| Lifecycle {
+                start: field(l, "start"),
+                host: field(l, "where"),
+            })
+            .unwrap_or_default();
+        ServerDecl {
+            engine: field(table, "engine"),
+            models,
+            harness,
+            limits,
+            endpoints: sub("endpoints").map(strings).unwrap_or_default(),
+            lifecycle,
+        }
+    }
 }
 
 /// One protocol's endpoint on a record.
@@ -208,6 +367,7 @@ struct RawRecord {
     api_key_file: Option<String>,
     haiku_model: Option<String>,
     tier_models: Option<toml::Table>,
+    decl: ServerDecl,
 }
 
 /// A present, non-empty string field: the merge treats anything else as
@@ -236,6 +396,7 @@ impl From<&toml::Table> for RawRecord {
                 .get("tier_models")
                 .and_then(toml::Value::as_table)
                 .cloned(),
+            decl: ServerDecl::from_table(table),
         }
     }
 }
@@ -254,6 +415,11 @@ impl RawRecord {
             api_key_file: config.api_key_file.or(self.api_key_file),
             haiku_model: config.haiku_model.or(self.haiku_model),
             tier_models: config.tier_models.or(self.tier_models),
+            decl: if config.decl == ServerDecl::default() {
+                self.decl
+            } else {
+                config.decl
+            },
         }
     }
 
@@ -286,6 +452,7 @@ impl RawRecord {
             api_key_env: self.api_key_env,
             api_key_file: self.api_key_file,
             tier_models: tiers,
+            decl: self.decl,
         }
     }
 }
@@ -519,7 +686,7 @@ pub fn resolve_key_with(
 /// stripped; empty when there is none. A bare authority like
 /// `api.anthropic.com/v1` carries no scheme, and urlsplit reads the whole
 /// thing as a path, so give it one first (the Python twin's move).
-fn base_url_host(base_url: &str) -> String {
+pub(crate) fn base_url_host(base_url: &str) -> String {
     let base = base_url.trim();
     if base.is_empty() {
         return String::new();
@@ -650,7 +817,7 @@ fn local_compact_env() -> [(String, String); 2] {
     ]
 }
 
-fn is_local_host(host: &str) -> bool {
+pub(crate) fn is_local_host(host: &str) -> bool {
     let octets: Option<Vec<u8>> = host.split('.').map(|o| o.parse().ok()).collect();
     let private_v4 = matches!(
         octets.as_deref(),
@@ -750,11 +917,21 @@ pub fn claude_route_with(
             )],
         };
     }
-    let mut env = model_pin_env(model);
+    let declared = record.decl.models.get(model);
+    let pinned = declared
+        .and_then(|d| d.names.get("anthropic"))
+        .map_or(model, String::as_str);
+    let mut env = model_pin_env(pinned);
+    let declared_window = declared.map(ModelDecl::compact_env).unwrap_or_default();
     if provider.eq_ignore_ascii_case("zai") {
         env.extend(zai_compact_env());
+    } else if !declared_window.is_empty() {
+        env.extend(declared_window);
     } else if is_local_host(&base_url_host(&base_url)) {
         env.extend(local_compact_env());
+    }
+    if declared.is_some_and(|d| d.thinking == Some(false)) {
+        env.insert("MAX_THINKING_TOKENS".to_string(), "0".to_string());
     }
     env.insert("ANTHROPIC_BASE_URL".to_string(), base_url.clone());
     env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), key);

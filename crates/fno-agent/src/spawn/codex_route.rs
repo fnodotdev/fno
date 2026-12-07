@@ -33,6 +33,9 @@ pub struct CodexRoute {
     pub key_env: String,
     pub config_args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// The endpoint host is on this machine or its LAN, so the worker starts
+    /// without ChatGPT apps (their tool list overflows a local window).
+    pub local: bool,
 }
 
 impl CodexRoute {
@@ -221,7 +224,24 @@ pub fn resolve_codex_route(
             )));
         }
     }
-    let config_args = vec![
+    // The server's own declaration for this model: the name the openai
+    // protocol knows it by, the real window and the compaction point, and
+    // the operator's extra codex args for this server.
+    let declared = record.as_ref().and_then(|r| r.decl.models.get(model));
+    let wire_model = declared
+        .and_then(|d| d.names.get("openai"))
+        .map_or(model, String::as_str);
+    let extra_args = record
+        .as_ref()
+        .and_then(|r| r.decl.harness.get("codex"))
+        .map(|h| h.args.clone())
+        .unwrap_or_default();
+    if wire_model.contains('\'') || wire_model.chars().any(|c| c.is_control()) {
+        return Err(CodexRouteError::Refused(format!(
+            "provider {provider:?} has a declared model name that cannot be embedded in TOML"
+        )));
+    }
+    let mut config_args = vec![
         "-c".to_string(),
         format!(
             "model_providers.{provider}={{ name = '{provider}', base_url = '{base_url}', env_key = '{key_env}', wire_api = '{wire_api}' }}"
@@ -229,8 +249,20 @@ pub fn resolve_codex_route(
         "-c".to_string(),
         format!("model_provider='{provider}'"),
         "-c".to_string(),
-        format!("model='{model}'"),
+        format!("model='{wire_model}'"),
     ];
+    if let Some(context) = declared.and_then(|d| d.context) {
+        config_args.extend(["-c".to_string(), format!("model_context_window={context}")]);
+    }
+    if let Some(at) = declared.and_then(|d| d.compact_at) {
+        config_args.extend([
+            "-c".to_string(),
+            format!("model_auto_compact_token_limit={at}"),
+        ]);
+    }
+    config_args.extend(extra_args);
+    let local =
+        crate::provider_route::is_local_host(&crate::provider_route::base_url_host(&base_url));
     let env = vec![
         (key_env.clone(), key),
         (ROUTE_PROVIDER_ENV.to_string(), provider.to_string()),
@@ -241,6 +273,7 @@ pub fn resolve_codex_route(
         key_env,
         config_args,
         env,
+        local,
     })
 }
 
