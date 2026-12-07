@@ -122,7 +122,7 @@ fn space(root: &Path) -> PathBuf {
 }
 
 /// Arm the scope manifest a promoted lead over epic-y holds. The fixture's
-/// baked `created_at` ages against the `span:96h` default term: four days
+/// baked `created_at` ages against the `span:72h` default term: three days
 /// after the capture date the undeclared default reads Reached and the
 /// declare case refuses, so the copy is stamped to now. Nothing the goldens
 /// see carries the stamp: this suite's outputs print no manifest timestamps.

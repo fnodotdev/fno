@@ -35,7 +35,7 @@ fn event_text(path: &Path) -> String {
 // A lead has no PR, so none of the target conjuncts above apply. These drive
 // the same command with `--driver lead` over a lead manifest and a mocked board.
 
-/// A `created_at` inside every default `span:96h` term, so a fixture that
+/// A `created_at` inside every default `span:72h` term, so a fixture that
 /// declares no term of its own never trips the Stop-hook term gate: these
 /// tests exercise the board/bound machinery downstream of that gate, not the
 /// term itself (`lead_term_gate.rs`-equivalent coverage lives in
