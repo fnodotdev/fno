@@ -146,11 +146,78 @@ fn initiator_handle(node: &Value) -> Option<String> {
     text_field(node, "source_session_id")
 }
 
+/// Whether the registry names this handle: a session id, a short id, a
+/// worker name or an fno id.
+fn handle_known(rows: &[crate::state::RegistryEntry], handle: &str) -> bool {
+    crate::lead_state::find_by_session(rows, handle, None).is_some()
+        || rows.iter().any(|r| {
+            r.name == handle
+                || (!r.short_id.is_empty() && r.short_id == handle)
+                || r.fno_id.as_deref() == Some(handle)
+        })
+}
+
+/// The live lead of the node's own project or epic, as `(session, scope)`.
+/// Only the node-lead rung answers: a climb to the higher-up is the head
+/// lead, the very seat this reroute exists to avoid.
+fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(String, String)> {
+    use crate::owner_ladder::{resolve, Ask, Rung};
+    let owner = resolve(
+        &Ask {
+            node: Some(node_id),
+            from_session: None,
+            start: Rung::NodeLead,
+        },
+        w,
+    );
+    if owner.rung != Rung::NodeLead {
+        return None;
+    }
+    Some((
+        owner.session.filter(|s| !s.trim().is_empty())?,
+        owner.scope?,
+    ))
+}
+
+/// A reply handle the registry does not know routes to the node's lead, and
+/// the envelope says so. Any unreadable step keeps the handle as given.
+fn route_handle(node: &Value, handle: Option<String>) -> (Option<String>, Option<String>) {
+    let Some(h) = handle else {
+        return (None, None);
+    };
+    let Some(node_id) = text_field(node, "id") else {
+        return (Some(h), None);
+    };
+    let home = crate::paths::AgentsHome::from_env();
+    let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
+        return (Some(h), None);
+    };
+    if handle_known(&registry.entries, &h) {
+        return (Some(h), None);
+    }
+    let cwd = text_field(node, "cwd")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let Ok(world) = crate::owner_ladder::world(&home, &cwd) else {
+        return (Some(h), None);
+    };
+    match node_lead_session(&node_id, &world) {
+        Some((session, scope)) => {
+            let note = format!(
+                "route: dispatch handle {h} is not in the registry; routed to the live lead of {scope}"
+            );
+            (Some(session), Some(note))
+        }
+        None => (Some(h), None),
+    }
+}
+
 /// The `<fno_spawn>` envelope header + body. Attributes degrade by omission
 /// when provenance is missing; they are never fabricated.
 fn envelope(node: &Value, tag: &str, details_block: &str, tail_block: &str) -> String {
     let mut attrs: Vec<String> = Vec::new();
-    let handle = initiator_handle(node);
+    let (handle, route_note) = route_handle(node, initiator_handle(node));
     if let Some(h) = &handle {
         attrs.push(format!("from=\"{}\"", attr(h)));
     }
@@ -166,6 +233,9 @@ fn envelope(node: &Value, tag: &str, details_block: &str, tail_block: &str) -> S
     let mut body = vec![format!("<fno_spawn {}>", attrs.join(" "))];
     if let Some(h) = &handle {
         body.push(format!("reply: fno agent mail send {h}"));
+    }
+    if let Some(note) = route_note {
+        body.push(note);
     }
     if let Some(title) = text_field(node, "title") {
         body.push(format!("title: {title}"));
