@@ -589,10 +589,10 @@ pub(crate) fn exec_agents_spawn(
     exec_agents(&["spawn"], args, env, clear_env, 600)
 }
 
-/// Exec `fno agents <verb...> <args>` under a `secs` bound. The one place
+/// Exec `fno agents <subcommand...> <args>` under a `secs` bound. The one place
 /// the dispatch family reaches the front door, so the seam count holds.
 pub(crate) fn exec_agents(
-    verb: &[&str],
+    subcommand: &[&str],
     args: &[String],
     env: &std::collections::BTreeMap<String, String>,
     clear_env: bool,
@@ -601,7 +601,7 @@ pub(crate) fn exec_agents(
     let exe = crate::scrape::fno_bin();
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("agents");
-    cmd.args(verb);
+    cmd.args(subcommand);
     cmd.args(args);
     if clear_env {
         cmd.env_clear();
