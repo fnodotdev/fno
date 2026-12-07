@@ -551,12 +551,21 @@ fn help_quiet(
 
 /// The first question id (`q-` plus hex) a help reason names.
 fn question_id(reason: &str) -> Option<&str> {
-    let at = reason.find("q-")?;
-    let tail = &reason[at..];
-    let end = tail[2..]
-        .find(|c: char| !c.is_ascii_hexdigit())
-        .map_or(tail.len(), |i| i + 2);
-    (end > 2).then(|| &tail[..end])
+    reason.match_indices("q-").find_map(|(at, _)| {
+        if reason[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+        {
+            return None;
+        }
+        let tail = &reason[at..];
+        let hex = tail[2..]
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .count();
+        (hex > 0).then(|| &tail[..2 + hex])
+    })
 }
 
 /// A help naming a question id an earlier help on the node already named:

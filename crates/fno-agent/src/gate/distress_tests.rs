@@ -705,4 +705,5 @@ fn reworded_help_on_a_ruled_question_is_a_repeat() {
     ));
     assert!(!repeats_ruled_question(&prior, "blocked on q-0badf00d"));
     assert!(!repeats_ruled_question(&prior, "blocked, no question id"));
+    assert_eq!(question_id("seq-1 then q-ab12"), Some("q-ab12"));
 }
