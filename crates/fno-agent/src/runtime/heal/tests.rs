@@ -812,3 +812,20 @@ fn abort_fold_leaves_a_conflicted_worktree_as_found() {
     // The other arm: with no merge in progress git refuses, and the helper says so.
     assert!(abort_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT).is_some());
 }
+
+#[test]
+fn a_heal_task_files_against_the_node_the_pr_binds_not_the_branch_name() {
+    let url = "https://github.com/o/r/pull/77";
+    let entries = vec![
+        serde_json::json!({"id": "x-aaaa"}),
+        serde_json::json!({"id": "x-bbbb", "pr_number": 77, "pr_url": url}),
+    ];
+    assert_eq!(
+        bound_node(77, "fix/x-aaaa-thing", url, "", &entries).as_deref(),
+        Some("x-bbbb")
+    );
+    assert_eq!(
+        bound_node(77, "fix/x-bbbb-thing", url, "", &entries).as_deref(),
+        Some("x-bbbb")
+    );
+}
