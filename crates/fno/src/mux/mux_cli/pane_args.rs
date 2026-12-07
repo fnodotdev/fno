@@ -333,7 +333,9 @@ pub fn parse_pane_args(
                     let Some(v) = sargs.get(i + 1) else {
                         return Err(format!("{tok} needs a value"));
                     };
-                    let n = parse_dim_flag(tok, v)?;
+                    let Some(n) = parse_dim(v) else {
+                        return Err(format!("{tok} needs an integer from 1 to 1000, got {v:?}"));
+                    };
                     if tok == "--width" {
                         width = Some(n);
                     } else {
@@ -749,11 +751,6 @@ pub(crate) fn resolve_run_cwd(
 
 fn parse_dim(s: &str) -> Option<u16> {
     s.parse::<u16>().ok().filter(|n| (1..=1000).contains(n))
-}
-
-/// `--width`/`--height`: one dimension, 1..=1000.
-fn parse_dim_flag(flag: &str, v: &str) -> Result<u16, String> {
-    parse_dim(v).ok_or_else(|| format!("{flag} needs an integer from 1 to 1000, got {v:?}"))
 }
 
 /// `--size 144x40`: columns, then rows, each 1..=1000.
