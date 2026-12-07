@@ -1781,14 +1781,26 @@ fn step_machine_tools(rep: &mut Report) {
 /// fno's must-enable rules, written into each harness whose config home
 /// exists. The approve gate means this runs only on an explicit --only.
 fn step_permission_rules(rep: &mut Report) {
-    use crate::must_enable::{install, shipped, target, Harness, Outcome};
-    let list = shipped();
+    use crate::must_enable::{shipped, target, Harness};
+    let targets: Vec<_> = [Harness::Claude, Harness::Codex, Harness::Opencode]
+        .into_iter()
+        .filter_map(|h| target(h).map(|p| (h, p)))
+        .collect();
+    apply_permission_rules(rep, &shipped(), &targets);
+}
+
+fn apply_permission_rules(
+    rep: &mut Report,
+    list: &crate::must_enable::List,
+    targets: &[(crate::must_enable::Harness, PathBuf)],
+) {
+    use crate::must_enable::{install, Harness, Outcome};
     let mut found = false;
-    for h in [Harness::Claude, Harness::Codex, Harness::Opencode] {
-        let Some(path) = target(h) else { continue };
+    for (h, path) in targets {
+        let h = *h;
         found = true;
         let name = h.name();
-        match install(h, &list, &path) {
+        match install(h, list, path) {
             Outcome::Wrote => {
                 rep.done.push(format!(
                     "permission-rules: wrote {name} rules to {}",
