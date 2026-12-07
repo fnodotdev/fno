@@ -140,3 +140,42 @@ fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
     assert!(is_local_host("172.31.0.9") && !is_local_host("172.32.0.9"));
     assert!(!is_local_host("10.0.0.1.evil.example"));
 }
+
+#[test]
+fn endpoint_for_reads_the_protocol_table_then_the_legacy_flat_pair() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio]\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         openai = { base_url = \"http://10.0.0.2:6464/v1\", wire_api = \"chat\" }\n\
+         [providers.legacy]\n\
+         protocol = \"openai\"\n\
+         base_url = \"http://10.0.0.3/v1\"\n",
+    )
+    .expect("block parses");
+    let both = record_from_block(&block, "studio").expect("studio resolves");
+    assert_eq!(
+        both.endpoint_for("openai"),
+        Some(Endpoint {
+            base_url: "http://10.0.0.2:6464/v1".into(),
+            wire_api: Some("chat".into()),
+        })
+    );
+    assert_eq!(
+        both.endpoint_for("anthropic").map(|e| e.base_url),
+        Some("http://10.0.0.2:6464".into())
+    );
+    let legacy = record_from_block(&block, "legacy").expect("legacy resolves");
+    assert!(legacy.endpoint_for("anthropic").is_none());
+    assert_eq!(
+        legacy.endpoint_for("openai").map(|e| e.base_url),
+        Some("http://10.0.0.3/v1".into())
+    );
+    let env = |_: &str| Some("k".to_string());
+    let ctx = RouteCtx::Role("tidy".into());
+    let route = claude_route_with(Some(&block), Path::new("."), "legacy", "m", &ctx, &env);
+    let ClaudeRoute::Skipped { notices } = route else {
+        panic!("a flat openai record must not route claude");
+    };
+    let notice = notices.first().expect("a skip notice");
+    assert!(notice.contains("which a claude worker cannot use"));
+}

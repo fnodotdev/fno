@@ -14,8 +14,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::agents_config::config_table_merged;
-
 /// The env stamp a routed lane writes so a worker can name its own model
 /// provider. Twin of Python's `ROUTE_PROVIDER_ENV` (`model_routing.py`).
 pub const ROUTE_PROVIDER_ENV: &str = "FNO_ROUTE_PROVIDER";
@@ -148,7 +146,7 @@ pub fn resolve_codex_route(
             "provider name {provider:?} is not a safe codex provider id"
         )));
     }
-    let record = config_table_merged(cwd, &["model_routing", "providers", provider]);
+    let record = crate::provider_route::provider_record(cwd, provider);
     let reach = crate::provider_route::reach_endpoint(provider, "openai");
     // A record of any protocol is the consent to bill the vendor; a builtin
     // reach vendor needs none.
@@ -164,44 +162,48 @@ pub fn resolve_codex_route(
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
-    // A provider without a protocol belongs to the claude lane (the claude
-    // default) - unless the reach table states its openai endpoint, which
-    // also serves a record written for the claude lane.
-    let protocol = text(record.as_ref(), "protocol")
-        .unwrap_or_else(|| "anthropic".to_string())
-        .to_lowercase();
+    // A provider that serves no openai endpoint belongs to the claude lane
+    // - unless the reach table states its openai endpoint, which also
+    // serves a record written for the claude lane.
+    let declared = record.as_ref().and_then(|r| r.endpoint_for("openai"));
     let endpoint = reach.map(|(ep, _)| ep);
-    // The key belongs to the vendor, not the protocol: any record's key
-    // fields win.
-    let key_record = record.as_ref();
-    let record = record.as_ref().filter(|_| protocol == "openai");
-    if record.is_none() && endpoint.is_none() {
+    if declared.is_none() && endpoint.is_none() {
+        let protocol = record.as_ref().map_or("anthropic", |r| r.protocol.as_str());
         return Err(CodexRouteError::Unrouted(format!(
             "provider {provider:?} declares protocol {protocol:?}, which belongs to the claude lane"
         )));
     }
-    // The openai record wins per field; the reach endpoint fills the gaps.
-    let field = |rec_name: &str, reach_name: &str| {
-        text(record, rec_name).or_else(|| text(endpoint, reach_name))
-    };
-    let base_url = field("base_url", "base_url").unwrap_or_default();
+    // The declared endpoint wins per field; the reach endpoint fills the gaps.
+    let base_url = declared
+        .as_ref()
+        .map(|e| e.base_url.clone())
+        .or_else(|| text(endpoint, "base_url"))
+        .unwrap_or_default();
     if base_url.is_empty() {
         return Err(CodexRouteError::Refused(format!(
             "provider {provider:?} has no base_url"
         )));
     }
-    let key_field = |rec_name: &str, reach_name: &str| {
-        text(key_record, rec_name).or_else(|| text(endpoint, reach_name))
-    };
-    let key_env =
-        key_field("api_key_env", "key_env").unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
-    let key_file = key_field("api_key_file", "key_file");
+    // The key belongs to the vendor, not the protocol: any record's key
+    // fields win.
+    let key_env = record
+        .as_ref()
+        .and_then(|r| r.api_key_env.clone())
+        .or_else(|| text(endpoint, "key_env"))
+        .unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
+    let key_file = record
+        .as_ref()
+        .and_then(|r| r.api_key_file.clone())
+        .or_else(|| text(endpoint, "key_file"));
     let key = crate::provider_key::resolve_key(&key_env, key_file.as_deref()).ok_or_else(|| {
         CodexRouteError::Refused(format!(
             "provider {provider:?} has no API key under {key_env:?} (env or api_key_file)"
         ))
     })?;
-    let wire_api = field("wire_api", "wire_api").unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
+    let wire_api = declared
+        .and_then(|e| e.wire_api)
+        .or_else(|| text(endpoint, "wire_api"))
+        .unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
     // Every embedded value becomes a TOML literal string (single-quoted, no
     // escapes); a single quote or a control char would break the literal or
     // survive into the argv. Controlled config values we won't try to escape.
