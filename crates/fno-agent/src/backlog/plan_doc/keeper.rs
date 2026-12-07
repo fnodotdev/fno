@@ -36,7 +36,8 @@ fn op_result(exit: i32, message: String) -> Value {
     json!({"exit": exit, "message": message, "warnings": warnings})
 }
 
-/// `{op: "project"|"stamp"|"graduate"|"set_expected"|"waves", ...}`.
+/// `{op: "project"|"stamp"|"graduate"|"graduate_cli"|"set_expected"|"waves", ...}`.
+/// `graduate_cli` is `graduate` that exits 3 naming why when the plan is not done.
 /// `project` reads the graph this keeper owns and rewrites each named node's
 /// linked plan doc; `stamp`/`graduate`/`set_expected` write plan frontmatter
 /// with the same exit codes the Python module returned; `waves` derives an
@@ -131,13 +132,13 @@ pub(crate) fn handle_plan_docs(state: &StoreState, params: &Value) -> Result<Val
             );
             Ok(op_result(result.exit, result.message))
         }
-        "graduate" => {
+        "graduate" | "graduate_cli" => {
             let Some(plan_path) = opt_str(params, "plan_path") else {
                 return Err(StoreError::Invalid(
                     "plan_docs graduate needs plan_path".into(),
                 ));
             };
-            let graduate = if params.get("strict").and_then(Value::as_bool) == Some(true) {
+            let graduate = if op == "graduate_cli" {
                 super::stamp::cmd_graduate_cli
             } else {
                 super::stamp::cmd_graduate
@@ -257,12 +258,11 @@ fn argv_params(params: &Value) -> Result<Value, String> {
     }
     let op = match command {
         "stamp" => "stamp",
-        "graduate" => "graduate",
+        "graduate" => "graduate_cli",
         "set-expected" => "set_expected",
         _ => return Err(format!("error: unknown plan command {command:?}")),
     };
     out.insert("op".into(), Value::from(op));
-    out.insert("strict".into(), Value::Bool(command == "graduate"));
     out.insert("urls".into(), Value::Array(urls));
     Ok(Value::Object(out))
 }
