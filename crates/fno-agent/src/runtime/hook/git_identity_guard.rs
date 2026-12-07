@@ -104,8 +104,7 @@ fn env_assignment(stage: &[String]) -> Option<String> {
 /// is read anywhere after it.
 fn git_override(argv: &[String]) -> Option<String> {
     let mut i = 0;
-    while i < argv.len() {
-        let tok = argv[i].as_str();
+    while let Some(tok) = argv.get(i).map(String::as_str) {
         if let Some(key) = tok.strip_prefix("--config-env=") {
             if identity_key(key) {
                 return Some(format!("git {tok}"));
