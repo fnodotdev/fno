@@ -668,8 +668,7 @@ pub(crate) fn run_slot_probe(mut cmd: Command) -> Option<Run> {
 
 /// The recovery a crashed dispatch-hold check names: the check could not
 /// answer, so it is neither a hold nor a clear.
-const DISPATCH_HOLD_RECOVERY: &str =
-    "fix the cause, then re-run `fno do pr merge` (inspect holds with `fno backlog get <id>`)";
+const DISPATCH_HOLD_RECOVERY: &str = "run `fno doctor --fix` and retry";
 
 /// The dispatch-hold probe in process: the PR's bound nodes (branch name,
 /// closure trailer, graph back-references), each walked up the hold ladder,
