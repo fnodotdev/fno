@@ -102,8 +102,7 @@ fn text(words: &[&str], skip: usize, valued: &[&str]) -> Result<String, Refused>
     let mut out = Vec::new();
     let mut it = words.iter().skip(skip);
     while let Some(w) = it.next() {
-        let current = crate::role_migration::current_spelling(w);
-        if valued.contains(&current.as_deref().unwrap_or(*w)) {
+        if valued.contains(w) {
             it.next();
         } else if !w.starts_with('-') {
             out.push(*w);
