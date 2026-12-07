@@ -429,7 +429,7 @@
      "name": "dispatch",
      "default": {
       "harness": "",
-      "substrate": "",
+      "as": "",
       "command": "",
       "command_registry": {},
       "allowed_commands": [
