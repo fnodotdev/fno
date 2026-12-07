@@ -41,7 +41,7 @@ The gated table: every `sh.fno.*` label an installer in this repo writes. Column
 
 The `<home-suffix>` is the first 8 hex characters of sha256 over your HOME path (`crates/fno-agent/src/spawn/launchd_labels.rs`). Two fno HOMEs on one macOS account derive different labels, so neither install replaces the other's launchd job; the plist file name keeps no suffix because each HOME has its own `~/Library/LaunchAgents` directory. Installers also retire the pre-suffix label (`sh.fno.pr-watcher`, `sh.fno.groom`) when its registered plist points at this HOME.
 
-Below the table: other `sh.fno.*` labels can appear in `launchctl list` that footnote does not install. Today those are `sh.fno.autocontinue`, `sh.fno.board-server` and `sh.fno.sync-backlog`, an operator's own agents, and `fno agent loop control table` lists every label it folds, including them. The `auto_continue` arm's 1800 s heartbeat needs some scheduler that runs `fno backlog advance` with `FNO_CONTROL_PLANE_SCHEDULER` set (`cli/src/fno/control_plane.py`, `scheduler_from_env`). Without one the arm reads `session`.
+Below the table: other `sh.fno.*` labels can appear in `launchctl list` that footnote does not install. Today those are `sh.fno.autocontinue`, `sh.fno.board-server` and `sh.fno.sync-backlog`, an operator's own agents, and `fno agent loop control table` lists every label it folds, including them. The `auto_continue` arm's 1800 s heartbeat needs some scheduler that runs `fno backlog advance` with `FNO_CONTROL_PLANE_SCHEDULER` set (`crates/fno-agent/src/backlog/advance.rs:1782`). Without one the arm reads `session`.
 
 ## Long-running processes
 
