@@ -4553,7 +4553,40 @@ fn late_bind_codex_sessions(
     emitter: &EventEmitter,
     probe: &dyn Fn(u32) -> Option<String>,
 ) -> Result<(), String> {
-    late_bind_codex_sessions_with_transition(home, emitter, probe, &predecessor_reachability)
+    late_bind_codex_sessions_with_transition(
+        home,
+        emitter,
+        probe,
+        &predecessor_reachability,
+        &assign_bound_thread_project,
+    )
+}
+
+/// A pane's codex TUI mints its thread in-process, so the project cannot ride
+/// `thread/start` the way the thread lane's does. The late bind is the first
+/// moment fno holds the thread id: assign the thread to its repo's project
+/// then, fire-and-forget. Detached because the sweep runs on the blocking pool
+/// under a 5s budget, and every failure folds away (`ensure_project_for_cwd`
+/// and `assign_thread_to_project` both fail open).
+fn assign_bound_thread_project(cwd: &str, thread_id: &str) {
+    let cwd = PathBuf::from(cwd);
+    let thread_id = thread_id.to_string();
+    let _ = std::thread::Builder::new()
+        .name("codex-pane-project".into())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                if let Some(project_id) = crate::codex_inject::ensure_project_for_cwd(&cwd).await {
+                    let _ = crate::codex_inject::assign_thread_to_project(&thread_id, &project_id)
+                        .await;
+                }
+            });
+        });
 }
 
 fn late_bind_codex_sessions_with_transition(
@@ -4561,9 +4594,10 @@ fn late_bind_codex_sessions_with_transition(
     emitter: &EventEmitter,
     probe: &dyn Fn(u32) -> Option<String>,
     transition_probe: &dyn Fn(&str) -> Option<bool>,
+    assign_project: &dyn Fn(&str, &str),
 ) -> Result<(), String> {
     let registry = state::load_registry(&home.registry_json()).unwrap_or_default();
-    let candidates: Vec<(String, u32, Option<String>)> = registry
+    let candidates: Vec<(String, u32, Option<String>, String)> = registry
         .entries
         .iter()
         .filter(|e| {
@@ -4572,8 +4606,14 @@ fn late_bind_codex_sessions_with_transition(
                 && e.pid.is_some_and(|p| pid_is_ours(p, e.pid_start_time))
         })
         .filter_map(|e| {
-            e.pid
-                .map(|p| (e.name.clone(), p, e.harness_session_id.clone()))
+            e.pid.map(|p| {
+                (
+                    e.name.clone(),
+                    p,
+                    e.harness_session_id.clone(),
+                    e.cwd.clone(),
+                )
+            })
         })
         .collect();
     // A collision on one candidate must not starve the rest: every candidate
@@ -4583,7 +4623,7 @@ fn late_bind_codex_sessions_with_transition(
     // starving every sibling candidate's bind, forever, since candidates are
     // rescanned in the same registry order on every subsequent sweep.
     let mut first_error: Option<String> = None;
-    for (name, pid, predecessor) in candidates {
+    for (name, pid, predecessor, cwd) in candidates {
         let Some(sid) = probe(pid) else { continue };
         if predecessor.as_deref() == Some(sid.as_str()) {
             continue;
@@ -4648,6 +4688,7 @@ fn late_bind_codex_sessions_with_transition(
             }
         };
         if bound {
+            assign_project(&cwd, &sid);
             let transition = applied_transition.map(|value| {
                 Value::String(
                     match value {

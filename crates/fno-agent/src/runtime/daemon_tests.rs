@@ -736,6 +736,7 @@ fn late_bind_does_not_apply_liveness_sampled_from_a_stale_predecessor() {
             Some("session-b".to_string())
         },
         &|session| (session == "session-a").then_some(false),
+        &|_, _| {},
     )
     .unwrap();
 
@@ -744,6 +745,46 @@ fn late_bind_does_not_apply_liveness_sampled_from_a_stale_predecessor() {
     assert_eq!(
         reg.find("pane-a").unwrap().harness_session_id.as_deref(),
         Some("session-c")
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
+fn late_bind_assigns_the_bound_thread_to_its_project_once() {
+    let home = tmp_home("late-bind-project-assign");
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let me = std::process::id();
+    let Some(my_start) = process_start_time(me) else {
+        return;
+    };
+    state::update_registry(&home.registry_json(), |r| {
+        let mut entry = codex_pane_row("pane-a");
+        entry.pid = Some(me);
+        entry.pid_start_time = Some(my_start);
+        entry.cwd = "/work/repo".into();
+        r.entries.push(entry);
+    })
+    .unwrap();
+
+    let calls = std::cell::RefCell::new(Vec::new());
+    for _ in 0..2 {
+        late_bind_codex_sessions_with_transition(
+            &home,
+            &emitter,
+            &|_| Some("thread-1".to_string()),
+            &|_| None,
+            &|cwd, thread| {
+                calls
+                    .borrow_mut()
+                    .push((cwd.to_string(), thread.to_string()))
+            },
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        *calls.borrow(),
+        vec![("/work/repo".to_string(), "thread-1".to_string())]
     );
     std::fs::remove_dir_all(home.root()).ok();
 }
