@@ -21,6 +21,9 @@ pub(super) enum ModalKey {
     /// (the row menu) answer it; the rest swallow it, exactly as they
     /// swallowed the sequence before it was folded.
     ShiftArrow(crate::tree::Dir),
+    /// Shift-Tab (`ESC [ Z`). The node detail pane walks its link rows back
+    /// with it; every other overlay swallows it, as before it was folded.
+    BackTab,
 }
 /// The ceiling on a partially-read escape sequence, shared by all four folds.
 /// A real CSI is far shorter, so this only ever fires on a pathological stream,
@@ -120,6 +123,11 @@ pub(super) fn fold_modal_keys(esc: &mut Vec<u8>, bytes: &[u8]) -> Vec<ModalKey> 
                     // `ESC[H` is already final; it folds to the feed's
                     // jump-to-top binding.
                     out.push(ModalKey::Byte(b'g'));
+                    esc.clear();
+                    continue;
+                }
+                ([0x1b, b'['], b'Z') => {
+                    out.push(ModalKey::BackTab);
                     esc.clear();
                     continue;
                 }

@@ -2096,7 +2096,7 @@ pub(crate) async fn feed_keys(
             }
             // No split cells here: the folded Shift+arrow is inert, the
             // same swallow the raw sequence got before it was folded.
-            ModalKey::ShiftArrow(_) => {}
+            ModalKey::ShiftArrow(_) | ModalKey::BackTab => {}
             ModalKey::PageUp => {
                 let page = feed_body_rows(view.term.0 as usize).max(1);
                 f.sel = f.sel.saturating_sub(page);
