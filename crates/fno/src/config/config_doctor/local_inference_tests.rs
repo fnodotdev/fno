@@ -37,11 +37,11 @@ fn an_up_server_reads_reachable_and_names_the_protocols_it_answers() {
         _ => answer(404, ""),
     };
     let row = check(&servers[0], &prober);
-    assert_eq!(row["reachable"], json!(true));
-    assert_eq!(row["protocols"], json!(["anthropic"]));
-    assert_eq!(row["auth"], json!("ok"));
-    assert_eq!(row["models"]["missing"], json!([]));
-    assert_eq!(row["concurrency"]["verdict"], json!("ok"));
+    assert!(row.reachable);
+    assert_eq!(row.protocols, ["anthropic"]);
+    assert_eq!(row.auth, "ok");
+    assert!(row.models.missing.is_empty());
+    assert_eq!(row.concurrency.verdict, "ok");
 }
 
 #[test]
@@ -53,6 +53,5 @@ fn a_refusing_host_is_a_row_with_the_start_command_and_exit_zero() {
     assert!(out.contains("nohup ~/splash-lan.sh &"), "{out}");
     let mut json_out = String::new();
     assert_eq!(report(&config(), true, &down, &mut json_out), 0);
-    let doc: Value = serde_json::from_str(&json_out).unwrap();
-    assert_eq!(doc["servers"][0]["reachable"], json!(false));
+    assert!(json_out.contains(r#""reachable":false"#), "{json_out}");
 }

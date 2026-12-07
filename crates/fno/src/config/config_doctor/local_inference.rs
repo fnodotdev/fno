@@ -243,8 +243,67 @@ fn get(prober: Prober, url: String, key: Option<&str>) -> Response {
     })
 }
 
+/// One server's row, as `--json` emits it.
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct Row {
+    pub name: String,
+    pub reachable: bool,
+    pub protocols: Vec<&'static str>,
+    pub auth: String,
+    pub models: ModelsRow,
+    pub window: Vec<WindowRow>,
+    pub concurrency: Concurrency,
+    pub load: Option<Load>,
+    pub local_network: LocalNetwork,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<LifecycleRow>,
+}
+
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Default)]
+pub struct ModelsRow {
+    pub declared: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct WindowRow {
+    pub model: String,
+    pub context: Option<u64>,
+    pub compact_at: Option<u64>,
+    pub ok: bool,
+    pub problems: Vec<String>,
+}
+
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct Concurrency {
+    pub lanes: Option<u64>,
+    pub max_concurrent: Option<u64>,
+    pub verdict: &'static str,
+}
+
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct Load {
+    pub running: Option<f64>,
+    pub waiting: Option<f64>,
+    pub full: bool,
+}
+
+/// The macOS Local Network read needs the launching process, which doctor
+/// cannot ask yet, so the verdict stays `unprobed`.
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct LocalNetwork {
+    pub verdict: &'static str,
+}
+
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct LifecycleRow {
+    pub start: Option<String>,
+    #[serde(rename = "where")]
+    pub host: Option<String>,
+}
+
 /// One server's row.
-pub fn check(server: &Server, prober: Prober) -> Value {
+pub fn check(server: &Server, prober: Prober) -> Row {
     let key = server
         .key_env
         .as_deref()
@@ -259,20 +318,25 @@ pub fn check(server: &Server, prober: Prober) -> Value {
         .url(health)
         .map(|u| get(prober, u, None).status)
         .unwrap_or(0);
-    let reachable = up != 0;
-    let mut row = json!({
-        "name": server.name,
-        "reachable": reachable,
-        "protocols": [],
-        "auth": "unprobed",
-        "models": {"declared": [], "missing": []},
-        "window": [],
-        "concurrency": concurrency(server),
-        "load": Value::Null,
-        "local_network": {"verdict": "unprobed"},
-    });
-    if !reachable {
-        row["lifecycle"] = json!({"start": server.start, "where": server.host});
+    let mut row = Row {
+        name: server.name.clone(),
+        reachable: up != 0,
+        protocols: Vec::new(),
+        auth: "unprobed".to_string(),
+        models: ModelsRow::default(),
+        window: Vec::new(),
+        concurrency: concurrency(server),
+        load: None,
+        local_network: LocalNetwork {
+            verdict: "unprobed",
+        },
+        lifecycle: None,
+    };
+    if !row.reachable {
+        row.lifecycle = Some(LifecycleRow {
+            start: server.start.clone(),
+            host: server.host.clone(),
+        });
         return row;
     }
     // A protocol is spoken when its path answers with anything but 404/405.
@@ -280,7 +344,6 @@ pub fn check(server: &Server, prober: Prober) -> Value {
         r#"{{"model":"{model}","max_tokens":1,"messages":[{{"role":"user","content":"hi"}}]}}"#
     );
     let responses = format!(r#"{{"model":"{model}","max_output_tokens":1,"input":"hi"}}"#);
-    let mut protocols = Vec::new();
     for (name, path, body) in [
         ("anthropic", "/v1/messages", &chat),
         ("openai_chat", "/v1/chat/completions", &chat),
@@ -296,10 +359,9 @@ pub fn check(server: &Server, prober: Prober) -> Value {
         })
         .status;
         if !matches!(status, 0 | 404 | 405) {
-            protocols.push(name);
+            row.protocols.push(name);
         }
     }
-    row["protocols"] = json!(protocols);
     let listing = server
         .url("/v1/models")
         .map(|u| get(prober, u, key.as_deref()))
@@ -307,7 +369,7 @@ pub fn check(server: &Server, prober: Prober) -> Value {
             status: 0,
             body: String::new(),
         });
-    row["auth"] = json!(match listing.status {
+    row.auth = match listing.status {
         200 => "ok".to_string(),
         401 | 403 => format!(
             "rejected: check api_key_env {} and api_key_file {}",
@@ -316,58 +378,68 @@ pub fn check(server: &Server, prober: Prober) -> Value {
         ),
         0 => "unprobed".to_string(),
         other => format!("status {other}"),
-    });
+    };
     let served: Vec<String> = serde_json::from_str::<Listing>(&listing.body)
         .map(|l| l.data.into_iter().map(|m| m.id).collect())
         .unwrap_or_default();
     if listing.status == 200 {
-        let declared: Vec<&String> = server.models.iter().flat_map(|m| &m.3).collect();
-        let missing: Vec<&String> = declared
+        let declared: Vec<String> = server.models.iter().flat_map(|m| m.3.clone()).collect();
+        let missing = declared
             .iter()
-            .copied()
             .filter(|n| !served.contains(n))
+            .cloned()
             .collect();
-        row["models"] = json!({"declared": declared, "missing": missing});
+        row.models = ModelsRow { declared, missing };
     }
-    row["window"] = json!(server
+    row.window = server
         .models
         .iter()
         .map(|(id, context, compact_at, _)| {
             let mut problems = Vec::new();
             if let Some(c) = context {
                 if CLAUDE_FIRST_PROMPT >= *c {
-                    problems.push(format!("claude's first prompt ({CLAUDE_FIRST_PROMPT}) does not fit context {c}"));
+                    problems.push(format!(
+                        "claude's first prompt ({CLAUDE_FIRST_PROMPT}) does not fit context {c}"
+                    ));
                 }
                 if compact_at.is_some_and(|a| a >= *c) {
                     problems.push(format!("compact_at must be under context {c}"));
                 }
             }
-            json!({"model": id, "context": context, "compact_at": compact_at, "ok": problems.is_empty(), "problems": problems})
-        })
-        .collect::<Vec<_>>());
-    if let Some(path) = server.metrics.as_deref() {
-        if let Some(url) = server.url(path) {
-            let metrics = get(prober, url, None);
-            if metrics.status == 200 {
-                row["load"] = load(&metrics.body);
+            WindowRow {
+                model: id.clone(),
+                context: *context,
+                compact_at: *compact_at,
+                ok: problems.is_empty(),
+                problems,
             }
+        })
+        .collect();
+    if let Some(url) = server.metrics.as_deref().and_then(|p| server.url(p)) {
+        let metrics = get(prober, url, None);
+        if metrics.status == 200 {
+            row.load = Some(load(&metrics.body));
         }
     }
     row
 }
 
-fn concurrency(server: &Server) -> Value {
+fn concurrency(server: &Server) -> Concurrency {
     let verdict = match (server.lanes, server.max_concurrent) {
         (Some(l), Some(m)) if l > m => "over: lanes exceed server slots",
         (Some(l), Some(m)) if l == m => "warn: lanes equal server slots",
         (Some(_), Some(_)) => "ok",
         _ => "unset",
     };
-    json!({"lanes": server.lanes, "max_concurrent": server.max_concurrent, "verdict": verdict})
+    Concurrency {
+        lanes: server.lanes,
+        max_concurrent: server.max_concurrent,
+        verdict,
+    }
 }
 
 /// Running and waiting counts from a Prometheus body, by engine metric name.
-fn load(body: &str) -> Value {
+fn load(body: &str) -> Load {
     let read = |names: &[&str]| {
         body.lines().find_map(|line| {
             let (name, value) = line.split_once(' ')?;
@@ -379,7 +451,11 @@ fn load(body: &str) -> Value {
     };
     let running = read(&["splash_frontend_active", "infernix_requests_running"]);
     let waiting = read(&["splash_frontend_waiting", "infernix_requests_waiting"]);
-    json!({"running": running, "waiting": waiting, "full": waiting.is_some_and(|w| w > 0.0)})
+    Load {
+        running,
+        waiting,
+        full: waiting.is_some_and(|w| w > 0.0),
+    }
 }
 
 /// The `--local` door: print the report, exit 0.
@@ -388,7 +464,7 @@ pub fn run(config: &Value, json_out: bool, out: &mut String) -> i32 {
 }
 
 fn report(config: &Value, json_out: bool, prober: Prober, out: &mut String) -> i32 {
-    let rows: Vec<Value> = servers_from_config(config)
+    let rows: Vec<Row> = servers_from_config(config)
         .iter()
         .map(|s| check(s, prober))
         .collect();
@@ -401,32 +477,27 @@ fn report(config: &Value, json_out: bool, prober: Prober, out: &mut String) -> i
         out.push_str("no local inference server declared under model_routing.providers\n");
     }
     for row in &rows {
-        let name = row["name"].as_str().unwrap_or_default();
-        if row["reachable"] == json!(true) {
+        let name = &row.name;
+        if row.reachable {
             out.push_str(&format!(
-                "{name}: reachable; protocols {}; auth {}; concurrency {}\n",
-                row["protocols"], row["auth"], row["concurrency"]["verdict"]
+                "{name}: reachable; protocols {:?}; auth {}; concurrency {}\n",
+                row.protocols, row.auth, row.concurrency.verdict
             ));
-            if row["load"]["full"] == json!(true) {
+            if row.load.as_ref().is_some_and(|l| l.full) {
                 out.push_str(&format!("{name}: full (requests waiting)\n"));
             }
-            for w in row["window"].as_array().into_iter().flatten() {
-                for p in w["problems"].as_array().into_iter().flatten() {
-                    out.push_str(&format!(
-                        "{name}: window: {}\n",
-                        p.as_str().unwrap_or_default()
-                    ));
-                }
+            for p in row.window.iter().flat_map(|w| &w.problems) {
+                out.push_str(&format!("{name}: window: {p}\n"));
             }
         } else {
             out.push_str(&format!("{name}: reachable: false\n"));
-            if let Some(start) = row["lifecycle"]["start"].as_str() {
-                out.push_str(&format!(
-                    "{name}: declared lifecycle.start (run it on {}): {start}\n",
-                    row["lifecycle"]["where"]
-                        .as_str()
-                        .unwrap_or("the server host")
-                ));
+            if let Some(life) = &row.lifecycle {
+                if let Some(start) = &life.start {
+                    out.push_str(&format!(
+                        "{name}: declared lifecycle.start (run it on {}): {start}\n",
+                        life.host.as_deref().unwrap_or("the server host")
+                    ));
+                }
             }
         }
     }
