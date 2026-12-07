@@ -163,26 +163,44 @@ pub struct ProviderRecord {
 
 /// What a local inference server declares beside its endpoints. Every field
 /// is optional: a hosted vendor record carries none of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ServerDecl {
+    #[serde(default)]
     pub engine: Option<String>,
+    #[serde(default)]
     pub models: BTreeMap<String, ModelDecl>,
-    pub harness: BTreeMap<String, HarnessProfile>,
+    #[serde(default)]
+    pub harness: HarnessProfiles,
+    #[serde(default)]
     pub limits: ServerLimits,
-    /// `health`, `ready`, `status`, `metrics` paths.
-    pub endpoints: BTreeMap<String, String>,
+    /// The `health`, `ready`, `status` and `metrics` paths.
+    #[serde(default)]
+    pub endpoints: ProbePaths,
+    #[serde(default)]
     pub lifecycle: Lifecycle,
 }
 
 /// One model a server serves: the real window, the compaction point, and the
 /// name each protocol knows it by.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ModelDecl {
+    #[serde(default)]
     pub context: Option<u64>,
+    #[serde(default)]
     pub compact_at: Option<u64>,
+    #[serde(default)]
     pub thinking: Option<bool>,
-    /// protocol (`anthropic`, `openai`) -> the model name that protocol uses.
-    pub names: BTreeMap<String, String>,
+    #[serde(default)]
+    pub names: ModelNames,
+}
+
+/// The model name each protocol uses for one declared model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ModelNames {
+    #[serde(default)]
+    pub anthropic: Option<String>,
+    #[serde(default)]
+    pub openai: Option<String>,
 }
 
 impl ModelDecl {
@@ -207,113 +225,65 @@ impl ModelDecl {
     }
 }
 
-/// A per-harness profile on a server.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The per-harness profiles on a server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct HarnessProfiles {
+    #[serde(default)]
+    pub claude: HarnessProfile,
+    #[serde(default)]
+    pub codex: HarnessProfile,
+    #[serde(default)]
+    pub opencode: HarnessProfile,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct HarnessProfile {
+    #[serde(default)]
     pub permission_mode: Option<String>,
+    #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
     pub wire_api: Option<String>,
 }
 
 /// What the server can hold against what fno will send it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ServerLimits {
+    #[serde(default)]
     pub max_concurrent: Option<u64>,
+    #[serde(default)]
     pub lanes: Option<u64>,
 }
 
+/// The probe paths a server answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ProbePaths {
+    #[serde(default)]
+    pub health: Option<String>,
+    #[serde(default)]
+    pub ready: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub metrics: Option<String>,
+}
+
 /// How the operator starts the server; fno prints it and never runs it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct Lifecycle {
+    #[serde(default)]
     pub start: Option<String>,
+    #[serde(default, rename = "where")]
     pub host: Option<String>,
 }
 
 impl ServerDecl {
+    /// A record whose declaration fields have the wrong types reads as no
+    /// declaration: the endpoints still route.
     fn from_table(table: &toml::Table) -> ServerDecl {
-        let sub = |name: &str| table.get(name).and_then(toml::Value::as_table);
-        let uint = |t: &toml::Table, name: &str| {
-            t.get(name)
-                .and_then(toml::Value::as_integer)
-                .and_then(|v| u64::try_from(v).ok())
-        };
-        let strings = |t: &toml::Table| -> BTreeMap<String, String> {
-            t.iter()
-                .filter_map(|(k, v)| {
-                    let v = v.as_str()?.trim();
-                    (!v.is_empty()).then(|| (k.clone(), v.to_string()))
-                })
-                .collect()
-        };
-        let models = sub("models")
-            .map(|models| {
-                models
-                    .iter()
-                    .filter_map(|(id, v)| {
-                        let m = v.as_table()?;
-                        Some((
-                            id.clone(),
-                            ModelDecl {
-                                context: uint(m, "context"),
-                                compact_at: uint(m, "compact_at"),
-                                thinking: m.get("thinking").and_then(toml::Value::as_bool),
-                                names: m
-                                    .get("names")
-                                    .and_then(toml::Value::as_table)
-                                    .map(strings)
-                                    .unwrap_or_default(),
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let harness = sub("harness")
-            .map(|profiles| {
-                profiles
-                    .iter()
-                    .filter_map(|(name, v)| {
-                        let h = v.as_table()?;
-                        Some((
-                            name.clone(),
-                            HarnessProfile {
-                                permission_mode: field(h, "permission_mode"),
-                                wire_api: field(h, "wire_api"),
-                                args: h
-                                    .get("args")
-                                    .and_then(toml::Value::as_array)
-                                    .map(|a| {
-                                        a.iter()
-                                            .filter_map(|v| v.as_str().map(str::to_string))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default(),
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let limits = sub("limits")
-            .map(|l| ServerLimits {
-                max_concurrent: uint(l, "max_concurrent"),
-                lanes: uint(l, "lanes"),
-            })
-            .unwrap_or_default();
-        let lifecycle = sub("lifecycle")
-            .map(|l| Lifecycle {
-                start: field(l, "start"),
-                host: field(l, "where"),
-            })
-            .unwrap_or_default();
-        ServerDecl {
-            engine: field(table, "engine"),
-            models,
-            harness,
-            limits,
-            endpoints: sub("endpoints").map(strings).unwrap_or_default(),
-            lifecycle,
-        }
+        toml::Value::Table(table.clone())
+            .try_into()
+            .unwrap_or_default()
     }
 }
 
@@ -919,8 +889,8 @@ pub fn claude_route_with(
     }
     let declared = record.decl.models.get(model);
     let pinned = declared
-        .and_then(|d| d.names.get("anthropic"))
-        .map_or(model, String::as_str);
+        .and_then(|d| d.names.anthropic.as_deref())
+        .unwrap_or(model);
     let mut env = model_pin_env(pinned);
     let declared_window = declared.map(ModelDecl::compact_env).unwrap_or_default();
     if provider.eq_ignore_ascii_case("zai") {

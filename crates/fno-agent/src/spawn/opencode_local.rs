@@ -116,8 +116,9 @@ pub fn resolve(
     let wire = record
         .decl
         .harness
-        .get("opencode")
-        .and_then(|h| h.wire_api.clone())
+        .opencode
+        .wire_api
+        .clone()
         .unwrap_or_else(|| "chat".to_string());
     let key_env = record
         .api_key_env
@@ -154,8 +155,8 @@ fn provider_document(
     declared: Option<&ModelDecl>,
 ) -> serde_json::Value {
     let name = declared
-        .and_then(|d| d.names.get("openai"))
-        .map_or(model_id, String::as_str);
+        .and_then(|d| d.names.openai.as_deref())
+        .unwrap_or(model_id);
     let mut entry = serde_json::json!({ "name": name });
     if let Some(context) = declared.and_then(|d| d.context) {
         entry["limit"] = serde_json::json!({ "context": context, "output": OUTPUT_LIMIT });

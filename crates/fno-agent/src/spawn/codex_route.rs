@@ -229,12 +229,11 @@ pub fn resolve_codex_route(
     // the operator's extra codex args for this server.
     let declared = record.as_ref().and_then(|r| r.decl.models.get(model));
     let wire_model = declared
-        .and_then(|d| d.names.get("openai"))
-        .map_or(model, String::as_str);
+        .and_then(|d| d.names.openai.as_deref())
+        .unwrap_or(model);
     let extra_args = record
         .as_ref()
-        .and_then(|r| r.decl.harness.get("codex"))
-        .map(|h| h.args.clone())
+        .map(|r| r.decl.harness.codex.args.clone())
         .unwrap_or_default();
     if wire_model.contains('\'') || wire_model.chars().any(|c| c.is_control()) {
         return Err(CodexRouteError::Refused(format!(

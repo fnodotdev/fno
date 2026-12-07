@@ -37,7 +37,9 @@ pub struct Server {
     openai: Option<String>,
     key_env: Option<String>,
     key_file: Option<String>,
-    paths: BTreeMap<String, String>,
+    health: Option<String>,
+    metrics: Option<String>,
+    declares_paths: bool,
     start: Option<String>,
     host: Option<String>,
     lanes: Option<u64>,
@@ -48,6 +50,12 @@ pub struct Server {
 #[derive(serde::Deserialize, Default)]
 struct Endpoint {
     base_url: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default, Clone)]
+struct Probes {
+    health: Option<String>,
+    metrics: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -78,7 +86,7 @@ struct Record {
     openai: Option<Endpoint>,
     api_key_env: Option<String>,
     api_key_file: Option<String>,
-    endpoints: Option<BTreeMap<String, String>>,
+    endpoints: Option<Probes>,
     #[serde(default)]
     limits: Limits,
     #[serde(default)]
@@ -167,12 +175,13 @@ pub fn servers_from_config(config: &Value) -> Vec<Server> {
             endpoint(&rec.anthropic, "anthropic"),
             endpoint(&rec.openai, "openai"),
         );
-        let paths = rec.endpoints.clone().unwrap_or_default();
+        let declares_paths = rec.endpoints.is_some();
+        let probes = rec.endpoints.clone().unwrap_or_default();
         let lan = [&anthropic, &openai]
             .iter()
             .filter_map(|u| u.as_deref())
             .any(|u| is_lan(&host_of(u)));
-        if !(lan || (!paths.is_empty() && (anthropic.is_some() || openai.is_some()))) {
+        if !(lan || (declares_paths && (anthropic.is_some() || openai.is_some()))) {
             continue;
         }
         let explicit = config
@@ -201,7 +210,9 @@ pub fn servers_from_config(config: &Value) -> Vec<Server> {
             openai,
             key_env: clean(rec.api_key_env),
             key_file: clean(rec.api_key_file),
-            paths,
+            health: clean(probes.health),
+            metrics: clean(probes.metrics),
+            declares_paths,
             start: clean(rec.lifecycle.start),
             host: clean(rec.lifecycle.host),
             lanes: explicit.or(rec.limits.lanes),
@@ -243,7 +254,7 @@ pub fn check(server: &Server, prober: Prober) -> Value {
         .first()
         .and_then(|m| m.3.first().cloned())
         .unwrap_or_else(|| "probe".to_string());
-    let health = server.paths.get("health").map_or("/", String::as_str);
+    let health = server.health.as_deref().unwrap_or("/");
     let up = server
         .url(health)
         .map(|u| get(prober, u, None).status)
@@ -334,7 +345,7 @@ pub fn check(server: &Server, prober: Prober) -> Value {
             json!({"model": id, "context": context, "compact_at": compact_at, "ok": problems.is_empty(), "problems": problems})
         })
         .collect::<Vec<_>>());
-    if let Some(path) = server.paths.get("metrics") {
+    if let Some(path) = server.metrics.as_deref() {
         if let Some(url) = server.url(path) {
             let metrics = get(prober, url, None);
             if metrics.status == 200 {
