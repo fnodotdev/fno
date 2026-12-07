@@ -61,7 +61,7 @@ pub(super) fn late_bind_codex_sessions(
 fn assign_bound_thread_project(cwd: &str, thread_id: &str) {
     let cwd = PathBuf::from(cwd);
     let thread_id = thread_id.to_string();
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("codex-pane-project".into())
         .spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -76,7 +76,8 @@ fn assign_bound_thread_project(cwd: &str, thread_id: &str) {
                         .await;
                 }
             });
-        });
+        })
+        .ok();
 }
 
 pub(super) fn late_bind_codex_sessions_with_transition(
