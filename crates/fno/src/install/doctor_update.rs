@@ -289,12 +289,16 @@ fn run_cargo_install(source: &Path, args: &[String]) -> i32 {
 #[cfg(unix)]
 fn run_cargo_bounded(cmd: &mut Command) -> i32 {
     use crate::install::bounded_install::{
-        lock_holder_report, run_group_bounded, CARGO_INSTALL_BOUND,
+        lock_holder_report, run_group_bounded, Ended, CARGO_INSTALL_BOUND,
     };
     match run_group_bounded(cmd, CARGO_INSTALL_BOUND) {
         Ok(ended) => {
             for line in lock_holder_report(&ended) {
                 eprintln!("fno doctor update: {line}");
+            }
+            // Told to stop: the update ends here, not at its next step.
+            if let Ended::Interrupted(sig) = ended {
+                std::process::exit(128 + sig);
             }
             ended.code()
         }

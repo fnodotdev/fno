@@ -8,7 +8,7 @@
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 /// A cold build of the workspace on a busy fleet host stays well inside this.
@@ -17,24 +17,26 @@ pub(crate) const CARGO_INSTALL_BOUND: Duration = Duration::from_secs(90 * 60);
 /// Exit code reported when the bound passed or a signal stopped the wait.
 const KILLED_CODE: i32 = 1;
 
-static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// The stop signal that reached this process, 0 for none.
+static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn request_stop(_sig: libc::c_int) {
-    STOP_REQUESTED.store(true, Ordering::SeqCst);
+extern "C" fn request_stop(sig: libc::c_int) {
+    STOP_SIGNAL.store(sig, Ordering::SeqCst);
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
     Exited(i32),
     TimedOut,
-    Interrupted,
+    /// This process was told to stop; carries the signal number.
+    Interrupted(i32),
 }
 
 impl Ended {
     pub(crate) fn code(&self) -> i32 {
         match self {
             Ended::Exited(code) => *code,
-            Ended::TimedOut | Ended::Interrupted => KILLED_CODE,
+            Ended::TimedOut | Ended::Interrupted(_) => KILLED_CODE,
         }
     }
 }
@@ -44,7 +46,7 @@ impl Ended {
 pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::io::Result<Ended> {
     command.process_group(0);
     let mut child = crate::process_admission::std_spawn(command)?;
-    STOP_REQUESTED.store(false, Ordering::SeqCst);
+    STOP_SIGNAL.store(0, Ordering::SeqCst);
     let handler = request_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
     let signals = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
     // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
@@ -56,7 +58,9 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(Ended::Exited(status.code().unwrap_or(KILLED_CODE))),
-            Ok(None) if STOP_REQUESTED.load(Ordering::SeqCst) => break Ok(Ended::Interrupted),
+            Ok(None) if STOP_SIGNAL.load(Ordering::SeqCst) != 0 => {
+                break Ok(Ended::Interrupted(STOP_SIGNAL.load(Ordering::SeqCst)))
+            }
             Ok(None) if Instant::now() >= deadline => break Ok(Ended::TimedOut),
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => break Err(e),
@@ -115,7 +119,9 @@ pub(crate) fn lock_holder_report(ended: &Ended) -> Vec<String> {
             "cargo install passed its {} minute bound and was killed",
             CARGO_INSTALL_BOUND.as_secs() / 60
         ),
-        Ended::Interrupted => "cargo install was killed: fno doctor update was told to stop".into(),
+        Ended::Interrupted(_) => {
+            "cargo install was killed: fno doctor update was told to stop".into()
+        }
         Ended::Exited(_) => return Vec::new(),
     };
     let holders = cargo_lock_holders();
