@@ -42,6 +42,10 @@ agent_freeze = false
 # Shared compile cache: while true and sccache is installed, the rustc wrapper compiles through sccache, so a fresh worktree reuses the dependency compiles of other worktrees. The project file settles it over the global one. SCCACHE_DISABLE=1 wins over it.
 sccache = false
 
+[experimental]
+# Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.
+pane_share = false
+
 [paths]
 # One JSONL row per finished session across every repo: run history and cost. Move it to keep history on another disk.
 # ledger_json = <unset>   # optional; no default

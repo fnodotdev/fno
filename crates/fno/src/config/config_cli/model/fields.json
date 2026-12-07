@@ -33,6 +33,12 @@
      }
     },
     {
+     "name": "experimental",
+     "default": {
+      "pane_share": false
+     }
+    },
+    {
      "name": "paths",
      "default": {
       "ledger_json": null,
@@ -862,6 +868,15 @@
     },
     {
      "name": "sccache",
+     "default": false
+    }
+   ]
+  },
+  "ExperimentalBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "pane_share",
      "default": false
     }
    ]
@@ -3792,6 +3807,7 @@
   "batch.max_loc",
   "build.agent_freeze",
   "build.sccache",
+  "experimental.pane_share",
   "post_merge.parking_lot_path",
   "post_merge.maintainer_marker",
   "post_merge.enabled",
