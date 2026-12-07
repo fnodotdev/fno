@@ -1167,10 +1167,13 @@ fn vendor_maps(
     serde_json::Map<String, Value>,
     serde_json::Map<String, Value>,
     serde_json::Map<String, Value>,
+    serde_json::Map<String, Value>,
 ) {
     let vp: de::SlotPayload = parse(payload);
-    let explicit =
-        vp.vendor_caps.is_some() || vp.vendor_counts.is_some() || vp.vendor_count_errors.is_some();
+    let explicit = vp.vendor_caps.is_some()
+        || vp.vendor_counts.is_some()
+        || vp.vendor_count_errors.is_some()
+        || vp.server_states.is_some();
     let gathered = (!explicit).then(|| {
         let registry = crate::paths::AgentsHome::from_env_opt().map(|home| home.registry_json());
         crate::spawn_gate_lanes::vendor_lane_readings(&slot_cwd(), registry.as_deref())
@@ -1187,6 +1190,7 @@ fn vendor_maps(
         read("vendor_counts"),
         read("vendor_count_errors"),
         read("vendor_caps"),
+        read("server_states"),
     )
 }
 
@@ -1576,7 +1580,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
         names
     };
 
-    let (vendor_counts, vendor_count_errors, vendor_caps) = vendor_maps(payload);
+    let (vendor_counts, vendor_count_errors, vendor_caps, server_states) = vendor_maps(payload);
 
     let mut demoted: Vec<(usize, String, String, String, String)> = Vec::new();
     let mut identity_skips: Vec<String> = Vec::new();
@@ -1720,6 +1724,19 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                         )));
                         return none(chain);
                     }
+                }
+            }
+        }
+        if let Some(vendor_name) = vendor.as_deref() {
+            if let Some(state) = server_states.get(vendor_name) {
+                let label = lane_label(rung, row_name);
+                match crate::spawn::server_probe::walk_verdict(state, &label, vendor_name) {
+                    crate::spawn::server_probe::Verdict::Skip(line) => {
+                        chain.push(json!(line));
+                        continue;
+                    }
+                    crate::spawn::server_probe::Verdict::Note(line) => chain.push(json!(line)),
+                    crate::spawn::server_probe::Verdict::Clear => {}
                 }
             }
         }

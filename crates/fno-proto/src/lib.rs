@@ -28,6 +28,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The queue-load parser doctor and the spawn lane walk share.
+pub mod server_load;
+
 /// The inline slot-lane vocabulary and the one check spawn and `config set` share.
 pub mod slot_lane;
 

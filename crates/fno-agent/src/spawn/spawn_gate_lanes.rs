@@ -162,7 +162,7 @@ pub(crate) fn vendor_lane_readings(config_cwd: &Path, registry_path: Option<&Pat
             Some("fno registry home unavailable".to_string()),
         ),
     };
-    vendor_lane_readings_from_caps(&caps, |provider| {
+    let mut readings = vendor_lane_readings_from_caps(&caps, |provider| {
         let Some(path) = registry_path else {
             return Err("fno registry home unavailable".to_string());
         };
@@ -178,7 +178,16 @@ pub(crate) fn vendor_lane_readings(config_cwd: &Path, registry_path: Option<&Pat
             &mut warnings,
         )
         .map(|reading| reading.count)
-    })
+    });
+    let states = crate::spawn::server_probe::server_states(
+        config_cwd,
+        caps.keys().map(String::as_str),
+        &crate::spawn::server_probe::curl_reply,
+    );
+    if let Some(map) = readings.as_object_mut() {
+        map.insert("server_states".into(), Value::Object(states));
+    }
+    readings
 }
 
 fn vendor_lane_readings_from_caps(

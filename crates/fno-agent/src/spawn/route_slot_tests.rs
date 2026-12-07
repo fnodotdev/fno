@@ -1221,3 +1221,42 @@ fn no_refresh_flag_means_no_probe() {
     assert_eq!(out["status"], "pick");
     assert!(marker.exists(), "the stub never ran under the flag");
 }
+
+/// A full server is skipped with a notice and the walk takes the next lane; a
+/// server whose load read failed keeps its lane and the notice names why.
+#[test]
+fn walk_skips_a_full_server_and_keeps_one_whose_load_is_unread() {
+    let full = resolve_slot_payload(&payload(json!({
+        "server_states": {"zai": {"state": "full", "waiting": 2.0}},
+    })));
+    assert_eq!(
+        full.pointer("/status").and_then(Value::as_str),
+        Some("pick")
+    );
+    assert_eq!(
+        full.pointer("/candidate/lane").and_then(Value::as_str),
+        Some("sonnet-x")
+    );
+    assert!(
+        chain_of(&full)
+            .iter()
+            .any(|l| l.starts_with("slot skip") && l.contains("server zai is full")),
+        "chain: {:?}",
+        chain_of(&full)
+    );
+
+    let unread = resolve_slot_payload(&payload(json!({
+        "server_states": {"zai": {"state": "load_unread", "reason": "metrics endpoint timed out after 1s"}},
+    })));
+    assert_eq!(
+        unread.pointer("/candidate/lane").and_then(Value::as_str),
+        Some("flash-x")
+    );
+    assert!(
+        chain_of(&unread)
+            .iter()
+            .any(|l| l.contains("timed out after 1s") && l.contains("lane cap alone")),
+        "chain: {:?}",
+        chain_of(&unread)
+    );
+}

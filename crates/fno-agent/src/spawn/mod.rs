@@ -104,6 +104,7 @@ pub mod runbook;
 pub mod sandbox_launch;
 pub mod sandbox_probe;
 pub mod self_identity;
+pub(crate) mod server_probe;
 pub(crate) mod session_origin;
 pub mod session_role;
 pub mod spawn_admission;

@@ -281,12 +281,7 @@ pub struct Concurrency {
     pub verdict: &'static str,
 }
 
-#[derive(serde::Serialize, Debug, Clone, PartialEq)]
-pub struct Load {
-    pub running: Option<f64>,
-    pub waiting: Option<f64>,
-    pub full: bool,
-}
+pub use fno_proto::server_load::Load;
 
 /// The macOS Local Network read needs the launching process, which doctor
 /// cannot ask yet, so the verdict stays `unprobed`.
@@ -368,7 +363,7 @@ pub fn check(server: &Server, prober: Prober) -> Row {
     if let Some(url) = server.metrics.as_deref().and_then(|p| server.url(p)) {
         let metrics = get(prober, url, None);
         if metrics.status == 200 {
-            row.load = Some(load(&metrics.body));
+            row.load = Some(fno_proto::server_load::parse_load(&metrics.body));
         }
     }
     row
@@ -446,26 +441,6 @@ fn concurrency(server: &Server) -> Concurrency {
         lanes: server.lanes,
         max_concurrent: server.max_concurrent,
         verdict,
-    }
-}
-
-/// Running and waiting counts from a Prometheus body, by engine metric name.
-fn load(body: &str) -> Load {
-    let read = |names: &[&str]| {
-        body.lines().find_map(|line| {
-            let (name, value) = line.split_once(' ')?;
-            names
-                .contains(&name)
-                .then(|| value.trim().parse::<f64>().ok())
-                .flatten()
-        })
-    };
-    let running = read(&["splash_frontend_active", "infernix_requests_running"]);
-    let waiting = read(&["splash_frontend_waiting", "infernix_requests_waiting"]);
-    Load {
-        running,
-        waiting,
-        full: waiting.is_some_and(|w| w > 0.0),
     }
 }
 
