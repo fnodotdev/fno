@@ -588,10 +588,18 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
             ]
             .map(str::to_string);
             let (code, stdout, _) = crate::burn_watch::run_command(&argv, "");
-            crate::mail_inject::mail_send_accepted(code, &stdout)
-                || crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
+            lead_notice_sent(code, &stdout)
         },
     )
+}
+
+/// A lead notice counts as sent when it reached the lead or a durable copy
+/// is queued for drain. A queued send exits nonzero and its receipt is not
+/// the last stdout line, so the verdict reads the whole stdout.
+fn lead_notice_sent(code: i32, stdout: &str) -> bool {
+    crate::mail_inject::mail_send_accepted(code, stdout)
+        || crate::mail_inject::mail_send_receipt(stdout).contains("durable")
+        || crate::mail_inject::mail_send_queued_for_drain(stdout)
 }
 
 pub fn run_dry_run(args: &[String], home: &AgentsHome) -> i32 {
