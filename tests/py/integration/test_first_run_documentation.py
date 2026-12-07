@@ -45,7 +45,7 @@ CONFIG_PROMISES = {
     "config.target.defaults.max_iterations": "40",
     "config.obsidian.enabled": "false",
     "config.project.vision": "none",
-    "config.backlog.id_prefix": "none",
+    "config.backlog.id_prefix": "x",
 }
 
 pytestmark = pytest.mark.skipif(

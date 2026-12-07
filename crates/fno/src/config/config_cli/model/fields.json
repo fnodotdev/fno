@@ -119,7 +119,7 @@
        "validity_days": 60,
        "validity_batch_size": 25
       },
-      "id_prefix": null,
+      "id_prefix": "x",
       "id_hex_width": 8,
       "id_mode": "hex",
       "staleness_days": 21,
@@ -1088,7 +1088,7 @@
     },
     {
      "name": "id_prefix",
-     "default": null
+     "default": "x"
     },
     {
      "name": "id_hex_width",

@@ -592,7 +592,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "x",
           "title": "Id Prefix"
         },
         "maintain": {

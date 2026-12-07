@@ -10,6 +10,7 @@
 #   docs/loops.md                                              loops table --markdown
 #   docs/configuration-guide.md, docs/config.example.toml,
 #   crates/fno/config.example.toml                             fno config schema --write
+#   crates/fno/tests/golden/config_schema/*                    regen-config-schema-goldens.sh
 #
 # Run by .github/workflows/docs-regen.yml on a PR branch, which commits the
 # result, so an agent worker that may not run cargo still lands a doc row edit:
@@ -35,4 +36,8 @@ HELP_ROUTING_BLESS=1 cargo test --quiet --manifest-path crates/fno-agent/Cargo.t
 FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" config schema --markdown --write
 FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" config schema --toml --write
 
-git status --short -- docs skills/agent/references crates/fno/config.example.toml
+# The goldens render from the fno just built, so it leads PATH.
+PATH="$PWD/crates/fno/target/debug:$PATH" bash scripts/ci/regen-config-schema-goldens.sh
+
+git status --short -- docs skills/agent/references crates/fno/config.example.toml \
+    crates/fno/tests/golden/config_schema
