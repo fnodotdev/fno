@@ -202,9 +202,13 @@ fn seam_crossings_update_keeps_ownership_comments_on_their_site() {
     );
     let rows = [row("a.rs"), row("b.rs")];
     let out = seam_crossings::render_baseline(&rows, &prior);
-    let lines: Vec<&str> = out.lines().collect();
-    let at = lines.iter().position(|l| *l == row("a.rs")).unwrap();
-    assert_eq!(lines[at - 1], "# The Rundown arm owns draining this site");
+    assert!(
+        out.contains(&format!(
+            "# The Rundown arm owns draining this site\n{}\n",
+            row("a.rs")
+        )),
+        "{out}"
+    );
     assert!(!out.contains("orphaned"), "{out}");
     assert_eq!(
         seam_crossings::render_baseline(&rows, &out),
