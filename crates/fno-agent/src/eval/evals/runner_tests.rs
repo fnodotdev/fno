@@ -323,3 +323,31 @@ fn a_lane_model_crosses_the_fence_as_minus_m() {
     );
     assert!(!argv.contains(&"-m".to_string()));
 }
+
+#[test]
+fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let bin = tempfile::tempdir().unwrap();
+    let stub = crate::write_exec_stub(
+        bin.path(),
+        "fno",
+        "#!/bin/sh\nprintf '%s' \"$FNO_SPACES_DIR\" > \"$(dirname \"$0\")/seen\"\nexit 0\n",
+    );
+    let workdir = tempfile::tempdir().unwrap();
+    let old = std::env::var_os("FNO_BIN");
+    std::env::set_var("FNO_BIN", &stub);
+    let res = default_spawn("p", workdir.path(), 30, None, None, &[]);
+    match old {
+        Some(v) => std::env::set_var("FNO_BIN", v),
+        None => std::env::remove_var("FNO_BIN"),
+    }
+    assert!(res.ok, "stub spawn failed: {}", res.reason);
+    let seen = std::fs::read_to_string(bin.path().join("seen")).unwrap();
+    assert!(!seen.is_empty(), "the worker saw no spaces pin");
+    assert!(
+        !std::path::Path::new(&seen).exists(),
+        "the pin dir outlived the spawn: {seen}"
+    );
+}
