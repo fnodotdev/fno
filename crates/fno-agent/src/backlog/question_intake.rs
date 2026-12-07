@@ -368,10 +368,12 @@ pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
         "hold-verdict",
         &json!({"node": node, "graph": graph.display().to_string()}),
     );
-    serde_json::from_str::<Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("set_by").and_then(Value::as_str).map(str::to_owned))
-        .is_some_and(|s| s.eq_ignore_ascii_case("user"))
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Verdict {
+        set_by: String,
+    }
+    serde_json::from_str::<Verdict>(&raw).is_ok_and(|v| v.set_by.eq_ignore_ascii_case("user"))
 }
 
 /// A question that would clear a visual-approval hold: the gate's own
