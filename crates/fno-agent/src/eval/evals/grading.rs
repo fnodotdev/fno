@@ -167,6 +167,7 @@ fn grade_exit(
     // The tail is lazy: a green grade, the common case, reads no capture
     // bytes at all.
     let tail = || capture.as_ref().map(ProbeCapture::tail).unwrap_or_default();
+    let cold = cold_cache_note(&command, &super::tests_grade::target_dir());
     match spawn_wait_timeout(&mut cmd, timeout_s) {
         WaitOutcome::Done(code) => {
             let ok = i64::from(code) == check.expect;
@@ -185,13 +186,30 @@ fn grade_exit(
         WaitOutcome::TimedOut => CheckResult {
             kind: "exit".into(),
             passed: false,
-            detail: format!("exit: `{command}` timed out after {timeout_s}s{}", tail()),
+            detail: format!(
+                "exit: `{command}` timed out after {timeout_s}s{cold}{}",
+                tail()
+            ),
         },
         WaitOutcome::Failed(e) => CheckResult {
             kind: "exit".into(),
             passed: false,
             detail: format!("exit: `{command}` failed to run: {e}{}", tail()),
         },
+    }
+}
+
+/// A cargo probe that starts on an empty shared cache cold-builds inside its
+/// bound, so a timeout there names that cause instead of reading as a hang.
+fn cold_cache_note(command: &str, cache: &std::path::Path) -> &'static str {
+    let cold = std::fs::read_dir(cache)
+        .ok()
+        .and_then(|mut d| d.next())
+        .is_none();
+    if cold && command.contains("cargo") {
+        " (cold cargo cache: the first build can outlast the bound; the next tick reuses the cache)"
+    } else {
+        ""
     }
 }
 

@@ -56,6 +56,7 @@ fn all_contracts_in_one_declaration() {
     a_green_exit_keeps_today_s_detail_without_a_tail();
     a_probe_file_writing_red_grade_tails_the_file();
     a_timed_out_exit_retains_partial_output();
+    a_cold_cache_names_itself_for_a_cargo_probe_only();
 }
 
 fn exit_grader_sees_the_shared_cargo_target_dir() {
@@ -128,6 +129,15 @@ fn a_timed_out_exit_retains_partial_output() {
     assert!(!r.passed);
     assert!(r.detail.contains("timed out after 2s"), "{}", r.detail);
     assert!(r.detail.contains("partial-out"), "{}", r.detail);
+}
+
+fn a_cold_cache_names_itself_for_a_cargo_probe_only() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(cold_cache_note("cargo run -q", dir.path()).contains("cold cargo cache"));
+    assert!(cold_cache_note("cargo run -q", &dir.path().join("absent")).contains("cold"));
+    assert_eq!(cold_cache_note("sleep 30", dir.path()), "");
+    std::fs::write(dir.path().join("deps"), "x").unwrap();
+    assert_eq!(cold_cache_note("cargo run -q", dir.path()), "");
 }
 
 fn rubric_check(hurdle_first: bool) -> super::super::bank::GradeCheck {
