@@ -9,6 +9,7 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 pub mod opencode;
 pub mod pi;
 
@@ -46,6 +47,7 @@ pub fn normalize(harness: &str, event: &str, payload: &serde_json::Value) -> Hoo
         "agy" => agy::normalize(event, payload),
         "claude" => claude::normalize(event, payload),
         "codex" => codex::normalize(event, payload),
+        "cursor-agent" => cursor::normalize(event, payload),
         "opencode" => opencode::normalize(event, payload),
         "pi" | "omp" => pi::normalize(event, payload),
         _ => HookEvent {
