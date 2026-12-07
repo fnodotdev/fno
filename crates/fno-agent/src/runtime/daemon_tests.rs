@@ -3,6 +3,7 @@ mod blocking_bound_tests;
 #[path = "daemon/tests/store_socket_sweep_tests.rs"]
 mod store_socket_sweep_tests;
 use super::blocking_bound::directory_bytes_within;
+use super::late_bind::late_bind_codex_sessions_with_transition;
 use super::*;
 use crate::client_commands::RowLiveness;
 
