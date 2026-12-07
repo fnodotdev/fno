@@ -2882,7 +2882,9 @@ pub(crate) fn decide_with_payload(
                 // not label a killed child as a quota problem either.
                 let reason = if remoteless_pr {
                     remoteless_pr_read_reason(&failed_read, &failed_stderr)
-                } else if read_err.kind == ReadErrorKind::TimedOut {
+                } else if read_err.kind == ReadErrorKind::TimedOut
+                    || (read_err.kind == ReadErrorKind::BudgetRefused && failed_stderr.is_empty())
+                {
                     read_err.render()
                 } else if secondary {
                     format!(
