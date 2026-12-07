@@ -128,12 +128,7 @@ pub(crate) fn node_cost_usd(node: &Value, id: &str, ledger: &LedgerIndex) -> Opt
     let sums: Vec<f64> = ledger
         .rows_by_node(id)
         .iter()
-        .filter_map(|r| {
-            num_opt(crate::model_price::per_run_cost(
-                r.get("usage_basis"),
-                r.get("cost_usd"),
-            ))
-        })
+        .filter_map(|r| num_opt(crate::model_price::row_cost(|k| r.get(k))))
         .collect();
     (!sums.is_empty()).then(|| sums.iter().sum())
 }

@@ -194,6 +194,14 @@ pub(crate) fn per_run_cost<'a>(
     is_per_run(basis).then_some(cost).flatten()
 }
 
+/// `per_run_cost` over one ledger-shaped row, read through `get` so a
+/// `Value` and a `Map` row share the one pair of key reads.
+pub(crate) fn row_cost<'a>(
+    get: impl Fn(&str) -> Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    per_run_cost(get("usage_basis"), get("cost_usd"))
+}
+
 /// Whether a row's `usage_basis` lets its cost join a per-run sum.
 pub(crate) fn is_per_run(basis: Option<&serde_json::Value>) -> bool {
     match basis {
