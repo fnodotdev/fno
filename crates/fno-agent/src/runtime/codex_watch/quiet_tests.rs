@@ -927,6 +927,7 @@ fn only_wake_owners_other_than_the_ladder_park_the_seat() {
     assert!(route_parks_the_seat("off-session"));
     assert!(route_parks_the_seat("climbed"));
     assert!(route_parks_the_seat("question-page"));
+    assert!(route_parks_the_seat("holder-self"));
     assert!(!route_parks_the_seat("ruled"));
     assert!(!route_parks_the_seat("in-session"));
     assert!(!route_parks_the_seat(""));
