@@ -1025,6 +1025,23 @@ pub(crate) fn blank_slate_tokens(
     out
 }
 
+/// `claude --bg` with bypassPermissions reads the disclaimer acceptance from
+/// the user settings source alone: a `--settings` file carrying it is not
+/// consulted, and under `project,local` the mode is refused at launch. So that
+/// one launch keeps the user source.
+pub(crate) fn widen_sources_for_bg_bypass(blank: &mut [String], argv: &[String]) {
+    if passthrough_value(argv, "--permission-mode", None) != Some("bypassPermissions") {
+        return;
+    }
+    if let Some(sources) = blank
+        .iter_mut()
+        .find(|t| t.as_str() == "project,local")
+        .filter(|_| !argv.iter().any(|t| t == "--setting-sources"))
+    {
+        *sources = "user,project,local".to_string();
+    }
+}
+
 /// The MCP servers a user widens the blank slate with: `agents.claude.mcp_config`,
 /// one path or a list, each passed as `--mcp-config <path>` beside
 /// `--strict-mcp-config`. Unset adds nothing, so the default worker keeps no
@@ -1804,6 +1821,7 @@ pub fn bg_create(
         flags,
     );
     let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    widen_sources_for_bg_bypass(&mut blank, &argv);
     blank.extend(mcp_config_tokens(&argv, cwd));
     argv.splice(4..4, blank);
     // The serving `claude --bg` session is forked by the claude daemon with

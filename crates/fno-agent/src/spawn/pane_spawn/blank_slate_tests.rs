@@ -81,3 +81,20 @@ fn a_configured_mcp_config_widens_the_blank_slate_and_a_passthrough_wins() {
     assert!(passthrough_wins.is_empty());
     assert!(unset.is_empty());
 }
+
+#[test]
+fn a_bg_bypass_launch_keeps_the_user_source_and_every_other_mode_does_not() {
+    let argv = |mode: &str| -> Vec<String> {
+        ["claude", "--bg", "--permission-mode", mode]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    };
+    let sources = |mode: &str| {
+        let mut blank = blank_slate_tokens(&argv(mode), None);
+        widen_sources_for_bg_bypass(&mut blank, &argv(mode));
+        blank[1].clone()
+    };
+    assert_eq!(sources("bypassPermissions"), "user,project,local");
+    assert_eq!(sources("acceptEdits"), "project,local");
+}
