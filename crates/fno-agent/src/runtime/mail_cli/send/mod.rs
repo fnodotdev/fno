@@ -629,6 +629,12 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             "--from-self" => out.from_self = true,
             "--to-project" => out.to_project = Some(take_arg(args, &mut index, "--to-project")?),
             "--to-lead" => out.to_lead = Some(take_arg(args, &mut index, "--to-lead")?),
+            "--to-king" => {
+                eprintln!(
+                    "warning: --to-king is deprecated; use --to-lead instead. The alias will be removed in a future release."
+                );
+                out.to_lead = Some(take_arg(args, &mut index, "--to-king")?);
+            }
             "--any" => out.any_live = true,
             "--kind" | "-k" => out.kind = Some(take_arg(args, &mut index, "--kind")?),
             "--reply-to" => out.reply_to = Some(take_arg(args, &mut index, "--reply-to")?),
@@ -1790,6 +1796,10 @@ mod style_gate_tests;
 #[cfg(test)]
 #[path = "system_arm_inbox_tests.rs"]
 mod system_arm_inbox_tests;
+
+#[cfg(test)]
+#[path = "legacy_flag_tests.rs"]
+mod legacy_flag_tests;
 
 #[cfg(test)]
 #[path = "node_lead_hint_tests.rs"]

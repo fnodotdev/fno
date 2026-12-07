@@ -7,7 +7,7 @@
 use super::{
     deep_set, final_value, is_merge_gating, locked_update, optout_release_command, parse_argv,
     prepare_leases, refuse_bad_lanes, resolve_parent_block, storage_parts, target_path,
-    validate_block, Lease, LeaseBook, Parsed, Refusal, Res,
+    validate_block, warn_legacy_root, Lease, LeaseBook, Parsed, Refusal, Res,
 };
 use crate::config_cli::model::{self, py_repr, py_str};
 use crate::trusted_config::TrustedKey;
@@ -52,6 +52,7 @@ pub fn set_values(
     }
     let mut resolved = Vec::new();
     for key in &order {
+        warn_legacy_root(key);
         let Some((owner, field)) = resolve_parent_block(key) else {
             return Err(Refusal::new(
                 format!(

@@ -132,7 +132,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<LoopCheckArgs, String> {
         } else if let Some(val) = try_flag_value(arg, "--author-harness", args, &mut i) {
             author_harness_override = Some(val);
         } else if let Some(val) = try_flag_value(arg, "--driver", args, &mut i) {
-            driver = val;
+            driver = canonical_driver(&val);
         } else if let Some(val) = try_flag_value(arg, "--fno-bin", args, &mut i) {
             fno_bin = val;
         } else if let Some(val) = try_flag_value(arg, "--harness", args, &mut i) {

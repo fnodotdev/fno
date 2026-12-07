@@ -241,6 +241,9 @@ fn walk(key: &str) -> Result<(Node, Option<Value>, bool), ()> {
     if parts.first() == Some(&"providers") {
         parts[0] = "accounts";
     }
+    if parts.first() == Some(&"king") {
+        parts[0] = "lead";
+    }
     let merged = merged_for_cwd();
     let mut raw: Option<Value> = Some(merged);
     let mut node = Node::Model(root_props().clone());
@@ -393,6 +396,7 @@ fn py_json_string(text: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn get_value(key: &str, json_out: bool) -> i32 {
+    super::write::warn_legacy_root(key);
     let (node, raw, descended) = match walk(key) {
         Ok(answer) => answer,
         Err(()) => {

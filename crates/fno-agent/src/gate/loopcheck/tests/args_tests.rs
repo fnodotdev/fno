@@ -60,3 +60,10 @@ fn check_budget_malformed_account_cap_trips_fail_closed() {
         "malformed account cap must fail closed"
     );
 }
+
+#[test]
+fn the_retired_king_driver_reads_as_lead() {
+    assert_eq!(canonical_driver("king"), "lead");
+    assert_eq!(canonical_driver("lead"), "lead");
+    assert_eq!(canonical_driver("target"), "target");
+}
