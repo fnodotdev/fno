@@ -154,7 +154,7 @@ pub(crate) fn deliver_via_pane_state(
     inject_with_submit(
         &mut transport,
         text,
-        &composer_clear_keys(&row_hosted),
+        &composer_clear_keys_for(&row_hosted, session),
         Duration::from_millis(enter_delay_ms),
     )
     .map_err(|e| match e {

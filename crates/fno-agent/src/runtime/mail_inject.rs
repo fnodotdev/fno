@@ -654,6 +654,22 @@ pub(crate) fn composer_clear_keys(harness: &str) -> String {
         .unwrap_or_default()
 }
 
+/// [`composer_clear_keys`], withheld while the operator is typing or holds a
+/// draft in `session`'s composer: a lane reached without the quiet gate must
+/// never clear their text.
+pub(crate) fn composer_clear_keys_for(harness: &str, session: &str) -> String {
+    let keys = composer_clear_keys(harness);
+    if keys.is_empty() {
+        return keys;
+    }
+    let journal = AgentsHome::from_env().events_jsonl();
+    let witness = crate::operator_witness::typing_state(&journal, session, now_ms());
+    if witness.recent || witness.draft {
+        return String::new();
+    }
+    keys
+}
+
 /// The content-confirm marker for a typed inject: the typed text up to its first line break.
 pub(crate) fn typed_marker(text: &str) -> String {
     let typed = one_line(text);

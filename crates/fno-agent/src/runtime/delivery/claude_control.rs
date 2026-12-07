@@ -231,7 +231,7 @@ pub fn deliver_via_control_sock_state(
     inject_with_submit(
         &mut transport,
         &typed_text,
-        &composer_clear_keys("claude"),
+        &composer_clear_keys_for("claude", session),
         Duration::from_millis(enter_delay_ms),
     )
     .map_err(|e| match e {

@@ -147,7 +147,7 @@ pub fn deliver_via_keeper_socket_in(
     inject_with_submit(
         &mut transport,
         text,
-        &composer_clear_keys(&target.hosted_harness),
+        &composer_clear_keys_for(&target.hosted_harness, session),
         Duration::from_millis(enter_delay_ms),
     )
     .map_err(|e| match e {
