@@ -43,7 +43,6 @@ const LIVE_READS: &[&str] = &[
     "fno do pr ",
     "fno backlog get ",
 ];
-/// The statuses a bare filing holds: nothing has picked the node up.
 /// How many earlier replies must already carry an ask before the same line
 /// in this reply counts as a repeat to file: the third statement, so an ask
 /// said twice never reaches a fourth.
@@ -52,6 +51,7 @@ const REPEAT_PRIOR: usize = 2;
 const PRIOR_WINDOW: usize = 20;
 /// The door that files an ask on the question board.
 const FILING_DOOR: &str = "fno inbox outstanding ask";
+/// The statuses a bare filing holds: nothing has picked the node up.
 const UNDISPATCHED: &[&str] = &["idea", "intake", "triage", "design"];
 
 #[derive(Debug, Default)]
