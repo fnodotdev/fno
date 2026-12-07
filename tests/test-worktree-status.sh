@@ -35,6 +35,12 @@ JSON
 
 export WORKTREE_STATUS_REGISTRY="$REGISTRY"
 
+# The status verb is native; use the repo's debug build when no binary is on PATH.
+DEBUG_BIN="$LIB_DIR/../../crates/fno-agent/target/debug/fno-agent"
+if [[ -z "${FNO_AGENT_BIN:-}" && -x "$DEBUG_BIN" ]]; then
+    export FNO_AGENT_BIN="$DEBUG_BIN"
+fi
+
 TEXT_OUT=$(cd "$REPO" && bash "$LIB_DIR/worktree-lifecycle.sh" status)
 echo "$TEXT_OUT" | grep -q "live-branch.*live:test-live" \
     || { echo "FAIL: live worktree not labeled live:test-live in text output" >&2; echo "$TEXT_OUT" >&2; exit 1; }
