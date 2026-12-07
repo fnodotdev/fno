@@ -46,10 +46,20 @@ const PANE_PROBE_BUDGET: Duration = Duration::from_secs(30);
 pub(crate) fn provider_lane_caps(config_cwd: &Path) -> BTreeMap<String, Option<usize>> {
     let raw = agents_config::config_lookup(config_cwd, &["agents", "provider_limits"])
         .or_else(|| agents_config::config_lookup(config_cwd, &["agents", "max_lanes"]));
-    match raw {
+    let mut caps = match raw {
         Some(raw) => coerce_provider_lane_caps(&raw).unwrap_or_else(built_in_provider_lane_caps),
         None => built_in_provider_lane_caps(),
+    };
+    // A server's own `limits.lanes` caps it when no explicit row does: every
+    // harness's lane counts under the server name, so one number covers
+    // claude, codex and opencode workers on it.
+    for (server, record) in crate::provider_route::providers(config_cwd) {
+        if let Some(lanes) = record.decl.limits.lanes {
+            caps.entry(server)
+                .or_insert_with(|| usize::try_from(lanes).ok());
+        }
     }
+    caps
 }
 
 pub(crate) fn provider_lanes_cap(config_cwd: &Path, provider: &str) -> Option<usize> {

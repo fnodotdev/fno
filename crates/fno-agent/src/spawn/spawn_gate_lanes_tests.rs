@@ -1098,3 +1098,36 @@ fn zai_default_width_fits_the_daily_budget() {
     assert!(ZAI_DEFAULT_LANES as u64 * ZAI_LANE_TOKENS_PER_DAY <= ZAI_DAILY_TOKEN_BUDGET);
     assert_eq!(ZAI_DEFAULT_LANES, 2);
 }
+
+#[test]
+fn a_server_lane_limit_caps_it_unless_an_explicit_row_names_it() {
+    let _g = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("fno-server-lane-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".fno")).unwrap();
+    let config_path = dir.join(".fno/config.toml");
+    let prior_config = std::env::var_os("FNO_CONFIG");
+    std::env::set_var("FNO_CONFIG", &config_path);
+    let server = "[model_routing.providers.studio64]\n\
+                  openai = { base_url = \"http://10.0.0.2:6464/v1\" }\n\
+                  limits = { lanes = 6 }\n";
+    std::fs::write(&config_path, server).unwrap();
+    assert_eq!(
+        provider_lanes_cap(&dir, "studio64"),
+        Some(6),
+        "no provider_limits row: the declared lanes cap it"
+    );
+    std::fs::write(
+        &config_path,
+        format!("{server}[agents.provider_limits.studio64]\nlanes = 2\n"),
+    )
+    .unwrap();
+    assert_eq!(provider_lanes_cap(&dir, "studio64"), Some(2));
+    match prior_config {
+        Some(v) => std::env::set_var("FNO_CONFIG", v),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

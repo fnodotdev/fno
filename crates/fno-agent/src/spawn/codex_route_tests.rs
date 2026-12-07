@@ -209,3 +209,39 @@ fn one_server_record_serves_codex_through_its_openai_table() {
     std::env::remove_var("FNO_TEST_SERVER_KEY");
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
+
+#[test]
+fn a_declared_local_model_names_its_window_apps_off_and_the_harness_args() {
+    let fx = fixture();
+    std::env::set_var("FNO_TEST_LOCAL_KEY", "k");
+    fx.write(
+        "[model_routing.providers.studio64]\n\
+         api_key_env = \"FNO_TEST_LOCAL_KEY\"\n\
+         openai = { base_url = \"http://192.168.50.234:6464/v1\" }\n\
+         harness = { codex = { args = [\"-c\", \"model_reasoning_effort=low\"] } }\n\
+         [model_routing.providers.studio64.models.\"qwen4-35b-a3b-splash\"]\n\
+         context = 262144\ncompact_at = 130000\n\
+         names = { openai = \"qwen4-35b-a3b-splash\" }\n",
+    );
+    let route = resolve_codex_route(fx.cwd(), "studio64", "qwen4-35b-a3b-splash").unwrap();
+    assert!(route.local);
+    let args = &route.config_args;
+    for want in [
+        "model='qwen4-35b-a3b-splash'",
+        "model_context_window=262144",
+        "model_auto_compact_token_limit=130000",
+        "model_reasoning_effort=low",
+    ] {
+        assert!(args.iter().any(|a| a == want), "{want} in {args:?}");
+    }
+    let off = ["-c", "features.apps=false"];
+    let tokens = crate::spawn::codex_blank_slate::local_route_tokens(Some(&route), &[]);
+    assert_eq!(tokens, off);
+    let operator: Vec<String> = ["-c", "features.apps=true"].map(String::from).to_vec();
+    assert!(
+        crate::spawn::codex_blank_slate::local_route_tokens(Some(&route), &operator).is_empty()
+    );
+    assert!(crate::spawn::codex_blank_slate::local_route_tokens(None, &[]).is_empty());
+    std::env::remove_var("FNO_TEST_LOCAL_KEY");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}

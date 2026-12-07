@@ -343,6 +343,7 @@ pub(crate) fn run_one_shot(
     cwd: &Path,
     agent_self: &str,
     row: Option<&crate::paths::AgentsHome>,
+    extra_env: &[(String, String)],
 ) -> Result<String, (i32, String)> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -358,6 +359,7 @@ pub(crate) fn run_one_shot(
     if harness == "opencode" {
         cmd.envs(BLANK_SLATE_ENV);
     }
+    cmd.envs(extra_env.iter().map(|(k, v)| (k, v)));
     crate::claims::stamp_command_env(&mut cmd, Some(agent_self), harness, None);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
@@ -485,6 +487,24 @@ pub fn dispatch_opencode_once(
     if let Err(msg) = require_qualified_model(model) {
         return AskOutcome::err(msg, 2);
     }
+    // A model on a declared local server rides a provider entry fno hands
+    // opencode through its env; a provider that is neither a declared server
+    // nor one opencode ships refuses here, before a run that would die on
+    // "Model not found".
+    let local_env = match model
+        .map(|m| {
+            super::opencode_local::resolve(
+                cwd,
+                m,
+                super::opencode_local::native_provider_ids().as_ref(),
+                &|k| std::env::var(k).ok(),
+            )
+        })
+        .transpose()
+    {
+        Ok(local) => local.flatten().map(|l| l.env).unwrap_or_default(),
+        Err(msg) => return AskOutcome::err(msg.to_string(), 2),
+    };
     let events = home.events_jsonl();
 
     // Authoritative registry read, fail-closed (the caller's collision check is
@@ -540,7 +560,16 @@ pub fn dispatch_opencode_once(
         == Some("1"))
     .then_some(home);
 
-    match run_one_shot("opencode", &argv, &log_path, eff_timeout, cwd, name, row) {
+    match run_one_shot(
+        "opencode",
+        &argv,
+        &log_path,
+        eff_timeout,
+        cwd,
+        name,
+        row,
+        &local_env,
+    ) {
         Ok(reply) => AskOutcome::ok_reply(reply),
         Err((code, msg)) => {
             emit_event(

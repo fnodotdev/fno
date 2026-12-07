@@ -72,6 +72,7 @@ pub mod omp;
 pub mod opencode_ask;
 pub mod opencode_config;
 pub mod opencode_install;
+pub mod opencode_local;
 pub(crate) mod opencode_pane_grant;
 pub mod pack_profile;
 pub mod pane_origin;
