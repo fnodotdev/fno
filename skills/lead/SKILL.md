@@ -135,6 +135,8 @@ The `-s loop` source keeps the row out of the `test` default. The exception uses
 
 Every worker spawn records its why on the node it serves: `fno backlog note <node> "spawned <name>: <why>"`. A `fno do pr create` you run states its why in the PR body. A seat or a PR with no recorded why is a defect: the next reader cannot separate the seat's work from its cost.
 
+Check every codex worker 5 to 15 minutes after the spawn. Run `fno agent session peek <name>`. Confirm that it builds: the worktree has a commit or a source edit, or the turn shows an edit in progress. A codex worker that still reads and searches is in a research dive. Mail it once: "Write a short task list now. Start implementing at once." Peek again after the next beat. If it still has no edit, mail the ruling that unblocks it or reseat it. The minion clause carries the same order to the worker, so the check is a backstop and not the first push.
+
 ## Stop and park
 
 Exit is blocked while actionable rows exist. That is the stop hook doing its job. A clean board, or a board waiting only on the user, CI or a worker, exits `NoWork`. The next beat or mail wakes the lead, and the daemon's settle mail is mail. On Codex, a quiet park pauses the verified provider goal without clearing or replacing its objective. The wake arm resumes it only after a positive provider receipt. `NoProgress` after three unshrinking fires still escalates automatically and parks the session. The answer wakes it through the wake arm. Do not fight the hook or `/goal clear` on quiet or `NoProgress`.
