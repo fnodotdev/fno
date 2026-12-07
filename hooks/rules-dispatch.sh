@@ -27,7 +27,7 @@ for bin in "${bins[@]}"; do
     # fraction of a second under load, so a bound at 3s left the pair one
     # hiccup from the cap (measured 2026-11-08: this hook's UserPromptSubmit
     # leg recorded zero successes over three days, every run killed at cap).
-    if out="$(with_timeout 2 env FNO_REPO_ROOT="$root" "$bin" hook rules --event "$event" <<<"$stdin")"; then
+    if out="$(with_timeout 2 env FNO_HOOK_PLUGIN_ROOT="$root" "$bin" hook rules --event "$event" <<<"$stdin")"; then
         printf '%s\n' "$out"
         exit 0
     fi
