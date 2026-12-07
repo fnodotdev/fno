@@ -766,10 +766,10 @@ fn a_missing_or_malformed_store_leaves_the_display_on_the_registry() {
     let tmp = tempfile::TempDir::new().unwrap();
     write_registry(tmp.path(), json!([team_row("lead-a", "fno", 1, "sess-a")]));
     let names = live_names(&registry_path(tmp.path())).unwrap();
-    assert_eq!(names.get("fno").map(String::as_str), Some("Lead-a"));
+    assert_eq!(names.get("fno").map(String::as_str), Some("lead-a"));
     std::fs::write(store_path(tmp.path()), "{not json").unwrap();
     let names = live_names(&registry_path(tmp.path())).unwrap();
-    assert_eq!(names.get("fno").map(String::as_str), Some("Lead-a"));
+    assert_eq!(names.get("fno").map(String::as_str), Some("lead-a"));
     // The store read itself still refuses: the naming ceremony and the
     // bookkeeping keep the fail-closed contract.
     assert!(read(&store_path(tmp.path())).is_err());
@@ -797,7 +797,7 @@ fn one_name_per_session_registry_wins() {
         )
         .unwrap();
         let names = live_names(&registry_path(tmp.path())).unwrap();
-        assert_eq!(names.get("x-aaaa").map(String::as_str), Some("Aubin"));
+        assert_eq!(names.get("x-aaaa").map(String::as_str), Some("aubin"));
     }
 
     fn a_redraw_on_a_named_team_refuses_without_burning_a_draw() {

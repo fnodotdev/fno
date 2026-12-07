@@ -455,8 +455,8 @@ pub fn draw_successor_name(
                 return Err(match pending.as_deref() {
                     Some(p) => format!(
                         "the machine draws successor names; the draw over {canon} is {}. Accept it (--name {}) or ask for a redraw (--name redraw)",
-                        crate::team_names::display(p, 1),
-                        crate::team_names::display(p, 1),
+                        crate::team_names::capitalize_drawn(p),
+                        crate::team_names::capitalize_drawn(p),
                     ),
                     None => format!(
                         "no successor name is drawn over {canon} yet; drop --name to take the machine's draw, or pass --name redraw to draw one now"
