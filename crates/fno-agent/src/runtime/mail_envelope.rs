@@ -392,7 +392,10 @@ fn render_turn(
             )
         }
         Some(_) if delivered.is_empty() => TurnText::compose(&header, &reply),
-        Some(_) => TurnText::compose(&header, &format!("{delivered}\n{reply}")),
+        Some(_) => TurnText::compose(
+            &header,
+            &format!("{}\n{reply}", delivered.trim_end_matches(['\r', '\n'])),
+        ),
         None => TurnText::compose(&header, &reply),
     })
 }
