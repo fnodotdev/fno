@@ -645,6 +645,29 @@ fn deferral_gate_refusal(body: &str) -> Option<i32> {
     Some(9)
 }
 
+/// The first label in `labels` that rule 13 refuses, or None. The tree-wide
+/// CI gate reads only tracked files, so a title or a commit subject that says
+/// "verb" passes it; this is the same rule on the text GitHub keeps.
+fn wording_refusal(labels: &[(&str, String)]) -> Option<(String, String)> {
+    labels.iter().find_map(|(kind, text)| {
+        let v = crate::backlog::style_check::wording_violations(text);
+        v.first().map(|v| (kind.to_string(), v.detail.clone()))
+    })
+}
+
+fn wording_gate_refusal(title: &str, subjects: &str) -> Option<i32> {
+    let mut labels: Vec<(&str, String)> = vec![("the PR title", title.to_string())];
+    labels.extend(
+        subjects
+            .lines()
+            .map(|s| ("a commit subject", s.to_string())),
+    );
+    let (kind, detail) = wording_refusal(&labels)?;
+    eprintln!("pr-create: REFUSED: {kind} breaks rule 13: {detail}");
+    eprintln!("  reword it (commit subjects: git rebase to reword), then run pr create again.");
+    Some(10)
+}
+
 /// How long a merged sibling PR still refuses a new one for its epic.
 const SIBLING_WINDOW: chrono::Duration = chrono::Duration::minutes(120);
 
@@ -1158,6 +1181,14 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 return code;
             }
             if let Some(code) = serves_gate_refusal(&a) {
+                return code;
+            }
+            let subjects = git(
+                &a.cwd,
+                &["log", "--format=%s", &format!("{base}..{}", a.head)],
+            )
+            .unwrap_or_default();
+            if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
                 return code;
             }
             let body = std::fs::read_to_string(&a.body_file).unwrap_or_default();

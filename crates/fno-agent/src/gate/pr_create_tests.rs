@@ -373,3 +373,20 @@ fn the_scoped_scope_refusal_fires_before_the_pr_opens() {
     assert_eq!(scoped_delta_refusal(&a), None);
     assert_eq!(run(&a, &clean), 0);
 }
+
+#[test]
+fn a_title_or_commit_subject_with_the_retired_word_refuses() {
+    // verb-wording: allow (the fixture spells the refused word)
+    assert_eq!(
+        wording_gate_refusal("fix: the lead read verbs answer", "feat: add it\n"), // verb-wording: allow
+        Some(10)
+    );
+    assert_eq!(
+        wording_gate_refusal("fix: add it", "feat: first\nfix: a verb here\n"), // verb-wording: allow
+        Some(10)
+    );
+    assert_eq!(
+        wording_gate_refusal("fix: print it verbatim", "feat: verbose output\n"),
+        None
+    );
+}
