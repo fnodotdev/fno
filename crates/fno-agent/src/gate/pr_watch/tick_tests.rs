@@ -49,3 +49,24 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
     };
     assert_eq!(merge_cut_token(&held), Some("progressing"));
 }
+
+#[test]
+fn a_cut_root_leads_the_next_stranded_tick() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    for root in [&a, &b] {
+        std::fs::create_dir_all(root).expect("root");
+    }
+    let roots = || vec![a.clone(), b.clone()];
+    // Never swept: configured order holds.
+    assert_eq!(carry_order(roots(), state::stranded_swept_at), roots());
+    // A landed, B was cut: B leads the next tick.
+    state::mark_stranded_swept(&a, 100);
+    assert_eq!(
+        carry_order(roots(), state::stranded_swept_at),
+        vec![b.clone(), a.clone()]
+    );
+    // B lands later: A is the oldest again.
+    state::mark_stranded_swept(&b, 200);
+    assert_eq!(carry_order(roots(), state::stranded_swept_at), roots());
+}
