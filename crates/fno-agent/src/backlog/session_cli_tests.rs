@@ -73,6 +73,10 @@ fn origin_first_fill_writes_once_and_names_the_holder() {
     assert_eq!(row["source_harness"], "claude");
 }
 
+fn field<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(serde_json::Value::as_str)
+}
+
 fn assistant_line(model: &str) -> String {
     format!("{{\"type\":\"assistant\",\"message\":{{\"model\":\"{model}\"}}}}\n")
 }
@@ -91,14 +95,14 @@ fn the_model_reader_finds_a_codex_model_at_the_head_and_marks_a_synthetic_only_c
     body.push_str(&pad.repeat(400));
     std::fs::write(&codex, body).unwrap();
     let got = super::read_transcript_model("codex", &codex);
-    assert_eq!(got["kind"], "observed");
-    assert_eq!(got["model"], "gpt-6-luna");
+    assert_eq!(field(&got, "kind"), Some("observed"));
+    assert_eq!(field(&got, "model"), Some("gpt-6-luna"));
 
     let dead = dir.path().join("dead.jsonl");
     std::fs::write(&dead, assistant_line("<synthetic>")).unwrap();
     assert_eq!(
-        super::read_transcript_model("claude", &dead)["kind"],
-        "synthetic-only"
+        field(&super::read_transcript_model("claude", &dead), "kind"),
+        Some("synthetic-only")
     );
 
     let live = dir.path().join("live.jsonl");
@@ -108,8 +112,8 @@ fn the_model_reader_finds_a_codex_model_at_the_head_and_marks_a_synthetic_only_c
     )
     .unwrap();
     let got = super::read_transcript_model("claude", &live);
-    assert_eq!(got["kind"], "observed");
-    assert_eq!(got["model"], "claude-opus-5-5");
+    assert_eq!(field(&got, "kind"), Some("observed"));
+    assert_eq!(field(&got, "model"), Some("claude-opus-5-5"));
 }
 
 #[test]
@@ -144,6 +148,6 @@ fn observe_model_finds_a_claude_transcript_under_a_configured_account_home() {
     let got = super::observe_model("claude", id);
     std::env::remove_var("CLAUDE_CONFIG_DIR");
     std::env::remove_var("FNO_CONFIG");
-    assert_eq!(got["kind"], "observed");
-    assert_eq!(got["model"], "claude-opus-5-5");
+    assert_eq!(field(&got, "kind"), Some("observed"));
+    assert_eq!(field(&got, "model"), Some("claude-opus-5-5"));
 }
