@@ -54,6 +54,8 @@ ln -s "$BIN" "$TMP/realbin/fno-agent"
 REPO="$TMP/repo"
 mkdir -p "$REPO/cli/src/fno/demo" "$REPO/cli/tests/unit" "$REPO/docs"
 /usr/bin/git -C "$REPO" init -q
+/usr/bin/git -C "$REPO" config user.name t
+/usr/bin/git -C "$REPO" config user.email t@t
 cat > "$REPO/cli/src/fno/demo/helpers.py" <<'PYEOF'
 def heal():
     return 1
@@ -75,7 +77,7 @@ def test_three():
 PYEOF
 printf 'hello\n' > "$REPO/docs/a.md"
 /usr/bin/git -C "$REPO" add .
-/usr/bin/git -C "$REPO" -c user.email=t@t -c user.name=t commit -qm base
+/usr/bin/git -C "$REPO" commit -qm base
 
 run_shim() {
     (cd "$REPO" && PATH="$TMP/realbin:$PATH" bash "$SHIM")

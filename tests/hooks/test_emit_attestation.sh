@@ -258,7 +258,7 @@ got="$(stored '.branch')"
 git -C "$REPO" checkout -q feature/x-e601
 git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$REPO" branch --set-upstream-to=origin/develop feature/x-e601 >/dev/null 2>&1
-git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "author work"
+git -C "$REPO" commit -q --allow-empty -m "author work"
 rm -f "$TMP/last-emit.txt"
 emit
 got="$(stored '.branch')"
@@ -852,7 +852,7 @@ fi
 #      The refusal stays out of this shape.
 echo mainline >> "$REPO/a.txt"
 git -C "$REPO" add a.txt
-git -C "$REPO" -c user.email=t@t -c user.name=t commit -q -m "main work"
+git -C "$REPO" commit -q -m "main work"
 rm -f "$TMP/last-emit.txt"
 emit_rc=0
 (cd "$REPO" && env -u ANTHROPIC_MODEL -u ANTHROPIC_BASE_URL \

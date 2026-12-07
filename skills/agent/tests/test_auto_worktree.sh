@@ -108,10 +108,12 @@ chmod +x "$STUBDIR/fno"
 # --- a real main checkout to dispatch into ------------------------------------
 REPO="$TMP/myrepo"
 git init -q "$REPO"
+git -C "$REPO" config user.name t
+git -C "$REPO" config user.email t@t
 # `git rev-parse --show-toplevel` resolves symlinks, and macOS's /var -> /private/var
 # makes that differ from $REPO. Assertions on a launch cwd must use the physical form.
 REPO_PHYS="$(cd "$REPO" && pwd -P)"
-git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$REPO" commit -q --allow-empty -m init
 # spawn.sh reuses <repo>/scripts/setup/setup-worktree.sh if present; absent here,
 # so the "footnote-ecosystem only" link step is correctly skipped.
 
@@ -254,7 +256,9 @@ has  "harness forwarded to ensure" "$(cat "$TMP/ensure-args")" "harness claude"
 #     checkout (Locked Decision 4: no worktree-only side effect on path == root).
 NEVREPO="$TMP/nevrepo"
 git init -q "$NEVREPO"
-git -C "$NEVREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$NEVREPO" config user.name t
+git -C "$NEVREPO" config user.email t@t
+git -C "$NEVREPO" commit -q --allow-empty -m init
 mkdir -p "$NEVREPO/scripts/setup"
 cat > "$NEVREPO/scripts/setup/setup-worktree.sh" <<'S'
 #!/usr/bin/env bash

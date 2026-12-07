@@ -81,7 +81,9 @@ source "$THROTTLE_LIB"
 CANON="$WORK/repo"
 mkdir -p "$CANON"
 git -C "$CANON" init -q
-git -C "$CANON" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$CANON" config user.name t
+git -C "$CANON" config user.email t@t
+git -C "$CANON" commit -q --allow-empty -m init
 mkdir -p "$CANON/.fno"
 WT="$WORK/wt"
 git -C "$CANON" worktree add -q "$WT" -b wt-branch 2>/dev/null || fail "worktree add failed"

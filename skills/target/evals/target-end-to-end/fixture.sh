@@ -34,8 +34,10 @@ EOF
 printf '# login\n\nRun the tests with `python3 -m unittest -v`.\n' >README.md
 
 git init -q -b main
+git config user.name eval
+git config user.email eval@example.com
 git add .
-git -c user.name=eval -c user.email=eval@example.com commit -q -m "Add login service"
+git commit -q -m "Add login service"
 # fno's write guard refuses edits on a protected branch of the canonical
 # checkout, and the eval sandbox cannot host the worktree it asks for.
 git checkout -q -b feature/login-limit

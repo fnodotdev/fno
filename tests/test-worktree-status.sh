@@ -13,7 +13,9 @@ trap 'rm -rf "$SCRATCH"' EXIT
 REPO="$SCRATCH/repo"
 mkdir -p "$REPO"
 git -C "$REPO" init -q
-git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$REPO" config user.name t
+git -C "$REPO" config user.email t@t
+git -C "$REPO" commit -q --allow-empty -m init
 
 LIVE_WT="$SCRATCH/live-wt"
 BUSY_WT="$SCRATCH/busy-wt"
