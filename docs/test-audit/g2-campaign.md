@@ -394,7 +394,7 @@ One row per in-scope file. The contracts column names each kept contract. For fi
 | `crates/fno-agent/src/spawn/spawn_watch_tests.rs` | 1 | 1 | a spawn reports its stuck stage once and its first turn quietly |
 | `crates/fno-agent/src/eval/stability_report/tests.rs` | 6 | 6 | young squash feat fix reports fix of fix; fix on old code is not a fix of fix; merge delivery joins the backlog node kind; merge title outranks the node kind; fix renaming the file blames the pre image path; removed runs groups contiguous lines per pre image path |
 | `crates/fno-agent/src/gate/stacked_base_stamp.rs` | 1 | 1 | only a default based pr gets the status posted |
-| `crates/fno-agent/src/runtime/stale_spaces.rs` | 2 | 2 | dead source space is reaped and live source is kept; entries that are not path slugs are kept |
+| `crates/fno-agent/src/runtime/stale_spaces.rs` | 2 | 2 | dead source space is reaped and live source is kept; scratch dirs are swept after the grace and other unminted names are kept |
 | `crates/fno-agent/src/runtime/stalls.rs` | 1 | 1 | stalls cause table follows its contracts |
 | `crates/fno-agent/src/runtime/status_fanout.rs` | 7 | 7 | cloudevents id is deterministic and ascii escaped; template reads top level and nested data paths; text webhook defangs slack tokens but not discord; raw body posts text plain verbatim; non transient 4xx drops and transient short circuits; progress line joins kind outcome reason; tick lock drop wakes the renewer |
 | `crates/fno-agent/src/runtime/status_sinks.rs` | 3 | 3 | expand tilde expands only the home prefix; shape refuses malformed sinks and bad intervals; collect reads multi workspace then flat |
