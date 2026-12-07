@@ -6,6 +6,7 @@
 //! `spawn()` entry comes with the transaction.
 
 pub mod accounts;
+pub mod agent_skills_warn;
 pub mod agents_config;
 pub mod agy_ask;
 pub mod agy_launch;
