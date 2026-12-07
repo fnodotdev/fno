@@ -338,7 +338,7 @@ impl Session<'_> {
                 if running
                     && self.tracker.running.is_none()
                     && method == "turn/completed"
-                    && params["terminal"] == "completed"
+                    && params.get("terminal").and_then(Value::as_str) == Some("completed")
                 {
                     crate::mail_hold::conversation_turn_end(&self.spec.session_id);
                 }
