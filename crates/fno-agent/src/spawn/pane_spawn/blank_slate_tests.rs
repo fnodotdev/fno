@@ -92,7 +92,7 @@ fn a_bg_bypass_launch_keeps_the_user_source_and_every_other_mode_does_not() {
     };
     let sources = |mode: &str| {
         let mut blank = blank_slate_tokens(&argv(mode), None);
-        widen_sources_for_bg_bypass(&mut blank, &argv(mode));
+        crate::claude_ask::widen_sources_for_bg_bypass(&mut blank, &argv(mode));
         blank[1].clone()
     };
     assert_eq!(sources("bypassPermissions"), "user,project,local");
