@@ -820,8 +820,10 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let old_home = std::env::var("FNO_HOME").ok();
+        let old_state = std::env::var_os("FNO_STATE_DIR");
         let seeded = tempfile::tempdir().expect("tmp");
         std::env::set_var("FNO_HOME", seeded.path());
+        std::env::set_var("FNO_STATE_DIR", seeded.path());
         std::fs::write(
             seeded.path().join("decisions.jsonl"),
             format!(
@@ -865,11 +867,16 @@ mod tests {
         // read error instead of passing.
         let empty = tempfile::tempdir().expect("tmp");
         std::env::set_var("FNO_HOME", empty.path());
+        std::env::set_var("FNO_STATE_DIR", empty.path());
         assert!(check_decision_citations("no citation in this note").is_empty());
         let failures = check_decision_citations("per d-deadbeef");
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("could not be read"), "{}", failures[0]);
 
+        match old_state {
+            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+            None => std::env::remove_var("FNO_STATE_DIR"),
+        }
         match old_home {
             Some(v) => std::env::set_var("FNO_HOME", v),
             None => std::env::remove_var("FNO_HOME"),

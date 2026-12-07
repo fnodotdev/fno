@@ -3992,6 +3992,7 @@ pub(crate) mod scope_tests {
             let root = tempfile::tempdir().expect("tempdir");
             std::fs::create_dir_all(root.path().join(".fno")).expect("mkdir");
             std::env::set_var("FNO_HOME", home.path());
+            std::env::set_var("FNO_STATE_DIR", home.path());
             std::env::set_var("FNO_REPO_ROOT", root.path());
             let map = root.path().join("settings.yaml");
             // The map names THIS process's cwd: the door resolves the scope
@@ -4028,6 +4029,7 @@ pub(crate) mod scope_tests {
     impl Drop for DoorEnv {
         fn drop(&mut self) {
             std::env::remove_var("FNO_HOME");
+            std::env::remove_var("FNO_STATE_DIR");
             std::env::remove_var("FNO_REPO_ROOT");
             std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
         }
