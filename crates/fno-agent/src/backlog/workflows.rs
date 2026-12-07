@@ -2164,6 +2164,20 @@ fn would_create_cycle(rows: &[Value], node_id: &str, proposed_parent: &str) -> b
     false
 }
 
+/// Refuse an epic as the contain owner. An epic never ships its own PR, so a
+/// node folded into it never dispatches and closes on the epic's merge unfixed.
+fn refuse_epic_owner(owner: &Value, owner_id: &str) -> Option<String> {
+    if text_at(owner, "type") != Some("epic") {
+        return None;
+    }
+    Some(format!(
+        "Error: owner {owner_id} is an epic; an epic ships no PR of its own, so a \
+         node contained in it would never dispatch and would close on the epic's \
+         merge without its fix. Name a feature node as the owner, or keep the node \
+         dispatchable under the epic with `fno backlog update <id> parent={owner_id}`"
+    ))
+}
+
 /// Refuse a deferred or superseded owner: a dead delivery unit cannot own
 /// containment (the refuse_dead_owner twin, message for message).
 fn refuse_dead_owner(owner: &Value, context: &str) -> Option<String> {
@@ -2392,6 +2406,10 @@ fn contain_write(graph: &Path, owner_arg: &str, ids: &[String], surfaces: &[Stri
         return 2;
     }
     if let Some(message) = refuse_dead_owner(owner_node, owner_arg) {
+        eprintln!("{message}");
+        return 2;
+    }
+    if let Some(message) = refuse_epic_owner(owner_node, &owner_id) {
         eprintln!("{message}");
         return 2;
     }

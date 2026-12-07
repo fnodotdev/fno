@@ -153,8 +153,9 @@ fn plan_base(plan_path: Option<&str>) -> Result<String, DecomposeErr> {
     match plan_path {
         Some(pp) if !pp.is_empty() => Ok(pp.split('#').next().unwrap_or(pp).to_string()),
         _ => Err(DecomposeErr::new(
-            "epic has no plan_path; cannot address group fragments. To fold \
-             existing nodes into a plan-less epic run: fno backlog contain <epic> <id>...",
+            "epic has no plan_path; cannot address group fragments. Blueprint \
+             the epic first. To fold existing nodes into one delivery unit, name \
+             a feature node as the owner: fno backlog contain <feature> <id>...",
             1,
         )),
     }

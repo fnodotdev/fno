@@ -164,3 +164,34 @@ fn cascade_closes_an_ancestor_whose_children_all_closed() {
         Some("auto-closed: all children complete")
     );
 }
+
+#[test]
+fn contain_refuses_an_epic_owner_and_names_the_parent_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let rows = vec![
+        json!({"id": "ab-11111111", "title": "epic", "type": "epic", "status": "in_progress"}),
+        json!({"id": "ab-22222222", "title": "feat", "type": "feature", "status": "in_progress"}),
+        json!({"id": "ab-33333333", "title": "bug", "type": "bug", "status": "ready"}),
+    ];
+    graph_store::seed_rows(&graph, &rows).unwrap();
+    let ids = ["ab-33333333".to_string()];
+    assert_eq!(contain_write(&graph, "ab-11111111", &ids, &[]), 2);
+    let rows = graph_store::read_rows(&graph).unwrap();
+    let bug = rows
+        .iter()
+        .find(|e| text_at(e, "id") == Some("ab-33333333"))
+        .unwrap();
+    assert!(
+        bug.get("contained_in").is_none(),
+        "a refusal writes nothing"
+    );
+    let epic = rows
+        .iter()
+        .find(|e| text_at(e, "id") == Some("ab-11111111"))
+        .unwrap();
+    assert!(refuse_epic_owner(epic, "ab-11111111")
+        .unwrap()
+        .contains("parent=ab-11111111"));
+    assert_eq!(contain_write(&graph, "ab-22222222", &ids, &[]), 0);
+}
