@@ -63,6 +63,7 @@ fn ruling_hold_terminates_awaiting_merge_unreviewed() {
 
     let mock = MockBins::ci_red();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let (_code, d) = fire(&[
         "loop-check",
         "--state",
@@ -77,6 +78,7 @@ fn ruling_hold_terminates_awaiting_merge_unreviewed() {
         &format!("--git-bin={}", mock.git.display()),
     ]);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(d.decision, "allow", "ruling must terminate: {}", d.message);
     assert_eq!(d.termination_reason.as_deref(), Some("DoneAwaitingMerge"));
@@ -114,6 +116,7 @@ fn invalid_ruling_hold_falls_through_to_the_ordinary_block() {
 
     let mock = MockBins::ci_red();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let (_code, d) = fire(&[
         "loop-check",
         "--state",
@@ -128,6 +131,7 @@ fn invalid_ruling_hold_falls_through_to_the_ordinary_block() {
         &format!("--git-bin={}", mock.git.display()),
     ]);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(d.decision, "block");
     assert!(d.termination_reason.is_none());
@@ -208,8 +212,10 @@ fn a_self_merging_run_still_blocks_on_the_refusing_fidelity_gate() {
     let mock = MockBins::green();
     let _lock = env_lock();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let d = fire_green(&cwd, &manifest_path, &mock);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(
         d.decision, "block",

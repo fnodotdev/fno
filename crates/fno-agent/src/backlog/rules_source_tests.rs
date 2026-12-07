@@ -14,7 +14,9 @@ fn an_unreadable_store_is_err_naming_the_paths() {
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let td = tempfile::TempDir::new().unwrap();
     let prev = std::env::var_os("FNO_HOME");
+    let prev_state = std::env::var_os("FNO_STATE_DIR");
     std::env::set_var("FNO_HOME", td.path().join("fno-home"));
+    std::env::set_var("FNO_STATE_DIR", td.path().join("fno-home"));
     let Err(err) = rule_set(Path::new("/")) else {
         panic!("no store at all must be Err");
     };
@@ -22,6 +24,10 @@ fn an_unreadable_store_is_err_naming_the_paths() {
     match prev {
         Some(v) => std::env::set_var("FNO_HOME", v),
         None => std::env::remove_var("FNO_HOME"),
+    }
+    match prev_state {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
     }
 }
 

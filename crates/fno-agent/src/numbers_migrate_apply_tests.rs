@@ -255,6 +255,7 @@ fn a_second_apply_from_another_project_rewrites_that_projects_vault() {
         "--ignored",
     ])
     .env("FNO_HOME", &home)
+    .env("FNO_STATE_DIR", &home)
     .env("HOME", root.path())
     .env("FNO_AGENT_HOME", root.path().join("agent-home"))
     .env("FNO_CONFIG", proj_a.join(".fno/config.toml"))

@@ -1618,8 +1618,10 @@ fn operator_review_finding_blocks_until_resolved() {
 
     // Seed through the store the gate reads; the tail restores FNO_HOME (CI is single-threaded).
     let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
     let home = TempDir::new().unwrap();
     std::env::set_var("FNO_HOME", home.path());
+    std::env::set_var("FNO_STATE_DIR", home.path());
     fno_agent::graph_store::seed_rows(&home.path().join("graph.json"), &[serde_json::json!({"id": "x-gate", "slug": "x-gate", "title": "n", "type": "feature", "status": "ready", "priority": "p1"})]).unwrap();
     let store = fno_agent::backlog::api::Store::new(&home.path().join("graph.json"));
     let input = fno_agent::backlog::api::FindingInput {
@@ -1657,6 +1659,7 @@ fn operator_review_finding_blocks_until_resolved() {
 
     let (_, d2) = fire_findings(cwd, &mock);
     std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
     assert_eq!(
         d2.decision, "allow",
         "a resolved finding must no longer block: {}",
