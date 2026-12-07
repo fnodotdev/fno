@@ -2572,7 +2572,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         // The graph path is a DIRECTORY: the store read fails, the listing
         // degrades to UNKNOWN with the reason, never silently unscoped.
-        let graph_dir = dir.path().join("graph.json");
+        let graph_dir = crate::state_layout::graph_anchor(dir.path());
         std::fs::create_dir_all(&graph_dir).unwrap();
         let saved_home = std::env::var_os("FNO_HOME");
         std::env::set_var("FNO_HOME", dir.path());

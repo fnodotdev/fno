@@ -212,10 +212,8 @@ fn a_self_merging_run_still_blocks_on_the_refusing_fidelity_gate() {
     let mock = MockBins::green();
     let _lock = env_lock();
     std::env::set_var("FNO_HOME", fno_home.path());
-    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let d = fire_green(&cwd, &manifest_path, &mock);
     std::env::remove_var("FNO_HOME");
-    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(
         d.decision, "block",

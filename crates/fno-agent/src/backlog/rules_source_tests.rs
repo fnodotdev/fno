@@ -166,7 +166,9 @@ fn a_triggered_law_and_a_plain_law_yield_their_rules() {
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let td = tempfile::TempDir::new().unwrap();
     let prev = std::env::var_os("FNO_HOME");
+    let prev_state = std::env::var_os("FNO_STATE_DIR");
     std::env::set_var("FNO_HOME", td.path().join("fno-home"));
+    std::env::set_var("FNO_STATE_DIR", td.path().join("fno-home"));
     let jsonl = td.path().join("fno-home").join("decisions.jsonl");
     std::fs::create_dir_all(jsonl.parent().unwrap()).unwrap();
     let mut text = envelope(
@@ -234,6 +236,10 @@ fn a_triggered_law_and_a_plain_law_yield_their_rules() {
     match prev {
         Some(v) => std::env::set_var("FNO_HOME", v),
         None => std::env::remove_var("FNO_HOME"),
+    }
+    match prev_state {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
     }
 }
 
