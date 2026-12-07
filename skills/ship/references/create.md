@@ -349,7 +349,8 @@ fi
 
 # The duplicate guard: reads open PRs from the GitHub REST API (no graph read,
 # so it works exactly when the graph is down), and REFUSES (exit 3) when an
-# open PR already touches the same changed files with an overlapping subject.
+# open PR already touches the same changed files with an overlapping subject,
+# or the same Rust test-module file whatever its subject.
 # Never fall back to a bare `gh pr create` past a refusal: hand-rolling the
 # create there is what opened three twins on one file on 2026-10-04.
 fno do pr create \

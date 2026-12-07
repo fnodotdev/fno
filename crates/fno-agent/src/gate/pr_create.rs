@@ -3,7 +3,8 @@
 //! hour: the graph was down, so no claim or fold check could see the others.
 //! This command reads open PRs from the GitHub REST API (no graph read: the
 //! outage is exactly when the guard must work) and refuses when an open PR
-//! touches the same changed files with an overlapping subject. The refusal
+//! touches the same changed files with an overlapping subject, or the same
+//! Rust test-module file whatever its subject. The refusal
 //! names the PR, its branch and its author; an explicit `--not-duplicate <n>`
 //! passes it. On pass it execs `gh pr create --title --body-file`.
 //! `--check-only` runs the scan and the gates without creating (exit 0 clean,
@@ -248,8 +249,20 @@ fn open_prs(slug: &str, gh: Gh) -> Result<Vec<OpenPr>, String> {
     Ok(rows)
 }
 
+/// A Rust test-module file: a `tests.rs` or `*_tests.rs` sibling, or any file
+/// under a `tests/` directory. Two cut PRs rarely share a subject, yet each
+/// edits the same module, so a shared one collides whatever the titles say.
+fn is_rust_test_path(path: &str) -> bool {
+    path.ends_with(".rs")
+        && (path.ends_with("/tests.rs")
+            || path.ends_with("_tests.rs")
+            || path.starts_with("tests/")
+            || path.contains("/tests/"))
+}
+
 /// The first open PR that shares changed files with an overlapping subject,
-/// or None when the create may proceed.
+/// or shares a Rust test-module file whatever its subject. None lets the
+/// create go on.
 fn find_duplicate(
     title: &str,
     my_files: &[String],
@@ -259,11 +272,13 @@ fn find_duplicate(
     slug: &str,
     cwd: &Path,
 ) -> Result<Option<(OpenPr, Vec<String>)>, String> {
+    let owns_test_file = my_files.iter().any(|f| is_rust_test_path(f));
     for pr in open_prs(slug, gh)? {
         if pr.branch == branch || not_duplicates.contains(&pr.number) {
             continue;
         }
-        if !subjects_overlap(title, &pr.title) {
+        let same_subject = subjects_overlap(title, &pr.title);
+        if !same_subject && !owns_test_file {
             continue;
         }
         let probe = GhProbeAdapter { gh };
@@ -271,7 +286,7 @@ fn find_duplicate(
             crate::pr_status::lists::pr_file_paths(&probe, cwd, slug, pr.number as u64)?;
         let shared: Vec<String> = my_files
             .iter()
-            .filter(|f| their_files.contains(f))
+            .filter(|f| their_files.contains(f) && (same_subject || is_rust_test_path(f)))
             .cloned()
             .collect();
         if !shared.is_empty() {
@@ -376,7 +391,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
                 String::new()
             };
             format!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
                 pr.number, pr.number, pr.title, pr.branch
             )
         }
@@ -1150,7 +1165,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 String::new()
             };
             eprintln!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)",
                 pr.number
             );
             eprintln!("  PR:     #{} {}", pr.number, pr.title);
