@@ -700,6 +700,19 @@ const SEALED_WORKER_ENV: [(&str, &str); 5] = [
     ("RIPGREP_CONFIG_PATH", ""),
 ];
 
+/// The env var that names the spaces root, pinned per worker spawn.
+const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
+
+/// The worker's cwd is a throwaway tree, and any fno call it makes would mint
+/// a space for that path under the real spaces root. Pin the root to a dir
+/// that dies when the returned guard drops, so the caller holds it for the
+/// life of the child.
+fn pin_spaces_root(cmd: &mut std::process::Command) -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().ok()?;
+    cmd.env(SPACES_PIN_ENV, dir.path());
+    Some(dir)
+}
+
 /// The permission mode an unattended footnote evals lane runs in. The other
 /// lane doors run headless workers bypassed (the claude one-shot and opencode
 /// pass their skip flag, zcode defaults its yolo mode), so the footnote lane
@@ -874,6 +887,7 @@ fn default_spawn(
         };
     }
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
+    let _spaces = pin_spaces_root(&mut cmd);
     if !harness_flags.is_empty() {
         cmd.envs(SEALED_WORKER_ENV);
     }

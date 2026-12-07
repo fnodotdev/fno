@@ -1447,9 +1447,6 @@ fn build_lanes(
         report(&lane);
         lanes.push(lane);
     };
-    push("cargo_build_dirs", &|| {
-        cargo_build_dirs_lane(home, apply, include_cwd_root, budget)
-    });
     push("claude_config_tmp", &|| claude_config_tmp_lane(apply));
     push("stale_spaces", &|| stale_spaces_lane(apply));
     push("backups_retention", &|| backups_retention_lane(home, apply));
@@ -1460,6 +1457,12 @@ fn build_lanes(
     push("gh_facts_retention", &|| gh_facts_lane(apply));
     push("pr_status_retention", &|| pr_status_lane(apply));
     push("install_retired", &|| install_retired_lane(apply));
+    // Last on purpose: measured at 55s of the 60s budget on one install, so
+    // anywhere earlier it starved every lane behind it, stale_spaces included.
+    // The daemon re-runs this lane alone hourly (CARGO_LANE_SECS).
+    push("cargo_build_dirs", &|| {
+        cargo_build_dirs_lane(home, apply, include_cwd_root, budget)
+    });
     lanes
 }
 

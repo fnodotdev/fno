@@ -129,6 +129,11 @@ fn state_root_dir() -> PathBuf {
     }
 }
 
+/// A `tempfile`-style scratch dir name inside the spaces root.
+fn is_scratch_name(name: &str) -> bool {
+    name.starts_with(".tmp")
+}
+
 /// Dead for the pass's purposes: the decode proves no live source outside
 /// the state root. `Gone` is the proof by descent; every decode landing
 /// inside the state root is the debris ruling (the source was never a
@@ -242,9 +247,26 @@ pub(crate) fn sweep(apply: bool, now: SystemTime) -> SpacesReport {
             kept_shape += 1;
             continue;
         };
-        // Only path slugs are judged: names like `.tmpXXXX-hex` or
-        // `project-<hex>` are not minted by `space_slug`, so nothing here
-        // knows their source.
+        // A `.tmp*` dir is scratch a run made inside the root (a test that
+        // resolved the real root, a half-written move). It has no source to
+        // decode, so the quiet window alone decides. A symlink is not a dir
+        // here, so it is never walked.
+        if is_scratch_name(&name) {
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                kept_shape += 1;
+                continue;
+            }
+            match probe_candidate(&path, now) {
+                Some((age, bytes)) if age.as_secs() >= SPACE_GRACE_SECS => {
+                    candidates.push((path, bytes));
+                }
+                Some(_) => kept_grace += 1,
+                None => kept_unproven += 1,
+            }
+            continue;
+        }
+        // Other names (`project-<hex>`) are not minted by `space_slug`, so
+        // nothing here knows their source.
         if !name.starts_with('-') {
             kept_shape += 1;
             continue;
@@ -325,7 +347,7 @@ pub(crate) fn sweep(apply: bool, now: SystemTime) -> SpacesReport {
                 let Some(name) = candidate.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if !deceased_by_decode(name, &state_root) {
+                if !is_scratch_name(name) && !deceased_by_decode(name, &state_root) {
                     continue;
                 }
             }
