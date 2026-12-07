@@ -104,6 +104,35 @@ fn declaration(name: &str, origin: &str, d: &Detected, lanes: u64) -> Declaratio
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+struct Got {
+    #[serde(default)]
+    value: GotRouting,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct GotRouting {
+    #[serde(default)]
+    providers: std::collections::BTreeMap<String, GotProvider>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct GotProvider {
+    limits: Option<GotLimits>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct GotLimits {
+    lanes: Option<u64>,
+}
+
+/// The lane cap already declared for `name`, read from the
+/// `fno config get model_routing -J` output. A rerun keeps it.
+pub fn existing_lanes(config_get_json: &str, name: &str) -> Option<u64> {
+    let got: Got = serde_json::from_str(config_get_json).ok()?;
+    got.value.providers.get(name)?.limits.as_ref()?.lanes
+}
+
 /// Probe the named origin, or each picker default in turn, and build the
 /// declaration for the first server that lists a model.
 pub fn plan(wanted: &Wanted, prober: Prober) -> Result<Outcome, String> {

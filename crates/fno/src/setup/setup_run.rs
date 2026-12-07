@@ -1173,9 +1173,25 @@ fn step_local_inference(exe: &Path, opts: &Opts, rep: &mut Report) {
             return;
         }
     };
+    let lanes_key = format!("model_routing.providers.{}.limits.lanes", declared.name);
+    let keep_lanes = opts.lanes.is_none() && {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["config", "get", "model_routing", "-J"]);
+        output_with_timeout(&mut cmd, CONFIG_SET_TIMEOUT_SECS)
+            .ok()
+            .filter(|b| b.output.status.success())
+            .and_then(|b| {
+                crate::setup_local_inference::existing_lanes(
+                    &String::from_utf8_lossy(&b.output.stdout),
+                    &declared.name,
+                )
+            })
+            .is_some()
+    };
     let pairs: Vec<(&str, &str)> = declared
         .pairs
         .iter()
+        .filter(|(k, _)| !(keep_lanes && *k == lanes_key))
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     match config_set(exe, &pairs, false) {

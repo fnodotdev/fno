@@ -132,3 +132,12 @@ fn a_name_that_is_not_a_config_key_is_refused() {
     };
     assert!(plan(&wanted, &|_: &Request| reply(0, "")).is_err());
 }
+
+#[test]
+fn a_declared_lane_cap_is_read_back_and_an_unset_one_is_not() {
+    let got = r#"{"value":{"providers":{"box":{"limits":{"lanes":6}},"bare":{"limits":null}}}}"#;
+    assert_eq!(existing_lanes(got, "box"), Some(6));
+    assert_eq!(existing_lanes(got, "bare"), None);
+    assert_eq!(existing_lanes(got, "missing"), None);
+    assert_eq!(existing_lanes("not json", "box"), None);
+}
