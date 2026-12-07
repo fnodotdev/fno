@@ -96,7 +96,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_CARGO_TARGETS_BASE` | rs | Overrides the managed fno cargo build base the `cargo_build_dirs` lane sweeps and the tree-removal reclaim deletes under; test escape hatch. |
 | `FNO_CC_DAEMON_RV_ROOT` | rs | unclear: crates/fno-agent/src/runtime/footprint_cause.rs:687 |
 | `FNO_CHROME` | rs | The Chrome or Chromium binary `fno mux serve --snapshot --format png` runs. |
-| `FNO_CLAIMS_ROOT` | rs | The global claims tree root, else `$HOME`. `accounts::credentials::seal` pins it around a moved HOME so a worker's claims stay on the parent's root. |
+| `FNO_CLAIMS_ROOT` | rs | The global claims tree root, else `$HOME`. `accounts::credentials::seal` pins it around a moved HOME so a worker's claims stay on the parent's root. `FNO_STATE_DIR` does not move it: a fixture that pins the state dir pins this too, or `claim list` reads the host's claims (`crates/fno-agent/tests/claim_state_dir_pin.rs`). |
 | `FNO_CLAUDE_DAEMON_DIR` | rs | unclear: crates/fno/src/ui/agents_view.rs:879 |
 | `FNO_CLAUDE_PROJECTS_DIR` | rs | Overrides the claude transcript projects root the announce status scan reads. |
 | `FNO_CLAUDE_SESSIONS_DIR` | rs | Replaces the Claude sessions directories the discovered-sessions reader walks; unset falls back to the Claude home layout. |
