@@ -22,10 +22,10 @@
 #      source enum.
 #   6. Regenerate the projections: `python3 scripts/regen-generated-copies.py`
 #      rewrites events_schema.json and its crates/fno twin from this file
-#      without a compile (`--check` compares instead). The store refuses an
-#      append of a type the compiled-in schema lacks ("unknown event type"),
-#      and the refusal surfaces only as a row-lost line on stderr, so a type
-#      added without this step fails every emit in CI.
+#      without a compile (`--check` compares instead); CI's generated-copies
+#      step fails on a stale projection. A type absent from this file is
+#      refused at append ("unknown event type"), and the refusal surfaces
+#      only as a row-lost line on stderr.
 #
 # Data keys are OPEN: data.required must be present, data.forbidden is
 #   refused, and an undeclared key validates for every type. Extra keys
