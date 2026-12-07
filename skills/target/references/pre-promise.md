@@ -19,10 +19,7 @@ Skip the entire step silently when:
 - `~/.fno/config.toml` has no `config.inbox.peers` block (opt-in).
 - The plan was not run through /target's PR flow (no `pr_url:` set on
   `target-state.md`).
-- This is a cross-project intermediate ship - the recap fires only on the
-  final project's ship so the message body can cite the shipped PR list,
-  not a partial one. The bare `graduate` no-op for `len(urls) <
-  expected_url_count` is the same trigger the recap reads.
+- This is a cross-project intermediate ship. The recap fires only on the final project's ship, so the message body can cite the shipped PR list, not a partial one. The `graduate` exit 3 for `len(urls) < expected_url_count` is the same trigger the recap reads.
 
 Mechanic:
 
