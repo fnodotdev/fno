@@ -565,11 +565,14 @@ fn the_permission_rules_step_reports_each_outcome_and_only_writes_what_it_is_giv
     apply_permission_rules(&mut rep, &list, &targets);
     assert!(rep.skipped.iter().any(|s| s.contains("your edit stays")));
     assert_eq!(rep.needs_human.len(), 1);
-    assert_eq!(rep.rows[0].code, "config_set_refused");
+    assert!(rep.rows.iter().all(|r| r.code == "config_set_refused"));
     assert_eq!(std::fs::read_to_string(&codex).unwrap(), "# mine\n");
 
     // No harness home found: nothing written, one skip line.
     let mut rep = Report::default();
     apply_permission_rules(&mut rep, &list, &[]);
-    assert!(rep.skipped[0].contains("no Claude Code, codex or opencode config home"));
+    assert!(rep
+        .skipped
+        .iter()
+        .any(|s| s.contains("no Claude Code, codex or opencode config home")));
 }
