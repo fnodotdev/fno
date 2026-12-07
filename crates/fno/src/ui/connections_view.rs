@@ -1403,7 +1403,7 @@ impl ConnectionsView {
             b'\r' | b'\n' => {
                 let server = w.local.expect("base url step follows a local pick");
                 let models = probe_local_models(&w.base_url, server.models_path);
-                let Some(first) = models.first().cloned() else {
+                if models.is_empty() {
                     self.notice = Some(format!(
                         "no models from {}{} - is {} running?",
                         w.base_url.trim_end_matches('/'),
@@ -1411,26 +1411,21 @@ impl ConnectionsView {
                         server.title
                     ));
                     return ConnIntent::Redraw;
-                };
+                }
                 let w = self.wizard.take().expect("wizard present");
                 self.acting = true;
                 self.notice = None;
                 return ConnIntent::Run(vec![
                     "config".into(),
-                    "accounts".into(),
-                    "add".into(),
+                    "setup".into(),
+                    "run".into(),
+                    "--only".into(),
+                    "local-inference".into(),
+                    "--yes".into(),
+                    "--base-url".into(),
+                    w.base_url,
+                    "--name".into(),
                     w.id,
-                    "--harness".into(),
-                    "opencode".into(),
-                    "--auth".into(),
-                    "api_key".into(),
-                    "--route".into(),
-                    format!("{}/{first}", server.key),
-                    "--env".into(),
-                    format!(
-                        "OPENAI_BASE_URL={}",
-                        crate::provider_picker::openai_base(&w.base_url)
-                    ),
                 ]);
             }
             c if c.is_ascii_graphic() => w.base_url.push(c as char),
