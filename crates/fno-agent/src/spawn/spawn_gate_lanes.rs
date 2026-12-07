@@ -179,11 +179,14 @@ pub(crate) fn vendor_lane_readings(config_cwd: &Path, registry_path: Option<&Pat
         )
         .map(|reading| reading.count)
     });
-    readings["server_states"] = Value::Object(crate::spawn::server_probe::server_states(
+    let states = crate::spawn::server_probe::server_states(
         config_cwd,
         caps.keys().map(String::as_str),
         &crate::spawn::server_probe::curl_reply,
-    ));
+    );
+    if let Some(map) = readings.as_object_mut() {
+        map.insert("server_states".into(), Value::Object(states));
+    }
     readings
 }
 

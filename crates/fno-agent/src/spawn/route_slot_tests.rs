@@ -1229,8 +1229,14 @@ fn walk_skips_a_full_server_and_keeps_one_whose_load_is_unread() {
     let full = resolve_slot_payload(&payload(json!({
         "server_states": {"zai": {"state": "full", "waiting": 2.0}},
     })));
-    assert_eq!(full["status"], "pick");
-    assert_eq!(full["candidate"]["lane"], "sonnet-x");
+    assert_eq!(
+        full.pointer("/status").and_then(Value::as_str),
+        Some("pick")
+    );
+    assert_eq!(
+        full.pointer("/candidate/lane").and_then(Value::as_str),
+        Some("sonnet-x")
+    );
     assert!(
         chain_of(&full)
             .iter()
@@ -1242,7 +1248,10 @@ fn walk_skips_a_full_server_and_keeps_one_whose_load_is_unread() {
     let unread = resolve_slot_payload(&payload(json!({
         "server_states": {"zai": {"state": "load_unread", "reason": "metrics endpoint timed out after 1s"}},
     })));
-    assert_eq!(unread["candidate"]["lane"], "flash-x");
+    assert_eq!(
+        unread.pointer("/candidate/lane").and_then(Value::as_str),
+        Some("flash-x")
+    );
     assert!(
         chain_of(&unread)
             .iter()
