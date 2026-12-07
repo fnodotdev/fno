@@ -81,7 +81,7 @@ Name the role at the first beat with `fno agent hq checkin --name redraw`. An L0
 
 State only facts this beat verified. Every claim in the beat report carries its footnote: the reading line, a command result you read this turn, or a file:line. A done claim needs fresh output read this turn. A previous beat proves nothing. Before a cannot claim, try the other routes, then name each one tried. A refusal from one tool is a fact about that tool, never about the task. The full rule is `skills/verify-footnotes/SKILL.md` sections 2 and 3.
 
-A waiting-on-you line rests on a read in the same turn: `gh run view`, `gh pr view`, `fno do pr status` or `fno inbox outstanding`. Say an ask once. If its state changed, repeat it and say what changed. If the state has not changed, drop the line. The Stop hook blocks a waiting-on-you line with no live read in the same turn.
+A waiting-on-you line rests on a read in the same turn: `gh run view`, `gh pr view`, `fno do pr status` or `fno inbox outstanding`. Say an ask once. If its state changed, repeat it and say what changed. If the state has not changed, drop the line. The Stop hook blocks a waiting-on-you line with no live read in the same turn. It also blocks a line that two earlier replies already carried: a decision lives on the question board once, with what each option does (`fno inbox outstanding ask --question-file q.md --node <node>`). Never type a reply footer for an open ask. Paste the output of `fno inbox outstanding`, which reads the board.
 
 A report that names a PR, run or node state re-reads that state in the same turn and prints the read time. `green at 14:32Z` is a claim this beat verified. A state claim with no read this turn is a stale claim. Correct it or drop it.
 
