@@ -137,7 +137,7 @@ fno do plan stamp --plan-path "$PLAN_PATH" --session-id "$SESSION_ID" \
 fno do plan graduate --plan-path "$PLAN_PATH" --session-id "$SESSION_ID"
 ```
 
-`--url` repeats. `stamp` always leaves the plan `in_review`. `graduate` reads `expected_url_count` and counts the `urls` list. At the full count it flips `in_review` to `done`. Below the count it exits 0 and leaves the file alone.
+`--url` repeats. `stamp` always leaves the plan `in_review`. `graduate` reads `expected_url_count` and counts the `urls` list. At the full count it flips `in_review` to `done`. Below the count it leaves the file alone and exits 3, naming the URLs present and required. A plan whose status is not `in_review` or `done` also exits 3. A plan already `done` exits 0. The in-process callers (`fno agent loop finalize`, `fno backlog done`) still treat "not yet" as a normal wait.
 
 ## Idempotency Guarantees
 
