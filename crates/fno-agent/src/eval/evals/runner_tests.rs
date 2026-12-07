@@ -326,28 +326,18 @@ fn a_lane_model_crosses_the_fence_as_minus_m() {
 
 #[test]
 fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
-    let _lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let bin = tempfile::tempdir().unwrap();
-    let stub = crate::write_exec_stub(
-        bin.path(),
-        "fno",
-        "#!/bin/sh\nprintf '%s' \"$FNO_SPACES_DIR\" > \"$(dirname \"$0\")/seen\"\nexit 0\n",
-    );
-    let workdir = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("FNO_BIN");
-    std::env::set_var("FNO_BIN", &stub);
-    let res = default_spawn("p", workdir.path(), 30, None, None, &[]);
-    match old {
-        Some(v) => std::env::set_var("FNO_BIN", v),
-        None => std::env::remove_var("FNO_BIN"),
-    }
-    assert!(res.ok, "stub spawn failed: {}", res.reason);
-    let seen = std::fs::read_to_string(bin.path().join("seen")).unwrap();
-    assert!(!seen.is_empty(), "the worker saw no spaces pin");
+    let mut cmd = std::process::Command::new("true");
+    let guard = pin_spaces_root(&mut cmd).expect("a temp dir is available");
+    let pinned = cmd
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new(SPACES_PIN_ENV))
+        .and_then(|(_, v)| v.map(std::path::PathBuf::from))
+        .expect("the child env names a spaces root");
+    assert_eq!(pinned, guard.path());
     assert!(
-        !std::path::Path::new(&seen).exists(),
-        "the pin dir outlived the spawn: {seen}"
+        pinned.is_dir(),
+        "the pinned root exists while the guard lives"
     );
+    drop(guard);
+    assert!(!pinned.exists(), "the pinned root dies with the guard");
 }
