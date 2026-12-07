@@ -666,6 +666,10 @@ pub(crate) fn run_slot_probe(mut cmd: Command) -> Option<Run> {
     probe_run(&mut cmd, SLOT_TIMEOUT)
 }
 
+/// The recovery a crashed dispatch-hold check names: the check could not
+/// answer, so it is neither a hold nor a clear.
+const DISPATCH_HOLD_RECOVERY: &str = "run `fno doctor --fix` and retry";
+
 /// The dispatch-hold probe in process: the PR's bound nodes (branch name,
 /// closure trailer, graph back-references), each walked up the hold ladder,
 /// first known hold wins. An unavailable source remains distinct from a
@@ -700,14 +704,16 @@ pub(crate) fn dispatch_hold_with(
     );
     match light {
         Err(e) => ProbeOutcome::Inconclusive(format!(
-            "dispatch-hold-unavailable: backlog graph unreadable ({e:?})"
+            "dispatch-hold-unavailable: backlog graph unreadable ({e:?}); {DISPATCH_HOLD_RECOVERY}"
         )),
         // An empty graph holds nothing and stays write-free: the whole-graph
         // read cleared here without ever fetching PR facts, so the fast
         // clear keeps that order (no gh read, no repo resolution).
         Ok(projection) if projection.is_empty() => ProbeOutcome::Clear,
         Ok(projection) => match facts() {
-            Err(error) => ProbeOutcome::Inconclusive(format!("dispatch-hold-unknown: {error}")),
+            Err(error) => ProbeOutcome::Inconclusive(format!(
+                "dispatch-hold-unknown: {error}; {DISPATCH_HOLD_RECOVERY}"
+            )),
             Ok(facts) => dispatch_hold_narrowed(cwd, &facts, &graph_path, projection, disarm),
         },
     }
@@ -959,7 +965,7 @@ fn dispatch_hold_rows_scoped(
                 });
         if !binding_known {
             unavailable.get_or_insert_with(|| ProbeOutcome::Inconclusive(format!(
-                "dispatch-hold-unknown: PR {} has a bare-number binding with no confirmed project or checkout",
+                "dispatch-hold-unknown: PR {} has a bare-number binding with no confirmed project or checkout; {DISPATCH_HOLD_RECOVERY}",
                 facts.number
             )));
             continue;
