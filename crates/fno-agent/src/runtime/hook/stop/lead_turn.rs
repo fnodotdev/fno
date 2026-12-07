@@ -5,7 +5,10 @@
 //!    state change, and only a fresh read tells the two apart (a lead once
 //!    re-sent "the rc waits for your approval" hours after the user approved
 //!    it and the run published).
-//! 2. A node the lead filed from a user request goes back when it
+//! 2. A waiting-on-you line that two earlier replies already carried goes
+//!    back to be filed on the question board once. The board renders the
+//!    footer; a typed one repeats the ask until the user stops reading it.
+//! 3. A node the lead filed from a user request goes back when it
 //!    leaves the turn as a bare idea: neither dispatched (a claim on it, or a
 //!    status past the idea rungs) nor parked with a named reason (a deferral,
 //!    which always carries one, or a blocker).
@@ -20,7 +23,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::repeated_asks::waiting_asks_in;
+use crate::repeated_asks::{same_ask, waiting_asks_in};
 
 /// The transcript tail the gate reads. A lead transcript grows for days; the
 /// current turn sits at the end.
@@ -40,6 +43,14 @@ const LIVE_READS: &[&str] = &[
     "fno do pr ",
     "fno backlog get ",
 ];
+/// How many earlier replies must already carry an ask before the same line
+/// in this reply counts as a repeat to file: the third statement, so an ask
+/// said twice never reaches a fourth.
+const REPEAT_PRIOR: usize = 2;
+/// How many earlier end-of-turn replies the repeat check reads.
+const PRIOR_WINDOW: usize = 20;
+/// The door that files an ask on the question board.
+const FILING_DOOR: &str = "fno inbox outstanding ask";
 /// The statuses a bare filing holds: nothing has picked the node up.
 const UNDISPATCHED: &[&str] = &["idea", "intake", "triage", "design"];
 
@@ -49,12 +60,17 @@ pub(super) struct Turn {
     started_at: Option<String>,
     /// Every shell command the lead ran in this turn.
     commands: Vec<String>,
+    /// The text of the last end-of-turn replies before this turn, oldest first.
+    prior_replies: Vec<String>,
 }
 
 /// Some block reason when the ending lead turn fails either check.
 pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Option<String> {
     let turn = parse_turn(&read_tail(transcript)?, message)?;
     if let Some(reason) = unread_ask(message, &turn) {
+        return Some(reason);
+    }
+    if let Some(reason) = repeated_ask(message, &turn) {
         return Some(reason);
     }
     let since = turn.started_at.as_deref()?;
@@ -208,9 +224,18 @@ fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
                 .and_then(|i| i.command.as_ref()?.as_str().map(str::to_string))
         })
         .collect();
+    let mut prior_replies: Vec<String> = rows
+        .iter()
+        .take(boundary.map_or(0, |i| i + 1))
+        .filter(|row| row.is_end_turn_reply())
+        .map(Row::text)
+        .collect();
+    let excess = prior_replies.len().saturating_sub(PRIOR_WINDOW);
+    prior_replies.drain(..excess);
     Some(Turn {
         started_at: current.iter().find_map(|row| row.timestamp.clone()),
         commands,
+        prior_replies,
     })
 }
 
@@ -228,6 +253,39 @@ fn unread_ask(message: &str, turn: &Turn) -> Option<String> {
 behind it. Re-read that state now (gh run view, gh pr view, fno do pr status, fno inbox \
 outstanding). If it has not changed since you last said it, drop the line: an ask is said once \
 and re-raised only when its state changes. If it changed, say what changed."
+    ))
+}
+
+/// Some block reason when `message` states a waiting-on-you ask that at least
+/// [`REPEAT_PRIOR`] earlier replies already stated, and this turn filed
+/// nothing. The board holds one copy of a decision with what each option
+/// does; the reply footer is read from it, never typed again.
+fn repeated_ask(message: &str, turn: &Turn) -> Option<String> {
+    if turn
+        .commands
+        .iter()
+        .any(|command| command.contains(FILING_DOOR))
+    {
+        return None;
+    }
+    let prior: Vec<Vec<String>> = turn
+        .prior_replies
+        .iter()
+        .map(|reply| waiting_asks_in(reply))
+        .collect();
+    let ask = waiting_asks_in(message).into_iter().find(|ask| {
+        prior
+            .iter()
+            .filter(|asks| asks.iter().any(|seen| same_ask(ask, seen)))
+            .count()
+            >= REPEAT_PRIOR
+    })?;
+    Some(format!(
+        "This report repeats an ask that {REPEAT_PRIOR} earlier replies already carried \
+(\"{ask}\"). A decision lives on the question board once. File it now with what each option \
+does: {FILING_DOOR} --question-file q.md --node <node>. Then drop the line from this reply: \
+`fno inbox outstanding` renders the open asks, so paste its output and never retype it. If the \
+decision is reversible and you hold a recommendation, decide it and tell the user it is reversible."
     ))
 }
 
