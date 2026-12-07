@@ -326,7 +326,7 @@ run_setup_once() {
 	if [ -z "$_yes" ] \
 		&& [ ! -f "$FNO_STATE/sidecar/wizard-done" ] \
 		&& ( : </dev/tty ) 2>/dev/null; then
-		say "opening the setup wizard; Ctrl-C skips it and keeps the install."
+		say "opening the setup wizard; Ctrl-X skips it and keeps the install; Ctrl-C cancels it."
 		# Quoted words, not style: shellcheck reads a bare `do` argument as
 		# the loop keyword (SC1010), so the quoted spelling keeps the gate
 		# quiet and the argv identical.
