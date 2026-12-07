@@ -574,12 +574,17 @@ pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
 /// The route kinds whose wake owner is not the quiet ladder: a `timer`
 /// wait is the help-router sweep's to fire, and an off-session delivery,
 /// its ladder climbs, and a user-page filing all wait on a person. A
+/// `holder-self` row is a holder reporting its own node held: nothing is
+/// mailed, and the hold's owner or the worker's own watcher wakes it. A
 /// `ruled` row names a settled escalation and an `in-session` row names a
 /// session the stop hook is still driving. An unknown kind holds nothing:
 /// a missed park re-wakes a parked worker, while a wrong park strands a
 /// worker whose only waker now refuses.
 fn route_parks_the_seat(route: &str) -> bool {
-    matches!(route, "timer" | "off-session" | "climbed" | "question-page")
+    matches!(
+        route,
+        "timer" | "off-session" | "climbed" | "question-page" | "holder-self"
+    )
 }
 
 fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) -> Action {
