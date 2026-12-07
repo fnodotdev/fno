@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 /// A cold build of the workspace on a busy fleet host stays well inside this.
 pub(crate) const CARGO_INSTALL_BOUND: Duration = Duration::from_secs(90 * 60);
 
+/// A build that outlasts this names any other cargo holding a build lock.
+const HOLDER_NOTICE_AFTER: Duration = Duration::from_secs(120);
+
 /// Exit code reported when the bound passed or a signal stopped the wait.
 const KILLED_CODE: i32 = 1;
 
@@ -54,7 +57,9 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
         .iter()
         .map(|sig| unsafe { libc::signal(*sig, handler) })
         .collect();
-    let deadline = Instant::now() + bound;
+    let started = Instant::now();
+    let deadline = started + bound;
+    let mut named_holders = false;
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(Ended::Exited(status.code().unwrap_or(KILLED_CODE))),
@@ -62,7 +67,15 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
                 break Ok(Ended::Interrupted(STOP_SIGNAL.load(Ordering::SeqCst)))
             }
             Ok(None) if Instant::now() >= deadline => break Ok(Ended::TimedOut),
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                if !named_holders && started.elapsed() >= HOLDER_NOTICE_AFTER {
+                    named_holders = true;
+                    for held in other_cargo_holders(child.id()) {
+                        eprintln!("fno doctor update: still installing; {held}");
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Err(e) => break Err(e),
         }
     };
@@ -86,6 +99,16 @@ pub(crate) fn cargo_lock_holders() -> Vec<String> {
         return Vec::new();
     };
     parse_lock_holders(&String::from_utf8_lossy(&run.output.stdout))
+}
+
+/// Lock holders that are cargo itself and not the install child: another
+/// build this one may be queued behind. Our own rustc children are not cargo.
+fn other_cargo_holders(own_pid: u32) -> Vec<String> {
+    let own = format!("pid {own_pid} ");
+    cargo_lock_holders()
+        .into_iter()
+        .filter(|held| held.contains("(cargo)") && !held.starts_with(&own))
+        .collect()
 }
 
 /// Parse `lsof -F pcn` output: `p<pid>`, `c<command>`, then `n<path>` per file.
