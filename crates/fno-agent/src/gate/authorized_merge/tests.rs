@@ -61,7 +61,6 @@ struct Fake {
     /// Every fno-shell argv, so a test can assert the subject the grant
     /// read asked for.
     fno_calls: RefCell<Vec<Vec<String>>>,
-    covered_head: Option<String>,
     /// The merge queue's answer; `None` (the default) reads no queue.
     merge_queue: Option<Result<Option<String>, String>>,
     enabled: bool,
@@ -114,7 +113,6 @@ fn open_facts() -> PrFacts {
 fn clean() -> Fake {
     Fake {
         facts: Some(open_facts()),
-        covered_head: Some("abc123".to_string()),
         enabled: true,
         gh_ok: true,
         optional_unresolved: Some(Some(0)),
@@ -404,9 +402,6 @@ impl Probes for Fake {
 
     fn evals_gate_expected(&self, _cwd: &Path, _facts: &PrFacts) -> bool {
         self.evals_gate_expected.unwrap_or(false)
-    }
-    fn covered_head(&self, _cwd: &Path, _pr: u64, _pr_head: &str) -> Option<String> {
-        self.covered_head.clone()
     }
     fn auto_merge_enabled(&self, _cwd: &Path) -> bool {
         self.enabled && !(self.revoke_merge && self.architect_finished.get())
@@ -778,7 +773,6 @@ fn a_head_grant_clears_the_per_run_no_merge_and_the_receipt_names_it() {
         body: Some("Docs: fno-web#1\n".to_string()),
         ..open_facts()
     });
-    fake.covered_head = Some(head.clone());
     fake.decisions_stdout = Some(
         json!({
             "decisions": [{
@@ -859,7 +853,6 @@ fn a_holder_with_fresh_ci_clears_and_releases_the_slot_on_merge_while_a_racer_wa
         head_sha: "abc123".to_string(),
         ..open_facts()
     });
-    fake.covered_head = Some("abc123".to_string());
     let req7 = Request {
         require_checks: true,
         pr: Some(7),

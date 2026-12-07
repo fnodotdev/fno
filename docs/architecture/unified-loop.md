@@ -356,7 +356,7 @@ Every worktree resolves its local journal from the worktree root, and setup syml
 The project symlink removes the former cross-worktree visibility dependency. The global `~/.fno/events.jsonl` stays a cross-project mirror, not the mechanism that makes sibling worktrees agree.
 
 Two sibling worktrees on the same exact HEAD share attestations by design. Session identity records whether the coverage came from the author or another reviewer.
-`finalize.rs` reads the project log alone (`coverage_satisfied_in_latest_event`, `covered_head_from_event`) because finalize is invoked by the loop-check that just wrote the event, in that same directory; if finalize ever gains a caller that can stand elsewhere, those two become the same bug.
+`finalize.rs` reads the project log alone (`coverage_satisfied_in_latest_event`) because finalize is invoked by the loop-check that just wrote the event, in that same directory; if finalize ever gains a caller that can stand elsewhere, that read becomes the same bug.
 
 There is no environment override.
 A probe that cannot pass here is fixed by editing the plan, which is visible in git; a wedged one falls to the existing `NoProgress` and `Budget` backstops.
