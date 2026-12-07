@@ -1287,7 +1287,7 @@ mod tests {
     #[tokio::test]
     async fn captured_spawn_failure_keeps_the_underlying_error() {
         let missing = std::env::temp_dir()
-            .join(format!("fno-x-59a2-{}", std::process::id()))
+            .join(format!("fno-spawn-notice-{}", std::process::id()))
             .join("no-such-fno");
         let missing = missing.display().to_string();
         let argv = [missing.as_str(), "agents", "spawn"];
