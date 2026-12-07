@@ -161,6 +161,7 @@ pub fn op_for(words: &[&str]) -> Result<Value, Refused> {
                     "-c",
                     "--cwd",
                     "--to-lead",
+                    "--to-king",
                     "--to-project",
                 ],
             )?;
