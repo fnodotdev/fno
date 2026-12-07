@@ -165,18 +165,12 @@ pub struct ProviderRecord {
 /// is optional: a hosted vendor record carries none of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerDecl {
-    #[serde(default)]
     pub engine: Option<String>,
-    #[serde(default)]
     pub models: BTreeMap<String, ModelDecl>,
-    #[serde(default)]
     pub harness: HarnessProfiles,
-    #[serde(default)]
     pub limits: ServerLimits,
     /// The `health`, `ready`, `status` and `metrics` paths.
-    #[serde(default)]
     pub endpoints: ProbePaths,
-    #[serde(default)]
     pub lifecycle: Lifecycle,
 }
 
