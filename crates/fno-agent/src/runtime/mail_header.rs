@@ -6,7 +6,7 @@
 //! it; no display-time rewrite). User law d-b720d23c: the header carries
 //! exactly two facts, the sender (the shape, and who to answer) and the
 //! msg id (reply resolution and drain dedup join on it). The turn's last
-//! line, outside the header, names the reply verb
+//! line, outside the header, names the reply command
 //! (`reply: fno mail reply --to <id>`); readers strip it. When a body is
 //! present the subject drops - the body IS the content - and the body
 //! follows whole. A header-only mail (empty body) keeps a third field:
@@ -28,7 +28,7 @@ pub use crate::mail_ids::{delivered_msg_id_with, ids_in_text_with, is_header_lin
 pub const SUMMARY_MAX_WORDS: usize = 12;
 
 /// The reply line a delivered turn ends with. The header keeps its two
-/// facts; this last line names the verb that answers by mail, so a receiver
+/// facts; this last line names the command that answers by mail, so a receiver
 /// does not answer in its own pane.
 pub const REPLY_TRAILER_PREFIX: &str = "reply: fno mail reply --to ";
 
