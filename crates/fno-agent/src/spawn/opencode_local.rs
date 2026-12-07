@@ -55,6 +55,23 @@ pub fn native_provider_ids() -> Option<BTreeSet<String>> {
     Some(doc.as_object()?.keys().cloned().collect())
 }
 
+/// Whether the user's own opencode config (global or project) names the
+/// provider: a provider defined there is opencode's, never fno's to refuse.
+fn user_configured(cwd: &Path, provider: &str) -> bool {
+    let needle = format!("\"{provider}\"");
+    let mut files = vec![cwd.join("opencode.json"), cwd.join("opencode.jsonc")];
+    let dir = std::env::var_os("OPENCODE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config/opencode")));
+    if let Some(dir) = dir {
+        files.extend([dir.join("opencode.json"), dir.join("opencode.jsonc")]);
+    }
+    files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .any(|text| text.contains(&needle))
+}
+
 /// Resolve an opencode `provider/model` against the declared servers.
 /// `Ok(None)`: opencode's own provider, nothing to add. `Ok(Some)`: a
 /// declared server. `Err`: a provider that is neither.
@@ -71,7 +88,8 @@ pub fn resolve(
     let Some(endpoint) = record.as_ref().and_then(|r| r.endpoint_for("openai")) else {
         let known = native.is_none_or(|ids| ids.contains(provider))
             || crate::provider_route::reach_endpoint(provider, "anthropic")
-                .is_some_and(|(_, builtin)| builtin);
+                .is_some_and(|(_, builtin)| builtin)
+            || user_configured(cwd, provider);
         return if known {
             Ok(None)
         } else {

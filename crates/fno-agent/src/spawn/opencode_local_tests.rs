@@ -53,3 +53,19 @@ fn an_undeclared_provider_refuses_and_a_native_one_passes_through() {
     assert_eq!(resolve(&dir, "studio64/x", None, &|_| None), Ok(None));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_provider_the_users_own_opencode_config_defines_is_not_refused() {
+    let (dir, _guard) = fixture("");
+    std::fs::write(
+        dir.join("opencode.json"),
+        r#"{"provider":{"lmstudio":{"options":{}}}}"#,
+    )
+    .unwrap();
+    let native: BTreeSet<String> = BTreeSet::new();
+    assert_eq!(
+        resolve(&dir, "lmstudio/m", Some(&native), &|_| None),
+        Ok(None)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
