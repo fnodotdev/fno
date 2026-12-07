@@ -35,7 +35,7 @@ JSON
 
 export WORKTREE_STATUS_REGISTRY="$REGISTRY"
 
-# The status verb is native; use the repo's debug build when no binary is on PATH.
+# The status command is native; use the repo's debug build when no binary is on PATH.
 DEBUG_BIN="$LIB_DIR/../../crates/fno-agent/target/debug/fno-agent"
 if [[ -z "${FNO_AGENT_BIN:-}" && -x "$DEBUG_BIN" ]]; then
     export FNO_AGENT_BIN="$DEBUG_BIN"
