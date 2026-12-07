@@ -1790,3 +1790,7 @@ mod style_gate_tests;
 #[cfg(test)]
 #[path = "system_arm_inbox_tests.rs"]
 mod system_arm_inbox_tests;
+
+#[cfg(test)]
+#[path = "node_lead_hint_tests.rs"]
+mod node_lead_hint_tests;

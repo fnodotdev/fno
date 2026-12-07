@@ -179,6 +179,14 @@ fn node_lead_session(node_id: &str, w: &crate::owner_ladder::World) -> Option<(S
     ))
 }
 
+/// The live lead of a node's project or epic, read from the registry and the
+/// ladder world for `cwd`. Any unreadable step answers None.
+pub(crate) fn live_node_lead(node_id: &str, cwd: &std::path::Path) -> Option<(String, String)> {
+    let home = crate::paths::AgentsHome::from_env();
+    let world = crate::owner_ladder::world(&home, cwd).ok()?;
+    node_lead_session(node_id, &world)
+}
+
 /// A reply handle the registry does not know routes to the node's lead, and
 /// the envelope says so. Any unreadable step keeps the handle as given.
 fn route_handle(node: &Value, handle: Option<String>) -> (Option<String>, Option<String>) {
