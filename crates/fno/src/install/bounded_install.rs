@@ -81,7 +81,7 @@ pub(crate) fn run_group_bounded(command: &mut Command, bound: Duration) -> std::
     };
     if !matches!(ended, Ok(Ended::Exited(_))) {
         crate::pid::Pid::kill_child_group(&child);
-        let _ = child.wait();
+        child.wait().ok();
     }
     for (sig, old) in signals.iter().zip(previous) {
         // SAFETY: restores the disposition read back from the same call.
@@ -119,7 +119,7 @@ pub(crate) fn parse_lock_holders(lsof: &str) -> Vec<String> {
         let Some(tag) = line.chars().next() else {
             continue;
         };
-        let rest = &line[tag.len_utf8()..];
+        let rest = line.get(tag.len_utf8()..).unwrap_or_default();
         match tag {
             'p' => pid = rest.to_string(),
             'c' => name = rest.to_string(),
