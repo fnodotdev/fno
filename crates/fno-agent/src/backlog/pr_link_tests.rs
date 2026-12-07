@@ -74,3 +74,12 @@ fn a_moved_repo_url_is_stored_under_its_new_slug() {
     assert_eq!(canonical_pr_url(live, &aliases), live);
     assert_eq!(canonical_pr_url("not a url", &aliases), "not a url");
 }
+
+#[test]
+fn gh_fallback_is_barred_when_the_origin_read_itself_failed() {
+    assert!(origin_read_allows_gh_fallback(0));
+    assert!(origin_read_allows_gh_fallback(2));
+    assert!(!origin_read_allows_gh_fallback(128));
+    assert!(!origin_read_allows_gh_fallback(127));
+    assert!(!origin_read_allows_gh_fallback(75));
+}

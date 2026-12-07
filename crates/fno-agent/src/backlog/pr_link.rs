@@ -113,6 +113,15 @@ fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
     }
 }
 
+/// `gh repo view` answers from gh's own default-repo and remote preferences,
+/// so it may name a repo other than this checkout's origin. It is consulted
+/// only when git read cleanly: origin parsed to no GitHub slug (0), or no
+/// origin exists (2, "No such remote"). Any other code (128 dubious
+/// ownership, a spawn failure) means origin is unread, not absent.
+fn origin_read_allows_gh_fallback(rc: i32) -> bool {
+    rc == 0 || rc == 2
+}
+
 /// Best-effort `owner/repo` for the checkout at `cwd`: git origin first (no
 /// network, no auth), then `gh repo view` for the checkout whose remote is
 /// not named `origin`. None on every failure - the caller degrades to
@@ -123,6 +132,9 @@ pub fn resolve_current_repo_slug(cwd: Option<&str>) -> Option<String> {
         if let Some(slug) = slug_from_remote(out.trim()) {
             return Some(slug);
         }
+    }
+    if !origin_read_allows_gh_fallback(rc) {
+        return None;
     }
     let (rc, out) = run_slug_cmd(
         &[
