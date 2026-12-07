@@ -208,3 +208,20 @@ fn a_declared_model_window_sets_the_claude_compact_pair_and_thinking_off() {
     assert_eq!(get("MAX_THINKING_TOKENS"), Some("0"));
     assert_eq!(get("ANTHROPIC_MODEL"), Some("qwen4-pinned"));
 }
+
+#[test]
+fn a_mistyped_declaration_block_does_not_take_the_other_blocks_down() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio]\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         limits = { lanes = \"six\" }\n\
+         models = { m = { context = 262144 } }\n",
+    )
+    .expect("block parses");
+    let rec = record_from_block(&block, "studio").expect("studio resolves");
+    assert_eq!(rec.decl.limits.lanes, None);
+    assert_eq!(
+        rec.decl.models.get("m").and_then(|m| m.context),
+        Some(262144)
+    );
+}

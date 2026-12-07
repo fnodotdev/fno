@@ -163,7 +163,7 @@ pub struct ProviderRecord {
 
 /// What a local inference server declares beside its endpoints. Every field
 /// is optional: a hosted vendor record carries none of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerDecl {
     #[serde(default)]
     pub engine: Option<String>,
@@ -277,13 +277,26 @@ pub struct Lifecycle {
     pub host: Option<String>,
 }
 
+/// One declaration block read on its own: a block with a wrong-typed field
+/// reads as absent without taking the other blocks down with it.
+fn block<T: serde::de::DeserializeOwned + Default>(table: &toml::Table, name: &str) -> T {
+    table
+        .get(name)
+        .cloned()
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or_default()
+}
+
 impl ServerDecl {
-    /// A record whose declaration fields have the wrong types reads as no
-    /// declaration: the endpoints still route.
     fn from_table(table: &toml::Table) -> ServerDecl {
-        toml::Value::Table(table.clone())
-            .try_into()
-            .unwrap_or_default()
+        ServerDecl {
+            engine: field(table, "engine"),
+            models: block(table, "models"),
+            harness: block(table, "harness"),
+            limits: block(table, "limits"),
+            endpoints: block(table, "endpoints"),
+            lifecycle: block(table, "lifecycle"),
+        }
     }
 }
 
