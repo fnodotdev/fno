@@ -333,7 +333,16 @@ impl Session<'_> {
                 None => {}
             },
             Incoming::Notification { method, params } | Incoming::Request { method, params } => {
-                if let Some(cid) = self.tracker.observe(&method, &params) {
+                let running = self.tracker.running.is_some();
+                let settled = self.tracker.observe(&method, &params);
+                if running
+                    && self.tracker.running.is_none()
+                    && method == "turn/completed"
+                    && params["terminal"] == "completed"
+                {
+                    crate::mail_hold::conversation_turn_end(&self.spec.session_id);
+                }
+                if let Some(cid) = settled {
                     if self.late.remove(&cid) {
                         self.record_late(&cid);
                         self.tracker.forget(&cid);

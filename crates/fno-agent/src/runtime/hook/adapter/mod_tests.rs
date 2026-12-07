@@ -69,3 +69,19 @@ fn plugin_payloads_carry_model_message_and_tool() {
         assert_eq!(ev.posture, None);
     }
 }
+
+/// cursor files the conversation under `conversation_id`, falling back to the
+/// sessionStart spelling `session_id`.
+#[test]
+fn cursor_agent_reads_conversation_id_then_session_id() {
+    let stop = normalize("cursor-agent", "stop", &json!({"conversation_id": "c-1"}));
+    let start = normalize(
+        "cursor-agent",
+        "sessionStart",
+        &json!({"session_id": "c-1"}),
+    );
+    assert_eq!(stop.session_id, "c-1");
+    assert_eq!(stop.event, "stop");
+    assert_eq!(start.session_id, "c-1");
+    assert_eq!(start.harness, "cursor-agent");
+}

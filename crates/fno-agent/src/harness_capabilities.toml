@@ -2295,12 +2295,12 @@ state = "missing"
 reason = "no fno hook registration for gemini (deprecated harness; no plugin hook file and no capability install lane)"
 
 [harness.cursor-agent.hooks.lead_guard]
-state = "missing"
-reason = "no fno hook registration for cursor-agent (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for cursor-agent beyond the sessionStart and stop session shims (no pretool or reinject hook file)"
 
 [harness.cursor-agent.hooks.lead_reinject]
-state = "missing"
-reason = "no fno hook registration for cursor-agent (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for cursor-agent beyond the sessionStart and stop session shims (no pretool or reinject hook file)"
 
 [harness.grok.hooks.lead_guard]
 state = "missing"
@@ -2359,8 +2359,8 @@ state = "missing"
 reason = "no fno hook registration for gemini (deprecated harness; no plugin hook file and no capability install lane)"
 
 [harness.cursor-agent.hooks.pretool_guards]
-state = "missing"
-reason = "no fno hook registration for cursor-agent (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for cursor-agent beyond the sessionStart and stop session shims (no pretool or reinject hook file)"
 
 [harness.grok.hooks.pretool_guards]
 state = "missing"
@@ -2464,8 +2464,16 @@ state = "missing"
 reason = "no session-state push for gemini (no fno hook registration; the per-harness report adapters land with the session-state push work)"
 
 [harness.cursor-agent.hooks.session_state]
-state = "missing"
-reason = "session-state push for cursor-agent ships as hooks/cursor-session-report.sh (registered by the cli-hooks cursor arm), unproven until a live fire"
+state = "supported"
+via = ["hooks/cursor-session-report.sh", "hooks/cursor-session-state-stop.sh", "crates/fno-agent/src/runtime/hook/adapter/cursor.rs", "crates/fno-agent/src/runtime/hook/session_state.rs"]
+
+# cursor's `stop` ends the turn; the cli-hooks cursor arm registers the shim
+# beside the sessionStart presence report. cursor exposes no permission-prompt
+# event, so blocked stays "none". The stop payload's field names are unproven
+# until a live fire.
+[harness.cursor-agent.hooks.session_state.wiring]
+events = { stop = "done" }
+blocked = "none"
 
 [harness.grok.hooks.session_state]
 state = "missing"
@@ -2477,7 +2485,7 @@ reason = "session-state push for zcode ships as hooks/zcode-session-report.sh vi
 
 [harness.muse.hooks.session_state]
 state = "missing"
-reason = "no session-state push for muse (no fno hook registration; the per-harness report adapters land with the session-state push work)"
+reason = "no fno hook registration for muse; the thread host (eval/muse/host.rs) shortens a live conversation hold at MSP turn/completed, and a muse TUI typed in a pane has no push"
 
 # ── event_rules ────────────────────────────────────────────────────────────────
 # The Stop-boundary rule table (docs/architecture/event-rules.md). claude and

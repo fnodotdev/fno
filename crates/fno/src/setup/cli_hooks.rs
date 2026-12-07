@@ -31,6 +31,7 @@ const SESSION_START_SCRIPT: &str = "hooks/session-start.sh";
 /// reads its own config surface, so each carries its own thin sender (see
 /// hooks/cursor-session-report.sh and hooks/grok-session-report.sh).
 const CURSOR_SCRIPT: &str = "hooks/cursor-session-report.sh";
+const CURSOR_STOP_SCRIPT: &str = "hooks/cursor-session-state-stop.sh";
 const GROK_SCRIPT: &str = "hooks/grok-session-report.sh";
 /// The script Claude's WorktreeRemove hook runs, relative to the plugin root.
 const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
@@ -557,13 +558,15 @@ struct CursorHookEntry {
     command: Option<String>,
 }
 
-/// Merge footnote's sessionStart hook into a cursor hooks.json.
+/// Merge footnote's cursor hooks into a cursor hooks.json: sessionStart (the
+/// presence report) and stop (the turn-end session-state push).
 ///
 /// cursor's schema (cursor.com/docs/hooks): a `hooks` object keyed by
 /// lowercase event names, each mapping to an array of definitions that carry
 /// `command` directly - no nested `hooks` array, no matcher needed for a
-/// session-level event. Merge-with-backup, idempotent on the script token.
-pub fn install_cursor(command: &str, hooks_json: &Path) -> InstallResult {
+/// session-level event. Merge-with-backup, idempotent per event on the script
+/// token.
+pub fn install_cursor(start_command: &str, stop_command: &str, hooks_json: &Path) -> InstallResult {
     let mut data = match load_settings(hooks_json) {
         Ok(d) => d,
         Err(note) => return InstallResult::refused(hooks_json, &note),
@@ -575,28 +578,35 @@ pub fn install_cursor(command: &str, hooks_json: &Path) -> InstallResult {
     else {
         return InstallResult::refused(hooks_json, "`hooks` is not an object; left unchanged");
     };
-    let Some(session_start) = child_array(hooks, "sessionStart") else {
-        return InstallResult::refused(
-            hooks_json,
-            "`hooks.sessionStart` is not an array; left unchanged",
-        );
-    };
-    let entries: Vec<CursorHookEntry> =
-        serde_json::from_value(Value::Array(session_start.clone())).unwrap_or_default();
-    let present = entries.iter().any(|e| {
-        e.command
-            .as_deref()
-            .is_some_and(|c| c.ends_with(CURSOR_SCRIPT))
-    });
-    if present {
+    let mut added = false;
+    for (event, command, script) in [
+        ("sessionStart", start_command, CURSOR_SCRIPT),
+        ("stop", stop_command, CURSOR_STOP_SCRIPT),
+    ] {
+        let Some(entries) = child_array(hooks, event) else {
+            return InstallResult::refused(
+                hooks_json,
+                &format!("`hooks.{event}` is not an array; left unchanged"),
+            );
+        };
+        let parsed: Vec<CursorHookEntry> =
+            serde_json::from_value(Value::Array(entries.clone())).unwrap_or_default();
+        if !parsed
+            .iter()
+            .any(|e| e.command.as_deref().is_some_and(|c| c.ends_with(script)))
+        {
+            entries.push(json!({
+                "command": wrapped_command(command, "cursor"),
+            }));
+            added = true;
+        }
+    }
+    if !added {
         return InstallResult {
             already_present: true,
             ..InstallResult::at(hooks_json)
         };
     }
-    session_start.push(json!({
-        "command": wrapped_command(command, "cursor"),
-    }));
     match write_json(hooks_json, &Value::Object(data)) {
         Ok(backup) => InstallResult {
             changed: true,
@@ -1179,9 +1189,10 @@ pub fn run_opts(o: &Opts) -> i32 {
 
     if o.cursor && !o.repair_only {
         let script = plugin_script(CURSOR_SCRIPT);
-        if !script.is_file() {
+        let stop_script = plugin_script(CURSOR_STOP_SCRIPT);
+        if !script.is_file() || !stop_script.is_file() {
             eprintln!(
-                "cursor: error: could not locate cursor-session-report.sh ({})",
+                "cursor: error: could not locate cursor-session-report.sh or cursor-session-state-stop.sh ({})",
                 script.display()
             );
             failed = true;
@@ -1191,7 +1202,11 @@ pub fn run_opts(o: &Opts) -> i32 {
                 .as_deref()
                 .map(expand_tilde)
                 .unwrap_or_else(|| home().join(".cursor/hooks.json"));
-            let res = install_cursor(&script.display().to_string(), &path);
+            let res = install_cursor(
+                &script.display().to_string(),
+                &stop_script.display().to_string(),
+                &path,
+            );
             any_change |= res.changed;
             let shown = path.display();
             if let Some(note) = &res.note {
@@ -1201,7 +1216,7 @@ pub fn run_opts(o: &Opts) -> i32 {
                 println!("cursor: already wired ({shown})");
             } else {
                 println!(
-                    "cursor: wired sessionStart -> {} ({shown}{})",
+                    "cursor: wired sessionStart + stop -> {} ({shown}{})",
                     script.display(),
                     bak_suffix(&res.backup)
                 );
