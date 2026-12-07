@@ -652,6 +652,19 @@ fn a_rate_limit_payload_stamps_the_core_bucket_and_engages_the_gate() {
     assert!(!is_anonymous_core(&payload), "limit 5000 is authed");
     assert!(!is_anonymous_core(&json!({"resources": {}})));
 
+    // A tokenless failure is named; a token-bearing failure passes untouched.
+    let keyless = "HTTP 403: API rate limit exceeded for 1.2.3.4. (But here's the good news: Authenticated requests get a higher rate limit.)";
+    let named = name_anonymous_failure(keyless);
+    assert!(named.starts_with("gh auth: no GitHub token"), "{named}");
+    assert!(named.ends_with(keyless), "original text stays: {named}");
+    assert!(name_anonymous_failure("HTTP 401: Requires authentication").starts_with("gh auth:"));
+    let authed = "HTTP 403: API rate limit exceeded for user ID 1";
+    assert_eq!(name_anonymous_failure(authed), authed);
+    assert_eq!(
+        name_anonymous_failure("HTTP 401: Bad credentials"),
+        "HTTP 401: Bad credentials"
+    );
+
     // The full entry under the real ledger: disarmed (the unit-test
     // default) it writes nothing anywhere; armed over a staged state
     // dir it stamps the ledger, and the gate holds the next core read.
