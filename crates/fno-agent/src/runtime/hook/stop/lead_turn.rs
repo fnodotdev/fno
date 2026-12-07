@@ -60,7 +60,24 @@ pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Op
     let since = turn.started_at.as_deref()?;
     let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
     let nodes = undispatched_operator_nodes(&graph, session_ids, since, FILING_LOOKBACK);
-    (!nodes.is_empty()).then(|| undispatched_reason(&nodes))
+    (!nodes.is_empty()).then(|| undispatched_reason(&nodes, lead_level(session_ids)))
+}
+
+/// The role level the registry holds for the first of these sessions that
+/// carries one. An unreadable registry or an unpromoted session reads as
+/// none, which keeps the dispatch wording.
+fn lead_level(session_ids: &[&str]) -> Option<i64> {
+    let registry =
+        crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json()).ok()?;
+    registry
+        .entries
+        .iter()
+        .filter(|row| {
+            row.harness_session_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && session_ids.contains(&id))
+        })
+        .find_map(|row| row.role_level.map(i64::from))
 }
 
 fn read_tail(transcript: &Path) -> Option<String> {
@@ -263,13 +280,25 @@ fn undispatched_operator_nodes(
     nodes
 }
 
-fn undispatched_reason(nodes: &[(String, String)]) -> String {
+/// A level 0 or 1 lead's org is its direct reports (project or epic leads), so
+/// it never dispatches a node itself: it routes the node to the lead that owns
+/// its epic, or seats one. Any other lead, or an unresolved level, dispatches.
+fn undispatched_reason(nodes: &[(String, String)], level: Option<i64>) -> String {
     let list = nodes
         .iter()
         .map(|(id, title)| format!("{id} ({title})"))
         .collect::<Vec<_>>()
         .join(", ");
     let first = nodes.first().map_or("<id>", |(id, _)| id.as_str());
+    if level.is_some_and(|l| l <= 1) {
+        return format!(
+            "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
+Your org is lead reports, so route it to the lead that owns its epic: fno agent mail send \
+<epic-lead> \"{first} is yours to dispatch\". If the epic has no live lead, seat one: \
+fno agent spawn --as thread --promote <epic> \"/fno:lead\". Or park it: fno backlog defer {first} \
+-K later -R \"<why it waits>\", or name its blocker: fno backlog update {first} blocked_by+=<id>."
+        );
+    }
     format!(
         "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
 A node filed from a user request leaves the turn dispatched or parked with a named reason. \
