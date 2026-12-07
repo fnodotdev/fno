@@ -186,7 +186,11 @@ fn contain_refuses_an_epic_owner_and_names_the_parent_route() {
         bug.get("contained_in").is_none(),
         "a refusal writes nothing"
     );
-    assert!(refuse_epic_owner(&rows[0], "ab-11111111")
+    let epic = rows
+        .iter()
+        .find(|e| text_at(e, "id") == Some("ab-11111111"))
+        .unwrap();
+    assert!(refuse_epic_owner(epic, "ab-11111111")
         .unwrap()
         .contains("parent=ab-11111111"));
     assert_eq!(contain_write(&graph, "ab-22222222", &ids, &[]), 0);
