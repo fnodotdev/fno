@@ -10463,7 +10463,7 @@ impl Core {
                     session: self.session_name.clone(),
                     clients: self.clients.len() as u32,
                     squads: self.session.squads.len() as u32,
-                    panes: self.panes.len() as u32,
+                    panes: self.session.layout_pane_count() as u32,
                 });
                 Flow::Continue
             }
