@@ -467,8 +467,8 @@ pub fn dispatch_claude_cloud(
                 stdout: String::new(),
                 stderr: format!(
                     "registry write failed: {e}. The cloud session {cloud_id} was already \
-                     created and is not registered: do not spawn again. Adopt it with \
-                     `fno agent adopt {cloud_id}`.\n"
+                     created and is not registered: do not spawn again. Reach it with \
+                     `claude --teleport {cloud_id}`.\n"
                 ),
                 exit_code: 12,
             };
