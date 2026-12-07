@@ -1693,6 +1693,7 @@ fn assert_bash_pretooluse_dispatch_order() {
         "bin-install-guard",
         "broad-kill-guard",
         "effect-guard",
+        "git-identity-guard",
         "git-protection",
         "recursive-grep-guard",
         "refusal-streak",

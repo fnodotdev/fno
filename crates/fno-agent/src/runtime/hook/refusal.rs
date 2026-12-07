@@ -23,6 +23,7 @@ pub(crate) enum Guard {
     BgProcess,
     BinInstall,
     BroadKill,
+    GitIdentity,
     GitProtection,
     BacklogImpostor,
     RecursiveGrep,
@@ -47,9 +48,10 @@ const OWN_SHELL: &str = "a person runs the same line in their own shell, where n
 
 impl Guard {
     #[cfg(test)]
-    const ALL: [Guard; 18] = [
+    const ALL: [Guard; 19] = [
         Guard::BgProcess,
         Guard::BroadKill,
+        Guard::GitIdentity,
         Guard::BinInstall,
         Guard::GitProtection,
         Guard::BacklogImpostor,
@@ -74,6 +76,7 @@ impl Guard {
             Guard::BgProcess => "bg-process guard",
             Guard::BinInstall => "bin-install guard",
             Guard::BroadKill => "broad-kill guard",
+            Guard::GitIdentity => "git-identity guard",
             Guard::GitProtection => "git-protection",
             Guard::BacklogImpostor => "backlog-impostor guard",
             Guard::RecursiveGrep => "recursive-grep guard",
@@ -99,6 +102,10 @@ impl Guard {
             Guard::BinInstall => ("pin your build with `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"`; deploy with `fno doctor update`.", PRESET_STRICT),
             Guard::BroadKill => (
                 "stop only what you started: `kill <pid>`, or `kill -- -<pgid>` for the process group of a command you launched; measure fleet load with `fno doctor footprint`.",
+                PRESET_OFF,
+            ),
+            Guard::GitIdentity => (
+                "commit with the configured identity and drop the override; a scratch repo in a temp dir sets its own once with `git config user.email <addr>` there.",
                 PRESET_OFF,
             ),
             Guard::GitProtection => ("push and merge through `fno do pr push` and `fno do pr merge`; the reason above names the form for this command.", PRESET_OFF),

@@ -437,6 +437,16 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: bash scripts/ci/check-image-leaks.sh
 
+      - name: Commit identities are on the allowlist
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash tests/ci/test_check_commit_identities.sh
+          bash scripts/ci/check-commit-identities.sh
+
   # From pr-node-closure.yml (check-pr-node-closure + self-test jobs, folded
   # into one job sharing a single fno-agent build). PR-only: the gate reads
   # PR_BODY, which does not exist on a push event. The job id stays
