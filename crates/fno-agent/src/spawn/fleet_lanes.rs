@@ -163,7 +163,7 @@ fn read_vm_stat_used(total_hint: Option<f64>) -> (Option<(f64, f64)>, Option<Str
             .filter(|t| *t > 0.0)
             .map(|t| t / 1e9)
             .or_else(|| {
-                let out = Command::new("sysctl")
+                let out = Command::new("/usr/sbin/sysctl")
                     .args(["-n", "hw.memsize"])
                     .output_bounded(LOCAL_SECS)
                     .ok()?;
