@@ -245,8 +245,8 @@ fn walk(key: &str) -> Result<(Node, Option<Value>, bool), ()> {
     current = parts
         .first()
         .and_then(|root| crate::role_migration::current_spelling(root));
-    if let Some(current) = current.as_deref() {
-        parts[0] = current;
+    if let (Some(root), Some(current)) = (parts.first_mut(), current.as_deref()) {
+        *root = current;
     }
     let merged = merged_for_cwd();
     let mut raw: Option<Value> = Some(merged);

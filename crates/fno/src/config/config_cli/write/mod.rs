@@ -153,11 +153,10 @@ pub(crate) fn storage_parts(key: &str) -> Vec<String> {
     if parts.first().map(String::as_str) == Some("providers") {
         parts[0] = "accounts".to_string();
     }
-    if let Some(current) = parts
-        .first()
-        .and_then(|root| crate::role_migration::current_spelling(root))
-    {
-        parts[0] = current;
+    if let Some(root) = parts.first_mut() {
+        if let Some(current) = crate::role_migration::current_spelling(root) {
+            *root = current;
+        }
     }
     parts
 }
