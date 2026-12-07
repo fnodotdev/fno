@@ -121,8 +121,9 @@ pub(crate) async fn run_fno_captured(
         .map(|(ok, out, err, _)| (ok, out, err))
 }
 
-/// The spawn-failure notice for a shell-out whose executable is `bin`.
-fn spawn_failure_text(bin: &str, e: &std::io::Error) -> String {
+/// The spawn-failure notice for a shell-out whose executable is `argv[0]`.
+fn spawn_failure_text(argv: &[&str], e: &std::io::Error) -> String {
+    let bin = argv.first().copied().unwrap_or_default();
     crate::process_admission::spawn_failure("spawn", std::path::Path::new(bin), e)
 }
 
@@ -155,7 +156,7 @@ pub(crate) async fn run_fno_captured_full(
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     match tokio::time::timeout(timeout.min(remaining), fut).await {
         Err(_) => Err(CaptureFailure::TimedOut),
-        Ok(Err(e)) => Err(CaptureFailure::Spawn(spawn_failure_text(argv[0], &e))),
+        Ok(Err(e)) => Err(CaptureFailure::Spawn(spawn_failure_text(argv, &e))),
         Ok(Ok(o)) => Ok((
             o.status.success(),
             String::from_utf8_lossy(&o.stdout).to_string(),
@@ -319,7 +320,7 @@ pub(crate) async fn run_fno_captured_with_stdin_full(
     let fut = async move {
         let mut child = match crate::process_admission::tokio_spawn(&mut command) {
             Ok(child) => child,
-            Err(e) => return Err(CaptureFailure::Spawn(spawn_failure_text(argv[0], &e))),
+            Err(e) => return Err(CaptureFailure::Spawn(spawn_failure_text(argv, &e))),
         };
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
@@ -340,7 +341,7 @@ pub(crate) async fn run_fno_captured_with_stdin_full(
                 String::from_utf8_lossy(&o.stderr).to_string(),
                 o.status.code().unwrap_or(-1),
             )),
-            Err(e) => Err(CaptureFailure::Spawn(spawn_failure_text(argv[0], &e))),
+            Err(e) => Err(CaptureFailure::Spawn(spawn_failure_text(argv, &e))),
         }
     };
     match tokio::time::timeout(timeout.min(remaining), fut).await {
