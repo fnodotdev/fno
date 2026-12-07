@@ -231,8 +231,10 @@ impl TableView {
 
 /// One display slot: a group header or a row as its STORAGE index into the
 /// items (oldest first). The one list paint, hit test, hover and keys walk,
-/// so a header never opens a detail.
+/// so a header never opens a detail. On the pipe a row is a bare number, since
+/// the list is one slot per held row and a tagged form tripled the answer.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
 pub enum Slot {
     Header {
         key: String,
