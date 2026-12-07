@@ -1000,7 +1000,14 @@ fn metrics_json(metrics: &SessionMetrics) -> Value {
     });
     if metrics.unpriced {
         payload["unpriced_model"] = json!(metrics.primary_model());
+    } else if let Some((source, version)) =
+        crate::model_price::pricing_provenance(&crate::model_price::state_dir())
+    {
+        payload["pricing_source"] = json!(source);
+        payload["pricing_version"] = json!(version);
     }
+    // A transcript parse sums this session's own messages.
+    payload["usage_basis"] = json!(crate::model_price::USAGE_PER_RUN);
     payload
 }
 

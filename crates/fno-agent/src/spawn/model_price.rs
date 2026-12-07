@@ -167,6 +167,37 @@ pub(crate) fn with_otel_floor(sid: &str, estimate: Option<f64>) -> Option<f64> {
     }
 }
 
+/// Where a cost record's dollars came from: the catalog name and the cache
+/// file's modified time (models.dev publishes no version number, so the
+/// fetch moment is the version). `None` when the book is not on disk.
+pub(crate) fn pricing_provenance(state: &Path) -> Option<(&'static str, String)> {
+    let mtime = std::fs::metadata(book_path(state)).ok()?.modified().ok()?;
+    let stamp = chrono::DateTime::<chrono::Utc>::from(mtime)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    Some(("models.dev", stamp))
+}
+
+/// The basis of a cost record's usage: this run's own tokens, or a total
+/// that already folds earlier runs of the same session (a codex
+/// `token_count` row). Only `per_run` sums; a writer of the other basis
+/// stamps the string `cumulative`.
+pub(crate) const USAGE_PER_RUN: &str = "per_run";
+
+/// The cost value a summing reader may add to a per-run total. A row with
+/// no `usage_basis` predates the flag and is per-run by construction. A
+/// cumulative row, or a basis this build does not know, is refused: adding
+/// it would count the earlier runs twice.
+pub(crate) fn per_run_cost<'a>(
+    basis: Option<&serde_json::Value>,
+    cost: Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    match basis {
+        None | Some(serde_json::Value::Null) => cost,
+        Some(serde_json::Value::String(b)) if b == USAGE_PER_RUN => cost,
+        Some(_) => None,
+    }
+}
+
 /// The `subagents/*.jsonl` transcripts beside a claude session transcript.
 pub(crate) fn subagent_transcripts(transcript: &Path) -> Vec<PathBuf> {
     let dir = transcript.with_extension("").join("subagents");
@@ -704,6 +735,26 @@ mod tests {
         text.push_str(&row("msg_2", "claude-opus-5-5[1m]", 40_000, 4_000));
         text.push('\n');
         text
+    }
+
+    #[test]
+    fn pricing_provenance_names_the_book_and_per_run_guard_refuses_cumulative() {
+        let dir = tmpdir("provenance");
+        assert_eq!(pricing_provenance(&dir), None, "no book, no provenance");
+        fixture_book(&dir);
+        let (source, version) = pricing_provenance(&dir).expect("book on disk");
+        assert_eq!(source, "models.dev");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&version).is_ok(),
+            "{version}"
+        );
+
+        let cost = serde_json::json!(4.0);
+        let per_run = serde_json::json!("per_run");
+        let cumulative = serde_json::json!("cumulative");
+        assert_eq!(per_run_cost(None, Some(&cost)), Some(&cost));
+        assert_eq!(per_run_cost(Some(&per_run), Some(&cost)), Some(&cost));
+        assert_eq!(per_run_cost(Some(&cumulative), Some(&cost)), None);
     }
 
     #[test]

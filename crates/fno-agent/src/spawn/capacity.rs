@@ -778,7 +778,10 @@ fn ledger_spend(ledger: &[Value], rec: &AccountRecord, now_epoch: i64) -> f64 {
         .iter()
         .filter(|row| row_matches_record(row, rec))
         .filter(|row| row_started_after(row, month_start(now_epoch)))
-        .filter_map(|row| row.get("cost_usd").and_then(Value::as_f64))
+        .filter_map(|row| {
+            crate::model_price::per_run_cost(row.get("usage_basis"), row.get("cost_usd"))
+                .and_then(Value::as_f64)
+        })
         .sum()
 }
 

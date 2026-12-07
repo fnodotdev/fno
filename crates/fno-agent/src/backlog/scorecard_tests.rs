@@ -335,3 +335,25 @@ fn unread_outcome_feeds_stay_null_never_zero() {
         "walked, no fix PRs: a real coverage zero: {cells:?}"
     );
 }
+
+#[test]
+fn node_cost_sums_per_run_rows_and_refuses_cumulative_ones() {
+    let row = |nid: &str, cost: f64, basis: Option<&str>| {
+        let mut r = json!({"type": "execution", "graph_node_id": nid, "cost_usd": cost});
+        if let Some(b) = basis {
+            r["usage_basis"] = json!(b);
+        }
+        r
+    };
+    let rows = vec![
+        row("n1", 1.0, Some("per_run")),
+        row("n1", 2.0, None),
+        row("n1", 40.0, Some("cumulative")),
+        row("n1", 80.0, Some("mystery")),
+    ];
+    let cost = node_cost_usd(&json!({}), "n1", &LedgerIndex::build(&rows));
+    assert_eq!(cost, Some(3.0));
+    let only_cumulative = vec![row("n2", 9.0, Some("cumulative"))];
+    let cost = node_cost_usd(&json!({}), "n2", &LedgerIndex::build(&only_cumulative));
+    assert_eq!(cost, None, "a cumulative row alone is unmeasured, not 9.0");
+}

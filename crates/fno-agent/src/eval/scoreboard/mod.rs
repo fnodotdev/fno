@@ -552,7 +552,10 @@ pub fn classify_node(
                 }
             }
         }
-        if let Some(c) = row.get("cost_usd").and_then(Value::as_f64) {
+        if let Some(c) =
+            crate::model_price::per_run_cost(row.get("usage_basis"), row.get("cost_usd"))
+                .and_then(Value::as_f64)
+        {
             if c.is_finite() && c >= 0.0 {
                 cost += c;
                 cost_known = true;
