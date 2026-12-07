@@ -153,3 +153,59 @@ fn resolve_gates() {
 
     restore_env(&saved);
 }
+
+/// A stall exports as WARN, a failed update as ERROR, and the rest as INFO.
+/// The body is the kind as a sentence until titles are on, and the resource
+/// names the host so two machines stay apart.
+#[test]
+fn records_carry_severity_body_and_host() {
+    let row = |kind: &str, reason: Option<&str>| FeedRow {
+        ts: "2026-10-16T19:00:00Z".into(),
+        kind: kind.into(),
+        title: format!("{kind} title"),
+        reason: reason.map(String::from),
+        ..FeedRow::default()
+    };
+    let stalled = row("worker_stalled", None);
+    let failed = row("update_finished", Some("disk full"));
+    let installed = row("update_finished", None);
+    let reaped = row("session_reaped", None);
+
+    let doc: Value = serde_json::from_str(&body(&[&stalled, &failed, &installed, &reaped], false))
+        .expect("the export body is JSON");
+    let records = &doc["resourceLogs"][0]["scopeLogs"][0]["logRecords"];
+    let seen: Vec<(&str, &str)> = (0..4)
+        .map(|i| {
+            (
+                records[i]["severityText"].as_str().unwrap(),
+                records[i]["body"]["stringValue"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("WARN", "Worker stalled"),
+            ("ERROR", "Update finished"),
+            ("INFO", "Update finished"),
+            ("INFO", "Session reaped"),
+        ]
+    );
+    assert_eq!(records[0]["severityNumber"], 13);
+    assert_eq!(records[1]["severityNumber"], 17);
+
+    let attrs = doc["resourceLogs"][0]["resource"]["attributes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        attrs.iter().any(|a| a["key"] == "host.name"),
+        !crate::claims::hostname().is_empty(),
+        "host.name rides the resource whenever the machine has a name"
+    );
+
+    let titled: Value = serde_json::from_str(&body(&[&stalled], true)).unwrap();
+    assert_eq!(
+        titled["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"],
+        "worker_stalled title"
+    );
+}
