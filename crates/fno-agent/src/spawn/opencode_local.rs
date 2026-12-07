@@ -158,8 +158,12 @@ fn provider_document(
         .and_then(|d| d.names.openai.as_deref())
         .unwrap_or(model_id);
     let mut entry = serde_json::json!({ "name": name });
-    if let Some(context) = declared.and_then(|d| d.context) {
-        entry["limit"] = serde_json::json!({ "context": context, "output": OUTPUT_LIMIT });
+    if let (Some(context), Some(object)) = (declared.and_then(|d| d.context), entry.as_object_mut())
+    {
+        object.insert(
+            "limit".to_string(),
+            serde_json::json!({ "context": context, "output": OUTPUT_LIMIT }),
+        );
     }
     // `@ai-sdk/openai` speaks the responses API; the compatible package
     // speaks chat completions.

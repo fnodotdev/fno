@@ -207,39 +207,17 @@ pub fn resolve_codex_route(
         .and_then(|e| e.wire_api)
         .or_else(|| text(endpoint, "wire_api"))
         .unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
-    // Every embedded value becomes a TOML literal string (single-quoted, no
-    // escapes); a single quote or a control char would break the literal or
-    // survive into the argv. Controlled config values we won't try to escape.
-    for value in [
-        ("base_url", base_url.as_str()),
-        ("env_key", key_env.as_str()),
-        ("wire_api", wire_api.as_str()),
-        ("provider", provider),
-        ("model", model),
-    ] {
-        if value.1.contains('\'') || value.1.chars().any(|c| c.is_control()) {
-            return Err(CodexRouteError::Refused(format!(
-                "provider {provider:?} has a {:?} value that cannot be embedded in TOML",
-                value.0
-            )));
-        }
-    }
-    // The server's own declaration for this model: the name the openai
-    // protocol knows it by, the real window and the compaction point, and
-    // the operator's extra codex args for this server.
-    let declared = record.as_ref().and_then(|r| r.decl.models.get(model));
-    let wire_model = declared
-        .and_then(|d| d.names.openai.as_deref())
-        .unwrap_or(model);
-    let extra_args = record
-        .as_ref()
-        .map(|r| r.decl.harness.codex.args.clone())
-        .unwrap_or_default();
-    if wire_model.contains('\'') || wire_model.chars().any(|c| c.is_control()) {
-        return Err(CodexRouteError::Refused(format!(
-            "provider {provider:?} has a declared model name that cannot be embedded in TOML"
-        )));
-    }
+    let (wire_model, trailing) = declared_tokens(record.as_ref(), model);
+    check_literals(
+        provider,
+        [
+            ("base_url", base_url.as_str()),
+            ("env_key", key_env.as_str()),
+            ("wire_api", wire_api.as_str()),
+            ("provider", provider),
+            ("model", wire_model.as_str()),
+        ],
+    )?;
     let mut config_args = vec![
         "-c".to_string(),
         format!(
@@ -250,16 +228,7 @@ pub fn resolve_codex_route(
         "-c".to_string(),
         format!("model='{wire_model}'"),
     ];
-    if let Some(context) = declared.and_then(|d| d.context) {
-        config_args.extend(["-c".to_string(), format!("model_context_window={context}")]);
-    }
-    if let Some(at) = declared.and_then(|d| d.compact_at) {
-        config_args.extend([
-            "-c".to_string(),
-            format!("model_auto_compact_token_limit={at}"),
-        ]);
-    }
-    config_args.extend(extra_args);
+    config_args.extend(trailing);
     let local =
         crate::provider_route::is_local_host(&crate::provider_route::base_url_host(&base_url));
     let env = vec![
@@ -274,6 +243,48 @@ pub fn resolve_codex_route(
         env,
         local,
     })
+}
+
+/// Every value embedded in a TOML literal string (single-quoted, no
+/// escapes): a single quote or a control char would break the literal or
+/// survive into the argv. Controlled config values we won't try to escape.
+fn check_literals(provider: &str, values: [(&str, &str); 5]) -> Result<(), CodexRouteError> {
+    for (name, value) in values {
+        if value.contains('\'') || value.chars().any(|c| c.is_control()) {
+            return Err(CodexRouteError::Refused(format!(
+                "provider {provider:?} has a {name:?} value that cannot be embedded in TOML"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The server's own declaration for one model: the name the openai protocol
+/// knows it by, then the trailing `-c` tokens for its real window, its
+/// compaction point and the operator's extra codex args for the server.
+fn declared_tokens(
+    record: Option<&crate::provider_route::ProviderRecord>,
+    model: &str,
+) -> (String, Vec<String>) {
+    let declared = record.and_then(|r| r.decl.models.get(model));
+    let wire_model = declared
+        .and_then(|d| d.names.openai.as_deref())
+        .unwrap_or(model)
+        .to_string();
+    let mut tokens = Vec::new();
+    if let Some(context) = declared.and_then(|d| d.context) {
+        tokens.extend(["-c".to_string(), format!("model_context_window={context}")]);
+    }
+    if let Some(at) = declared.and_then(|d| d.compact_at) {
+        tokens.extend([
+            "-c".to_string(),
+            format!("model_auto_compact_token_limit={at}"),
+        ]);
+    }
+    if let Some(r) = record {
+        tokens.extend(r.decl.harness.codex.args.iter().cloned());
+    }
+    (wire_model, tokens)
 }
 
 /// Insert the route tokens right after `argv[0]` (the codex binary), so the
