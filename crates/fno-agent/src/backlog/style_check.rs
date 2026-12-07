@@ -1078,6 +1078,13 @@ pub fn check(text: &str, surface: &str, word_cap: Option<usize>) -> Vec<Violatio
     violations
 }
 
+/// Rule 13 alone. A PR title or a commit subject is a label, not a sentence,
+/// so the length and mood rules do not govern it, but the word "verb" still
+/// does. Quoted and backticked mentions mask out as they do in prose.
+pub fn wording_violations(text: &str) -> Vec<Violation> {
+    run(text).into_iter().filter(|v| v.rule == 13).collect()
+}
+
 /// `check` with the store's number map armed. On the pr-body surface the map
 /// turns a bare, standalone hash that holds a number into a rule-10
 /// violation, so prose prefers the readable short form. The base `check`
