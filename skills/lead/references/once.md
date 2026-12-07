@@ -576,4 +576,6 @@ One hop from [On titling](../SKILL.md#on-titling).
 
 One hop from [StepDown](../SKILL.md#stepdown). The verify step launches `fno agent internal evals intel --windows --session <predecessor session> --write --read` for every harness.
 
+Session crons do not transfer. The predecessor lists its `CronList` jobs in the handoff brief before `--hand-off`. The successor re-arms the ones it wants. The predecessor then deletes its own (`CronDelete`). See [StepDown](../SKILL.md#stepdown).
+
 The successor reads the predecessor's SOUL pick with `fno agent hq chart style list` (or from the handoff brief) and can pick again. Lessons from a term go into the canon doc at the retro, never into a SOUL. The SOUL is the style the role plays. The canon is what the territory learned.

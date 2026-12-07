@@ -154,6 +154,8 @@ An order that hands a territory, node or thread to another lead rides the contro
 
 At handoff or before `fno agent hq done`, the succession files parts 1 and 2 for you. The [succession steps](references/once.md#stepdown-the-succession-steps) run for you. The retro grades parts 3 to 5 itself and writes `PENDING-NODES-from-<session8>-retro.md`. Your part is the filing: turn each `- [ ]` line in that file into a node with `fno backlog idea`, then tick the box. A part still marked `status: pending` means the grade failed, so write that part from `part1-metrics.md` and `part2-timeline.md`. With `--once`, `fno agent hq done` is the last act of pass step 5 or of the org's wave boundary.
 
+Your session crons stay in your session. A hand-off does not move them: the old session keeps waking on each one, and the successor never inherits them. Before `--hand-off`, run `CronList` and write one line per job (schedule, prompt, why it exists) into the handoff brief or the mail to the successor. The successor re-arms each job it still wants with its own `CronCreate`. After the successor confirms, `CronDelete` each of your own jobs, and the same for any `ScheduleWakeup` loop. A job that calls a script reads the script from a shared path, not from your worktree. The runtime cannot list these jobs for you: they live in the harness, not in the registry.
+
 Every reference, including the per-harness launch lines in [beat-by-harness.md](references/beat-by-harness.md#launch-by-harness), lives in [references/](references/).
 
 ## Known Limitations and Deferred Work
