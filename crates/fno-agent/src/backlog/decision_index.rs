@@ -567,6 +567,22 @@ pub fn default_store_live() -> Result<Index, String> {
     )
 }
 
+/// `default_store_live` for the rows of one subject. The subject filter runs
+/// before the expiry pass, which reads the graph node behind every row it
+/// keeps: the same rows survive, but the pass loads only this subject's
+/// nodes instead of every node a decision names. A per-tick caller (the PR
+/// wait's cache key) would otherwise hold a few hundred MB per read.
+pub fn default_store_live_for_subject(subject: &str) -> Result<Index, String> {
+    let graph = crate::graph_get::default_graph_path();
+    let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl"))?;
+    let mut index = derive_rows(rows, damaged);
+    index
+        .rows
+        .retain(|row| row.get("subject").and_then(Value::as_str) == Some(subject));
+    drop_expired(&mut index, &graph);
+    Ok(index)
+}
+
 /// The newest `law_trigger` row per law from the decision store's journal,
 /// keyed by decision_id. Append-only imports: the newest row wins and
 /// nothing rewrites a law row. A missing or unreadable journal is `Err`
