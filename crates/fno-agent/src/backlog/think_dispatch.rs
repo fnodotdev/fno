@@ -609,7 +609,7 @@ fn substrate_lane_flags(substrate: &str) -> Vec<String> {
 }
 
 /// The deprecated `think_spawn.substrate` alias, consulted only when the
-/// shared `dispatch.substrate` is unset.
+/// shared `dispatch.as` is unset.
 fn legacy_substrate(node_cwd: Option<&str>) -> Option<String> {
     let cwd = node_cwd
         .map(PathBuf::from)

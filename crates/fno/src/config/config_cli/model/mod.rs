@@ -1043,6 +1043,11 @@ pub const RETIRED_DISPATCH_KEYS: [&str; 4] = [
     "provider_cap.sleep_timezone",
 ];
 
+/// Keys that kept their meaning and took a new name: `(old, new)`. The same
+/// pass moves the value to the new name and returns a receipt line. A file
+/// that already sets the new name keeps it and only loses the old key.
+pub const RENAMED_DISPATCH_KEYS: [(&str, &str); 1] = [("dispatch.substrate", "dispatch.as")];
+
 pub fn drop_retired_dispatch_keys(paths: &[PathBuf]) -> Vec<String> {
     let mut gone = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -1064,13 +1069,26 @@ pub fn drop_retired_dispatch_keys(paths: &[PathBuf]) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(&real) else {
             continue;
         };
-        if !RETIRED_DISPATCH_KEYS
+        let names_one = RETIRED_DISPATCH_KEYS
             .iter()
-            .any(|k| text.contains(k.split('.').nth(1).unwrap_or(k)))
-        {
+            .copied()
+            .chain(RENAMED_DISPATCH_KEYS.iter().map(|(old, _)| *old))
+            .any(|k| text.contains(k.split('.').nth(1).unwrap_or(k)));
+        if !names_one {
             continue;
         }
-        for key in locked_drop(&real) {
+        let (removed, renamed) = locked_drop(&real);
+        for (old, new, new_already_set) in renamed {
+            gone.push(if new_already_set {
+                format!(
+                    "removed {old} from {}: {new} is already set and wins",
+                    real.display()
+                )
+            } else {
+                format!("renamed {old} to {new} in {}", real.display())
+            });
+        }
+        for key in removed {
             let hint = if key.starts_with("provider_cap.sleep_") {
                 "; the away window is now [user] timezone and [user.working_hours]"
             } else {
@@ -1089,24 +1107,44 @@ pub fn drop_retired_dispatch_keys(paths: &[PathBuf]) -> Vec<String> {
 /// re-read under the lock, then replace the file atomically, so a
 /// concurrent `config set` is never clobbered and a failed write never
 /// truncates. A busy lock skips the drop this load.
-fn locked_drop(path: &Path) -> Vec<&'static str> {
+fn locked_drop(path: &Path) -> DropOutcome {
     let budget = Some(std::time::Duration::from_secs(2));
     let Ok(lock) = super::write::lock_file(&super::write::lock_path(path), budget) else {
-        return Vec::new();
+        return Default::default();
     };
-    let removed = match std::fs::read_to_string(path) {
+    let outcome = match std::fs::read_to_string(path) {
         Ok(text) => drop_from_toml(path, &text),
-        Err(_) => Vec::new(),
+        Err(_) => Default::default(),
     };
     drop(lock);
-    removed
+    outcome
 }
 
-fn drop_from_toml(path: &Path, text: &str) -> Vec<&'static str> {
+/// What one file's pass did: the keys removed, and each rename as
+/// `(old, new, new_was_already_set)`.
+type DropOutcome = (Vec<&'static str>, Vec<(&'static str, &'static str, bool)>);
+
+fn drop_from_toml(path: &Path, text: &str) -> DropOutcome {
     let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
-        return Vec::new();
+        return Default::default();
     };
     let mut removed = Vec::new();
+    let mut renamed = Vec::new();
+    for (old, new) in RENAMED_DISPATCH_KEYS {
+        let (block, old_leaf) = old.split_once('.').unwrap_or((old, old));
+        let new_leaf = new.split_once('.').map_or(new, |(_, leaf)| leaf);
+        let Some(table) = doc.get_mut(block).and_then(|item| item.as_table_like_mut()) else {
+            continue;
+        };
+        let Some(value) = table.remove(old_leaf) else {
+            continue;
+        };
+        let new_already_set = table.contains_key(new_leaf);
+        if !new_already_set {
+            table.insert(new_leaf, value);
+        }
+        renamed.push((old, new, new_already_set));
+    }
     for key in RETIRED_DISPATCH_KEYS {
         let (block, leaf) = key.split_once('.').unwrap_or((key, key));
         let Some(table) = doc.get_mut(block).and_then(|item| item.as_table_like_mut()) else {
@@ -1120,17 +1158,17 @@ fn drop_from_toml(path: &Path, text: &str) -> Vec<&'static str> {
             doc.remove(block);
         }
     }
-    if removed.is_empty() {
-        return removed;
+    if removed.is_empty() && renamed.is_empty() {
+        return Default::default();
     }
     let mut temp_name = path.as_os_str().to_owned();
     temp_name.push(format!(".tmp-{}", std::process::id()));
     let temp = PathBuf::from(temp_name);
     if std::fs::write(&temp, doc.to_string()).is_err() || std::fs::rename(&temp, path).is_err() {
         let _ = std::fs::remove_file(&temp);
-        return Vec::new();
+        return Default::default();
     }
-    removed
+    (removed, renamed)
 }
 
 #[cfg(test)]

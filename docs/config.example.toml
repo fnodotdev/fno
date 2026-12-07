@@ -515,8 +515,8 @@ max_processes = 400
 [dispatch]
 # DEPRECATED: the stage table (config.agents.profiles.<command>.provider) is the home for the harness axis; this key reads as the fallback rung beneath it for one release. Migrate with `fno config set agents.profiles.target.provider <harness>`. Formerly the configured harness for autonomous dispatch.
 harness = ""
-# Default dispatch substrate (thread|headless|pane). Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven).
-substrate = ""
+# Default dispatch lane, the `fno agent spawn --as` word (thread|headless|pane). Formerly `dispatch.substrate`; the first config load renames it in a TOML file. Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven).
+as = ""
 # Dispatch command template with a single {id}. Empty = '/target --no-merge {id}'. Written in canonical claude slash syntax and normalized per-harness at resolve. A leading /command becomes $fno:command on codex and /fno:command on opencode. The deprecated gemini is refused. A non-slash template passes through literally.
 command = ""
 # Dispatch commands from outside fno, as [dispatch.command_registry.<name>] tables with the descriptor fields (invocation, invocations, requires, takes_node_id, asserts, session_phase). Unioned with the allowed_commands allowlist at resolve; a key naming an allowlisted command is dropped, so a project cannot redefine a shipped one. invocation is the worker's exact spelling and is rendered verbatim (never fno-namespaced); invocations maps harness to spelling and doubles as the harness allowlist, so a dispatch to any other harness refuses. requires=skill probes the harness skill roots at resolve and refuses naming them; asserts records what a completion proves (pr | doc | invocation); session_phase names the sessions-row phase stamped for the worker (a --node dispatch of a registry command without one is refused).
@@ -587,7 +587,7 @@ on_work_start = false
 daily_cap = 20
 # Dispatch a /think for each WAVE-0 child at `fno backlog decompose` (default OFF; inherits max_per_run and daily_cap). Worth it only when the epic is large enough that inline-filling every child blows one session's context budget.
 on_decompose_wave0 = false
-# Deprecated compatibility fallback for existing configs; used only when dispatch.substrate is unset. Configure new routing under config.dispatch.
+# Deprecated compatibility fallback for existing configs; used only when dispatch.as is unset. Configure new routing under config.dispatch.
 # substrate = <unset>   # optional; no default
 # Attended born-with-why behavior: 'offer' (default, handoff line) or 'spawn' (real bg /think).
 attended = "offer"
