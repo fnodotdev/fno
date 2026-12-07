@@ -45,12 +45,88 @@ pub struct Server {
     models: Vec<(String, Option<u64>, Option<u64>, Vec<String>)>,
 }
 
-fn text(v: &Value, key: &str) -> Option<String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+#[derive(serde::Deserialize, Default)]
+struct Endpoint {
+    base_url: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Limits {
+    lanes: Option<u64>,
+    max_concurrent: Option<u64>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Lifecycle {
+    start: Option<String>,
+    #[serde(rename = "where")]
+    host: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Model {
+    context: Option<u64>,
+    compact_at: Option<u64>,
+    names: Option<BTreeMap<String, String>>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Record {
+    protocol: Option<String>,
+    base_url: Option<String>,
+    anthropic: Option<Endpoint>,
+    openai: Option<Endpoint>,
+    api_key_env: Option<String>,
+    api_key_file: Option<String>,
+    endpoints: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    limits: Limits,
+    #[serde(default)]
+    lifecycle: Lifecycle,
+    #[serde(default)]
+    models: BTreeMap<String, Model>,
+}
+
+/// A lane cap is a bare integer or a table with `lanes`.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Cap {
+    Lanes(u64),
+    Table { lanes: Option<u64> },
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Agents {
+    #[serde(default)]
+    provider_limits: BTreeMap<String, Cap>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Routing {
+    #[serde(default)]
+    providers: BTreeMap<String, Value>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Config {
+    #[serde(default)]
+    agents: Agents,
+    #[serde(default)]
+    model_routing: Routing,
+}
+
+#[derive(serde::Deserialize)]
+struct Listing {
+    data: Vec<ListedModel>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedModel {
+    id: String,
+}
+
+fn clean(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 fn host_of(url: &str) -> String {
@@ -72,81 +148,64 @@ fn is_lan(host: &str) -> bool {
         || host.ends_with(".local")
 }
 
-/// The declared local servers in a merged config.
+/// The declared local servers in a merged config. A record that does not
+/// parse is skipped, never an error.
 pub fn servers_from_config(config: &Value) -> Vec<Server> {
-    let caps = &config["agents"]["provider_limits"];
-    let Some(records) = config["model_routing"]["providers"].as_object() else {
-        return Vec::new();
-    };
+    let config: Config = serde_json::from_value(config.clone()).unwrap_or_default();
     let mut out = Vec::new();
-    for (name, rec) in records {
-        let endpoint = |proto: &str| {
-            rec.get(proto)
-                .and_then(|t| text(t, "base_url"))
-                .or_else(|| {
-                    (text(rec, "protocol").unwrap_or_else(|| "anthropic".into()) == proto)
-                        .then(|| text(rec, "base_url"))
-                        .flatten()
-                })
+    for (name, raw) in config.model_routing.providers {
+        let Ok(rec) = serde_json::from_value::<Record>(raw) else {
+            continue;
         };
-        let (anthropic, openai) = (endpoint("anthropic"), endpoint("openai"));
-        let has_paths = rec.get("endpoints").is_some_and(Value::is_object);
+        let flat = clean(rec.base_url.clone());
+        let flat_protocol = clean(rec.protocol.clone()).unwrap_or_else(|| "anthropic".into());
+        let endpoint = |table: &Option<Endpoint>, proto: &str| {
+            clean(table.as_ref().and_then(|t| t.base_url.clone()))
+                .or_else(|| (flat_protocol == proto).then(|| flat.clone()).flatten())
+        };
+        let (anthropic, openai) = (
+            endpoint(&rec.anthropic, "anthropic"),
+            endpoint(&rec.openai, "openai"),
+        );
+        let paths = rec.endpoints.clone().unwrap_or_default();
         let lan = [&anthropic, &openai]
             .iter()
             .filter_map(|u| u.as_deref())
             .any(|u| is_lan(&host_of(u)));
-        if !(lan || (has_paths && (anthropic.is_some() || openai.is_some()))) {
+        if !(lan || (!paths.is_empty() && (anthropic.is_some() || openai.is_some()))) {
             continue;
         }
-        let paths = rec
-            .get("endpoints")
-            .and_then(Value::as_object)
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let explicit = caps.get(name).and_then(|c| {
-            c.as_u64()
-                .or_else(|| c.get("lanes").and_then(Value::as_u64))
-        });
+        let explicit = config
+            .agents
+            .provider_limits
+            .get(&name)
+            .and_then(|c| match c {
+                Cap::Lanes(n) => Some(*n),
+                Cap::Table { lanes } => *lanes,
+            });
         let models = rec
-            .get("models")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.iter()
-                    .map(|(id, d)| {
-                        let names = d
-                            .get("names")
-                            .and_then(Value::as_object)
-                            .map(|n| {
-                                n.values()
-                                    .filter_map(|v| v.as_str().map(String::from))
-                                    .collect()
-                            })
-                            .unwrap_or_else(|| vec![id.clone()]);
-                        (
-                            id.clone(),
-                            d.get("context").and_then(Value::as_u64),
-                            d.get("compact_at").and_then(Value::as_u64),
-                            names,
-                        )
-                    })
-                    .collect()
+            .models
+            .iter()
+            .map(|(id, m)| {
+                let names = m
+                    .names
+                    .as_ref()
+                    .map(|n| n.values().cloned().collect())
+                    .unwrap_or_else(|| vec![id.clone()]);
+                (id.clone(), m.context, m.compact_at, names)
             })
-            .unwrap_or_default();
+            .collect();
         out.push(Server {
-            name: name.clone(),
+            name,
             anthropic,
             openai,
-            key_env: text(rec, "api_key_env"),
-            key_file: text(rec, "api_key_file"),
+            key_env: clean(rec.api_key_env),
+            key_file: clean(rec.api_key_file),
             paths,
-            start: rec.get("lifecycle").and_then(|l| text(l, "start")),
-            host: rec.get("lifecycle").and_then(|l| text(l, "where")),
-            lanes: explicit.or_else(|| rec["limits"]["lanes"].as_u64()),
-            max_concurrent: rec["limits"]["max_concurrent"].as_u64(),
+            start: clean(rec.lifecycle.start),
+            host: clean(rec.lifecycle.host),
+            lanes: explicit.or(rec.limits.lanes),
+            max_concurrent: rec.limits.max_concurrent,
             models,
         });
     }
@@ -247,17 +306,8 @@ pub fn check(server: &Server, prober: Prober) -> Value {
         0 => "unprobed".to_string(),
         other => format!("status {other}"),
     });
-    let served: Vec<String> = serde_json::from_str::<Value>(&listing.body)
-        .ok()
-        .and_then(|v| {
-            Some(
-                v.get("data")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|m| m.get("id")?.as_str().map(String::from))
-                    .collect(),
-            )
-        })
+    let served: Vec<String> = serde_json::from_str::<Listing>(&listing.body)
+        .map(|l| l.data.into_iter().map(|m| m.id).collect())
         .unwrap_or_default();
     if listing.status == 200 {
         let declared: Vec<&String> = server.models.iter().flat_map(|m| &m.3).collect();
