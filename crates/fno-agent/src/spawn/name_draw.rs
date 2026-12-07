@@ -415,9 +415,8 @@ pub fn pick_free_name(store_path: &Path, registry_path: &Path) -> Result<String,
     if pool.is_empty() {
         return Err("the name pool is exhausted; extend NAME_POOL in name_draw.rs".into());
     }
-    Ok(crate::team_names::display(
+    Ok(crate::team_names::capitalize_drawn(
         pool[random_index(pool.len())?],
-        1,
     ))
 }
 
@@ -499,7 +498,7 @@ pub fn draw_successor_name(
                         store_path,
                         crate::team_names::NameHistoryEntry::here(pick, &canon, None, "drawn"),
                     )?;
-                    return Ok(crate::team_names::display(pick, 1));
+                    return Ok(crate::team_names::capitalize_drawn(pick));
                 }
                 Err(e) => {
                     last_error = e;
