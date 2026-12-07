@@ -201,8 +201,9 @@ fn one_server_record_serves_codex_through_its_openai_table() {
     );
     let route = resolve_codex_route(fx.cwd(), "studio", "m").unwrap();
     assert_eq!(route.provider, "studio");
-    assert!(route.config_args[1].contains("base_url = 'http://10.0.0.2:6464/v1'"));
-    assert!(route.config_args[1].contains("wire_api = 'chat'"));
+    let provider_arg = route.config_args.get(1).expect("provider token");
+    assert!(provider_arg.contains("base_url = 'http://10.0.0.2:6464/v1'"));
+    assert!(provider_arg.contains("wire_api = 'chat'"));
     let err = resolve_codex_route(fx.cwd(), "claude-only", "m").unwrap_err();
     assert!(matches!(err, CodexRouteError::Unrouted(_)), "{err}");
     std::env::remove_var("FNO_TEST_SERVER_KEY");

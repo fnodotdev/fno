@@ -176,5 +176,6 @@ fn endpoint_for_reads_the_protocol_table_then_the_legacy_flat_pair() {
     let ClaudeRoute::Skipped { notices } = route else {
         panic!("a flat openai record must not route claude");
     };
-    assert!(notices[0].contains("which a claude worker cannot use"));
+    let notice = notices.first().expect("a skip notice");
+    assert!(notice.contains("which a claude worker cannot use"));
 }
