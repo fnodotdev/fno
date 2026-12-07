@@ -26,7 +26,7 @@ Closing is the operator's gesture only: the row menu's `Close portal` entry (`c`
 
 `fno backlog advance` seats the children of one epic that run at the same time in one tab. The epic is the node's `parent`. A wave is the set of its children that have a live worker.
 
-The first child of a wave opens a tab with `--tab new`. The next three split it into a 2x2 grid: right of the first, below the first, below the second. Each split names its anchor with `--from <worker>`, so a caller with no pane of its own places them too. A fifth child opens a new tab. The cap is `JOIN_TAB_CAP` in `crates/fno-agent/src/backlog/advance_join_tab.rs`.
+The first child of a wave opens a tab with `--tab new`. The next three split it into a 2x2 grid: right of the first, below the first, below the second. Each split names its anchor with `--from <worker>`, so a split needs no pane of the caller's own. A fifth child opens a new tab. The cap is `JOIN_TAB_CAP` in `crates/fno-agent/src/backlog/advance_join_tab.rs`.
 
 A lone child gets no placement. A node with no epic gets none. Only the thread lane takes a portal, so a headless or cloud dispatch goes unplaced. A placement the mux refuses starts no worker, and the dispatch retries once without it.
 
