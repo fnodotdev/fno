@@ -1264,29 +1264,45 @@ fn fmt_crates(changed: &str) -> Vec<&'static str> {
 /// would otherwise cost a full CI round. A missing pinned toolchain skips
 /// with a note, never a false red.
 fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
-    let read = |args: &[&str]| {
-        run_labeled("pr-push-fmt", git_bin, args, cwd, READ_TIMEOUT)
-            .ok()
-            .filter(|(ok, _, _)| *ok)
-            .map(|(_, out, _)| out)
+    let read = |args: &[&str]| match run_labeled("pr-push-fmt", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok((true, out, _)) => Some(out),
+        Ok((false, _, err)) => {
+            eprintln!(
+                "pr-push: fmt check skipped: git {} failed: {}",
+                args.join(" "),
+                err.trim()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "pr-push: fmt check skipped: git {} unreadable: {e}",
+                args.join(" ")
+            );
+            None
+        }
     };
     let crates = fmt_crates(&read(&["diff", "--name-only", "origin/main...HEAD"])?);
     if crates.is_empty() {
         return None;
     }
     let root = PathBuf::from(read(&["rev-parse", "--show-toplevel"])?.trim());
-    let installed = run_labeled(
+    match run_labeled(
         "pr-push-fmt",
         "rustup",
         &["toolchain", "list"],
         cwd,
         READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.contains(PINNED_FMT))
-    .unwrap_or(false);
-    if !installed {
-        eprintln!("pr-push: pinned rustfmt {PINNED_FMT} not installed; fmt check skipped");
-        return None;
+    ) {
+        Ok((_, out, _)) if out.contains(PINNED_FMT) => {}
+        Ok(_) => {
+            eprintln!("pr-push: pinned rustfmt {PINNED_FMT} not installed; fmt check skipped");
+            return None;
+        }
+        Err(e) => {
+            eprintln!("pr-push: fmt check skipped: rustup toolchain list unreadable: {e}");
+            return None;
+        }
     }
     // `rustup run`, not `cargo +pin`: the PATH cargo is not always rustup's
     // proxy (a non-rustup cargo refuses `+pin`, and the gate reads that
