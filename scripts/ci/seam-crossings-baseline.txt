@@ -124,7 +124,7 @@ crossing	crates/fno-agent/src/spawn/stale_lane.rs	let out = std::process::Comman
 crossing	crates/fno/src/backlog/backlog_write.rs	let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
 crossing	crates/fno/src/mux/server.rs	pub(crate) fn fno_bin() -> PathBuf {
 crossing	crates/fno/src/mux/server.rs	let mut command = crate::process_admission::tokio_command(fno_bin());
-crossing	crates/fno/src/mux/server.rs	let mut command = crate::process_admission::tokio_command(fno_bin());
+crossing	crates/fno/src/mux/server/agent_actions.rs	let bin = fno_bin();
 crossing	crates/fno/src/mux/server/agent_actions.rs	let bin = fno_bin();
 crossing	crates/fno/src/mux/server/agent_launch.rs	let fno = super::fno_bin().display().to_string();
 crossing	crates/fno/src/mux/server/agent_launch.rs	let fno = super::fno_bin().display().to_string();

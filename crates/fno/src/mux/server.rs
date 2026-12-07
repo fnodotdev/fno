@@ -136,7 +136,10 @@ mod workspace_origin;
 mod workspace_restore;
 use self::session_guard::{ConnAlive, SocketGuard};
 
-use self::agent_actions::{run_mail_send, run_reap, run_reentry_plan, sanitize_mail_text};
+use self::agent_actions::{
+    run_agent_peek, run_claude_lifecycle, run_mail_send, run_reap, run_reentry_plan,
+    sanitize_mail_text,
+};
 use self::keeper_adopt::{keeper_worker_bin, AdoptedKeeper};
 use self::resume_argv::{
     declared_resume_form, resume_argv_for, resume_target_from_argv, ResumeReplay,
@@ -2072,83 +2075,6 @@ async fn run_backlog_command(node: &str, command: crate::proto::BacklogCommand) 
         Ok(Ok(notice)) => notice,
         Ok(Err(e)) => format!("{label} {node}: {e}"),
         Err(_) => format!("{label} {node}: unavailable"),
-    }
-}
-
-/// Shell `fno agent session peek <name> -n 20` for the sideline peek overlay,
-/// bounded + fail-open: the captured lines (stdout, else stderr, else a
-/// synthesized one-liner) become the overlay body verbatim. `fno agent session peek`
-/// reads the peer's on-disk transcript, so it works on a suspended/watch-only
-/// worker without spawning anything; it is read-only (never writes what the peer
-/// reads). Every failure path yields a visible body line, never an empty result:
-/// the overlay renders whatever comes back and never closes on a fetch error
-/// (AC1-ERR, AC2-FR). `name` was resolved from the client's own `Layout`; the
-/// argv is never a shell string, so the value can only be `peek`'s positional.
-async fn run_agent_peek(name: &str) -> Vec<String> {
-    // A transcript read crosses a subprocess (disk tail); a hung read (locked
-    // file, dead NFS) is killed at the timeout and surfaces a timeout line
-    // rather than wedging the overlay on "loading…" forever.
-    const PEEK_TIMEOUT: Duration = Duration::from_secs(5);
-    const PEEK_LINES: &str = "20";
-    let mut command = crate::process_admission::tokio_command(fno_bin());
-    command
-        .args(["agents", "session", "peek", name, "-n", PEEK_LINES])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let body = match tokio::time::timeout(PEEK_TIMEOUT, fut).await {
-        Err(_) => format!("peek timed out ({}s)", PEEK_TIMEOUT.as_secs()),
-        Ok(Err(_)) => "peek unavailable (fno not on server PATH?)".to_string(),
-        Ok(Ok(o)) => {
-            // Exit 13 (unknown peer) / exit 1 (no reader) print their reason to
-            // stderr; a clean read prints the transcript (or "no activity yet")
-            // to stdout. Prefer stdout when non-empty, else stderr, so an error
-            // reason is never dropped for a blank body.
-            let out = String::from_utf8_lossy(&o.stdout);
-            if out.trim().is_empty() {
-                let err = String::from_utf8_lossy(&o.stderr);
-                if err.trim().is_empty() {
-                    "no activity yet".to_string()
-                } else {
-                    err.into_owned()
-                }
-            } else {
-                out.into_owned()
-            }
-        }
-    };
-    body.lines().map(str::to_string).collect()
-}
-
-/// Shell `claude <command> <attach_id>` for an external lifecycle action:
-/// `stop` preserves the conversation, `rm` deletes the session + worktree
-/// (Domain Pitfall 2 - they are not interchangeable). Bounded + argv-safe (the
-/// id is 8-hex validated at load, never a shell string). Returns `(ok, reason)`:
-/// the caller's `complete_external` maps `ok` to stopped/removed vs failed.
-async fn run_claude_lifecycle(
-    command: &'static str,
-    attach_id: &str,
-    config_dir: Option<std::path::PathBuf>,
-) -> (bool, Option<String>) {
-    const CLAUDE_TIMEOUT: Duration = Duration::from_secs(20);
-    let mut cmd = crate::process_admission::tokio_command("claude");
-    cmd.args([command, attach_id]);
-    // Route the lifecycle action at the row's own daemon: an isolated
-    // account lives in its own CLAUDE_CONFIG_DIR, so a bare `claude stop|rm`
-    // under the default dir would miss it or hit a colliding id (codex P1).
-    if let Some(dir) = config_dir {
-        cmd.env("CLAUDE_CONFIG_DIR", dir);
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_status(&mut cmd);
-    match tokio::time::timeout(CLAUDE_TIMEOUT, fut).await {
-        Err(_) => (false, Some(format!("{command} timed out"))),
-        Ok(Err(_)) => (false, Some("claude unavailable".to_string())),
-        Ok(Ok(status)) if status.success() => (true, None),
-        Ok(Ok(_)) => (false, Some(format!("{command} failed"))),
     }
 }
 

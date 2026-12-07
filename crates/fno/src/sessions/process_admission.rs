@@ -1003,6 +1003,20 @@ pub async fn tokio_status(
     child.wait().await
 }
 
+/// One spawn-failure notice that keeps the underlying error: the resolved
+/// executable, the message (an admission refusal's reason rides the
+/// Display), the error kind, and the errno when the OS set one. A fixed
+/// "unavailable" word discards all four and leaves a failed gesture
+/// undiagnosable.
+pub fn spawn_failure(what: &str, bin: &std::path::Path, e: &io::Error) -> String {
+    format!(
+        "{what}: spawning {} failed: {e} (kind {:?}, errno {:?})",
+        bin.display(),
+        e.kind(),
+        e.raw_os_error()
+    )
+}
+
 /// Why the admission lock could not be taken. `DescriptorsExhausted` is the
 /// famine door: with no descriptor left to open the lock with, the census
 /// behind the lock would fail the same way, so the caller admits instead of
