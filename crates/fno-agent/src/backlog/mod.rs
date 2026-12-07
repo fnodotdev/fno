@@ -10,6 +10,7 @@ pub mod advance_dispatch;
 pub mod advance_explain;
 pub mod advance_fill;
 pub mod advance_join;
+pub mod advance_join_tab;
 pub mod advance_lanes;
 pub mod advance_settings;
 pub mod api;

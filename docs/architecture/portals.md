@@ -22,6 +22,18 @@ Closing is the operator's gesture only: the row menu's `Close portal` entry (`c`
 
 `<key>` is the agent name, or the full `session` id `fno agent registry whoami` prints. The match is exact, no prefix and no substring. Those tiers belong to `fno mux view`, `fno mux where` and `fno mux pane focus`. Zero matches, or several rows answering the same key, refuse and spawn no worker.
 
+## A wave of one epic shares a join tab
+
+`fno backlog advance` seats the children of one epic that run at the same time in one tab. The epic is the node's `parent`. A wave is the set of its children that have a live worker.
+
+The first child of a wave opens a tab with `--tab new`. The next three split it into a 2x2 grid: right of the first, below the first, below the second. Each split names its anchor with `--from <worker>`, so a caller with no pane of its own places them too. A fifth child opens a new tab. The cap is `JOIN_TAB_CAP` in `crates/fno-agent/src/backlog/advance_join_tab.rs`.
+
+A lone child gets no placement. A node with no epic gets none. Only the thread lane takes a portal, so a headless or cloud dispatch goes unplaced. A placement the mux refuses starts no worker, and the dispatch retries once without it.
+
+The next wave opens a new tab, because the old wave has no live worker left. The old portals park on their no-signal screen. Closing stays the operator's gesture, so the dispatch never closes one.
+
+Measure it with the `join_tab` field on `dispatch_spawned` events. Count the rows where it reads `new` per week.
+
 ## The transient view
 
 A side effect sometimes needs a screen with no portal behind it. `fno mux command` typing into a paneless row is the case. The view door opens the row's viewer in a pane whose argv carries `FNO_VIEW_TRANSIENT=1`. No `portals` entry is written and nothing is persisted. The restore prune reaps a leftover view instead of tabbing it. The owned view closes once the command's caller finishes, the same Drop contract the owned portal had.
