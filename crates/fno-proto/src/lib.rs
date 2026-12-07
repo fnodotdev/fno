@@ -1667,6 +1667,23 @@ impl AgentRow {
             .or_else(|| self.harness_session_id.clone())
             .unwrap_or_else(|| self.name.clone())
     }
+
+    /// The identity a client keys per-row state on (manual order, team
+    /// bands): `<key>@<host>` for a remote row, else the harness session id,
+    /// else the pane id, else the name. The name is the rendered label only;
+    /// two rows can share it.
+    pub fn row_id(&self) -> String {
+        if let Some(remote) = &self.remote {
+            return format!("{}@{}", remote.key, remote.host);
+        }
+        if let Some(sid) = self.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
+            return sid.to_owned();
+        }
+        match self.pane_id {
+            Some(pane) => format!("pane:{pane}"),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// (v11, x-dddd) One work-queue card for the sideline backlog lane, derived
