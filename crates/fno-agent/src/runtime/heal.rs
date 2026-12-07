@@ -902,7 +902,7 @@ fn read_pr(a: &Args, pr: &str) -> Result<PrState, String> {
         .unwrap_or_default()
         .to_string();
     let url = v
-        .get("html_url")
+        .pointer("/html_url")
         .and_then(|s| s.as_str())
         .unwrap_or_default()
         .to_string();
