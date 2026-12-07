@@ -1754,10 +1754,12 @@ pub(crate) fn cause_payload(
         "direct_process_count".into(),
         json!(footprint.direct_process_count),
     );
-    p.insert(
-        "non_roster_direct_processes".into(),
-        json!(footprint.non_roster_direct),
-    );
+    if !cause_only {
+        p.insert(
+            "non_roster_direct_processes".into(),
+            json!(footprint.non_roster_direct),
+        );
+    }
     p.insert(
         "memory".into(),
         footprint.memory.clone().unwrap_or(Value::Null),
