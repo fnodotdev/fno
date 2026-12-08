@@ -2053,19 +2053,31 @@ fn appended_change_data(
     now: chrono::DateTime<chrono::Utc>,
     text: &str,
 ) -> Option<Map<String, Value>> {
-    let ts = s_str(previous, "ts")?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
-    let age = now.signed_duration_since(ts);
-    if age < chrono::Duration::zero() || age >= chrono::Duration::minutes(CHANGE_APPEND_WINDOW_MINUTES)
+    let parse = |t: &str| t.parse::<chrono::DateTime<chrono::Utc>>().ok();
+    let mut data = previous.get("data")?.as_object()?.clone();
+    // An appended row keeps its source beat's stamp, so a chain of appends
+    // ages from the readings, never from the latest sentence.
+    let read_at = match data.get("change_appended_to").and_then(Value::as_str) {
+        Some(t) => parse(t)?,
+        None => parse(s_str(previous, "ts")?)?,
+    };
+    let age = now.signed_duration_since(read_at);
+    if age < chrono::Duration::zero()
+        || age >= chrono::Duration::minutes(CHANGE_APPEND_WINDOW_MINUTES)
     {
         return None;
     }
-    let mut data = previous.get("data")?.as_object()?.clone();
-    let drifted = de::BeatData::snapshot(&data).posture_drifted.unwrap_or(false);
+    let drifted = de::BeatData::snapshot(&data)
+        .posture_drifted
+        .unwrap_or(false);
     if drifted && text == "no change" {
         return None;
     }
     data.insert("change".into(), json!(text));
-    data.insert("change_appended_to".into(), json!(ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+    data.insert(
+        "change_appended_to".into(),
+        json!(read_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    );
     Some(data)
 }
 
@@ -3213,7 +3225,10 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
 
     // A lone `--change` right after a beat journals the sentence against that
     // beat's readings: the full beat costs minutes of reader time.
-    let lone_change = model_change.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let lone_change = model_change
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
     if let (Some(text), true, Some(path)) = (lone_change, ctx.emit, ctx.emit_path.as_ref()) {
         if queue_arg.is_none()
             && pick.is_none()
@@ -3230,7 +3245,8 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
                         return 3;
                     }
                     println!(
-                        "change appended to the {} beat; readers not rerun (a full beat runs after {CHANGE_APPEND_WINDOW_MINUTES}m)",
+                        "change appended to the {} beat; readers not rerun \
+                         (a full beat runs after {CHANGE_APPEND_WINDOW_MINUTES}m)",
                         s_str(&prev, "ts").unwrap_or("newest")
                     );
                     return 0;
