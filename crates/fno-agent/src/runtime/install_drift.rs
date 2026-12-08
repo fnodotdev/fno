@@ -1,5 +1,6 @@
 //! install-drift: one lead-beat reading that flags a deployed fno-agent
-//! binary whose build predates crates/ commits the source checkout carries.
+//! binary whose build predates crates/ commits on origin/main (or on the
+//! source checkout, when that is ahead of it).
 //!
 //! The specimen (lead-cf20 retro, w11 08:04:03): gate fixes merged while this
 //! machine's deployed binary predated them, and nothing surfaced the gap
