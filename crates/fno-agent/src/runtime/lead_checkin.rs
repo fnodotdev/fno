@@ -2041,6 +2041,34 @@ fn derive_change(
     "no change".into()
 }
 
+/// A `--change` sentence this soon after the lead's own newest beat rides
+/// that beat's readings instead of rerunning every reader.
+const CHANGE_APPEND_WINDOW_MINUTES: i64 = 5;
+
+/// The row a lone `--change` journals: the previous beat's data with the
+/// sentence as its change. `None` when the beat is stale, unstamped, or the
+/// sentence would mask a posture drift, so the full beat runs instead.
+fn appended_change_data(
+    previous: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+    text: &str,
+) -> Option<Map<String, Value>> {
+    let ts = s_str(previous, "ts")?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
+    let age = now.signed_duration_since(ts);
+    if age < chrono::Duration::zero() || age >= chrono::Duration::minutes(CHANGE_APPEND_WINDOW_MINUTES)
+    {
+        return None;
+    }
+    let mut data = previous.get("data")?.as_object()?.clone();
+    let drifted = de::BeatData::snapshot(&data).posture_drifted.unwrap_or(false);
+    if drifted && text == "no change" {
+        return None;
+    }
+    data.insert("change".into(), json!(text));
+    data.insert("change_appended_to".into(), json!(ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+    Some(data)
+}
+
 /// The row's change: the lead's sentence when one was given, else the
 /// derived diff. The derivation always lands under `diff`, so a
 /// model-worded row still carries the machine's measurement.
@@ -3180,6 +3208,34 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         ) {
             eprintln!("lead: {msg}");
             return 2;
+        }
+    }
+
+    // A lone `--change` right after a beat journals the sentence against that
+    // beat's readings: the full beat costs minutes of reader time.
+    let lone_change = model_change.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if let (Some(text), true, Some(path)) = (lone_change, ctx.emit, ctx.emit_path.as_ref()) {
+        if queue_arg.is_none()
+            && pick.is_none()
+            && team_name.is_none()
+            && theme.is_none()
+            && keep_name_from.is_none()
+            && !as_json
+        {
+            if let Ok(Some(prev)) =
+                crate::lead_history::previous_beat(&ctx.events_paths, &ctx.scope, None, true)
+            {
+                if let Some(data) = appended_change_data(&prev, chrono::Utc::now(), text) {
+                    if !emit_row(path, "loop", &data) {
+                        return 3;
+                    }
+                    println!(
+                        "change appended to the {} beat; readers not rerun (a full beat runs after {CHANGE_APPEND_WINDOW_MINUTES}m)",
+                        s_str(&prev, "ts").unwrap_or("newest")
+                    );
+                    return 0;
+                }
+            }
         }
     }
 

@@ -677,3 +677,18 @@ fn drain_line_counts_open_nodes_not_mail() {
         "lines: {lines:?}"
     );
 }
+
+#[test]
+fn lone_change_appends_to_a_fresh_beat_and_refuses_a_stale_or_drifted_one() {
+    let now: chrono::DateTime<chrono::Utc> = "2026-10-26T17:44:00Z".parse().unwrap();
+    let row = |ts: &str, drifted: bool| {
+        json!({"ts": ts, "data": {"scope": "fleet", "posture_drifted": drifted, "change": "old"}})
+    };
+    let fresh = appended_change_data(&row("2026-10-26T17:41:00Z", false), now, "did x").unwrap();
+    assert_eq!(fresh["change"], "did x");
+    assert_eq!(fresh["scope"], "fleet");
+    assert_eq!(fresh["change_appended_to"], "2026-10-26T17:41:00Z");
+    assert!(appended_change_data(&row("2026-10-26T17:30:00Z", false), now, "did x").is_none());
+    assert!(appended_change_data(&row("2026-10-26T17:41:00Z", true), now, "no change").is_none());
+    assert!(appended_change_data(&row("2026-10-26T17:41:00Z", true), now, "did x").is_some());
+}
