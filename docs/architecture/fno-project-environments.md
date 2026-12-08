@@ -114,6 +114,8 @@ The env table is one function shared by `shell`, `env` and `status`. It sets `FN
 
 Two links at create make the logins work. macOS resolves the default keychain through `$HOME/Library/Keychains`: without the link, `security find-generic-password` exits 44 under the sandbox home and no login is reachable. With the link, claude reads its login and a scratch config dir still reads logged out. The item is named `Claude Code-credentials-<sha256(config dir)[..8]>`, so the sandbox login writes its own item and a moved sandbox root is logged out. Codex keeps its login in `$CODEX_HOME/auth.json` under the file pin. The Keychain container itself stays shared: a sandbox process can read any item by name, which is the same sharing the machine already has.
 
+`create <name> --recipe first-fleet` then seeds `<root>/demo` with `git init`, files one node, spawns a lead and a worker with `fno agent spawn`, mails the worker from the lead, and prints the three reads (`fno agent mail unread worker`, `fno backlog list`, `fno agent session list`) and the teardown (`sandbox rm <name>`). An unknown recipe refuses before anything is created. A failed step names itself and leaves the sandbox for reading.
+
 What a sandbox cannot isolate: the Keychain container, the process table, TCP ports, the uid's launchd domain. The claude supervisor is on-demand only, so it does not survive reboot and its sessions stop about a minute after it exits. `rm` stops the sandbox supervisor by recorded pid after verifying its daemon dir hash matches the sandbox root. It never relies on `claude daemon stop --any` alone.
 
 ## Appendix: does `CLAUDE_CONFIG_DIR` give a distinct claude daemon namespace?
