@@ -397,6 +397,7 @@ impl FileLock {
                 .open(path)
                 .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
             for try_no in 1..=max_tries {
+                // SAFETY: the fd is owned by `handle`, which outlives the call.
                 let locked =
                     unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 if locked == 0 {
@@ -413,7 +414,7 @@ impl FileLock {
                 // inode no leaked descriptor shares (what a hand `rm` did).
                 if !stolen && holder_is_dead(&handle, path) {
                     stolen = true;
-                    let _ = std::fs::remove_file(path);
+                    std::fs::remove_file(path).ok();
                     break;
                 }
                 return Err(format!(
@@ -430,8 +431,10 @@ impl FileLock {
 /// holder from a live one.
 fn stamp_holder(handle: &std::fs::File) {
     use std::io::Write;
-    let _ = handle.set_len(0);
-    let _ = (&*handle).write_all(std::process::id().to_string().as_bytes());
+    handle.set_len(0).ok();
+    (&*handle)
+        .write_all(std::process::id().to_string().as_bytes())
+        .ok();
 }
 
 /// The stamped holder pid is gone, and `handle` is still the file `path`
@@ -448,6 +451,7 @@ fn holder_is_dead(handle: &std::fs::File, path: &Path) -> bool {
     if pid <= 0 || !same_file(handle, path) {
         return false;
     }
+    // SAFETY: signal 0 only probes the pid; nothing is delivered.
     let alive = unsafe { libc::kill(pid, 0) } == 0;
     !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
