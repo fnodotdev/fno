@@ -86,7 +86,10 @@ pub(super) fn token_cell(tokens: u64) -> String {
             format!("{v:.0}")
         };
         if fixed.contains('.') {
-            fixed.trim_end_matches('0').trim_end_matches('.').to_string()
+            fixed
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
         } else {
             fixed
         }
