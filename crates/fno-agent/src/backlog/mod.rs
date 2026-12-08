@@ -118,6 +118,7 @@ pub(crate) mod tag_backfill;
 pub mod tags;
 pub mod target_binding;
 pub mod task;
+pub(crate) mod think_close;
 pub mod title_gate;
 pub mod tombstones;
 pub(crate) mod trace;

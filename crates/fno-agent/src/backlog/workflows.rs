@@ -841,6 +841,10 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
         return 0;
     }
 
+    if let Some(msg) = super::think_close::refusal(node, &rows, args.note.as_deref()) {
+        eprintln!("{msg}");
+        return 3;
+    }
     let cwd = text_at(&node, "cwd").map(String::from);
     let refs = node_pr_refs(&node);
     let evidence_pr_url = match super::done_rich::gate_pipeline(

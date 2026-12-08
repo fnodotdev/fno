@@ -631,6 +631,10 @@ pub(super) fn run_rich(args: &DoneArgs) -> i32 {
     // closed node is a metadata update, gated when it first closed.
     let mut merged = false;
     if !already_done {
+        if let Some(msg) = super::think_close::refusal(node, &entries, args.note.as_deref()) {
+            eprintln!("{msg}");
+            return 3;
+        }
         let gate_refs = gate_refs_with_repo(node, pr, args.repo.as_deref());
         if !gate_refs.is_empty() {
             let evidence = resolve_merge_evidence(&gate_refs, cwd.as_deref());
