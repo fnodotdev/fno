@@ -152,6 +152,7 @@ pub const MACHINE_DOORS: &[&str] = &[
     "pr-heal",
     "pr-park",
     "pr-push",
+    "pr-rebase",
     "pr-worktree",
     "publish-review",
     "question-clear",
