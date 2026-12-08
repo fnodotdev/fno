@@ -8,6 +8,7 @@
 //! moves a live merge freeze's sha, so the freeze and the record name one
 //! candidate. The notes script reads the record with `--record`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::paths::AgentsHome;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -222,7 +223,7 @@ fn git_subjects(repo_dir: &Path, base: &str, sha: &str) -> Result<Vec<String>, S
         .arg("-C")
         .arg(repo_dir)
         .args(["log", "--first-parent", "--format=%s", range.as_str()])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);

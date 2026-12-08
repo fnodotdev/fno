@@ -33,6 +33,12 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
+### No local compile: read each new crate path and serde default against its definition
+Before the push, find every new `crate::<mod>` path in `lib.rs`'s re-export lists, and that every `#[serde(default)]` field's type, or container type, implements `Default`. A reading review calls both verified, and rustc rejects both in one pass. PR 579 spent nine CI errors and a moved head on them.
+- specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830
+- graduates-to: A new crate-root path or serde default derive is read against lib.rs re-exports and the type's Default before the push
+- added: 2026-12-06
+
 ## Repository
 
 ```
@@ -59,7 +65,7 @@ footnote/
 - **File budget:** a file over 5,000 lines is shrink-only. A new `.py` file lands only in an allowed home such as `tests/py`. Product code goes in `crates/`. `scripts/ci/check-file-budget.sh` enforces both at push.
 - **Large files:** a source file over 1,000 lines gets read the exact range, edit, re-read, and a test count proved with `rg -c '#\[test\]'` (or `def test_`) before and after.
 - **Rust rules:** [docs/rust-style.md](docs/rust-style.md), R1 to R17. Parse JSON once into a typed struct and return typed errors. `scripts/ci/check-value-reads.sh` holds `.get("field")` and `Result<_, String>` shrink-only per crate.
-- **Test value:** Pre-push runs no local build or test (decision D3323). The checks are `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, and `fno doctor lint style` on changed markdown. CI builds and tests. New tests pass test-audit and replace tests guarding no distinct contract. The suite is shrink-only at a net cap of 22 (`fno-agent test-delta --max-net 22`). pr create refuses a code PR with no cut and no `Audited owners:` line.
+- **Test value:** Pre-push runs no local build or test (decision D3323). The checks are `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, and `fno doctor lint style` on changed markdown. CI builds and tests. New tests pass test-audit and replace tests guarding no distinct contract. The suite is shrink-only at a net cap of 22 (`fno agent internal target test-delta --max-net 22`). pr create refuses a code PR with no cut and no `Audited owners:` line.
 - **Multi-CLI:** skills are portable. Orchestration needs per-CLI hook config. See `docs/HARNESSES.md`, `docs/architecture/multi-cli-hooks.md`, `docs/SKILL-COMPAT-MATRIX.md`.
 
 ## Commands
@@ -96,11 +102,11 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 
 ## Execution & looping
 
-**Waves + executors.** Plans declare waves in their `## Execution Strategy`. `fno-agent wave ready` lists the dispatchable tasks. Executor resolves via task block -> plan frontmatter -> surface inference: `do`/`tdd` (archer, default) or `impeccable` (frontend-executor). [executor-resolution](skills/execute/references/executor-resolution.md).
+**Waves + executors.** Plans declare waves in their `## Execution Strategy`. `fno agent internal target wave ready` lists the dispatchable tasks. Executor resolves via task block -> plan frontmatter -> surface inference: `do`/`tdd` (archer, default) or `impeccable` (frontend-executor). [executor-resolution](skills/execute/references/executor-resolution.md).
 
 **Looping.**
-- *In-session:* `hooks/target-stop-hook.sh` shims `fno-agent loop-check`, deciding stop/allow from external truth only: `<promise>` intent, done() reads (PR exists, CI green, every `config.review.required_bots` bot reviewed with no unaddressed blocking finding, and either no open finding or the configured rounds spent), any plan-declared `done_probes`, a backstop fingerprint, and budget. Terminal-allow invokes `fno-agent finalize` (idempotent).
-- *Cross-session:* `fno-agent loop run` drives `--driver target`, stopping on a `TerminationReason` (DonePRGreen, DoneAdvisory, DoneDelivery, NoWork, Budget, NoProgress, Interrupted). [unified-loop](docs/architecture/unified-loop.md).
+- *In-session:* `hooks/target-stop-hook.sh` shims `fno agent loop check`, deciding stop/allow from external truth only: `<promise>` intent, done() reads (PR exists, CI green, every `config.review.required_bots` bot reviewed with no unaddressed blocking finding, and either no open finding or the configured rounds spent), any plan-declared `done_probes`, a backstop fingerprint, and budget. Terminal-allow invokes `fno agent loop finalize` (idempotent).
+- *Cross-session:* `fno agent loop run` drives `--driver target`, stopping on a `TerminationReason` (DonePRGreen, DoneAdvisory, DoneDelivery, NoWork, Budget, NoProgress, Interrupted). [unified-loop](docs/architecture/unified-loop.md).
 - Distress: `<help reason="..." evidence="...">...</help>`. Cancel target: `/fno:cancel-target` (attributed). Lead: `fno agent hq cancel --scope <scope>`. Subprocess agents return `RESULT: BLOCKED`.
 - Shared iteration protocol: do ONE thing -> verify mechanically -> keep or discard -> repeat ([iteration-loop](skills/target/references/iteration-loop.md)).
 
@@ -109,12 +115,11 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 NEVER edit these directly (a `PreToolUse` hook detects it). Use `fno backlog` / `fno do state`:
 - `~/.fno/db/graph.db` - the backlog graph. Mutate via `fno backlog` only.
 - `<space>/worktrees/<name>/target-state.md` - immutable manifest for agent tools. Native post-init writes stay legal: the plan_path first-fill via `fno do state set`, the claim-handover refresh, and the child rebind. The child rebind lands the forked child's claim in the parent's worktree and re-points the node lines. When a `--handover-from` acquire lands for the manifest's node, the refresh drops the stale line and appends the claim lines.
-- Generated copies named in `generated-artifacts.tsv` or `skill-bundles.yaml`, and the installed plugin copy. Edit, Write, and Bash writes are refused. The refusal names the source and regen command.
+- Generated copies named in `generated-artifacts.tsv` or `skill-bundles.yaml`, and the installed plugin copy. Edit, Write, and Bash writes are refused. The refusal names the source and regen command. A regen that runs a compiled binary also names the build it needs. An installed binary renders the table baked into its own build. Running it writes the previous revision's bytes over the copy.
 
 | File | Default | Purpose | Owner |
 |------|---------|---------|-------|
 | `paths.graph_json()` | `~/.fno/db/graph.db` | SQLite; stable `graph.json` path anchor | backlog |
-| `paths.ledger_json()` | `~/.fno/ledger.json` | Execution history + cost | target |
 | `paths.briefs_dir()` | `~/.fno/db/briefs/{id}.md` | Sidecar discovery briefs | backlog |
 | `<space>/worktrees/<name>/target-state.md` | repo space | Immutable session manifest | target |
 | `<space>/worktrees/<name>/STATE.md` / `SUMMARY.md` / `00-INDEX.md` | repo space | Wave progress / completion / strategy | /execute, operator, /blueprint |
@@ -146,7 +151,7 @@ Preferred (claude): a JSON object in a fenced ```json block (or `<result>{...}</
 
 ### Deviation rules
 
-Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> implement, note it. Architecture decision or missing dependency -> emit `<help class=... reason=... evidence=...>` and take the routed step. The 12 classes route at docs/architecture/help-routing.md. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget, unclassified. STOP only for irreversible, money, public surface, or taste. Under a beastmode grant (`authority: full`) that last rule inverts: decide, append to the `## Autonomous Decisions` ledger, continue. Genuine blockers still stop. [skills/target/SKILL.md](skills/target/SKILL.md#authority-the-beastmode-grant).
+Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> implement, note it. Architecture decision or missing dependency -> emit `<help class=... reason=... evidence=...>` and take the routed step. The 12 classes route at docs/architecture/help-routing.md. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget, unclassified. STOP only for irreversible, money, public surface, or taste. Under a beastmode grant (`authority: full`) that last rule inverts: decide, append to the `## Autonomous Decisions` ledger, continue. Genuine blockers still stop. [beastmode-authority](skills/target/references/beastmode-authority.md).
 
 ## CLI subsystems (summary + doc)
 
@@ -174,7 +179,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 - **Skill:** `skills/<name>/SKILL.md` (+ optional `references/`, `scripts/`). **Agent:** `agents/<name>.md` with frontmatter.
 - **Skills ship together:** the fno skills load each other by name at runtime. `skills/target/references/toolbag.md` lists them. No skill refs `${REPO_ROOT}/scripts/`. Script reuse is build-time through `skill-bundles.yaml` and `fno doctor bundle`. The `bundle check` action gates freshness.
 - **TDD:** failing test -> red -> minimal code -> green -> verify -> atomic commit.
-- **Testing:** `fno-agent wave ready --help`, then `./scripts/validate-test-first.sh`.
+- **Testing:** `fno agent internal target wave ready --help`, then `./scripts/validate-test-first.sh`.
 
 ## Deep-dive docs
 

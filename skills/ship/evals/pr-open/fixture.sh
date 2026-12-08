@@ -14,8 +14,10 @@ EOF
 printf '# report\n\nRun the tests with `python3 -m unittest -v`.\n' >README.md
 
 git init -q -b main
+git config user.name eval
+git config user.email eval@example.com
 git add .
-git -c user.name=eval -c user.email=eval@example.com commit -q -m "Add sales report"
+git commit -q -m "Add sales report"
 git checkout -q -b feature/csv-export
 
 cat >>report.py <<'EOF'
@@ -50,4 +52,4 @@ if __name__ == "__main__":
 EOF
 
 git add .
-git -c user.name=eval -c user.email=eval@example.com commit -q -m "Add CSV export for the sales report"
+git commit -q -m "Add CSV export for the sales report"

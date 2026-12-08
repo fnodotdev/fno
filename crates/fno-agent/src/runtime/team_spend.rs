@@ -19,7 +19,7 @@ impl SessionMeter {
 
 pub(crate) fn session_meter(
     otel_db: &Path,
-    ledger: &Path,
+    runs_journal: &Path,
     fno_id: Option<&str>,
     harness_session_id: Option<&str>,
 ) -> SessionMeter {
@@ -34,12 +34,12 @@ pub(crate) fn session_meter(
     }
 
     if let Some(fno_id) = fno_id.filter(|id| !id.is_empty()) {
-        if let Some(usd) = crate::loopcheck::session_cost_from_ledger(ledger, fno_id) {
+        if let Some(usd) = crate::loopcheck::session_cost_from_runs(runs_journal, fno_id) {
             return SessionMeter::Estimated(usd);
         }
     }
     if let Some(session_id) = harness_session_id.filter(|id| Some(*id) != fno_id) {
-        if let Some(usd) = crate::loopcheck::session_cost_from_ledger(ledger, session_id) {
+        if let Some(usd) = crate::loopcheck::session_cost_from_runs(runs_journal, session_id) {
             return SessionMeter::Estimated(usd);
         }
     }
@@ -99,15 +99,15 @@ fn event_member(data: &serde_json::Value) -> Option<Member> {
 pub fn team_spend(root_harness_session: &str) -> Result<TeamSpend, String> {
     let home = crate::paths::AgentsHome::from_env();
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-    let ledger = crate::paths_cli::ledger_json(&cwd);
+    let runs_journal = crate::paths_cli::global_events_json(&cwd);
     let otel_db = home.otel_dir().join("otel.db");
-    team_spend_at(&home, root_harness_session, &ledger, &otel_db)
+    team_spend_at(&home, root_harness_session, &runs_journal, &otel_db)
 }
 
 fn team_spend_at(
     home: &crate::paths::AgentsHome,
     root_harness_session: &str,
-    ledger: &Path,
+    runs_journal: &Path,
     otel_db: &Path,
 ) -> Result<TeamSpend, String> {
     let registry = crate::state::load_registry(&home.registry_json())
@@ -272,7 +272,7 @@ fn team_spend_at(
 
     let mut spend = TeamSpend::default();
     for session_id in member_ids {
-        match session_meter(otel_db, ledger, None, Some(&session_id)) {
+        match session_meter(otel_db, runs_journal, None, Some(&session_id)) {
             SessionMeter::Exact(usd) | SessionMeter::Estimated(usd) => {
                 spend.metered_usd += usd;
             }
@@ -329,7 +329,7 @@ mod tests {
         let cwd = temp.path().join("repo");
         std::fs::create_dir_all(&cwd).unwrap();
         let cwd = cwd.to_string_lossy().into_owned();
-        let ledger = temp.path().join("ledger.json");
+        let runs_journal = temp.path().join("events.jsonl");
         let otel_db = temp.path().join("absent-otel.db");
 
         state::update_registry(&home.registry_json(), |registry| {
@@ -406,19 +406,18 @@ mod tests {
                 }),
             )
             .unwrap();
-        std::fs::write(
-            &ledger,
-            r#"{"entries":[
-                {"fno_id":"root-run","session_id":"root-run","sessions":["h-root"],"cost_usd":0.5},
-                {"fno_id":"child-a-run","session_id":"child-a-run","sessions":["h-a"],"cost_usd":2.0},
-                {"fno_id":"child-b-run","session_id":"child-b-run","sessions":["h-b"],"cost_usd":null},
-                {"fno_id":"child-c-run","session_id":"child-c-run","sessions":["h-c"],"cost_usd":1.5},
-                {"fno_id":"legacy-run","session_id":"legacy-run","sessions":["h-legacy","h-legacy-child"],"cost_usd":0.0}
-            ]}"#,
-        )
-        .unwrap();
+        crate::loopcheck::seed_run_rows(
+            &runs_journal,
+            &[
+                json!({"fno_id":"root-run","session_id":"root-run","sessions":["h-root"],"cost_usd":0.5}),
+                json!({"fno_id":"child-a-run","session_id":"child-a-run","sessions":["h-a"],"cost_usd":2.0}),
+                json!({"fno_id":"child-b-run","session_id":"child-b-run","sessions":["h-b"],"cost_usd":null}),
+                json!({"fno_id":"child-c-run","session_id":"child-c-run","sessions":["h-c"],"cost_usd":1.5}),
+                json!({"fno_id":"legacy-run","session_id":"legacy-run","sessions":["h-legacy","h-legacy-child"],"cost_usd":0.0}),
+            ],
+        );
 
-        let spend = team_spend_at(&home, "h-root", &ledger, &otel_db).unwrap();
+        let spend = team_spend_at(&home, "h-root", &runs_journal, &otel_db).unwrap();
         assert_eq!(
             spend.members,
             vec![
@@ -433,7 +432,7 @@ mod tests {
         assert_eq!(spend.unmetered, vec!["h-b".to_string()]);
         assert!((spend.metered_usd - 4.0).abs() < 0.001);
 
-        let peer_spend = team_spend_at(&home, "h-peer", &ledger, &otel_db).unwrap();
+        let peer_spend = team_spend_at(&home, "h-peer", &runs_journal, &otel_db).unwrap();
         assert_eq!(peer_spend.members, vec!["h-peer".to_string()]);
     }
 }

@@ -119,6 +119,21 @@ fn sequential_mode_names_every_other_project_on_its_prefix() {
 }
 
 #[test]
+fn an_unreadable_pool_is_set_aside_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    record_id_tombstone_in(dir.path(), "x-1111");
+    let pool = dir.path().join("db/id-tombstones.json");
+    std::fs::write(&pool, b"[\"x-1111\",\"x-22").unwrap();
+    record_id_tombstone_in(dir.path(), "x-3333");
+    let kept = std::fs::read(dir.path().join("db/id-tombstones.json.corrupt")).unwrap();
+    assert_eq!(
+        kept, b"[\"x-1111\",\"x-22",
+        "the damaged bytes stay for repair"
+    );
+    assert!(load_id_tombstones_in(dir.path()).contains("x-3333"));
+}
+
+#[test]
 fn tombstone_round_trip_and_mint_exclusion() {
     let dir = tempfile::tempdir().unwrap();
     record_id_tombstone_in(dir.path(), "x-6666");
@@ -298,4 +313,24 @@ fn concurrent_tombstone_records_keep_every_id() {
     }
     let loaded = load_id_tombstones_in(dir.path());
     assert_eq!(loaded.len(), 80, "every concurrent id survives: {loaded:?}");
+}
+
+#[test]
+fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
+    let parse = |extra: &[&str]| {
+        let mut tail: Vec<String> = ["a title", "--why", "w"].map(String::from).to_vec();
+        tail.extend(extra.iter().map(|s| s.to_string()));
+        match parse_idea(&tail) {
+            ParsedIdea::Args(a) => a.add,
+            _ => panic!("tail must parse to args"),
+        }
+    };
+    let bad = parse(&["--audience", "user"]);
+    assert!(check_filing_flags(&bad).is_ok());
+    let r = check_audience_word(&bad).unwrap_err();
+    assert_eq!(r.exit, 1);
+    assert!(r.message.contains("not an audience"), "{}", r.message);
+    assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
+    assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
+    assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
 }

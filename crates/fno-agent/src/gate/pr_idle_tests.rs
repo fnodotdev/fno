@@ -31,18 +31,71 @@ fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (u
         *phones.borrow_mut() += 1;
         true
     };
+    let sights: HashMap<u64, Sight> = reads
+        .iter()
+        .map(|read| {
+            (
+                read.pr,
+                Sight {
+                    order_id: None,
+                    row_live: false,
+                },
+            )
+        })
+        .collect();
     run_repo(
         home,
         now,
         "o/r",
         Some(open),
         reads,
+        &sights,
         &["lead-a".to_string()],
         &mut deliver,
         &mut phone,
     )
     .unwrap();
     (mail.into_inner().len(), phones.into_inner())
+}
+
+/// One pass over these reads with a runner that records every command argv
+/// it is handed: mails, phones, and the `fno backlog decide` record calls.
+fn sighted_pass(
+    home: &AgentsHome,
+    now: i64,
+    open: &HashSet<u64>,
+    reads: &[Read],
+    sights: &HashMap<u64, Sight>,
+    decides: &RefCell<Vec<Vec<String>>>,
+    mails: &RefCell<Vec<(String, String)>>,
+    phones: &RefCell<u32>,
+) {
+    let mut deliver = |argv: &[String], _: &str| {
+        if argv.get(1).map(String::as_str) == Some("backlog")
+            && argv.get(2).map(String::as_str) == Some("decide")
+        {
+            decides.borrow_mut().push(argv.to_vec());
+        } else if let (Some(from), Some(to)) = (argv.get(8), argv.get(9)) {
+            mails.borrow_mut().push((from.clone(), to.clone()));
+        }
+        (0, "accepted-new-turn".into(), String::new())
+    };
+    let mut phone = |_: &str, _: &str, _: Option<&str>| {
+        *phones.borrow_mut() += 1;
+        true
+    };
+    run_repo(
+        home,
+        now,
+        "o/r",
+        Some(open),
+        reads,
+        sights,
+        &["lead-a".to_string()],
+        &mut deliver,
+        &mut phone,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -62,6 +115,18 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
     };
     let open: HashSet<u64> = [7].into();
     let reads = [ready(7, "abc")];
+    let sights: HashMap<u64, Sight> = reads
+        .iter()
+        .map(|read| {
+            (
+                read.pr,
+                Sight {
+                    order_id: None,
+                    row_live: false,
+                },
+            )
+        })
+        .collect();
     let mut pass = |now: i64| {
         run_repo(
             &home,
@@ -69,6 +134,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
             "o/r",
             Some(&open),
             &reads,
+            &sights,
             &leads,
             &mut deliver,
             &mut phone,
@@ -171,22 +237,27 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
 fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
     let row = |number: u64, draft: bool, body: Option<&str>| json!({"number": number, "draft": draft, "body": body});
     let listing = |body: &str| {
-        open_prs(vec![
-            row(7, false, Some("A plain change.")),
-            row(8, false, Some(body)),
-            row(
-                9,
-                false,
-                Some("Docs only. Do not merge this PR before that code merges."),
-            ),
-            row(10, true, Some("A draft.")),
-            row(
-                11,
-                false,
-                Some("A merge hold in the plan frontmatter blocks dispatch."),
-            ),
-            row(12, false, None),
-        ])
+        open_prs(
+            vec![
+                row(7, false, Some("A plain change.")),
+                row(8, false, Some(body)),
+                row(
+                    9,
+                    false,
+                    Some("Docs only. Do not merge this PR before that code merges."),
+                ),
+                row(10, true, Some("A draft.")),
+                row(
+                    11,
+                    false,
+                    Some("A merge hold in the plan frontmatter blocks dispatch."),
+                ),
+                row(12, false, None),
+            ],
+            "o/docs",
+            &mut |_, _| false,
+            &mut |_, _| false,
+        )
     };
     let held_body = "## Merge hold\n\nThe merge waits for the release tag.";
     let skipped: HashSet<u64> = [7, 11, 12].into();
@@ -215,5 +286,256 @@ fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
         seen.ready_since_ms,
         t0 + RERAISE_AFTER_MS,
         "the clock starts from zero"
+    );
+    paired_code_pr_holds_the_docs_pr();
+}
+
+/// A docs PR whose body names an open code PR in another repo leaves the
+/// open set, and returns once that code PR merges or closes. The code PR's
+/// own `Docs:` line, a same-repo `#n` and a PR in the same repo name no
+/// pair.
+fn paired_code_pr_holds_the_docs_pr() {
+    let body = "Docs for o/code#543 and https://github.com/o/other/pull/9.\nDocs: o/docs#3\nSee #4 and docs#5.";
+    assert_eq!(
+        paired_code_refs(body, "o/docs"),
+        vec![("o/code".to_string(), 543), ("o/other".to_string(), 9)]
+    );
+    assert_eq!(
+        paired_code_refs("Pairs with `code#7`.", "O/docs"),
+        vec![("o/code".to_string(), 7)]
+    );
+    assert!(paired_code_refs("Docs: o/docs#3", "o/code").is_empty());
+    let pulls = || {
+        vec![
+            json!({"number": 1, "draft": false, "body": "Pairs with o/code#543"}),
+            json!({"number": 2, "draft": false, "body": "Docs: o/docs#1"}),
+        ]
+    };
+    let mut asked = Vec::new();
+    let waiting = open_prs(
+        pulls(),
+        "o/docs",
+        &mut |slug, n| {
+            asked.push((slug.to_string(), n));
+            true
+        },
+        &mut |_, _| panic!("a body with a PR ref asks no branch"),
+    );
+    assert_eq!(waiting, HashSet::from([2]));
+    assert_eq!(asked, vec![("o/code".to_string(), 543)]);
+    let merged = open_prs(pulls(), "o/docs", &mut |_, _| false, &mut |_, _| false);
+    assert_eq!(merged, HashSet::from([1, 2]));
+    branch_only_body_pairs_by_branch();
+}
+
+/// A body that names only the code repo's branch, the shape a docs PR in the
+/// docs repo used.
+/// The branch pairs through one read, the PR leaves the open set while the
+/// code PR stands, and returns once it merges or never opened. A branch
+/// without a repo, a non-`feature/` token and the own repo pair nothing.
+fn branch_only_body_pairs_by_branch() {
+    let body = "Documents the table from fnodotdev/fno branch feature/x-259c-fleet-signal-week: help repeats.";
+    assert_eq!(
+        paired_code_branches(body, "footnote-sh/fno-web"),
+        vec![(
+            "fnodotdev/fno".to_string(),
+            "feature/x-259c-fleet-signal-week".to_string()
+        )]
+    );
+    assert!(paired_code_branches("branch feature/x-1", "o/docs").is_empty());
+    assert!(
+        paired_code_branches("Edits docs/page.mdx for feature/x-1", "o/docs").is_empty(),
+        "a file path is not a repo"
+    );
+    assert!(paired_code_branches("o/code branch main", "o/docs").is_empty());
+    assert!(paired_code_branches("o/docs branch feature/x-1", "o/docs").is_empty());
+    assert!(paired_code_branches("Docs: o/code feature/x-1", "o/docs").is_empty());
+    let pulls = || vec![json!({"number": 1, "draft": false, "body": body})];
+    let mut asked = Vec::new();
+    let open = open_prs(
+        pulls(),
+        "footnote-sh/fno-web",
+        &mut |_, _| panic!("no PR ref"),
+        &mut |slug, branch| {
+            asked.push((slug.to_string(), branch.to_string()));
+            true
+        },
+    );
+    assert!(open.is_empty(), "an open code PR holds the docs PR");
+    assert_eq!(asked.len(), 1, "one read per unpaired docs PR");
+    let freed = open_prs(
+        pulls(),
+        "footnote-sh/fno-web",
+        &mut |_, _| true,
+        &mut |_, _| false,
+    );
+    assert_eq!(freed, HashSet::from([1]));
+}
+
+/// The comment sight end to end, three phases. Phase one: a live order
+/// records the hold once through the runner seam and the PR stays quiet -
+/// no clock, no mail, no phone; the standing row re-records nothing, and an
+/// order-free pass clocks the PR from zero. Phase two: withdrawal is the
+/// released row, not the comment text, so a consumed order over a released
+/// row clocks the PR again and alarms at 2h, and the stale comment never
+/// re-records. Phase three: a newer order after a release re-records the
+/// hold and drops the clock. Each phase turns red on the unfixed alarm. One
+/// declaration on purpose: scope G3 caps this directory's net test
+/// declarations at 1.
+#[test]
+fn a_comment_order_holds_the_alarm_until_its_row_releases() {
+    let row = |id: i64, body: &str| json!({"id": id, "body": body});
+    assert_eq!(
+        newest_order_id(vec![
+            row(1, "A plain review note."),
+            row(2, "Do not merge this version."),
+            row(3, "The text reads well now, thank you."),
+        ]),
+        Some(2),
+        "the order's id wins over later plain rows"
+    );
+    assert_eq!(
+        newest_order_id(vec![row(9, "All good from here.")]),
+        None,
+        "no order names no sight"
+    );
+    assert_eq!(newest_order_id(vec![]), None, "an empty thread is no sight");
+    assert_eq!(
+        newest_order_id(vec![json!([
+            row(1, "A plain note."),
+            row(4, "Do not merge this version."),
+        ])]),
+        Some(4),
+        "slurped pages flatten before the parse"
+    );
+    // Phase one: a live order records the hold once and the PR stays
+    // quiet; the standing row re-records nothing.
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let open: HashSet<u64> = [7].into();
+    let reads = [ready(7, "abc")];
+    let before: HashMap<u64, Sight> = [(
+        7,
+        Sight {
+            order_id: Some(900),
+            row_live: false,
+        },
+    )]
+    .into();
+    let after: HashMap<u64, Sight> = [(
+        7,
+        Sight {
+            order_id: Some(900),
+            row_live: true,
+        },
+    )]
+    .into();
+    let decides: RefCell<Vec<Vec<String>>> = Default::default();
+    let mails: RefCell<Vec<(String, String)>> = Default::default();
+    let phones: RefCell<u32> = Default::default();
+    let t0 = 1_000_000;
+    sighted_pass(&home, t0, &open, &reads, &before, &decides, &mails, &phones);
+    {
+        let decides = decides.borrow();
+        assert_eq!(decides.len(), 1, "the hold records exactly once");
+        let call = decides.first().expect("one decide call");
+        assert_eq!(
+            call.get(3).map(String::as_str),
+            Some("pr-hold:o/r#7"),
+            "the hold names the PR"
+        );
+        assert!(
+            call.get(4)
+                .is_some_and(|s| s.starts_with("do not merge this pull request")),
+            "the decision carries the order words"
+        );
+    }
+    assert!(mails.borrow().is_empty(), "a comment-held PR sends no mail");
+    assert_eq!(*phones.borrow(), 0, "a comment-held PR phones nobody");
+    assert!(
+        !file(&home, "o/r", 7).exists(),
+        "a comment-held PR carries no clock"
+    );
+    let cursor: OrderCursor =
+        serde_json::from_slice(&std::fs::read(&order_file(&home, "o/r", 7)).unwrap()).unwrap();
+    assert_eq!(cursor.hold_comment_id, 900, "the order is consumed");
+    for now in [t0 + RAISE_AFTER_MS, t0 + RAISE_AFTER_MS + 60_000] {
+        sighted_pass(&home, now, &open, &reads, &after, &decides, &mails, &phones);
+    }
+    assert_eq!(decides.borrow().len(), 1, "no duplicate record");
+    assert!(
+        mails.borrow().is_empty(),
+        "a row-held PR sends no merge mail"
+    );
+    assert_eq!(*phones.borrow(), 0, "a row-held PR phones nobody");
+    // Phase two: the hold releases, the thread unchanged. A consumed
+    // order over a released row is a withdrawal: the PR clocks again,
+    // alarms at 2h, and the stale comment re-records nothing.
+    let released: HashMap<u64, Sight> = [(
+        7,
+        Sight {
+            order_id: Some(900),
+            row_live: false,
+        },
+    )]
+    .into();
+    let t1 = t0 + RAISE_AFTER_MS + 120_000;
+    sighted_pass(
+        &home, t1, &open, &reads, &released, &decides, &mails, &phones,
+    );
+    sighted_pass(
+        &home,
+        t1 + RAISE_AFTER_MS,
+        &open,
+        &reads,
+        &released,
+        &decides,
+        &mails,
+        &phones,
+    );
+    assert_eq!(
+        decides.borrow().len(),
+        1,
+        "the stale order re-records nothing"
+    );
+    assert_eq!(mails.borrow().len(), 1, "the withdrawn PR alarms at 2h");
+    assert_eq!(*phones.borrow(), 1, "the phone notice fires at 2h");
+    let seen: Seen =
+        serde_json::from_slice(&std::fs::read(&file(&home, "o/r", 7)).unwrap()).unwrap();
+    assert_eq!(seen.ready_since_ms, t1, "the clock restarted at withdrawal");
+    // Phase three: a newer order re-records the hold and drops the clock.
+    let newer: HashMap<u64, Sight> = [(
+        7,
+        Sight {
+            order_id: Some(950),
+            row_live: false,
+        },
+    )]
+    .into();
+    sighted_pass(
+        &home,
+        t1 + RAISE_AFTER_MS + 60_000,
+        &open,
+        &reads,
+        &newer,
+        &decides,
+        &mails,
+        &phones,
+    );
+    assert_eq!(
+        decides.borrow().len(),
+        2,
+        "the newer order re-records the hold"
+    );
+    let cursor: OrderCursor =
+        serde_json::from_slice(&std::fs::read(&order_file(&home, "o/r", 7)).unwrap()).unwrap();
+    assert_eq!(cursor.hold_comment_id, 950, "the newer order is consumed");
+    assert!(
+        !file(&home, "o/r", 7).exists(),
+        "the clock drops on the new order"
+    );
+    assert!(
+        mails.borrow().len() == 1 && *phones.borrow() == 1,
+        "the re-held PR adds no alarm of its own"
     );
 }

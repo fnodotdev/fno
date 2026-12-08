@@ -893,7 +893,9 @@ pub(crate) fn acquire(
             if let Some(reason) = &record.reason {
                 data.insert("reason".into(), json!(reason));
             }
-            claims::emit_audit_event(options.events_dir.as_deref(), event, data);
+            if event != "claim_acquired" || !claims::is_flight_latch(&record) {
+                claims::emit_audit_event(options.events_dir.as_deref(), event, data);
+            }
             Ok(AcquireOutcome::Acquired(record))
         }
         None => {
@@ -983,7 +985,7 @@ pub(crate) fn release(
         )?
         .map(|row| decode(&row))
         .transpose()?;
-    if let Some(record) = &removed {
+    if let Some(record) = removed.as_ref().filter(|r| !claims::is_flight_latch(r)) {
         let mut data = claims::common_event_data(record);
         data.insert(
             "duration_held_ms".into(),

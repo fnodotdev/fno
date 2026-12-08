@@ -1,5 +1,7 @@
 {
- "agents_calls": [],
+ "agents_calls": [
+  "attest identity --json"
+ ],
  "claims": [],
  "global": {
   "post_merge": {
@@ -25,7 +27,7 @@
    "new_value": false,
    "present_after": true,
    "present_before": false,
-   "root_kind": "project",
+   "root_kind": "operator",
    "scope": "global"
   }
  ],

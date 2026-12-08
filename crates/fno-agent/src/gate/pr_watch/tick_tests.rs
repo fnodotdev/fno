@@ -35,4 +35,38 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
     assert_eq!(stranded_cut_token(0), None);
     assert_eq!(stranded_cut_token(1), Some("progressing"));
     assert_eq!(stranded_cut_token(7), Some("progressing"));
+    // The merge queue follows the same rule: a handled row is progress, and a
+    // budget row is a deferral, not work handled.
+    assert_eq!(merge_cut_token(&QueueCounts::default()), None);
+    let budget_only = QueueCounts {
+        budget: 4,
+        ..Default::default()
+    };
+    assert_eq!(merge_cut_token(&budget_only), None);
+    let held = QueueCounts {
+        held: 2,
+        ..Default::default()
+    };
+    assert_eq!(merge_cut_token(&held), Some("progressing"));
+}
+
+#[test]
+fn a_cut_root_leads_the_next_stranded_tick() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    for root in [&a, &b] {
+        std::fs::create_dir_all(root).expect("root");
+    }
+    let roots = || vec![a.clone(), b.clone()];
+    // Never swept: configured order holds.
+    assert_eq!(carry_order(roots(), state::stranded_swept_at), roots());
+    // A landed, B was cut: B leads the next tick.
+    state::mark_stranded_swept(&a, 100);
+    assert_eq!(
+        carry_order(roots(), state::stranded_swept_at),
+        vec![b.clone(), a.clone()]
+    );
+    // B lands later: A is the oldest again.
+    state::mark_stranded_swept(&b, 200);
+    assert_eq!(carry_order(roots(), state::stranded_swept_at), roots());
 }

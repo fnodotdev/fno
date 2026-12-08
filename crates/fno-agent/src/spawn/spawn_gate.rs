@@ -15,6 +15,8 @@
 //! (LD5): the gate is protective infrastructure and must never become the thing
 //! that bricks spawning.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -189,7 +191,7 @@ fn refusal_axis(r: &Refusal) -> &str {
         .unwrap_or_else(|| exit_class(r.exit_code))
 }
 
-fn refusal_reason(r: &Refusal) -> &str {
+pub(crate) fn refusal_reason(r: &Refusal) -> &str {
     r.receipt
         .as_ref()
         .and_then(|v| v.get("reason"))
@@ -395,7 +397,9 @@ pub fn available_ram_gb() -> Option<f64> {
 
 #[cfg(target_os = "macos")]
 fn available_bytes() -> Option<u64> {
-    let out = std::process::Command::new("vm_stat").output().ok()?;
+    let out = std::process::Command::new("vm_stat")
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -468,7 +472,7 @@ pub fn swap_used_pct() -> Option<f64> {
 fn sysctl_swapusage_pct() -> Option<f64> {
     let out = std::process::Command::new("sysctl")
         .args(["-n", "vm.swapusage"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -540,7 +544,9 @@ pub(crate) const SWAPIN_REFUSE_BYTES_PER_S: f64 = MIB;
 /// sysconf). `None` = unreadable or unsupported platform.
 #[cfg(target_os = "macos")]
 fn swapin_pages() -> Option<(u64, u64)> {
-    let out = std::process::Command::new("vm_stat").output().ok()?;
+    let out = std::process::Command::new("vm_stat")
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1633,6 +1639,11 @@ fn decide_gate(
             provider,
             &mut lane_warnings,
         )?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        spawn_gate_lanes::check_lane_meter(config_cwd, provider, now, &mut lane_warnings)?;
         for w in &lane_warnings {
             eprintln!("{w}");
         }
@@ -1859,9 +1870,9 @@ fn decide_gate(
                 // The two cap modifiers, in order: --max replaces the
                 // configured number for this one call; a recorded usage-limit
                 // window on the account, or on the route's lane when the
-                // spawn names no account, drops the cap by 2 for the window
-                // after the 429's own. The refusal names the effective cap
-                // and which modifier set it.
+                // spawn names no account, drops the cap by 2 (never below 1
+                // on an open lane) for the window after the 429's own. The
+                // refusal names the effective cap and which modifier set it.
                 let cap_account = input.account.as_deref().unwrap_or("default");
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1882,9 +1893,10 @@ fn decide_gate(
                     );
                 let (cap_value, cap_source) = match flags.max_provider {
                     Some(max) => (max, "max-override"),
-                    None if penalty_until.is_some() => {
-                        (configured_cap.saturating_sub(2), "quota-penalty")
-                    }
+                    None if penalty_until.is_some() => (
+                        configured_cap.saturating_sub(2).max(configured_cap.min(1)),
+                        "quota-penalty",
+                    ),
                     None => (configured_cap, "configured"),
                 };
                 let mut lane_warnings = Vec::new();

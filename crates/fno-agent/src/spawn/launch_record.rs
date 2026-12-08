@@ -70,6 +70,10 @@ pub struct Record {
     pub child_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at_ms: Option<i64>,
+    /// The launcher's merge refusal. A pool-spare worker inherits none of the
+    /// launcher's env, so the verdict rides the record the child claims.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_merge: bool,
 }
 
 /// The session that starts and wants its launcher.
@@ -821,8 +825,33 @@ fn write_record_with(
         launch_short_id: None,
         child_session: None,
         claimed_at_ms: None,
+        no_merge: false,
     };
     write_atomic(&pending_dir(root).join(file_key(&record)), &record)
+}
+
+/// Stamp the launcher's merge refusal onto the newest pending record named
+/// `name`, before the child can claim it. False when no record matched.
+pub fn amend_launch_no_merge(root: &Path, name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(pending_dir(root)) else {
+        return false;
+    };
+    let newest = entries
+        .flatten()
+        .filter_map(|e| read_record(&e.path()).map(|r| (e.path(), r)))
+        .filter(|(_, r)| r.launch.name.as_deref() == Some(name))
+        .max_by_key(|(_, r)| r.launched_at_ms);
+    let Some((path, mut record)) = newest else {
+        return false;
+    };
+    record.no_merge = true;
+    write_atomic(&path, &record).is_ok()
+}
+
+/// Whether the launch record a session claimed carries the launcher's merge
+/// refusal.
+pub fn claimed_no_merge(root: &Path, session_id: &str) -> bool {
+    claimed_edge(root, session_id).is_some_and(|r| r.no_merge)
 }
 
 /// A launcher's node is inherited only when its full session and harness
@@ -934,6 +963,7 @@ pub fn claim(root: &Path, child: &Child) -> Option<Record> {
         }
     }
     let cwd = canonical(&child.cwd);
+    let head = crate::identity::canonical_handle(&child.session_id);
     let mut candidates: Vec<(PathBuf, Record)> = std::fs::read_dir(pending_dir(root))
         .ok()?
         .flatten()
@@ -946,17 +976,18 @@ pub fn claim(root: &Path, child: &Child) -> Option<Record> {
                 // A named record belongs to the child with that name only: an
                 // interactive session in the same cwd knows no name, and must
                 // never take a bg worker's record.
-                && match (&r.launch.name, &child.name) {
+                // The session head is the identity proof and outranks the
+                // label: an amended record the child's own head names needs
+                // no name, which can still be unset or stale at this report.
+                && (match (&r.launch.name, &child.name) {
                     (Some(a), Some(b)) => a == b,
                     (Some(_), None) => false,
                     (None, _) => true,
-                }
+                } || r.launch_short_id.as_deref() == Some(head.as_str()))
                 // An amended record names the session the launch produced:
                 // bind by the launched session id, never by cwd or recency.
                 // A record without the amendment keeps today's match.
-                && r.launch_short_id.as_deref().is_none_or(|short| {
-                    crate::identity::canonical_handle(&child.session_id) == short
-                })
+                && r.launch_short_id.as_deref().is_none_or(|short| short == head)
         })
         .collect();
     candidates.sort_by_key(|(_, r)| r.launched_at_ms);

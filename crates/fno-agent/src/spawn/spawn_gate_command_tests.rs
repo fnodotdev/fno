@@ -77,7 +77,7 @@ fn lanes_quota_names_resets_and_blocked_workers() {
     let (provider, lane) = rows.pop().expect("one provider lane");
     assert_eq!(provider, "zai");
     let zai: LaneAnswer = serde_json::from_value(lane).expect("typed lane");
-    assert_eq!(zai.cap, Some(8));
+    assert_eq!(zai.cap, Some(2));
     assert_eq!(
         zai.quota.as_deref(),
         Some(

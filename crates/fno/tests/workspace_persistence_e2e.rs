@@ -5,6 +5,8 @@
 //! names the operator-visible symptom it pins, so a regression reads as the
 //! symptom coming back rather than as an abstract assertion failing.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::os::unix::fs::PermissionsExt;

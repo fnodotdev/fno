@@ -131,6 +131,11 @@ fn durable_then_failed(argv: &[String], _cwd: &str) -> (i32, String, String) {
     }
 }
 
+fn mail_refused_resume_failed(argv: &[String], _cwd: &str) -> (i32, String, String) {
+    record(argv);
+    (1, String::new(), String::new())
+}
+
 fn journal_row(home: &crate::paths::AgentsHome, row: &Value) {
     crate::claims::append_event_line(&home.events_jsonl(), row, std::time::Duration::from_secs(2))
         .expect("route row lands");
@@ -264,6 +269,33 @@ fn a_failed_timer_wake_retires_after_one_try() {
     );
 }
 
+/// A wake whose mail was refused and whose resume exited nonzero reached
+/// nobody: the row reads failed, never queued.
+#[test]
+fn a_wake_that_reached_nobody_records_failed() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _stub = StubbedRun::install(mail_refused_resume_failed);
+    journal_row(
+        &home,
+        &aged_row(
+            600,
+            "run-timer-nobody",
+            "x-timer",
+            json!({"class": "wait", "route": "timer", "to": "run-timer-nobody", "backoff_secs": 300, "turn": "turn-nobody"}),
+        ),
+    );
+    sweep(&home, dir.path());
+    let rows = journal_text(&home);
+    assert!(
+        rows.contains("\"delivery\":\"failed\"") && !rows.contains("\"delivery\":\"queued\""),
+        "a wake no lane took reads failed: {rows}"
+    );
+}
+
 /// The read proof, admit arm: a delivered route whose recipient
 /// transcript holds its proof records `read`, and no sweep climbs it
 /// afterwards. A queued route counts the same as a handed one.
@@ -360,6 +392,37 @@ fn an_unread_route_climbs_once_on_its_own_key() {
         calls_mentioning("run-climb-once"),
         1,
         "the second sweep climbed again"
+    );
+}
+
+/// A recipient on a harness with no readable per-session file (opencode,
+/// agy) has no transcript to prove a read, so its handed route climbs once
+/// at lease expiry instead of holding the lease.
+#[test]
+fn a_recipient_with_no_readable_transcript_climbs_at_lease_expiry() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _stub = StubbedRun::install(reached);
+    let opencode = "ses_0123456789abcdefghijklmnop";
+    assert!(recipient_transcript(opencode).is_none());
+    journal_row(
+        &home,
+        &aged_row(
+            3600,
+            "run-no-transcript",
+            "x-no-transcript",
+            json!({"class": "env-denied", "route": "off-session", "to": opencode, "delivery": "handed", "leg": "mail", "ladder": 0, "turn": "turn-nt"}),
+        ),
+    );
+    sweep(&home, dir.path());
+    let rows = journal_text(&home);
+    assert_eq!(
+        rows.matches("\"route\":\"climbed\"").count(),
+        1,
+        "an unreadable recipient must climb once: {rows}"
     );
 }
 

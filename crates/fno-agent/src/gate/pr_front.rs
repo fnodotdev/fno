@@ -20,10 +20,10 @@ const PYTHON_MOUNTS: [&str; 1] = ["stub-manifest"];
 /// carried, compacted to one line each.
 const HELP_ROWS: &[(&str, &str)] = &[
     ("attestation retract <args>...", "Revoke a passing review_attestation by naming the pair that passed (--reviewer, --attester, --head, --reason/-R); refused when no matching pass exists."),
-    ("merge <pr_number> [flags]", "Merge a PR with the fno-canonical guards. Emits a JSON line {pr, outcome, reason, strategy[, cleanup]}; exit 0 merged, 1 failed, 2 skipped|held, 3 merge-landed-cleanup-failed, 127 gh-missing."),
+    ("merge <pr_number> [flags]", "Merge a PR with the fno-canonical guards. The door first runs one architect judgment (docs/architecture/merge-architect.md), which takes minutes, so run it as a background command: a foreground call can hit the 120 second limit. Emits a JSON line {pr, outcome, reason, strategy[, cleanup]}; exit 0 merged, 1 failed, 2 skipped|held, 3 merge-landed-cleanup-failed, 127 gh-missing."),
     ("verify --kind merged|reviews --pr-number <n> --state-file <f>", "Verify an external PR gate: merged audits GitHub merge state (one bounded remediation); reviews flips the external-review gate when a reviewer has no qualifying reply. Exit 0 clean/degrade, 1 blocked/flipped, 2 substrate failure."),
-    ("status <pr>|main [--refresh] [--expect-head SHA|HEAD]", "One authoritative CI verdict from statusCheckRollup; prints a JSON line {pr, verdict, settled, green, checks[, evals_gate]}. The evals gate is warning evidence, separate from CI. It does not block a merge by itself or cancel the head's runs. exit 0 green, 1 red, 2 pending, 3 unknown, 4 read failed, 6 head_mismatch, 127 gh-missing. `main` reads every workflow run at main's head sha instead: red if any one failed, pending while any one runs. --refresh bypasses the coalescing cache for one live read (manual use only). --expect-head SHA pins the read: when the PR head is not SHA the answer is settled false plus a head_mismatch blocker at exit 6; a MERGED or CLOSED PR names itself as one that will never test SHA. HEAD spells the local checkout's own sha, read free from git."),
-    ("wait <pr> [--until settled|red|green|review] [--timeout 15m] [--interval 60] [--expect-head SHA|HEAD]", "The sanctioned watcher through the coalescing cache; exits the status command's own code. A red a push can fix cancels the head's runs; an evals-gate red and an outside hold cancel nothing (a budget-held gate re-greens at the daily reset); a red made only of cancelled runs, left by the attempt before a rerun, or superseded by a newer run of its workflow waits for that run; CONFLICTING exits 5 with a rebase receipt. --expect-head SHA (or HEAD for the checkout's own sha) exits 6 the moment a live read shows the PR head is not it (a degraded backoff serve names no head and rides out)."),
+    ("status <pr>|main [--refresh] [--expect-head SHA|HEAD]", "One authoritative CI verdict from statusCheckRollup; prints a JSON line {pr, verdict, settled, green, checks[, evals_gate]}. The evals gate is warning evidence, separate from CI. It does not block a merge by itself or cancel the head's runs. exit 0 green, 1 red, 2 pending, 3 unknown, 4 read failed, 6 head_mismatch, 127 gh-missing. `main` reads every workflow run at main's head sha instead: red if any one failed, pending while any one runs. --refresh bypasses the coalescing cache for one live read (manual use only). A live read past 10s answers the newest row degraded (exit 3, blocker status_slow) and a detached read fills the cache; --no-deadline waits for the live read instead. --expect-head SHA pins the read: when the PR head is not SHA the answer is settled false plus a head_mismatch blocker at exit 6; a MERGED or CLOSED PR names itself as one that will never test SHA. HEAD spells the local checkout's own sha, read free from git."),
+    ("wait <pr> [--until settled|red|green|review|slot] [--timeout 15m] [--interval 60] [--expect-head SHA|HEAD]", "The sanctioned watcher through the coalescing cache; exits the status command's own code. A red a push can fix cancels the head's runs; an evals-gate red and an outside hold cancel nothing (a budget-held gate re-greens at the daily reset); a red made only of cancelled runs, left by the attempt before a rerun, or superseded by a newer run of its workflow waits for that run; CONFLICTING exits 5 with a rebase receipt. --expect-head SHA (or HEAD for the checkout's own sha) exits 6 the moment a live read shows the PR head is not it (a degraded backoff serve names no head and rides out)."),
     ("coverage-publish <pr> [--head H] [--repo R]", "Publish the review-coverage verdict for a PR head as the commit status fno/review-coverage. Never recomputes. exit 0 posted, 1 not posted."),
     ("info [<pr>] [--repo R]", "Read PR state, URL, head SHA, refs, and mergeability; the read runs in the Rust op door. Prints JSON; exit 4 when the read cannot answer."),
     ("list [--state open] [--repo R] [--since YYYY-MM-DD]", "List PR number, state, title, head ref, URL, and created, closed and merged stamps through REST. --since keeps PRs created on or after that UTC day."),
@@ -68,11 +68,11 @@ fn print_help() {
 }
 
 /// The help row matching a spelling name exactly, for per-spelling --help.
-fn spelling_help(sub: &str) -> Option<&'static str> {
+fn spelling_help(sub: &str) -> Option<(&'static str, &'static str)> {
     HELP_ROWS
         .iter()
         .find(|(name, _)| name.split_whitespace().next() == Some(sub))
-        .map(|(_, wording)| *wording)
+        .copied()
 }
 
 /// Parse `--purpose X` / `--purpose=X` off the graphql-exec tail; `Err` when
@@ -163,8 +163,8 @@ through the fno front door"
     }
     let tail = &args[1..];
     if tail.iter().any(|arg| arg == "--help" || arg == "-h") {
-        if let Some(wording) = spelling_help(sub) {
-            println!("Usage: fno do pr {sub}");
+        if let Some((usage, wording)) = spelling_help(sub) {
+            println!("Usage: fno do pr {usage}");
             println!();
             println!("    {wording}");
             return 0;
@@ -235,9 +235,10 @@ const VALUE_FLAGS: &[&str] = &[
     "--lines",
 ];
 
-/// The first all-digits tail token that is not a flag value, the positional
-/// PR operand.
-fn pr_operand(tail: &[String]) -> Option<u64> {
+/// The first positional tail token that names a PR: all digits, a GitHub
+/// pull URL, or `owner/repo#n`. A URL or slug spelling carries its repo, so
+/// the door never answers for the cwd repo's PR of the same number.
+fn pr_target(tail: &[String]) -> Option<(u64, Option<String>)> {
     let mut skip_value = false;
     for arg in tail {
         if skip_value {
@@ -249,10 +250,74 @@ fn pr_operand(tail: &[String]) -> Option<u64> {
             continue;
         }
         if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_digit()) {
+            return arg.parse().ok().map(|n| (n, None));
+        }
+        if let Some(found) = qualified_pr(arg) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// `https://github.com/owner/repo/pull/N[/...]` or `owner/repo#N`.
+fn qualified_pr(arg: &str) -> Option<(u64, Option<String>)> {
+    let path = arg
+        .strip_prefix("https://github.com/")
+        .or_else(|| arg.strip_prefix("http://github.com/"));
+    let (slug, number) = match path {
+        Some(path) => {
+            let mut parts = path.split('/');
+            let (owner, repo, kind, n) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if kind != "pull" {
+                return None;
+            }
+            (format!("{owner}/{repo}"), n)
+        }
+        None => {
+            let (slug, n) = arg.split_once('#')?;
+            let (owner, repo) = slug.split_once('/')?;
+            if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+                return None;
+            }
+            (slug.to_string(), n)
+        }
+    };
+    let n = number.split(['?', '#']).next()?;
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((n.parse().ok()?, Some(slug)))
+}
+
+/// The positional PR number of the arms that read a repo (`status`, `wait`,
+/// `logs`, `info`), URL and slug spellings included. The coverage arms keep
+/// the digits-only [`pr_operand`]: they take no repo, so a foreign PR's
+/// number must never reach them.
+fn pr_number(tail: &[String]) -> Option<u64> {
+    pr_target(tail).map(|(n, _)| n)
+}
+
+/// The first all-digits tail token that is not a flag value.
+fn pr_operand(tail: &[String]) -> Option<u64> {
+    let mut skip_value = false;
+    for arg in tail {
+        if skip_value {
+            skip_value = false;
+        } else if VALUE_FLAGS.contains(&arg.as_str()) {
+            skip_value = true;
+        } else if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_digit()) {
             return arg.parse().ok();
         }
     }
     None
+}
+
+/// The repo a PR-reading op reads: the operand's own repo, else `--repo`.
+fn pr_repo(tail: &[String]) -> Option<String> {
+    pr_target(tail)
+        .and_then(|(_, repo)| repo)
+        .or_else(|| option_value(tail, "--repo"))
 }
 
 /// `--expect-head SHA` pins the read: the payload carries the sha the door
@@ -301,8 +366,10 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let mut payload = json!({
                 "op": "status-read",
                 "cwd": current_cwd_string(),
-                "pr": pr_operand(tail).unwrap_or(0),
+                "repo": pr_repo(tail),
+                "pr": pr_number(tail).unwrap_or(0),
                 "refresh": tail.iter().any(|a| a == "--refresh" || a == "--no-cache"),
+                "deadline_s": if tail.iter().any(|a| a == "--no-deadline") { 0 } else { 10 },
             });
             pin_expect_head(&mut payload, tail);
             crate::authorized_merge::run_authorized_merge(&[payload.to_string()])
@@ -311,7 +378,8 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let mut payload = json!({
                 "op": "status-wait",
                 "cwd": current_cwd_string(),
-                "pr": pr_operand(tail).unwrap_or(0),
+                "repo": pr_repo(tail),
+                "pr": pr_number(tail).unwrap_or(0),
                 "until": option_value(tail, "--until")
                     .unwrap_or_else(|| "settled".to_string()),
                 "timeout": option_value(tail, "--timeout")
@@ -338,7 +406,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             // The pin answers the operand's number when one is named (the
             // repo the session node's rows record for it), else the node's
             // own newest PR repo.
-            let operand = pr_operand(tail);
+            let operand = pr_number(tail);
             let node_repo = match operand {
                 Some(pr) => crate::gate::loopcheck::pr_read::session_node_pr_repo(
                     std::path::Path::new(&cwd),
@@ -354,7 +422,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let mut ask = json!({
                 "op": "status-pr-info",
                 "cwd": cwd,
-                "repo": option_value(tail, "--repo").or(node_repo),
+                "repo": pr_repo(tail).or(node_repo),
             });
             if let Some(pr) = operand {
                 ask["pr"] = json!(pr);
@@ -381,7 +449,8 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
             let payload = json!({
                 "op": "status-logs",
                 "cwd": current_cwd_string(),
-                "pr": pr_operand(tail).unwrap_or(0),
+                "repo": pr_repo(tail),
+                "pr": pr_number(tail).unwrap_or(0),
                 "job": option_value(tail, "--job"),
                 "lines": option_value(tail, "--lines")
                     .and_then(|v| v.parse::<u64>().ok())

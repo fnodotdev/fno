@@ -592,16 +592,26 @@ const LEGACY_ORG_BOARD_SEEN: &str = "org_board_seen";
 pub const EXPERIMENTAL_PANE_SHARE: &str = "pane_share";
 pub const EXPERIMENTAL_OTHER_MACHINES: &str = "other_machines";
 
-/// Read one experimental toggle. Absent, corrupt, or non-bool reads as
-/// `false`: a feature stays off until the operator turns it on.
+/// Read one experimental toggle: on when the view store or
+/// `experimental.<name>` in config says so. Absent, corrupt, or non-bool
+/// reads as `false`: a feature stays off until the operator turns it on.
 pub fn load_experimental(name: &str) -> bool {
     #[cfg(test)]
     if TEST_PATH.with(|c| c.borrow().is_none()) {
         return false;
     }
-    read_raw()
+    let stored = read_raw()
         .experimental
         .and_then(|v| v.get(name).and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    stored || config_flag(name)
+}
+
+/// `experimental.<name>` from config: the same switch the settings tab sets,
+/// settable without the menu through `fno config set`.
+fn config_flag(name: &str) -> bool {
+    std::env::current_dir()
+        .map(|cwd| crate::digest_overlay::section_bool(&cwd, "experimental", name, false))
         .unwrap_or(false)
 }
 

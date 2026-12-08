@@ -915,7 +915,15 @@ pub(crate) fn normalize_path(raw: &str) -> String {
 /// it asserts territory the store does not recognize. Strict, because an
 /// unreadable graph is unknown, never an empty list.
 pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
+    static ROWS: crate::gc_sweep::graph_snapshot::Snapshot<Vec<Value>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
     let path = graph_json_path(config_cwd);
+    ROWS.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
+        read_territory_rows(&path)
+    })
+}
+
+fn read_territory_rows(path: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
     crate::graph_store::read_rows_where_strict(
         &path,
         &crate::backlog::RowQuery {

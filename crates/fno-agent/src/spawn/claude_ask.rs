@@ -986,6 +986,93 @@ pub fn build_argv(
     argv
 }
 
+/// The claude session's own plugin root when it names a real plugin, else the
+/// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
+/// claude hook reads.
+pub(crate) fn claude_plugin_root() -> Option<std::path::PathBuf> {
+    std::env::var_os("CLAUDE_PLUGIN_ROOT")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
+        .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+}
+
+/// The flags that start a worker with the fno plugin and the project's own
+/// files, and nothing from the user's home: no user settings, skills, agents
+/// or MCP servers. `--bare` would also drop hooks and OAuth, so it is not
+/// used. Measured first-call input: 65.8K to 32.2K on a pane worker and
+/// 82.6K to 49.1K on a `--bg` thread worker. A passthrough that already names
+/// a flag keeps its own value. Auto memory rides the settings file
+/// (`autoMemoryEnabled`), because a second `--settings` would replace the
+/// route's.
+pub(crate) fn blank_slate_tokens(
+    passthrough: &[String],
+    plugin: Option<&std::path::Path>,
+) -> Vec<String> {
+    let has = |flag: &str| passthrough.iter().any(|t| t == flag);
+    let mut out = Vec::new();
+    if !has("--setting-sources") {
+        out.extend(["--setting-sources".to_string(), "project,local".to_string()]);
+    }
+    if !has("--strict-mcp-config") {
+        out.push("--strict-mcp-config".to_string());
+    }
+    if let Some(dir) = plugin.filter(|_| !has("--plugin-dir")) {
+        out.extend([
+            "--plugin-dir".to_string(),
+            dir.to_string_lossy().into_owned(),
+        ]);
+    }
+    out
+}
+
+/// `claude --bg` with bypassPermissions reads the disclaimer acceptance from
+/// the user settings source alone: a `--settings` file carrying it is not
+/// consulted, and under `project,local` the mode is refused at launch. So that
+/// one launch keeps the user source.
+pub(crate) fn widen_sources_for_bg_bypass(blank: &mut [String], argv: &[String]) {
+    if passthrough_value(argv, "--permission-mode", None) != Some("bypassPermissions") {
+        return;
+    }
+    if let Some(sources) = blank
+        .iter_mut()
+        .find(|t| t.as_str() == "project,local")
+        .filter(|_| !argv.iter().any(|t| t == "--setting-sources"))
+    {
+        *sources = "user,project,local".to_string();
+    }
+}
+
+/// The MCP servers a user widens the blank slate with: `agents.claude.mcp_config`,
+/// one path or a list, each passed as `--mcp-config <path>` beside
+/// `--strict-mcp-config`. Unset adds nothing, so the default worker keeps no
+/// MCP servers. A passthrough that already names `--mcp-config` wins.
+pub(crate) fn mcp_config_tokens(passthrough: &[String], cwd: &std::path::Path) -> Vec<String> {
+    if passthrough.iter().any(|t| t == "--mcp-config") {
+        return Vec::new();
+    }
+    let Some(value) =
+        crate::agents_config::config_value_deep(cwd, &["agents", "claude", "mcp_config"])
+    else {
+        return Vec::new();
+    };
+    let paths: Vec<String> = match value {
+        toml::Value::String(p) => vec![p],
+        toml::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    paths
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .flat_map(|p| ["--mcp-config".to_string(), p])
+        .collect()
+}
+
+/// Auto memory reads the user's files, so a worker runs without it.
+pub(crate) const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
 /// True iff the message must be sent via stdin (exceeds the argv threshold).
 pub fn use_stdin_for(message: &str) -> bool {
     message.len() > ARGV_OVERFLOW_THRESHOLD
@@ -1655,6 +1742,50 @@ fn scan_stdout_for_short_id<R: BufRead>(mut reader: R) -> ShortIdScan {
     }
 }
 
+/// The worker's name and its node-claim holder, as the pairs a `--bg`
+/// session reads from its settings `env`. The daemon fork drops the spawning
+/// process env, so `claim_names_current_session` can only see these two
+/// carriers when the settings file hands them over.
+pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
+    let mut pairs = Vec::new();
+    if !name.trim().is_empty() {
+        pairs.push(("FNO_WORKER_NAME", name.trim().to_string()));
+    }
+    if let Ok(holder) = std::env::var("FNO_NODE_CLAIM_HOLDER") {
+        if !holder.trim().is_empty() {
+            pairs.push(("FNO_NODE_CLAIM_HOLDER", holder));
+        }
+    }
+    pairs
+}
+
+/// Fold the identity pairs into the argv's one `--settings` file. A write
+/// failure warns and the spawn goes on:
+/// the worker then falls back to the registry rungs, as before.
+fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
+    let pairs = worker_identity_env(name);
+    if pairs.is_empty() {
+        return;
+    }
+    let extra: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // A routed overlay with no settings slot stays slotless: its argv is
+    // pinned, and no production worker takes that branch.
+    let Some(value) = argv
+        .iter()
+        .position(|t| t == "--settings")
+        .and_then(|i| argv.get_mut(i + 1))
+    else {
+        return;
+    };
+    match crate::route_settings::with_env(Path::new(value.as_str()), &extra, cwd) {
+        Ok(path) => *value = path.to_string_lossy().into_owned(),
+        Err(e) => eprintln!(
+            "fno: could not carry the worker identity into the bg settings file \
+             (the daemon fork drops the process env): {e}"
+        ),
+    }
+}
+
 /// Invoke `claude --bg` for a brand-new supervisor session (`bg_create`).
 /// `extra_env` carries the `FNO_AGENT_*` attribution vars the caller
 /// injects. On argv overflow the message is fed via stdin. Failure modes map
@@ -1689,6 +1820,10 @@ pub fn bg_create(
         effort,
         flags,
     );
+    let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    widen_sources_for_bg_bypass(&mut blank, &argv);
+    blank.extend(mcp_config_tokens(&argv, cwd));
+    argv.splice(4..4, blank);
     // The serving `claude --bg` session is forked by the claude daemon with
     // the DAEMON's own env, so the env scrub below never reaches it. An
     // incoherent inherited model env floats a --settings floor instead - the
@@ -1750,7 +1885,7 @@ pub fn bg_create(
         // already folds the scrub floor, and both file writers fold fno's
         // command rules (D3653).
         argv.splice(4..4, ["--settings".to_string(), slot.to_string()]);
-    } else if !overlay_routes && (!floor.is_empty() || !rules.is_empty()) {
+    } else if !overlay_routes {
         // The plain unrouted lane owns no settings file yet, so this floor
         // file is where fno's command rules ride (D3653) beside the model
         // floor. A rules-only file (an empty floor) writes when the config
@@ -1773,6 +1908,8 @@ pub fn bg_create(
             }
         }
     }
+
+    carry_worker_identity(&mut argv, name, cwd);
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
@@ -3096,9 +3233,26 @@ pub fn dispatch_claude_headless(
     // skip (a headless one-shot cannot answer permission prompts).
     let mut argv: Vec<String> = vec!["claude".into(), "-p".into()];
     // A routed one-shot carries the route's settings file, as bg_create does.
+    // A route or sandbox file already folds fno's command rules (D3653); the
+    // plain lane owns none, so a rules-only file carries them, which matters
+    // once an explicit --permission-mode puts the classifier back in play.
     if let Some(settings) = flags.route.as_ref().map(|r| r.settings).or(flags.settings) {
         argv.push("--settings".to_string());
         argv.push(settings.to_string());
+    } else {
+        let rules = crate::spawn::auto_approve::command_rules(flags.role);
+        if !rules.is_empty() {
+            match crate::model_env_scrub::write_scrub_settings(&[], &rules) {
+                Ok(path) => {
+                    argv.push("--settings".to_string());
+                    argv.push(path.display().to_string());
+                }
+                Err(e) => eprintln!(
+                    "fno: could not write the command-rules settings file for this \
+                     one-shot: {e}"
+                ),
+            }
+        }
     }
     match permission_mode.filter(|m| !m.is_empty()) {
         Some(m) => {
@@ -3125,6 +3279,12 @@ pub fn dispatch_claude_headless(
     push_output_format(&mut argv, output_format);
     // Tier-3 passthrough, same token order as the Python headless_create.
     flags.push_onto(&mut argv);
+    let sandboxed = crate::sandbox_launch::armed();
+    if !sandboxed {
+        let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        blank.extend(mcp_config_tokens(&argv, cwd));
+        argv.splice(2..2, blank);
+    }
     if !use_stdin {
         // Behind `--` like every other claude seed: a leading-flag seed must
         // be the prompt positional, not a claude flag.
@@ -3145,6 +3305,9 @@ pub fn dispatch_claude_headless(
     crate::model_env_scrub::scrub_onto(&mut cmd, extra_env);
     for (k, v) in extra_env {
         cmd.env(k, v);
+    }
+    if !sandboxed {
+        cmd.env(BLANK_SLATE_ENV.0, BLANK_SLATE_ENV.1);
     }
     crate::claims::stamp_command_env(&mut cmd, Some(name), "claude", None);
     cmd.env("FNO_AGENT_FROM", from_name);

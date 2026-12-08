@@ -18,6 +18,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::bounded_cmd::OutputBounded;
 use crate::paths::{dirs_home, worktree_repo_root};
 
 /// A catalog read above this bound reports unknown rather than a wrong
@@ -256,7 +257,10 @@ impl OpencodeContract {
 }
 
 pub(crate) fn classify_contract(bin: &str) -> (OpencodeContract, Option<String>) {
-    match Command::new(bin).arg("--version").output() {
+    match Command::new(bin)
+        .arg("--version")
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
+    {
         Ok(out) if out.status.success() => {
             let reported = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let contract = if crate::opencode_serve::version_at_least(
@@ -793,7 +797,10 @@ struct LoadedCatalog {
 }
 
 fn run_bounded(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new(cmd).args(args).output().ok()?;
+    let out = Command::new(cmd)
+        .args(args)
+        .output_bounded(crate::bounded_cmd::NET_SECS)
+        .ok()?;
     if !out.status.success() || out.stdout.len() > MAX_CATALOG_BYTES {
         return None;
     }

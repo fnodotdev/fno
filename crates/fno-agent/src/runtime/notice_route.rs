@@ -5,8 +5,9 @@
 //! Two jobs live here: routing reconcile warnings (promise gate,
 //! canonical sync, orphan plans) to the owning lead as one deduped mail,
 //! and folding repeated failure events and repeated banners into one
-//! owned node. The shared sent store is `~/.fno/state/notice-route/sent.json`:
-//! fingerprint -> {scope, ts}, pruned on every write.
+//! owned node. Sent notices live in the signal store as the `notice-route`
+//! condition (`crate::signal`): fingerprint -> scope and send time, open for
+//! the row's receipt window.
 
 use crate::backlog::row_facts::RowFacts;
 use serde_json::Value;
@@ -42,75 +43,63 @@ fn state_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "notice_route: no agents home parent".to_string())
 }
 
-fn sent_path() -> Result<PathBuf, String> {
-    Ok(notice_route_dir()?.join("sent.json"))
+/// The notice-route row of the signal table. Its config overlay reads from
+/// the state root, the daemon's own config scope.
+fn notice_condition() -> crate::signal::Condition {
+    let root = state_root().unwrap_or_default();
+    crate::signal::condition(crate::signal::NOTICE_ROUTE, &root)
 }
 
-/// The sent store as `{fingerprint: {scope, ts}}`. A malformed file reads as
-/// empty: the store is dedupe memory, never truth.
-fn read_sent() -> BTreeMap<String, Value> {
-    let Ok(path) = sent_path() else {
-        return BTreeMap::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    serde_json::from_str::<BTreeMap<String, Value>>(&raw).unwrap_or_default()
-}
-
-fn write_sent(map: &BTreeMap<String, Value>) {
-    let Ok(path) = sent_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if serde_json::to_string(map)
-        .map(|body| std::fs::write(&tmp, body))
-        .is_ok()
+/// The signal store this router speaks through. The first call after the
+/// move imports the router's old `sent.json` with each entry's send time,
+/// then deletes it, so an upgrade never re-mails a notice still open.
+fn sent_store() -> Option<crate::signal::Store> {
+    let store = crate::signal::Store::from_env()?;
+    let legacy = notice_route_dir().map(|dir| dir.join("sent.json"));
+    if let Some(raw) = legacy
+        .as_ref()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
     {
-        let _ = std::fs::rename(&tmp, path);
+        let cond = notice_condition();
+        let rows: BTreeMap<String, Value> = serde_json::from_str(&raw).unwrap_or_default();
+        for (fingerprint, v) in rows {
+            let scope = v.get("scope").and_then(Value::as_str).unwrap_or("");
+            let ts = v.get("ts").and_then(Value::as_i64).unwrap_or(0);
+            store.record(&cond, &[fingerprint], "", scope, ts);
+        }
+        if let Ok(path) = legacy {
+            std::fs::remove_file(path).ok();
+        }
     }
+    Some(store)
+}
+
+/// One read of the sent notices. No store reads empty: every notice sends.
+fn read_sent() -> crate::signal::Snapshot {
+    sent_store().map(|s| s.read()).unwrap_or_default()
 }
 
 /// Record one sent notice: the fingerprint and the owner scope it went to.
-/// Older-than-open entries are pruned on the same write.
 pub(crate) fn record_sent(fingerprint: &str, scope: &str, now: i64) {
     record_sent_many(&[fingerprint.to_string()], scope, now);
 }
 
-/// Record a batch of sent notices in one read-modify-write: one entry per
-/// warning key, so a delivered group's members dedupe independently from
-/// here on no matter how a later pass re-partitions them.
+/// Record a batch of sent notices in one write: one key per warning, so a
+/// delivered group's members dedupe independently from here on no matter
+/// how a later pass re-partitions them.
 pub(crate) fn record_sent_many(fingerprints: &[String], scope: &str, now: i64) {
-    let mut map = read_sent();
-    map.retain(|_, v| NOTICE_OPEN_SECS > now - v.get("ts").and_then(Value::as_i64).unwrap_or(0));
-    for fingerprint in fingerprints {
-        map.insert(
-            fingerprint.clone(),
-            serde_json::json!({"scope": scope, "ts": now}),
-        );
+    if let Some(store) = sent_store() {
+        store.record(&notice_condition(), fingerprints, "", scope, now);
     }
-    write_sent(&map);
 }
 
-/// Open notices per scope, from ONE read of the sent store: the second
-/// load term the owner ladder's least-loaded rung reads. A repeat within
-/// the open window counts again on purpose: a scope piling identical
-/// warnings IS the loaded one.
+/// Open notices per scope, from ONE read of the store: the second load term
+/// the owner ladder's least-loaded rung reads. A repeat within the open
+/// window counts again on purpose: a scope piling identical warnings IS the
+/// loaded one.
 pub(crate) fn open_notice_counts() -> BTreeMap<String, u32> {
-    let now = now_epoch();
-    let mut out: BTreeMap<String, u32> = BTreeMap::new();
-    for v in read_sent().into_values() {
-        let Some(scope) = v.get("scope").and_then(Value::as_str) else {
-            continue;
-        };
-        if NOTICE_OPEN_SECS > now - v.get("ts").and_then(Value::as_i64).unwrap_or(0) {
-            *out.entry(scope.to_string()).or_insert(0) += 1;
-        }
-    }
-    out
+    read_sent().open_counts(crate::signal::NOTICE_ROUTE, now_epoch())
 }
 
 fn now_epoch() -> i64 {
@@ -389,7 +378,7 @@ fn route_groups(
     groups: BTreeMap<String, OwnerGroup>,
     now: i64,
     detail: &mut Vec<String>,
-    sent: &BTreeMap<String, Value>,
+    sent: &crate::signal::Snapshot,
     runner: crate::burn_watch::Runner,
 ) -> (u64, std::collections::BTreeSet<String>) {
     let mut acted = 0u64;
@@ -402,7 +391,7 @@ fn route_groups(
         }
         let delivered = match group.owner.session.as_deref() {
             Some(sid) if !sid.trim().is_empty() => mail_owner(sid, &group, &unsent, now, runner),
-            _ => file_question_page(&group, now),
+            _ => notify_user_rung(&group, &unsent, now),
         };
         if delivered {
             acted += 1;
@@ -434,7 +423,7 @@ fn route_groups(
 
 /// The warnings of one group whose per-warning key is not inside its open
 /// window in this pass's sent map: the slice a delivery actually carries.
-fn unsent_of(group: &OwnerGroup, sent: &BTreeMap<String, Value>, now: i64) -> Vec<Warning> {
+fn unsent_of(group: &OwnerGroup, sent: &crate::signal::Snapshot, now: i64) -> Vec<Warning> {
     group
         .warnings
         .iter()
@@ -461,11 +450,8 @@ fn fingerprint_of(warnings: &[Warning]) -> String {
 
 /// The same window check against a map the caller already read, so one
 /// pass costs one sent-store read no matter how many warnings it weighs.
-fn sent_recently_in(map: &BTreeMap<String, Value>, fingerprint: &str, now: i64) -> bool {
-    match map.get(fingerprint) {
-        Some(v) => NOTICE_OPEN_SECS > now - v.get("ts").and_then(Value::as_i64).unwrap_or(0),
-        None => false,
-    }
+fn sent_recently_in(sent: &crate::signal::Snapshot, fingerprint: &str, now: i64) -> bool {
+    sent.quiet(fingerprint, "", now)
 }
 
 /// The per-warning dedupe key: the same sha over its one kind:node:cause
@@ -474,40 +460,6 @@ fn sent_recently_in(map: &BTreeMap<String, Value>, fingerprint: &str, now: i64) 
 /// re-partitions the group it rode in on.
 fn warning_fingerprint(warning: &Warning) -> String {
     fingerprint_of(std::slice::from_ref(warning))
-}
-
-/// The question-page dedupe subject: every warning's cause flattened to
-/// one capped line. It carries the nodes, the reasons, and the remedy
-/// commands (the reconcile refusal text), which is what question-intake
-/// stores as the question. It is the dedupe subject: an identical repeat
-/// pass produces the same subject, so the intake's subject+node dedup
-/// holds one open page per warning set; any change to the set or to a
-/// reason mints a new subject and files fresh.
-fn refusal_subject(group: &OwnerGroup) -> String {
-    let joined = group
-        .warnings
-        .iter()
-        .map(|w| w.cause.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ");
-    let mut flat = String::new();
-    for word in joined.split_whitespace() {
-        // The cap clears the first warnings whole-word; the trailing
-        // count suffix keeps sets of different sizes apart even when the
-        // tail beyond the cap is cut.
-        if flat.chars().count() + word.len() + 1 > 400 {
-            break;
-        }
-        if !flat.is_empty() {
-            flat.push(' ');
-        }
-        flat.push_str(word);
-    }
-    let more = group.warnings.len().saturating_sub(1);
-    if more > 0 {
-        flat.push_str(&format!(" (+{more} more warning(s) in the page body)"));
-    }
-    flat
 }
 
 /// One mail per owner through the system-sender lane with the resume
@@ -547,109 +499,28 @@ fn mail_owner(
     reached
 }
 
-/// The page body: the refusal subject as the `# ` heading (question-intake
-/// stores a question file's title as the question, so this is what the
-/// lead reads on the board), then the fixed intake sections and the
-/// warnings.
-fn question_page_body(group: &OwnerGroup, subject: &str) -> String {
-    let mut body = String::new();
-    body.push_str("---\nrecommend: 1\n---\n\n");
-    body.push_str("# ");
-    body.push_str(subject);
-    body.push_str("\n\n");
-    body.push_str("Reconcile warnings your territory needs a ruling on.\n\n");
-    body.push_str("## Options\n1. I will resolve the named nodes this beat.\n");
-    body.push_str("    What happens next: the warnings stop re-surfacing\n");
-    body.push_str("2. Route them to another owner.\n");
-    body.push_str("    What happens next: the notice router re-ranks them\n\n");
-    body.push_str("## Blocked because\n");
-    body.push_str("reconcile held nodes open with no session to route them to\n\n");
-    body.push_str("## Why these options\n");
-    body.push_str("the owner ladder reached the user rung: no live lead qualifies\n\n");
-    body.push_str("## Downside\n");
-    body.push_str("the warnings repeat until a lead resolves them\n\n");
-    body.push_str("## Recommendation\n");
-    body.push_str("Option 1: resolve the named nodes.\n\n");
-    body.push_str("## Not thought through\n");
-    body.push_str("none\n\n");
-    body.push_str("## Reversible\ncostly\n\n");
-    body.push_str("## Cost if wrong\n");
-    body.push_str("a held node stays open and its PR unmergable\n\n");
-    body.push_str("## Meanwhile\nstops\n\n");
-    let mut causes = String::new();
-    for w in &group.warnings {
-        causes.push_str("- [");
-        causes.push_str(w.kind);
-        causes.push_str("] ");
-        causes.push_str(&w.cause);
-        causes.push('\n');
+/// The user-rung leg: no live lead owns the group, so the warnings reach
+/// the operator as one notice. A warning is a status, not a decision: it
+/// carries no node card, so it never files on the question board. The
+/// delivered keys dedupe the repeat passes, as the owner mail's do.
+fn notify_user_rung(group: &OwnerGroup, unsent: &[Warning], now: i64) -> bool {
+    let mut body = format!(
+        "{} reconcile warning(s) with no live lead to route them to:",
+        unsent.len()
+    );
+    for w in unsent {
+        body.push_str(&format!("\n- [{}] {}", w.kind, w.cause));
     }
-    body.push_str("## Warnings\n\n");
-    body.push_str(&causes);
-    body
-}
-
-/// The user-rung leg: one question page per warning group, filed through
-/// `fno inbox outstanding ask --question-file`. A repeat pass over the
-/// same warning set produces the same subject, so the intake door's own
-/// subject+node dedup refuses the second ask; that refusal ("already
-/// waits") counts as delivered and the page file is rewritten in place,
-/// so the open page is updated rather than filed anew. The index lives
-/// where the Python intake door resolves it; the router never derives it.
-fn file_question_page(group: &OwnerGroup, now: i64) -> bool {
-    let dir = match notice_route_dir() {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
+    let sent = crate::operator_notice::notify_operator_confirmed(
+        "reconcile warnings",
+        &body,
+        Some("fno backlog reconcile"),
+    );
+    if sent {
+        let keys: Vec<String> = unsent.iter().map(warning_fingerprint).collect();
+        record_sent_many(&keys, group.owner.scope.as_deref().unwrap_or(""), now);
     }
-    // The page's identity stays set-level: the filename and the intake's
-    // subject+node dedupe depend on the whole warning set, and any change
-    // to the set mints a new page.
-    let fingerprint = fingerprint_of(&group.warnings);
-    let page_path = dir.join(format!("q-{}.md", &fingerprint[..8]));
-    let subject = refusal_subject(group);
-    let body = question_page_body(group, &subject);
-    if std::fs::write(&page_path, body).is_err() {
-        return false;
-    }
-    let mut cmd = crate::loop_dispatch::fno_cmd("fno");
-    cmd.args(["inbox", "outstanding", "ask", "--question-file"]);
-    cmd.arg(&page_path);
-    cmd.args(["--subject"]);
-    cmd.arg(&subject);
-    if let Some(node) = group.warnings.iter().find_map(|w| w.node.as_deref()) {
-        cmd.arg("--node");
-        cmd.arg(node);
-    }
-    let ran = crate::bounded_cmd::output_with_timeout_result(cmd, 30);
-    let ran = match ran {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-    if ran.status.success() {
-        record_group_sent(group, now);
-        return true;
-    }
-    // The intake's subject+node dedup refused a repeat ask: the open page
-    // already covers this warning set, and the rewrite above refreshed
-    // its page file, so the pass counts as delivered rather than
-    // retrying forever.
-    let stderr = String::from_utf8_lossy(&ran.stderr);
-    if stderr.contains("already waits") {
-        record_group_sent(group, now);
-        return true;
-    }
-    false
-}
-
-/// Record every member warning's key: the page delivered (or the intake's
-/// dedupe confirmed an open page already covers the set), so the whole
-/// group dedupes independently from here on.
-fn record_group_sent(group: &OwnerGroup, now: i64) {
-    let keys: Vec<String> = group.warnings.iter().map(warning_fingerprint).collect();
-    record_sent_many(&keys, group.owner.scope.as_deref().unwrap_or(""), now);
+    sent
 }
 
 /// The pass: read the world once, walk the workspace project roots'

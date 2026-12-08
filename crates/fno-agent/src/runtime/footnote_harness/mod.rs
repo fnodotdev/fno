@@ -197,8 +197,8 @@ fn outcome(code: i32, stdout: String, stderr: String) -> AskOutcome {
 }
 
 /// Mark the row Exited, and write the session's spend from its newest
-/// `terminal` to the ledger, where the node's cost rolls up.
-fn mark_row(home: &AgentsHome, name: &str, transcript: &Path, spec: &LaunchSpec, ledger: &Path) {
+/// `terminal` to the event store, where the node's cost rolls up.
+fn mark_row(home: &AgentsHome, name: &str, transcript: &Path, spec: &LaunchSpec) {
     let records = transcript::read_records(transcript).unwrap_or_default();
     let reported = records
         .iter()
@@ -206,10 +206,9 @@ fn mark_row(home: &AgentsHome, name: &str, transcript: &Path, spec: &LaunchSpec,
         .and_then(|r| r["data"]["reported_model"].as_str())
         .map(str::to_string);
     if let Some(row) = execution_row(&records, spec, reported.as_deref()) {
-        if let Err(e) = crate::ledger_axes::upsert_execution(ledger, row.clone()) {
-            eprintln!("fno-agent: footnote spend not recorded: {e}");
+        if !crate::ledger_register::emit_run_recorded(&spec.cwd, "agents", &row) {
+            eprintln!("fno-agent: footnote spend not recorded");
         }
-        crate::ledger_register::emit_run_recorded(&spec.cwd, "agents", &row);
     }
     let _ = update_registry(&home.registry_json(), |reg| {
         let Some(e) = reg.find_mut(name) else {
@@ -226,7 +225,7 @@ fn mark_row(home: &AgentsHome, name: &str, transcript: &Path, spec: &LaunchSpec,
     });
 }
 
-/// The ledger's execution row for one footnote session, or None before the
+/// The run row for one footnote session, or None before the
 /// session wrote a `terminal`.
 fn execution_row(records: &[Value], spec: &LaunchSpec, reported: Option<&str>) -> Option<Value> {
     let rec = crate::footnote_transcript::last_of(records, "terminal")?;
@@ -501,8 +500,7 @@ pub fn dispatch_once(
             reg.entries.len() != before
         });
     } else {
-        let ledger = crate::paths_cli::ledger_json(cwd);
-        mark_row(home, name, &record, &spec, &ledger);
+        mark_row(home, name, &record, &spec);
     }
     out
 }
@@ -591,8 +589,7 @@ pub fn maybe_run_ask(home: &AgentsHome, params: &Value, name: &str) -> Option<i3
             true
         });
     } else {
-        let ledger = crate::paths_cli::ledger_json(&cwd);
-        mark_row(home, &row_name, &record, &spec, &ledger);
+        mark_row(home, &row_name, &record, &spec);
     }
     print!("{}", o.stdout);
     eprint!("{}", o.stderr);

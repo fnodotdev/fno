@@ -422,6 +422,7 @@ fn a_launch_record_child_adopts_with_parent_node_and_birth() {
             launch_short_id: None,
             child_session: Some("3228ccad-c078-4f2e-9a51-6d1f0a2b3c4d".into()),
             claimed_at_ms: Some(2_000),
+            no_merge: false,
         };
         let params = json!({
             "harness": "claude",

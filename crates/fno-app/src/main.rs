@@ -96,6 +96,11 @@ struct Args {
     /// and tears down; any other shot is an observer.
     #[arg(long = "shot-own-world", hide = true)]
     shot_own_world: bool,
+    /// Keys typed into the focused pane at full width before the capture;
+    /// `\n` is Enter. The frame waits for the pane's output to go quiet.
+    /// Needs --shot-own-world.
+    #[arg(long = "shot-keys", hide = true, requires = "shot_own_world")]
+    shot_keys: Option<String>,
 }
 
 /// The --shot-first-run values.
@@ -226,6 +231,7 @@ fn main() {
             cmd: args.shot_cmd,
             draft: args.shot_draft,
             harness: args.shot_harness,
+            keys: args.shot_keys,
             first_run: args.shot_first_run.map(|f| match f {
                 ShotFirstRun::KeyCard => fno_app::FirstRunShot::KeyCard,
                 ShotFirstRun::NoServer => fno_app::FirstRunShot::NoServer,

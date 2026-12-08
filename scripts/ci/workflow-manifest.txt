@@ -11,6 +11,7 @@ codeql.yml
 coverage-context-parity.yml
 crates-publish.yml
 deferred-census.yml
+docs-regen.yml
 executor-routing.yml
 guards.yml
 harness-launch-docs.yml
@@ -31,3 +32,4 @@ install-channels.yml
 tracker-live.yml
 ci-required.yml
 sandbox-e2e.yml
+wire-regen.yml

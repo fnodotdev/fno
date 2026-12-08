@@ -375,6 +375,12 @@ fn the_check_side_helpers_parse_and_refuse() {
         Some(toml::Value::String("standard".into()))
     );
     assert_eq!(proposal_token("a\u{7}b"), None);
+    // The board is rewritten on every backlog change, so setup proposes the
+    // state root, never the synced vault.
+    assert_eq!(
+        render_path_proposal().value,
+        "~/.fno/render/{project}/backlog.html"
+    );
     // The workspace-list reader passes a missing key and a real array
     // through and refuses every other hand-set shape, so setup never
     // overwrites a hand-set value with its own array.
@@ -493,4 +499,80 @@ fn the_prereqs_checks_report_pass_and_fail() {
         next_action(&rep.rows, "fallback"),
         "curl -LsSf https://astral.sh/uv/install.sh | sh"
     );
+}
+
+#[test]
+fn the_wiring_timeout_row_builds_with_its_rerun_fix() {
+    // The stopped-child row resolves like its wiring_failed sibling: read
+    // what folded in, then rerun once the wedged call is gone. This pins
+    // the code in CODES; row() panics on a code the table does not carry.
+    let r = row(
+        "needs_human",
+        "wiring_timeout",
+        "harness-wiring: auto-wire ran past 40m and was stopped".into(),
+    );
+    assert_eq!(r.list, "needs_human");
+    assert_eq!(r.code, "wiring_timeout");
+    assert!(
+        r.fix.contains("rerun `fno config setup run`"),
+        "the wiring_timeout fix names the rerun: {}",
+        r.fix
+    );
+}
+
+#[test]
+fn the_permission_rules_step_reports_each_outcome_and_only_writes_what_it_is_given() {
+    use crate::must_enable::{shipped, Harness};
+    let list = shipped();
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("settings.json");
+    let codex = dir.path().join("rules/fno.rules");
+    let targets = vec![
+        (Harness::Claude, claude.clone()),
+        (Harness::Codex, codex.clone()),
+    ];
+
+    // First run writes both and asks for the codex restart.
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert_eq!(rep.paths.len(), 2);
+    assert!(rep.restart_needed);
+    assert!(rep.done.iter().any(|d| d.contains("restart codex")));
+    assert!(rep.needs_human.is_empty());
+
+    // A second run changes no byte and reports both present.
+    let before = (
+        std::fs::read(&claude).unwrap(),
+        std::fs::read(&codex).unwrap(),
+    );
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert_eq!(rep.skipped.len(), 2);
+    assert!(rep.skipped.iter().all(|s| s.contains("already present")));
+    assert!(!rep.restart_needed && rep.paths.is_empty());
+    assert_eq!(
+        before,
+        (
+            std::fs::read(&claude).unwrap(),
+            std::fs::read(&codex).unwrap()
+        )
+    );
+
+    // An edited rule file stays; a malformed Claude file is a needs_human row.
+    std::fs::write(&codex, "# mine\n").unwrap();
+    std::fs::write(&claude, r#"{"permissions":1}"#).unwrap();
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert!(rep.skipped.iter().any(|s| s.contains("your edit stays")));
+    assert_eq!(rep.needs_human.len(), 1);
+    assert!(rep.rows.iter().all(|r| r.code == "config_set_refused"));
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), "# mine\n");
+
+    // No harness home found: nothing written, one skip line.
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &[]);
+    assert!(rep
+        .skipped
+        .iter()
+        .any(|s| s.contains("no Claude Code, codex or opencode config home")));
 }

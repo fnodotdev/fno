@@ -4,12 +4,14 @@
 //! only an exact branch match selects the returned path. A missing listing or
 //! branch is a refusal, never a fallback to the caller's cwd.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 fn parse_worktrees(stdout: &str) -> Vec<(PathBuf, Option<String>)> {
     let mut entries = Vec::new();
@@ -42,7 +44,7 @@ pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
     let output = Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("git worktree list could not run: {err}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -59,6 +61,21 @@ pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no local worktree on PR branch {branch}"))
 }
 
+/// The REST query for one PR number: pinned to the session node's repo row
+/// when one names the number (a docs twin reads its own repo, never the
+/// ambient same-number PR), else the ambient placeholder the gh read
+/// resolves at cwd. The pin rides the slug validator: the row url is stored
+/// data, and a slug outside the owner/repo vocabulary falls back to the
+/// ambient read rather than reaching the API path.
+fn pulls_query(pinned: Option<&str>, pr: &str) -> String {
+    match pinned {
+        Some(slug) if crate::backlog::pr_link::is_repo_slug(slug) => {
+            format!("repos/{slug}/pulls/{pr}")
+        }
+        _ => format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
+    }
+}
+
 pub(crate) fn resolve_pr_with_timeout(
     cwd: &Path,
     pr: &str,
@@ -73,10 +90,11 @@ pub(crate) fn resolve_pr_with_timeout(
     {
         return Err(format!("invalid PR number: {pr}"));
     }
-    let query = format!("repos/{{owner}}/{{repo}}/pulls/{pr}");
+    let pinned = crate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.parse().unwrap_or(0));
+    let query = pulls_query(pinned.as_deref(), pr);
     let out = crate::loopcheck::bounded_read(
         OsStr::new(gh_bin),
-        &["api", query.as_str(), "--jq", ".head.ref"],
+        &["api", query.as_str()],
         cwd,
         "pr-worktree",
         timeout,
@@ -88,8 +106,52 @@ pub(crate) fn resolve_pr_with_timeout(
             String::from_utf8_lossy(&out.stderr_tail).trim()
         ));
     }
-    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let pulls: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|err| format!("gh api pulls/{pr} returned unreadable JSON: {err}"))?;
+    let branch = pulls
+        .pointer("/head/ref")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if let Ok(number) = pr.parse::<u64>() {
+        stash_pulls(number, pulls);
+    }
     resolve(cwd, &branch)
+}
+
+/// The PR payload the last resolve read. `fno do pr status` resolves the PR's
+/// worktree first, then reads the same `pulls/{n}` to mint its cache key: the
+/// stash lets the second read ride the first, so one status pays one read.
+static PULLS_STASH: Mutex<Option<(u64, Instant, Value)>> = Mutex::new(None);
+
+/// How long a stashed payload stays usable. Past this the key-minting read
+/// goes to the wire, since the head may have moved.
+const PULLS_STASH_SECS: u64 = 20;
+
+fn stash_pulls(pr: u64, pulls: Value) {
+    if let Ok(mut slot) = PULLS_STASH.lock() {
+        *slot = Some((pr, Instant::now(), pulls));
+    }
+}
+
+/// The stashed payload for `pr`, once. None when nothing is stashed, the
+/// stash is stale, or it names another repo than `slug` (the resolve may have
+/// read a node-pinned repo, and a same-number PR elsewhere is not this one).
+pub(crate) fn take_stashed_pulls(pr: u64, slug: &str) -> Option<Value> {
+    let mut slot = PULLS_STASH.lock().ok()?;
+    let (stashed_pr, at, pulls) = slot.as_ref()?;
+    let repo = pulls
+        .pointer("/base/repo/full_name")
+        .and_then(Value::as_str)?;
+    // A caller for another PR or repo leaves the stash for its owner.
+    if *stashed_pr != pr
+        || at.elapsed() > Duration::from_secs(PULLS_STASH_SECS)
+        || !repo.eq_ignore_ascii_case(slug)
+    {
+        return None;
+    }
+    slot.take().map(|(_, _, pulls)| pulls)
 }
 
 pub fn resolve_pr_with(cwd: &Path, pr: &str, gh_bin: &str) -> Result<PathBuf, String> {

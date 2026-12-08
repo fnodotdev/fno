@@ -17,6 +17,9 @@ const SCRIPT: &str = r#"trap : INT; "$0" -lc "$1"; s=$?; printf %s "$s" > "$2/ex
 /// The log lines a finished run keeps.
 const LOG_LINES: u16 = 1000;
 
+/// The most input a card may queue for a run whose command has not started.
+const STARTING_INPUT_CAP: usize = 64 * 1024;
+
 /// Why a run did not start or move.
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -41,6 +44,8 @@ struct Run {
 #[derive(Default)]
 pub(crate) struct ShellRuns {
     by_pane: BTreeMap<u64, Run>,
+    /// (client, run) -> input typed before the pane registered.
+    starting: BTreeMap<(u64, u64), Vec<u8>>,
 }
 
 impl ShellRuns {
@@ -79,6 +84,9 @@ impl Core {
             ShellRunRequest::Input { run, bytes } => {
                 if let Some(pane) = self.launch_run_pane(client, run) {
                     self.write_user_burst(pane, &bytes, Some(client));
+                } else if let Some(queued) = self.shell_runs.starting.get_mut(&(client, run)) {
+                    let room = STARTING_INPUT_CAP.saturating_sub(queued.len());
+                    queued.extend(bytes.iter().take(room));
                 }
             }
             ShellRunRequest::ToTab { run } => {
@@ -133,6 +141,7 @@ impl Core {
                 return Flow::Continue;
             }
         };
+        self.shell_runs.starting.insert((client, id), Vec::new());
         let order = SpawnOrder {
             argv: vec![
                 "/bin/sh".to_string(),
@@ -150,9 +159,13 @@ impl Core {
             keeper: KEEPER_ROAD,
         };
         self.spawn_then(order, Some(client), move |core, spawned| {
+            let queued = core.shell_runs.starting.remove(&(client, id));
             match spawned {
                 Ok(pane) => {
                     core.shell_runs.by_pane.insert(pane, run);
+                    if let Some(bytes) = queued.filter(|b| !b.is_empty()) {
+                        core.write_user_burst(pane, &bytes, Some(client));
+                    }
                     core.shell_run_tell(client, id, ShellRunState::Running { pane });
                     if core.clients.iter().any(|c| c.id == client) {
                         core.shell_run_output(pane);
@@ -330,5 +343,29 @@ mod tests {
         assert!(!flag.exists(), "its folder goes with it");
         core.reap_pane(pane);
         core.reap_pane(shell);
+    }
+
+    #[test]
+    fn input_typed_before_the_pane_registers_is_kept() {
+        let mut core = empty_core();
+        core.shell_runs.starting.insert((9, 3), Vec::new());
+        let input = |bytes: &[u8]| ShellRunRequest::Input {
+            run: 3,
+            bytes: bytes.to_vec(),
+        };
+        core.shell_run(9, input(b"ab"));
+        core.shell_run(9, input(b"c\n"));
+        core.shell_run(
+            9,
+            ShellRunRequest::Input {
+                run: 4,
+                bytes: b"x".to_vec(),
+            },
+        );
+        assert_eq!(
+            core.shell_runs.starting.get(&(9, 3)).map(Vec::as_slice),
+            Some(b"abc\n".as_slice())
+        );
+        assert!(!core.shell_runs.starting.contains_key(&(9, 4)));
     }
 }

@@ -863,8 +863,8 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
         super::done_rich::warm_parent_promises(&rows, task_id)
     };
 
-    // Cost stamp: the ledger's per-plan cost the node never captured.
-    let rollup = rollup_from_ledger(&node);
+    // Cost stamp: the run rows' per-plan cost the node never captured.
+    let rollup = rollup_from_runs(&node);
     let env_session = crate::identity::claude_env_session_id();
 
     // Holding-lead stamp: the live team record at this instant IS the record
@@ -1609,7 +1609,7 @@ pub(crate) fn active_backend_name() -> String {
     crate::tracker::backend_name(None)
 }
 
-/// Aggregate session_id / cost_usd / cost_sessions / points from the ledger
+/// Aggregate session_id / cost_usd / cost_sessions / points from the run rows
 /// (the _rollup_from rung). A contained node is suppressed empty-handed: the
 /// delivery unit carries the whole figure.
 pub(crate) struct Rollup {
@@ -1619,7 +1619,7 @@ pub(crate) struct Rollup {
     pub points: Option<Value>,
 }
 
-pub(crate) fn rollup_from_ledger(node: &Value) -> Rollup {
+pub(crate) fn rollup_from_runs(node: &Value) -> Rollup {
     let empty = Rollup {
         session_id: None,
         cost_usd: None,
@@ -1636,29 +1636,20 @@ pub(crate) fn rollup_from_ledger(node: &Value) -> Rollup {
         return empty;
     };
     let target = normalize_plan_path(plan_path);
-    // The resolver every ledger writer uses, so a paths.ledger_json override
-    // reads back the rows it wrote.
+    let node_id = text_at(node, "id").filter(|id| !id.is_empty());
     let cwd = std::path::Path::new(text_at(node, "cwd").unwrap_or("."));
-    let Ok(text) = std::fs::read_to_string(crate::paths_cli::ledger_json(cwd)) else {
-        return empty;
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&text) else {
-        return empty;
-    };
-    let entries: Vec<Value> = if data.is_array() {
-        data.as_array().unwrap().clone()
-    } else if let Some(list) = data.get("entries").and_then(Value::as_array) {
-        list.clone()
-    } else {
-        return empty;
-    };
+    let entries = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
+    // A row is this node's by its plan, or by the node id it ran against.
     let matching: Vec<&Value> = entries
         .iter()
         .filter(|e| {
-            e.get("plan_path")
+            let by_plan = e
+                .get("plan_path")
                 .and_then(Value::as_str)
-                .map(|p| normalize_plan_path(p) == target)
-                .unwrap_or(false)
+                .is_some_and(|p| normalize_plan_path(p) == target);
+            let by_node =
+                node_id.is_some() && e.get("graph_node_id").and_then(Value::as_str) == node_id;
+            by_plan || by_node
         })
         .collect();
     if matching.is_empty() {
@@ -2164,6 +2155,20 @@ fn would_create_cycle(rows: &[Value], node_id: &str, proposed_parent: &str) -> b
     false
 }
 
+/// Refuse an epic as the contain owner. An epic never ships its own PR, so a
+/// node folded into it never dispatches and closes on the epic's merge unfixed.
+fn refuse_epic_owner(owner: &Value, owner_id: &str) -> Option<String> {
+    if text_at(owner, "type") != Some("epic") {
+        return None;
+    }
+    Some(format!(
+        "Error: owner {owner_id} is an epic; an epic ships no PR of its own, so a \
+         node contained in it would never dispatch and would close on the epic's \
+         merge without its fix. Name a feature node as the owner, or keep the node \
+         dispatchable under the epic with `fno backlog update <id> parent={owner_id}`"
+    ))
+}
+
 /// Refuse a deferred or superseded owner: a dead delivery unit cannot own
 /// containment (the refuse_dead_owner twin, message for message).
 fn refuse_dead_owner(owner: &Value, context: &str) -> Option<String> {
@@ -2392,6 +2397,10 @@ fn contain_write(graph: &Path, owner_arg: &str, ids: &[String], surfaces: &[Stri
         return 2;
     }
     if let Some(message) = refuse_dead_owner(owner_node, owner_arg) {
+        eprintln!("{message}");
+        return 2;
+    }
+    if let Some(message) = refuse_epic_owner(owner_node, &owner_id) {
         eprintln!("{message}");
         return 2;
     }

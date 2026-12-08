@@ -9,7 +9,7 @@
 //! `GhProbe` seam so tests run offline.
 
 use crate::org_board::prs::{classify_check, terminal_facts_landed};
-use crate::pr_status_facts::{failure_cause, zero_job_scan, GhProbe};
+use crate::pr_status_facts::{failure_cause, runs_listing_args, zero_job_scan, GhProbe, GhReply};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,17 +130,19 @@ pub(crate) fn evals_gate_fact(rollup: &[Value]) -> Option<Value> {
 }
 
 /// The rows a live cancel may answer, in the `read_checks_rows` shape: the
-/// evals gate is not CI (its red holds the merge, it never reds a verdict),
-/// and an outside hold's red is external truth no commit on this repo can
-/// heal. The wait's cancel read and the push's in-flight read share the
-/// rule, so neither door cancels the PR's own runs over a red those rows
-/// carry.
+/// evals gate and the review-coverage statuses are not CI (their red holds
+/// the merge, it never reds a verdict), and an outside hold's red is
+/// external truth no commit on this repo can heal. The wait's cancel read
+/// and the push's in-flight read share the rule, so neither door cancels
+/// the PR's own runs over a red those rows carry.
 pub(crate) fn cancellable_rows(rows: Vec<Value>) -> Vec<Value> {
     rows.into_iter()
         .filter(|row| {
             let run: de::CheckRunTail = parse(row);
             let name = run.name.as_ref().and_then(Value::as_str).unwrap_or("");
-            name != EVALS_GATE_CONTEXT && !crate::outside_holds::is_outside_hold(name)
+            name != EVALS_GATE_CONTEXT
+                && !COVERAGE_STATUS_CONTEXTS.contains(&name)
+                && !crate::outside_holds::is_outside_hold(name)
         })
         .collect()
 }
@@ -266,7 +268,18 @@ pub(crate) fn map_mergeable(value: &Value) -> String {
 
 fn probe_json<P: GhProbe>(probe: &P, cwd: &Path, path: &str) -> Result<Value, RestReason> {
     let args = vec!["api".to_string(), path.to_string()];
-    let (ok, stdout, stderr) = match probe.run_gh(cwd, &args) {
+    reply_json(probe, cwd, path, probe.run_gh(cwd, &args))
+}
+
+/// `probe_json` over a reply the caller already collected, so a batched read
+/// fails with the same reason a lone one does.
+fn reply_json<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
+    path: &str,
+    reply: GhReply,
+) -> Result<Value, RestReason> {
+    let (ok, stdout, stderr) = match reply {
         Ok(triple) => triple,
         Err(why) => return Err(RestReason::new(why, "")),
     };
@@ -285,11 +298,30 @@ fn probe_json<P: GhProbe>(probe: &P, cwd: &Path, path: &str) -> Result<Value, Re
 /// does next: back off (secondary), wait for reset (core), log in (auth),
 /// pause (transport), or check the PR number (not found).
 ///
-/// The fleet-backoff record arm Python's classifier carried (`_quota.
-/// record_refusal`) lands with the cache port, where the gh_budget door is
-/// already in scope.
+/// A secondary verdict opens the fleet backoff (the `_quota.record_refusal`
+/// arm), so a refusal on one session parks the others on the same bucket.
 pub(crate) fn rest_reason<P: GhProbe>(probe: &P, cwd: &Path, stderr: &str) -> RestReason {
     rest_reason_for(probe, cwd, stderr, "PR")
+}
+
+/// Open the fleet backoff for a secondary refusal. Only stderr carrying HTTP
+/// 403/429 qualifies: the local `gh budget:` refusal says "rate limit" with
+/// neither marker, and it must not park the fleet. The channel is
+/// unattributed because the read rode the gh_run chain. A unit-test build
+/// writes nothing unless FNO_GH_BUDGET_TEST_ARMED opts in: a stubbed refusal
+/// must never land in the operator's live ledger.
+fn record_secondary_refusal(stderr: &str) {
+    if !crate::gh_budget::core_recording_armed() {
+        return;
+    }
+    if !stderr.contains("HTTP 403") && !stderr.contains("HTTP 429") {
+        return;
+    }
+    if let Err(e) =
+        crate::gh_budget::record_refusal_real(crate::gh_budget::now_ms(), "secondary", "unknown")
+    {
+        eprintln!("gh budget: refusal not recorded: {e}");
+    }
 }
 
 /// Which read of the PR a REST path is: the label a not-found refusal names.
@@ -413,6 +445,7 @@ core remaining)"
 could not be checked; classified secondary rather than trust the wording"
                 .to_string(),
         };
+        record_secondary_refusal(stderr);
         return RestReason::new(
             format!("{base} | secondary rate limit (request rate, not budget: {budget})"),
             "secondary",
@@ -487,16 +520,28 @@ pub(crate) fn read_pr<P: GhProbe>(
         .to_string();
     let pulls_view: de::PullsTail = parse(pulls);
 
+    // Page 1 of check-runs, the runs listing and the legacy status read need
+    // only the head sha, so they go out together; later check-run pages
+    // follow only when total_count asks for them.
+    let first_path = format!("repos/{slug}/commits/{sha}/check-runs?per_page=100&page=1");
+    let status_path = format!("repos/{slug}/commits/{sha}/status");
+    let first = vec!["api".to_string(), first_path.clone()];
+    let status_args = vec!["api".to_string(), status_path.clone()];
+    let mut replies = probe
+        .run_gh_batch(cwd, &[first, runs_listing_args(slug, &sha), status_args])
+        .into_iter();
+    let (first_reply, runs_reply, status_reply) =
+        match (replies.next(), replies.next(), replies.next()) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => return Err(RestReason::new("a batched gh read returned short", "")),
+        };
+
     // Check-run pages: total_count bounds the loop; a runner that omits it
     // stops after page 1.
     let mut check_runs: Vec<Value> = Vec::new();
     let mut page = 1;
+    let mut payload = reply_json(probe, cwd, &first_path, first_reply)?;
     loop {
-        let payload = probe_json(
-            probe,
-            cwd,
-            &format!("repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}"),
-        )?;
         let page_view: de::CheckRunsPageTail = parse(&payload);
         let Some(rows) = page_view.check_runs.as_ref().and_then(Value::as_array) else {
             return Err(RestReason::new(
@@ -510,12 +555,17 @@ pub(crate) fn read_pr<P: GhProbe>(
             Some(total) if check_runs.len() < total as usize && page < 10 => page += 1,
             _ => break,
         }
+        payload = probe_json(
+            probe,
+            cwd,
+            &format!("repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}"),
+        )?;
     }
 
     // The zero-job scan: the runs listing, the timed-out relabel, and the
     // shared rule, in process now instead of through the op door.
-    let scan =
-        zero_job_scan(probe, cwd, slug, &sha, &check_runs).map_err(|e| RestReason::new(e, ""))?;
+    let scan = zero_job_scan(probe, cwd, slug, runs_reply, &check_runs)
+        .map_err(|e| RestReason::new(e, ""))?;
     let mut run_names: BTreeMap<String, String> = BTreeMap::new();
     let mut dynamic_runs: BTreeSet<String> = BTreeSet::new();
     for run in &scan.listing {
@@ -564,7 +614,7 @@ pub(crate) fn read_pr<P: GhProbe>(
 
     // Legacy StatusContexts: a separate check class, so a failed read is
     // always loud - green CheckRuns do not prove an unread context is green.
-    let status_payload = probe_json(probe, cwd, &format!("repos/{slug}/commits/{sha}/status"))?;
+    let status_payload = reply_json(probe, cwd, &status_path, status_reply)?;
     let statuses_view: de::StatusesTail = parse(&status_payload);
     let Some(status_rows) = statuses_view.statuses.as_ref().and_then(Value::as_array) else {
         return Err(RestReason::new(
@@ -1260,18 +1310,37 @@ pub(crate) fn status_payload<P: GhProbe>(
             None,
         )
     } else {
-        let reviews_input = reviews::optional_reviews(probe, cwd, pr, slug);
-        let lane = reviews::review_lane(cwd, pr, Some(&head_sha));
-        let coverage = reviews::read_review_coverage(cwd, pr, Some(&head_sha), lane, false);
-        // The cache layer passes the probe it already ran for the key
-        // material; a degraded path (no slug, no cache dir) probes here.
-        let hold_state = hold_probe.or_else(|| Some(seams::hold_verdict(cwd, pr, Some(&pr_json))));
+        let branch = pj.headRefName.as_deref().unwrap_or("");
+        // The reviews read is the only probe that needs the gh transport. The
+        // lane, coverage, hold and activity reads take the cwd alone, so they
+        // run beside it: a cold read is a chain of one-second spawns, and the
+        // chain is the cost.
+        let (reviews_input, (coverage, lane, hold_state, activity)) = std::thread::scope(|scope| {
+            let local = scope.spawn(|| {
+                let lane = reviews::review_lane(cwd, pr, Some(&head_sha));
+                let coverage = reviews::read_review_coverage(cwd, pr, Some(&head_sha), lane, false);
+                // The cache layer passes the probe it already ran for the key
+                // material; a degraded path (no slug, no cache dir) probes here.
+                let hold_state =
+                    hold_probe.or_else(|| Some(seams::hold_verdict(cwd, pr, Some(&pr_json))));
+                let activity = reviews::review_activity(cwd, branch, &head_sha);
+                (coverage, lane, hold_state, activity)
+            });
+            let reviews_input = reviews::optional_reviews(probe, cwd, pr, slug);
+            let local = local.join().unwrap_or_else(|_| {
+                (
+                    reviews::coverage_unknown(),
+                    true,
+                    Some(seams::HoldVerdict::Unreadable),
+                    Value::Null,
+                )
+            });
+            (reviews_input, local)
+        });
         let hold = match hold_state.as_ref() {
             Some(seams::HoldVerdict::Held(reason)) => json!(reason),
             _ => Value::Null,
         };
-        let branch = pj.headRefName.as_deref().unwrap_or("");
-        let activity = reviews::review_activity(cwd, branch, &head_sha);
         (reviews_input, coverage, lane, hold, activity, hold_state)
     };
 
@@ -1513,6 +1582,15 @@ pub(crate) fn status_payload<P: GhProbe>(
         .and_then(Value::as_str)
         .unwrap_or("main")
         .to_string();
+    // The head's newest run identity: settled cache rows record it so their
+    // serve can bust when a same-head re-fire (a body edit) mints a newer
+    // run the key material never sees.
+    let runs_fingerprint = runs_fingerprint::from_projection(
+        pj.workflowRuns.as_ref().unwrap_or(&Value::Null),
+        pj.statusCheckRollup.as_ref(),
+    )
+    .map(|f| serde_json::to_value(&f).unwrap_or(Value::Null))
+    .unwrap_or(Value::Null);
     let inputs = compose::ComposeInputs {
         pr: pr.to_string(),
         pr_json,
@@ -1535,6 +1613,7 @@ pub(crate) fn status_payload<P: GhProbe>(
         platform_incident,
         ci_tier_keeper,
         ci_unmeasured: json!(ci_unmeasured),
+        runs_fingerprint,
     };
     let (code, payload, stderr) = compose::compose_payload(&inputs);
     // A green verdict at a head is a GitHub fact that never changes once
@@ -1707,6 +1786,7 @@ pub(crate) mod lists;
 pub(crate) mod logs;
 pub(crate) mod memo;
 pub(crate) mod reviews;
+pub(crate) mod runs_fingerprint;
 pub(crate) mod seams;
 #[cfg(test)]
 mod tests;

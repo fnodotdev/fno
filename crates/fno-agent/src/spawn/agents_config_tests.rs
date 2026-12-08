@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 
 #[test]
@@ -481,6 +483,19 @@ fn merge_gh_read_secs_env_outranks_config_and_zero_reads_unset() {
         merge_gh_read_secs(&zeroed),
         DEFAULT_MERGE_GH_READ_SECS,
         "a zero config reads as unset"
+    );
+    std::env::set_var("FNO_MERGE_GH_READ_SECS", "5");
+    set_merge_gh_read_flag(120);
+    assert_eq!(
+        merge_gh_read_secs(&project),
+        120,
+        "the --gh-read-secs flag outranks the env"
+    );
+    set_merge_gh_read_flag(0);
+    assert_eq!(
+        merge_gh_read_secs(&project),
+        5,
+        "a cleared flag reads as unset"
     );
     clear_config_env();
 }

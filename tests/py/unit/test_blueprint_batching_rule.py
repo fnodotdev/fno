@@ -1,18 +1,11 @@
 """x-c1c7: batch blueprints, up to three per session, one plan per shape.
 
-Two checks, because they answer different questions.
-
 Static, blocking: the lead skill's dispatch step states the number (a rule
-without a number is advice nobody applies), and the unplanned board queue
-carries the batching note at the exact moment a lead picks what to dispatch.
-Both assert a positive marker, never an absence.
+without a number is advice nobody applies). It asserts a positive marker,
+never an absence.
 
-Behavioral, advisory: `evals/bank/capability-blueprint-batching.yaml` hands a
-fresh worker five nodes, two sharing a shape, with no operator guidance. The
-worker writes one line per intended blueprint dispatch to `dispatch-plan.md`.
-This grader only runs when that artifact exists, and asserts exactly three
-lines with the shape pair on one of them - a worker that emits five lines has
-not received the rule.
+The behavioral check lives in `evals/bank/capability-blueprint-batching.yaml`,
+graded by a plain awk probe over the worker's `dispatch-plan.md`.
 """
 from __future__ import annotations
 

@@ -33,9 +33,14 @@
      }
     },
     {
+     "name": "experimental",
+     "default": {
+      "pane_share": false
+     }
+    },
+    {
      "name": "paths",
      "default": {
-      "ledger_json": null,
       "evals_history": null,
       "briefs_dir": null,
       "postmortems_dir": null,
@@ -119,12 +124,12 @@
        "validity_days": 60,
        "validity_batch_size": 25
       },
-      "id_prefix": null,
+      "id_prefix": "x",
       "id_hex_width": 8,
       "id_mode": "hex",
       "staleness_days": 21,
       "epic_max_open_children": null,
-      "max_open_ideas": 25,
+      "max_open_ideas": 400,
       "render_targets": [],
       "render_default": true,
       "page_reload_s": 60
@@ -340,6 +345,12 @@
      }
     },
     {
+     "name": "signal",
+     "default": {
+      "conditions": {}
+     }
+    },
+    {
      "name": "agents",
      "default": {
       "single_flight_ttl_seconds": 60,
@@ -398,7 +409,7 @@
       "max_live_per_territory": 4,
       "provider_limits": {
        "zai": {
-        "lanes": 8,
+        "lanes": 2,
         "subagents": 1
        }
       },
@@ -423,7 +434,7 @@
      "name": "dispatch",
      "default": {
       "harness": "",
-      "substrate": "",
+      "as": "",
       "command": "",
       "command_registry": {},
       "allowed_commands": [
@@ -860,13 +871,18 @@
     }
    ]
   },
-  "PathsBlock": {
+  "ExperimentalBlock": {
    "extra": "ignore",
    "fields": [
     {
-     "name": "ledger_json",
-     "default": null
-    },
+     "name": "pane_share",
+     "default": false
+    }
+   ]
+  },
+  "PathsBlock": {
+   "extra": "ignore",
+   "fields": [
     {
      "name": "evals_history",
      "default": null
@@ -1082,7 +1098,7 @@
     },
     {
      "name": "id_prefix",
-     "default": null
+     "default": "x"
     },
     {
      "name": "id_hex_width",
@@ -1102,7 +1118,7 @@
     },
     {
      "name": "max_open_ideas",
-     "default": 25
+     "default": 400
     },
     {
      "name": "render_targets",
@@ -1509,6 +1525,15 @@
     }
    ]
   },
+  "SignalBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "conditions",
+     "default": {}
+    }
+   ]
+  },
   "ContextBlock": {
    "extra": "ignore",
    "fields": [
@@ -1741,7 +1766,7 @@
      "name": "provider_limits",
      "default": {
       "zai": {
-       "lanes": 8,
+       "lanes": 2,
        "subagents": 1
       }
      }
@@ -1801,7 +1826,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -3312,6 +3337,140 @@
     {
      "name": "wire_api",
      "default": null
+    },
+    {
+     "name": "engine",
+     "default": null
+    },
+    {
+     "name": "anthropic",
+     "default": null
+    },
+    {
+     "name": "openai",
+     "default": null
+    },
+    {
+     "name": "models",
+     "default": null
+    },
+    {
+     "name": "harness",
+     "default": null
+    },
+    {
+     "name": "limits",
+     "default": null
+    },
+    {
+     "name": "endpoints",
+     "default": null
+    },
+    {
+     "name": "lifecycle",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderEndpoint": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "base_url",
+     "default": null
+    },
+    {
+     "name": "wire_api",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderHarness": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "permission_mode",
+     "default": null
+    },
+    {
+     "name": "wire_api",
+     "default": null
+    },
+    {
+     "name": "args",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderLifecycle": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "start",
+     "default": null
+    },
+    {
+     "name": "where",
+     "default": null
+    },
+    {
+     "name": "survives_restart",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderLimits": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "max_concurrent",
+     "default": null
+    },
+    {
+     "name": "lanes",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderModel": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "context",
+     "default": null
+    },
+    {
+     "name": "compact_at",
+     "default": null
+    },
+    {
+     "name": "thinking",
+     "default": null
+    },
+    {
+     "name": "names",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderProbes": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "health",
+     "default": null
+    },
+    {
+     "name": "ready",
+     "default": null
+    },
+    {
+     "name": "status",
+     "default": null
+    },
+    {
+     "name": "metrics",
+     "default": null
     }
    ]
   },
@@ -3583,7 +3742,6 @@
   "plans_filename",
   "repo_aliases",
   "branch.prefix",
-  "paths.ledger_json",
   "paths.evals_history",
   "paths.briefs_dir",
   "paths.postmortems_dir",
@@ -3643,6 +3801,7 @@
   "batch.max_loc",
   "build.agent_freeze",
   "build.sccache",
+  "experimental.pane_share",
   "post_merge.parking_lot_path",
   "post_merge.maintainer_marker",
   "post_merge.enabled",
@@ -3769,7 +3928,7 @@
   "agents.codex.headless_yolo",
   "agents.gemini.headless_yolo",
   "dispatch.harness",
-  "dispatch.substrate",
+  "dispatch.as",
   "dispatch.command",
   "dispatch.allowed_commands",
   "dispatch.command_registry",
@@ -3977,6 +4136,7 @@
   "provider_cap.min_wait_minutes",
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
+  "signal.conditions",
   "main_repair.auto_revert",
   "main_repair.revert_after_minutes",
   "debug"

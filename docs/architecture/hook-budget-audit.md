@@ -92,7 +92,7 @@ The table lists every distinct configured command variant. A command used by bot
 | `capture-plan-mode.sh` | Claude PostToolUse (`ExitPlanMode`) | Saves the approved native plan-mode artifact. |
 | `target-subagent-guard.sh` | Claude and Codex SubagentStart and SubagentStop | Checks the target's subagent lifecycle contract. |
 | `codex-review-findings.sh` | Codex Stop | Surfaces unaddressed Codex review findings. |
-| `save-session.sh` | Claude and Codex PreCompact; Claude SessionEnd | Hands the transcript save to a detached `fno-agent hook save-session` child and exits at once. |
+| `save-session.sh` | Claude and Codex PreCompact; Claude SessionEnd | Hands the transcript save to a detached `fno agent internal harness hook save-session` child and exits at once. |
 | `precompact-canon-doc.sh` | Claude PreCompact; Codex PreCompact with `FNO_PLATFORM=codex` | Writes the canonical context handoff before compaction. |
 | `worktree-setup.sh` | Claude WorktreeCreate | Creates and prepares a managed worktree. |
 | `worktree-remove.sh` | Claude WorktreeRemove | Removes a managed worktree using its lifecycle contract. |
@@ -162,6 +162,6 @@ The capability table's `hooks.<job>` rows, one cell per declared state (`support
 | agy | supported | impossible (no compaction event; role lands at session start) | supported |
 | footnote | supported | impossible (in-process compaction fires no hook event) | supported (native: the harness writes fno's own records) |
 | gemini | missing | missing | missing |
-| cursor-agent | missing | missing | missing (adapter ships as hooks/cursor-session-report.sh, registered by the cli-hooks cursor arm; unproven until a live fire) |
+| cursor-agent | impossible (no pretool or reinject hook file) | impossible (no pretool or reinject hook file) | supported (`stop` -> done via hooks/cursor-session-state-stop.sh, registered by the cli-hooks cursor arm; unproven until a live fire) |
 | grok | missing | missing | missing (adapter ships as hooks/grok-session-report.sh, registered by the cli-hooks grok arm; unproven until a live fire) |
 | zcode | missing | missing | missing (adapter ships via the shared plugin Stop shim hooks/session-state.sh; unproven until a live fire) |

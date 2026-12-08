@@ -16,6 +16,7 @@
 //! the question filter reads false. pi keeps a file: its raw rows feed the
 //! readings and the assistant side, then each row renders for the classifier.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::correction_detect::{detect_agent, detect_user, scrub_quote, ScrubCounts, RULE_VERSION};
 use crate::correction_readings::{HarnessReadings, Reading};
 use crate::gh_budget::{lock_path, FileLock};
@@ -248,7 +249,7 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     };
     match std::process::Command::new("git")
         .args(["-C", cwd, "rev-parse", "HEAD"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => Reading::with_basis(
             String::from_utf8_lossy(&out.stdout).trim().to_string(),

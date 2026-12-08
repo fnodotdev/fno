@@ -183,6 +183,11 @@ fn save_shots(node: &str, head12: &str, pngs: &[&str], dir: &Path, staging: Opti
                 continue;
             }
         } else {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                eprintln!("shot-save: cannot create {}: {e}", dir.display());
+                exit = 1;
+                continue;
+            }
             match std::fs::copy(src, &dest) {
                 Ok(_) => println!("saved: {}", dest.display()),
                 Err(e) => {

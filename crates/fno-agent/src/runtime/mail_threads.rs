@@ -469,6 +469,7 @@ pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
     let aliases = store_aliases(&texts, &registry_index);
     let states = delivery_states(&texts);
     let failures = failure_counts(&texts);
+    let tokens = crate::numbers::mail_tokens_held();
     for text in &texts {
         let mut rows: Vec<Value> = Vec::new();
         for line in text.lines() {
@@ -557,7 +558,7 @@ pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
                 "system": system_row,
             });
             if let (Some(number), Some(obj)) = (
-                l.id.as_deref().and_then(crate::numbers::mail_token_held),
+                l.id.as_deref().and_then(|id| tokens.get(id)),
                 row.as_object_mut(),
             ) {
                 obj.insert("number".into(), json!(number));
@@ -832,6 +833,103 @@ fn best_scope(votes: &BTreeMap<String, (usize, String)>) -> Option<String> {
         .map(|(scope, _)| scope.clone())
 }
 
+/// The list read's bounds: threads older than `window_days` drop and each
+/// thread or system arm keeps its newest `rows` rows. `0` lifts a bound.
+/// `thread` swaps the list for one thread's every row.
+struct ReadBounds {
+    window_days: u64,
+    rows: usize,
+    thread: Option<String>,
+}
+
+/// A flag the list read could not take, in the words the caller sees.
+#[derive(Debug)]
+struct BoundsError(String);
+
+impl ReadBounds {
+    fn parse(args: &[String]) -> Result<Self, BoundsError> {
+        let mut bounds = Self {
+            window_days: (crate::mail_bus::MAIL_TTL_SECS / 86_400) as u64,
+            rows: 50,
+            thread: None,
+        };
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            let value = it
+                .next()
+                .ok_or_else(|| BoundsError(format!("{flag} needs a value")))?;
+            let number = || {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| BoundsError(format!("{flag} needs a whole number, got {value}")))
+            };
+            match flag.as_str() {
+                "--window-days" => bounds.window_days = number()?,
+                "--rows" => bounds.rows = number()? as usize,
+                "--thread" => bounds.thread = Some(value.clone()),
+                other => return Err(BoundsError(format!("unknown flag {other}"))),
+            }
+        }
+        Ok(bounds)
+    }
+}
+
+/// Apply the list bounds after the walk and the fleet folds: participants,
+/// channels and announcements stay whole. Each thread carries `rows_total`;
+/// `system_totals` holds the same count per system arm.
+fn bound_projection(projection: &mut Value, now: u64, bounds: &ReadBounds) {
+    let floor = (bounds.window_days > 0).then(|| now.saturating_sub(bounds.window_days * 86_400));
+    let keep_tail = |rows: &mut Vec<Value>| -> usize {
+        let total = rows.len();
+        if bounds.rows > 0 && total > bounds.rows {
+            rows.drain(..total - bounds.rows);
+        }
+        total
+    };
+    let Some(obj) = projection.as_object_mut() else {
+        return;
+    };
+    if let Some(threads) = obj.get_mut("threads").and_then(Value::as_array_mut) {
+        if let Some(floor) = floor {
+            threads.retain(|t| {
+                t["last_ts"]
+                    .as_str()
+                    .and_then(crate::state::rfc3339_like_to_secs)
+                    .map_or(true, |ts| ts >= floor)
+            });
+        }
+        for t in threads.iter_mut() {
+            if let Some(rows) = t.get_mut("rows").and_then(Value::as_array_mut) {
+                let total = keep_tail(rows);
+                t["rows_total"] = json!(total);
+            }
+        }
+    }
+    let mut totals = serde_json::Map::new();
+    if let Some(system) = obj.get_mut("system").and_then(Value::as_object_mut) {
+        for (arm, rows) in system.iter_mut() {
+            if let Some(rows) = rows.as_array_mut() {
+                totals.insert(arm.clone(), json!(keep_tail(rows)));
+            }
+        }
+    }
+    obj.insert("system_totals".into(), Value::Object(totals));
+}
+
+/// One thread's every row as a projection of its own: the thread whose
+/// `chat_id` is `id`, or the system arm named `id`.
+fn one_thread(projection: &Value, id: &str) -> Option<Value> {
+    if let Some(thread) = projection["threads"]
+        .as_array()?
+        .iter()
+        .find(|t| t["chat_id"].as_str() == Some(id))
+    {
+        return Some(json!({"threads": [thread]}));
+    }
+    let rows = projection["system"].get(id)?;
+    Some(json!({"system": {id: rows}}))
+}
+
 /// The hidden `fno-agent mail-threads` command: `--format json` (the only
 /// form) prints the projection; `details --session <id>` prints that
 /// session's token counters and ledger cost. Hidden from help.
@@ -845,6 +943,13 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
                 eprintln!("mail-threads: only --format json is supported");
                 return 2;
             }
+            let bounds = match ReadBounds::parse(args.get(2..).unwrap_or_default()) {
+                Ok(bounds) => bounds,
+                Err(e) => {
+                    eprintln!("mail-threads: {}", e.0);
+                    return 2;
+                }
+            };
             // The reader folds the stray bus-dir chats too, so mail the old
             // send lanes parked there shows before the next send runs.
             let chats = chats_dir();
@@ -891,6 +996,17 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
                 }
             }
             canonical_hosts(&mut projection, &here);
+            if let Some(id) = &bounds.thread {
+                match one_thread(&projection, id) {
+                    Some(thread) => projection = thread,
+                    None => {
+                        eprintln!("mail-threads: no thread {id}");
+                        return 1;
+                    }
+                }
+            } else {
+                bound_projection(&mut projection, now_secs(), &bounds);
+            }
             println!("{}", serde_json::to_string(&projection).unwrap_or_default());
             0
         }
@@ -2054,5 +2170,42 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn the_list_read_is_bounded_and_one_thread_reads_whole() {
+        let now = crate::state::rfc3339_like_to_secs("2026-12-05T12:00:00Z").unwrap();
+        let rows: Vec<Value> = (0..120).map(|n| json!({"id": format!("m{n}")})).collect();
+        let projection = json!({
+            "participants": [{"key": "a"}, {"key": "b"}],
+            "threads": [
+                {"chat_id": "old", "last_ts": "2026-11-05T12:00:00Z", "rows": [{"id": "o"}]},
+                {"chat_id": "new", "last_ts": "2026-12-05T11:00:00Z", "rows": rows},
+            ],
+            "system": {"s-1": (0..60).map(|n| json!({"id": n})).collect::<Vec<_>>()},
+        });
+        let bounds = ReadBounds::parse(&[]).unwrap();
+        let mut bounded = projection.clone();
+        bound_projection(&mut bounded, now, &bounds);
+        let len = |v: &Value, at: &str| v.pointer(at).and_then(Value::as_array).map(Vec::len);
+        assert_eq!(
+            len(&bounded, "/threads"),
+            Some(1),
+            "the 30-day-old thread leaves the window"
+        );
+        assert_eq!(len(&bounded, "/threads/0/rows"), Some(50));
+        assert_eq!(
+            bounded.pointer("/threads/0/rows/49/id"),
+            Some(&json!("m119"))
+        );
+        assert_eq!(bounded.pointer("/threads/0/rows_total"), Some(&json!(120)));
+        assert_eq!(len(&bounded, "/system/s-1"), Some(50));
+        assert_eq!(bounded.pointer("/system_totals/s-1"), Some(&json!(60)));
+        assert_eq!(len(&bounded, "/participants"), Some(2));
+
+        let whole = one_thread(&projection, "new").unwrap();
+        assert_eq!(len(&whole, "/threads/0/rows"), Some(120));
+        assert!(one_thread(&projection, "ghost").is_none());
+        assert!(ReadBounds::parse(&["--rows".into()]).is_err());
     }
 }

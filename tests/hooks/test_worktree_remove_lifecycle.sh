@@ -39,11 +39,13 @@ new_sandbox() {
     (
         cd "$tmp"
         git init -q
+        git config user.name t
+        git config user.email t@t
         # Real repos gitignore .fno/, so a manifest under a worktree never makes
         # it untracked-dirty (which would make `git worktree remove` refuse).
         printf '.fno/\n' > .gitignore
-        git -c user.email=t@t -c user.name=t add .gitignore
-        git -c user.email=t@t -c user.name=t commit -qm init
+        git add .gitignore
+        git commit -qm init
     ) >/dev/null 2>&1
     echo "$tmp"
 }
@@ -163,8 +165,8 @@ WT="$S/wt"
 # unmoved branch is refused by the reapable gate (reason=unborn) before the
 # confirmation prompt, which is the unborn bucket's job, not this test's.
 ( cd "$WT" && printf 'x = 1\n' > f.py \
-  && git -c user.email=t@t -c user.name=t add f.py \
-  && git -c user.email=t@t -c user.name=t commit -qm work ) >/dev/null 2>&1
+  && git add f.py \
+  && git commit -qm work ) >/dev/null 2>&1
 ( cd "$WT" && exec sleep 300 ) & HOLD=$!
 disown "$HOLD" 2>/dev/null || true
 sleep 0.6
@@ -655,8 +657,8 @@ EOF
     ( cd "$S" && git worktree add -q wt >/dev/null 2>&1 )
     WT="$S/wt"
     ( cd "$WT" && printf 'x = 1\n' > f.py \
-      && git -c user.email=t@t -c user.name=t add f.py \
-      && git -c user.email=t@t -c user.name=t commit -qm work ) >/dev/null 2>&1
+      && git add f.py \
+      && git commit -qm work ) >/dev/null 2>&1
     ( cd "$WT" && exec sleep 300 ) & HOLD=$!
     disown "$HOLD" 2>/dev/null || true
     CACHE_DIR="$S/cache"; mkdir -p "$CACHE_DIR"
@@ -1359,9 +1361,9 @@ new_merged_tree() {
     git -C "$S" remote add origin "$BARE"
     git -C "$S" push -q --no-verify origin main >/dev/null 2>&1
     git -C "$S" worktree add -q -b feature/occ "$S/wt" >/dev/null 2>&1
-    git -C "$S/wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m wip >/dev/null 2>&1
+    git -C "$S/wt" commit -q --allow-empty -m wip >/dev/null 2>&1
     git -C "$S/wt" push -q --no-verify -u origin feature/occ >/dev/null 2>&1
-    git -C "$S" -c user.email=t@t -c user.name=t merge -q -m merge origin/feature/occ >/dev/null 2>&1
+    git -C "$S" merge -q -m merge origin/feature/occ >/dev/null 2>&1
     git -C "$S" push -q --no-verify origin main >/dev/null 2>&1
     printf '%s\n' "$S"
 }
@@ -1477,7 +1479,7 @@ BARE11=$(mktemp -d -t wt-occ-bare.XXXXXX); rmdir "$BARE11"
 git clone -q --bare "$S" "$BARE11" >/dev/null 2>&1
 git -C "$S" remote add origin "$BARE11"
 git -C "$S" worktree add -q -b feature/unpushed "$S/wt" >/dev/null 2>&1
-( cd "$S/wt" && echo x > f.txt && git -c user.email=t@t -c user.name=t add f.txt && git -c user.email=t@t -c user.name=t commit -qm wip ) >/dev/null 2>&1
+( cd "$S/wt" && echo x > f.txt && git add f.txt && git commit -qm wip ) >/dev/null 2>&1
 OCCLOG="$STUB/unpushed.log"; : > "$OCCLOG"
 out=$(cd "$S" && OCC_STUB_LOG="$OCCLOG" FNO_WT_OCCUPANCY_CMD="$STUB/classify" bash "$LIFECYCLE" cleanup --merged --dry-run 2>&1); rc=$?
 if [[ $rc -eq 0 ]] && echo "$out" | grep -q "kept (unpushed)" && [[ ! -s "$OCCLOG" ]]; then
@@ -1709,8 +1711,8 @@ new_removal_fixture() {
     : > "$S/wt/crates/x/Cargo.toml"
     # Untracked content makes the tree dirty and every removal refuses;
     # record the workspace so the tree stays clean.
-    ( cd "$S/wt" && git -c user.email=t@t -c user.name=t add crates \
-        && git -c user.email=t@t -c user.name=t commit -qm crates ) >/dev/null 2>&1
+    ( cd "$S/wt" && git add crates \
+        && git commit -qm crates ) >/dev/null 2>&1
     new_hash_dir "$S/base/ab/c002"
     STUB=$(mktemp -d -t srm-lane.XXXXXX)
     RM_LOG="$STUB/rm.log"
@@ -1751,8 +1753,8 @@ wt_cache_pin
 git -C "$S" worktree add -q "$S/wt" >/dev/null 2>&1
 mkdir -p "$S/wt/crates/x" "$S/outside/c003"
 : > "$S/wt/crates/x/Cargo.toml"
-( cd "$S/wt" && git -c user.email=t@t -c user.name=t add crates \
-    && git -c user.email=t@t -c user.name=t commit -qm crates ) >/dev/null 2>&1
+( cd "$S/wt" && git add crates \
+    && git commit -qm crates ) >/dev/null 2>&1
 new_hash_dir "$S/outside/c003"
 STUB=$(mktemp -d -t srm-edge.XXXXXX)
 new_cargo_stub "$STUB/bin" "$S/outside/c003"
@@ -1774,8 +1776,8 @@ wt_cache_pin
 git -C "$S" worktree add -q "$S/wt" >/dev/null 2>&1
 mkdir -p "$S/wt/crates/x" "$S/base/ab/c004"
 : > "$S/wt/crates/x/Cargo.toml"
-( cd "$S/wt" && git -c user.email=t@t -c user.name=t add crates \
-    && git -c user.email=t@t -c user.name=t commit -qm crates ) >/dev/null 2>&1
+( cd "$S/wt" && git add crates \
+    && git commit -qm crates ) >/dev/null 2>&1
 new_hash_dir "$S/base/ab/c004"
 STUB=$(mktemp -d -t srm-fail.XXXXXX)
 new_cargo_stub "$STUB/bin" "FAIL"

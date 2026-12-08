@@ -9,6 +9,9 @@
 //! This module owns stage build, the `--check`/`--restage` deploy commands, the
 //! claude, opencode and agy arms plus the old env-export cleanup. The codex arm
 //! converges through `codex_converge`.
+use crate::bounded_cmd::OutputBounded;
+#[allow(unused_imports)]
+use crate::bounded_cmd::LOCAL_SECS;
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,7 +59,9 @@ fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, String> {
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let out = command.output().map_err(|e| format!("{}: {e}", cmd[0]))?;
+    let out = command
+        .output_bounded(crate::bounded_cmd::NET_SECS)
+        .map_err(|e| format!("{}: {e}", cmd[0]))?;
     if !out.status.success() {
         let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if detail.is_empty() {
@@ -1811,7 +1816,7 @@ fn pre_flip_harness_processes(parent: &Path) -> Result<Vec<u32>, String> {
         .map_err(|e| format!("parse {}: {e}", stamp.display()))?;
     let output = Command::new("ps")
         .args(["-axo", "pid=,comm="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("ps: {e}"))?;
     if !output.status.success() {
         return Err(format!("ps exited {}", output.status.code().unwrap_or(-1)));
@@ -3693,18 +3698,38 @@ fn grok_receipt_for(reachability: GrokReachability) -> String {
 }
 
 /// The pi extension shipped in the plugin tree: the session's plugin root,
-/// then the filtered stage. `None` when neither carries it.
+/// then the filtered stage, then the install-asset copy the `fno` wire
+/// materializes on a CLI-only install (the release tarball ships binaries
+/// only, so a fresh install has neither root nor stage). `None` when none
+/// of the three carries it.
 pub(crate) fn default_pi_extension_src() -> Option<PathBuf> {
     const REL: &str = "cli/src/fno/setup/assets/pi/footnote.ts";
-    let stage = [stage_parent(), state_root().join("plugin-stage")]
+    let stages = [stage_parent(), state_root().join("plugin-stage")]
         .into_iter()
         .map(|parent| parent.join(Profile::Full.stage_dir()))
-        .find(|path| path.join(REL).is_file())?;
+        .filter(|path| path.join(REL).is_file());
     crate::provider::plugin_root()
         .into_iter()
-        .chain(std::iter::once(stage))
+        .chain(stages)
         .map(|root| root.join(REL))
+        .chain(installed_pi_extension_src())
         .find(|path| path.is_file())
+}
+
+/// The install-asset copy's path on `root`: the same
+/// `install/assets/pi/footnote.ts` the `fno` wire writes, anchored the way
+/// [`crate::provider::plugin_root`] anchors the plugin-root pointer.
+fn installed_pi_extension_src_at(root: &Path) -> Option<PathBuf> {
+    let path = root.join("install/assets/pi/footnote.ts");
+    path.is_file().then_some(path)
+}
+
+fn installed_pi_extension_src() -> Option<PathBuf> {
+    let root = match std::env::var("FNO_HOME") {
+        Ok(home) if !home.is_empty() => PathBuf::from(home),
+        _ => dirs_home().join(".fno"),
+    };
+    installed_pi_extension_src_at(&root)
 }
 
 /// Whether footnote's loop artifacts reach `harness` on THIS machine: the
@@ -4104,7 +4129,7 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("git binary available");
         assert!(
             out.status.success(),
@@ -4919,5 +4944,24 @@ mod tests {
         assert!(text.contains("does not parse"), "{text}");
         assert!(text.contains(".claude-plugin/plugin.json"), "{text}");
         assert!(!bundle.exists(), "nothing staged");
+    }
+
+    /// A CLI-only install (release tarball) has no stage and no plugin root,
+    /// so the resolver's last fallback names the install-asset copy the
+    /// `fno` wire materializes, at exactly that path and nowhere else.
+    #[test]
+    fn pi_extension_falls_back_to_the_install_assets_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let asset = root.join("install/assets/pi/footnote.ts");
+        assert_eq!(installed_pi_extension_src_at(&root), None);
+        std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+        std::fs::write(&asset, "// shipped\n").unwrap();
+        assert_eq!(installed_pi_extension_src_at(&root), Some(asset.clone()));
+        // A copy at any other depth is not the wire's asset.
+        let stray = root.join("assets/pi/footnote.ts");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        std::fs::write(&stray, "// stray\n").unwrap();
+        assert_eq!(installed_pi_extension_src_at(&root), Some(asset));
     }
 }

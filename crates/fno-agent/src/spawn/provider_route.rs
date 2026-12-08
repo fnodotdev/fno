@@ -148,9 +148,188 @@ pub enum ClaudeRoute {
 pub struct ProviderRecord {
     pub protocol: Protocol,
     pub base_url: Option<String>,
+    pub wire_api: Option<String>,
+    /// The `anthropic` and `openai` endpoint tables: one server speaking
+    /// both protocols declares both on one record.
+    pub anthropic: Option<Endpoint>,
+    pub openai: Option<Endpoint>,
     pub api_key_env: Option<String>,
     pub api_key_file: Option<String>,
     pub tier_models: BTreeMap<TierAlias, String>,
+    /// The server declaration beyond the endpoints: models, harness
+    /// profiles, limits, probe paths, lifecycle hints.
+    pub decl: ServerDecl,
+}
+
+/// What a local inference server declares beside its endpoints. Every field
+/// is optional: a hosted vendor record carries none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerDecl {
+    pub engine: Option<String>,
+    pub models: BTreeMap<String, ModelDecl>,
+    pub harness: HarnessProfiles,
+    pub limits: ServerLimits,
+    /// The `health`, `ready`, `status` and `metrics` paths.
+    pub endpoints: ProbePaths,
+    pub lifecycle: Lifecycle,
+}
+
+/// One model a server serves: the real window, the compaction point, and the
+/// name each protocol knows it by.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ModelDecl {
+    #[serde(default)]
+    pub context: Option<u64>,
+    #[serde(default)]
+    pub compact_at: Option<u64>,
+    #[serde(default)]
+    pub thinking: Option<bool>,
+    #[serde(default)]
+    pub names: ModelNames,
+}
+
+/// The model name each protocol uses for one declared model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ModelNames {
+    #[serde(default)]
+    pub anthropic: Option<String>,
+    #[serde(default)]
+    pub openai: Option<String>,
+}
+
+impl ModelDecl {
+    /// The claude auto-compact env this model's window implies: the window
+    /// itself, and the percent trigger that lands on `compact_at`.
+    pub fn compact_env(&self) -> Vec<(String, String)> {
+        let Some(context) = self.context.filter(|c| *c > 0) else {
+            return Vec::new();
+        };
+        let mut env = vec![(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            context.to_string(),
+        )];
+        if let Some(at) = self.compact_at {
+            let pct = ((at * 100 + context / 2) / context).clamp(1, 100);
+            env.push((
+                "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+                pct.to_string(),
+            ));
+        }
+        env
+    }
+}
+
+/// The per-harness profiles on a server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct HarnessProfiles {
+    #[serde(default)]
+    pub claude: HarnessProfile,
+    #[serde(default)]
+    pub codex: HarnessProfile,
+    #[serde(default)]
+    pub opencode: HarnessProfile,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct HarnessProfile {
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub wire_api: Option<String>,
+}
+
+/// What the server can hold against what fno will send it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ServerLimits {
+    #[serde(default)]
+    pub max_concurrent: Option<u64>,
+    #[serde(default)]
+    pub lanes: Option<u64>,
+}
+
+/// The probe paths a server answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ProbePaths {
+    #[serde(default)]
+    pub health: Option<String>,
+    #[serde(default)]
+    pub ready: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub metrics: Option<String>,
+}
+
+/// How the operator starts the server; fno prints it and never runs it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Lifecycle {
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default, rename = "where")]
+    pub host: Option<String>,
+}
+
+/// One declaration block read on its own: a block with a wrong-typed field
+/// reads as absent without taking the other blocks down with it.
+fn block<T: serde::de::DeserializeOwned + Default>(table: &toml::Table, name: &str) -> T {
+    table
+        .get(name)
+        .cloned()
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or_default()
+}
+
+impl ServerDecl {
+    fn from_table(table: &toml::Table) -> ServerDecl {
+        ServerDecl {
+            engine: field(table, "engine"),
+            models: block(table, "models"),
+            harness: block(table, "harness"),
+            limits: block(table, "limits"),
+            endpoints: block(table, "endpoints"),
+            lifecycle: block(table, "lifecycle"),
+        }
+    }
+}
+
+/// One protocol's endpoint on a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub base_url: String,
+    pub wire_api: Option<String>,
+}
+
+impl ProviderRecord {
+    /// The endpoint this record serves for `protocol` (`anthropic` or
+    /// `openai`): the per-protocol table first, then the legacy flat
+    /// `protocol` + `base_url` pair, which reads as a one-protocol server.
+    pub fn endpoint_for(&self, protocol: &str) -> Option<Endpoint> {
+        let table = match protocol {
+            "anthropic" => self.anthropic.as_ref(),
+            "openai" => self.openai.as_ref(),
+            _ => None,
+        };
+        if let Some(endpoint) = table {
+            return Some(endpoint.clone());
+        }
+        if self.protocol.as_str() != protocol {
+            return None;
+        }
+        self.base_url.clone().map(|base_url| Endpoint {
+            base_url,
+            wire_api: self.wire_api.clone(),
+        })
+    }
+}
+
+fn endpoint_table(table: &toml::Table, name: &str) -> Option<Endpoint> {
+    let table = table.get(name)?.as_table()?;
+    Some(Endpoint {
+        base_url: field(table, "base_url")?,
+        wire_api: field(table, "wire_api"),
+    })
 }
 
 /// The string fields a record carries before the tier fold.
@@ -158,10 +337,14 @@ pub struct ProviderRecord {
 struct RawRecord {
     protocol: Option<String>,
     base_url: Option<String>,
+    wire_api: Option<String>,
+    anthropic: Option<Endpoint>,
+    openai: Option<Endpoint>,
     api_key_env: Option<String>,
     api_key_file: Option<String>,
     haiku_model: Option<String>,
     tier_models: Option<toml::Table>,
+    decl: ServerDecl,
 }
 
 /// A present, non-empty string field: the merge treats anything else as
@@ -180,6 +363,9 @@ impl From<&toml::Table> for RawRecord {
         RawRecord {
             protocol: field(table, "protocol"),
             base_url: field(table, "base_url"),
+            wire_api: field(table, "wire_api"),
+            anthropic: endpoint_table(table, "anthropic"),
+            openai: endpoint_table(table, "openai"),
             api_key_env: field(table, "api_key_env"),
             api_key_file: field(table, "api_key_file"),
             haiku_model: field(table, "haiku_model"),
@@ -187,6 +373,7 @@ impl From<&toml::Table> for RawRecord {
                 .get("tier_models")
                 .and_then(toml::Value::as_table)
                 .cloned(),
+            decl: ServerDecl::from_table(table),
         }
     }
 }
@@ -198,10 +385,18 @@ impl RawRecord {
         RawRecord {
             protocol: config.protocol.or(self.protocol),
             base_url: config.base_url.or(self.base_url),
+            wire_api: config.wire_api.or(self.wire_api),
+            anthropic: config.anthropic.or(self.anthropic),
+            openai: config.openai.or(self.openai),
             api_key_env: config.api_key_env.or(self.api_key_env),
             api_key_file: config.api_key_file.or(self.api_key_file),
             haiku_model: config.haiku_model.or(self.haiku_model),
             tier_models: config.tier_models.or(self.tier_models),
+            decl: if config.decl == ServerDecl::default() {
+                self.decl
+            } else {
+                config.decl
+            },
         }
     }
 
@@ -228,9 +423,13 @@ impl RawRecord {
         ProviderRecord {
             protocol: Protocol::parse(self.protocol.as_deref()),
             base_url: self.base_url,
+            wire_api: self.wire_api,
+            anthropic: self.anthropic,
+            openai: self.openai,
             api_key_env: self.api_key_env,
             api_key_file: self.api_key_file,
             tier_models: tiers,
+            decl: self.decl,
         }
     }
 }
@@ -404,12 +603,23 @@ pub fn block_from_json(value: &serde_json::Value) -> Option<toml::Table> {
 /// fields the config leaves absent.
 pub fn record_table(cwd: &Path, name: &str) -> Option<toml::Table> {
     let record = provider_record(cwd, name)?;
+    // A server declaring endpoint tables has no flat pair, and the footnote
+    // harness reads the flat shape: the anthropic table (its default wire)
+    // fills it, then the openai table.
+    let (protocol, base_url) = match record.base_url.clone() {
+        Some(url) => (record.protocol.as_str().to_string(), Some(url)),
+        None => match (
+            record.endpoint_for("anthropic"),
+            record.endpoint_for("openai"),
+        ) {
+            (Some(ep), _) => ("anthropic".to_string(), Some(ep.base_url)),
+            (None, Some(ep)) => ("openai".to_string(), Some(ep.base_url)),
+            (None, None) => (record.protocol.as_str().to_string(), None),
+        },
+    };
     let mut table = toml::Table::new();
-    table.insert(
-        "protocol".into(),
-        toml::Value::String(record.protocol.as_str().to_string()),
-    );
-    if let Some(v) = record.base_url {
+    table.insert("protocol".into(), toml::Value::String(protocol));
+    if let Some(v) = base_url {
         table.insert("base_url".into(), toml::Value::String(v));
     }
     if let Some(v) = record.api_key_env {
@@ -453,7 +663,7 @@ pub fn resolve_key_with(
 /// stripped; empty when there is none. A bare authority like
 /// `api.anthropic.com/v1` carries no scheme, and urlsplit reads the whole
 /// thing as a path, so give it one first (the Python twin's move).
-fn base_url_host(base_url: &str) -> String {
+pub(crate) fn base_url_host(base_url: &str) -> String {
     let base = base_url.trim();
     if base.is_empty() {
         return String::new();
@@ -549,6 +759,50 @@ fn model_pin_env(model: &str) -> BTreeMap<String, String> {
     env
 }
 
+/// The zai lane bills every call by the tokens it re-reads, so a worker
+/// compacts at 150K: a 200K window times a 75 percent trigger. A worker
+/// starts near 106K tokens, so a lower trigger would compact every turn. The
+/// 800000 backstop `model_pin_env` gives a `[1m]` model is far past 150K.
+/// This pair replaces it, and `model_routing.extra_env` still overrides both.
+fn zai_compact_env() -> [(String, String); 2] {
+    [
+        (
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            "200000".to_string(),
+        ),
+        (
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+            "75".to_string(),
+        ),
+    ]
+}
+
+/// A local endpoint (loopback, RFC 1918 or `.local`) serves a model with a
+/// smaller effective window and slower prefill than a hosted lane, so its
+/// worker compacts at 130K: a 200K window times a 65 percent trigger, under
+/// the zai lane's 150K. `model_routing.extra_env` still overrides both.
+fn local_compact_env() -> [(String, String); 2] {
+    [
+        (
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            "200000".to_string(),
+        ),
+        (
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
+            "65".to_string(),
+        ),
+    ]
+}
+
+pub(crate) fn is_local_host(host: &str) -> bool {
+    let octets: Option<Vec<u8>> = host.split('.').map(|o| o.parse().ok()).collect();
+    let private_v4 = matches!(
+        octets.as_deref(),
+        Some([10 | 127, _, _, _] | [192, 168, _, _] | [172, 16..=31, _, _])
+    );
+    private_v4 || host == "localhost" || host.ends_with(".local")
+}
+
 /// [`claude_route`] with a caller-pinned routing block. When a Python caller
 /// holds settings a repository settings file owns (`dispatch` hands the
 /// account repository's `model_routing` over), the block rides the payload
@@ -595,21 +849,26 @@ pub fn claude_route_with(
             }
         }
     };
-    if record.protocol.as_str() != "anthropic" {
-        return ClaudeRoute::Skipped {
-            notices: vec![format!(
-                "model-routing: provider '{provider}' uses the '{}' protocol, which a claude worker cannot use; {fallback}",
-                record.protocol.as_str()
-            )],
+    let Some(endpoint) = record.endpoint_for("anthropic") else {
+        let spoken = if record.openai.is_some() {
+            "openai"
+        } else {
+            record.protocol.as_str()
         };
-    }
-    let Some(base_url) = record.base_url else {
+        if spoken != "anthropic" {
+            return ClaudeRoute::Skipped {
+                notices: vec![format!(
+                    "model-routing: provider '{provider}' uses the '{spoken}' protocol, which a claude worker cannot use; {fallback}"
+                )],
+            };
+        }
         return ClaudeRoute::Skipped {
             notices: vec![format!(
                 "model-routing: provider '{provider}' has no base_url; {fallback}"
             )],
         };
     };
+    let base_url = endpoint.base_url;
     let key = resolve_key_with(
         env_get,
         record.api_key_env.as_deref().unwrap_or_default(),
@@ -635,7 +894,22 @@ pub fn claude_route_with(
             )],
         };
     }
-    let mut env = model_pin_env(model);
+    let declared = record.decl.models.get(model);
+    let pinned = declared
+        .and_then(|d| d.names.anthropic.as_deref())
+        .unwrap_or(model);
+    let mut env = model_pin_env(pinned);
+    let declared_window = declared.map(ModelDecl::compact_env).unwrap_or_default();
+    if provider.eq_ignore_ascii_case("zai") {
+        env.extend(zai_compact_env());
+    } else if !declared_window.is_empty() {
+        env.extend(declared_window);
+    } else if is_local_host(&base_url_host(&base_url)) {
+        env.extend(local_compact_env());
+    }
+    if declared.is_some_and(|d| d.thinking == Some(false)) {
+        env.insert("MAX_THINKING_TOKENS".to_string(), "0".to_string());
+    }
     env.insert("ANTHROPIC_BASE_URL".to_string(), base_url.clone());
     env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), key);
     for (alias, tier_model) in &record.tier_models {

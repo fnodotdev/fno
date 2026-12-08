@@ -208,12 +208,16 @@ fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
 /// A fake gh for the cancel read: failing row 201 - the ci-required
 /// aggregate when `ci_only`, node-closure otherwise - one live
 /// rust-ci run, and the labels answer the parameter picks.
-/// `extra_fail` adds a real failing row beside the aggregate red.
+/// `extra_fail` adds a real failing row beside the aggregate red. `quirk`
+/// `"lag"` keys the aggregate by its job name and drops its run from the
+/// runs listing (the listing trails the check-runs one); `"coverage"` adds a
+/// failing review-coverage status.
 fn hold_gate_stub(
     dir: &std::path::Path,
     labels: &str,
     ci_only: bool,
     extra_fail: bool,
+    quirk: Option<&str>,
 ) -> std::path::PathBuf {
     let (extra_checks, extra_runs) = if extra_fail {
         (
@@ -223,7 +227,10 @@ fn hold_gate_stub(
     } else {
         ("", "")
     };
-    let (row_name, row_path) = if ci_only {
+    let lag = quirk == Some("lag");
+    let (row_name, row_path) = if lag {
+        ("ci-required", ".github/workflows/ci-required.yml")
+    } else if ci_only {
         (
             "wait for every run at the head",
             ".github/workflows/ci-required.yml",
@@ -242,11 +249,11 @@ for a in "$@"; do case "$a" in
   *head_sha=*)
     echo '{"total_count":2,"workflow_runs":[
       @EXTRA_RUNS@
-      {"id":301,"name":"@ROW_NAME@","status":"completed","conclusion":"failure","created_at":"2026-11-01T03:00:00Z","run_started_at":"2026-11-01T03:00:00Z","check_suite_id":11,"path":"@ROW_PATH@"},
+      @RUN_301@
       {"id":302,"name":"rust-ci","status":"in_progress","conclusion":null,"created_at":"2026-11-01T03:06:00Z","run_started_at":"2026-11-01T03:06:00Z","check_suite_id":12,"path":".github/workflows/rust-ci.yml"}]}'
     exit 0 ;;
   *commits/*/status*)
-    echo '{"statuses":[]}'
+    echo '{"statuses":[@STATUSES@]}'
     exit 0 ;;
   *issues/*/labels*)
     echo '@LABELS@'
@@ -261,7 +268,23 @@ exit 1
         .replace("@EXTRA_RUNS@", extra_runs)
         .replace("@ROW_NAME@", row_name)
         .replace("@ROW_PATH@", row_path)
-        .replace("@LABELS@", labels);
+        .replace("@LABELS@", labels)
+        .replace(
+            "@STATUSES@",
+            if quirk == Some("coverage") {
+                r#"{"context":"fno/review-coverage","state":"failure","created_at":"2026-11-01T03:05:00Z","updated_at":"2026-11-01T03:05:00Z"}"#
+            } else {
+                ""
+            },
+        );
+    let run_301 = if lag {
+        String::new()
+    } else {
+        r#"{"id":301,"name":"@ROW_NAME@","status":"completed","conclusion":"failure","created_at":"2026-11-01T03:00:00Z","run_started_at":"2026-11-01T03:00:00Z","check_suite_id":11,"path":"@ROW_PATH@"},"#
+            .replace("@ROW_NAME@", row_name)
+            .replace("@ROW_PATH@", row_path)
+    };
+    let script = script.replace("@RUN_301@", &run_301);
     crate::write_exec_stub(dir, "gh", &script)
 }
 
@@ -288,16 +311,40 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     // Withhold: the only failed row is the aggregate and the pr-hold
     // label is live. No cancel POST, no journal row.
     let dir = tempfile::tempdir().unwrap();
-    let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, false);
+    let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, false, None);
     let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
     assert!(lines.is_none(), "{lines:?}");
     assert!(!journal.exists(), "the hold-only red wrote no cancel row");
+    // The same hold when the runs listing lags the check-runs one: the
+    // aggregate's row has no workflow file, only its job name.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(
+        dir.path(),
+        r#"[{"name":"pr-hold"}]"#,
+        true,
+        false,
+        Some("lag"),
+    );
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    assert!(lines.is_none(), "{lines:?}");
+    // The same hold beside a failing review-coverage status: a gate, not CI.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(
+        dir.path(),
+        r#"[{"name":"pr-hold"}]"#,
+        true,
+        false,
+        Some("coverage"),
+    );
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    assert!(lines.is_none(), "{lines:?}");
+    assert!(!journal.exists(), "neither shape wrote a cancel row");
     // Journal: a plain red (a real failing row, no label) cancels and
     // the row names its cause. The store lands the row: read it back
     // through the sanctioned reader instead of the flat file the store
     // replaces.
     let dir = tempfile::tempdir().unwrap();
-    let gh = hold_gate_stub(dir.path(), "[]", false, false);
+    let gh = hold_gate_stub(dir.path(), "[]", false, false, None);
     let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
@@ -333,7 +380,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
 
     // Admit, label absent: the aggregate red with no label cancels.
     let dir = tempfile::tempdir().unwrap();
-    let gh = hold_gate_stub(dir.path(), "[]", true, false);
+    let gh = hold_gate_stub(dir.path(), "[]", true, false, None);
     let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
@@ -343,7 +390,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     // Admit, real row beside the hold: a node-closure failure beside
     // the aggregate red cancels even with the label live.
     let dir = tempfile::tempdir().unwrap();
-    let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, true);
+    let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, true, None);
     let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
@@ -371,4 +418,76 @@ fn a_bare_wait_in_a_checkout_with_no_pr_refuses_instead_of_polling_pr_zero() {
     assert!(stdout.is_empty());
     assert!(stderr.contains("fno do pr wait <number>"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_slot_wait_wakes_on_the_release_and_never_reads_unreadable_as_free() {
+    let t = Cell::new(0.0);
+    let reads = Cell::new(0);
+    let (code, _out, err) = wait_slot(
+        7,
+        900.0,
+        10.0,
+        || {
+            reads.set(reads.get() + 1);
+            // Busy for the first three reads, freed mid-wait.
+            Some(reads.get() <= 3)
+        },
+        |s| t.set(t.get() + s),
+        || t.get(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(t.get(), 30.0, "woke on the release, far inside the bound");
+    assert!(err.contains("merge slot is free for PR 7"), "{err}");
+
+    // An unreadable slot is no-answer, never free.
+    let t = Cell::new(0.0);
+    let (code, _out, err) = wait_slot(7, 30.0, 10.0, || None, |s| t.set(t.get() + s), || t.get());
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("stayed busy"), "{err}");
+}
+
+struct PullBody(&'static str);
+
+impl GhProbe for PullBody {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> crate::gate::pr_status_facts::GhReply {
+        Ok((true, self.0.to_string(), String::new()))
+    }
+}
+
+#[test]
+fn the_review_wait_refuses_a_conflicting_open_pr_before_it_sleeps() {
+    let cwd = Path::new(".");
+    let dirty = r#"{"state":"open","mergeable_state":"dirty","head":{"sha":"abcdef1234567890"}}"#;
+    assert_eq!(
+        conflicting_open_head(&PullBody(dirty), cwd, "o/r", 9).as_deref(),
+        Some("abcdef12")
+    );
+    let receipt = conflict_receipt(9, "abcdef12");
+    assert!(receipt.contains("is CONFLICTING at abcdef12"), "{receipt}");
+    for clean in [
+        r#"{"state":"open","mergeable_state":"clean","head":{"sha":"abcdef1234"}}"#,
+        r#"{"state":"open","mergeable_state":"unknown","head":{"sha":"abcdef1234"}}"#,
+        r#"{"state":"closed","mergeable_state":"dirty","head":{"sha":"abcdef1234"}}"#,
+        "not json",
+    ] {
+        assert_eq!(
+            conflicting_open_head(&PullBody(clean), cwd, "o/r", 9),
+            None,
+            "{clean}"
+        );
+    }
+}
+
+#[test]
+fn a_red_spares_the_run_hosting_the_bell_shots_job() {
+    let row = |name: &str, run: u64| {
+        json!({"name": name, "bucket": "pending",
+               "link": format!("https://github.com/o/r/actions/runs/{run}/job/1")})
+    };
+    let shots = row("bell panel snapshot shots", 301);
+    let lint = row("lint", 301);
+    let other = row("hook latency", 302);
+    assert_eq!(cancellable_runs(&[&shots, &lint, &other]), vec![302]);
+    assert_eq!(cancellable_runs(&[&lint, &other]), vec![301, 302]);
 }

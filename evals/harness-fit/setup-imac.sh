@@ -155,6 +155,38 @@ else
   run cp "$HERE/run/footnote_agent.py" "$WS/footnote_agent.py"
 fi
 
+echo "== fno for the orchestrator-effect containers (linux/amd64, Amendment 17)"
+# The published release tarball at a pinned tag, checked against its sha256 asset,
+# and the plugin tree from the same tag. fno_target_agent.py uploads both.
+FNO_TAG="${FNO_TAG:-v0.0.18}"
+FNO_BINS="$WS/bin/linux-amd64-fno"
+FNO_PLUGIN="$WS/fno-plugin.tar.gz"
+if [ "$CHECK" = 1 ]; then
+  if [ -x "$FNO_BINS/fno" ] && [ -x "$FNO_BINS/fno-agent" ]; then ok "linux/amd64 fno $(cat "$FNO_BINS/tag" 2>/dev/null)"; else bad "linux/amd64 fno missing at $FNO_BINS"; fi
+  if [ -f "$FNO_PLUGIN" ]; then ok "fno plugin tree at $FNO_PLUGIN"; else bad "fno plugin tree missing at $FNO_PLUGIN"; fi
+  if [ -f "$WS/fno_target_agent.py" ]; then ok "fno_target_agent.py in the workspace"; else bad "fno_target_agent.py missing in $WS"; fi
+else
+  url="https://github.com/fnodotdev/fno/releases/download/$FNO_TAG/fno-agent-linux-x64.tar.gz"
+  tmp="$(mktemp -d)"
+  curl -fsSL -o "$tmp/fno.tar.gz" "$url"
+  curl -fsSL -o "$tmp/fno.tar.gz.sha256" "$url.sha256"
+  want="$(awk '{print $1}' "$tmp/fno.tar.gz.sha256")"
+  got="$(shasum -a 256 "$tmp/fno.tar.gz" | awk '{print $1}')"
+  if [ "$want" = "$got" ]; then
+    rm -rf "$FNO_BINS" && mkdir -p "$FNO_BINS"
+    tar -xzf "$tmp/fno.tar.gz" -C "$FNO_BINS"
+    printf '%s\n' "$FNO_TAG" > "$FNO_BINS/tag"
+    ok "linux/amd64 fno $FNO_TAG (sha256 $got)"
+  else
+    bad "fno $FNO_TAG tarball sha256 $got does not match the published $want"
+  fi
+  rm -rf "$tmp"
+  git -C "$REPO" fetch --quiet origin "refs/tags/$FNO_TAG:refs/tags/$FNO_TAG"
+  git -C "$REPO" archive --format=tar.gz -o "$FNO_PLUGIN" "$FNO_TAG"
+  ok "fno plugin tree from $FNO_TAG at $FNO_PLUGIN"
+  run cp "$HERE/run/fno_target_agent.py" "$WS/fno_target_agent.py"
+fi
+
 echo
 if [ "$fail" = 0 ]; then
   echo "Ready. Start both runs:  bash $REPO/evals/harness-fit/run/start.sh"

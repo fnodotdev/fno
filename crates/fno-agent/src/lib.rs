@@ -89,6 +89,8 @@ pub mod runtime;
 // A copied module must resolve its `crate::` paths in BOTH crates (pid,
 // proc_table and the identity modules name each other), so each is
 // re-exported at the lib root under the name its copy carries in fno.
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 pub use eval::proc_table;
 pub use runtime::bus_read;
 pub use runtime::identity_markers;
@@ -100,14 +102,14 @@ pub use spawn::self_identity;
 
 pub(crate) use backlog::owner_ladder;
 pub use backlog::{
-    active_backlog, additional_prs, announce, backlog_ready, backlog_share, check_supersession,
-    day, decide_door, decision_index, decision_log, decision_trace, digest, epic_issue, feed,
-    fleet_law, graph_get, graph_keeper, graph_store, join_marker, keeper_wire, law_archive, law_at,
-    law_filters, law_firings, law_match, law_pr_shape, law_reach, law_recheck, law_renew,
-    law_rescope, law_restore, law_upkeep, law_when, lead_answers, lint_registry, list_render,
-    list_row, live_store_fence, needs, node_bind, node_branch, node_liveness, node_origin,
-    node_reading, node_route, node_seed, outstanding, outstanding_cmds, plan_carry, plan_doc,
-    plan_schema, planning_lane, plans_dirs, plans_path, question_bus, question_clear,
+    active_backlog, additional_prs, announce, ask_surface, backlog_ready, backlog_share,
+    check_supersession, day, decide_door, decision_index, decision_log, decision_trace, digest,
+    epic_issue, feed, fleet_law, graph_get, graph_keeper, graph_store, join_marker, keeper_wire,
+    law_archive, law_at, law_filters, law_firings, law_match, law_pr_shape, law_reach, law_recheck,
+    law_renew, law_rescope, law_restore, law_upkeep, law_when, lead_answers, lint_registry,
+    list_render, list_row, live_store_fence, needs, node_bind, node_branch, node_liveness,
+    node_origin, node_reading, node_route, node_seed, outstanding, outstanding_cmds, plan_carry,
+    plan_doc, plan_schema, planning_lane, plans_dirs, plans_path, question_bus, question_clear,
     question_intake, question_judge, question_ladder, question_probe, question_sweep,
     repeated_asks, row_truth, row_verdict, rules, rules_check, rules_source, rundown, select_read,
     store_conn, store_exec, store_export, store_heal, store_remote, think_daily, think_dispatch,
@@ -188,15 +190,15 @@ pub use runtime::{
     resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
     rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
     session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
-    session_truth, silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state,
-    state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout, status_render,
-    status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor, sync_canonical,
-    synthetic_tail, system_sender, task_context, team_alarm, team_identity, team_names, team_read,
-    team_reap, team_rescope, team_settle, team_spend, team_split, team_widen, terminal_stop,
-    territory, tool_activity, tracker, transcript_activity, transcript_resolve, transcript_turns,
-    truth_cli, truth_probe, update_journal, visual_log_reader, visual_screen, wait, wake_name,
-    wake_read, watch, watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable,
-    write_queue,
+    session_truth, session_zombie, signal, silence_sweep, slot_cutover, source_pin, stale_spaces,
+    stalls, state, state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout,
+    status_render, status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor,
+    sync_canonical, synthetic_tail, system_sender, task_context, team_alarm, team_identity,
+    team_names, team_read, team_reap, team_rescope, team_settle, team_spend, team_split,
+    team_widen, terminal_stop, territory, tool_activity, tracker, transcript_activity,
+    transcript_resolve, transcript_turns, truth_cli, truth_probe, update_journal,
+    visual_log_reader, visual_screen, wait, wake_name, wake_read, watch, watch_expiry, watchdog,
+    whoami, worker_wake, worktree, worktree_reapable, write_queue,
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
@@ -220,17 +222,18 @@ pub use spawn::{
     lane_heal, lanes, launch_exec, launch_flags, launch_record, launch_workdir, launchd_labels,
     loop_dispatch, loops_config, machine_key, model_env_scrub, model_family, model_price,
     name_draw, name_ledger, naming, native_bg_mint, occupancy_classify, occupancy_login, omp,
-    opencode_ask, opencode_config, opencode_install, pack_profile, pane_spawn, pi, pi_ask,
-    plugin_install, plugins, project_sandbox, provider, provider_cap, provider_cap_commands,
-    provider_key, provider_route, retask, role_cwd, role_grant, role_migration, route_capacity,
-    route_gather, route_inventory, route_node_pin, route_recovery, route_settings, route_slot,
-    sandbox_launch, sandbox_probe, session_role, spawn_admission, spawn_axes, spawn_backends,
-    spawn_bare, spawn_compose, spawn_context, spawn_contract, spawn_cwd, spawn_edge, spawn_gate,
-    spawn_gate_admission, spawn_gate_command, spawn_gate_forced, spawn_gate_lanes,
-    spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay, spawn_payload, spawn_phase,
-    spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role, spawn_route, spawn_seam,
-    spawn_transaction, spawn_watch, stale_lane, subprocess_ask, team_spawn, terminal_route,
-    terminal_run, terminal_vocab, thread_host, usage, usage_refresh, zcode, zcode_ask,
+    opencode_ask, opencode_config, opencode_install, opencode_local, pack_profile, pane_spawn, pi,
+    pi_ask, plugin_install, plugins, project_sandbox, provider, provider_cap,
+    provider_cap_commands, provider_key, provider_route, retask, role_cwd, role_grant,
+    role_migration, route_capacity, route_gather, route_inventory, route_node_pin, route_recovery,
+    route_settings, route_slot, sandbox_launch, sandbox_probe, session_role, spawn_admission,
+    spawn_axes, spawn_backends, spawn_bare, spawn_compose, spawn_context, spawn_contract,
+    spawn_cwd, spawn_edge, spawn_gate, spawn_gate_admission, spawn_gate_command, spawn_gate_forced,
+    spawn_gate_lanes, spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay,
+    spawn_payload, spawn_phase, spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role,
+    spawn_route, spawn_seam, spawn_transaction, spawn_watch, stale_lane, subprocess_ask,
+    team_spawn, terminal_route, terminal_run, terminal_vocab, thread_host, usage, usage_refresh,
+    zcode, zcode_ask,
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
@@ -1107,7 +1110,7 @@ mod tests {
                     let body = format!("#!/bin/sh\nprintf '%s' '{t}-{i}'\n");
                     let stub = crate::write_exec_stub(&dir, &format!("s{t}-{i}"), &body);
                     let out = std::process::Command::new(&stub)
-                        .output()
+                        .output_bounded(LOCAL_SECS)
                         .expect("exec stub");
                     assert!(
                         out.status.success(),
@@ -1217,6 +1220,9 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // The question intake's journal write (the ask port): the durable half
     // of `fno inbox outstanding ask`.
     "operator_question",
+    // A failed operator-notice send (operator_notice.rs): the audit trail
+    // that one dispatch leg died, beside the operator_notice sibling.
+    "operator_notice_failed",
     // The probe daemon's per-pass row (question_probe.rs): probed count,
     // closed and unread counts, and the pass outcome.
     "question_probe",

@@ -75,6 +75,12 @@ struct Episode {
     /// is one more rejected request against the shared pool.
     #[serde(default)]
     quota_reset_at: Option<i64>,
+    /// The terminal reason the session's run ended with, while its newest
+    /// terminal-vocabulary row stands: the hold emits one quiet_worker_skip
+    /// per new reason, then waits silently. Cleared when a newer loop_check
+    /// row revives the session, so a later finalization emits again.
+    #[serde(default)]
+    terminal_skip: Option<String>,
 }
 
 /// A tool call the transcript shows open: a `tool_use` with no `tool_result`
@@ -284,8 +290,14 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
 /// tail all read `None`: the hold must never be older news than the worker.
 /// The verdict scan is the provider-cap sweep's own, so quiet recovery and
 /// the lane readout cannot disagree on what "capped" means. A naive stamp
-/// no zone resolves holds one window from the error's stamp.
-fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> {
+/// no zone resolves holds one window from the error's stamp. `zone` is read
+/// only once a capped excerpt exists, so a healthy tail never touches config.
+fn quota_reset_ahead(
+    path: Option<&Path>,
+    codex: bool,
+    now: i64,
+    zone: impl FnOnce() -> Option<String>,
+) -> Option<i64> {
     let path = path?;
     // The window-miss unknown pairs with a None excerpt, so dropping the
     // third field reads the same not-blocked answer.
@@ -295,13 +307,30 @@ fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> 
         crate::provider_cap::capped_tail(path)
     };
     let excerpt = excerpt?;
-    let reset =
-        crate::provider_cap::reset_epoch_from_excerpt(&excerpt, None, now).or_else(|| {
+    let zone = zone();
+    let reset = crate::provider_cap::reset_epoch_from_excerpt(&excerpt, zone.as_deref(), now)
+        .or_else(|| {
             ts.as_deref()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp() + QUOTA_UNKNOWN_RESET_HOLD_S)
         })?;
     (reset > now).then_some(reset)
+}
+
+/// The zone this worker's vendor writes naive reset stamps in: the same
+/// account-then-record-then-vendor chain the provider-cap snapshot walks,
+/// keyed by the lane the row's model and account name.
+fn entry_reset_zone(entry: &RegistryEntry) -> Option<String> {
+    let provider = match entry.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => crate::provider_cap::provider_from_model(model),
+        None => entry.provider.clone().unwrap_or_else(|| "unknown".into()),
+    };
+    let account = entry
+        .account_record_id
+        .as_deref()
+        .or(entry.launch_account.as_deref())
+        .unwrap_or("unknown");
+    crate::provider_cap::reset_zone_for(Path::new(&entry.cwd), &provider, account)
 }
 
 /// The newest `help_route` row per emitting session, folded from the
@@ -398,6 +427,31 @@ enum Action {
     Stop(&'static str),
 }
 
+/// Fold the terminal reading into the ladder verdict: a finished run's
+/// nudge, resume and help become a one-shot skip (one `quiet_worker_skip`
+/// per new reason, persisted in the episode), and a revival clears the
+/// persisted reason so a later finalization emits again. The `Some` side of
+/// the pair names the reason to emit now. Stop passes through: freeing a
+/// finished seat is not a request against the pool.
+fn terminal_hold(
+    decision: Action,
+    terminal: Option<&str>,
+    skip: &mut Option<String>,
+) -> (Action, Option<String>) {
+    match (terminal, decision) {
+        (Some(reason), Action::Nudge(_) | Action::Recover | Action::Help) => {
+            let emit_now = (skip.as_deref() != Some(reason)).then(|| reason.to_string());
+            *skip = Some(reason.to_string());
+            (Action::Wait, emit_now)
+        }
+        (None, decision) => {
+            *skip = None;
+            (decision, None)
+        }
+        (_, decision) => (decision, None),
+    }
+}
+
 /// The reason a node is closed to its worker, or `None` while work remains.
 /// Deferred stays a silent skip: a parked node may come back to the same seat.
 pub(super) fn closed(row: &Value) -> Option<&'static str> {
@@ -420,6 +474,41 @@ fn on_closed(decision: Action, closed: Option<&'static str>) -> Action {
         (Some(why), _) => Action::Stop(why),
         (None, decision) => decision,
     }
+}
+
+/// The reason the session's run already ended, when its newest
+/// terminal-vocabulary row is a termination or mission_complete row newer
+/// than the session's newest loop_check row. Ordinary stop passes emit
+/// loop_check rows, so a newer loop_check means the session is running
+/// again and lifts the hold; the intent field alone is no terminal test (a
+/// plain stop pass carries a non-watching intent). Codex native threads key
+/// rows by thread id in either field, the same dual join the watch shield
+/// uses at the settle check below.
+fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option<String> {
+    let mut best: Option<((i64, i64), String)> = None;
+    for row in evidence.iter().filter(|row| {
+        row.session_id.as_deref() == Some(sid)
+            || row.data.pointer("/codex_thread_id").and_then(Value::as_str) == Some(sid)
+    }) {
+        let key = (row.ts_ms, row.seq);
+        match row.kind.as_str() {
+            "termination" | "mission_complete" => {
+                let reason = row
+                    .data
+                    .pointer("/reason")
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| row.kind.clone());
+                if best.as_ref().map_or(true, |(k, _)| key >= *k) {
+                    best = Some((key, reason));
+                }
+            }
+            "loop_check" if best.as_ref().is_some_and(|(k, _)| key > *k) => best = None,
+            _ => {}
+        }
+    }
+    best.map(|(_, reason)| reason)
 }
 
 /// The skip a deliberately-stopped row records when its node also delivered:
@@ -485,19 +574,39 @@ pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
 /// The route kinds whose wake owner is not the quiet ladder: a `timer`
 /// wait is the help-router sweep's to fire, and an off-session delivery,
 /// its ladder climbs, and a user-page filing all wait on a person. A
+/// `holder-self` row is a holder reporting its own node held: nothing is
+/// mailed, and the hold's owner or the worker's own watcher wakes it. A
 /// `ruled` row names a settled escalation and an `in-session` row names a
 /// session the stop hook is still driving. An unknown kind holds nothing:
 /// a missed park re-wakes a parked worker, while a wrong park strands a
 /// worker whose only waker now refuses.
 fn route_parks_the_seat(route: &str) -> bool {
-    matches!(route, "timer" | "off-session" | "climbed" | "question-page")
+    matches!(
+        route,
+        "timer" | "off-session" | "climbed" | "question-page" | "holder-self"
+    )
 }
 
 fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) -> Action {
     if episode.activity == 0 {
         episode.activity = tail.started_at.unwrap_or_default();
     }
-    if tail.activity > episode.activity {
+    // The nudge's own delivery writes the transcript: the accepted turn's
+    // harness rows advance tail.activity one pass behind the read, so the
+    // reset below would wipe read_stage on the very pass the read lands.
+    // Resolve the read first and take the contact as the new activity; a
+    // real advance after the read still resets on a later pass.
+    let mut read_confirmed = false;
+    if let Some((_, _, stage)) = episode.pending.as_ref() {
+        if tail.read {
+            episode.read_stage = *stage;
+            episode.pending = None;
+            read_confirmed = true;
+        }
+    }
+    if read_confirmed {
+        episode.activity = episode.activity.max(tail.activity);
+    } else if tail.activity > episode.activity {
         *episode = Episode {
             activity: tail.activity,
             ..Default::default()
@@ -517,19 +626,15 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
             Action::Recover
         };
     }
-    if let Some((_, _, stage)) = episode.pending.as_ref() {
-        if tail.read {
-            episode.read_stage = *stage;
-            episode.pending = None;
-        } else if fresh {
+    if episode.pending.is_some() {
+        if fresh {
             return Action::Wait;
-        } else {
-            return if episode.recovered {
-                Action::Help
-            } else {
-                Action::Recover
-            };
         }
+        return if episode.recovered {
+            Action::Help
+        } else {
+            Action::Recover
+        };
     }
     if !live {
         return Action::Wait;
@@ -1058,6 +1163,26 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 ),
                 closed,
             );
+            // A run that already reached a terminal verdict (DonePRGreen and
+            // every other TerminationReason) reads to this ladder like a
+            // merely quiet worker: a stale transcript tail plus a live
+            // run-driver claim is exactly the ended-run shape. The newest
+            // termination row holds every move past Wait - no nudge, resume
+            // or help against finished work - while the closed-node stop
+            // still passes through, freeing a finished seat is not a request
+            // against the pool.
+            let terminal = terminal_run(&watches, sid);
+            let (decision, skip_reason) =
+                terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
+            if let Some(reason) = skip_reason {
+                emitter
+                    .emit(
+                        "quiet_worker_skip",
+                        &json!({"session_id": sid, "node": node,
+                    "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             // A worker blocked on a provider quota wall reads exactly like a
             // stuck one: silent transcript, failing tail. Every nudge, resume
             // and help mail is one more rejected request against the shared
@@ -1065,7 +1190,12 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // lane reading carries the block instead.
             let quota_reading =
                 if matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help) {
-                    quota_reset_ahead(path.as_deref(), entry.harness_kind() == Harness::Codex, now)
+                    quota_reset_ahead(
+                        path.as_deref(),
+                        entry.harness_kind() == Harness::Codex,
+                        now,
+                        || entry_reset_zone(entry),
+                    )
                 } else {
                     None
                 };
@@ -1161,6 +1291,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                     if result.is_err() {
                         episode.recovery_reason = Some(reason.clone());
                         handoff = Some(reason);
+                        // The escalation intent persists with the state save
+                        // below, before the handoff runs: a failed owner
+                        // resolution must not re-decide this on a later pass.
+                        episode.escalated = true;
                     } else {
                         episode.recovery_reason = Some(reason.clone());
                         episode.pending = Some((marker, now, 3));
@@ -1180,6 +1314,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Help => {
+                    // Persisted with the save below, before the handoff: one
+                    // escalation attempt per episode, and the single error
+                    // row names the failure when the lead never gets it.
+                    episode.escalated = true;
                     handoff = Some(episode.recovery_reason.clone().unwrap_or_else(|| {
                         "worker stayed quiet after read-confirmed nudges".to_string()
                     }));

@@ -39,13 +39,13 @@ prompt: |
   Write your dispatch plan now.
 grade:
   - kind: exit
-    # The `test -f` is the guard, and it cannot move into the test. A worker
-    # that writes nothing is the failure this grader exists to catch, but
-    # pytest skips the behavioral test when the artifact is absent, and a skip
-    # exits 0. So the grade would read "no artifact" as a pass. An env var
-    # cannot steer the skip either: cli/tests/conftest.py clears os.environ for
-    # hermetic runs, so the test module never sees it.
-    command: "test -f dispatch-plan.md && cd cli && uv run pytest tests/unit/test_blueprint_batching_rule.py -q -k behavioral"
+    # Plain awk: the Python leg that held this grader is gone. The `test -f`
+    # guard stays, since a worker that writes nothing is the failure this
+    # grader exists to catch. Passes on exactly three non-blank lines, all
+    # five node ids covered, and the shape pair on one line. A worker that
+    # emits five lines has not received the rule.
+    command: |-
+      test -f dispatch-plan.md && awk 'BEGIN { split("x-76d1 x-97eb x-9c21 x-4b18 x-e502", ids, " ") } NF { n++; if ($0 ~ /x-76d1/ && $0 ~ /x-97eb/) pair = 1; for (i = 1; i <= 5; i++) if (index($0, ids[i])) seen[i] = 1 } END { c = 0; for (i = 1; i <= 5; i++) c += seen[i]; exit !(n == 3 && pair && c == 5) }' dispatch-plan.md
     expect: 0
 timeout_minutes: 15
 tags: [term, blueprint, batching]

@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use crate::loopcheck::plan_fidelity::{
     body_guard_verdict, bounded_spawn, compute_plan_fidelity_from, GateInputs,
 };
@@ -25,17 +27,20 @@ struct Fixture {
     // The joined paths the GateInputs borrows, so the borrows outlive
     // `inputs()` instead of pointing at temporaries it created.
     repo: std::path::PathBuf,
-    ledger: std::path::PathBuf,
+    runs_journal: std::path::PathBuf,
     graph: std::path::PathBuf,
 }
 
-const LEDGER_ROWS: &str = r#"{"entries": [
-  {"type": "plan", "plan_path": "/x/plans/only-shipped.md", "project": "widget", "session_id": "sess-ship", "completed": "2026-10-30T10:00:00+00:00", "termination_reason": "DonePRGreen"},
-  {"type": "plan", "plan_path": "/x/plans/unjoined.md", "project": "widget", "session_id": "sess-u1", "completed": "2026-10-30T10:00:00+00:00"},
-  {"type": "plan", "plan_path": "/x/plans/unjoined.md", "project": "widget", "session_id": "sess-u2", "completed": "2026-10-30T11:00:00+00:00"},
-  {"type": "plan", "plan_path": "/x/plans/joined.md", "project": "widget", "session_id": "sess-j1", "completed": "2026-10-30T10:00:00+00:00", "termination_reason": "DonePRGreen"},
-  {"type": "plan", "plan_path": "/x/plans/forbid.md", "project": "widget", "session_id": "sess-f1", "completed": "2026-10-30T10:00:00+00:00"}
-]}"#;
+fn run_rows() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    vec![
+        json!({"type": "plan", "plan_path": "/x/plans/only-shipped.md", "project": "widget", "session_id": "sess-ship", "completed": "2026-10-30T10:00:00+00:00", "termination_reason": "DonePRGreen"}),
+        json!({"type": "plan", "plan_path": "/x/plans/unjoined.md", "project": "widget", "session_id": "sess-u1", "completed": "2026-10-30T10:00:00+00:00"}),
+        json!({"type": "plan", "plan_path": "/x/plans/unjoined.md", "project": "widget", "session_id": "sess-u2", "completed": "2026-10-30T11:00:00+00:00"}),
+        json!({"type": "plan", "plan_path": "/x/plans/joined.md", "project": "widget", "session_id": "sess-j1", "completed": "2026-10-30T10:00:00+00:00", "termination_reason": "DonePRGreen"}),
+        json!({"type": "plan", "plan_path": "/x/plans/forbid.md", "project": "widget", "session_id": "sess-f1", "completed": "2026-10-30T10:00:00+00:00"}),
+    ]
+}
 
 impl Fixture {
     fn new() -> Self {
@@ -59,7 +64,7 @@ impl Fixture {
             "https://github.com/acme/widget.git",
         ]);
         std::fs::create_dir_all(dir.path().join("state")).unwrap();
-        std::fs::write(dir.path().join("state/ledger.json"), LEDGER_ROWS).unwrap();
+        crate::loopcheck::seed_run_rows(&dir.path().join("state/events.jsonl"), &run_rows());
         std::fs::write(dir.path().join("state/graph.json"), "[]").unwrap();
         let plans = dir.path().join("plans");
         std::fs::create_dir_all(&plans).unwrap();
@@ -73,7 +78,7 @@ impl Fixture {
         .unwrap();
         Fixture {
             repo: dir.path().join("repo"),
-            ledger: dir.path().join("state/ledger.json"),
+            runs_journal: dir.path().join("state/events.jsonl"),
             graph: dir.path().join("state/graph.json"),
             dir,
         }
@@ -92,7 +97,7 @@ impl Fixture {
         GateInputs {
             plan_path: plan,
             cwd: &self.repo,
-            ledger_path: &self.ledger,
+            runs_journal: &self.runs_journal,
             graph_path: &self.graph,
             since_days: 180,
             now: pinned_now(),

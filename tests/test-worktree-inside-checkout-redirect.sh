@@ -45,7 +45,9 @@ setup_canonical() {
     (
         cd "$base/$name"
         git init -q
-        git -c user.email=t@t -c user.name=t commit --allow-empty -m init -q
+        git config user.name t
+        git config user.email t@t
+        git commit --allow-empty -m init -q
         git branch -m main 2>/dev/null || true
         mkdir -p .fno
     )

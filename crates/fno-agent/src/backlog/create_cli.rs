@@ -5,6 +5,7 @@
 //! (vote, receipt, dedup, birth hook, readback) is non-fatal except the
 //! readback guard.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -277,7 +278,7 @@ pub(crate) fn repo_root(cwd: &Path) -> String {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -626,7 +627,8 @@ pub(crate) fn alias_pool_at(graph: &std::path::Path) -> std::collections::BTreeS
 }
 
 /// Mint a fresh, collision-free node id against the snapshot's ids, the
-/// legacy archive pool, the mint tombstones, every id a plan
+/// legacy archive pool, the mint tombstones (this machine's file only: the
+/// numbered-node rows carry the ids a peer minted), every id a plan
 /// frontmatter names, and every retired alias. The tail never reads as a
 /// node number: a replica's unsynced all-digit hash and the primary's next
 /// number can collide inside the sync window. Must run inside the locked write.
@@ -647,7 +649,7 @@ pub(crate) fn mint_node_id(
     let tombstones = load_id_tombstones();
     let plan_ids = plan_frontmatter_ids();
     let aliases = alias_pool();
-    let numbers = crate::numbers::node_number_texts();
+    let numbers = crate::numbers::numbered_node_pool();
     let minted = mint_node_id_with_prefix(
         existing,
         &[&archive_ids, &tombstones, &plan_ids, &aliases, &numbers],
@@ -748,7 +750,7 @@ pub(crate) fn mint_node_id_prefixed(
     let tombstones = load_id_tombstones();
     let plan_ids = plan_frontmatter_ids();
     let aliases = alias_pool();
-    let numbers = crate::numbers::node_number_texts();
+    let numbers = crate::numbers::numbered_node_pool();
     let minted = mint_node_id_with_prefix(
         existing,
         &[&archive_ids, &tombstones, &plan_ids, &aliases, &numbers],
@@ -795,7 +797,7 @@ fn mint_node_id_with_prefix(
         let candidate = format!("{prefix}{}", &hex_lower(&bytes)[..width]);
         // An all-digit tail reads as a node number (`x-1111`), so a fresh
         // hash with one could collide with a number the primary mints for a
-        // different node before the sync lands. `numbers::node_number_texts`
+        // different node before the sync lands. `numbers::numbered_node_pool`
         // only knows the local cache; the guard removes the class outright.
         let reads_as_number = candidate[prefix.len()..]
             .bytes()
@@ -985,6 +987,14 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
             return;
         }
     };
+    // An unparsable pool loads as empty, and writing that back would replace
+    // every recorded id with this one. Set the damaged bytes aside instead.
+    let unreadable = std::fs::read(&home)
+        .is_ok_and(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).is_err());
+    if unreadable {
+        eprintln!("fno-agent: id-tombstone pool unreadable; kept as .corrupt");
+        std::fs::rename(&home, home.with_extension("json.corrupt")).ok();
+    }
     let mut ids = load_id_tombstones_in(dir);
     let inserted = ids.insert(id.to_string());
     if !inserted {
@@ -1318,12 +1328,10 @@ fn prompt_missing_record_fields(args: &mut AddArgs) {
     }
 }
 
-pub(crate) fn create_node(
-    args: &AddArgs,
-    reuse: &dyn Fn(&[Value]) -> Option<Value>,
-) -> Result<Born, Refusal> {
-    refuse_tracker_owned("add")?;
-    refuse_unrunbooked_user_node(&args.title, args.details.as_deref(), &args.tag)?;
+/// The graph-free flag checks every filing runs, in the order the refusals
+/// have always fired. `idea` runs it before the prior-work read so a refused
+/// filing prints no foreign node id ahead of its error.
+fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal> {
     validate_priority(&args.priority, args.blocks_everything)?;
     if let Some(word) = &args.prefix {
         if !node_ref::valid_prefix_word(word) {
@@ -1335,7 +1343,7 @@ pub(crate) fn create_node(
             ));
         }
     }
-    let (difficulty, difficulty_source) = match &args.difficulty {
+    let difficulty_pair = match &args.difficulty {
         None => ("medium".to_string(), "defaulted"),
         Some(d) => (normalize_difficulty(d)?, "filed"),
     };
@@ -1371,6 +1379,29 @@ pub(crate) fn create_node(
             1,
         ));
     }
+    Ok(difficulty_pair)
+}
+
+/// An explicit `--audience` word that needs no graph or persona file to
+/// refuse: `customer:<persona>` and `ask` defer to the mint.
+fn check_audience_word(args: &AddArgs) -> Result<(), Refusal> {
+    match args.audience.as_deref().map(str::trim) {
+        Some(w) if !w.is_empty() && w != "ask" && !w.starts_with("customer:") => {
+            crate::backlog::audience::parse_audience(Some(w), "fno")
+                .map(|_| ())
+                .map_err(|e| refused(format!("Error: {}", e.0), 1))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn create_node(
+    args: &AddArgs,
+    reuse: &dyn Fn(&[Value]) -> Option<Value>,
+) -> Result<Born, Refusal> {
+    refuse_tracker_owned("add")?;
+    refuse_unrunbooked_user_node(&args.title, args.details.as_deref(), &args.tag)?;
+    let (difficulty, difficulty_source) = check_filing_flags(args)?;
     // The `new` word's domain suggestion (the wheel's suggest_domain): a
     // unique case-insensitive prefix match over the filed domains proposes
     // the full name and refuses until --domain spells it out or
@@ -2933,6 +2964,11 @@ pub fn run_idea(tail: &[String]) -> i32 {
         ParsedIdea::Args(mut a) => {
             prompt_missing_record_fields(&mut a.add);
             if a.wave_of.is_none() {
+                if let Err(r) = check_filing_flags(&a.add).and_then(|_| check_audience_word(&a.add))
+                {
+                    eprintln!("{}", r.message);
+                    return r.exit;
+                }
                 emit_prior_work(&a);
             }
             a

@@ -42,9 +42,11 @@ agent_freeze = false
 # Shared compile cache: while true and sccache is installed, the rustc wrapper compiles through sccache, so a fresh worktree reuses the dependency compiles of other worktrees. The project file settles it over the global one. SCCACHE_DISABLE=1 wins over it.
 sccache = false
 
+[experimental]
+# Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.
+pane_share = false
+
 [paths]
-# One JSONL row per finished session across every repo: run history and cost. Move it to keep history on another disk.
-# ledger_json = <unset>   # optional; no default
 # The bank-run eval journal, one JSONL row per run. Move it when the state disk runs short.
 # evals_history = <unset>   # optional; no default
 # Sidecar discovery briefs, one markdown file per backlog node. Move it to keep briefs beside your notes vault.
@@ -53,7 +55,7 @@ sccache = false
 # postmortems_dir = <unset>   # optional; no default
 # Where target worktrees are created, one dir per node. Move it to a larger volume when the state disk fills.
 # worktrees_base = <unset>   # optional; no default
-# Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default ~/.fno/cache/cargo-build). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.
+# Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default <cache home>/cargo-build: ~/Library/Caches/fno on macOS, $XDG_CACHE_HOME/fno on Linux). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.
 # cargo_targets_base = <unset>   # optional; no default
 # Rebuildable caches root: cargo build base, gh-facts, pr-status, pages and hook budgets move here (default macOS ~/Library/Caches/fno, Linux XDG cache; env FNO_CACHE_HOME wins).
 # cache_dir = <unset>   # optional; no default
@@ -138,7 +140,7 @@ default_diff_budget = 300
 
 [backlog]
 # Prefix for minted node IDs (<=7 chars; not cv-/fu-/tgt-). Unset defaults to x; legacy ab- ids stay resolvable.
-# id_prefix = <unset>   # optional; no default
+id_prefix = "x"
 # Hex width of minted node IDs (4-8).
 id_hex_width = 8
 # How a new node id is minted: hex (default) or sequential (<prefix>-1, -2, ...). Sequential refuses a prefix another project uses.
@@ -147,13 +149,13 @@ id_mode = "hex"
 staleness_days = 21
 # Most open children an epic may hold. A write that would parent one more open child under a full epic is refused and names the new-epic command. Unset means no cap. The graph store reads the global config first, then a config.toml beside the store.
 # epic_max_open_children = <unset>   # optional; no default
-# Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 25; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.
-max_open_ideas = 25
+# Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 400; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.
+max_open_ideas = 400
 # Auto-rendered boards (GLOBAL config file only): the daemon re-renders each {path, scope, projection=local|backlog|roadmap} target after a graph change; local (the default) writes the board page, backlog and roadmap warn-skip. Never use the state root. See [A local HTML file](backlog-usage.md#a-local-html-file).
 render_targets = []
-# Render the default board page (~/.fno/cache/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.
+# Render the default board page (<cache home>/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.
 render_default = true
-# Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/vault/{project}/backlog/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).
+# Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/.fno/render/{project}/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).
 # render_path = <unset>   # optional; no default
 # Seconds an open local board or lead.html tab waits, visible and untouched, before it reloads itself (default 60; 0 is off).
 page_reload_s = 60
@@ -423,8 +425,8 @@ hold_escalate_after_s = 5400
 max_live = 3
 # Per-territory team cap: the max live workers whose node is contained in one role scope, enforced in the spawn gate beside agents.max_live (the machine ceiling, which stays independent and authoritative). Rows that work no node (leads, blueprinters, ad-hoc panes) never count. Unknown territory attribution refuses; other-territory headroom is untouched (default 4).
 max_live_per_territory = 4
-# Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 8, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line.
-provider_limits = { zai = { lanes = 8, subagents = 1 } }
+# Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 2, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line.
+provider_limits = { zai = { lanes = 2, subagents = 1 } }
 # Maximum panes placed in one named pane_group tab before a spawn creates the next numbered sibling tab (default 4).
 pane_group_max = 4
 # Available-RAM floor in GB for spawn preflight; spawn refuses below it (<= 0 disables; default 4). Set it to what the OS needs to stay out of swap: 2 on an 8 GB machine, 3 on 16 GB, 4 above.
@@ -511,8 +513,8 @@ max_processes = 400
 [dispatch]
 # DEPRECATED: the stage table (config.agents.profiles.<command>.provider) is the home for the harness axis; this key reads as the fallback rung beneath it for one release. Migrate with `fno config set agents.profiles.target.provider <harness>`. Formerly the configured harness for autonomous dispatch.
 harness = ""
-# Default dispatch substrate (thread|headless|pane). Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven).
-substrate = ""
+# Default dispatch lane, the `fno agent spawn --as` word (thread|headless|pane). Formerly `dispatch.substrate`; the first config load renames it in a TOML file. Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven).
+as = ""
 # Dispatch command template with a single {id}. Empty = '/target --no-merge {id}'. Written in canonical claude slash syntax and normalized per-harness at resolve. A leading /command becomes $fno:command on codex and /fno:command on opencode. The deprecated gemini is refused. A non-slash template passes through literally.
 command = ""
 # Dispatch commands from outside fno, as [dispatch.command_registry.<name>] tables with the descriptor fields (invocation, invocations, requires, takes_node_id, asserts, session_phase). Unioned with the allowed_commands allowlist at resolve; a key naming an allowlisted command is dropped, so a project cannot redefine a shipped one. invocation is the worker's exact spelling and is rendered verbatim (never fno-namespaced); invocations maps harness to spelling and doubles as the harness allowlist, so a dispatch to any other harness refuses. requires=skill probes the harness skill roots at resolve and refuses naming them; asserts records what a completion proves (pr | doc | invocation); session_phase names the sessions-row phase stamped for the worker (a --node dispatch of a registry command without one is refused).
@@ -583,7 +585,7 @@ on_work_start = false
 daily_cap = 20
 # Dispatch a /think for each WAVE-0 child at `fno backlog decompose` (default OFF; inherits max_per_run and daily_cap). Worth it only when the epic is large enough that inline-filling every child blows one session's context budget.
 on_decompose_wave0 = false
-# Deprecated compatibility fallback for existing configs; used only when dispatch.substrate is unset. Configure new routing under config.dispatch.
+# Deprecated compatibility fallback for existing configs; used only when dispatch.as is unset. Configure new routing under config.dispatch.
 # substrate = <unset>   # optional; no default
 # Attended born-with-why behavior: 'offer' (default, handoff line) or 'spawn' (real bg /think).
 attended = "offer"
@@ -911,6 +913,10 @@ min_wait_minutes = 30
 canary_survive_minutes = 15
 # Members on one lane with a fresh capped tail needed to open it (default 2). One member suffices when its 429 names a reset still ahead, or when the account's runtime-state quota lock is set.
 quorum = 2
+
+[signal]
+# Fleet signal condition overrides: {condition: {receipt_s}}. The rows are built in (help, notice-route, provider-cap); receipt_s is the seconds an unchanged open condition stays quiet before it speaks again, 0 waits for a change (defaults: help 0, notice-route 86400, provider-cap 0).
+conditions = {}
 
 [main_repair]
 # Arm the main-repair auto-revert pass: when main's CI stays red past revert_after_minutes and the red head is a PR merge, the arm reverts the culprit merge (default off).

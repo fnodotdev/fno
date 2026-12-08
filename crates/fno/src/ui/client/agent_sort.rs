@@ -250,18 +250,21 @@ fn compare_agent_rows(
         }
         AgentSortColumn::Created => cmp_optional(a.started_at, b.started_at, sort.direction),
         AgentSortColumn::Modified => cmp_optional(a.updated_at, b.updated_at, sort.direction),
-        AgentSortColumn::Manual => {
-            order_rank(&a.name, order.manual).cmp(&order_rank(&b.name, order.manual))
-        }
+        AgentSortColumn::Manual => order_rank(a, order.manual).cmp(&order_rank(b, order.manual)),
     };
     pin.then(order)
 }
 
-/// A name's seat in a persisted order list, `usize::MAX` when absent - so
-/// listed names sort before unlisted ones and the unlisted keep name order
-/// stability behind them.
-fn order_rank(name: &str, list: &[String]) -> usize {
-    list.iter().position(|n| n == name).unwrap_or(usize::MAX)
+/// A row's seat in a persisted order list, `usize::MAX` when absent - so
+/// listed rows sort before unlisted ones and the unlisted keep their order
+/// behind them. The list holds row ids; an entry saved as a bare name before
+/// ids existed still seats the row until the next reorder rewrites the list.
+fn order_rank(a: &AgentRow, list: &[String]) -> usize {
+    let id = a.row_id();
+    list.iter()
+        .position(|n| *n == id)
+        .or_else(|| list.iter().position(|n| *n == a.name))
+        .unwrap_or(usize::MAX)
 }
 
 fn cmp_optional<T: Ord>(a: Option<T>, b: Option<T>, direction: SortDirection) -> Ordering {

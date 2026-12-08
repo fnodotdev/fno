@@ -22,6 +22,7 @@
 //! stop, the worktree probes, the clock - is injected, so the policy is
 //! unit-testable in isolation.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::graph_store::WorkState;
 use crate::pid::{Pid, SignalResult};
 pub use crate::proc_table::parse_etime;
@@ -689,7 +690,7 @@ fn count_mcp_children_of_spares(table: &[ProcRow]) -> usize {
 fn read_proc_table() -> Vec<ProcRow> {
     let output = match std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,etime=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o.stdout,
         _ => return Vec::new(),
@@ -727,7 +728,7 @@ fn parse_proc_line(line: &str) -> Option<ProcRow> {
 fn still_the_same(row: &ProcRow) -> bool {
     let output = match std::process::Command::new("ps")
         .args(["-p", &row.pid.to_string(), "-o", "ppid=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o.stdout,
         _ => return false,
@@ -919,6 +920,17 @@ pub fn mux_prune_args(dry_run: bool, include_used_shells: bool) -> Vec<&'static 
     args
 }
 
+/// The argv for the screenshot-residue pass: `--shot-pins` removes the
+/// `fno-shot-pin-*` workspaces a shot left and stops orphaned fno-app
+/// attaches. The store predicate still keeps a pin workspace with a live member.
+pub fn mux_shot_pin_args(dry_run: bool) -> Vec<&'static str> {
+    let mut args = vec!["mux", "workspace", "prune", "--shot-pins", "--json"];
+    if dry_run {
+        args.push("--dry-run");
+    }
+    args
+}
+
 /// (moved from the manual command) Shell out to the existing prune command
 /// - one sweep body, reused, not reimplemented. Fail-closed: a spawn
 /// failure, a non-zero exit, or an unparsable receipt is `Unread`, never a
@@ -943,7 +955,24 @@ pub fn mux_tab_sweep(
     dry_run: bool,
     include_used_shells: bool,
 ) -> crate::reap_render::MuxSweep {
-    let args = mux_prune_args(dry_run, include_used_shells);
+    run_mux_prune(root, cwd, mux_prune_args(dry_run, include_used_shells))
+}
+
+/// The retire arm's screenshot-residue pass. Same single-flight latch and
+/// fail-closed receipt as [`mux_tab_sweep`], keyed on its own argv.
+pub fn mux_shot_pin_sweep(
+    root: Option<&Path>,
+    cwd: &Path,
+    dry_run: bool,
+) -> crate::reap_render::MuxSweep {
+    run_mux_prune(root, cwd, mux_shot_pin_args(dry_run))
+}
+
+fn run_mux_prune(
+    root: Option<&Path>,
+    cwd: &Path,
+    args: Vec<&'static str>,
+) -> crate::reap_render::MuxSweep {
     // The spawn failure detail (exit code + first stderr line) travels out
     // of the latch closure here: run_or_join hands back only the stdout.
     let failure: std::sync::Arc<std::sync::Mutex<Option<(Option<i32>, String)>>> =
@@ -957,7 +986,7 @@ pub fn mux_tab_sweep(
         move |_spent| {
             let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
             cmd.args(&args);
-            match cmd.output() {
+            match cmd.output_bounded(LOCAL_SECS) {
                 Ok(out) if out.status.code() == Some(0) => Some(out.stdout),
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1094,6 +1123,9 @@ pub fn maybe_retirement_sweep(
         // team frees the territory this tick, so the registry pass reads a
         // world that already answers for it.
         let teams = team_sweep(&home, &grace_cwd);
+        // A zombie row's claims release first, so this tick's registry sweep
+        // can reap the row they were holding.
+        crate::session_zombie::sweep(&home, &emitter, &grace_cwd);
         let summary = gc_sweep(&home, &emitter, grace_secs, retain_days);
         // Locked Decision 5: the nudge ladder rides the daemon's retire arm
         // only, after the sweep that classified the open-PR rows. A manual
@@ -1597,6 +1629,10 @@ mod tests {
         assert_eq!(
             mux_prune_args(false, false),
             vec!["mux", "workspace", "prune", "--tabs-only", "--json"]
+        );
+        assert_eq!(
+            mux_shot_pin_args(false),
+            vec!["mux", "workspace", "prune", "--shot-pins", "--json"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,6 +4,8 @@
 //! sample and its journal readout.  Pure parsers live here so Linux and macOS
 //! can share the same tests.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -388,7 +390,7 @@ pub fn read(
     }));
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = std::process::Command::new("vm_stat").output() {
+        if let Ok(out) = std::process::Command::new("vm_stat").output_bounded(LOCAL_SECS) {
             if let Some((occupied, stored, used)) =
                 parse_vm_stat_memory(&String::from_utf8_lossy(&out.stdout))
             {
@@ -399,7 +401,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "vm.swapusage"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Some((total, used)) =
                 crate::spawn_gate::parse_swapusage_mb(&String::from_utf8_lossy(&out.stdout))
@@ -410,7 +412,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "hw.memsize"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(bytes) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
                 sample.total_mem_gb = Some(bytes / 1024.0 / 1024.0 / 1024.0);
@@ -418,7 +420,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "kern.memorystatus_vm_pressure_level"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(level) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
                 sample.memory_pressure_level = Some(level);
@@ -640,7 +642,7 @@ pub fn no_row_footer() -> String {
     #[cfg(target_os = "macos")]
     let mem = std::process::Command::new("sysctl")
         .args(["-n", "hw.memsize"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .and_then(|out| {
             String::from_utf8_lossy(&out.stdout)

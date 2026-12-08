@@ -4,6 +4,7 @@
 //! tests are new here.
 
 use super::*;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -518,6 +519,51 @@ fn queue_rows() {
     drop(base);
 }
 
+#[cfg(unix)]
+#[test]
+fn bound_manifest_orders_archives_by_stamp_and_names_a_dangling_symlink() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (base, _repo, wt) = bound_fixture();
+    let _home = HomeGuard::at(base.path());
+    let live = crate::state_path::resolve("target-state", &wt).expect("target-state resolves");
+    let space_dir = live.parent().expect("state dir").to_path_buf();
+    let legacy_dir = wt.join(".fno");
+    std::fs::create_dir_all(&space_dir).unwrap();
+    let archive = |dir: &std::path::Path, name: &str, node: &str| {
+        std::fs::write(dir.join(name), format!("---\n---\ngraph_node_id: {node}\n")).unwrap();
+    };
+    // The newest stamp sits in the directory that sorts first, under the
+    // other spelling, so only a stamp order picks it.
+    archive(
+        &legacy_dir,
+        "target-state.terminal.20260101T000000Z.md",
+        "ab-old",
+    );
+    archive(
+        &space_dir,
+        "target-state.terminal.20260201T000000Z.md",
+        "ab-mid",
+    );
+    archive(
+        &space_dir,
+        "target-state.md.archived.20260301T000000Z.md",
+        "ab-new",
+    );
+    match read_bound_manifest(&wt) {
+        BoundRead::Read(r) => assert_eq!(r.node_id.as_deref(), Some("ab-new")),
+        _ => panic!("the newest archive reads"),
+    }
+
+    // A dangling symlink at the live path is unreadable, not absent.
+    std::os::unix::fs::symlink(base.path().join("gone.md"), &live).unwrap();
+    match read_bound_manifest(&wt) {
+        BoundRead::Unreadable(why) => assert!(why.contains("dangling symlink"), "{why}"),
+        _ => panic!("a dangling symlink never reads as absent"),
+    }
+}
+
 // --- The ops ----------------------------------------------------------------
 
 fn git(args: &[&str], cwd: &std::path::Path) {
@@ -526,7 +572,7 @@ fn git(args: &[&str], cwd: &std::path::Path) {
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .expect("git runs");
     assert!(
         out.status.success(),

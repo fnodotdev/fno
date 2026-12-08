@@ -5,6 +5,7 @@
 //! outgrew living beside the argv parsers. Callers keep thin call sites in
 //! `client_commands.rs`; the delivery and confirmation logic lives here.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::{read_state_json, ClaudeHome};
 use crate::client_commands::{append_agents_event, trace_events_path};
 use crate::daemon::PaneProbe;
@@ -158,7 +159,7 @@ impl ViewportIo for ShellViewportIo {
         // `fno mux pane run` prints the new pane id alone on stdout.
         let out = std::process::Command::new(crate::scrape::fno_bin())
             .args(argv)
-            .output()?;
+            .output_bounded(LOCAL_SECS)?;
         if !out.status.success() {
             return Err(std::io::Error::other(format!(
                 "pane run exited {}",
@@ -173,7 +174,7 @@ impl ViewportIo for ShellViewportIo {
             .args([
                 "mux", "pane", "read", "--server", server, "--lines", "40", pane,
             ])
-            .output()
+            .output_bounded(LOCAL_SECS)
             .map(|o| {
                 format!(
                     "{}{}",
@@ -648,7 +649,7 @@ where
         return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
     }
     if bg_resume {
-        let out = match command.output() {
+        let out = match command.output_bounded(LOCAL_SECS) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
@@ -1164,7 +1165,7 @@ fn deliver_working_mail(
 fn claude_live_mail_runner(argv: &[String]) -> (i32, String, String) {
     match std::process::Command::new(&argv[0])
         .args(&argv[1..])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(output) => (
             output.status.code().unwrap_or(1),

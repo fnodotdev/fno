@@ -3,6 +3,7 @@
 //! backoff window serves the row row degraded and the loop rides it out, and
 //! the exit prints the gh spend, so a caller re-arms on truth.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -44,14 +45,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// The local HEAD sha, free: the zero-network tick's head guard. The wait
+/// The local HEAD sha, free: the cache tick's head guard. The wait
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
 fn local_head_sha(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && sha.len() >= 40).then_some(sha)
@@ -177,11 +178,11 @@ pub(crate) fn wait_status(
                 .take(8)
                 .collect::<String>();
             let (stdout, stderr) = emit_tick(&payload, &lines, calls, ticks);
-            let stderr = format!(
-                "{stderr}wait: PR {pr} is CONFLICTING at {head}. Integrate the \
-                 base (`fno do pr push`), then re-arm the wait.\n"
+            return (
+                5,
+                stdout,
+                format!("{stderr}{}", conflict_receipt(pr, &head)),
             );
-            return (5, stdout, stderr);
         }
         // The pinned wait: the caller named the sha it pushed, so a live read
         // at any other head would answer settled about the wrong commit (the
@@ -275,6 +276,13 @@ pub(crate) fn wait_status(
     }
 }
 
+fn conflict_receipt(pr: u64, head: &str) -> String {
+    format!(
+        "wait: PR {pr} is CONFLICTING at {head}. Integrate the \
+         base (`fno do pr push`), then re-arm the wait.\n"
+    )
+}
+
 /// The review loop: wake when a NEW review posts past the first-read
 /// baseline. An unreadable tick is no-answer, never "no new review", so an
 /// API blip cannot fake a wake.
@@ -324,6 +332,36 @@ pub(crate) fn wait_review(
     }
 }
 
+/// The merge-slot loop: wake the moment the slot is free for this PR, so a
+/// ready PR does not sleep out a heartbeat while the slot sits idle. `busy`
+/// is a local claims read: `Some(true)` another merge holds the slot or the
+/// door lock, `Some(false)` free, `None` unreadable (no-answer, never free).
+pub(crate) fn wait_slot(
+    pr: u64,
+    timeout: f64,
+    interval: f64,
+    mut busy: impl FnMut() -> Option<bool>,
+    mut sleeper: impl FnMut(f64),
+    now: impl Fn() -> f64,
+) -> (i32, String, String) {
+    let interval = interval.max(MIN_INTERVAL);
+    let deadline = now() + timeout.max(0.0);
+    loop {
+        if busy() == Some(false) {
+            let stderr = format!("wait: the merge slot is free for PR {pr}; retry the merge.\n");
+            return (0, String::new(), stderr);
+        }
+        if now() + interval > deadline {
+            let stderr = format!(
+                "wait: the merge slot stayed busy for {}s. Re-arm the wait or read the PR.\n",
+                timeout as i64,
+            );
+            return (2, String::new(), stderr);
+        }
+        sleeper(interval);
+    }
+}
+
 /// The `status-wait` door op: `{cwd, pr, until, timeout, interval}`.
 /// Durations parse from the CLI's raw strings (`15m`, `60`).
 pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
@@ -350,11 +388,11 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
         .get("until")
         .and_then(Value::as_str)
         .unwrap_or("settled");
-    if !matches!(until, "settled" | "red" | "green" | "review") {
+    if !matches!(until, "settled" | "red" | "green" | "review" | "slot") {
         return (
             2,
             String::new(),
-            "fno do pr wait: --until must be one of settled/red/green/review\n".into(),
+            "fno do pr wait: --until must be one of settled/red/green/review/slot\n".into(),
         );
     }
     // The bare spelling (pr 0) resolves the current branch's PR once, up
@@ -373,8 +411,25 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
     // rows record for THIS pr, so a cross-repo additional_prs row pins its
     // own repo and a number no row names keeps the ambient origin (the
     // cutover shape: repo A checkout, repo B node).
-    let slug_override: Option<String> =
-        crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
+    let slug_override: Option<String> = super::cache::payload_repo(payload)
+        .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
+    if until == "slot" {
+        // The base ref resolves once; an unresolved one retries per tick.
+        let pinned = slug_override
+            .clone()
+            .or_else(|| super::cache::git_slug(cwd));
+        let mut base: Option<String> = None;
+        let busy = || {
+            if base.is_none() {
+                let slug = pinned.clone().or_else(|| super::cache::git_slug(cwd))?;
+                base = pr_base_ref(&RealGhProbe, cwd, &slug, pr);
+            }
+            let held = crate::authorized_merge::merge_slot_holder(cwd, base.as_deref()?)
+                .is_some_and(|m| m != pr);
+            Some(held || !crate::merge_command::merge_lock_is_free(cwd))
+        };
+        return wait_slot(pr, timeout, interval, busy, sleeper, clock);
+    }
     if until == "review" {
         // The slug resolves once, not per tick; an unresolvable slug retries
         // per tick, so a transient failure never wedges the wait. The node
@@ -387,6 +442,15 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             inner: RealGhProbe,
             calls: std::sync::atomic::AtomicUsize::new(0),
         };
+        // A review at a conflicting head is wasted: the rebase that clears
+        // the conflict moves the head, and coverage is keyed by head. One
+        // probe up front refuses at once, as the status waits do. An
+        // unreadable probe rides on into the loop.
+        if let Some(slug) = pinned.as_deref() {
+            if let Some(head) = conflicting_open_head(&probe, cwd, slug, pr) {
+                return (5, String::new(), conflict_receipt(pr, &head));
+            }
+        }
         let counter = || {
             // No hold skip: the read chain (app-token swap, GraphQL route)
             // answers through a live hold, so a rate-limited tick still
@@ -450,15 +514,18 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             }
         }
         prev_hold_live = hold_live;
-        // The zero-network tick: a young row minted for the local HEAD
-        // answers with no gh call - the head guard is the sha local git
-        // read for free. A miss (no row, expired, a pushed head) falls to
-        // the network path below, same as today.
+        // The cache tick: a young row minted for the local HEAD answers
+        // with no gh call - the head guard is the sha local git read for
+        // free. One exception: a settled-plateau serve re-checks the head's
+        // newest run (one conditional listing read, a 304 when unchanged),
+        // so a row minted before a same-head re-fire cannot replay its
+        // green. A miss (no row, expired, a pushed head) falls to the
+        // network path below, same as today.
         if let Some(sha) = local_head_sha(cwd) {
-            if let Some((code, payload, lines)) =
+            if let Some((code, payload, lines, calls)) =
                 super::cache::fresh_tick(cwd, pr, Some(&sha), slug_override.as_deref())
             {
-                return (code, payload, lines, 0);
+                return (code, payload, lines, calls);
             }
         }
         // No hold gate on the head read: the route chain answers through a
@@ -567,8 +634,14 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
-/// Whether every failed row is the ci-required aggregate itself: the row is
-/// keyed by its workflow file, not the job display name.
+/// The aggregate's job name, which is also its check-run name.
+const AGGREGATE_JOB: &str = "ci-required";
+
+/// Whether every failed row is the ci-required aggregate itself. The row
+/// matches by its workflow file or by its job name. The aggregate fails
+/// seconds after a hold label lands, and the runs listing can lag the
+/// check-runs listing then: the row's workflow falls back to its check-suite
+/// id, and the file test alone would read the hold as a real failure.
 fn hold_only_red(latest: &[Value]) -> bool {
     let failed: Vec<crate::pr_status::de::RowTail> = latest
         .iter()
@@ -577,10 +650,12 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .collect();
     !failed.is_empty()
         && failed.iter().all(|row| {
-            row.workflow
-                .as_deref()
-                .unwrap_or("")
-                .ends_with("/ci-required.yml")
+            row.name.as_deref() == Some(AGGREGATE_JOB)
+                || row
+                    .workflow
+                    .as_deref()
+                    .unwrap_or("")
+                    .ends_with("/ci-required.yml")
         })
 }
 
@@ -696,7 +771,7 @@ pub(crate) fn cancel_in_flight(
             )
         })
         .collect();
-    let runs = crate::pr_push::pending_run_ids(&pending);
+    let runs = cancellable_runs(&pending);
     if runs.is_empty() {
         return Some(vec![format!(
             "wait: red at {short}; no run in flight to cancel"
@@ -729,6 +804,30 @@ pub(crate) fn cancel_in_flight(
     }
     journal_cancel(cwd, pr, head, &cause, &results);
     Some(cancelled)
+}
+
+/// Check names of artifact jobs a merge gate reads: a paint PR's merge
+/// needs the bell panel snapshot shots, and a red elsewhere on the head
+/// does not make them worth re-running.
+const SPARED_ARTIFACT_JOBS: [&str; 1] = ["bell panel snapshot shots"];
+
+/// The pending runs a red may cancel. The cancel endpoint speaks runs, so a
+/// run that hosts a pending artifact job stays alive whole: cancelling it
+/// would kill the shots with it.
+fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
+    let spared: Vec<&Value> = pending
+        .iter()
+        .copied()
+        .filter(|row| {
+            let tail = crate::lenient_de::parse::<crate::pr_status::de::RowTail>(row);
+            SPARED_ARTIFACT_JOBS.contains(&tail.name.as_deref().unwrap_or(""))
+        })
+        .collect();
+    let spared_runs = crate::pr_push::pending_run_ids(&spared);
+    crate::pr_push::pending_run_ids(pending)
+        .into_iter()
+        .filter(|id| !spared_runs.contains(id))
+        .collect()
 }
 
 /// One `ci_wait_cancel` row per cancel action, best-effort: the stderr
@@ -770,6 +869,44 @@ fn review_count<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Optio
     }
     let body: Value = serde_json::from_str(&stdout).ok()?;
     body.as_array().map(|a| a.len() as i64)
+}
+
+/// The first 8 chars of the head sha when the PR is open and GitHub reports
+/// it conflicting (`mergeable_state` "dirty"); None otherwise, and None when
+/// the read fails (no-answer, never "conflicting"). `mergeable` is null
+/// while GitHub computes it, so only the settled "dirty" state refuses.
+fn conflicting_open_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct PullRead {
+        state: String,
+        mergeable_state: String,
+        head: PullHead,
+    }
+    #[derive(serde::Deserialize)]
+    struct PullHead {
+        sha: String,
+    }
+    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+    let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
+    }
+    let read: PullRead = serde_json::from_str(&stdout).ok()?;
+    if read.state != "open" || read.mergeable_state != "dirty" {
+        return None;
+    }
+    Some(read.head.sha.chars().take(8).collect())
+}
+
+/// The PR's base branch via one REST read; None when the read fails.
+fn pr_base_ref<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+    let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&stdout).ok()?;
+    body.pointer("/base/ref")?.as_str().map(str::to_string)
 }
 
 #[cfg(test)]

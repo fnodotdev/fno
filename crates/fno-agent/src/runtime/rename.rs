@@ -884,7 +884,7 @@ mod tests {
         };
         assert_eq!(
             receipt("kestrel", &result).as_deref(),
-            Some("renamed kestrel -> bob; team Kestrel -> Bob")
+            Some("renamed kestrel -> bob; team Kestrel -> bob")
         );
 
         let registry = crate::state::load_registry(&home.registry_json()).unwrap();

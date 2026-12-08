@@ -14,6 +14,7 @@
 //! hop the terminal arm uses, so this command and the terminal arm cannot
 //! disagree about who may merge.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -33,6 +34,25 @@ const BIN_MISSING: &str =
 /// stalled shim is tuned in one place instead of a hardcoded 30s.
 fn command_timeout(cwd: &Path) -> Duration {
     Duration::from_secs(crate::agents_config::merge_gh_read_secs(cwd))
+}
+
+/// A `--gh-read-secs` flag reaches the hop children, which are separate
+/// processes, through the env knob they already read. No flag adds nothing.
+fn read_secs_env() -> Option<(&'static str, String)> {
+    match crate::agents_config::merge_gh_read_flag() {
+        0 => None,
+        secs => Some(("FNO_MERGE_GH_READ_SECS", secs.to_string())),
+    }
+}
+
+/// Clears the flow's `--gh-read-secs` on every return, so a daemon that runs
+/// the flow in-process never bounds later reads with a finished flow's flag.
+struct ClearReadFlag;
+
+impl Drop for ClearReadFlag {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_gh_read_flag(0);
+    }
 }
 
 /// One flow's collected output: every stdout/stderr line in write order, the
@@ -172,7 +192,7 @@ pub(crate) fn run_op(op: &str, payload: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let mut flow = hold_check_flow(pr, &cwd);
+            let mut flow = hold_check_flow(pr, &cwd, false);
             let mut stdout = String::new();
             let mut stderr = String::new();
             for (err, line) in std::mem::take(&mut flow.lines) {
@@ -220,7 +240,7 @@ fn run_hold_check_operand(args: &[String]) -> i32 {
         eprintln!("hold-check: invalid pr number: {raw}\n");
         return 1;
     };
-    let mut flow = hold_check_flow(pr, &cwd);
+    let mut flow = hold_check_flow(pr, &cwd, true);
     if flow.exit_code == 0 {
         if let Some((blocker, repo)) = visual_hold(pr, &cwd) {
             let why = format!("{}: {}", blocker.code, blocker.detail);
@@ -289,7 +309,9 @@ fn docs_hold(pr: i64, cwd: &Path) -> Option<String> {
 
 /// The operator report over the same local hold read the merge and hook use.
 /// An unavailable read stays distinct from a declared hold in the receipt.
-pub(crate) fn hold_check_flow(pr: i64, cwd: &Path) -> FlowResult {
+/// `disarm` is true only for the operator door: a status or cache-key read
+/// refuses a held PR but never writes to GitHub's queue.
+pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
     let mut flow = FlowResult::new();
     let Some(number) = u64::try_from(pr).ok().filter(|number| *number > 0) else {
         flow.lines
@@ -301,9 +323,11 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path) -> FlowResult {
         hold_clear(&mut flow, pr);
         return flow;
     }
-    let verdict = crate::gate_probes::dispatch_hold_with(cwd, || {
-        crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, Some(number))
-    });
+    let verdict = crate::gate_probes::dispatch_hold_with(
+        cwd,
+        || crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, Some(number)),
+        disarm,
+    );
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),
         crate::authorized_merge::ProbeOutcome::Refused(reason) => {
@@ -356,12 +380,57 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     let mut repo = cwd.to_path_buf();
     let mut pr_raw: Option<String> = None;
     let mut accept_flake = false;
-    for arg in argv {
+    let mut named_repo: Option<String> = None;
+    let mut gh_read_secs = 0;
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
         if arg.starts_with("--invoker=") {
+            continue;
+        }
+        if arg == "--gh-read-secs" || arg.starts_with("--gh-read-secs=") {
+            let value = match arg.strip_prefix("--gh-read-secs=") {
+                Some(v) => Some(v.to_string()),
+                None => args.next().cloned(),
+            };
+            match value
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+            {
+                Some(secs) => gh_read_secs = secs,
+                None => {
+                    flow.lines.push((
+                        true,
+                        "Error: --gh-read-secs takes a positive number of seconds\n".into(),
+                    ));
+                    flow.exit_code = 1;
+                    return flow;
+                }
+            }
             continue;
         }
         if arg == "--accept-flake" {
             accept_flake = true;
+            continue;
+        }
+        if arg == "--repo" || arg.starts_with("--repo=") {
+            let value = match arg.strip_prefix("--repo=") {
+                Some(v) => Some(v.to_string()),
+                None => args.next().cloned(),
+            };
+            match value.filter(|v| is_repo_slug(v)) {
+                Some(slug) => named_repo = Some(slug),
+                None => {
+                    flow.lines
+                        .push((true, "Error: --repo takes owner/repo\n".into()));
+                    flow.exit_code = 1;
+                    return flow;
+                }
+            }
+            continue;
+        }
+        if let Some((slug, number)) = qualified_operand(arg) {
+            named_repo = Some(slug);
+            pr_raw = Some(number);
             continue;
         }
         match arg.chars().next() {
@@ -374,6 +443,8 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
             }
         }
     }
+    crate::agents_config::set_merge_gh_read_flag(gh_read_secs);
+    let _clear_flag = ClearReadFlag;
     let Some(raw) = pr_raw.as_deref() else {
         flow.lines.push((true, "pr_number required\n".into()));
         flow.exit_code = 1;
@@ -393,6 +464,24 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         return flow;
     }
     let pr: i64 = raw.parse().expect("validated pr digits");
+
+    // The merge runs against the cwd checkout's origin. A repo the operand
+    // names, or one the session node's rows record for this number, that is
+    // not that origin would merge the cwd repo's PR of the same number.
+    let node_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(&repo, pr as u64);
+    let origin = crate::pr_list::origin_slug(&repo, None).ok();
+    // A row's url can carry an owner the repo has since left, so a node-derived
+    // repo compares by repo name; a repo the caller typed compares in full.
+    let pinned = match (named_repo.as_deref(), node_repo.as_deref()) {
+        (Some(named), _) => Some(named.to_string()),
+        (None, Some(node)) => same_repo_name(node, origin.as_deref()),
+        (None, None) => None,
+    };
+    if let Some(why) = repo_mismatch(pinned.as_deref(), origin.as_deref(), pr) {
+        emit(&mut flow, pr, "failed", &why, "none", true, None);
+        flow.exit_code = 1;
+        return flow;
+    }
 
     match resolve_pr_worktree(pr, &repo) {
         Ok(wt) if !wt.as_os_str().is_empty() => repo = wt,
@@ -655,9 +744,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
         .filter(|r| r.ok)
         .and_then(|r| serde_json::from_str::<Value>(&r.stdout).ok())
         .unwrap_or(Value::Null);
-    let base = crate::backlog::row_facts::str_field(&facts, "baseRefName")
-        .unwrap_or_default()
-        .to_string();
+    let base = pulls_base_ref(&facts);
     if base.is_empty() {
         flow.lines.push((
             true,
@@ -726,6 +813,15 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
             .lines
             .push((true, format!("pr-merge: fold not recorded: {}\n", err.0))),
     }
+}
+
+/// The base branch of a REST `pulls/<n>` payload. REST carries `base.ref`;
+/// `baseRefName` belongs to `gh pr view` and reads null here.
+fn pulls_base_ref(pull: &Value) -> String {
+    pull.pointer("/base/ref")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The stacked PR a fold record binds to, or the reason none happens: an
@@ -974,6 +1070,63 @@ fn emit(
     flow.lines.push((err, format!("{}\n", Value::Object(row))));
 }
 
+fn is_repo_slug(raw: &str) -> bool {
+    match raw.split_once('/') {
+        Some((owner, name)) => {
+            !owner.is_empty() && !name.is_empty() && !name.contains('/') && !raw.contains('#')
+        }
+        None => false,
+    }
+}
+
+/// `https://github.com/owner/repo/pull/N[/...]` or `owner/repo#N`: the repo
+/// slug and the PR number text.
+fn qualified_operand(arg: &str) -> Option<(String, String)> {
+    let (slug, number) = match arg
+        .strip_prefix("https://github.com/")
+        .or_else(|| arg.strip_prefix("http://github.com/"))
+    {
+        Some(path) => {
+            let mut parts = path.split('/');
+            let (owner, name, kind, n) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if kind != "pull" {
+                return None;
+            }
+            (format!("{owner}/{name}"), n)
+        }
+        None => {
+            let (slug, n) = arg.split_once('#')?;
+            (slug.to_string(), n)
+        }
+    };
+    let number = number.split(['?', '#']).next()?;
+    (is_repo_slug(&slug) && is_pr_number(number)).then(|| (slug, number.to_string()))
+}
+
+/// The node-derived `slug`, rewritten to the origin's own slug when only the
+/// owner differs, so a renamed owner never reads as a foreign repo.
+fn same_repo_name(slug: &str, origin: Option<&str>) -> Option<String> {
+    let origin = origin?;
+    let name = |s: &str| s.rsplit('/').next().unwrap_or(s).to_ascii_lowercase();
+    if name(slug) == name(origin) {
+        Some(origin.to_string())
+    } else {
+        Some(slug.to_string())
+    }
+}
+
+/// The refusal text when the repo a PR belongs to is not the cwd origin.
+/// `None` when no repo is named, the origin is unreadable, or they agree.
+fn repo_mismatch(named: Option<&str>, origin: Option<&str>, pr: i64) -> Option<String> {
+    let (named, origin) = (named?, origin?);
+    (!named.eq_ignore_ascii_case(origin)).then(|| {
+        format!(
+            "PR {pr} belongs to {named}, but this checkout's origin is {origin}; merging from here would target {origin}#{pr}. Run the merge from a {named} checkout"
+        )
+    })
+}
+
 fn is_pr_number(raw: &str) -> bool {
     let mut chars = raw.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_digit() && c != '0')
@@ -1072,6 +1225,7 @@ fn command_call(command: &str, payload: &Value, timeout: Duration) -> Result<Val
     let mut child = Command::new(&bin)
         .arg(command)
         .env(crate::authorized_merge::step_timer::TRACE_ENV, "1")
+        .envs(read_secs_env())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1278,7 +1432,7 @@ fn native_claim(operation: &str, key: Option<&str>, flags: &[String]) -> Result<
     let output = Command::new(&bin)
         .args(&argv)
         .stdin(Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| ClaimErr::Unavailable(format!("fno-agent claim could not run: {e}")))?;
     let rc = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -1394,8 +1548,23 @@ impl Drop for MergeLockGuard {
     }
 }
 
+fn merge_lock_key(cwd: &Path) -> String {
+    format!("merge:{}", lock_repo_root(cwd).display())
+}
+
+/// Whether no merge holds the door lock: a local claims read that spends no
+/// GitHub budget. A suspect or corrupted claim reads busy, so a wait never
+/// wakes into a door that would time out.
+pub(crate) fn merge_lock_is_free(cwd: &Path) -> bool {
+    use crate::claims::ClaimState;
+    matches!(
+        crate::claims::status(&merge_lock_key(cwd), None).0,
+        ClaimState::Free | ClaimState::Stale
+    )
+}
+
 fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
-    let key = format!("merge:{}", lock_repo_root(cwd).display());
+    let key = merge_lock_key(cwd);
     let holder = format!("pr-merge:pr{pr}:{}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(MERGE_LOCK_WAIT_S);
     let mut held_detail: Option<(String, Value, String)> = None;
@@ -1457,3 +1626,11 @@ mod merge_door_build_tests;
 #[cfg(test)]
 #[path = "manifest_posture_tests.rs"]
 mod manifest_posture_tests;
+
+#[cfg(test)]
+#[path = "fold_base_tests.rs"]
+mod fold_base_tests;
+
+#[cfg(test)]
+#[path = "repo_operand_tests.rs"]
+mod repo_operand_tests;

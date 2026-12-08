@@ -474,6 +474,11 @@ pub struct AppShotArgs {
     /// posted mouse event before the capture
     #[arg(long, value_name = "X,Y")]
     pub tap: Option<String>,
+    /// Type this into the world's terminal pane at full width, wait for
+    /// its output to go quiet, then capture (`\n` is Enter). Pair with
+    /// `--mode terminal`
+    #[arg(long, value_name = "SCRIPT")]
+    pub keys: Option<String>,
     /// Seed an open ask-the-user question in the chat: `rows` is the short
     /// options frame, `overflow` makes the first option wrap
     #[arg(long, value_parser = ["rows", "overflow"])]

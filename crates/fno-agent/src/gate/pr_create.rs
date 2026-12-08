@@ -3,7 +3,8 @@
 //! hour: the graph was down, so no claim or fold check could see the others.
 //! This command reads open PRs from the GitHub REST API (no graph read: the
 //! outage is exactly when the guard must work) and refuses when an open PR
-//! touches the same changed files with an overlapping subject. The refusal
+//! touches the same changed files with an overlapping subject, or the same
+//! Rust test-module file whatever its subject. The refusal
 //! names the PR, its branch and its author; an explicit `--not-duplicate <n>`
 //! passes it. On pass it execs `gh pr create --title --body-file`.
 //! `--check-only` runs the scan and the gates without creating (exit 0 clean,
@@ -41,7 +42,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Open-PR pages read before the scan gives up expanding (a warning names the
 /// bound); 100 rows per page.
 const MAX_PAGES: usize = 3;
-const USAGE: &str = "usage: fno do pr create --title <t> --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only --title <t> [--base <branch>]";
+const USAGE: &str = "usage: fno do pr create [--title <t>] --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only [--title <t>] [--base <branch>]";
 
 #[derive(Debug)]
 struct Args {
@@ -113,7 +114,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
     if a.title.is_empty() {
-        return Err(format!("--title is required\n{USAGE}"));
+        a.title = git(&a.cwd, &["log", "-1", "--format=%s", &a.head]).unwrap_or_default();
+    }
+    if a.title.is_empty() {
+        return Err(format!(
+            "--title is required (no HEAD commit subject to default from)\n{USAGE}"
+        ));
     }
     if !a.check_only && a.body_file.is_empty() {
         return Err(format!("--body-file is required\n{USAGE}"));
@@ -243,8 +249,20 @@ fn open_prs(slug: &str, gh: Gh) -> Result<Vec<OpenPr>, String> {
     Ok(rows)
 }
 
+/// A Rust test-module file: a `tests.rs` or `*_tests.rs` sibling, or any file
+/// under a `tests/` directory. Two cut PRs rarely share a subject, yet each
+/// edits the same module, so a shared one collides whatever the titles say.
+fn is_rust_test_path(path: &str) -> bool {
+    path.ends_with(".rs")
+        && (path.ends_with("/tests.rs")
+            || path.ends_with("_tests.rs")
+            || path.starts_with("tests/")
+            || path.contains("/tests/"))
+}
+
 /// The first open PR that shares changed files with an overlapping subject,
-/// or None when the create may proceed.
+/// or shares a Rust test-module file whatever its subject. None lets the
+/// create go on.
 fn find_duplicate(
     title: &str,
     my_files: &[String],
@@ -254,11 +272,13 @@ fn find_duplicate(
     slug: &str,
     cwd: &Path,
 ) -> Result<Option<(OpenPr, Vec<String>)>, String> {
+    let owns_test_file = my_files.iter().any(|f| is_rust_test_path(f));
     for pr in open_prs(slug, gh)? {
         if pr.branch == branch || not_duplicates.contains(&pr.number) {
             continue;
         }
-        if !subjects_overlap(title, &pr.title) {
+        let same_subject = subjects_overlap(title, &pr.title);
+        if !same_subject && !owns_test_file {
             continue;
         }
         let probe = GhProbeAdapter { gh };
@@ -266,7 +286,7 @@ fn find_duplicate(
             crate::pr_status::lists::pr_file_paths(&probe, cwd, slug, pr.number as u64)?;
         let shared: Vec<String> = my_files
             .iter()
-            .filter(|f| their_files.contains(f))
+            .filter(|f| their_files.contains(f) && (same_subject || is_rust_test_path(f)))
             .cloned()
             .collect();
         if !shared.is_empty() {
@@ -371,7 +391,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
                 String::new()
             };
             format!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
                 pr.number, pr.number, pr.title, pr.branch
             )
         }
@@ -496,7 +516,7 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     let body = std::fs::read_to_string(&a.body_file).ok()?;
     if !body.contains("Serves:") {
         eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a Serves: section; a part marked not met names the follow-up node (fno backlog carveout add)"
+            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a literal `Serves:` line (a `## Serves` heading does not match); a part marked not met names the follow-up node (fno backlog carveout add)"
         );
         return Some(6);
     }
@@ -638,6 +658,29 @@ fn deferral_gate_refusal(body: &str) -> Option<i32> {
     eprintln!("  the merge closes every node in Fixes, so the deferred part closes unbuilt.");
     eprintln!("  ship the node whole and state any budget overrun in the body, or file the rest as its own node and Fix only what this PR finishes.");
     Some(9)
+}
+
+/// The first label in `labels` that rule 13 refuses, or None. The tree-wide
+/// CI gate reads only tracked files, so a title or a commit subject that says
+/// "verb" passes it; this is the same rule on the text GitHub keeps.
+fn wording_refusal(labels: &[(&str, String)]) -> Option<(String, String)> {
+    labels.iter().find_map(|(kind, text)| {
+        let v = crate::backlog::style_check::wording_violations(text);
+        v.first().map(|v| (kind.to_string(), v.detail.clone()))
+    })
+}
+
+fn wording_gate_refusal(title: &str, subjects: &str) -> Option<i32> {
+    let mut labels: Vec<(&str, String)> = vec![("the PR title", title.to_string())];
+    labels.extend(
+        subjects
+            .lines()
+            .map(|s| ("a commit subject", s.to_string())),
+    );
+    let (kind, detail) = wording_refusal(&labels)?;
+    eprintln!("pr-create: REFUSED: {kind} breaks rule 13: {detail}");
+    eprintln!("  reword it (commit subjects: git rebase to reword), then run pr create again.");
+    Some(10)
 }
 
 /// How long a merged sibling PR still refuses a new one for its epic.
@@ -1122,7 +1165,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 String::new()
             };
             eprintln!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)",
                 pr.number
             );
             eprintln!("  PR:     #{} {}", pr.number, pr.title);
@@ -1153,6 +1196,14 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 return code;
             }
             if let Some(code) = serves_gate_refusal(&a) {
+                return code;
+            }
+            let subjects = git(
+                &a.cwd,
+                &["log", "--format=%s", &format!("{base}..{}", a.head)],
+            )
+            .unwrap_or_default();
+            if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
                 return code;
             }
             let body = std::fs::read_to_string(&a.body_file).unwrap_or_default();

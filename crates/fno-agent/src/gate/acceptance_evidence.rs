@@ -243,7 +243,8 @@ fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
     let mut out = Vec::new();
     let mut declared = false;
     let mut in_block = false;
-    for line in after_first[..end].lines() {
+    let mut lines = after_first[..end].lines().peekable();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
         if !in_block {
             let Some(rest) = trimmed.strip_prefix(&key_prefix) else {
@@ -298,7 +299,21 @@ fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
         let Some(item) = trimmed.strip_prefix("- ") else {
             break; // the next frontmatter key ends the block
         };
-        let item = unquote_scalar(item);
+        let item = if item.starts_with('|') || item.starts_with('>') {
+            // A list item written as a YAML block scalar (`- |` + indented
+            // body): the command is the body, never the indicator.
+            let dash_indent = line.len() - line.trim_start().len();
+            let mut body = Vec::new();
+            while let Some(next) =
+                lines.next_if(|l| l.trim().is_empty() || indent_of(l) > dash_indent)
+            {
+                body.push(next.trim());
+            }
+            let sep = if item.starts_with('|') { "\n" } else { " " };
+            body.join(sep).trim().to_string()
+        } else {
+            unquote_scalar(item)
+        };
         if !item.is_empty() {
             out.push(item);
         }
@@ -309,6 +324,10 @@ fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
         (true, true) => Some(ProbeDecl::Unparseable),
         (true, false) => Some(ProbeDecl::Probes(out)),
     }
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
 }
 
 /// Keep at most the LAST `cap` bytes, without splitting a UTF-8 character.

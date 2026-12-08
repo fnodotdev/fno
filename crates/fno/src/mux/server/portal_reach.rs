@@ -1324,7 +1324,7 @@ impl Core {
             // Same source and cadence as the off-loop reader's tick; assigning
             // only guarantees the command resolves against the snapshot the
             // CLI just saw.
-            self.agents = rows;
+            self.set_agent_rows(rows);
         }
         // Names are not unique; a name that matches two rows must refuse,
         // never pick, same as reach_portal's own guard. The count is over

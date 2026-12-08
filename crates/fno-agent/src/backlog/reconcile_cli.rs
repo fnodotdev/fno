@@ -7,6 +7,7 @@
 //! the auto-continue round-trip.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ use super::supersession::{
 use crate::backlog::pr_link::{repo_slug_from_url, resolve_current_repo_slug};
 use crate::backlog::workflows::{
     apply_completion_fields, cascade_close_parents, live_child_ids, reopen_outranks_merge,
-    reparent_live_children, rollup_from_ledger, stamp_and_graduate_plan, text_at,
+    reparent_live_children, rollup_from_runs, stamp_and_graduate_plan, text_at,
 };
 use crate::backlog_ready::node_is_open;
 use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
@@ -437,6 +438,10 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         }
     }
 
+    // The gates below shrink `sweep.closeable`; a held node still has a
+    // merged PR, so its stamp is owed from the full set.
+    let merged_records = sweep.closeable.clone();
+
     // The promise gate + reopen guard partition the closeable set.
     let (gated, mut promise_held, promise_warnings, reopen_expired) =
         promise_gate_leg(&sweep.closeable, &entries, args.json_out, &mut stderr_log);
@@ -529,6 +534,9 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             .map(|c| c.held_recheck.clone())
             .unwrap_or_default(),
     );
+    if !args.dry_run {
+        stamp_held_merges(graph_path, &merged_records, &promise_held, &mut stderr_log);
+    }
     let post_entries = match read_rows(graph_path) {
         Ok(rows) => rows,
         Err(_) => entries.clone(),
@@ -592,10 +600,6 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         args.json_out,
     );
 
-    // Ledger session harvest: fill every execution row's ABSENT `sessions`
-    // from its graph node and mark the rest explicitly, before the report.
-    let ledger_harvest = harvest_leg(&post_entries, args.dry_run, args.json_out);
-
     // Persisted-vs-derived status drift, full sweep only (the `reclaimed`
     // roll the goldens pin).
     let reclaimed = if full_sweep {
@@ -634,7 +638,6 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             reverted,
             sync_catchup,
             claim_reap,
-            ledger_harvest,
             epics_waiting,
             reclaimed,
             closed_unmerged,
@@ -824,7 +827,7 @@ fn scan_scope(
 fn checkout_root() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1532,7 +1535,7 @@ fn close_leg(
     if !any_work {
         return None;
     }
-    // Ledger rollup, precomputed outside the lock (ledger I/O must not
+    // Run-row rollup, precomputed outside the lock (store I/O must not
     // block other graph mutations). Reconcile is the MAINSTREAM close: a
     // session lands its PR open, `done` exits 5 awaiting merge, and
     // reconcile closes it at the merge - so without the rollup here,
@@ -1543,7 +1546,7 @@ fn close_leg(
             entries
                 .iter()
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(record.node_id.as_str()))
-                .map(|node| (record.node_id.clone(), rollup_from_ledger(node)))
+                .map(|node| (record.node_id.clone(), rollup_from_runs(node)))
         })
         .collect();
     let result: std::cell::RefCell<CloseResult> = std::cell::RefCell::new(CloseResult {
@@ -1743,6 +1746,80 @@ fn route_outside_merge_look(record: &MergeDriftRecord, repo: &str) {
             blocker.code, blocker.detail
         ),
         None => {}
+    }
+}
+
+/// Hold outcomes that keep a merged PR's node open without disputing the
+/// merge. `reopen_held` is absent on purpose: a deliberate reopen clears
+/// `merge_status`, and re-stamping it would undo the reopen.
+const MERGE_STAMP_HOLDS: [&str; 3] = ["promise_unmet", "promise_unknown", "epic_children_open"];
+
+/// Stamp `merge_status = merged` on the open nodes a hold kept from closing.
+/// The PR merged, so the quiet watch must read the node closed to its worker
+/// even while a docs pair or an open child keeps the node itself open. Only
+/// the node's own primary PR stamps, and only while `merge_status` is unset.
+/// Returns the stamped node ids.
+fn stamp_held_merged(
+    entries: &mut [Value],
+    records: &[MergeDriftRecord],
+    held: &[HeldRow],
+) -> Vec<String> {
+    let mut stamped = Vec::new();
+    for (node_id, _, outcome) in held {
+        if !MERGE_STAMP_HOLDS.contains(&outcome.as_str()) {
+            continue;
+        }
+        let Some(record) = records.iter().find(|r| &r.node_id == node_id) else {
+            continue;
+        };
+        let Some(entry) = entries
+            .iter_mut()
+            .find(|e| RowFacts::id_of(e) == Some(node_id.as_str()))
+        else {
+            continue;
+        };
+        let Some(facts) = RowFacts::of(entry) else {
+            continue;
+        };
+        let open = !facts.completed_at().is_set();
+        let unset = !facts.merge_status().is_set();
+        let own_pr = facts.pr_number().as_i64() == Some(record.pr_number);
+        if open && unset && own_pr {
+            entry
+                .as_object_mut()
+                .expect("row is an object")
+                .insert("merge_status".into(), Value::String("merged".into()));
+            stamped.push(node_id.clone());
+        }
+    }
+    stamped
+}
+
+/// Persist `stamp_held_merged` in one locked mutation. A failure is named on
+/// stderr and never changes the reconcile exit: the next pass retries.
+fn stamp_held_merges(
+    graph_path: &Path,
+    records: &[MergeDriftRecord],
+    held: &[HeldRow],
+    stderr_log: &mut Vec<String>,
+) {
+    if !held
+        .iter()
+        .any(|h| MERGE_STAMP_HOLDS.contains(&h.2.as_str()))
+    {
+        return;
+    }
+    let published = graph_store::mutate_rows(
+        graph_path,
+        std::time::Duration::from_secs(60),
+        None,
+        None,
+        |entries| Ok(!stamp_held_merged(entries, records, held).is_empty()),
+    );
+    if let Err(e) = published {
+        stderr_log.push(format!(
+            "warning: the held-merge stamp failed: {e}; the next reconcile retries it"
+        ));
     }
 }
 
@@ -2007,7 +2084,7 @@ fn retro_pending_dir() -> Option<PathBuf> {
 }
 
 /// The post-lock leg per actually-closed record: plan stamp, retro
-/// sentinel, session-satisfied, human touch, ledger backstop, the
+/// sentinel, session-satisfied, human touch, the
 /// dead-bot escape, and merge-triggered auto-continue (still the Python
 /// advance until its port). Every step best-effort.
 fn post_close_leg(
@@ -2018,7 +2095,6 @@ fn post_close_leg(
 ) -> Vec<Value> {
     let mut closed_rows: Vec<Value> = Vec::new();
     let sentinel_root = retro_pending_root();
-    let ledger = ledger_path_for_leg();
     for record in &close.actually_closed {
         // The stamp twin is fire-and-forget (best-effort inside), so the
         // receipt reports whether a stamp RAN, not whether it landed.
@@ -2056,7 +2132,6 @@ fn post_close_leg(
         };
         emit_session_satisfied_for_record(record, "reconcile_detected_merge");
         emit_human_touch_for_record(record);
-        ledger_backstop_leg(record, post_entries, ledger.as_deref(), stderr_log);
         let bots = required_bots_for(record.cwd.as_deref());
         emit_gate_escape_for_record(record, &bots, None);
         closed_rows.push(json!({
@@ -2069,68 +2144,6 @@ fn post_close_leg(
         auto_continue(record, post_entries, stderr_log);
     }
     closed_rows
-}
-
-/// The ledger backstop (US3): the ledger's only writer is the origin's own
-/// finalize, so a killed/reaped origin leaks its row. Stamp a minimal row
-/// for the transcript-gone tail; the direct-finalize rung's full row
-/// supersedes it via the collapse rule. The graph node already carries the
-/// durable per-phase provenance (sessions[] with harness + session_id), so
-/// a created row never lands session-less. Best-effort: never aborts the
-/// close (AC1-ERR).
-fn ledger_backstop_leg(
-    record: &MergeDriftRecord,
-    post_entries: &[Value],
-    ledger: Option<&Path>,
-    stderr_log: &mut Vec<String>,
-) {
-    let Some(ledger) = ledger else { return };
-    let node = post_entries
-        .iter()
-        .find(|e| e.get("id").and_then(Value::as_str) == Some(record.node_id.as_str()));
-    let project = resolve_current_repo_slug(None).or_else(|| {
-        node.and_then(|n| n.get("project"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    let sessions: Vec<String> = node
-        .and_then(|n| n.get("sessions"))
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|s| s.get("session_id"))
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let params = json!({
-        "ledger_path": ledger.to_string_lossy(),
-        "node_id": record.node_id,
-        "pr_number": record.pr_number,
-        "pr_url": record.pr_url,
-        "project": project,
-        "merged_at": record.merged_at,
-        "plan_path": record.plan_path,
-        "node_sessions": sessions,
-    });
-    if let Err(e) = crate::ledger_axes::ledger_backstop_core(post_entries, &params) {
-        stderr_log.push(format!(
-            "warning: ledger upsert for {} (PR #{}) failed: {e}; node close unaffected",
-            record.node_id, record.pr_number
-        ));
-    }
-}
-
-/// The ledger path for the shelled legs: the global ledger the Python
-/// writer appends to, under the same lock. An undeclared test process
-/// answers None so no leg reads or writes the operator's real ledger.
-fn ledger_path_for_leg() -> Option<PathBuf> {
-    if cfg!(test) && !crate::paths::test_root_declared() {
-        return None;
-    }
-    let cwd = std::env::current_dir().ok()?;
-    Some(crate::paths_cli::ledger_json(&cwd))
 }
 
 /// Merge-triggered auto-continue for one closed node: still the Python
@@ -2207,7 +2220,6 @@ struct LegOutcomes {
     reverted: Vec<Value>,
     sync_catchup: Value,
     claim_reap: Value,
-    ledger_harvest: Value,
     epics_waiting: Vec<Value>,
     reclaimed: Vec<(String, String, String)>,
     closed_unmerged: Vec<Value>,
@@ -2421,36 +2433,6 @@ fn epics_waiting_leg(
         out.push(json!({"epic": eid, "outstanding": outstanding}));
     }
     out
-}
-
-/// Ledger session harvest: fill every execution row's ABSENT `sessions`
-/// from its graph node and mark the rest explicitly, before the sweep
-/// reports. Reconcile auto-fires on SessionStart, so this lands before any
-/// reaping work can consult a row. The counts ride the JSON payload on
-/// --json (a stray stdout line breaks json.loads consumers) and a plain
-/// line on the human path.
-fn harvest_leg(post_entries: &[Value], dry_run: bool, json_out: bool) -> Value {
-    let nodes: serde_json::Map<String, Value> = post_entries
-        .iter()
-        .filter_map(|e| {
-            let id = e.get("id").and_then(Value::as_str)?;
-            Some((id.to_string(), e.clone()))
-        })
-        .collect();
-    let ledger = ledger_path_for_leg();
-    let (filled, marked) = match ledger.as_deref() {
-        Some(path) => {
-            crate::ledger_axes::harvest_sessions(path, &nodes, dry_run).unwrap_or_else(|e| {
-                eprintln!("warning: ledger harvest skipped: {e}");
-                (0, 0)
-            })
-        }
-        None => (0, 0),
-    };
-    if !json_out {
-        println!("ledger harvest: filled {filled}, marked {marked}");
-    }
-    json!({"filled": filled, "marked": marked})
 }
 
 /// The dry-run preview: the exact close + cascade + sweep simulated on a
@@ -2811,7 +2793,6 @@ fn report_leg(
             "reverted": outcomes.reverted,
             "sync_catchup": outcomes.sync_catchup,
             "claim_reap": outcomes.claim_reap,
-            "ledger_harvest": outcomes.ledger_harvest,
             "failures": sweep.failures.iter().map(|r| json!({
                 "node_id": r.node_id, "pr_number": r.pr_number,
                 "error": r.error, "kind": r.error_kind, "remedy": r.remedy,

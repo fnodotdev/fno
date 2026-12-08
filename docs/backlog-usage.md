@@ -261,6 +261,10 @@ An epic closed on its own evidence is left alone and named, because reopening it
 
 Two facts hold a reopen against the children rollup, which otherwise re-derives `done` from the closed children on the next read. A parent with a bound plan and no PR of its own is never auto-closed. Its deliverables are unverified, so it closes through its own door on its own evidence. A reopen that postdates every child's close stamps `reopened_at`, and the rollup respects that stamp until a new child close lands.
 
+### Lift a met dispatch hold
+
+`fno backlog move release-hold <id> --evidence <decision-id> [--why "<text>"]` clears a node's `dispatch_hold` once its `release_when` is met. A lead can run it for a hold an agent set. Some holds need a ruling first: a hold the user set, and a hold that names a question. For these, `--evidence` must name a live operator or chat_attested ruling at the node or the question. The command posts one `ruling` row on the node's thread. The row names who lifted the hold, the evidence, and the old `reason` and `release_when`. `fno backlog update` still refuses `dispatch_hold` as a field.
+
 ## Deferred kinds
 
 A deferral is two facts wearing one status. One is an expiry: a hygiene sweep aged it out, nobody ruled. One is a decision: a human said no, not now, or wait-for-X. `deferred_kind` separates the two. The difference is load-bearing: a wont-do or retracted child never holds its epic open, while an expired one is just drift.
@@ -300,7 +304,7 @@ The same count reads before any write, on the `epics:` line of `fno agent hq che
 
 ### Unplanned idea cap
 
-Machine-filed, unplanned idea rows use `backlog.max_open_ideas` in each nearest-epic scope. Rows without an epic use `project:<project>`. The default is 25. Every measured epic scope held nine or fewer ideas. A fresh install can accept a readable first batch. `0` turns the cap off. Rows with a plan, epic type, decompose group, or `source_kind = operator_request` are not capped. A refusal reports the count, cap, oldest rows, and fold path (`--wave-of`). It suggests an epic parent or closing stale ideas. Setting this key prints the Python loader's unknown-key warning until the config model carries it. Rust still reads the key at the publication seams.
+Machine-filed, unplanned idea rows use `backlog.max_open_ideas` in each nearest-epic scope. Rows without an epic use `project:<project>`. The default is 400. The cap warns and never refuses: a finding is not dropped for count. `0` turns the cap off. Rows with a plan, epic type, decompose group, or `source_kind = operator_request` are not capped. The over-cap warning reports the count, cap, oldest rows, and fold path (`--wave-of`). It suggests an epic parent or closing stale ideas. Setting this key prints the Python loader's unknown-key warning until the config model carries it. Rust still reads the key at the publication seams.
 
 A wave note folds a finding onto a live node and mints no id. File one with `fno backlog idea --wave-of <node>`, which takes the same --scope/--why/--done-means flags. Nothing acts on it, so it stays open until someone records where it went. `fno backlog find` searches its text. `fno backlog list wave-notes` lists the undisposed notes on closed hosts, with each note's `ts`. `--all` adds notes on hosts that closed before 2026-11-01. Nobody triaged those older notes, so they stay out of the working list. `fno backlog note dispose <host> <note-ts> --absorbed <pr>` or `--refiled <node>` records the outcome, and the note stays on its host. `fno backlog done` and `fno backlog reconcile` name a closing host's undisposed notes on stderr. They never refuse a close over them, because a merged PR has nothing left to stop. A `done` with completion flags (`--pr`, `--note`) and a `supersede` print no line. `find --fts` does not read wave text. The list still holds every such note.
 
@@ -488,10 +492,10 @@ fno config set backlog.render_targets '[{"path": "~/notes/fno/backlog.html", "sc
 
 `fno config set` writes the global config by default. Keep these rows there. The renderer reads the global config only and warns about a project-local list.
 
-Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/vault/{project}/backlog/backlog.html`, so the boards live inside your vault. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno setup` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
+Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno setup` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
 
 ```bash
-fno config set backlog.render_path '~/notes/{project}/backlog/backlog.html'
+fno config set backlog.render_path '~/.fno/render/{project}/backlog.html'
 ```
 
 `fno config set` writes the global config by default. The renderer reads the global config only. Like `render_targets`, the renderer reads `backlog.render_path` from the global config only.

@@ -182,6 +182,12 @@ use attestation_journal::missing_global_attestations;
 use attestation_journal::missing_primary_attestations;
 pub use attestation_journal::unattested_reviewers_scan_text;
 mod args;
+
+/// The `--driver` value the loop code matches on. A retired spelling still
+/// works and warns once on stderr.
+pub fn canonical_driver(raw: &str) -> String {
+    crate::spawn::role_migration::warn_retired(raw).unwrap_or_else(|| raw.to_string())
+}
 mod block_reason;
 mod bot_nudge;
 mod bot_verdict;
@@ -312,14 +318,14 @@ use self_review_floor::{
     classify_payload_for_floor, floor_self_review, review_order, reviewer_invocation_for,
     EMIT_SHAPE,
 };
-#[cfg(test)]
-pub(crate) use settings::parse_settings;
 use settings::{
     fail_closed_settings, normalize_reviewer, parse_manifest, parse_settings_result, Manifest,
     PeerEntry,
 };
+#[cfg(test)]
+pub(crate) use settings::{parse_settings, seed_run_rows};
 pub(crate) use settings::{
-    ledger_file_rows, scan_manifest_field, session_cost_from_ledger, ReviewHuman, Settings,
+    run_rows, scan_manifest_field, session_cost_from_runs, ReviewHuman, Settings,
 };
 #[cfg(test)]
 use settings::{MALFORMED_REVIEWERS_SENTINEL, UNPARSEABLE_SETTINGS_SENTINEL};
@@ -643,11 +649,6 @@ pub(crate) fn decide_with_payload(
     let optional_bots = inputs.optional_bots;
     let nudge_configs = inputs.nudge_configs;
 
-    let ledger_path = parsed
-        .ledger_path
-        .clone()
-        .unwrap_or_else(|| crate::paths_cli::ledger_json(&cwd));
-
     // Now timestamp
     let now: DateTime<Utc> = if let Some(ref s) = parsed.now_override {
         s.parse().unwrap_or_else(|_| Utc::now())
@@ -793,7 +794,7 @@ pub(crate) fn decide_with_payload(
         &manifest,
         &settings,
         &now,
-        &ledger_path,
+        &global_events,
         account_cap.as_ref(),
     ) {
         // The event names the cap axis with its numbers: the
@@ -900,15 +901,15 @@ pub(crate) fn decide_with_payload(
     // thing that can still time out - each timeout re-blocked the finished
     // session so it never went idle and never took its queued mail. Retire
     // the fire on the store's own stamp, before the probe and done() can pay
-    // for a read. A done node with no PR record uses the advisory
-    // terminal on a promise, after the same finding, local-work and probe
-    // holds. Batched, plan and explicitly advisory units have their own folds.
-    // A failed store read or an open node keeps the REST read (fail-open).
-    if !manifest.batched && !manifest.planned && !manifest.advisory && !manifest.no_ship {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()).filter(|t| {
-            matches!(t, DoneNodeTerminal::Merged(_))
-                || (matches!(t, DoneNodeTerminal::NoPr) && intent == Intent::Promise)
-        }) {
+    // for a read. A done node with no PR record uses the advisory terminal
+    // under any stopping intent: the node's own closure is the ruling, and a
+    // worker that never had a PR has no promise to make. The
+    // advisory and no_ship lanes take this fold too, whatever the done-when
+    // kind, after the same finding, local-work and probe holds. Batched and
+    // plan units keep their own folds. A failed store read or an open node
+    // keeps the REST read (fail-open).
+    if !manifest.batched && !manifest.planned {
+        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -954,14 +955,22 @@ pub(crate) fn decide_with_payload(
             if shortcut_holds {
                 let (reason, terminal_reason, terminal_name) = match node_terminal {
                     DoneNodeTerminal::Merged(pr_number) => {
-                        let unsettled = merged_unsettled_message(
+                        let counts = pr_read::merged_checks_counts(
+                            parsed.gh_bin.as_ref(),
+                            &cwd,
                             pr_number as i64,
-                            pr_read::merged_checks_counts(
-                                parsed.gh_bin.as_ref(),
-                                &cwd,
-                                pr_number as i64,
-                            ),
                         );
+                        // An unreadable read owes no green only where no CI is
+                        // configured; elsewhere it is no evidence of green.
+                        let ci_owed = !settings.ci_declared_none
+                            && crate::gate::verify_evidence::hosted_workflow_state(&cwd)
+                                != crate::gate::verify_evidence::WorkflowState::Absent;
+                        let unsettled = match counts {
+                            None if ci_owed => Some(format!(
+                                "PR #{pr_number} merged but its head checks could not be read; merged, not green"
+                            )),
+                            counts => merged_unsettled_message(pr_number as i64, counts),
+                        };
                         match unsettled {
                             Some(msg) => (
                                 msg,
@@ -980,7 +989,7 @@ pub(crate) fn decide_with_payload(
                     }
                     DoneNodeTerminal::NoPr => (
                         format!(
-                            "node {} done with no PR record; promise accepted as advisory without the REST read",
+                            "node {} done with no PR record; closed node accepted as advisory without the REST read",
                             node_id.as_deref().unwrap_or(""),
                         ),
                         TerminationReason::DoneAdvisory,
@@ -2868,7 +2877,9 @@ pub(crate) fn decide_with_payload(
                 // not label a killed child as a quota problem either.
                 let reason = if remoteless_pr {
                     remoteless_pr_read_reason(&failed_read, &failed_stderr)
-                } else if read_err.kind == ReadErrorKind::TimedOut {
+                } else if read_err.kind == ReadErrorKind::TimedOut
+                    || (read_err.kind == ReadErrorKind::BudgetRefused && failed_stderr.is_empty())
+                {
                     read_err.render()
                 } else if secondary {
                     format!(

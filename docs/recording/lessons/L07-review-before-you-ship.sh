@@ -20,7 +20,9 @@ demo_world_init L07
 # World prep: a feature branch with one small change on it.
 git checkout -q -b feature/search-cache
 printf '\nA 60-second cache keyed on the normalized query.\n' >>README.md
-git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
+git config user.name demo
+git config user.email demo@example.invalid
+git -c commit.gpgsign=false \
   commit -qam "cache product search for 60 seconds"
 
 demo_title "L07" "review before you ship"

@@ -49,7 +49,9 @@ fn phase_cap(name: &str, merge_cap: f64) -> Option<f64> {
         // The arm over every catch-up root: 23.1s measured over 12 roots.
         "notify_watch" => 30.0,
         "heal" => 10.0,
-        "stranded" => 60.0,
+        // 42s (244 worktrees) + 16s over the two roots, idle; a loaded host
+        // needs headroom past the 60s that cut every tick.
+        "stranded" => 90.0,
         "recovery" => 90.0,
         "watchdog" => 30.0,
         "merge" => merge_cap,
@@ -930,14 +932,34 @@ fn phase_merge(t: &mut Tick, slice: f64) -> Result<(), DoorError> {
     clock::note("merge", format!("queue={}", queue.len()));
     let mut counts = QueueCounts::default();
     let store = state::default_store_path(&t.cwd);
-    dispatch::run_execute_queue(
+    let drained = dispatch::run_execute_queue(
         &t.live,
         &queue,
         &store,
         t.retries,
         &chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         &mut counts,
-    )?;
+    );
+    match drained {
+        Ok(()) => {}
+        Err(DoorError::Cut) => {
+            let Some(token) = merge_cut_token(&counts) else {
+                return Err(DoorError::Cut);
+            };
+            // Rows landed before the slice ran out. The grant queue is read
+            // from durable state each tick, so the rest wait for the next one.
+            let done = counts.executed + counts.held + counts.failed + counts.skipped;
+            let detail = format!(
+                "{head} slice spent after {done} of {} queue row(s); remainder carries to next tick",
+                queue.len()
+            );
+            t.live
+                .emitter
+                .row("pr_watch_merge", interval, done, Some(token), Some(&detail));
+            return Ok(());
+        }
+        Err(other) => return Err(other),
+    }
     let starved = counts.budget > 0 && counts.executed + counts.held + counts.failed == 0;
     let verdicts = out.get("verdicts").cloned().unwrap_or(json!({}));
     let int = |v: Option<&Value>, d: i64| v.and_then(Value::as_i64).unwrap_or(d);
@@ -1182,6 +1204,22 @@ fn stranded_cut_token(completed_roots: usize) -> Option<&'static str> {
     (completed_roots > 0).then_some("progressing")
 }
 
+/// The stranded leg's carry: roots sort oldest sweep first (never swept = 0),
+/// ties keep the configured order. The unhandled roots of a cut tick lead the
+/// next one, the way the merge queue's unhandled rows do.
+fn carry_order(mut roots: Vec<PathBuf>, swept_at: impl Fn(&Path) -> i64) -> Vec<PathBuf> {
+    roots.sort_by_cached_key(|root| swept_at(root));
+    roots
+}
+
+/// A merge cut after a queue row was handled is the designed carry: the next
+/// tick reads the queue again and resumes. A cut before any row was handled
+/// is a wedge and keeps the starved cut row.
+fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
+    let handled = counts.executed + counts.held + counts.failed + counts.skipped;
+    (handled > 0).then_some("progressing")
+}
+
 /// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
 /// rows get recorded. The sweep always feeds the board's provenance cache;
 /// the lane's arming decides only whether it acts.
@@ -1197,14 +1235,9 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     if clock::left().unwrap_or(0.0) < STRANDED_FLOOR_S {
         return Ok(());
     }
-    let mut roots = t.roots();
-    if !roots.is_empty() {
-        // One run per three buckets, so consecutive RUNS start at consecutive
-        // roots and a cap cut never replays the same prefix.
-        let run = now_secs() as i64 / t.interval.max(1) / 3;
-        let start = run.rem_euclid(roots.len() as i64) as usize;
-        roots.rotate_left(start);
-    }
+    // Least recently swept first: a root the slice cut leads the next tick,
+    // so a cut never replays the root that already landed.
+    let roots = carry_order(t.roots(), state::stranded_swept_at);
     let (mut changed, mut stranded, mut unknown, mut acted, mut failed) = (false, 0, 0, 0, 0);
     let mut completed = 0usize;
     for root in &roots {
@@ -1228,6 +1261,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         let payload = match clock::door(&args, None, 120.0) {
             Ok(payload) => {
                 completed += 1;
+                state::mark_stranded_swept(root, now_secs() as i64);
                 payload
             }
             Err(DoorError::Cut) => {

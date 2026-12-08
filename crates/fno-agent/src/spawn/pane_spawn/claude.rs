@@ -35,7 +35,9 @@ use super::{
     ArmBind, ArmPlan, PaneArm, PaneContext, PaneFacts, PaneRefusal, EXIT_CMD_NOT_FOUND,
     EXIT_REFUSAL,
 };
-use crate::claude_ask::py_repr;
+use crate::claude_ask::{
+    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, py_repr, BLANK_SLATE_ENV,
+};
 use crate::spawn_route::Target;
 
 /// The one claude pane arm. Stateless: every per-spawn fact rides the
@@ -167,6 +169,11 @@ pub(crate) fn claude_core_argv(
         argv.push(ctx.worker_name.clone());
     }
     argv.extend(grant_tokens("claude"));
+    argv.extend(blank_slate_tokens(
+        &ctx.passthrough,
+        claude_plugin_root().as_deref(),
+    ));
+    argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
@@ -308,7 +315,10 @@ fn drop_rules_only_settings(argv: Vec<String>) -> Vec<String> {
             // The writer always emits `env`, so an empty one is no route.
             doc.as_object().map(|obj| {
                 obj.iter().all(|(key, value)| match key.as_str() {
-                    "permissions" | "theme" => true,
+                    "permissions"
+                    | "theme"
+                    | "autoMemoryEnabled"
+                    | "skipDangerousModePermissionPrompt" => true,
                     "env" => value.as_object().is_some_and(|env| env.is_empty()),
                     _ => false,
                 })
@@ -420,6 +430,7 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     // anything inherited.
     let mut overlay = overlay_for(ctx, route);
     overlay.extend(crate::accounts::launch::pane_stamp());
+    overlay.push((BLANK_SLATE_ENV.0.to_string(), BLANK_SLATE_ENV.1.to_string()));
     let seed_prov = seed_provenance_env(&seed);
     let qos_argv = qos_wrap_for(ctx, argv);
     let wrapped = mesh_env_wrapper(
@@ -493,6 +504,10 @@ impl PaneArm for ClaudeArm {
         bind_claude(ctx, pane, plan)
     }
 }
+
+#[cfg(test)]
+#[path = "blank_slate_tests.rs"]
+mod blank_slate_tests;
 
 #[cfg(test)]
 #[path = "happy_rules_tests.rs"]

@@ -382,12 +382,12 @@ fn check1_claim_before_read(entries: &[Entry]) -> CheckResult {
 }
 
 fn check2_spawn_step_down_rule(entries: &[Entry], shape: Option<&str>) -> CheckResult {
-    if shape == Some("org") {
+    if matches!(shape, Some("org" | "team")) {
         return CheckResult::new(
             "check2_spawn_step_down_rule",
             false,
             "not-applicable",
-            "org lead: the pass exit rule does not apply",
+            "team lead: the pass exit rule does not apply",
             None,
         );
     }

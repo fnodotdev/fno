@@ -81,6 +81,8 @@ struct UpdateArgs {
     audience: Option<String>,
     why: Option<String>,
     done_means: Option<String>,
+    /// A shell command a bug node declares: exit 0 means the bug is gone.
+    probe: Option<String>,
     job: Option<String>,
     repo: Option<String>,
     add_pr: Option<String>,
@@ -117,6 +119,7 @@ impl UpdateArgs {
             audience: None,
             why: None,
             done_means: None,
+            probe: None,
             job: None,
             task_id: String::new(),
             help: false,
@@ -442,6 +445,7 @@ fn lower_op(
         ("audience", update_ops::Op::Set) => a.audience = Some(value),
         ("why", update_ops::Op::Set) => a.why = Some(value),
         ("done_means", update_ops::Op::Set) => a.done_means = Some(value),
+        ("probe", update_ops::Op::Set) => a.probe = Some(value),
         ("job", update_ops::Op::Set) => a.job = Some(value),
         _ => {} // check() refused every field outside OP_FIELDS at parse
     }
@@ -1058,6 +1062,18 @@ fn resolve_or_refuse(
             2,
         ));
     };
+    if let Some(slug) = super::pr_link::repo_slug_from_url(Some(&url)) {
+        if super::pr_link::pr_exists_in_repo(&slug, number, slug_cwd) == Some(false) {
+            return Err(refused(
+                format!(
+                    "Error: PR #{number} does not exist in {slug}, the repo derived from \
+                     this node's cwd - refusing to stamp it. Name the repo with \
+                     `--repo <owner>/<repo>` or `{label} https://github.com/<owner>/<repo>/pull/{number}`."
+                ),
+                2,
+            ));
+        }
+    }
     if primary {
         // A cwd-derived url is a guess. On the primary PR ref it must not
         // overwrite recorded truth that names a different repo: PR numbers
@@ -1257,7 +1273,7 @@ fn write_update(
 }
 
 /// True when the planned row's `parent` or `type` differs from the snapshot's.
-fn reparents_or_retypes(before: &[Value], after: &[Value], node_id: &str) -> bool {
+pub(crate) fn reparents_or_retypes(before: &[Value], after: &[Value], node_id: &str) -> bool {
     let find = |rows: &[Value]| {
         rows.iter()
             .find(|r| RowFacts::id_of(r) == Some(node_id))
@@ -1297,10 +1313,8 @@ fn plan_mutation(
     pr: &DerivedPr,
 ) -> Result<MutationPlan, Refusal> {
     let _ = graph;
-    // The lookup runs over the RAW snapshot, archived residents included -
-    // the captured Python behavior: an archived node takes the write, the
-    // write lands, and the LIVE read-back below refuses it (never a silent
-    // success, never the absent-node error).
+    // The lookup runs over the RAW snapshot, archived residents included: an
+    // archived node takes the write and the read-back confirms it there.
     let node = match node_ref::find_node(&rows, &args.task_id) {
         Some(node) => node.clone(),
         None => {
@@ -1753,7 +1767,11 @@ fn apply_mutators(
             obj.insert("audience".into(), json!(v));
         }
     }
-    for (field, slot) in [("why", &args.why), ("done_means", &args.done_means)] {
+    for (field, slot) in [
+        ("why", &args.why),
+        ("done_means", &args.done_means),
+        ("probe", &args.probe),
+    ] {
         // A scope change consumes the why= value as the history entry's
         // reason; it never also rewrites the node's goal, which the change
         // did not touch.
@@ -2466,14 +2484,10 @@ fn confirm_readback(graph: &Path, args: &UpdateArgs, node_id: &str) -> Result<Va
         },
     )
     .map_err(|e| refused(format!("graph read failed: {e}"), 1))?;
-    // LIVE rows only: the archived case lands its write and then fails
-    // exactly here, the captured contract.
-    let live: Vec<&Value> = rows
-        .iter()
-        .filter(|r| r.get("archived_at").is_none())
-        .collect();
-    match live.iter().find(|r| RowFacts::id_of(r) == Some(node_id)) {
-        Some(row) => Ok((*row).clone()),
+    // Archived residents count: the write lands on an archived node, so the
+    // read-back must see it there too.
+    match rows.iter().find(|r| RowFacts::id_of(r) == Some(node_id)) {
+        Some(row) => Ok(row.clone()),
         None => Err(refused(
             format!(
                 "Error: the update of {node_id} reported success but the row does not \
@@ -2526,10 +2540,7 @@ fn verify_lock_stamp(graph: &Path, node_id: &str, locked_by: &str) -> Result<(),
         },
     )
     .map_err(|e| refused(format!("graph read failed: {e}"), 1))?;
-    let stored: Option<&Value> = rows
-        .iter()
-        .filter(|r| r.get("archived_at").is_none())
-        .find(|r| RowFacts::id_of(r) == Some(node_id));
+    let stored: Option<&Value> = rows.iter().find(|r| RowFacts::id_of(r) == Some(node_id));
     let expected = null_if(locked_by);
     if let Some(holder) = expected {
         let (state, record) = crate::claims::status(&format!("node:{node_id}"), None);

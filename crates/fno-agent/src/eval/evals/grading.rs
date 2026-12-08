@@ -8,6 +8,8 @@
 
 /// The directory holding a build of the graded ref's `fno-agent` pair. The
 /// gate sets it; a grader's `fno` then runs that build and not the deployed one.
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+
 pub const HEAD_BIN_ENV: &str = "FNO_EVALS_HEAD_BIN";
 
 pub struct CheckResult {
@@ -132,6 +134,9 @@ fn grade_exit(
         // A disposable worktree has no target/ of its own, so an unset cache
         // cold-builds on every tick; graders share the tests grade's target.
         .env("CARGO_TARGET_DIR", super::tests_grade::target_dir());
+    // A grader's `fno` call in the throwaway tree would mint a space under
+    // the real root; the pin dies with this function.
+    let _spaces = super::runner::pin_spaces_root(&mut cmd);
     // Capture is best-effort: a broken TMPDIR degrades to the null streams
     // of the pre-tail grader instead of failing every grade.
     let capture = ProbeCapture::new();
@@ -165,6 +170,7 @@ fn grade_exit(
     // The tail is lazy: a green grade, the common case, reads no capture
     // bytes at all.
     let tail = || capture.as_ref().map(ProbeCapture::tail).unwrap_or_default();
+    let cold = cold_cache_note(&command, &super::tests_grade::target_dir());
     match spawn_wait_timeout(&mut cmd, timeout_s) {
         WaitOutcome::Done(code) => {
             let ok = i64::from(code) == check.expect;
@@ -183,13 +189,30 @@ fn grade_exit(
         WaitOutcome::TimedOut => CheckResult {
             kind: "exit".into(),
             passed: false,
-            detail: format!("exit: `{command}` timed out after {timeout_s}s{}", tail()),
+            detail: format!(
+                "exit: `{command}` timed out after {timeout_s}s{cold}{}",
+                tail()
+            ),
         },
         WaitOutcome::Failed(e) => CheckResult {
             kind: "exit".into(),
             passed: false,
             detail: format!("exit: `{command}` failed to run: {e}{}", tail()),
         },
+    }
+}
+
+/// A cargo probe that starts on an empty shared cache cold-builds inside its
+/// bound, so a timeout there names that cause instead of reading as a hang.
+fn cold_cache_note(command: &str, cache: &std::path::Path) -> &'static str {
+    let cold = std::fs::read_dir(cache)
+        .ok()
+        .and_then(|mut d| d.next())
+        .is_none();
+    if cold && command.contains("cargo") {
+        " (cold cargo cache: the first build can outlast the bound; the next tick reuses the cache)"
+    } else {
+        ""
     }
 }
 
@@ -334,7 +357,7 @@ fn grade_rubric(
             Some(base) => std::process::Command::new("/usr/bin/git")
                 .args(["diff", base])
                 .current_dir(workdir)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
                 .map_err(|e| format!("git diff failed: {e}")),
             None => Err("a diff work product needs a grade base".to_string()),

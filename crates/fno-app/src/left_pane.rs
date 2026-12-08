@@ -1996,15 +1996,15 @@ mod tests {
         assert_eq!(rich.cost.as_deref(), Some("~$44.97"));
         assert_eq!(rich.created.as_deref(), Some("2h"));
         assert_eq!(rich.context.as_deref(), Some("41%"));
-        assert_eq!(rich.tokens.as_deref(), Some("12.3k tok"));
+        assert_eq!(rich.tokens.as_deref(), Some("12.3K tk"));
         assert!(rich.activity.is_some());
         // The columns are the widest value per slot, and a tight budget
         // drops whole slots from the right: model and context stay. The
         // cost slot is empty by design, so it takes no column.
         let model = rich.model.as_deref().unwrap().chars().count();
         let wide = columns(&rows, 200);
-        assert_eq!(wide, [(0, model), (2, 3), (3, 9), (4, 5)]);
-        let tight = columns(&rows, model + COL_GAP + 3 + COL_GAP + 8);
+        assert_eq!(wide, [(0, model), (2, 3), (3, 8), (4, 5)]);
+        let tight = columns(&rows, model + COL_GAP + 3 + COL_GAP + 7);
         assert_eq!(tight, [(0, model), (2, 3)]);
     }
 

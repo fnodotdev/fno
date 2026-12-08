@@ -95,6 +95,7 @@ pub const GROUPS: &[Group] = &[
             ("requeue", "requeue"),
             ("unclaim", "unclaim"),
             ("retract", "retract"),
+            ("release-hold", "release-hold"),
         ],
     },
     Group {

@@ -36,6 +36,7 @@
 //! correctly: GitHub only silently demotes an *approving* review from the
 //! PR's author, never a comment-type one.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -873,7 +874,7 @@ fn git_head(cwd: &Path) -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !s.is_empty() {
@@ -889,7 +890,7 @@ fn git_branch(cwd: &Path) -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !s.is_empty() && s != "HEAD").then_some(s)

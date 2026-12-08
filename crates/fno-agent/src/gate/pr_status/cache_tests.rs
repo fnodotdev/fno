@@ -31,12 +31,14 @@ fn a_row_for_head_a_never_serves_a_wait_on_head_b() {
     seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
     assert!(
         fresh_serve(
+            &CaseProbe::zero_call("zero-network serve"),
             &dir,
             &dir,
+            "Owner/Repo",
             "Owner--Repo",
             "42",
             now_secs(),
-            Some("bbbbbb2222")
+            Some("bbbbbb2222"),
         )
         .is_none(),
         "a row minted for head A must not answer a wait on head B"
@@ -53,14 +55,21 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
     let _held = crate::gh_budget::FileLock::try_acquire(&dir.join(format!("{key}.lock")))
         .expect("the test holds the lock");
 
-    let (code, stdout, _) = miss_lock(&dir, key, "Owner--Repo", 42, Some(1))
+    let (code, stdout, _) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);
     assert!(stdout.contains("\"settled\":false"), "{stdout}");
     assert!(stdout.contains("status_lock_busy"), "{stdout}");
 
+    assert!(
+        miss_lock(&dir, key, "Owner--Repo", 42, true, Some(1))
+            .expect("a refresh caller is never answered with the wait row")
+            .is_none(),
+        "a refresh caller proceeds to its own live read without the lock"
+    );
+
     seed_row(&dir, key, "aaaaaaaa1111");
-    let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, Some(1))
+    let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);
     assert!(stdout.contains("\"settled\":false"), "{stdout}");
@@ -104,8 +113,10 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
     ];
     seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
     let (code, stdout, stderr) = fresh_serve(
+        &CaseProbe::zero_call("zero-network serve"),
         &dir,
         &dir,
+        "Owner/Repo",
         "Owner--Repo",
         "42",
         now_secs(),
@@ -137,12 +148,14 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
     assert_eq!(produced.code, "architect_unavailable");
     assert!(
         fresh_serve(
+            &CaseProbe::zero_call("zero-network serve"),
             &dir,
             &dir,
+            "Owner/Repo",
             "Owner--Repo",
             "42",
             now_secs(),
-            Some("aaaaaaaa1111")
+            Some("aaaaaaaa1111"),
         )
         .is_none(),
         "an architect attempt invalidates a young row even through an old repository name"
@@ -195,4 +208,370 @@ fn a_bare_read_in_a_checkout_with_no_pr_refuses_naming_the_number() {
     assert!(stdout.contains("fno do pr status <number>"), "{stdout}");
     assert!(stderr.contains("fno do pr status <number>"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A read past its deadline answers a named wait, never a verdict.
+#[test]
+fn a_slow_read_answers_status_slow_unsettled() {
+    let dir = temp_cache_dir("slow");
+    let (code, stdout, stderr) = unknown_serve(
+        &dir,
+        "",
+        "Owner--Repo",
+        42,
+        "status_slow",
+        "the live read passed 10s",
+    );
+    assert_eq!(code, 3);
+    assert!(stdout.contains("\"settled\":false"), "{stdout}");
+    assert!(stdout.contains("status_slow"), "{stdout}");
+    assert!(stderr.contains("passed 10s"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The serve-side probe: counts its calls, can answer the runs-listing
+/// read with a body, can fail the transport, and can panic on any call
+/// (the zero-network arms' proof). `case` names the test case in the panic.
+struct CaseProbe {
+    case: &'static str,
+    body: String,
+    fails: bool,
+    panic_on_call: bool,
+    calls: std::cell::Cell<usize>,
+}
+impl CaseProbe {
+    fn zero_call(case: &'static str) -> Self {
+        Self {
+            case,
+            body: String::new(),
+            fails: false,
+            panic_on_call: true,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+    fn serving(body: String) -> Self {
+        Self {
+            case: "serving",
+            body,
+            fails: false,
+            panic_on_call: false,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+    fn failing() -> Self {
+        Self {
+            case: "failing",
+            body: String::new(),
+            fails: true,
+            panic_on_call: false,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+}
+impl GhProbe for CaseProbe {
+    fn run_gh(&self, _cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
+        self.calls.set(self.calls.get() + 1);
+        if self.panic_on_call {
+            panic!("serve case `{}` spent a gh call: {args:?}", self.case);
+        }
+        if self.fails {
+            return Err("listing refused".to_string());
+        }
+        Ok((true, self.body.clone(), String::new()))
+    }
+}
+
+/// A settled green row for `head`, carrying `fingerprint` (null omits the
+/// field: the legacy-row arm).
+fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
+    let mut output = json!({
+        "head": head,
+        "verdict": "green",
+        "settled": true,
+        "green": true,
+    });
+    if !fingerprint.is_null() {
+        output
+            .as_object_mut()
+            .unwrap()
+            .insert("runs_fingerprint".into(), fingerprint.clone());
+    }
+    json!({"ts": now_secs(), "exit": 0, "output": output})
+}
+
+/// A pending row for `head`: the fingerprint rides along even though the
+/// plateau guard never fires for this shape.
+fn pending_row_json(head: &str, fingerprint: &Value) -> Value {
+    json!({
+        "ts": now_secs(),
+        "exit": 3,
+        "output": {
+            "head": head,
+            "verdict": "pending",
+            "settled": false,
+            "green": false,
+            "runs_fingerprint": fingerprint,
+        },
+    })
+}
+
+/// The fingerprint contract table. The G3 scope caps new test declarations
+/// in pr_status paths, so the parse rows, the match matrix and every serve
+/// arm ride ONE declaration; each case names itself in its assertion. The
+/// PR 799 specimen anchors the serve rows: the guards re-fired at the same
+/// head while the row still recorded the pre-refire run, and the serve must
+/// bust to the live path for exactly the one validation read.
+#[test]
+fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
+    let key = "Owner--Repo-42-aaaaaaaa1111";
+    let head = "aaaaaaaa1111";
+    let recorded = RunsFingerprint {
+        run_id: 100,
+        run_started_at: Some("2026-12-01T10:00:00Z".into()),
+    };
+
+    // What a projection records: the newest run id wins, the clock rides
+    // when the source carries it, the rollup's Actions links are the
+    // fallback, and no run identity at all records none.
+    let parse_cases: Vec<(&str, Value, Option<Value>, Option<RunsFingerprint>)> = vec![
+        (
+            "a listing body records the newest run and its clock",
+            json!({
+                "total_count": 2,
+                "workflow_runs": [
+                    {"id": 100, "run_started_at": "2026-12-01T10:00:00Z"},
+                    {"id": 46622230142i64, "run_started_at": "2026-12-01T10:04:00Z"},
+                ],
+            }),
+            None,
+            Some(RunsFingerprint {
+                run_id: 46622230142,
+                run_started_at: Some("2026-12-01T10:04:00Z".into()),
+            }),
+        ),
+        (
+            "a bare run array records the same fingerprint",
+            json!([
+                {"id": 7, "run_started_at": "2026-12-01T09:00:00Z"},
+                {"id": 9, "run_started_at": "2026-12-01T09:30:00Z"},
+            ]),
+            None,
+            Some(RunsFingerprint {
+                run_id: 9,
+                run_started_at: Some("2026-12-01T09:30:00Z".into()),
+            }),
+        ),
+        (
+            "a rollup Actions link records the id without a clock",
+            Value::Null,
+            Some(json!([
+                {"name": "docs", "targetUrl": "https://github.com/o/r/commit/ab12c3/checks"},
+                {"name": "ci", "detailsUrl": "https://github.com/o/r/actions/runs/46622230142/job/99"},
+                {"name": "ext", "detailsUrl": "https://ci.example.com/build/77"},
+            ])),
+            Some(RunsFingerprint {
+                run_id: 46622230142,
+                run_started_at: None,
+            }),
+        ),
+        (
+            "an empty listing with no rollup records none",
+            json!({"total_count": 0, "workflow_runs": []}),
+            None,
+            None,
+        ),
+        (
+            "no listing and an empty rollup record none",
+            Value::Null,
+            Some(json!([])),
+            None,
+        ),
+    ];
+    for (name, listing, rollup, want) in &parse_cases {
+        let got =
+            crate::gate::pr_status::runs_fingerprint::from_projection(listing, rollup.as_ref());
+        assert_eq!(got.as_ref(), want.as_ref(), "parse case `{name}`");
+    }
+
+    // The match matrix: a re-fire busts on the id, a re-run busts on the
+    // restarted clock at the same id, and a clockless record pairs with a
+    // clocked one on the id alone.
+    let match_cases: Vec<(&str, RunsFingerprint, RunsFingerprint, bool)> = vec![
+        (
+            "the same run and clock match",
+            recorded.clone(),
+            recorded.clone(),
+            true,
+        ),
+        (
+            "a re-fired id busts",
+            recorded.clone(),
+            RunsFingerprint {
+                run_id: 46622230142,
+                run_started_at: Some("2026-12-01T10:04:00Z".into()),
+            },
+            false,
+        ),
+        (
+            "a restarted clock at the same id busts",
+            recorded.clone(),
+            RunsFingerprint {
+                run_id: 100,
+                run_started_at: Some("2026-12-01T10:30:00Z".into()),
+            },
+            false,
+        ),
+        (
+            "a clockless record pairs with a clocked one on the id",
+            RunsFingerprint {
+                run_id: 100,
+                run_started_at: None,
+            },
+            recorded.clone(),
+            true,
+        ),
+        (
+            "a clocked record pairs with a clockless one on the id",
+            recorded.clone(),
+            RunsFingerprint {
+                run_id: 100,
+                run_started_at: None,
+            },
+            true,
+        ),
+        (
+            "a clockless id mismatch busts",
+            RunsFingerprint {
+                run_id: 100,
+                run_started_at: None,
+            },
+            RunsFingerprint {
+                run_id: 101,
+                run_started_at: None,
+            },
+            false,
+        ),
+    ];
+    for (name, row_recorded, live, want) in &match_cases {
+        assert_eq!(row_recorded.matches(live), *want, "match case `{name}`");
+    }
+
+    // The serve arms: every bust spends exactly the one validation read and
+    // falls to the live path; a matching fingerprint serves the plateau;
+    // the legacy and pending rows keep zero network (any call panics,
+    // naming its case).
+    let fp = json!({"run_id": 100, "run_started_at": "2026-12-01T10:00:00Z"});
+    struct ServeCase {
+        name: &'static str,
+        row: Value,
+        probe: CaseProbe,
+        want_code: Option<i32>,
+        want_calls: usize,
+        want_cached: bool,
+    }
+    let serve_cases = vec![
+        ServeCase {
+            name: "a re-fired newest run busts the settled serve",
+            row: settled_row_json(head, &fp),
+            probe: CaseProbe::serving(
+                json!({
+                    "workflow_runs": [
+                        {"id": 100, "run_started_at": "2026-12-01T10:00:00Z"},
+                        {"id": 46622230142i64, "run_started_at": "2026-12-01T10:04:00Z"},
+                    ],
+                })
+                .to_string(),
+            ),
+            want_code: None,
+            want_calls: 1,
+            want_cached: false,
+        },
+        ServeCase {
+            name: "a restarted clock at the same run id busts the serve",
+            row: settled_row_json(head, &fp),
+            probe: CaseProbe::serving(
+                json!([{"id": 100, "run_started_at": "2026-12-01T10:30:00Z"}]).to_string(),
+            ),
+            want_code: None,
+            want_calls: 1,
+            want_cached: false,
+        },
+        ServeCase {
+            name: "a matching fingerprint serves the plateau with one call",
+            row: settled_row_json(head, &fp),
+            probe: CaseProbe::serving(
+                json!({
+                    "workflow_runs": [
+                        {"id": 99, "run_started_at": "2026-12-01T09:00:00Z"},
+                        {"id": 100, "run_started_at": "2026-12-01T10:00:00Z"},
+                    ],
+                })
+                .to_string(),
+            ),
+            want_code: Some(0),
+            want_calls: 1,
+            want_cached: true,
+        },
+        ServeCase {
+            name: "a failed validation read busts the settled serve",
+            row: settled_row_json(head, &fp),
+            probe: CaseProbe::failing(),
+            want_code: None,
+            want_calls: 1,
+            want_cached: false,
+        },
+        ServeCase {
+            name: "a fingerprint-less row serves unvalidated with zero network",
+            row: settled_row_json(head, &Value::Null),
+            probe: CaseProbe::zero_call("legacy row"),
+            want_code: Some(0),
+            want_calls: 0,
+            want_cached: true,
+        },
+        ServeCase {
+            name: "a fingerprinted pending row serves without the fingerprint check",
+            row: pending_row_json(head, &fp),
+            probe: CaseProbe::zero_call("pending row"),
+            want_code: Some(3),
+            want_calls: 0,
+            want_cached: true,
+        },
+    ];
+    for (i, case) in serve_cases.into_iter().enumerate() {
+        let dir = temp_cache_dir(&format!("table-{i}"));
+        write_row(&dir, key, &case.row);
+        let served = fresh_serve(
+            &case.probe,
+            &dir,
+            &dir,
+            "Owner/Repo",
+            "Owner--Repo",
+            "42",
+            now_secs(),
+            Some(head),
+        );
+        match (served, case.want_code) {
+            (Some((code, stdout, _)), Some(want)) => {
+                assert_eq!(code, want, "serve case `{}`", case.name);
+                assert_eq!(
+                    stdout.contains("\"cached\":true"),
+                    case.want_cached,
+                    "cached flag, serve case `{}`",
+                    case.name
+                );
+            }
+            (None, None) => {}
+            (served, want) => panic!(
+                "serve case `{}`: expected {want:?}, got {:?}",
+                case.name, served
+            ),
+        }
+        assert_eq!(
+            case.probe.calls.get(),
+            case.want_calls,
+            "gh calls, serve case `{}`",
+            case.name
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

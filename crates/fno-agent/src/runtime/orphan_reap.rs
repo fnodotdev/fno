@@ -11,6 +11,7 @@
 //! The daemon tick's whole arm lives here because its waitpid sweep sees only
 //! daemon children; this sweep catches wedged test binaries with ppid 1.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use crate::pid::{Pid, SignalResult};
 use regex::Regex;
@@ -205,7 +206,7 @@ pub fn reap_rows(ps_output: &str, apply: bool, min_elapsed: u64) -> Vec<ReapRow>
 fn read_ps() -> Option<String> {
     let output = std::process::Command::new("ps")
         .args(["-Ao", "pid,ppid,state,etime,%cpu,rss,command"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -780,7 +781,7 @@ fn pid_exists(pid: u32) -> bool {
 fn process_parent(pid: u32) -> Option<u32> {
     let output = std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "ppid="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !output.status.success() {
         return None;

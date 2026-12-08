@@ -74,8 +74,8 @@ Options:
   -k, --kind TEXT      Filter to one kind (deferred | oos-bug | backfill).
   --session-id TEXT    Filter to rows recorded under this session id.
                        Repeatable.
-  --pr-number INTEGER  Resolve the merged PR's owning session(s) from
-                       ledger.json and filter to them. Mutually exclusive with
+  --pr-number INTEGER  Resolve the merged PR's owning session(s) from the
+                       run history and filter to them. Mutually exclusive with
                        --session-id.
   -A, --all            Read the whole ledger, not just this session's rows.
   -J, --json           One JSON object per line. With --pr-number, one object
@@ -699,9 +699,9 @@ fn cmd_list(args: &[String]) -> i32 {
     if let Some(pr) = pr {
         let gh: &crate::retro::harvest::GhRunner = &crate::retro::harvest::default_gh_runner;
         let slug = crate::retro::cli::current_repo_slug(gh);
-        let ledger_json = crate::paths_cli::ledger_json(&cwd());
+        let runs_journal = crate::paths_cli::global_events_json(&cwd());
         (sessions, reason) =
-            crate::ledger_axes::pr_sessions(Some(&ledger_json), pr, slug.as_deref());
+            crate::ledger_axes::pr_sessions(Some(&runs_journal), pr, slug.as_deref());
     }
 
     // The default scope is this session. --all restores the global read for

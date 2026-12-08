@@ -61,7 +61,6 @@ struct Fake {
     /// Every fno-shell argv, so a test can assert the subject the grant
     /// read asked for.
     fno_calls: RefCell<Vec<Vec<String>>>,
-    covered_head: Option<String>,
     /// The merge queue's answer; `None` (the default) reads no queue.
     merge_queue: Option<Result<Option<String>, String>>,
     enabled: bool,
@@ -114,7 +113,6 @@ fn open_facts() -> PrFacts {
 fn clean() -> Fake {
     Fake {
         facts: Some(open_facts()),
-        covered_head: Some("abc123".to_string()),
         enabled: true,
         gh_ok: true,
         optional_unresolved: Some(Some(0)),
@@ -404,9 +402,6 @@ impl Probes for Fake {
 
     fn evals_gate_expected(&self, _cwd: &Path, _facts: &PrFacts) -> bool {
         self.evals_gate_expected.unwrap_or(false)
-    }
-    fn covered_head(&self, _cwd: &Path, _pr: u64, _pr_head: &str) -> Option<String> {
-        self.covered_head.clone()
     }
     fn auto_merge_enabled(&self, _cwd: &Path) -> bool {
         self.enabled && !(self.revoke_merge && self.architect_finished.get())
@@ -778,7 +773,6 @@ fn a_head_grant_clears_the_per_run_no_merge_and_the_receipt_names_it() {
         body: Some("Docs: fno-web#1\n".to_string()),
         ..open_facts()
     });
-    fake.covered_head = Some(head.clone());
     fake.decisions_stdout = Some(
         json!({
             "decisions": [{
@@ -835,7 +829,6 @@ fn a_holder_with_fresh_ci_clears_and_releases_the_slot_on_merge_while_a_racer_wa
             head_sha: "nine".to_string(),
             ..open_facts()
         }),
-        covered_head: Some("nine".to_string()),
         ..clean()
     };
     let req9 = Request {
@@ -859,7 +852,6 @@ fn a_holder_with_fresh_ci_clears_and_releases_the_slot_on_merge_while_a_racer_wa
         head_sha: "abc123".to_string(),
         ..open_facts()
     });
-    fake.covered_head = Some("abc123".to_string());
     let req7 = Request {
         require_checks: true,
         pr: Some(7),
@@ -1069,7 +1061,6 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
 fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
     for (effect, expected) in [(Effect::Merge, "merged"), (Effect::Arm, "armed")] {
         let fake = Fake {
-            covered_head: None,
             coverage_exit: Some(3),
             ..clean()
         };
@@ -1084,7 +1075,6 @@ fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
             .any(|pair| matches!(pair, [flag, pin] if flag == "--match-head-commit" && pin == "abc123"))));
         for (head, pin) in [("", None), ("abc123", Some(String::new()))] {
             let fake = Fake {
-                covered_head: None,
                 facts: Some(PrFacts {
                     head_sha: head.into(),
                     ..open_facts()
@@ -1508,6 +1498,59 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
             );
         }
     }
+}
+
+#[test]
+fn a_crashed_dispatch_hold_probe_is_not_read_as_a_hold() {
+    // A real hold keeps its code; an unreadable probe fails closed under its
+    // own code, so a reader can tell a crashed probe from a declared hold.
+    let held = Fake {
+        dispatch_hold: Some(ProbeOutcome::Refused(
+            "dispatch_hold: held by tgt-x".to_string(),
+        )),
+        ..clean()
+    };
+    let crashed = Fake {
+        dispatch_hold: Some(ProbeOutcome::Inconclusive(
+            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    let blockers = |fake: &Fake| preview_blockers(fake, &preview_request(7));
+    let class_of = |fake: &Fake, code: &str| {
+        blockers(fake)
+            .into_iter()
+            .find(|b| b.code == code)
+            .map(|b| b.class)
+    };
+    assert_eq!(class_of(&held, "dispatch_hold"), Some(BlockerClass::Held));
+    assert_eq!(class_of(&held, "dispatch_hold_unreadable"), None);
+    assert_eq!(
+        class_of(&crashed, "dispatch_hold_unreadable"),
+        Some(BlockerClass::Unknown)
+    );
+    assert_eq!(class_of(&crashed, "dispatch_hold"), None);
+}
+
+#[test]
+fn a_crashed_dispatch_hold_probe_answers_unknown_on_the_merge_path() {
+    // The merge path's authority hold read the probe through fail_closed, so a
+    // crash came back as a plain Held. A declared hold stays Held; a crash is
+    // an instrument that could not answer.
+    let held = Fake {
+        dispatch_hold: Some(ProbeOutcome::Refused(
+            "dispatch_hold: held by tgt-x".to_string(),
+        )),
+        ..clean()
+    };
+    let crashed = Fake {
+        dispatch_hold: Some(ProbeOutcome::Inconclusive(
+            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    assert_eq!(run(&held, &request(Effect::Merge)).word(), "held");
+    assert_eq!(run(&crashed, &request(Effect::Merge)).word(), "unknown");
 }
 
 /// The lead check-in's red token, stubbed: the run name and the sha it
@@ -2314,10 +2357,7 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         "FNO_CONFIG",
         temp.path().join("missing-config.toml").to_str().unwrap(),
     )];
-    let route = (
-        "/files".to_string(),
-        "skills/example/SKILL.md\n".to_string(),
-    );
+    let route = ("/files".to_string(), "cli/src/fno/ship.py\n".to_string());
     let fake_with_body = |body: &str| {
         let mut fake = clean();
         fake.facts = Some(PrFacts {
@@ -2348,7 +2388,9 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         },
     );
     assert!(matches!(merged, Outcome::Merged { .. }), "{merged:?}");
-    // Preview keeps the warning: pr status is a read receipt.
+    // Preview folds the same hold as a blocker (door parity): pr
+    // status no longer reads ready for a PR the merge door holds. The
+    // warning stays so the receipt still renders it.
     let preview_fake = fake_with_body("## Summary\n");
     let preview_facts = preview_fake.facts.clone().unwrap();
     let preview = preview_walk(
@@ -2360,10 +2402,14 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         &preview_facts,
     );
     match preview {
-        PreviewVerdict::Go { warnings, .. } => {
+        PreviewVerdict::Blocked { blockers, warnings } => {
+            assert!(
+                blockers.iter().any(|b| b.code == "docs_line_missing"),
+                "{blockers:?}"
+            );
             assert!(warnings.iter().any(|w| w.code == "docs_line_missing"));
         }
-        other => panic!("preview held an undocumented surface: {other:?}"),
+        other => panic!("preview passed a PR the merge door holds: {other:?}"),
     }
     // An empty changed-file answer lists no user surface, so the merge
     // lands with no docs warning at all.
@@ -2382,6 +2428,148 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
             .any(|w| w.code.starts_with("docs_")),
         "{unknown:?}"
     );
+}
+
+#[test]
+fn docs_hold_parity_slot_release_and_paint_skip() {
+    // Three door contracts from one fixture family (the G3 scope caps
+    // this file's net test declarations): the preview walk folds the
+    // docs hold so pr status never reads ready for a PR the merge door
+    // holds (AC2); a merge attempt that ends without merging frees a
+    // slot it took in an earlier attempt (AC3); and doc files skip the
+    // visual paint warning (AC4). Each drive asserts one acceptance
+    // pair from the plan.
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("crates/fno/src/ui/client")).unwrap();
+    let _pins = [crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        temp.path().join("missing-config.toml").to_str().unwrap(),
+    )];
+    let route = ("/files".to_string(), "cli/src/fno/ship.py\n".to_string());
+    let fake_with_body = |body: &'static str| {
+        let mut fake = clean();
+        fake.facts = Some(PrFacts {
+            body: Some(body.to_string()),
+            ..open_facts()
+        });
+        fake.gh_routes = vec![route.clone()];
+        fake
+    };
+    let held_facts = {
+        let f = fake_with_body("## Summary\n");
+        f.facts.clone().unwrap()
+    };
+    let preview = preview_walk(
+        &fake_with_body("## Summary\n"),
+        &Request {
+            cwd: repo.clone(),
+            ..request(Effect::Preview)
+        },
+        &held_facts,
+    );
+    match preview {
+        PreviewVerdict::Blocked { blockers, warnings } => {
+            assert!(
+                blockers.iter().any(|b| b.code == "docs_line_missing"),
+                "{blockers:?}"
+            );
+            assert!(warnings.iter().any(|w| w.code == "docs_line_missing"));
+        }
+        other => panic!("preview passed a PR the merge door holds: {other:?}"),
+    }
+    // The admit arm: a Docs line clears the same diff in preview.
+    let clear_facts = {
+        let f = fake_with_body("## Summary\nDocs: fno-web#9\n");
+        f.facts.clone().unwrap()
+    };
+    let clean_preview = preview_walk(
+        &fake_with_body("## Summary\nDocs: fno-web#9\n"),
+        &Request {
+            cwd: repo.clone(),
+            ..request(Effect::Preview)
+        },
+        &clear_facts,
+    );
+    match clean_preview {
+        PreviewVerdict::Go { warnings, .. } => {
+            assert!(!warnings.iter().any(|w| w.code.starts_with("docs_")));
+        }
+        other => panic!("a Docs line must not block preview: {other:?}"),
+    }
+
+    // AC3: the retest hold takes the slot and keeps it on purpose; a
+    // later docs hold frees the lease at once instead of starving the
+    // queue until the TTL.
+    let mut fake = Fake {
+        ci_base: Some(ProbeOutcome::Refused("ci_base_stale: 3 behind".to_string())),
+        merge_result: Some(ProbeOutcome::Inconclusive(
+            "merge result unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    // The docs surface arms at this cwd (the client tree), so the
+    // second attempt's docs hold can fire; the default cwd carries no
+    // armed surface and the walk would merge past the gate.
+    let req = Request {
+        cwd: repo.clone(),
+        require_checks: true,
+        ..request(Effect::Merge)
+    };
+
+    // Attempt 1: the retest hold takes the slot and keeps it on purpose.
+    let first = run(&fake, &req);
+    assert_eq!(first.word(), "held", "{first:?}");
+    assert!(
+        first.detail().contains("now holds the merge slot"),
+        "{first:?}"
+    );
+    assert_eq!(*fake.slot.borrow(), Some(7));
+    assert!(first.keeps_slot(), "the retest hold keeps its lease");
+
+    // Attempt 2: the same PR now holds on the docs gate. The lease
+    // frees at once instead of starving the queue for the TTL.
+    fake.facts = Some(PrFacts {
+        body: Some("## Summary\n".to_string()),
+        ..open_facts()
+    });
+    fake.gh_routes = vec![("/files".to_string(), "cli/src/fno/ship.py\n".to_string())];
+    let second = run(&fake, &req);
+    assert_eq!(second.word(), "held", "{second:?}");
+    assert!(!second.detail().contains("merge slot"), "{second:?}");
+    assert_eq!(
+        *fake.slot.borrow(),
+        None,
+        "a non-slot hold frees the lease at once"
+    );
+
+    // AC4-HP: a docs-only paint diff produces no hold and no warning;
+    // AC4-ERR: a non-doc paint file still produces the evidence. The
+    // paint list here is the docs-tree default: no client tree in the
+    // fixture repo and an fno-sh-docs dir.
+    let paint_repo = temp.path().join("paint-repo");
+    std::fs::create_dir_all(paint_repo.join("fno-sh-docs/guides")).unwrap();
+    let mk = |route_files: &'static str| {
+        let mut fake = clean();
+        fake.gh_routes = vec![("/files".to_string(), route_files.to_string())];
+        fake
+    };
+    // A docs-only diff produces no hold and no warning at all.
+    let hp = crate::merge_gates::visual_approval_blocker(
+        &mk("fno-sh-docs/guides/x.mdx\n"),
+        &paint_repo,
+        332,
+        "abc123",
+    );
+    assert!(hp.is_none(), "{hp:?}");
+    // A non-doc paint file still produces the evidence.
+    let err = crate::merge_gates::visual_approval_blocker(
+        &mk("fno-sh-docs/assets/shot.png\n"),
+        &paint_repo,
+        332,
+        "abc123",
+    );
+    assert!(err.is_some(), "a non-doc paint file still warns");
 }
 
 /// A graph-seeding test's hermetic env. The graph anchor ignores cwd and

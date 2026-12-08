@@ -879,6 +879,14 @@ pub fn codex_create(
         add_dir,
         harness_args,
     );
+    argv.splice(
+        1..1,
+        super::codex_blank_slate::blank_slate_for_user(harness_args),
+    );
+    argv.splice(
+        1..1,
+        super::codex_blank_slate::local_route_tokens(route, harness_args),
+    );
     if let Some(route) = route {
         crate::codex_route::splice_route(&mut argv, route);
     }
@@ -934,6 +942,7 @@ pub fn codex_resume(
         });
     }
     let mut argv = build_argv_resume(cwd, session_id, &full_prompt, eff, reasoning_effort);
+    argv.splice(1..1, super::codex_blank_slate::blank_slate_for_user(&[]));
     if let Some(route) = route {
         crate::codex_route::splice_route(&mut argv, route);
     }

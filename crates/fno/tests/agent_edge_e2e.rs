@@ -8,6 +8,8 @@
 //! in `Layout.agents` at a fake attached client. The Python spawn path
 //! (registry write + `pane run`) is exercised by cli pytest (test_spawn_pane).
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::{worker_bin, FakeClient, Scratch};
 

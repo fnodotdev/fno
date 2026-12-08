@@ -48,7 +48,7 @@ value, nor silently falls back to the default on one.
 | only `mc` set | `mc` |
 | neither set | the ceiling, `config.blueprint.max_prs_per_epic` (default 4) |
 
-An `N` over the ceiling refuses. `fno backlog decompose` exits 1 and names the cap, the ceiling and its source. The plan validator runs `fno-agent wave check`, which warns on a plan whose `max_prs` or declared ship count is over the ceiling. Lower the cap, or raise the ceiling in the project config.
+An `N` over the ceiling refuses. `fno backlog decompose` exits 1 and names the cap, the ceiling and its source. The plan validator runs `fno agent internal target wave check`, which warns on a plan whose `max_prs` or declared ship count is over the ceiling. Lower the cap, or raise the ceiling in the project config.
 
 Read the config floor with:
 ```bash
@@ -77,7 +77,7 @@ is known):
 3. If the grouping collapses to a single group, **skip decompose** - the epic
    node is the one PR. Still record this in `## Delivery Groups`
    (AC1-EDGE: never force a split).
-4. Write a `## Delivery Groups` section to the doc. The decomposition step owns this section, NOT `fno-agent plan-cli mutate`. It survives `rewrite` re-runs. Format:
+4. Write a `## Delivery Groups` section to the doc. The decomposition step owns this section, NOT `fno agent internal target plan-cli mutate`. It survives `rewrite` re-runs. Format:
    ```markdown
    ## Delivery Groups
 
@@ -119,7 +119,7 @@ is known):
    This is the reconciliation step: discovery mints at finding granularity and delivery ships at PR granularity, and `adopt` (not `/think`) is what draws the one-plan-one-node boundary between them.
    See `extraction-vs-think.md`.
 
-   Before the epic is blueprinted (no plan yet), the same fold is available directly: `fno backlog contain <epic> <id>...` stamps containment with no group scaffolding. A later decompose that names those ids in a group converges, re-stamping the group child. A decompose that leaves one out names it in the unadopted warning.
+   Before the epic is blueprinted (no plan yet), blueprint it first. `fno backlog contain` refuses an epic as the owner, because an epic ships no PR of its own. To fold nodes into one PR now, name a feature node as the owner: `fno backlog contain <feature> <id>...`. A decompose that leaves one out names it in the unadopted warning.
 
    There is no epic-scoped child listing command, so let decompose tell you. It is
    idempotent, so running it and refining the spec is safe: any child no group

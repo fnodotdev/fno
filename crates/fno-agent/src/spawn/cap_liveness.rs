@@ -322,17 +322,24 @@ fn is_roster_policed(e: &RegistryEntry) -> bool {
     true
 }
 
-/// Whether the row's last session report is inside [`REPORT_FRESHNESS`].
-/// Absent or unparseable fails closed (never counted) - the discipline of
-/// `InsideLegReport::is_live_at`.
+/// Whether the row's last session report is inside [`REPORT_FRESHNESS`], or
+/// - for a row the report never stamped - its inside-leg `working` report is
+/// live and as recent. Absent or unparseable fails closed (never counted) -
+/// the discipline of `InsideLegReport::is_live_at`.
 fn report_is_fresh(e: &RegistryEntry, now_secs: i64) -> bool {
+    let window = REPORT_FRESHNESS.as_secs();
     match e
         .last_report_at
         .as_deref()
         .and_then(crate::state::rfc3339_like_to_secs)
     {
-        Some(at) => now_secs.saturating_sub(at as i64) <= REPORT_FRESHNESS.as_secs() as i64,
-        None => false,
+        Some(at) => now_secs.saturating_sub(at as i64) <= window as i64,
+        None => e.inside_leg.as_ref().is_some_and(|leg| {
+            let now = now_secs.max(0) as u64;
+            leg.state == crate::state::InsideLegState::Working
+                && leg.is_live_at(now)
+                && leg.received_within(now, window)
+        }),
     }
 }
 

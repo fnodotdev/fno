@@ -210,7 +210,7 @@
     {
       "path": "backlog.id_prefix",
       "type": "str (optional)",
-      "default": null,
+      "default": "x",
       "tier": "always",
       "question": "Backlog node-ID prefix?",
       "default_source": "repo-slug",
@@ -246,11 +246,11 @@
     {
       "path": "backlog.max_open_ideas",
       "type": "int",
-      "default": 25,
+      "default": 400,
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 25; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store."
+      "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 400; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store."
     },
     {
       "path": "backlog.render_targets",
@@ -268,7 +268,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Render the default board page (~/.fno/cache/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets."
+      "doc": "Render the default board page (<cache home>/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets."
     },
     {
       "path": "backlog.page_reload_s",
@@ -1184,14 +1184,14 @@
       "type": "dict[str, ProviderBudget]",
       "default": {
         "zai": {
-          "lanes": 8,
+          "lanes": 2,
           "subagents": 1
         }
       },
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 8, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line."
+      "doc": "Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 2, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line."
     },
     {
       "path": "agents.pane_group_max",
@@ -1293,13 +1293,13 @@
       "doc": "DEPRECATED: the stage table (config.agents.profiles.<command>.provider) is the home for the harness axis; this key reads as the fallback rung beneath it for one release. Migrate with `fno config set agents.profiles.target.provider <harness>`. Formerly the configured harness for autonomous dispatch."
     },
     {
-      "path": "dispatch.substrate",
+      "path": "dispatch.as",
       "type": "str",
       "default": "",
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Default dispatch substrate (thread|headless|pane). Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven)."
+      "doc": "Default dispatch lane, the `fno agent spawn --as` word (thread|headless|pane). Formerly `dispatch.substrate`; the first config load renames it in a TOML file. Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven)."
     },
     {
       "path": "dispatch.command",
@@ -1510,7 +1510,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Deprecated compatibility fallback for existing configs; used only when dispatch.substrate is unset. Configure new routing under config.dispatch."
+      "doc": "Deprecated compatibility fallback for existing configs; used only when dispatch.as is unset. Configure new routing under config.dispatch."
     },
     {
       "path": "think_spawn.attended",

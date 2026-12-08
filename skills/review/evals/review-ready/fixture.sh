@@ -14,8 +14,10 @@ EOF
 printf '# store\n\nRun the tests with `python3 -m unittest -v`.\n' >README.md
 
 git init -q -b main
+git config user.name eval
+git config user.email eval@example.com
 git add .
-git -c user.name=eval -c user.email=eval@example.com commit -q -m "Add item store"
+git commit -q -m "Add item store"
 git checkout -q -b feature/pagination
 
 cat >pager.py <<'EOF'
@@ -41,4 +43,4 @@ if __name__ == "__main__":
 EOF
 
 git add .
-git -c user.name=eval -c user.email=eval@example.com commit -q -m "Add pagination for list_items"
+git commit -q -m "Add pagination for list_items"

@@ -87,6 +87,9 @@ fn exec_lane(payload: &Value) -> Result<i32, String> {
     let tokens = compose_argv(payload, &harness, &cwd).map_err(|e| e.to_string())?;
     write_dispatch_record(payload, &harness, &name, &launcher_session, &cwd)
         .map_err(|e| e.to_string())?;
+    if payload["no_merge"].as_bool().unwrap_or(false) {
+        crate::launch_record::amend_launch_no_merge(home_for_dispatch().root(), &name);
+    }
 
     let program = tokens.first().expect("the filled argv is nonempty").clone();
     let mut command = Command::new(&tokens[0]);

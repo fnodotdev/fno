@@ -93,6 +93,7 @@ mod pane_scroll;
 mod search_nav;
 mod serve_attach;
 mod shell_run;
+mod template_restore;
 use pane_scroll::{wheel_gate, WheelGateState};
 mod link_drive;
 pub(crate) mod links;
@@ -136,7 +137,10 @@ mod workspace_origin;
 mod workspace_restore;
 use self::session_guard::{ConnAlive, SocketGuard};
 
-use self::agent_actions::{run_mail_send, run_reap, run_reentry_plan, sanitize_mail_text};
+use self::agent_actions::{
+    run_agent_peek, run_claude_lifecycle, run_mail_send, run_reap, run_reentry_plan,
+    sanitize_mail_text,
+};
 use self::keeper_adopt::{keeper_worker_bin, AdoptedKeeper};
 use self::resume_argv::{
     declared_resume_form, resume_argv_for, resume_target_from_argv, ResumeReplay,
@@ -2077,83 +2081,6 @@ async fn run_backlog_command(node: &str, command: crate::proto::BacklogCommand) 
     }
 }
 
-/// Shell `fno agent session peek <name> -n 20` for the sideline peek overlay,
-/// bounded + fail-open: the captured lines (stdout, else stderr, else a
-/// synthesized one-liner) become the overlay body verbatim. `fno agent session peek`
-/// reads the peer's on-disk transcript, so it works on a suspended/watch-only
-/// worker without spawning anything; it is read-only (never writes what the peer
-/// reads). Every failure path yields a visible body line, never an empty result:
-/// the overlay renders whatever comes back and never closes on a fetch error
-/// (AC1-ERR, AC2-FR). `name` was resolved from the client's own `Layout`; the
-/// argv is never a shell string, so the value can only be `peek`'s positional.
-async fn run_agent_peek(name: &str) -> Vec<String> {
-    // A transcript read crosses a subprocess (disk tail); a hung read (locked
-    // file, dead NFS) is killed at the timeout and surfaces a timeout line
-    // rather than wedging the overlay on "loading…" forever.
-    const PEEK_TIMEOUT: Duration = Duration::from_secs(5);
-    const PEEK_LINES: &str = "20";
-    let mut command = crate::process_admission::tokio_command(fno_bin());
-    command
-        .args(["agents", "session", "peek", name, "-n", PEEK_LINES])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let body = match tokio::time::timeout(PEEK_TIMEOUT, fut).await {
-        Err(_) => format!("peek timed out ({}s)", PEEK_TIMEOUT.as_secs()),
-        Ok(Err(_)) => "peek unavailable (fno not on server PATH?)".to_string(),
-        Ok(Ok(o)) => {
-            // Exit 13 (unknown peer) / exit 1 (no reader) print their reason to
-            // stderr; a clean read prints the transcript (or "no activity yet")
-            // to stdout. Prefer stdout when non-empty, else stderr, so an error
-            // reason is never dropped for a blank body.
-            let out = String::from_utf8_lossy(&o.stdout);
-            if out.trim().is_empty() {
-                let err = String::from_utf8_lossy(&o.stderr);
-                if err.trim().is_empty() {
-                    "no activity yet".to_string()
-                } else {
-                    err.into_owned()
-                }
-            } else {
-                out.into_owned()
-            }
-        }
-    };
-    body.lines().map(str::to_string).collect()
-}
-
-/// Shell `claude <command> <attach_id>` for an external lifecycle action:
-/// `stop` preserves the conversation, `rm` deletes the session + worktree
-/// (Domain Pitfall 2 - they are not interchangeable). Bounded + argv-safe (the
-/// id is 8-hex validated at load, never a shell string). Returns `(ok, reason)`:
-/// the caller's `complete_external` maps `ok` to stopped/removed vs failed.
-async fn run_claude_lifecycle(
-    command: &'static str,
-    attach_id: &str,
-    config_dir: Option<std::path::PathBuf>,
-) -> (bool, Option<String>) {
-    const CLAUDE_TIMEOUT: Duration = Duration::from_secs(20);
-    let mut cmd = crate::process_admission::tokio_command("claude");
-    cmd.args([command, attach_id]);
-    // Route the lifecycle action at the row's own daemon: an isolated
-    // account lives in its own CLAUDE_CONFIG_DIR, so a bare `claude stop|rm`
-    // under the default dir would miss it or hit a colliding id (codex P1).
-    if let Some(dir) = config_dir {
-        cmd.env("CLAUDE_CONFIG_DIR", dir);
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_status(&mut cmd);
-    match tokio::time::timeout(CLAUDE_TIMEOUT, fut).await {
-        Err(_) => (false, Some(format!("{command} timed out"))),
-        Ok(Err(_)) => (false, Some("claude unavailable".to_string())),
-        Ok(Ok(status)) if status.success() => (true, None),
-        Ok(Ok(_)) => (false, Some(format!("{command} failed"))),
-    }
-}
-
 /// Shell `claude agents --json --all` ONCE for the startup reconcile,
 /// bounded + fail-open: parse the tracked-id liveness map, or `None` on missing
 /// binary / non-zero exit / timeout / schema drift so the caller holds tracked
@@ -3882,7 +3809,7 @@ impl Core {
         focus: bool,
     ) -> Result<Vec<SlotResult>, (u32, String)> {
         let sid = self.resolve_squad(squad)?;
-        self.apply_spec(sid, tab_sel, spec, focus)
+        self.apply_spec_with(sid, tab_sel, spec, focus, true)
     }
 
     /// Realize an [`AnchoredLayoutSpec`] as a local subtree at `anchor`
@@ -4047,6 +3974,19 @@ impl Core {
         spec: &LayoutSpec,
         focus: bool,
     ) -> Result<Vec<SlotResult>, (u32, String)> {
+        self.apply_spec_with(sid, tab_sel, spec, focus, false)
+    }
+
+    /// `run_cmds` types each `ShellAt` command into its fresh shell: true only
+    /// for a hand-run apply, never for a restore replaying a stored spec.
+    fn apply_spec_with(
+        &mut self,
+        sid: u64,
+        tab_sel: &TabSel,
+        spec: &LayoutSpec,
+        focus: bool,
+        run_cmds: bool,
+    ) -> Result<Vec<SlotResult>, (u32, String)> {
         let k = spec.slots.len();
 
         // 1. Topology + arity (pure, pre-mutation).
@@ -4120,6 +4060,7 @@ impl Core {
         enum Plan {
             Reuse(u64),
             Shell,   // explicit `-`
+            ShellAt, // explicit cwd and/or command: always a fresh shell
             Unbound, // an fno that resolved to no live pane -> shell, reported
         }
         let plans: Vec<Plan> = spec
@@ -4127,6 +4068,7 @@ impl Core {
             .iter()
             .map(|b| match b {
                 SlotBinding::Shell => Plan::Shell,
+                SlotBinding::ShellAt { .. } => Plan::ShellAt,
                 SlotBinding::Fno(id) => match self.resolve_local_pane(id) {
                     Some(p) => Plan::Reuse(p),
                     None => Plan::Unbound,
@@ -4200,14 +4142,21 @@ impl Core {
         for (i, plan) in plans.into_iter().enumerate() {
             let (pane, outcome) = match plan {
                 Plan::Reuse(p) => (Some(p), SlotOutcome::Reused),
-                Plan::Shell | Plan::Unbound => {
+                Plan::Shell | Plan::Unbound | Plan::ShellAt => {
                     // An fno slot that reached here resolved to no live pane -> shell,
                     // reported Unbound; an explicit `-` slot is a plain Shell.
                     let is_unbound = matches!(spec.slots[i], SlotBinding::Fno(_));
-                    let pane = spare.pop_front().or_else(|| {
-                        self.spawn_pane(vt::DEFAULT_ROWS, vt::DEFAULT_COLS, &cwd)
-                            .ok()
-                    });
+                    // A `ShellAt` never recycles a spare: its cwd and command
+                    // are part of what the slot is.
+                    let pane = match spec.slots.get(i) {
+                        Some(SlotBinding::ShellAt { cwd: at, cmd }) => {
+                            self.spawn_shell_slot(at.as_deref(), cmd.as_deref(), &cwd, run_cmds)
+                        }
+                        _ => spare.pop_front().or_else(|| {
+                            self.spawn_pane(vt::DEFAULT_ROWS, vt::DEFAULT_COLS, &cwd)
+                                .ok()
+                        }),
+                    };
                     match pane {
                         Some(p) => (
                             Some(p),
@@ -4345,88 +4294,6 @@ impl Core {
             root: Node::Leaf(p),
             focus: p,
         });
-    }
-
-    /// Rebuild squad `sid`'s template-managed tabs from their stored specs (US8),
-    /// returning how many tabs were created. Each spec gets a fresh named tab
-    /// addressed by id (so a member tab of the same name never makes the target
-    /// ambiguous), then a re-apply that pulls the restored members' panes into
-    /// the template topology and empties their member tabs. Per-tab failure is a
-    /// notice, never a crash (restore isolation).
-    fn restore_template_tabs(
-        &mut self,
-        sid: u64,
-        specs: &[crate::squad_store::StoredTabSpec],
-    ) -> usize {
-        let mut created = 0;
-        for st in specs {
-            let tid = match self.create_tab_in(sid, Some(st.tab_name.clone())) {
-                Ok(t) => t,
-                Err((_, e)) => {
-                    self.notice_all(format!("restore: template tab {}: {e}", st.tab_name));
-                    continue;
-                }
-            };
-            created += 1;
-            if let Err((_, e)) = self.apply_spec(sid, &TabSel::Id(tid), &st.spec, false) {
-                self.notice_all(format!("restore: template apply {}: {e}", st.tab_name));
-            }
-        }
-        created
-    }
-
-    /// Drain queued US8 template restores, called on every AgentRows
-    /// tick. A pending restore applies once every fno slot resolves (so live
-    /// sessions bind rather than restore as shells), or after
-    /// [`MAX_RESTORE_ATTEMPTS`] ticks (degrading unresolved slots to shells). On
-    /// apply it removes the zero-live-member fallback tab it superseded.
-    fn drain_template_restores(&mut self) {
-        if self.pending_template_restores.is_empty() {
-            return;
-        }
-        let mut keep = Vec::new();
-        for mut pr in std::mem::take(&mut self.pending_template_restores) {
-            pr.attempts += 1;
-            let all_resolve = pr.specs.iter().all(|st| {
-                st.spec.slots.iter().all(|s| match s {
-                    SlotBinding::Fno(id) => self.resolve_local_pane(id).is_some(),
-                    SlotBinding::Shell => true,
-                })
-            });
-            if !all_resolve && pr.attempts < MAX_RESTORE_ATTEMPTS {
-                keep.push(pr);
-                continue;
-            }
-            let created = self.restore_template_tabs(pr.sid, &pr.specs);
-            if created > 0 {
-                if let Some(tid) = pr.fallback_tid {
-                    self.remove_fallback_tab(pr.sid, tid);
-                }
-            }
-        }
-        self.pending_template_restores = keep;
-        self.push_layout(true);
-    }
-
-    /// Remove the zero-live-member fallback shell tab once real template tabs
-    /// have landed. No-op if it is the squad's only remaining tab (the
-    /// >=1-tab invariant wins) or already gone.
-    fn remove_fallback_tab(&mut self, sid: u64, tid: TabId) {
-        let Some(sq) = self.session.squad(sid) else {
-            return;
-        };
-        if sq.tabs.len() < 2 {
-            return;
-        }
-        let Some(ti) = sq.tabs.iter().position(|t| t.id == tid) else {
-            return;
-        };
-        for p in tree::leaves(&self.session.squad(sid).expect("live").tabs[ti].root) {
-            self.reap_pane(p);
-        }
-        self.session.remove_tab(sid, ti);
-        self.sizing.areas.remove(&tid);
-        self.reanchor_views();
     }
 
     /// Resolve a [`PaneTarget`] to a squad id, defaulting `CurrentRoute` to the
@@ -10293,7 +10160,7 @@ impl Core {
                 agents,
             } => {
                 if let Some(rows) = agents {
-                    self.agents = rows;
+                    self.set_agent_rows(rows);
                 }
                 self.agent_launch_update(id, update, retry);
                 Flow::Continue
@@ -10477,7 +10344,7 @@ impl Core {
                     session: self.session_name.clone(),
                     clients: self.clients.len() as u32,
                     squads: self.session.squads.len() as u32,
-                    panes: self.panes.len() as u32,
+                    panes: self.session.layout_pane_count() as u32,
                 });
                 Flow::Continue
             }

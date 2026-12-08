@@ -353,6 +353,7 @@ pub fn run(args: &[String]) -> i32 {
         "defer" => super::cutover::run_defer(resolved.tail),
         "undefer" => super::cutover::run_undefer(resolved.tail),
         "retract" => super::cutover::run_retract(resolved.tail),
+        "release-hold" => super::release_hold::run(resolved.tail),
         "unsupersede" => super::cutover::run_unsupersede(resolved.tail),
         "relatedness" => super::cutover::run_relatedness(resolved.tail),
         "archive-dedupe-ids" => super::cutover::run_archive_dedupe_ids(resolved.tail),

@@ -322,7 +322,9 @@ required "config get warns nothing" bash -c '! grep -qiE "warn|unknown|ignored" 
 
 repo="$WORK/repo"
 git init -q -b main "$repo"
-git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+git -C "$repo" config user.name t
+git -C "$repo" config user.email t@t
+git -C "$repo" commit -q --allow-empty -m base
 main_before="$(git -C "$repo" rev-parse refs/heads/main)"
 export E2E_HOST_WORKTREE="$repo" E2E_HOOK_MARKER="$WORK/hook-ran"
 

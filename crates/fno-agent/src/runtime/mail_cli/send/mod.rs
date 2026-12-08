@@ -612,7 +612,11 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             index += 1;
             continue;
         }
-        match arg {
+        let current = arg
+            .starts_with("--")
+            .then(|| crate::spawn::role_migration::warn_retired(arg))
+            .flatten();
+        match current.as_deref().unwrap_or(arg) {
             "--harness" | "-H" => out.harness = Some(take_arg(args, &mut index, "--harness")?),
             "--provider" => {
                 out.provider_tombstone = Some(take_arg(args, &mut index, "--provider")?)
@@ -1790,3 +1794,7 @@ mod style_gate_tests;
 #[cfg(test)]
 #[path = "system_arm_inbox_tests.rs"]
 mod system_arm_inbox_tests;
+
+#[cfg(test)]
+#[path = "node_lead_hint_tests.rs"]
+mod node_lead_hint_tests;
