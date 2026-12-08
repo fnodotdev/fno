@@ -643,7 +643,7 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             "--reply-to" => out.reply_to = Some(take_arg(args, &mut index, "--reply-to")?),
             "--bus-id" => {
                 let value = take_arg(args, &mut index, "--bus-id")?;
-                if !is_bus_msg_id(&value) {
+                if !crate::mail_bus::is_msg_id(&value) {
                     eprintln!("error: --bus-id {value:?} is not a bus msg id (fmail-<12 hex>)");
                     return Err(2);
                 }
@@ -1121,14 +1121,6 @@ pub(crate) fn release_budget_by_id(msg_id: &str) -> usize {
 // ---------------------------------------------------------------------------
 // Durable write: one bus append + the chats record seam
 // ---------------------------------------------------------------------------
-
-/// A bus msg id: `fmail-` and 12 lowercase hex digits, the shape
-/// `mail_bus::mint_msg_id` writes.
-fn is_bus_msg_id(id: &str) -> bool {
-    id.strip_prefix("fmail-").is_some_and(|hex| {
-        hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
-}
 
 /// `fmail-` + 12 hex.
 /// `pub(crate)`: the reply leaf mints its reply id here.

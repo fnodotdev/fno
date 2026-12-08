@@ -334,7 +334,8 @@ pub fn fno_binary() -> OsString {
 /// with `--from-name` so the envelope carries the real sender, not the
 /// delivering machine. `bus_id` is the row's id, kept as the local msg id so
 /// a reply names a parent both machines hold; `in_reply_to` is the bus id the
-/// row answers. Either is skipped when empty.
+/// row answers. Either is skipped when empty, and a `bus_id` that is not a
+/// minted bus id is skipped too, so an odd id never fails the local send.
 pub fn local_send_argv(
     name: &str,
     payload: &str,
@@ -353,7 +354,7 @@ pub fn local_send_argv(
     }
     argv.push(OsString::from("--from-name"));
     argv.push(OsString::from(from));
-    if !bus_id.is_empty() {
+    if mail_bus::is_msg_id(bus_id) {
         argv.push(OsString::from("--bus-id"));
         argv.push(OsString::from(bus_id));
     }

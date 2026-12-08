@@ -86,6 +86,14 @@ pub fn mint_msg_id() -> String {
     format!("fmail-{:012x}", hash & 0xffff_ffff_ffff)
 }
 
+/// Is `id` the shape `mint_msg_id` writes: `fmail-` and 12 lowercase hex
+/// digits? The receiver's local send keeps only an id of this shape.
+pub fn is_msg_id(id: &str) -> bool {
+    id.strip_prefix("fmail-").is_some_and(|hex| {
+        hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// Create the bus table, or add the signature columns it lacks. The column
 /// read comes first and writes nothing, so a send that finds the table
 /// current pays one round trip and never waits on the primary's write lock.
