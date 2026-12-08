@@ -140,7 +140,7 @@ fn invalid_ruling_hold_falls_through_to_the_ordinary_block() {
 /// The fidelity gate is native since the port, so its refusing state is
 /// built, not stubbed: one planned row inside the 180-day window with no
 /// termination reason is an unjoined deliverable, recorded in the store
-/// under `FNO_HOME` so the gate sees exactly that row.
+/// under the state root the caller pins so the gate sees exactly that row.
 fn delegated_fixture(
     session: &str,
     node_id: &str,
@@ -215,8 +215,10 @@ fn a_self_merging_run_still_blocks_on_the_refusing_fidelity_gate() {
     let mock = MockBins::green();
     let _lock = env_lock();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let d = fire_green(&cwd, &manifest_path, &mock);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(
         d.decision, "block",
