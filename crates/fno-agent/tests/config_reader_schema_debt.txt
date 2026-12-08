@@ -1,0 +1,27 @@
+# Reader key paths missing from crates/fno/config_schema.json when the gate
+# landed. Shrink-only: delete a line when its key joins the schema. `*` is a
+# path segment the reader builds at run time.
+agents.capacity.*
+agents.consult.*
+agents.consult.lanes
+agents.consult.max_calls
+agents.max_lanes
+agents.remote.pull_interval_secs
+agents.reserve_apps
+agents.reserve_auto
+bounds.merge_gh_read_secs
+burn_watch.*
+burn_watch.enabled
+burn_watch.idle_threshold_s
+burn_watch.spend_threshold_usd
+fleet.*
+fleet.owner
+friction.refusal_fold.file_nodes
+mail.hold.answer_minutes
+mail.hold.max_minutes
+paths.docs_web_dir
+providers.active
+reclaim.backups_retention_days
+resource_meter.thresholds.hot_escalation_seconds
+resource_meter.thresholds.runaway_load_hold_seconds
+resource_meter.thresholds.runaway_load_per_core
