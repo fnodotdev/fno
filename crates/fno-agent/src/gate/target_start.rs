@@ -1108,13 +1108,15 @@ fn handover_claude_job_names_worker(
     let Ok(text) = std::fs::read_to_string(claude.jobs_dir_for(&head).join("state.json")) else {
         return false;
     };
-    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+    #[derive(serde::Deserialize)]
+    struct JobState {
+        #[serde(default, rename = "respawnFlags")]
+        respawn_flags: Vec<String>,
+    }
+    let Ok(job) = serde_json::from_str::<JobState>(&text) else {
         return false;
     };
-    let Some(flags) = doc.get("respawnFlags").and_then(Value::as_array) else {
-        return false;
-    };
-    let mut tokens = flags.iter().filter_map(Value::as_str);
+    let mut tokens = job.respawn_flags.iter().map(String::as_str);
     while let Some(token) = tokens.next() {
         if token == "--name" || token == "-n" {
             return tokens.next() == Some(worker);
