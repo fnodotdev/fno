@@ -454,12 +454,19 @@ pub fn parse_args(rest: &[String]) -> Result<MailInjectArgs, (i32, String)> {
 /// The single JSON outcome line: the state the lane reached
 /// (`{"state", "where"?, "reason", "evidence"?}`). `delivered` stays for the
 /// Python readers that predate the states; it is true only where the old
-/// bool was (an accepted record or a body the harness queued), never for a
-/// body left in the composer. Pure so the contract is unit-tested.
+/// bool was (an accepted record), never for a body left in the composer or
+/// queued behind a running turn, which reads `queued-not-delivered`: reached,
+/// so no durable copy follows, yet not delivered. Pure so the contract is
+/// unit-tested.
 pub fn outcome_json(state: &DeliveryState) -> String {
     let mut v = state.to_json();
-    v["reason"] = serde_json::json!(state.reason().unwrap_or(state.word()));
-    v["delivered"] = serde_json::json!(legacy_outcome(Ok(state.clone())).is_ok());
+    let queued = state.parked_where() == Some(Parked::HarnessQueue);
+    v["reason"] = serde_json::json!(if queued {
+        fno_mail::state::QUEUED_NOT_DELIVERED
+    } else {
+        state.reason().unwrap_or(state.word())
+    });
+    v["delivered"] = serde_json::json!(!queued && legacy_outcome(Ok(state.clone())).is_ok());
     v.to_string()
 }
 
