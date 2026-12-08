@@ -64,7 +64,7 @@ There is no fallback tier. A session prices only when every token kind with
 a nonzero count has a catalog rate:
 
 - priced: `~$` on the card, a dollar figure in the ledger.
-- unpriced: the card shows the raw token count (`78.0M tok`), the ledger row
+- unpriced: the card shows the raw token count (`78M tk`), the ledger row
   carries `cost_usd: null` plus `unpriced_model`, `_session_cost --json`
   prints the same pair. A missing or failed catalog keeps everything
   unpriced until the next refresh lands one; the composer and the mux server
