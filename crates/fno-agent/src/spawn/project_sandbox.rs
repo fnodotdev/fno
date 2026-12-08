@@ -255,7 +255,9 @@ fn parse_create(args: &[String]) -> Option<(String, Option<String>)> {
 }
 
 /// The commands the first-fleet recipe runs, in order, from the demo repo
-/// under the sandbox env. Every spawn goes through `fno agent spawn`.
+/// under the sandbox env. Every spawn goes through `fno agent spawn` on the
+/// default thread lane: a headless one-shot keeps no registry row and blocks
+/// until the agent stops, so the mail step could never reach the worker.
 fn first_fleet_steps() -> Vec<Vec<String>> {
     let step = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     vec![
@@ -292,8 +294,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
             "spawn",
             "lead",
             "You lead the demo repo. Watch the board and the mail, then stop.",
-            "--as",
-            "headless",
         ]),
         step(&[
             "fno",
@@ -301,8 +301,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
             "spawn",
             "worker",
             "You work the demo repo. Read your mail, then stop.",
-            "--as",
-            "headless",
         ]),
         step(&[
             "fno",
