@@ -374,7 +374,7 @@ fn reap_plain_child(pid: u32) {
 pub(crate) enum BlockNavOp {
     Jump(BlockDir),
     Select(BlockDir),
-    /// (v137) Select one block by seq: a click on its gutter.
+    /// (v138) Select one block by seq: a click on its gutter.
     Pick(u64),
     Rerun,
 }

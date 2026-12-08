@@ -2765,14 +2765,14 @@ pub struct Frame {
     /// `history_lines`. `default` keeps an older server's frames decoding.
     #[serde(default)]
     pub history_lines: u32,
-    /// (v137) The command blocks that touch this viewport, oldest first, as
+    /// (v138) The command blocks that touch this viewport, oldest first, as
     /// viewport rows. A client paints its gutter from these and picks one by
     /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockSpan>,
 }
 
-/// One command block's rows inside a [`Frame`] (v137). `top` and `bottom` are
+/// One command block's rows inside a [`Frame`] (v138). `top` and `bottom` are
 /// inclusive viewport rows, clamped into `0..rows`. They come from grid anchors
 /// that drift under reflow, so a client treats them as a paint hint and names
 /// the block by `seq` when it picks one.
