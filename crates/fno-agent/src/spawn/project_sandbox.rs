@@ -219,13 +219,158 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn usage() -> i32 {
-    eprintln!("usage: fno config project sandbox <create|shell|env|status|reset|rm|list> [<name>]");
+    eprintln!("usage: fno config project sandbox <create|shell|env|status|reset|rm|list> [<name>] (create takes --recipe first-fleet)");
     2
 }
 
-/// RED pending: reset is still stubbed until its failing test is green.
+const RECIPE_FIRST_FLEET: &str = "first-fleet";
+
+/// `create`'s argv: the one name plus an optional `--recipe <name>`. Prints
+/// its own refusal and answers `None` on a malformed argv or unknown recipe.
+fn parse_create(args: &[String]) -> Option<(String, Option<String>)> {
+    let mut rest = Vec::new();
+    let mut recipe = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--recipe" {
+            let Some(value) = it.next() else {
+                eprintln!(
+                    "fno config project sandbox: --recipe needs a name ({RECIPE_FIRST_FLEET})"
+                );
+                return None;
+            };
+            recipe = Some(value.clone());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    if let Some(r) = recipe.as_deref().filter(|r| *r != RECIPE_FIRST_FLEET) {
+        eprintln!("fno config project sandbox: unknown recipe '{r}' (known: {RECIPE_FIRST_FLEET})");
+        return None;
+    }
+    let (Some(name), _) = parse_name_flags(&rest)? else {
+        return None;
+    };
+    Some((name, recipe))
+}
+
+/// The commands the first-fleet recipe runs, in order, from the demo repo
+/// under the sandbox env. Every spawn goes through `fno agent spawn` on the
+/// default thread lane: a headless one-shot keeps no registry row and blocks
+/// until the agent stops, so the mail step could never reach the worker.
+fn first_fleet_steps() -> Vec<Vec<String>> {
+    let step = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    vec![
+        step(&["git", "init", "-q"]),
+        step(&[
+            "git",
+            "-c",
+            "user.name=fno",
+            "-c",
+            "user.email=fno@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "demo repo",
+        ]),
+        step(&[
+            "fno",
+            "backlog",
+            "idea",
+            "Add a greeting to the demo README",
+            "--audience",
+            "internal",
+            "--why",
+            "first-fleet recipe",
+            "--done-means",
+            "README.md greets the reader",
+            "--source-kind",
+            "operator_request",
+        ]),
+        step(&[
+            "fno",
+            "agent",
+            "spawn",
+            "lead",
+            "You lead the demo repo. Watch the board and the mail, then stop.",
+        ]),
+        step(&[
+            "fno",
+            "agent",
+            "spawn",
+            "worker",
+            "You work the demo repo. Read your mail, then stop.",
+        ]),
+        step(&[
+            "fno",
+            "agent",
+            "mail",
+            "send",
+            "worker",
+            "Claim the greeting node on the board.",
+            "--from-name",
+            "lead",
+        ]),
+    ]
+}
+
+/// One recipe step's verdict. The mail step retries: a freshly spawned
+/// worker registers its mailbox a moment after `spawn` returns.
+fn step_succeeds(cmd: &mut Command, retry: bool) -> bool {
+    let attempts = if retry { 5 } else { 1 };
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run the recipe inside the sandbox, then print the three reads a stranger
+/// looks at and the teardown. A failed step stops the run and names itself;
+/// the sandbox stays so the failure can be read.
+fn run_first_fleet(manifest: &Manifest) -> i32 {
+    let demo = manifest.root.join("demo");
+    if let Err(error) = std::fs::create_dir_all(&demo) {
+        eprintln!("fno config project sandbox create: {error}");
+        return 1;
+    }
+    for words in first_fleet_steps() {
+        let Some((program, rest)) = words.split_first() else {
+            continue;
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(rest).current_dir(&demo);
+        apply_env(&mut cmd, manifest);
+        if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
+            eprintln!(
+                "recipe {RECIPE_FIRST_FLEET}: step failed: {}",
+                words.join(" ")
+            );
+            return 1;
+        }
+    }
+    println!("recipe {RECIPE_FIRST_FLEET}: one lead, one worker, one node, one mail");
+    println!(
+        "  read in the sandbox: fno config project sandbox shell {}",
+        manifest.name
+    );
+    println!("    mail        fno agent mail unread worker");
+    println!("    board       fno backlog list");
+    println!("    provenance  fno agent session list");
+    println!(
+        "  teardown      fno config project sandbox rm {}",
+        manifest.name
+    );
+    0
+}
+
 fn cmd_create(args: &[String]) -> i32 {
-    let Some((Some(name), _)) = parse_name_flags(args) else {
+    let Some((name, recipe)) = parse_create(args) else {
         return usage();
     };
     let Some(real_home_os) = std::env::var_os("HOME") else {
@@ -313,6 +458,9 @@ fn cmd_create(args: &[String]) -> i32 {
     println!("  env    fno config project sandbox env {}", manifest.name);
     if let Ok(item) = crate::claude_vault::scoped_service(&claude_dir_of(&manifest)) {
         println!("  keychain item {item} (written on first login)");
+    }
+    if recipe.is_some() {
+        return run_first_fleet(&manifest);
     }
     0
 }

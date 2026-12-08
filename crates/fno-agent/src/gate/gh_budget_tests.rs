@@ -58,6 +58,22 @@ fn a_held_flock_names_itself_instead_of_queueing() {
     );
 }
 
+/// A flock held through a leaked descriptor outlives its holder. The lock
+/// file names a pid that is gone, so the next taker unlinks it and locks a
+/// fresh inode instead of degrading until a hand `rm`.
+#[test]
+fn a_lock_stamped_by_a_dead_pid_is_stolen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pr-status.lock");
+    let _leaked = FileLock::try_acquire(&path).expect("the first caller takes the lock");
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead_pid = child.id();
+    child.wait().unwrap();
+    std::fs::write(&path, dead_pid.to_string()).unwrap();
+    let taken = FileLock::try_acquire_with(&path, 2, 1);
+    assert!(taken.is_ok(), "a dead holder's lock is stolen: {taken:?}");
+}
+
 #[test]
 fn backoff_holds_this_token_with_one_half_open_probe() {
     // AC2-EDGE: a refusal at t=0 opens a 60s window; a second

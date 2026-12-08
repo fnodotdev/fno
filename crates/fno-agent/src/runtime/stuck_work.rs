@@ -52,18 +52,51 @@ pub struct Finding {
     pub claim_key: Option<String>,
 }
 
+/// One `ps` row: pid, age in seconds, whether the process sleeps in the
+/// foreground of a terminal (an interactive view waiting on a key), argv.
+pub(crate) type PsRow = (u32, u64, bool, String);
+
 /// A command is hung when its age passes three times its declared `--timeout`
 /// (else 1800 s). The command rule and the excluded shapes are the whole
-/// classifier; every shape here is pinned by a test.
-pub(crate) fn hung_commands(rows: &[(u32, u64, String)], now_unix: u64) -> Vec<Finding> {
+/// classifier; every shape here is pinned by a test. A command that sleeps in
+/// a terminal's foreground is an interactive view waiting on a key, never
+/// hung: `waiting_on_key` names those instead.
+pub(crate) fn hung_commands(rows: &[PsRow], now_unix: u64) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for (pid, age_s, args) in rows {
+    for (pid, age_s, on_key, args) in rows {
+        if *on_key {
+            continue;
+        }
         let Some(finding) = hung_command(*pid, *age_s, args, now_unix) else {
             continue;
         };
         findings.push(finding);
     }
     findings
+}
+
+/// The commands past the hung floor that sleep in a terminal's foreground.
+/// They read as information, never as a finding: nothing pages and nothing
+/// offers them for a kill.
+pub(crate) fn waiting_on_key(rows: &[PsRow], now_unix: u64) -> Vec<String> {
+    rows.iter()
+        .filter(|(pid, age_s, on_key, args)| {
+            *on_key && hung_command_core(*pid, *age_s, args, now_unix, None).is_some()
+        })
+        .map(|(pid, age_s, _, args)| {
+            format!(
+                "waiting on a key pid {pid} {} {} (interactive view, not hung; do not kill)",
+                fmt_age(*age_s),
+                cut(args, ARGV_CAP)
+            )
+        })
+        .collect()
+}
+
+/// `ps` STAT for a process that sleeps (`S`, `I`) in the foreground (`+`) of
+/// its terminal: blocked on a read from the tty, the shape of a TUI.
+fn stat_waits_on_key(stat: &str) -> bool {
+    matches!(stat.chars().next(), Some('S') | Some('I')) && stat.contains('+')
 }
 
 fn hung_command(pid: u32, age_s: u64, args: &str, now_unix: u64) -> Option<Finding> {
@@ -234,12 +267,12 @@ fn declared_timeout(tokens: &[&str]) -> Option<(String, u64)> {
     Some((raw.to_string(), secs))
 }
 
-/// One `ps -axo pid=,etime=,args=` pass, parsed to (pid, age_s, args). A
+/// One `ps -axo pid=,etime=,stat=,args=` pass, parsed to a `PsRow`. A
 /// non-zero exit or unreadable output is an Err, never an empty list: a
 /// blind read must not page as "nothing is stuck".
-fn ps_rows() -> Result<Vec<(u32, u64, String)>, String> {
+fn ps_rows() -> Result<Vec<PsRow>, String> {
     let out = std::process::Command::new("ps")
-        .args(["-axo", "pid=,etime=,args="])
+        .args(["-axo", "pid=,etime=,stat=,args="])
         .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("ps failed to run: {e}"))?;
     if !out.status.success() {
@@ -263,14 +296,22 @@ fn ps_rows() -> Result<Vec<(u32, u64, String)>, String> {
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        let (etime, args) = match rest.trim_start().split_once(' ') {
-            Some((etime, args)) => (etime, args.trim()),
+        let (etime, rest) = match rest.trim_start().split_once(' ') {
+            Some((etime, rest)) => (etime, rest.trim_start()),
             None => (rest.trim_start(), ""),
+        };
+        let (stat, args) = match rest.split_once(' ') {
+            Some((stat, args)) => (stat, args.trim()),
+            None => (rest, ""),
         };
         let Some(age) = crate::gc::parse_etime(etime) else {
             continue;
         };
-        rows.push((pid, age, args.to_string()));
+        // A declared --timeout marks a bounded batch command, never a view
+        // that waits for a person, so it stays on the age rule.
+        let on_key =
+            stat_waits_on_key(stat) && !args.split_whitespace().any(|a| a.starts_with("--timeout"));
+        rows.push((pid, age, on_key, args.to_string()));
     }
     Ok(rows)
 }
@@ -420,10 +461,7 @@ fn dead_sinks_from_health(path: &Path) -> Vec<Finding> {
 /// nothing and never fails the read, because an unconfigured sink list is
 /// quiet.
 pub fn collect(cwd: &Path) -> Result<Vec<Finding>, String> {
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now_unix = unix_now();
     let mut findings = hung_commands(&ps_rows()?, now_unix);
     findings.extend(dead_holders(&claims_dirs(cwd))?);
     if let Some(path) = sink_health_file() {
@@ -432,10 +470,22 @@ pub fn collect(cwd: &Path) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// The `fno agent status` JSON shape: the two finding lists, or one error.
 pub fn status_value(cwd: &Path) -> Value {
     match collect(cwd) {
         Ok(findings) => {
+            // A blind second ps pass names no views, never an error: the
+            // findings read above already failed loud on an unreadable ps.
+            let waiting = ps_rows()
+                .map(|rows| waiting_on_key(&rows, unix_now()))
+                .unwrap_or_default();
             let hung: Vec<&str> = findings
                 .iter()
                 .filter(|f| f.kind == "hung_command")
@@ -451,61 +501,45 @@ pub fn status_value(cwd: &Path) -> Value {
                 .filter(|f| f.kind == "dead_sink")
                 .map(|f| f.line.as_str())
                 .collect();
-            json!({"hung_commands": hung, "dead_holders": holders, "dead_sinks": sinks})
+            json!({"hung_commands": hung, "dead_holders": holders, "dead_sinks": sinks, "waiting_on_key": waiting})
         }
         Err(e) => json!({"error": e}),
     }
 }
 
+/// The `fno agent status` stuck-work object, read once into typed fields.
+#[derive(serde::Deserialize, Default)]
+struct StuckStatus {
+    error: Option<String>,
+    #[serde(default)]
+    hung_commands: Vec<String>,
+    #[serde(default)]
+    dead_holders: Vec<String>,
+    #[serde(default)]
+    dead_sinks: Vec<String>,
+    #[serde(default)]
+    waiting_on_key: Vec<String>,
+}
+
 /// The `stuck work:` block the human status prints: nothing when the read is
 /// clean, one line per finding, the reason when the read failed.
 pub fn render_lines(value: &Value) -> Vec<String> {
-    if let Some(err) = value.get("error").and_then(Value::as_str) {
+    let status: StuckStatus = serde_json::from_value(value.clone()).unwrap_or_default();
+    if let Some(err) = status.error {
         return vec![format!("stuck work: unreadable ({err})")];
     }
-    let hung = value
-        .get("hung_commands")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let holders = value
-        .get("dead_holders")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let sinks = value
-        .get("dead_sinks")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    if hung + holders + sinks == 0 {
-        return Vec::new();
+    let stuck: Vec<String> = status
+        .hung_commands
+        .into_iter()
+        .chain(status.dead_holders)
+        .chain(status.dead_sinks)
+        .collect();
+    if stuck.is_empty() {
+        return status.waiting_on_key;
     }
     let mut lines = vec!["stuck work:".to_string()];
-    for item in value
-        .get("hung_commands")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .chain(
-            value
-                .get("dead_holders")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten(),
-        )
-        .chain(
-            value
-                .get("dead_sinks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten(),
-        )
-    {
-        if let Some(text) = item.as_str() {
-            lines.push(format!("  {text}"));
-        }
-    }
+    lines.extend(stuck.into_iter().map(|text| format!("  {text}")));
+    lines.extend(status.waiting_on_key);
     lines
 }
 

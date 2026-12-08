@@ -31,15 +31,11 @@ A pack install drops five skills: agent, mail, dnd, fno-me and lead. Their rows 
 | `fno:blueprint` | There is no plan, or a ruling changed the plan (amend). | A plan path and a node. |
 | `fno:execute` | The plan declares waves. | Executed tasks and `SUMMARY.md`. |
 | `fno:review` | Before the PR, on the final head. | Findings and the head-pinned attestation. |
-| `fno:persona-new-user` | A user or lead wants a change on the new-user surface read as a first-day user. User-invoked. | One verdict file under `~/.fno/db/evals/personas/new-user/`. |
 | `fno:persona-review` | A user or lead calls a persona check on one artifact. | The findings file beside the artifact. |
 | `fno:ship` | PR create, check, and merged. | The PR URL and the review state. |
 | `fno:fno-app` | The work touches the fno-app desktop app, or the task needs an app frame or an offscreen shot. | The app's pid or a png at `--out`. |
 | `fno:ship-docs` | User-facing behavior changed. | The doc pages. |
-| `fno:speculate` | Two or more honest routes that only a side-by-side can choose between. | N variant worktrees. |
 | `fno:triage` | Several ready nodes block on order. | A proposed order for approval. |
-| `fno:audit` | Before you call a feature complete across a surface. | A gap report and follow-up nodes. |
-| `fno:intel` | A stall or a postmortem asks where sessions needed correction. | The provenance report. |
 | `fno:decide` | The user states a durable rule mid-run. | The recorded decision id. |
 | `fno:harness-commands` | Before you use a harness-native slash command. | The roster with risk classes. |
 | `fno:setup` | `fno` is missing, or `fno config doctor` fails. | The setup report. |
@@ -47,6 +43,6 @@ A pack install drops five skills: agent, mail, dnd, fno-me and lead. Their rows 
 | `fno:using-fno` | You are unsure whether a CLI primitive or a skill fits. | The surface table. |
 | `fno:agent` | A second worker is needed (spawn, handoff, peek). Full install only. | A spawn receipt. |
 | `fno:mail` | The lead or a peer must hear something. Full install only. | A message id. |
-| `fno:growth-launch`, `fno:groom`, `fno:lead`, `fno:dnd`, `fno:fno-me`, `fno:cache-keepalive`, `fno:harness-verbs`, `fno:visual-log-reader` | Never from a target run. Each owns its own session or loop. `fno:harness-verbs` only redirects to `fno:harness-commands`. | Nothing. | <!-- verb-wording: allow -->
+| `fno:growth-launch`, `fno:groom`, `fno:lead`, `fno:dnd`, `fno:fno-me`, `fno:visual-log-reader` | Never from a target run. Each owns its own session or loop. | Nothing. | <!-- verb-wording: allow -->
 
 When a skill folder has no row here, `scripts/lint/check-skill-reach.sh` fails.

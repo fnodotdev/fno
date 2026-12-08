@@ -428,7 +428,7 @@ jobs:
       - name: Install tesseract when the image-leak gate needs it
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: command -v tesseract >/dev/null 2>&1 || sudo apt-get install -y tesseract-ocr
+        run: command -v tesseract >/dev/null 2>&1 || bash scripts/ci/apt-install.sh tesseract-ocr
 
       - name: Screenshot leak scan on changed images
         if: ${{ !cancelled() }}
@@ -595,7 +595,7 @@ jobs:
         # fallback (an unconditional `apt-get update` once stalled 15
         # minutes on an unreachable mirror).
         run: |
-          command -v jq >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y jq; }
+          command -v jq >/dev/null 2>&1 || bash scripts/ci/apt-install.sh jq
           jq --version
 
       - name: Run Codex setup (no package setup)

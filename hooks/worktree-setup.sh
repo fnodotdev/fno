@@ -17,7 +17,7 @@
 #
 # Relocation is hook-only. Linking and the worktree.* config reads go through
 # scripts/lib/worktree-config.sh, the same lib `worktree-manager.sh setup`
-# (/speculate) uses, so every creation path gets one link set.
+# uses, so every creation path gets one link set.
 set -euo pipefail
 
 # Survive a caller env with no usable PATH (see worktree-write-protect.sh).
@@ -195,8 +195,7 @@ if [[ "$_WT_POLICY" == "external" && -n "$_WT_BASE" ]]; then
     RELOCATE_BASE="$_WT_BASE"
 fi
 
-# Worktree name (from stdin; fall back to the path basename, e.g. when the
-# /speculate skill invokes this manually with only `.path`).
+# Worktree name (from stdin; fall back to the path basename when only `.path` is given).
 NAME_FROM_INPUT=""
 if command -v jq >/dev/null 2>&1; then
     NAME_FROM_INPUT=$(printf '%s' "$HOOK_INPUT" | jq -r '.name // empty | tostring' 2>/dev/null || true)

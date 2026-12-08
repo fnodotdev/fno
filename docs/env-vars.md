@@ -279,6 +279,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_SNAPSHOT_METER` | rs | The capacity state a snapshot paints in the meter row, glance and modal, as inline JSON. Unset, the snapshot reads the machine's capacity file. |
 | `FNO_SNAPSHOT_QUESTION` | rs | The question `fno mux serve --snapshot --view question-detail` opens: an id, a bare id or a number like `Q3554`. Unset, the first open question opens. |
 | `FNO_SOURCE` | rs | unclear: crates/fno/src/install/doctor_update.rs:388 |
+| `FNO_SOURCE_REPO_URL` | rs | Names the git remote `fno config plugin install opencode` clones the footnote tree from when none is on disk; unset or empty falls back to the public fnodotdev/fno repository. |
 | `FNO_SPACES_DIR` | rs | unclear: crates/fno/src/config/config_doctor/mod.rs:473 |
 | `FNO_SPAWN_GATE` | rs | unclear: crates/fno-agent/src/backlog/dispatch_resolve.rs:911 |
 | `FNO_SPAWN_ORIGIN` | rs | Explicit dispatch-origin JSON the spawn door validates onto the request; malformed refuses. |

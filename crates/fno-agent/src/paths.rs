@@ -345,6 +345,13 @@ impl AgentsHome {
         self.root.join("team_names.json")
     }
 
+    /// Harness-title pushes a busy row could not take yet (`title_push_pending.json`),
+    /// a `{harness_session_id: label}` map the daemon sweep drains at the
+    /// row's next quiet. See [`crate::rename::retry_pending_title_pushes`].
+    pub fn title_push_pending_json(&self) -> PathBuf {
+        self.root.join("title_push_pending.json")
+    }
+
     /// Machine-wide fleet incident breaker (`fleet-stop.json`), next
     /// to `registry.json`. Written by `fleet-incident stop|clear`, read by
     /// every admission gate before its bypass branches; see

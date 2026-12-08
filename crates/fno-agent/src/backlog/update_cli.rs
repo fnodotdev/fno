@@ -1230,6 +1230,14 @@ fn write_update(
                             );
                         }
                         println!("Updated {node_id}");
+                        if crate::numbers::resolve_node(&args.task_id).as_deref()
+                            == Some(node_id.as_str())
+                        {
+                            let title =
+                                crate::backlog::question_intake::str_field(&stored, "title")
+                                    .unwrap_or("");
+                            eprintln!("node {} -> {node_id}: {title}", args.task_id);
+                        }
                         // The receipt line the node asked for: every details
                         // change is visible in the transcript, clobber or
                         // not. Printed only when the count moved.

@@ -1602,6 +1602,7 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
     if params.get("origin_only").and_then(Value::as_bool) == Some(true) && record.is_none() {
         return 0;
     }
+    let params_view = params.clone();
     let req = session_report_request(params);
     // FIFO: spooled frames go first, so a replayed startup report can never
     // regress the row behind the newer report this invocation carries. The
@@ -1628,10 +1629,49 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
             return 1;
         }
     };
-    if !sent {
+    if !sent && !is_foreign_frame(&params_view, record.is_some(), home) {
         spool_request(home, &req);
     }
     0
+}
+
+/// A SessionStart frame from a session nobody pointed at fno: it names an
+/// id, carries no launch record and no `--agent-self`, and holds no join
+/// marker. The daemon would drop it on replay, so a down daemon must not
+/// leave its payload (session id, transcript path) on disk.
+fn is_foreign_frame(params: &Value, has_record: bool, home: &AgentsHome) -> bool {
+    /// The three fields the verdict reads. A frame that does not parse stays
+    /// spooled: dropping is the claim, so it needs proof.
+    #[derive(serde::Deserialize, Default)]
+    struct FrameIdentity {
+        #[serde(default)]
+        harness: String,
+        #[serde(default)]
+        agent_self: Option<Value>,
+        #[serde(default)]
+        session_id: String,
+        #[serde(default)]
+        payload: Option<PayloadIdentity>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct PayloadIdentity {
+        #[serde(default)]
+        session_id: String,
+    }
+    let Ok(frame) = serde_json::from_value::<FrameIdentity>(params.clone()) else {
+        return false;
+    };
+    if has_record || frame.agent_self.is_some() {
+        return false;
+    }
+    let session_id = frame
+        .payload
+        .map(|p| p.session_id)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(frame.session_id);
+    !session_id.is_empty()
+        && !frame.harness.is_empty()
+        && !crate::native_adopt::is_fno_session(home.root(), &frame.harness, &session_id)
 }
 
 /// `claude rm` for a reaped session that reported after its retirement,

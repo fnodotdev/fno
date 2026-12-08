@@ -841,6 +841,10 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
         return 0;
     }
 
+    if let Some(msg) = super::think_close::refusal(node, &rows, args.note.as_deref()) {
+        eprintln!("{msg}");
+        return 3;
+    }
     let cwd = text_at(&node, "cwd").map(String::from);
     let refs = node_pr_refs(&node);
     let evidence_pr_url = match super::done_rich::gate_pipeline(
@@ -1632,21 +1636,24 @@ pub(crate) fn rollup_from_runs(node: &Value) -> Rollup {
     if text_at(node, "contained_in").is_some_and(|c| !c.is_empty()) {
         return empty;
     }
-    let Some(plan_path) = text_at(node, "plan_path").filter(|p| !p.is_empty()) else {
-        return empty;
-    };
-    let target = normalize_plan_path(plan_path);
+    let target = text_at(node, "plan_path")
+        .filter(|p| !p.is_empty())
+        .map(normalize_plan_path);
     let node_id = text_at(node, "id").filter(|id| !id.is_empty());
+    if target.is_none() && node_id.is_none() {
+        return empty;
+    }
     let cwd = std::path::Path::new(text_at(node, "cwd").unwrap_or("."));
     let entries = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     // A row is this node's by its plan, or by the node id it ran against.
     let matching: Vec<&Value> = entries
         .iter()
         .filter(|e| {
-            let by_plan = e
-                .get("plan_path")
-                .and_then(Value::as_str)
-                .is_some_and(|p| normalize_plan_path(p) == target);
+            let by_plan = target.as_deref().is_some_and(|t| {
+                e.get("plan_path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| normalize_plan_path(p) == t)
+            });
             let by_node =
                 node_id.is_some() && e.get("graph_node_id").and_then(Value::as_str) == node_id;
             by_plan || by_node

@@ -265,7 +265,9 @@ chmod +x "$WORK/stub/claude"
 cat > "$WORK/stub/Dockerfile" <<'EOF'
 FROM fno-sandbox:e2e-base
 USER 0
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 update \
+ && apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
 COPY claude /usr/local/bin/claude
 USER 1000:1000
 EOF

@@ -548,6 +548,12 @@ pub(crate) fn run_pass(
     // owner instead of sitting unconsumed.
     let mut roots: Vec<std::path::PathBuf> = paths.values().map(|p| PathBuf::from(p)).collect();
     roots.push(config_cwd.to_path_buf());
+    let roots = with_worktrees(roots, |root| {
+        crate::runtime::worktree::status::list_worktrees(root)
+            .into_iter()
+            .map(|row| PathBuf::from(row.worktree_path))
+            .collect()
+    });
     let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     for root in roots {
         let fno_dir = Path::new(&root).join(".fno");
@@ -622,6 +628,26 @@ pub(crate) fn run_pass(
         skip_reason: None,
         detail: detail.join("; ").chars().take(160).collect(),
     })
+}
+
+/// Each root followed by its linked worktrees that carry a reconcile or
+/// orphan result file. A sweep that runs inside a worktree writes its
+/// result there, so a pass that walks only project roots never reads it.
+fn with_worktrees(
+    roots: Vec<PathBuf>,
+    worktrees_of: impl Fn(&Path) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in roots {
+        let trees = worktrees_of(&root);
+        out.push(root);
+        out.extend(trees.into_iter().filter(|tree| {
+            let fno_dir = tree.join(".fno");
+            fno_dir.join(".reconcile-result.json").exists()
+                || fno_dir.join(".orphan-plans-result.json").exists()
+        }));
+    }
+    out
 }
 
 /// The per-file reader seam, so the two result shapes share one consume

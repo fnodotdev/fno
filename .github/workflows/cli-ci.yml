@@ -56,6 +56,9 @@ on:
       # The cargo job runs the gate that reads this boundary inventory.
       - docs/architecture/product-boundaries.md
       - scripts/**
+      # The installers and the brew formula are exercised by install-channels
+      # and install-script-portability; no cli-ci job reads them.
+      - '!scripts/install/**'
       - scripts/lib/events-validate.sh
       - scripts/lib/set-gate.sh
       - scripts/lib/paths.sh
@@ -648,7 +651,7 @@ jobs:
         # to archive.ubuntu.com.
         run: |
           sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
-          sudo apt-get update && sudo apt-get install -y strace
+          bash scripts/ci/apt-install.sh strace
       - name: Build release binary
         # Build ONCE through the test target: `cargo test --no-run` compiles
         # the fno-agent lib, bin, and the hook_latency harness in one pass,

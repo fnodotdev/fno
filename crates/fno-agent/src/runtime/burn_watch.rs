@@ -1162,6 +1162,69 @@ pub(crate) fn wake_with_text(
     sender: &str,
     runner: Runner,
 ) -> (bool, &'static str) {
+    wake_with_text_journaling(sid, busy, text, sender, runner, &mut journal_wake_mail)
+}
+
+/// The mail id the send door printed, when it wrote a row: an `fmail-` token
+/// with a valid id after it. A send that printed one left a durable copy.
+fn printed_mail_id(stdout: &str) -> Option<&str> {
+    let start = stdout.find("fmail-")?;
+    let token: &str = stdout[start..]
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .next()?;
+    fno_mail::address::is_mail_id(token).then_some(token)
+}
+
+/// The delivery record for a wake the resume leg typed after the send door
+/// refused before it wrote a row. The row carries a fresh `fmail-` id and a
+/// `hosted` delivery mark, so Messages shows the notice and the recipient's
+/// drain, which matches `to` against a mail name, never types it a second
+/// time.
+fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Option<String> {
+    let id = crate::announce::new_msg_id();
+    let mut env = fno_mail::envelope::Envelope::new(
+        &id,
+        &crate::announce::now_iso(),
+        &id,
+        sender,
+        sid,
+        "send",
+        text,
+    );
+    env.to_kind = Some("session".to_string());
+    env.origin = Some("scheduler".to_string());
+    env.word_count = Some(text.split_whitespace().count() as i64);
+    let mut value = env.into_value();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("delivery".to_string(), serde_json::json!("hosted"));
+        obj.insert("meta".to_string(), serde_json::json!({"to_session": sid}));
+    }
+    match crate::announce::append_line(
+        &crate::mail_paths::live_bus_log(),
+        &value,
+        &crate::chats::chats_dir(),
+    ) {
+        Ok(()) => Some(id),
+        Err(e) => {
+            eprintln!("wake: delivery row refused: {e}");
+            None
+        }
+    }
+}
+
+/// `wake_with_text` with the journal write injected. A send that refused
+/// without a durable copy still falls back to the resume that types the
+/// text. When that resume lands, `journal` records the delivery as one mail
+/// row with an id, so the notice shows in Messages. A refused journal write
+/// only warns: the wake already reached the session.
+fn wake_with_text_journaling(
+    sid: &str,
+    busy: bool,
+    text: &str,
+    sender: &str,
+    runner: Runner,
+    journal: &mut dyn FnMut(&str, &str, &str) -> Option<String>,
+) -> (bool, &'static str) {
     if crate::retired_lead::refuses_wake(sid) {
         return (false, "retired-lead");
     }
@@ -1182,7 +1245,8 @@ pub(crate) fn wake_with_text(
         return (true, "mail");
     }
     let durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
-        || crate::mail_inject::mail_send_queued_for_drain(&stdout);
+        || crate::mail_inject::mail_send_queued_for_drain(&stdout)
+        || printed_mail_id(&stdout).is_some();
     if durable && busy {
         return (false, "durable");
     }
@@ -1208,6 +1272,9 @@ pub(crate) fn wake_with_text(
         // not be resent" arm) read as unreached here, and every later
         // pass re-mailed the same unchanged set.
         return (false, "durable");
+    }
+    if code == 0 && !durable {
+        journal(sender, sid, text);
     }
     (code == 0, "resume")
 }

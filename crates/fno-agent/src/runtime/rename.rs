@@ -501,6 +501,128 @@ fn title_push_gap(row: &RegistryEntry, new_name: &str) -> Option<String> {
     ))
 }
 
+/// Whether a push the row cannot take now is one it can take later: a
+/// native-rename harness whose title differs and whose status is a passing
+/// one (spawning, busy, restarting). A dead row never goes quiet.
+fn title_push_defers(row: &RegistryEntry, new_name: &str) -> bool {
+    use crate::AgentStatus::{Busy, Restarting, Spawning};
+    let has_session = row
+        .harness_session_id
+        .as_deref()
+        .is_some_and(|s| !s.is_empty());
+    let native = row.harness.as_deref().is_some_and(|harness| {
+        TITLE_PUSH_HARNESSES.contains(&harness)
+            && title_rename_command(harness, new_name, None).is_some()
+    });
+    has_session
+        && native
+        && row.harness_title.as_deref() != Some(new_name)
+        && matches!(row.status, Spawning | Busy | Restarting)
+}
+
+fn load_pending_title_pushes(path: &std::path::Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_pending_title_pushes(
+    path: &std::path::Path,
+    pending: &BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    if pending.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string(pending).unwrap_or_default())?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Record a push the row could not take now and word the receipt so it says
+/// the title is still stale and who delivers it. A failed record falls back
+/// to the plain skip word: the receipt never promises a retry nobody holds.
+fn defer_title_push(
+    home: &crate::paths::AgentsHome,
+    session: &str,
+    new_name: &str,
+    why: &str,
+) -> String {
+    let path = home.title_push_pending_json();
+    let mut pending = load_pending_title_pushes(&path);
+    pending.insert(session.to_string(), new_name.to_string());
+    match save_pending_title_pushes(&path, &pending) {
+        Ok(()) => format!(
+            "title push pending: {why}; the harness title stays stale until the daemon pushes it at the row's next quiet"
+        ),
+        Err(error) => format!(
+            "title push skipped: {why}; the retry could not be recorded ({error}), so the harness title stays stale"
+        ),
+    }
+}
+
+/// The daemon sweep's half of a deferred title push: for each recorded
+/// session, push the native rename once the row is quiet-capable and its
+/// journal shows no draft. A row gone, relabelled, already titled, or dead
+/// drops its record; a still-busy row keeps it; a failed delivery drops it
+/// and names the error on stderr, so one bad session cannot retry forever.
+pub fn retry_pending_title_pushes(home: &crate::paths::AgentsHome) {
+    let path = home.title_push_pending_json();
+    let mut pending = load_pending_title_pushes(&path);
+    if pending.is_empty() {
+        return;
+    }
+    let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
+        return;
+    };
+    let before = pending.len();
+    pending.retain(|session, name| {
+        let Some(row) = registry
+            .entries
+            .iter()
+            .find(|e| e.harness_session_id.as_deref() == Some(session.as_str()))
+        else {
+            return false;
+        };
+        if row.name != *name || row.harness_title.as_deref() == Some(name.as_str()) {
+            return false;
+        }
+        if title_push_defers(row, name) {
+            return true;
+        }
+        let Some(command) = title_push(row, name) else {
+            return false;
+        };
+        let held = crate::mail_inject::quiet_blocker(
+            &home.events_jsonl(),
+            &home.registry_json(),
+            &crate::claude_drive::claude_projects_dir(),
+            session,
+            crate::mail_inject::now_ms(),
+        )
+        .is_some();
+        if held {
+            return true;
+        }
+        let harness = row.harness.as_deref().unwrap_or_default();
+        if let Err(error) = deliver_command_to_session(session, harness, &command, false) {
+            eprintln!(
+                "rename: deferred title push to {} failed: {error}",
+                row.name
+            );
+        }
+        false
+    });
+    if pending.len() != before {
+        if let Err(error) = save_pending_title_pushes(&path, &pending) {
+            eprintln!("rename: cannot update the pending title pushes: {error}");
+        }
+    }
+}
+
 /// After a successful `agent.rename` RPC: when the renamed row's harness
 /// session can hear a native rename, deliver it and stamp the receipt
 /// field that says what happened. Best-effort by contract: the registry
@@ -517,7 +639,15 @@ pub fn stamp_title_push(home: &crate::paths::AgentsHome, result: &mut Value) {
         return;
     };
     let Some(command) = title_push(row, new_name) else {
-        if let Some(why) = title_push_gap(row, new_name) {
+        if title_push_defers(row, new_name) {
+            let session = row.harness_session_id.as_deref().unwrap_or_default();
+            result["title_push"] = Value::String(defer_title_push(
+                home,
+                session,
+                new_name,
+                &format!("row is {:?}, not quiet-capable", row.status),
+            ));
+        } else if let Some(why) = title_push_gap(row, new_name) {
             result["title_push"] = Value::String(why);
         }
         return;
@@ -537,7 +667,12 @@ pub fn stamp_title_push(home: &crate::paths::AgentsHome, result: &mut Value) {
     )
     .is_some()
     {
-        result["title_push"] = Value::String("title push skipped: session not quiet".to_string());
+        result["title_push"] = Value::String(defer_title_push(
+            home,
+            session,
+            new_name,
+            "session not quiet",
+        ));
         return;
     }
     // title_push proved both fields present and non-empty, so the defaults
@@ -637,6 +772,32 @@ mod tests {
         assert!(title_push_gap(&bare, "wren")
             .unwrap()
             .contains("no harness"));
+    }
+
+    #[test]
+    fn a_busy_row_defers_the_push_and_the_receipt_says_pending() {
+        let mut r = row("wren", "sess-1");
+        r.harness_title = Some("quill".into());
+        r.status = crate::AgentStatus::Busy;
+        assert!(title_push_defers(&r, "wren"));
+        r.status = crate::AgentStatus::Exited;
+        assert!(
+            !title_push_defers(&r, "wren"),
+            "a dead row never goes quiet"
+        );
+        r.status = crate::AgentStatus::Busy;
+        r.harness_title = Some("wren".into());
+        assert!(
+            !title_push_defers(&r, "wren"),
+            "a matching title owes nothing"
+        );
+
+        let dir = tmpdir("defer");
+        let home = AgentsHome::at(&dir);
+        let word = defer_title_push(&home, "sess-1", "wren", "row is Busy, not quiet-capable");
+        assert!(word.starts_with("title push pending"), "{word}");
+        let stored = load_pending_title_pushes(&home.title_push_pending_json());
+        assert_eq!(stored.get("sess-1").map(String::as_str), Some("wren"));
     }
 
     #[test]

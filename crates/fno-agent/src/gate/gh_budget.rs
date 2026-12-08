@@ -388,27 +388,81 @@ impl FileLock {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let handle = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        for try_no in 1..=max_tries {
-            let locked = unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if locked == 0 {
-                return Ok(FileLock { handle });
-            }
-            if try_no == max_tries {
+        let mut stolen = false;
+        loop {
+            let handle = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(path)
+                .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+            for try_no in 1..=max_tries {
+                // SAFETY: the fd is owned by `handle`, which outlives the call.
+                let locked =
+                    unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if locked == 0 {
+                    stamp_holder(&handle);
+                    return Ok(FileLock { handle });
+                }
+                if try_no < max_tries {
+                    std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                    continue;
+                }
+                // A flock dies with its holder, so a lock that stays held
+                // past the bound while its stamped pid is gone is a leaked
+                // descriptor in some other process. Unlinking opens a fresh
+                // inode no leaked descriptor shares (what a hand `rm` did).
+                if !stolen && holder_is_dead(&handle, path) {
+                    stolen = true;
+                    std::fs::remove_file(path).ok();
+                    break;
+                }
                 return Err(format!(
                     "cannot flock {path} after {try_no} tries (locked elsewhere; \
                      the holder may be stalled): {locked}",
                     path = path.display(),
                 ));
             }
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
         }
-        unreachable!("the loop returns on every arm")
     }
+}
+
+/// Record this process as the holder, so a later taker can tell a dead
+/// holder from a live one.
+fn stamp_holder(handle: &std::fs::File) {
+    use std::io::Write;
+    handle.set_len(0).ok();
+    (&*handle)
+        .write_all(std::process::id().to_string().as_bytes())
+        .ok();
+}
+
+/// The stamped holder pid is gone, and `handle` is still the file `path`
+/// names (a racing stealer may have swapped it already).
+fn holder_is_dead(handle: &std::fs::File, path: &Path) -> bool {
+    use std::io::Read;
+    let mut text = String::new();
+    if (&*handle).read_to_string(&mut text).is_err() {
+        return false;
+    }
+    let Ok(pid) = text.trim().parse::<i32>() else {
+        return false;
+    };
+    if pid <= 0 || !same_file(handle, path) {
+        return false;
+    }
+    // SAFETY: signal 0 only probes the pid; nothing is delivered.
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Whether `handle` is still the file `path` names now, by (dev, ino).
+fn same_file(handle: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(held), Ok(current)) = (handle.metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    held.dev() == current.dev() && held.ino() == current.ino()
 }
 
 impl Drop for FileLock {
@@ -420,11 +474,7 @@ impl Drop for FileLock {
 impl FileLock {
     /// Whether this handle is still the file `path` names now, by (dev, ino).
     fn matches(&self, path: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(held), Ok(current)) = (self.handle.metadata(), std::fs::metadata(path)) else {
-            return false;
-        };
-        held.dev() == current.dev() && held.ino() == current.ino()
+        same_file(&self.handle, path)
     }
 }
 

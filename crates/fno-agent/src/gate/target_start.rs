@@ -965,6 +965,17 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
         if handover_launch_record_names_node(&home.root(), worker, rec, env_sid.as_deref()) {
             return true;
         }
+        // The native lane hands its worker no env carrier, and its row holds
+        // only the bare session handle until the title push lands. Claude's
+        // own job record keeps the `--name` the daemon launched the session
+        // under, so it answers at the first `target start` when the record
+        // join above found nothing to claim.
+        let claude = crate::claude_ask::ClaudeHome::from_env();
+        for sid in [own_sid.as_deref(), env_sid.as_deref()] {
+            if handover_claude_job_names_worker(&claude, worker, sid) {
+                return true;
+            }
+        }
         // A launch window that outlived its launcher: the pid probe proves
         // the spawner gone (basis pid-absent) while the TTL grace still
         // runs (state suspect), so the named worker never reached init.
@@ -1073,6 +1084,45 @@ fn handover_launch_record_names_node(
             && r.launch.name.as_deref().is_none_or(|n| n == worker)
             && r.launched_at_ms.abs_diff(rec.acquired_at) <= HANDOVER_LAUNCH_SKEW_MS
     })
+}
+
+/// True when the claude job record for `sid`'s own 8-character head names
+/// `worker` as the `--name` the session was launched with. The job dir is
+/// keyed by this session's head, so a spawner's id reads the spawner's job and
+/// never the child's; a head that is not a plain id reads nothing.
+fn handover_claude_job_names_worker(
+    claude: &crate::claude_ask::ClaudeHome,
+    worker: &str,
+    sid: Option<&str>,
+) -> bool {
+    let Some(sid) = sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let head = crate::identity::canonical_handle(sid);
+    if !head
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(claude.jobs_dir_for(&head).join("state.json")) else {
+        return false;
+    };
+    #[derive(serde::Deserialize)]
+    struct JobState {
+        #[serde(default, rename = "respawnFlags")]
+        respawn_flags: Vec<String>,
+    }
+    let Ok(job) = serde_json::from_str::<JobState>(&text) else {
+        return false;
+    };
+    let mut tokens = job.respawn_flags.iter().map(String::as_str);
+    while let Some(token) = tokens.next() {
+        if token == "--name" || token == "-n" {
+            return tokens.next() == Some(worker);
+        }
+    }
+    false
 }
 
 /// True when the registry rows carry a row answering to `worker` whose session

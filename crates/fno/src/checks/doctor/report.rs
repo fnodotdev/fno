@@ -106,6 +106,38 @@ pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
     }
 }
 
+/// The telemetry keys a `ps eww` env dump lacks. One key alone is not proof:
+/// a daemon born with a partial env still reports nothing usable.
+pub(crate) fn missing_otel_keys(env: &str) -> Vec<&'static str> {
+    // An endpoint that is not fno's loopback receiver is the operator's own
+    // collector: the settings writer leaves it alone, so the probe only asks
+    // that telemetry is on.
+    let operator_owned = env
+        .split_whitespace()
+        .find_map(|token| {
+            token
+                .strip_prefix(crate::claude_otel_env::LOGS_ENDPOINT)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .is_some_and(|url| !url.starts_with("http://127.0.0.1:"));
+    let required = if operator_owned {
+        &crate::claude_otel_env::KEYS[..1]
+    } else {
+        &crate::claude_otel_env::KEYS[..]
+    };
+    required
+        .iter()
+        .copied()
+        .filter(|key| {
+            !env.split_whitespace().any(|token| {
+                token
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('='))
+            })
+        })
+        .collect()
+}
+
 /// The running claude daemon's own env: a daemon keeps the env it was born
 /// with, so a settings fix does not reach it until it restarts.
 /// The pid is `Some` only when a running daemon lacks the keys.
@@ -132,13 +164,13 @@ pub(crate) fn claude_daemon_otel() -> (Option<String>, Value) {
     };
     match run("ps", &["eww", "-o", "command=", "-p", &pid]) {
         Some(env) if env.contains("HOME=") => {
-            let status = if env.contains("CLAUDE_CODE_ENABLE_TELEMETRY=") {
-                "present"
+            let absent = missing_otel_keys(&env);
+            if absent.is_empty() {
+                (None, json!({"status": "present", "pid": pid}))
             } else {
-                "missing"
-            };
-            let missing = (status == "missing").then(|| pid.clone());
-            (missing, json!({"status": status, "pid": pid}))
+                let finding = json!({"status": "missing", "pid": pid, "missing_keys": absent});
+                (Some(pid), finding)
+            }
         }
         _ => (None, json!({"status": "unknown", "pid": pid})),
     }

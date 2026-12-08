@@ -561,7 +561,12 @@ where
     }
     // Wrap BEFORE the claim: a forged container must refuse without
     // touching the session.
-    let wrapped = match crate::claude_ask::build_cross_session_container(message, &sender) {
+    let framed = if is_own_mail_turn(message, crate::chats::message_sender) {
+        Ok(message.to_string())
+    } else {
+        crate::claude_ask::build_cross_session_container(message, &sender)
+    };
+    let wrapped = match framed {
         Ok(w) => w,
         Err(reason) => {
             eprintln!("fno agent resume: {reason}");
@@ -952,6 +957,22 @@ fn resume_sender_name(home: &AgentsHome, from_name: Option<&str>) -> String {
             .session_id
             .map(|id| id.chars().take(8).collect())
     })
+}
+
+/// True when `message` is the wake's own mail turn: `mail send` hands the
+/// wake its delivered text, a header line the store backs, then the body.
+/// That turn is framed already, and the container's forgery check would
+/// refuse the header it carries, so a backed single-header turn goes through
+/// as is. Everything else, an unbacked header or a second header or tag in
+/// the body included, takes the container and its refusal.
+fn is_own_mail_turn(message: &str, lookup: impl Fn(&str) -> Option<String>) -> bool {
+    use crate::mail_header::{body_holds_header_line, classify, verified_sender, Framing};
+    let head = message.trim_start();
+    let rest = head.split_once('\n').map_or("", |(_, rest)| rest);
+    classify(head) == Framing::Header
+        && verified_sender(head, lookup).is_some()
+        && !body_holds_header_line(rest)
+        && !crate::mail_inject::contains_fno_mail_tag_anywhere(head)
 }
 
 /// Bring a parked session whose daemon worker is gone back up, then wait for
@@ -1379,7 +1400,12 @@ where
 
     let text = message.unwrap_or(RESUME_WAKE_MESSAGE);
     let sender = resume_sender_name(home, from_name);
-    let wrapped = match crate::claude_ask::build_cross_session_container(text, &sender) {
+    let framed = if is_own_mail_turn(text, crate::chats::message_sender) {
+        Ok(text.to_string())
+    } else {
+        crate::claude_ask::build_cross_session_container(text, &sender)
+    };
+    let wrapped = match framed {
         Ok(wrapped) => wrapped,
         Err(reason) => {
             eprintln!("fno agent resume: {reason}");
@@ -1832,7 +1858,12 @@ where
     }
     // 3. Wrap BEFORE any claim or revive: a forged container must refuse
     // without touching the session.
-    let wrapped = match crate::claude_ask::build_cross_session_container(message, from) {
+    let framed = if is_own_mail_turn(message, crate::chats::message_sender) {
+        Ok(message.to_string())
+    } else {
+        crate::claude_ask::build_cross_session_container(message, from)
+    };
+    let wrapped = match framed {
         Ok(w) => w,
         Err(reason) => {
             eprintln!("fno agent resume: {reason}");

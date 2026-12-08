@@ -370,6 +370,7 @@ fn install_refuses_when_no_source_resolves() {
     std::env::set_var("FNO_HOME", base.join("empty-home"));
     std::env::set_var("FNO_RECLAIM_STATE_ROOT", base.join("empty-state"));
     std::env::set_var("OPENCODE_CONFIG_DIR", &conf);
+    std::env::set_var("FNO_SOURCE_REPO_URL", base.join("no-such-remote"));
     let err = install(Path::new(&base.join("not-a-repo")))
         .expect_err("install must refuse without a footnote tree");
     assert!(err.contains("no footnote tree"), "{err}");
