@@ -208,11 +208,12 @@ fn rewrite(head: &Head, grant: &Grant) -> String {
 
 fn refuse(conn: &mut TcpStream, code: &str, why: &str) {
     let body = format!("fno key proxy refused: {why}\n");
-    let _ = write!(
+    write!(
         conn,
         "HTTP/1.1 {code}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    );
+    )
+    .ok();
 }
 
 /// Read until the blank line, returning the head text and any body bytes
@@ -222,8 +223,8 @@ fn read_head(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8(buf[..i + 4].to_vec()).ok()?;
-            return Some((head, buf[i + 4..].to_vec()));
+            let head = String::from_utf8(buf.get(..i + 4)?.to_vec()).ok()?;
+            return Some((head, buf.get(i + 4..)?.to_vec()));
         }
         if buf.len() > HEAD_CAP {
             return None;
@@ -232,7 +233,7 @@ fn read_head(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
         if n == 0 {
             return None;
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(chunk.get(..n)?);
     }
 }
 
@@ -275,13 +276,13 @@ fn serve(table: &Table, connector: &Connector, mut conn: TcpStream) {
         .header("expect")
         .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
     if expects && body.len() < want {
-        let _ = conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").ok();
     }
     while body.len() < want {
         let mut chunk = [0u8; 8192];
         match conn.read(&mut chunk) {
             Ok(0) | Err(_) => return refuse(&mut conn, "400 Bad Request", "short body"),
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Ok(n) => body.extend_from_slice(chunk.get(..n).unwrap_or_default()),
         }
     }
     body.truncate(want);
@@ -304,10 +305,11 @@ fn serve(table: &Table, connector: &Connector, mut conn: TcpStream) {
     // through as it arrives.
     let mut chunk = [0u8; 8192];
     while let Ok(n) = upstream.read(&mut chunk) {
-        if n == 0 || conn.write_all(&chunk[..n]).is_err() {
+        let bytes = chunk.get(..n).unwrap_or_default();
+        if bytes.is_empty() || conn.write_all(bytes).is_err() {
             break;
         }
-        let _ = conn.flush();
+        conn.flush().ok();
     }
 }
 
