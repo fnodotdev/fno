@@ -238,8 +238,11 @@ pub fn overdue_arms(rows: &[ArmStatus], threshold_s: u64) -> Vec<&ArmStatus> {
             // Event-driven arms (interval 0) are exempt - quiet is their
             // normal, and paging stop_hook for a machine with no recent
             // session stops would cry wolf.
-            let unobserved_overdue =
-                row.interval_s > 0 && row.producer_evidence == ProducerEvidence::Unobserved;
+            // An interval past the arms window is exempt too: the receipt
+            // aged out of the store while the arm was still not due.
+            let unobserved_overdue = row.interval_s > 0
+                && row.producer_evidence == ProducerEvidence::Unobserved
+                && crate::tick_ledger::unobserved_is_evidence(row);
             failing_overdue || stale_overdue || unobserved_overdue
         })
         .collect()
