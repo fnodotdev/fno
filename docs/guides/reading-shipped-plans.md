@@ -1,6 +1,6 @@
 # Reading Shipped Plans
 
-This guide is for developers browsing the plans folder or Obsidian vault who want to answer "did this ship?" without opening the event store or running git log.
+This guide is for developers who browse the plans folder or an Obsidian vault. It answers "did this ship?" without the event store or git log.
 
 Since the plan completion stamp landed, every plan that ships through target
 stamps its own frontmatter with shipping metadata. The plan file is the

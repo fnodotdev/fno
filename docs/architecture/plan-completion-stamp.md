@@ -15,7 +15,7 @@ Not for: how completion is decided from the world (PR + CI + review). That is [c
 
 The plan completion stamp makes shipped plans self-describing. When a `/target` run ships, it writes structured metadata directly into the plan's YAML frontmatter. A reviewer browsing the plans folder sees at a glance whether a plan shipped, the ship time, and the PR link. No look at the event store's run rows, `git log`, or any external registry is needed.
 
-Before this feature, a plan file looked identical whether it had been shipped last week or was still sitting in the backlog. The only way to answer "did this ship?" was to cross-reference the event store's run rows (`run_recorded`) by `plan_path` or grep git history for a PR that touched the same files. Both paths required context outside the plan itself and were invisible to Obsidian-based browsing.
+Before this feature, a plan file looked identical whether it had been shipped last week or was still sitting in the backlog. To answer "did this ship?" you had to match the run rows in the event store by `plan_path`. Or you grepped git history for a PR that touched the same files. Both paths required context outside the plan itself and were invisible to Obsidian-based browsing.
 
 ## Schema
 
