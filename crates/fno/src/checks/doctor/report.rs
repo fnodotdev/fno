@@ -78,27 +78,38 @@ pub(crate) fn repair_auto_mode_rules(
     Some(crate::cli_hooks::install_claude_auto_mode_allow(settings))
 }
 
-pub(crate) fn claude_otel_env(settings: &Path) -> Value {
+pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
     let settings_path = settings.display().to_string();
     if !crate::cli_hooks::telemetry_claude_otel_enabled() {
-        return json!({"status": "disabled", "settings_path": settings_path});
+        return (
+            "disabled",
+            json!({"status": "disabled", "settings_path": settings_path}),
+        );
     }
     match crate::cli_hooks::claude_otel_env_status(settings, &crate::cli_hooks::otel_port_file()) {
-        Ok(true) => json!({"status": "present", "settings_path": settings_path}),
-        Ok(false) => json!({
-            "status": "missing",
-            "settings_path": settings_path,
-            "next_action": "fno doctor --fix",
-        }),
-        Err(detail) => {
-            json!({"status": "unknown", "settings_path": settings_path, "detail": detail.0})
-        }
+        Ok(true) => (
+            "present",
+            json!({"status": "present", "settings_path": settings_path}),
+        ),
+        Ok(false) => (
+            "missing",
+            json!({
+                "status": "missing",
+                "settings_path": settings_path,
+                "next_action": "fno doctor --fix",
+            }),
+        ),
+        Err(detail) => (
+            "unknown",
+            json!({"status": "unknown", "settings_path": settings_path, "detail": detail.0}),
+        ),
     }
 }
 
 /// The running claude daemon's own env: a daemon keeps the env it was born
 /// with, so a settings fix does not reach it until it restarts.
-pub(crate) fn claude_daemon_otel() -> Value {
+/// The pid is `Some` only when a running daemon lacks the keys.
+pub(crate) fn claude_daemon_otel() -> (Option<String>, Value) {
     use std::process::{Command, Stdio};
     let run = |program: &str, args: &[&str]| {
         Command::new(program)
@@ -116,7 +127,7 @@ pub(crate) fn claude_daemon_otel() -> Value {
             .map(|pid| pid.trim().to_string())
     });
     let Some(pid) = pid.filter(|pid| pid.parse::<u32>().is_ok()) else {
-        return json!({"status": "none"});
+        return (None, json!({"status": "none"}));
     };
     match run("ps", &["eww", "-o", "command=", "-p", &pid]) {
         Some(env) if env.contains("HOME=") => {
@@ -125,9 +136,10 @@ pub(crate) fn claude_daemon_otel() -> Value {
             } else {
                 "missing"
             };
-            json!({"status": status, "pid": pid})
+            let missing = (status == "missing").then(|| pid.clone());
+            (missing, json!({"status": status, "pid": pid}))
         }
-        _ => json!({"status": "unknown", "pid": pid}),
+        _ => (None, json!({"status": "unknown", "pid": pid})),
     }
 }
 

@@ -10,9 +10,11 @@ pub const KEYS: [&str; 6] = [
     "OTEL_LOGS_EXPORTER",
     "OTEL_METRICS_EXPORTER",
     "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    LOGS_ENDPOINT,
     "OTEL_LOG_TOOL_DETAILS",
 ];
+
+pub const LOGS_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT";
 
 /// Why the port record could not be read.
 #[derive(Debug, PartialEq, Eq)]

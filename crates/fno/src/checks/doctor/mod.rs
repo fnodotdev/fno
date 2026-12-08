@@ -743,18 +743,22 @@ fn run_home(args: &[String]) -> i32 {
 
     let auto_mode_settings = crate::cli_hooks::user_claude_settings_path();
     let must_enable = crate::must_enable::doctor_report();
+    let (otel_status, otel_finding) = report::claude_otel_env(&auto_mode_settings);
+    let (daemon_missing_pid, daemon_finding) = if otel_status == "disabled" {
+        (None, None)
+    } else {
+        let (pid, finding) = report::claude_daemon_otel();
+        (pid, Some(finding))
+    };
     let mut rep = Report::build(source.as_deref());
     if let Value::Object(report) = &mut rep.value {
         report.insert(
             "auto_mode_rules".into(),
             report::auto_mode_rules(&auto_mode_settings),
         );
-        report.insert(
-            "claude_otel_env".into(),
-            report::claude_otel_env(&auto_mode_settings),
-        );
-        if report["claude_otel_env"]["status"] != "disabled" {
-            report.insert("claude_daemon_otel".into(), report::claude_daemon_otel());
+        report.insert("claude_otel_env".into(), otel_finding);
+        if let Some(finding) = daemon_finding {
+            report.insert("claude_daemon_otel".into(), finding);
         }
         report.insert(
             "must_enable_rules".into(),
@@ -805,24 +809,13 @@ fn run_home(args: &[String]) -> i32 {
             )),
             _ => {}
         }
-        if rep
-            .value
-            .get("claude_otel_env")
-            .and_then(|v| v.get("status"))
-            .and_then(Value::as_str)
-            == Some("missing")
-        {
+        if otel_status == "missing" {
             echo_stdout(&format!(
                 "fno doctor: Claude Code telemetry env is missing from {}, so sessions fno did not start send no usage. Fix: `fno doctor --fix`.",
                 auto_mode_settings.display()
             ));
         }
-        if let Some(pid) = rep
-            .value
-            .get("claude_daemon_otel")
-            .filter(|v| v["status"] == "missing")
-            .and_then(|v| v["pid"].as_str())
-        {
+        if let Some(pid) = &daemon_missing_pid {
             echo_stdout(&format!(
                 "fno doctor: the running claude daemon (pid {pid}) was born without the telemetry env, so its sessions send no usage. Restart it: `claude daemon stop --any`, then start any `claude --bg` command."
             ));
@@ -895,12 +888,6 @@ fn run_home(args: &[String]) -> i32 {
         );
         auto_mode_fix_failed = true;
     }
-    let otel_status = rep
-        .value
-        .get("claude_otel_env")
-        .and_then(|v| v.get("status"))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
     if let Some(repaired) =
         report::repair_claude_otel_env(&auto_mode_settings, otel_status, fix, json)
     {

@@ -863,6 +863,8 @@ pub(crate) fn otel_port_file() -> PathBuf {
     crate::agents_view::runtime_home().join("otel").join("port")
 }
 
+const ENV_BLOCK: &str = "env";
+
 /// Why the settings telemetry env could not be judged or written.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SettingsError(pub String);
@@ -890,7 +892,7 @@ fn claude_otel_env_owed(
         return Ok(None);
     };
     let empty = Map::new();
-    let env = match data.get("env") {
+    let env = match data.get(ENV_BLOCK) {
         None => &empty,
         Some(Value::Object(env)) => env,
         Some(_) => {
@@ -900,7 +902,7 @@ fn claude_otel_env_owed(
         }
     };
     let ours = env
-        .get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+        .get(crate::claude_otel_env::LOGS_ENDPOINT)
         .and_then(Value::as_str)
         .is_some_and(|url| url.starts_with("http://127.0.0.1:") && url.ends_with("/v1/logs"));
     let operator_owned = [
