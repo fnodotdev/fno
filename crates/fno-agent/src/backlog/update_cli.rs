@@ -1062,6 +1062,18 @@ fn resolve_or_refuse(
             2,
         ));
     };
+    if let Some(slug) = super::pr_link::repo_slug_from_url(Some(&url)) {
+        if super::pr_link::pr_exists_in_repo(&slug, number, slug_cwd) == Some(false) {
+            return Err(refused(
+                format!(
+                    "Error: PR #{number} does not exist in {slug}, the repo derived from \
+                     this node's cwd - refusing to stamp it. Name the repo with \
+                     `--repo <owner>/<repo>` or `{label} https://github.com/<owner>/<repo>/pull/{number}`."
+                ),
+                2,
+            ));
+        }
+    }
     if primary {
         // A cwd-derived url is a guess. On the primary PR ref it must not
         // overwrite recorded truth that names a different repo: PR numbers

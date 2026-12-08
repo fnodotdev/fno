@@ -189,6 +189,42 @@ pub fn pr_url_for_repo(pr: i64, cwd: Option<&str>) -> Option<String> {
     slug.map(|slug| pr_url_from_slug(&slug, pr))
 }
 
+/// Whether PR `pr` exists in `slug`: `Some(false)` only on an HTTP 404 from
+/// `gh api -i`; an unauthenticated, rate-limited or unreachable read is `None`,
+/// so a flaky network never refuses a stamp.
+pub fn pr_exists_in_repo(slug: &str, pr: i64, cwd: Option<&str>) -> Option<bool> {
+    let path = format!("repos/{slug}/pulls/{pr}");
+    let (rc, out) = run_slug_cmd(&["gh", "api", "-i", &path], cwd);
+    pr_probe_verdict(rc, &out)
+}
+
+fn pr_probe_verdict(rc: i32, out: &str) -> Option<bool> {
+    if rc == 0 {
+        return Some(true);
+    }
+    let status = out.lines().next().unwrap_or_default();
+    if status.starts_with("HTTP/") && status.split_whitespace().nth(1) == Some("404") {
+        return Some(false);
+    }
+    None
+}
+
+#[cfg(test)]
+mod pr_probe_tests {
+    use super::pr_probe_verdict;
+
+    #[test]
+    fn only_a_404_status_line_reads_as_missing() {
+        assert_eq!(pr_probe_verdict(0, "HTTP/2.0 200 OK\n"), Some(true));
+        assert_eq!(
+            pr_probe_verdict(1, "HTTP/2.0 404 Not Found\n\n{}"),
+            Some(false)
+        );
+        assert_eq!(pr_probe_verdict(1, "HTTP/2.0 403 Forbidden\n"), None);
+        assert_eq!(pr_probe_verdict(75, ""), None);
+    }
+}
+
 /// True for a bare `owner/repo` slug, the shape `--repo` accepts.
 pub fn is_repo_slug(value: &str) -> bool {
     let value = value.trim();
