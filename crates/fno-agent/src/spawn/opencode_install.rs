@@ -161,7 +161,7 @@ const SOURCE_REPO_URL: &str = "https://github.com/fnodotdev/fno";
 /// network): shallow-clone the release tag matching this build, else the
 /// default branch, into `install/opencode-src`, replaced wholesale each run so
 /// it never goes stale.
-fn fetch_source() -> Result<PathBuf, String> {
+fn fetch_source() -> std::io::Result<PathBuf> {
     let dest = crate::plugin_install::state_root()
         .join("install")
         .join("opencode-src");
@@ -170,7 +170,7 @@ fn fetch_source() -> Result<PathBuf, String> {
     for branch in [Some(tag.as_str()), None] {
         let _ = std::fs::remove_dir_all(&dest);
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("fetch: {e}"))?;
+            std::fs::create_dir_all(parent)?;
         }
         let mut cmd = Command::new("git");
         cmd.args(["clone", "--depth", "1", "--quiet"]);
@@ -184,10 +184,10 @@ fn fetch_source() -> Result<PathBuf, String> {
             Err(e) => last = e.to_string(),
         }
     }
-    Err(format!(
+    Err(std::io::Error::other(format!(
         "fetching {SOURCE_REPO_URL} into {} failed: {last}",
         dest.display()
-    ))
+    )))
 }
 
 fn plugin_version(root: &Path) -> String {
