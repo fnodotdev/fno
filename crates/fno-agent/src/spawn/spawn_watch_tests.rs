@@ -408,6 +408,10 @@ fn a_pre_adopt_exit_names_the_roster_reading_and_the_logs_command() {
     failed.session_id = Some("2ee23622-aaaa".into());
     let dead = pre_adopt_exit(&ClaudeAgentsSnapshot::known(vec![failed]), "2ee23622");
     assert!(dead.contains("exited in state failed"), "{dead}");
+    let mut live = crate::claude_roster::ClaudeAgentRow::new("2ee23622", Some("busy"));
+    live.pid = Some(7);
+    let running = pre_adopt_exit(&ClaudeAgentsSnapshot::known(vec![live]), "2ee23622");
+    assert!(running.contains("still running"), "{running}");
     let unread = pre_adopt_exit(&ClaudeAgentsSnapshot::unknown("daemon down"), "2ee23622");
     assert!(unread.contains("unproven"), "{unread}");
     assert!(!gone.contains(';') && !dead.contains(';') && !unread.contains(';'));

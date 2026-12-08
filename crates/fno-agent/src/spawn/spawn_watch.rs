@@ -543,6 +543,10 @@ fn pre_adopt_exit(snapshot: &ClaudeAgentsSnapshot, short: &str) -> String {
         (_, Some(r)) if !r.has_live_process(snapshot.carries_pids()) => {
             "The roster shows a row with no live process, so it exited".to_string()
         }
+        (_, Some(r)) => format!(
+            "The roster shows it still running (state {}), so it has not adopted",
+            r.state.as_deref().unwrap_or("unknown")
+        ),
         (ClaudeAgentsSnapshot::Known { .. }, None) => {
             "The roster holds no row for it, so the session exited before it adopted".to_string()
         }
