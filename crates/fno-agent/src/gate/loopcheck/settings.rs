@@ -894,25 +894,34 @@ pub(crate) fn parse_settings(content: &str) -> Settings {
     parse_settings_result(content).unwrap_or_else(|_| fail_closed_settings())
 }
 
-// ── ledger parsing ────────────────────────────────────────────────────────────
+// ── run rows ──────────────────────────────────────────────────────────────────
 
-/// The ledger's rows. Every writer writes `{"entries": [...]}`; a missing,
-/// unreadable or other-shaped file is an empty history.
-pub(crate) fn ledger_file_rows(ledger_path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(ledger_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|mut doc| doc.get_mut("entries").map(Value::take))
-        .and_then(|v| match v {
-            Value::Array(rows) => Some(rows),
-            _ => None,
-        })
-        .unwrap_or_default()
+/// The run rows the event store behind `journal` holds: each run's newest
+/// `run_recorded` carrier, plus imported history no carrier covers. A missing
+/// or unreadable store is an empty history.
+pub(crate) fn run_rows(journal: &Path) -> Vec<Value> {
+    crate::event_store::runs::query_runs(journal, &Default::default()).unwrap_or_default()
 }
 
-/// Sum numeric cost_usd values for entries matching either session identity.
-pub(crate) fn session_cost_from_ledger(ledger_path: &Path, session_id: &str) -> Option<f64> {
-    let entries = ledger_file_rows(ledger_path);
+/// Seed `rows` into the store behind `journal` as `run_recorded` carriers, in
+/// order (test fixtures for every run-row reader).
+#[cfg(test)]
+pub(crate) fn seed_run_rows(journal: &Path, rows: &[Value]) {
+    for run in rows {
+        let line = serde_json::json!({
+            "ts": "2026-01-01T00:00:00Z",
+            "type": "run_recorded",
+            "source": "target",
+            "data": { "run": run },
+        })
+        .to_string();
+        crate::event_store::append_envelope(journal, &line, None).unwrap();
+    }
+}
+
+/// Sum numeric cost_usd values for run rows matching either session identity.
+pub(crate) fn session_cost_from_runs(journal: &Path, session_id: &str) -> Option<f64> {
+    let entries = run_rows(journal);
     let mut total = 0.0_f64;
     let mut found = false;
     for entry in &entries {

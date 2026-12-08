@@ -318,14 +318,14 @@ use self_review_floor::{
     classify_payload_for_floor, floor_self_review, review_order, reviewer_invocation_for,
     EMIT_SHAPE,
 };
-#[cfg(test)]
-pub(crate) use settings::parse_settings;
 use settings::{
     fail_closed_settings, normalize_reviewer, parse_manifest, parse_settings_result, Manifest,
     PeerEntry,
 };
+#[cfg(test)]
+pub(crate) use settings::{parse_settings, seed_run_rows};
 pub(crate) use settings::{
-    ledger_file_rows, scan_manifest_field, session_cost_from_ledger, ReviewHuman, Settings,
+    run_rows, scan_manifest_field, session_cost_from_runs, ReviewHuman, Settings,
 };
 #[cfg(test)]
 use settings::{MALFORMED_REVIEWERS_SENTINEL, UNPARSEABLE_SETTINGS_SENTINEL};
@@ -649,11 +649,6 @@ pub(crate) fn decide_with_payload(
     let optional_bots = inputs.optional_bots;
     let nudge_configs = inputs.nudge_configs;
 
-    let ledger_path = parsed
-        .ledger_path
-        .clone()
-        .unwrap_or_else(|| crate::paths_cli::ledger_json(&cwd));
-
     // Now timestamp
     let now: DateTime<Utc> = if let Some(ref s) = parsed.now_override {
         s.parse().unwrap_or_else(|_| Utc::now())
@@ -799,7 +794,7 @@ pub(crate) fn decide_with_payload(
         &manifest,
         &settings,
         &now,
-        &ledger_path,
+        &global_events,
         account_cap.as_ref(),
     ) {
         // The event names the cap axis with its numbers: the
