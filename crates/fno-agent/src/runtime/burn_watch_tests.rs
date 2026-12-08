@@ -1112,9 +1112,9 @@ fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
             (0, String::new(), String::new())
         }
     };
-    let mut journal = |sender: &str, sid: &str, text: &str| -> Result<String, String> {
+    let mut journal = |sender: &str, sid: &str, text: &str| -> Option<String> {
         rows.push((sender.into(), sid.into(), text.into()));
-        Ok("fmail-0123456789ab".to_string())
+        Some("fmail-0123456789ab".to_string())
     };
     let (landed, via) = wake_with_text_journaling(
         "s-1",
@@ -1147,7 +1147,7 @@ fn a_send_that_printed_an_id_never_journals_a_second_row() {
             (0, String::new(), String::new())
         }
     };
-    let mut journal = |_: &str, _: &str, _: &str| -> Result<String, String> {
+    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> {
         panic!("the send already wrote the durable row")
     };
     let (landed, via) = wake_with_text_journaling(
@@ -1172,8 +1172,7 @@ fn a_refused_journal_write_never_undoes_a_landed_wake() {
             String::new(),
         )
     };
-    let mut journal =
-        |_: &str, _: &str, _: &str| -> Result<String, String> { Err("disk full".to_string()) };
+    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> { None };
     let (landed, via) = wake_with_text_journaling(
         "s-1",
         false,

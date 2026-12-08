@@ -1180,7 +1180,7 @@ fn printed_mail_id(stdout: &str) -> Option<&str> {
 /// `hosted` delivery mark, so Messages shows the notice and the recipient's
 /// drain, which matches `to` against a mail name, never types it a second
 /// time.
-fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Result<String, String> {
+fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Option<String> {
     let id = crate::announce::new_msg_id();
     let mut env = fno_mail::envelope::Envelope::new(
         &id,
@@ -1199,12 +1199,17 @@ fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Result<String, Stri
         obj.insert("delivery".to_string(), serde_json::json!("hosted"));
         obj.insert("meta".to_string(), serde_json::json!({"to_session": sid}));
     }
-    crate::announce::append_line(
+    match crate::announce::append_line(
         &crate::mail_paths::live_bus_log(),
         &value,
         &crate::chats::chats_dir(),
-    )?;
-    Ok(id)
+    ) {
+        Ok(()) => Some(id),
+        Err(e) => {
+            eprintln!("wake: delivery row refused: {e}");
+            None
+        }
+    }
 }
 
 /// `wake_with_text` with the journal write injected. A send that refused
@@ -1218,7 +1223,7 @@ fn wake_with_text_journaling(
     text: &str,
     sender: &str,
     runner: Runner,
-    journal: &mut dyn FnMut(&str, &str, &str) -> Result<String, String>,
+    journal: &mut dyn FnMut(&str, &str, &str) -> Option<String>,
 ) -> (bool, &'static str) {
     if crate::retired_lead::refuses_wake(sid) {
         return (false, "retired-lead");
@@ -1269,9 +1274,7 @@ fn wake_with_text_journaling(
         return (false, "durable");
     }
     if code == 0 && !durable {
-        if let Err(e) = journal(sender, sid, text) {
-            eprintln!("wake: delivery row refused: {e}");
-        }
+        journal(sender, sid, text);
     }
     (code == 0, "resume")
 }
