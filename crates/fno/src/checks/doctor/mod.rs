@@ -753,6 +753,9 @@ fn run_home(args: &[String]) -> i32 {
             "claude_otel_env".into(),
             report::claude_otel_env(&auto_mode_settings),
         );
+        if report["claude_otel_env"]["status"] != "disabled" {
+            report.insert("claude_daemon_otel".into(), report::claude_daemon_otel());
+        }
         report.insert(
             "must_enable_rules".into(),
             serde_json::to_value(&must_enable).unwrap_or(Value::Null),
@@ -812,6 +815,16 @@ fn run_home(args: &[String]) -> i32 {
             echo_stdout(&format!(
                 "fno doctor: Claude Code telemetry env is missing from {}, so sessions fno did not start send no usage. Fix: `fno doctor --fix`.",
                 auto_mode_settings.display()
+            ));
+        }
+        if let Some(pid) = rep
+            .value
+            .get("claude_daemon_otel")
+            .filter(|v| v["status"] == "missing")
+            .and_then(|v| v["pid"].as_str())
+        {
+            echo_stdout(&format!(
+                "fno doctor: the running claude daemon (pid {pid}) was born without the telemetry env, so its sessions send no usage. Restart it: `claude daemon stop --any`, then start any `claude --bg` command."
             ));
         }
         for line in crate::must_enable::doctor_lines(&must_enable) {

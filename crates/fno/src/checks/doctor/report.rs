@@ -96,6 +96,41 @@ pub(crate) fn claude_otel_env(settings: &Path) -> Value {
     }
 }
 
+/// The running claude daemon's own env: a daemon keeps the env it was born
+/// with, so a settings fix does not reach it until it restarts.
+pub(crate) fn claude_daemon_otel() -> Value {
+    use std::process::{Command, Stdio};
+    let run = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let pid = run("claude", &["daemon", "status"]).and_then(|text| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("pid:"))
+            .map(|pid| pid.trim().to_string())
+    });
+    let Some(pid) = pid.filter(|pid| pid.parse::<u32>().is_ok()) else {
+        return json!({"status": "none"});
+    };
+    match run("ps", &["eww", "-o", "command=", "-p", &pid]) {
+        Some(env) if env.contains("HOME=") => {
+            let status = if env.contains("CLAUDE_CODE_ENABLE_TELEMETRY=") {
+                "present"
+            } else {
+                "missing"
+            };
+            json!({"status": status, "pid": pid})
+        }
+        _ => json!({"status": "unknown", "pid": pid}),
+    }
+}
+
 pub(crate) fn repair_claude_otel_env(
     settings: &Path,
     status: &str,
