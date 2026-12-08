@@ -299,6 +299,16 @@ pub(crate) fn bind_fork_child(
     Some(i)
 }
 
+/// Whether a hook fire belongs to an fno session: a spawned worker
+/// (`FNO_AGENT_SELF`), a session that joined (`join_marker`), or a machine
+/// that opted every session in. Anything else is a terminal the plugin
+/// merely shares a config with, and a status hook leaves it alone.
+pub(crate) fn is_fno_session(root: &std::path::Path, harness: &str, session_id: &str) -> bool {
+    std::env::var_os("FNO_AGENT_SELF").is_some_and(|v| !v.is_empty())
+        || crate::join_marker::is_joined(root, harness, session_id)
+        || auto_register_sessions(None)
+}
+
 fn auto_register_sessions(report_cwd: Option<&str>) -> bool {
     let cwd = report_cwd
         .map(std::path::PathBuf::from)
