@@ -49,7 +49,9 @@ fn happy_names_pr_blocked_and_cost() {
         ),
     ]
     .join("\n");
-    let runs = [serde_json::json!({"session_id":"sess-A","cost_usd":1.5,"pr_number":42,"pr_url":"https://x/pull/42","completed":"2026-07-03T03:00:00Z"})];
+    let runs = [
+        serde_json::json!({"session_id":"sess-A","cost_usd":1.5,"pr_number":42,"pr_url":"https://x/pull/42","completed":"2026-07-03T03:00:00Z"}),
+    ];
 
     let d = fold(&events, &runs, "sess-A", "2026-07-03T00:00:00Z");
     assert_eq!(d.pr_number, Some(42), "PR named");
@@ -98,7 +100,9 @@ fn node_id_selector_resolves_via_run_rows_to_events() {
     // The mux client hands a node id (worktree basename), not a session id.
     // The run row maps the node -> its fno session id, which then finds
     // the loop_check events.
-    let runs = [serde_json::json!({"graph_node_id":"x-aaaa","worktree":"/w/footnote/x-aaaa","session_id":"20260703T-abc","cost_usd":2.0,"pr_number":99,"pr_url":"https://x/pull/99","completed":"2026-07-03T03:00:00Z"})];
+    let runs = [
+        serde_json::json!({"graph_node_id":"x-aaaa","worktree":"/w/footnote/x-aaaa","session_id":"20260703T-abc","cost_usd":2.0,"pr_number":99,"pr_url":"https://x/pull/99","completed":"2026-07-03T03:00:00Z"}),
+    ];
     let events = loop_check(
         "2026-07-03T02:00:00Z",
         "20260703T-abc",

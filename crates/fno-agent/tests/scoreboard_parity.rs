@@ -6,13 +6,17 @@
 //! The Python leg (`cli/src/fno/scoreboard/`, deleted in the port) folded the
 //! ledger, the journals, the graph, the registry and the skills git history
 //! into the telemetry views. The capture driver
-//! (`tests/fixtures/scoreboard/scoreboard_golden_driver.py`) froze 18 fixture
+//! (`tests/fixtures/scoreboard/scoreboard_golden_driver.py`) froze the fixture
 //! cases from the Python leg while it still existed: per case, a fixture tree
-//! (ledger, journals, graph.db, skills git repo, plans, transcripts) plus the
+//! (journals, graph.db, skills git repo, plans, transcripts) plus the
 //! `fno whoami scoreboard` stdout/stderr/exit under pinned env
 //! (HOME/FNO_STATE_DIR/FNO_AGENT_HOME/FNO_REPO_ROOT + stub `fno`/`gh` on
-//! PATH). This test replays each case against the native door from a temp
-//! copy and asserts byte parity, with three documented normalizers:
+//! PATH). The run rows ride the state journal as `run_recorded` lines, and
+//! the replay imports that journal into its store, the run rows' one home;
+//! the mux's `human_touch` lines sit raw in the agents ephemeral journal, so
+//! the store's wall-clock ephemeral prune never reaches them. This test
+//! replays each case against the native door from a temp copy and asserts
+//! byte parity, with three documented normalizers:
 //!
 //! - both sides normalize their own case-root absolute path to `<CASE>` (the
 //!   plan_path echo and the refusal stderr name the state root); the
@@ -137,7 +141,7 @@ fn sort_delivery_classes(text: &str) -> String {
 }
 
 /// The fixtures hold the capture host's case-root paths as the `<CAPTURE>`
-/// placeholder (the ledger's plan/summary paths); a replay sandbox lives
+/// placeholder (the run rows' plan/summary paths); a replay sandbox lives
 /// elsewhere, so point every UTF-8 fixture at the sandbox root before the
 /// door runs. Binary fixtures (the graph store) fail the UTF-8 check and
 /// keep their capture bytes.
@@ -170,6 +174,10 @@ fn run_case(label: &str, argv: &[String]) -> (i32, String, String) {
     copy_dir(&golden, &tmp);
     rebuild_git(&tmp.join("repo"));
     rewrite_fixture_paths(&tmp, "<CAPTURE>", tmp.to_str().expect("utf8 tmp"));
+    // This process routes no state root, so the store lands beside the
+    // journal (`state/events.db`), the spot the door's layout read finds.
+    fno_agent::event_store::import_all(&tmp.join("state/events.jsonl"))
+        .expect("seed the case store");
     let bin = env!("CARGO_BIN_EXE_fno-agent");
     let mut cmd = Command::new(bin);
     // The capture driver ran the leg with cwd at the case REPO (the same

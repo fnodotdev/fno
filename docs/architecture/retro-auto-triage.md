@@ -68,7 +68,7 @@ It appends one JSON line to `.fno/carveouts.jsonl` via the events.jsonl mkdir-mu
 
 ### The PR-independent sweep (`fno backlog retro sweep-carveouts`)
 
-Everything above is PER-PR: a trigger names a PR, and the carve-out read is scoped to that PR's owning session(s) from `ledger.json`.
+Everything above is PER-PR: a trigger names a PR, and the carve-out read is scoped to that PR's owning session(s) from the run rows in the event store (`run_recorded`).
 Two shapes of carve-out fall outside every one of those triggers.
 A carve-out written with no resolvable session (`session_id: null`) never matches a session scope, and an unresolvable owner degrades to read-only rather than filing.
 A PR that merged without ever dropping a sentinel leaves nothing to iterate, so `fno backlog retro run` returns "no retro-pending sentinels to triage" and never opens the ledger.
