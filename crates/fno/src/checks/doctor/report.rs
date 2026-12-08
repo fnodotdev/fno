@@ -91,7 +91,7 @@ pub(crate) fn claude_otel_env(settings: &Path) -> Value {
             "next_action": "fno doctor --fix",
         }),
         Err(detail) => {
-            json!({"status": "unknown", "settings_path": settings_path, "detail": detail})
+            json!({"status": "unknown", "settings_path": settings_path, "detail": detail.0})
         }
     }
 }

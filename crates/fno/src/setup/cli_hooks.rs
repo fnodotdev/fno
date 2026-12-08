@@ -863,13 +863,29 @@ pub(crate) fn otel_port_file() -> PathBuf {
     crate::agents_view::runtime_home().join("otel").join("port")
 }
 
+/// Why the settings telemetry env could not be judged or written.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SettingsError(pub String);
+
+impl From<String> for SettingsError {
+    fn from(note: String) -> Self {
+        SettingsError(note)
+    }
+}
+
+impl From<crate::claude_otel_env::PortRecordError> for SettingsError {
+    fn from(error: crate::claude_otel_env::PortRecordError) -> Self {
+        SettingsError(error.0)
+    }
+}
+
 /// The telemetry env pairs Claude settings still owe, or `None` when nothing
 /// is owed: no published receiver port (4318 may be another collector), or
 /// an env block that already points telemetry somewhere else.
 fn claude_otel_env_owed(
     data: &Map<String, Value>,
     port_file: &Path,
-) -> Result<Option<Vec<(String, String)>>, String> {
+) -> Result<Option<Vec<(String, String)>>, SettingsError> {
     let Some(port) = crate::claude_otel_env::published_port(port_file)? else {
         return Ok(None);
     };
@@ -877,7 +893,11 @@ fn claude_otel_env_owed(
     let env = match data.get("env") {
         None => &empty,
         Some(Value::Object(env)) => env,
-        Some(_) => return Err("`env` is not an object; left unchanged".into()),
+        Some(_) => {
+            return Err(SettingsError(
+                "`env` is not an object; left unchanged".into(),
+            ))
+        }
     };
     let ours = env
         .get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
@@ -900,7 +920,10 @@ fn claude_otel_env_owed(
     Ok((!in_place).then_some(desired))
 }
 
-pub(crate) fn claude_otel_env_status(settings: &Path, port_file: &Path) -> Result<bool, String> {
+pub(crate) fn claude_otel_env_status(
+    settings: &Path,
+    port_file: &Path,
+) -> Result<bool, SettingsError> {
     claude_otel_env_owed(&load_settings(settings)?, port_file).map(|owed| owed.is_none())
 }
 
@@ -917,7 +940,7 @@ pub(crate) fn install_claude_otel_env(settings: &Path, port_file: &Path) -> Inst
                 ..InstallResult::at(settings)
             }
         }
-        Err(note) => return InstallResult::refused(settings, &note),
+        Err(note) => return InstallResult::refused(settings, &note.0),
     };
     let env = data
         .entry("env")
