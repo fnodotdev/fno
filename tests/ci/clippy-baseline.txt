@@ -568,7 +568,7 @@ crates/fno-agent/src/backlog/decompose.rs	clippy::unwrap_used	let locked = LOCKE
 crates/fno-agent/src/backlog/decompose.rs	clippy::unwrap_used	let overview = OVERVIEW.get_or_init(|| Regex::new(r"(?m)^##[ \\t]+Overview\\b.*$").unwrap());
 crates/fno-agent/src/backlog/decompose.rs	clippy::unwrap_used	let section_break = Regex::new(r"(?m)^##?[ \\t]+").unwrap();
 crates/fno-agent/src/backlog/decompose.rs	clippy::unwrap_used	let version = *pinned_versions.iter().next_back().unwrap();
-crates/fno-agent/src/backlog/digest.rs	clippy::too_many_lines	fn fold_since(
+crates/fno-agent/src/backlog/digest.rs	clippy::too_many_lines	fn fold_since(events_raw: &str, runs: &[Value], selector: &str, since: Since<'_>) -> DigestSummary {
 crates/fno-agent/src/backlog/dispatch_resolve.rs	clippy::too_many_lines	pub fn grid_lane_for(
 crates/fno-agent/src/backlog/dispatch_resolve.rs	clippy::too_many_lines	pub fn resolve_dispatch_with(
 crates/fno-agent/src/backlog/done_rich.rs	clippy::indexing_slicing	&mut rows[idx],
@@ -1093,7 +1093,7 @@ crates/fno-agent/src/backlog/needs.rs	clippy::indexing_slicing	} else if word_st
 crates/fno-agent/src/backlog/needs.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) -> i32 {
 crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
-crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	pub fn fold(events_raw: &str, ledger_raw: &str, since: u64, fires_floor: u64) -> Vec<NeedItem> {
+crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	pub fn fold(events_raw: &str, runs: &[Value], since: u64, fires_floor: u64) -> Vec<NeedItem> {
 crates/fno-agent/src/backlog/next.rs	clippy::indexing_slicing	let arg = args[index].as_str();
 crates/fno-agent/src/backlog/next.rs	clippy::indexing_slicing	let target_id = entries[idx]
 crates/fno-agent/src/backlog/next.rs	clippy::too_many_lines	pub fn run(args: &[String]) -> i32 {
@@ -2183,7 +2183,7 @@ crates/fno-agent/src/backlog/workflows.rs	clippy::too_many_lines	fn close_node(a
 crates/fno-agent/src/backlog/workflows.rs	clippy::too_many_lines	fn contain_write(graph: &Path, owner_arg: &str, ids: &[String], surfaces: &[String]) -> i32 {
 crates/fno-agent/src/backlog/workflows.rs	clippy::too_many_lines	fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
 crates/fno-agent/src/backlog/workflows.rs	clippy::too_many_lines	pub fn run_reopen(tail: &[String]) -> i32 {
-crates/fno-agent/src/backlog/workflows.rs	clippy::too_many_lines	pub(crate) fn rollup_from_ledger(node: &Value) -> Rollup {
+crates/fno-agent/src/backlog/workflows.rs	clippy::too_many_lines	pub(crate) fn rollup_from_runs(node: &Value) -> Rollup {
 crates/fno-agent/src/backlog/workflows.rs	clippy::unwrap_used	data.as_array().unwrap().clone()
 crates/fno-agent/src/backlog/workflows.rs	clippy::unwrap_used	format!("carries PR #{}", own_pr.unwrap())
 crates/fno-agent/src/backlog/workflows.rs	clippy::unwrap_used	format!("has an open PR (#{})", own_pr.unwrap())
