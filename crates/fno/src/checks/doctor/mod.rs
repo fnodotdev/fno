@@ -1105,6 +1105,26 @@ mod tests {
         args.iter().map(std::ffi::OsString::from).collect()
     }
 
+    /// A daemon born with only some telemetry keys still counts as missing.
+    #[test]
+    fn daemon_env_with_a_partial_telemetry_set_names_the_absent_keys() {
+        let all: Vec<String> = crate::claude_otel_env::KEYS
+            .iter()
+            .map(|key| format!("{key}=1"))
+            .collect();
+        let full = format!("claude daemon run HOME=/h {}", all.join(" "));
+        assert!(report::missing_otel_keys(&full).is_empty());
+        let partial = format!("claude daemon run HOME=/h {}", all[..1].join(" "));
+        assert_eq!(
+            report::missing_otel_keys(&partial),
+            crate::claude_otel_env::KEYS[1..].to_vec()
+        );
+        assert_eq!(
+            report::missing_otel_keys("claude HOME=/h NOT_OTEL_LOGS_EXPORTER=otlp").len(),
+            6
+        );
+    }
+
     /// A fall-through is the front door usage refusal, exit 2.
     #[test]
     fn context_audit_is_claimed_natively() {
