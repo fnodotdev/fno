@@ -15,7 +15,6 @@ A cell is a projection, never a fresh measurement. The rule, in order:
 | command | needs | claude | codex | gemini | agy | opencode | pi | omp | hermes | openclaw | cursor-agent | grok | zcode | footnote | muse |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | agent | spawn | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| audit | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | blueprint | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | decide | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | design-critic | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
@@ -27,7 +26,6 @@ A cell is a projection, never a fresh measurement. The rule, in order:
 | groom | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | growth-launch | subagent_dispatch | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | harness-commands | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| intel | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | lead | loop, spawn | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | absent | absent | absent | native | absent |
 | mail | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | persona-review | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
