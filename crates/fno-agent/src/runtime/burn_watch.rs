@@ -151,6 +151,8 @@ struct Counters {
     /// Workflows red at the node's PR head, sorted. `Some(empty)` is a
     /// measured green at that head; `None` is an unread read and never trips.
     red: Option<Vec<String>>,
+    /// The PR whose head `red` was read at, named in the trip phrase.
+    red_pr: Option<u64>,
     conflict_merges: Option<u32>,
     diff_lines: Option<u64>,
     hours: Option<i64>,
@@ -781,6 +783,7 @@ fn sample_counters(
             .pr_number
             .filter(|pr| *pr > 0)
             .and_then(|pr| red_at_pr_head(pr, cwd, runner, now_ms)),
+        red_pr: facts.pr_number.filter(|pr| *pr > 0),
         conflict_merges: base
             .as_deref()
             .and_then(|b| conflict_merges(cwd, b, runner)),
@@ -965,10 +968,14 @@ fn escalation_trips(counters: &Counters, t: &Thresholds) -> Vec<(&'static str, S
     if t.red_rounds > 0 {
         if let Some(names) = &counters.red {
             if names.len() as u32 >= t.red_rounds {
+                let pr = counters
+                    .red_pr
+                    .map(|n| format!(" #{n}"))
+                    .unwrap_or_default();
                 trips.push((
                     "red-at-pr-head",
                     format!(
-                        "{} red at the PR head (threshold {})",
+                        "{} red at the PR{pr} head (threshold {})",
                         names.join(", "),
                         t.red_rounds
                     ),

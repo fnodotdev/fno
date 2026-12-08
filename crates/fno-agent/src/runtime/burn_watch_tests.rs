@@ -1041,6 +1041,7 @@ fn red_trips_name_the_workflows_and_note_marks_a_measured_green() {
             "guards".into(),
             "main-binaries".into(),
         ]),
+        red_pr: Some(1234),
         ..Default::default()
     };
     let trips = escalation_trips(&trip, &t);
@@ -1055,7 +1056,7 @@ fn red_trips_name_the_workflows_and_note_marks_a_measured_green() {
     assert!(
         trips
             .first()
-            .is_some_and(|(_, p)| p.contains("threshold 3")),
+            .is_some_and(|(_, p)| p.contains("threshold 3") && p.contains("PR #1234 head")),
         "{trips:?}"
     );
     let clean = Counters {
