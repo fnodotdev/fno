@@ -489,7 +489,11 @@ fn judge(
     if age < DEADLINE_MS || watch.notified {
         return Ok(());
     }
-    let (stage, evidence) = stage(watch, row, transcript.as_deref());
+    let exit = (row.is_none() && watch.child_session.is_none())
+        .then(|| watch.launch_short_id.as_deref())
+        .flatten()
+        .map(|short| pre_adopt_exit(&roster(), short));
+    let (stage, evidence) = stage(watch, row, transcript.as_deref(), exit.as_deref());
     crate::first_check::send_notice(
         runner,
         SENDER,
@@ -518,11 +522,41 @@ fn roster_session(snapshot: &ClaudeAgentsSnapshot, watch: &Watch) -> Option<Stri
         .find_map(|r| r.session_id.clone())
 }
 
+/// What the harness roster says about a launch head that never adopted: the
+/// terminal state it died in, a row with no process, or no row at all (the
+/// session vanished before it left a trace). An unreadable listing proves
+/// nothing, so it names no exit. The reading ends with the command that
+/// prints the session's own last output.
+fn pre_adopt_exit(snapshot: &ClaudeAgentsSnapshot, short: &str) -> String {
+    let (ClaudeAgentsSnapshot::Known { rows, .. } | ClaudeAgentsSnapshot::Unknown { rows, .. }) =
+        snapshot;
+    let row = rows.iter().find(|r| {
+        r.short_id == short
+            || r.session_id
+                .as_deref()
+                .is_some_and(|s| s.starts_with(short))
+    });
+    let reading = match (snapshot, row) {
+        (_, Some(r)) if r.state.as_deref().is_some_and(crate::claude_roster::is_terminal_roster_state) => {
+            format!("The roster shows it exited in state {}", r.state.as_deref().unwrap_or(""))
+        }
+        (_, Some(r)) if !r.has_live_process(snapshot.carries_pids()) => {
+            "The roster shows a row with no live process, so it exited".to_string()
+        }
+        (ClaudeAgentsSnapshot::Known { .. }, None) => {
+            "The roster holds no row for it, so the session exited before it adopted".to_string()
+        }
+        _ => "The roster could not be read, so the exit is unproven. The worker may have died at boot".to_string(),
+    };
+    format!("{reading}. Read its last output with `claude logs {short}`")
+}
+
 /// The furthest stage the world proves, with the reading that proves it.
 fn stage(
     watch: &Watch,
     row: Option<&RegistryEntry>,
     transcript: Option<&Path>,
+    exit: Option<&str>,
 ) -> (&'static str, String) {
     if let Some(sid) = watch.child_session.as_deref() {
         let short: String = sid.chars().take(8).collect();
@@ -552,7 +586,8 @@ fn stage(
         return (
             "adopt",
             format!(
-                "launch head {short} was printed, but no SessionStart adopt and no live process followed. The worker may have died at boot"
+                "launch head {short} was printed, but no SessionStart adopt and no live process followed. {}",
+                exit.unwrap_or("The worker may have died at boot")
             ),
         );
     }
