@@ -123,6 +123,15 @@ pub(super) fn open(view: &mut View, row: Value) {
     }
 }
 
+/// The composer straight away, replying from the receiver: the shot of a
+/// comment being written.
+pub(super) fn open_composer(view: &mut View, row: Value) {
+    open(view, row);
+    if let Some(state) = view.messages_board.as_mut().and_then(|b| b.reply.as_mut()) {
+        start_compose(state, false);
+    }
+}
+
 pub(super) fn popup(view: &View) -> Option<&Popup> {
     let state = view.messages_board.as_ref()?.reply.as_ref()?;
     match &state.mode {

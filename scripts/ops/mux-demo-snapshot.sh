@@ -1445,6 +1445,12 @@ write("chat-demo-review", [
     msg(11, 5, "rowan", "scout", "Pin the limit in the README too."),
     state(11, 5, "failed", "not-confirmed"),
     state(11, 4, "accepted-new-turn"),
+    # A side thread: two replies under fmail-demo-2, the second answering the
+    # first, so both group under the one top-level parent.
+    dict(msg(13, 4, "rowan", "scout", "Does the limit cover the health check?"), in_reply_to="fmail-demo-2"),
+    state(13, 4, "accepted-new-turn"),
+    dict(msg(14, 3, "scout", "rowan", "No, /health is exempt; the 429 path only guards the API."), in_reply_to="fmail-demo-13"),
+    state(14, 3, "accepted-new-turn"),
     msg(7, 2, "rowan", "scout", "Good. Add the 429 case to the journey test before merge."),
     state(7, 2, "parked"),
     msg(9, 1, "rowan", "scout", "And tag the release once CI is green."),
