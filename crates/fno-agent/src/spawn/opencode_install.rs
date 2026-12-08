@@ -168,7 +168,7 @@ fn fetch_source() -> std::io::Result<PathBuf> {
     let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
     let mut last = String::new();
     for branch in [Some(tag.as_str()), None] {
-        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::remove_dir_all(&dest).ok();
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
