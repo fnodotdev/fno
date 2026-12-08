@@ -344,7 +344,7 @@ fn queue_on_bus(view: &mut View, to: &str, session: &str, message: &str, body: &
             Err(e) => e.to_string(),
         };
         if let Some(tx) = tx {
-            let _ = tx.send(format!("reply to {to} not queued: {failure}"));
+            tx.send(format!("reply to {to} not queued: {failure}")).ok();
         }
     });
 }

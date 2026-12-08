@@ -19,7 +19,8 @@ pub(super) fn roots(rows: &[&Value]) -> Vec<Option<usize>> {
             let mut cur = *by_id.get(text_of(row, "in_reply_to"))?;
             // A reply chain longer than the row list is a cycle.
             for _ in 0..rows.len() {
-                match by_id.get(text_of(rows[cur], "in_reply_to")) {
+                let parent = rows.get(cur).map_or("", |r| text_of(r, "in_reply_to"));
+                match by_id.get(parent) {
                     Some(&up) => cur = up,
                     None => break,
                 }
@@ -43,13 +44,13 @@ impl MessagesBoard {
     pub(super) fn reply_summary(&self) -> HashMap<String, (usize, String)> {
         let rows = self.all_conversation_rows();
         let mut out: HashMap<String, (usize, String)> = HashMap::new();
-        for (i, root) in roots(&rows).into_iter().enumerate() {
-            let Some(root) = root else { continue };
-            let entry = out
-                .entry(text_of(rows[root], "id").to_string())
-                .or_default();
+        for (row, root) in rows.iter().zip(roots(&rows)) {
+            let Some(root_row) = root.and_then(|root| rows.get(root)) else {
+                continue;
+            };
+            let entry = out.entry(text_of(root_row, "id").to_string()).or_default();
             entry.0 += 1;
-            let ts = text_of(rows[i], "ts");
+            let ts = text_of(row, "ts");
             if ts > entry.1.as_str() {
                 entry.1 = ts.to_string();
             }
@@ -63,13 +64,13 @@ impl MessagesBoard {
         let side = self.side.as_deref()?;
         let rows = self.all_conversation_rows();
         let at = rows.iter().position(|r| text_of(r, "id") == side)?;
-        let replies = roots(&rows)
-            .into_iter()
-            .enumerate()
+        let replies = rows
+            .iter()
+            .zip(roots(&rows))
             .filter(|(_, root)| *root == Some(at))
-            .map(|(i, _)| rows[i])
+            .map(|(row, _)| *row)
             .collect();
-        Some((rows[at], replies))
+        Some((rows.get(at).copied()?, replies))
     }
 
     /// The pane's parent row, for the comment composer.
@@ -93,8 +94,8 @@ impl MessagesBoard {
         let parent = {
             let rows = self.all_conversation_rows();
             let at = rows.iter().position(|r| names_message(r, id))?;
-            let root = roots(&rows)[at]?;
-            text_of(rows[root], "id").to_string()
+            let root = roots(&rows).get(at).copied().flatten()?;
+            text_of(rows.get(root)?, "id").to_string()
         };
         self.side = Some(parent.clone());
         Some(parent)
