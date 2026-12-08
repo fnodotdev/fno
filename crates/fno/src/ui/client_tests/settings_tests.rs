@@ -334,9 +334,9 @@ async fn config_tab_lists_the_schema_and_filters() {
         "the folded group closes the list"
     );
     assert!(
-        !rows.iter().any(
-            |r| matches!(r, PopupRow::Entry { label, .. } if label == "Node briefs folder")
-        ),
+        !rows
+            .iter()
+            .any(|r| matches!(r, PopupRow::Entry { label, .. } if label == "Node briefs folder")),
         "the folded path roots stay inside the group"
     );
     let mut keys = Keys::new();
