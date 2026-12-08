@@ -230,8 +230,8 @@ The plugin supports three CLI environments with platform-specific hook configura
 | CLI | Hook Config | Status |
 |-----|-------------|--------|
 | Claude Code | `hooks/hooks.json` | Primary, full support |
-| Gemini CLI | `hooks/hooks-gemini.json` | Supported, sequential fallback |
-| Codex CLI | `hooks/hooks-codex.json` | Supported, basic |
+| Gemini CLI | `hooks/hooks-gemini.json` | Supported, sequential fallback | <!-- doc-claims-ok: a path in a harness config root -->
+| Codex CLI | `hooks/hooks-codex.json` | Supported, basic | <!-- doc-claims-ok: a path in a harness config root -->
 
 Skills (markdown-based) are portable across all three CLIs without modification. Hooks (shell scripts triggered by lifecycle events) require platform-specific configuration because each CLI has different lifecycle event names and invocation patterns.
 
