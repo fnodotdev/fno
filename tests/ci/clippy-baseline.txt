@@ -11446,9 +11446,6 @@ crates/fno-agent/tests/review_invocation_parity.rs	clippy::indexing_slicing	.map
 crates/fno-agent/tests/review_invocation_parity.rs	clippy::indexing_slicing	data["head_sha"] = Value::String("<head>".to_string());
 crates/fno-agent/tests/review_invocation_parity.rs	clippy::indexing_slicing	let held = value["invocation_id"].as_str().unwrap_or("");
 crates/fno-agent/tests/review_invocation_parity.rs	clippy::indexing_slicing	match case["expect"]["id"].as_str() {
-crates/fno-agent/tests/spawn_contract_journey.rs	clippy::indexing_slicing	let row = &reg.entries[0];
-crates/fno-agent/tests/spawn_contract_journey.rs	clippy::indexing_slicing	lines[accepted_idx]["data"]["spawn_id"],
-crates/fno-agent/tests/spawn_contract_journey.rs	clippy::indexing_slicing	lines[birth_idx]["data"]["spawn_id"]
 crates/fno-agent/tests/spawn_parent_edge.rs	clippy::indexing_slicing	assert_eq!(params["spawned_by_harness"], "opencode", "{params}");
 crates/fno-agent/tests/spawn_parent_edge.rs	clippy::indexing_slicing	assert_eq!(params["spawned_by_session"], "ses_parent", "{params}");
 crates/fno-agent/tests/spawn_routing.rs	clippy::indexing_slicing	assert!(receipt["endpoint"]

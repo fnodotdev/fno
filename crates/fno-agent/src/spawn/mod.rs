@@ -1,9 +1,5 @@
-//! The one spawn door.
-//!
-//! Task 1.1 lands the contract and the owned-caller proof. The door's
-//! transaction (`spawn_transaction`), the backend dispatch table, and
-//! the producer rewiring build on these modules; the public
-//! `spawn()` entry comes with the transaction.
+//! The spawn contract (`spawn_contract`) and the spawn-attempt id
+//! (`spawn_transaction`).
 
 pub mod accounts;
 pub mod agent_skills_warn;
