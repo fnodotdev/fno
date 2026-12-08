@@ -714,7 +714,7 @@ fn wake_body(node: &str, pr: Option<&(String, String)>) -> String {
             "Revived after the reboot. Node {node}: {url} CI {verdict}. Re-arm your watcher, continue."
         ),
         None => format!(
-            "Revived after the reboot. Node {node} has no PR on record. Continue the target from current evidence."
+            "Revived after the reboot. Node {node}: no PR read from the graph. Check `fno backlog get {node}`, then continue the target from current evidence."
         ),
     }
 }

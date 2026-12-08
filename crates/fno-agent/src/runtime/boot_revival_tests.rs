@@ -739,6 +739,28 @@ fn a_revived_worker_with_no_pr_still_gets_a_wake_line() {
     assert!(with_pr.contains("pull/7 CI green"), "{with_pr}");
     assert!(with_pr.contains("Re-arm your watcher"), "{with_pr}");
     let no_pr = wake_body("x-4099", None);
-    assert!(no_pr.contains("Node x-4099 has no PR on record"), "{no_pr}");
-    assert!(no_pr.contains("Continue the target"), "{no_pr}");
+    assert!(no_pr.contains("no PR read from the graph"), "{no_pr}");
+    assert!(no_pr.contains("continue the target"), "{no_pr}");
+}
+
+#[test]
+fn mail_wake_sends_to_a_revived_worker_whose_node_has_no_pr() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dot_fno = tmp.path().join(".fno");
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _home = crate::claims::EnvVarGuard::set(
+        "FNO_AGENT_HOME",
+        &dot_fno.join("agents").to_string_lossy(),
+    );
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &dot_fno.to_string_lossy());
+    let mut worker = row("kestrel", "11112222-bbbb", AgentStatus::Live);
+    worker.node = Some("x-4099".into());
+    mail_wake(&worker).unwrap();
+    let bus = std::fs::read_to_string(crate::mail_paths::bus_log_path(&dot_fno)).unwrap();
+    assert!(
+        bus.contains("kestrel") && bus.contains("no PR read from the graph"),
+        "{bus}"
+    );
 }
