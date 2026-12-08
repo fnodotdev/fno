@@ -35,6 +35,7 @@ pub(crate) mod completion;
 pub use crate::shell_init::shell_init;
 mod graft_slot;
 mod harness_command;
+mod layout_spec;
 
 pub(crate) mod selector;
 use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
@@ -2308,67 +2309,6 @@ pub fn tab(op: crate::cli_args::TabOp, args: &[OsString], env_session: Option<&s
     run_on_existing_server(session.as_deref(), env_session, json, command)
 }
 
-/// A `--template <name>` -> [`TemplateName`]. Names match the wire
-/// enum's kebab-case spelling.
-fn parse_template_name(s: &str) -> Result<crate::proto::TemplateName, String> {
-    use crate::proto::TemplateName::*;
-    match s {
-        "main-left" => Ok(MainLeft),
-        "main-top" => Ok(MainTop),
-        "row-thirds" => Ok(RowThirds),
-        "col-thirds" => Ok(ColThirds),
-        "grid-2x2" => Ok(Grid2x2),
-        other => Err(format!(
-            "unknown template {other} (main-left|main-top|row-thirds|col-thirds|grid-2x2)"
-        )),
-    }
-}
-
-/// A `--slot <spec>` -> [`SlotBinding`]. `-` is an explicit shell slot;
-/// `sh:<cwd>[:<cmd>]` is a shell that starts in `<cwd>` and, on a hand-run
-/// apply, has `<cmd>` typed into it; `fno:<id>` (or a bare `<id>`) binds a
-/// session. Only `-` and `sh:` are shells, so a coordinator never
-/// accidentally leaves an intended binding empty.
-fn parse_slot(s: &str) -> crate::proto::SlotBinding {
-    use crate::proto::SlotBinding;
-    if s == "-" {
-        SlotBinding::Shell
-    } else if let Some(rest) = s.strip_prefix("sh:") {
-        let (cwd, cmd) = match rest.split_once(':') {
-            Some((c, m)) => (c, Some(m)),
-            None => (rest, None),
-        };
-        let some = |v: &str| Some(v.to_string()).filter(|v| !v.is_empty());
-        SlotBinding::ShellAt {
-            cwd: some(cwd),
-            cmd: cmd.and_then(some),
-        }
-    } else if let Some(id) = s.strip_prefix("fno:") {
-        SlotBinding::Fno(id.to_string())
-    } else {
-        SlotBinding::Fno(s.to_string())
-    }
-}
-
-/// The on-disk `.toml` spec: `template = "main-left"`,
-/// `slots = ["fno:af4dac55", "-", ...]`. Strings (not the wire enum shape) so a
-/// hand-authored file matches the `.fno` config idiom; converted to a
-/// [`LayoutSpec`] here, the same struct the `--template`/`--slot` flags build.
-#[derive(serde::Deserialize)]
-struct SpecFile {
-    template: String,
-    slots: Vec<String>,
-}
-
-fn load_spec_file(path: &str) -> Result<crate::proto::LayoutSpec, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let sf: SpecFile = toml::from_str(&raw).map_err(|e| format!("parsing {path}: {e}"))?;
-    Ok(crate::proto::LayoutSpec {
-        template: parse_template_name(&sf.template)?,
-        slots: sf.slots.iter().map(|s| parse_slot(s)).collect(),
-    })
-}
-
 /// `fno mux layout get|apply ...`.
 pub fn layout(op: crate::cli_args::LayoutOp, args: &[OsString], env_session: Option<&str>) -> i32 {
     let (common, rest) = match MuxCommon::take(args) {
@@ -2476,8 +2416,10 @@ fn layout_apply_cli(
                     .ok_or_else(|| format!("{} needs a value", rest[*i - 1]))
             };
             match rest[i].as_str() {
-                "--template" | "-t" => template = Some(parse_template_name(&val(&mut i)?)?),
-                "--slot" => slots.push(parse_slot(&val(&mut i)?)),
+                "--template" | "-t" => {
+                    template = Some(layout_spec::parse_template_name(&val(&mut i)?)?)
+                }
+                "--slot" => slots.push(layout_spec::parse_slot(&val(&mut i)?)),
                 "--spec" => spec_file = Some(val(&mut i)?),
                 "--workspace" | "--squad" | "-s" => squad = Some(val(&mut i)?),
                 "--tab" => tab = Some(parse_tab_sel(&val(&mut i)?)?),
@@ -2498,7 +2440,7 @@ fn layout_apply_cli(
                 eprintln!("fno mux layout apply: --spec cannot combine with --template/--slot");
                 return EXIT_USAGE;
             }
-            match load_spec_file(&f) {
+            match layout_spec::load_spec_file(&f) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("fno mux layout apply: {e}");
@@ -2566,7 +2508,9 @@ fn layout_graft_cli(
             };
             match rest[i].as_str() {
                 "--at" => at_raw = Some(val(&mut i)?),
-                "--template" | "-t" => template = Some(parse_template_name(&val(&mut i)?)?),
+                "--template" | "-t" => {
+                    template = Some(layout_spec::parse_template_name(&val(&mut i)?)?)
+                }
                 "--slot" => slot_bindings.push(graft_slot::parse_graft_slot(&val(&mut i)?)?),
                 "--spec" => spec_file = Some(val(&mut i)?),
                 "--workspace" | "--squad" | "-s" => squad = Some(val(&mut i)?),
@@ -5958,31 +5902,6 @@ mod tests {
         );
         assert!(take_workspace_flag("v", vec!["--squad".into()]).is_err());
         assert_eq!(take_workspace_flag("v", vec!["6".into()]).unwrap().0, None);
-    }
-}
-
-#[cfg(test)]
-mod parse_slot_tests {
-    use super::parse_slot;
-    use crate::proto::SlotBinding;
-
-    #[test]
-    fn sh_slot_carries_cwd_and_the_rest_as_cmd() {
-        assert_eq!(parse_slot("-"), SlotBinding::Shell);
-        assert_eq!(
-            parse_slot("sh:/w:cargo test -p a:b"),
-            SlotBinding::ShellAt {
-                cwd: Some("/w".into()),
-                cmd: Some("cargo test -p a:b".into())
-            }
-        );
-        assert_eq!(
-            parse_slot("sh:/w"),
-            SlotBinding::ShellAt {
-                cwd: Some("/w".into()),
-                cmd: None
-            }
-        );
     }
 }
 
