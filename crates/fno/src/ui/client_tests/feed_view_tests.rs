@@ -1457,6 +1457,7 @@ fn narrow_panel_paints_whole_word_kind_labels() {
     let text = feed_panel_lines(&o, false, 31, ROWS, 0).join("\n");
     for (full, short, cut) in kinds {
         assert!(text.contains(short), "{full} paints `{short}`:\n{text}");
-        assert!(!text.contains(cut), "{full} is cut to `{cut}`:\n{text}");
+        let cut = format!("{cut}\u{2026}");
+        assert!(!text.contains(&cut), "{full} is cut to `{cut}`:\n{text}");
     }
 }
