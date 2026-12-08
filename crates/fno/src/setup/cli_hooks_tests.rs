@@ -266,6 +266,57 @@ fn claude_auto_mode_rules_refuse_malformed_settings_unchanged() {
 }
 
 #[test]
+fn claude_otel_env_writes_only_while_the_receiver_owns_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let port_file = dir.path().join("otel/port");
+    std::fs::write(
+        &settings,
+        json!({"model": "opus", "env": {"KEEP": "1"}}).to_string(),
+    )
+    .unwrap();
+
+    let no_receiver = install_claude_otel_env(&settings, &port_file);
+    assert!(!no_receiver.changed && no_receiver.already_present);
+    assert!(read_json(&settings)["env"]
+        .get("OTEL_LOGS_EXPORTER")
+        .is_none());
+
+    std::fs::create_dir_all(port_file.parent().unwrap()).unwrap();
+    std::fs::write(&port_file, "4319\n").unwrap();
+    let result = install_claude_otel_env(&settings, &port_file);
+    assert!(result.changed && result.error.is_none(), "{result:?}");
+    let env = read_json(&settings)["env"].clone();
+    assert_eq!(env["KEEP"], "1");
+    assert_eq!(env["CLAUDE_CODE_ENABLE_TELEMETRY"], "1");
+    assert_eq!(
+        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"],
+        "http://127.0.0.1:4319/v1/logs"
+    );
+    assert_eq!(claude_otel_env_status(&settings, &port_file), Ok(true));
+
+    std::fs::write(&port_file, "4320\n").unwrap();
+    assert_eq!(claude_otel_env_status(&settings, &port_file), Ok(false));
+    assert!(install_claude_otel_env(&settings, &port_file).changed);
+    assert!(!install_claude_otel_env(&settings, &port_file).changed);
+
+    let foreign = dir.path().join("foreign.json");
+    let body = json!({"env": {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}}).to_string();
+    std::fs::write(&foreign, &body).unwrap();
+    assert!(install_claude_otel_env(&foreign, &port_file).already_present);
+    assert_eq!(std::fs::read_to_string(&foreign).unwrap(), body);
+
+    let bad = dir.path().join("bad.json");
+    std::fs::write(&bad, r#"{"env":[]}"#).unwrap();
+    let refused = install_claude_otel_env(&bad, &port_file);
+    assert!(refused
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("`env` is not an object"));
+}
+
+#[test]
 fn claude_settings_path_respects_config_dir_override() {
     let home = Path::new("/home/worker");
     let account = Path::new("/var/tmp/claude-account");

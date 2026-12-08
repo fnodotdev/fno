@@ -78,6 +78,44 @@ pub(crate) fn repair_auto_mode_rules(
     Some(crate::cli_hooks::install_claude_auto_mode_allow(settings))
 }
 
+fn claude_otel_enabled() -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    crate::digest_overlay::section_bool(&cwd, "telemetry", "claude_otel", true)
+}
+
+pub(crate) fn claude_otel_env(settings: &Path) -> Value {
+    let settings_path = settings.display().to_string();
+    if !claude_otel_enabled() {
+        return json!({"status": "disabled", "settings_path": settings_path});
+    }
+    match crate::cli_hooks::claude_otel_env_status(settings, &crate::cli_hooks::otel_port_file()) {
+        Ok(true) => json!({"status": "present", "settings_path": settings_path}),
+        Ok(false) => json!({
+            "status": "missing",
+            "settings_path": settings_path,
+            "next_action": "fno doctor --fix",
+        }),
+        Err(detail) => {
+            json!({"status": "unknown", "settings_path": settings_path, "detail": detail})
+        }
+    }
+}
+
+pub(crate) fn repair_claude_otel_env(
+    settings: &Path,
+    status: &str,
+    fix: bool,
+    json: bool,
+) -> Option<crate::cli_hooks::InstallResult> {
+    if !fix || json || status != "missing" {
+        return None;
+    }
+    Some(crate::cli_hooks::install_claude_otel_env(
+        settings,
+        &crate::cli_hooks::otel_port_file(),
+    ))
+}
+
 /// The store the backlog reads: the db twin of the graph.json anchor, on
 /// `fno.paths.place_anchor`'s ladder (a root mid-migration answers the store
 /// it actually holds).

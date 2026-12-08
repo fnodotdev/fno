@@ -854,6 +854,84 @@ pub(crate) fn install_claude_auto_mode_allow(settings: &Path) -> InstallResult {
     }
 }
 
+pub(crate) fn otel_port_file() -> PathBuf {
+    crate::agents_view::runtime_home().join("otel").join("port")
+}
+
+/// The telemetry env pairs Claude settings still owe, or `None` when nothing
+/// is owed: no published receiver port (4318 may be another collector), or
+/// an env block that already points telemetry somewhere else.
+fn claude_otel_env_owed(
+    data: &Map<String, Value>,
+    port_file: &Path,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    let Some(port) = crate::claude_otel_env::published_port(port_file)? else {
+        return Ok(None);
+    };
+    let empty = Map::new();
+    let env = match data.get("env") {
+        None => &empty,
+        Some(Value::Object(env)) => env,
+        Some(_) => return Err("`env` is not an object; left unchanged".into()),
+    };
+    let ours = env
+        .get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+        .and_then(Value::as_str)
+        .is_some_and(|url| url.starts_with("http://127.0.0.1:") && url.ends_with("/v1/logs"));
+    let operator_owned = [
+        "CLAUDE_CODE_ENABLE_TELEMETRY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    ]
+    .iter()
+    .any(|key| env.contains_key(*key));
+    if operator_owned && !ours {
+        return Ok(None);
+    }
+    let desired = crate::claude_otel_env::receiver_env(port);
+    let in_place = desired
+        .iter()
+        .all(|(key, value)| env.get(key).and_then(Value::as_str) == Some(value));
+    Ok((!in_place).then_some(desired))
+}
+
+pub(crate) fn claude_otel_env_status(settings: &Path, port_file: &Path) -> Result<bool, String> {
+    claude_otel_env_owed(&load_settings(settings)?, port_file).map(|owed| owed.is_none())
+}
+
+pub(crate) fn install_claude_otel_env(settings: &Path, port_file: &Path) -> InstallResult {
+    let mut data = match load_settings(settings) {
+        Ok(data) => data,
+        Err(note) => return InstallResult::refused(settings, &note),
+    };
+    let pairs = match claude_otel_env_owed(&data, port_file) {
+        Ok(Some(pairs)) => pairs,
+        Ok(None) => {
+            return InstallResult {
+                already_present: true,
+                ..InstallResult::at(settings)
+            }
+        }
+        Err(note) => return InstallResult::refused(settings, &note),
+    };
+    let env = data
+        .entry("env")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("env type checked above");
+    for (key, value) in pairs {
+        env.insert(key, Value::String(value));
+    }
+    match write_json(settings, &Value::Object(data)) {
+        Ok(backup) => InstallResult {
+            changed: true,
+            backup,
+            ..InstallResult::at(settings)
+        },
+        Err(e) => InstallResult::refused(settings, &format!("write failed ({e}); left unchanged")),
+    }
+}
+
 fn codex_hook_present(text: &str) -> bool {
     match parse_toml(text).and_then(|v| session_start_commands(&v, "config.toml")) {
         Ok(commands) => commands.iter().any(|c| is_footnote_codex_command(c)),

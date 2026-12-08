@@ -309,32 +309,15 @@ pub(crate) fn otel_env(
     {
         return Vec::new();
     }
-    // Only a bound receiver writes the record. With no record, 4318 may
-    // belong to another collector, which would get unredacted tool detail.
-    if !port_file.is_file() {
-        return Vec::new();
-    }
-    let port = match crate::otel_ingest::receiver_port(port_file) {
-        Ok(port) => port,
+    // Only a bound receiver writes the record.
+    match super::claude_otel_env::published_port(port_file) {
+        Ok(Some(port)) => super::claude_otel_env::receiver_env(port),
+        Ok(None) => Vec::new(),
         Err(error) => {
             eprintln!("fno OTEL supervisor: {error}");
-            return Vec::new();
+            Vec::new()
         }
-    };
-    vec![
-        ("CLAUDE_CODE_ENABLE_TELEMETRY".into(), "1".into()),
-        ("OTEL_LOGS_EXPORTER".into(), "otlp".into()),
-        ("OTEL_METRICS_EXPORTER".into(), "none".into()),
-        (
-            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL".into(),
-            "http/json".into(),
-        ),
-        (
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT".into(),
-            format!("http://127.0.0.1:{port}/v1/logs"),
-        ),
-        ("OTEL_LOG_TOOL_DETAILS".into(), "1".into()),
-    ]
+    }
 }
 
 fn supervisor_running(config_dir: Option<&Path>) -> bool {
