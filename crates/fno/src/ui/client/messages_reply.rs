@@ -239,18 +239,16 @@ pub(super) async fn keys(
                         break;
                     }
                     SearchKey::Byte(b'\r' | b'\n') => {
-                        let Some((pane, expected_identity)) =
-                            endpoint_pane(view, &target.name, &target.session)
-                        else {
-                            view.set_notice(format!(
-                                "reply: {} has no pane on screen; open a portal first",
-                                target.name
-                            ));
-                            break;
-                        };
                         if body.trim().is_empty() {
                             break;
                         }
+                        let Some((pane, expected_identity)) =
+                            endpoint_pane(view, &target.name, &target.session)
+                        else {
+                            queue_on_bus(view, &target.name, &target.session, &state.message, body);
+                            close = true;
+                            break;
+                        };
                         let request_id = view.next_reply_request_id;
                         view.next_reply_request_id =
                             view.next_reply_request_id.wrapping_add(1).max(1);
@@ -308,6 +306,47 @@ pub(super) async fn keys(
         }
     }
     Ok(StdinFlow::Continue)
+}
+
+/// A comment on an agent with no pane on screen: the bus holds it until the
+/// agent's session reads mail, threaded under the parent by `--reply-to`.
+fn queue_on_bus(view: &mut View, to: &str, session: &str, message: &str, body: &str) {
+    view.set_notice(format!("reply to {to} queued on the bus"));
+    // The unit tests drive this path with fixture sessions; no mail leaves.
+    if cfg!(test) {
+        return;
+    }
+    let (to, session, message, body) = (
+        to.to_string(),
+        session.to_string(),
+        message.to_string(),
+        body.to_string(),
+    );
+    let tx = view.reply_notice_tx.clone();
+    tokio::spawn(async move {
+        let output =
+            tokio::process::Command::new(crate::digest_overlay::paired_bin("FNO_BIN", "fno"))
+                .args([
+                    "agents",
+                    "mail",
+                    "send",
+                    &session,
+                    "--reply-to",
+                    &message,
+                    "--body",
+                    &body,
+                ])
+                .output()
+                .await;
+        let failure = match output {
+            Ok(out) if out.status.success() => return,
+            Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            Err(e) => e.to_string(),
+        };
+        if let Some(tx) = tx {
+            tx.send(format!("reply to {to} not queued: {failure}")).ok();
+        }
+    });
 }
 
 async fn journal_reply(to: &str, sid: &str, msg: &str, body: &str) -> Result<(), String> {

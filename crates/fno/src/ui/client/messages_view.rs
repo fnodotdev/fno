@@ -7,6 +7,7 @@
 
 mod asks_topics;
 mod exchanges;
+mod side_thread;
 mod you_thread;
 use super::*;
 use crate::messages_model::MessagesSnapshot;
@@ -375,6 +376,8 @@ pub(crate) struct MessagesBoard {
     selected_message_id: Option<String>,
     pub(crate) detail: Option<super::messages_detail::SessionDetail>,
     pub(super) reply: Option<super::messages_reply::ReplyState>,
+    /// The top-level message whose replies the side pane shows.
+    side: Option<String>,
     pub(crate) gen: u64,
     pub(crate) inflight: bool,
     /// The `?` footer grid over the bottom rows.
@@ -453,6 +456,7 @@ impl MessagesBoard {
             selected_message_id: None,
             detail: None,
             reply: None,
+            side: None,
             gen,
             inflight: false,
             keys_footer: false,
@@ -970,6 +974,17 @@ impl MessagesBoard {
     /// selection - a stored pair thread, a `# channel`, or the System
     /// exchange.
     pub(super) fn conversation_rows(&self) -> Vec<&Value> {
+        let rows = self.all_conversation_rows();
+        let roots = side_thread::roots(&rows);
+        rows.into_iter()
+            .zip(roots)
+            .filter_map(|(row, root)| root.is_none().then_some(row))
+            .collect()
+    }
+
+    /// The selection's rows with replies still in: the main column drops
+    /// them and the side pane groups them under their parent.
+    pub(super) fn all_conversation_rows(&self) -> Vec<&Value> {
         let Some(sel) = self.sel_thread.as_deref() else {
             return Vec::new();
         };
@@ -1030,7 +1045,10 @@ impl MessagesBoard {
         let (tree_w, part_w) = split;
         let tree = self.tree_column(tree_w);
         let chats = self.chats_column(part_w);
-        let content = self.thread_lines(w.saturating_sub(tree_w + part_w)).0;
+        let thread_w = w.saturating_sub(tree_w + part_w);
+        let content = self
+            .thread_lines(thread_w.saturating_sub(self.side_w(thread_w)))
+            .0;
         (tree, chats, content)
     }
 
@@ -1337,6 +1355,7 @@ impl MessagesBoard {
         }
         let mine = self.sel_agent.as_deref().unwrap_or("");
         let wrap_w = w.saturating_sub(2).max(1);
+        let replies = self.reply_summary();
         // The previous row's ts and side: a gap of five minutes or more
         // closes its burst with the time on the side that sent last.
         let mut last: Option<(String, bool)> = None;
@@ -1389,6 +1408,17 @@ impl MessagesBoard {
                 line.band = selected;
                 lines.push(line);
                 owners.push(Some(index));
+            }
+            if let Some((count, newest)) = replies.get(text_of(r, "id")) {
+                let mut mark = vec![TLine::meta(side_thread::marker(*count, newest))];
+                if right {
+                    flush_right(&mut mark, wrap_w);
+                }
+                for mut line in mark {
+                    line.band = selected;
+                    lines.push(line);
+                    owners.push(Some(index));
+                }
             }
         }
         if let Some((prev, prev_right)) = &last {
@@ -1623,7 +1653,9 @@ pub(crate) fn paint(
     }
     let (tree_w, part_w) = split(width, &view.edge_sizes);
     let (tree, partners, thread) = b.columns(width, (tree_w, part_w));
-    let thread_w = width.saturating_sub(tree_w + part_w);
+    let thread_total = width.saturating_sub(tree_w + part_w);
+    let side_w = b.side_w(thread_total);
+    let thread_w = thread_total - side_w;
     let body_h = height.saturating_sub(2);
     // The cursor's painted line follows the window, so a long tree keeps
     // the selection visible and the click map's window matches the paint.
@@ -1665,10 +1697,23 @@ pub(crate) fn paint(
         column_band(b.col == Col::Thread, &view.theme),
         &view.theme,
     );
+    if side_w > 0 {
+        let side = b.side_lines(side_w);
+        super::backlog_style::paint_panel_banded(
+            cells,
+            rows,
+            cols,
+            (tree_w + part_w + thread_w, 1, side_w, body_h),
+            &side,
+            Some(side.len().saturating_sub(1)),
+            column_band(false, &view.theme),
+            &view.theme,
+        );
+    }
     // The context help line (item 8), on the row the three panels leave
     // free. Truncated to the width: at a degenerate terminal the keys still
     // work, only the hint shortens.
-    let help = "h/l or \u{2190}/\u{2192} columns \u{b7} j/k move \u{b7} enter open \u{b7} esc back \u{b7} a/b filter \u{b7} s sort \u{b7} d details \u{b7} r retry \u{b7} x exchanges \u{b7} m id \u{b7} y copy \u{b7} q close";
+    let help = "h/l or \u{2190}/\u{2192} columns \u{b7} j/k move \u{b7} enter open \u{b7} esc back \u{b7} a/b filter \u{b7} s sort \u{b7} d details \u{b7} r retry \u{b7} x exchanges \u{b7} m id \u{b7} y copy \u{b7} t thread \u{b7} q close";
     let help: String = help.chars().take(width.saturating_sub(1)).collect();
     if b.keys_footer {
         let grid = super::key_grid::grid_rows(super::key_grid::KeyView::Messages, width);
@@ -1851,10 +1896,12 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
                             b.cursors[1] = i;
                         }
                     }
+                    // A link to a reply lands on its parent, side pane open.
+                    let at = b.open_reply_parent(&id).unwrap_or_else(|| id.clone());
                     b.cursors[2] = b
                         .conversation_rows()
                         .iter()
-                        .position(|row| names_message(row, &id))
+                        .position(|row| names_message(row, &at))
                         .unwrap_or(0);
                     b.selected_message_id = Some(id);
                     b.unbounded_tried = false;
@@ -2141,7 +2188,9 @@ pub(crate) async fn keys(
             // never wraps: only h from Tree wraps, mirroring l from Thread.
             // On the asks row it backs the view out one level first.
             ModalKey::Esc => {
-                if b.col == Col::Tree {
+                if b.side.is_some() {
+                    b.side = None;
+                } else if b.col == Col::Tree {
                     view.messages_board = None;
                     super::backlog_board::set_sideline_view(view, SidelineView::Agents);
                 } else if b.col == Col::Thread
@@ -2202,6 +2251,14 @@ pub(crate) async fn keys(
                     _ => AsksView::Topics,
                 };
                 b.cursors[2] = 0;
+            }
+            // [t] opens the selected message's side thread; [c] comments on
+            // the open thread's parent.
+            ModalKey::Byte(b't') if b.col == Col::Thread => b.toggle_side(),
+            ModalKey::Byte(b'c') if b.col == Col::Thread => {
+                if let Some(parent) = b.side_parent() {
+                    super::messages_reply::open(view, parent);
+                }
             }
             // [x] opens the exchange picker: one row per typed ask with the
             // agent's reply, unread dot on unseen answers, enter jumps to
@@ -2850,7 +2907,11 @@ pub(crate) async fn mouse(
                 }
                 return Ok(());
             }
-            let (lines, owners) = board.thread_lines(thread_w);
+            let main_w = thread_w.saturating_sub(board.side_w(thread_w));
+            if (rep.col as usize) >= tree_w + part_w + main_w {
+                return Ok(());
+            }
+            let (lines, owners) = board.thread_lines(main_w);
             let follow = lines
                 .iter()
                 .rposition(|line| line.band)
