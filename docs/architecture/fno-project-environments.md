@@ -53,7 +53,7 @@ The rest of this page is about the other half.
 
 ## Two layers, one of them ours
 
-**Layer 1 is fno's own data.** One key moves all of it. A project-local `<repo>/.fno/config.toml` setting `state_dir` deep-merges over the per-user global, winning that key while inheriting every other default. Every `paths.*` derives from `state_dir` (`cli/src/fno/paths.py`). The graph, the ledger, the briefs, the agent registry (`agents_registry_path`, whose fallback is `state_dir() / "agents" / "registry.json"`) and the mail bus all move together.
+**Layer 1 is fno's own data.** One key moves all of it. A project-local `<repo>/.fno/config.toml` setting `state_dir` deep-merges over the per-user global, winning that key while inheriting every other default. Every `paths.*` derives from `state_dir` (`crates/fno-agent/src/paths.rs`). The graph, the ledger, the briefs, the agent registry (`agents_registry_path`, whose fallback is `state_dir() / "agents" / "registry.json"`) and the mail bus all move together.
 
 **Layer 2 is the harness substrate.** One claude daemon namespace for the whole machine, plus codex app-servers owned by ChatGPT.app and a VS Code extension. fno never spawned those processes and cannot stop them. There is nothing for `state_dir` to move.
 
@@ -73,7 +73,7 @@ The remedy for layer 2 is provenance, not isolation. The owned-caller proof in `
 
 The discriminator is the raw primitive's own docstring. If the resolved harness or session id ends up WRITTEN to a durable record, it is a stamp and uses the owned path. Those records: a claim, a mail record, an event, an agent-state row, a registry row, a role grant, a decision record, a graph session record. A caller that only reads to display or branch keeps the precedence primitive.
 
-That rule was documented long before anything enforced it, which is how the caller set drifted from two obeying it to dozens not. `scripts/ci/check-identity-stamp-sites.sh` is the enforcement. Every remaining precedence-primitive caller is listed in a baseline with the reason it is read-only. A new one fails CI until someone makes that call and writes it down.
+That rule was documented long before anything enforced it, which is how the caller set drifted from two obeying it to dozens not.
 
 ## The measured candidate order
 
@@ -86,7 +86,7 @@ Measured, not read off the schema: `config_read_candidates` returns
 ~/.fno/settings.yaml
 ```
 
-so a project-local `config.toml` wins per key and deep-merges over the global (`cli/src/fno/config_io.py`, `_prefer_toml`).
+so a project-local `config.toml` wins per key and deep-merges over the global (`crates/fno/src/config/config_cli/mod.rs`, `prefer_toml`).
 
 `FNO_CONFIG` is the wrong lever for this, and `fno config project init` does not use it. When set, it is the ONLY candidate. It discards the operator's global defaults rather than overriding one key.
 
