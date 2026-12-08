@@ -49,9 +49,9 @@ fn happy_names_pr_blocked_and_cost() {
         ),
     ]
     .join("\n");
-    let ledger = r#"{"entries":[{"session_id":"sess-A","cost_usd":1.5,"pr_number":42,"pr_url":"https://x/pull/42","completed":"2026-07-03T03:00:00Z"}]}"#;
+    let runs = [serde_json::json!({"session_id":"sess-A","cost_usd":1.5,"pr_number":42,"pr_url":"https://x/pull/42","completed":"2026-07-03T03:00:00Z"})];
 
-    let d = fold(&events, ledger, "sess-A", "2026-07-03T00:00:00Z");
+    let d = fold(&events, &runs, "sess-A", "2026-07-03T00:00:00Z");
     assert_eq!(d.pr_number, Some(42), "PR named");
     assert_eq!(d.commits, 2, "base->c1->c2 = 2 commits");
     // Two consecutive block rows are ONE spell (episode), then resolved.
@@ -88,17 +88,17 @@ fn corrupt_line_is_skipped_and_counted() {
         "".to_string(),
     ]
     .join("\n");
-    let d = fold(&events, "", "sess-A", "");
+    let d = fold(&events, &[], "sess-A", "");
     assert_eq!(d.skipped_lines, 1, "one bad line, blank line not counted");
     assert_eq!(d.pr_state.as_deref(), Some("OPEN"));
 }
 
 #[test]
-fn node_id_selector_resolves_via_ledger_to_events() {
+fn node_id_selector_resolves_via_run_rows_to_events() {
     // The mux client hands a node id (worktree basename), not a session id.
-    // The ledger row maps the node -> its fno session id, which then finds
+    // The run row maps the node -> its fno session id, which then finds
     // the loop_check events.
-    let ledger = r#"[{"graph_node_id":"x-aaaa","worktree":"/w/footnote/x-aaaa","session_id":"20260703T-abc","cost_usd":2.0,"pr_number":99,"pr_url":"https://x/pull/99","completed":"2026-07-03T03:00:00Z"}]"#;
+    let runs = [serde_json::json!({"graph_node_id":"x-aaaa","worktree":"/w/footnote/x-aaaa","session_id":"20260703T-abc","cost_usd":2.0,"pr_number":99,"pr_url":"https://x/pull/99","completed":"2026-07-03T03:00:00Z"})];
     let events = loop_check(
         "2026-07-03T02:00:00Z",
         "20260703T-abc",
@@ -108,11 +108,11 @@ fn node_id_selector_resolves_via_ledger_to_events() {
         true,
         "block",
     );
-    let d = fold(&events, ledger, "x-aaaa", "");
+    let d = fold(&events, &runs, "x-aaaa", "");
     assert_eq!(
         d.pr_number,
         Some(99),
-        "PR resolved from the ledger by node id"
+        "PR resolved from the run rows by node id"
     );
     assert_eq!(d.cost_usd, 2.0);
     assert_eq!(
@@ -137,7 +137,7 @@ fn mirrored_events_are_folded_once() {
         "block",
     );
     let events = [one.clone(), one].join("\n");
-    let d = fold(&events, "", "s", "");
+    let d = fold(&events, &[], "s", "");
     assert_eq!(d.blocked_episodes, 1, "the duplicate line is folded once");
 }
 
@@ -176,7 +176,7 @@ fn reblock_after_resolve_reads_unresolved() {
         ),
     ]
     .join("\n");
-    let d = fold(&events, "", "s", "");
+    let d = fold(&events, &[], "s", "");
     assert_eq!(d.blocked_episodes, 2);
     assert!(!d.resolved, "the current (last) block is unresolved");
     assert_eq!(d.state, "blocked");
@@ -210,7 +210,7 @@ fn since_epoch_scopes_to_the_absence_window() {
     .join("\n");
     // 2026-07-03T03:00:00Z == 1751511600 epoch.
     let detach = crate::state::rfc3339_like_to_secs("2026-07-03T03:00:00Z").unwrap();
-    let d = fold_since(&events, "", "sess-A", Since::Epoch(detach));
+    let d = fold_since(&events, &[], "sess-A", Since::Epoch(detach));
     assert_eq!(
         d.blocked_episodes, 0,
         "the pre-detach block is out of window"

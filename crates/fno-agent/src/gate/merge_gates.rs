@@ -242,7 +242,7 @@ fn stub_manifest_path(root: &Path, node_id: &str) -> PathBuf {
 /// The node-side half of the stub-manifest gate, pure over graph entries: the
 /// `dep=contract` node this PR closes, or None. PR numbers are per-repo and
 /// the graph store is global, so a ref whose pr_url names another repo never
-/// answers (the shared-number specimen the ledger leg fixed); a ref with no
+/// answers (the shared-number specimen the run-row leg fixed); a ref with no
 /// url, or one naming this checkout's remote, does. The graph read degrades
 /// to None (the default hard merge path), exactly as the Python `dep` did.
 pub(crate) fn contract_node_for_pr(entries: &[Value], pr: u64, slug: &str) -> Option<String> {
@@ -379,9 +379,9 @@ fn is_documentation_path(path: &str) -> bool {
 }
 
 /// Whether the plan-fidelity gate will read the PR's changed files: only a
-/// PR whose ledger row names a plan reaches `pr_payload_is_code`.
+/// PR whose run row names a plan reaches `pr_payload_is_code`.
 pub(crate) fn plan_fidelity_reads_files(cwd: &Path, pr: u64) -> bool {
-    ledger_plan_path(cwd, pr).is_some_and(|plan| !plan.trim().is_empty())
+    run_plan_path(cwd, pr).is_some_and(|plan| !plan.trim().is_empty())
 }
 
 /// Mechanical plan-fidelity evidence for the merge warning list. An
@@ -391,7 +391,7 @@ pub(crate) fn plan_fidelity_blocker<P: GateReads>(
     cwd: &Path,
     pr: u64,
 ) -> Option<Blocker> {
-    let plan_path = ledger_plan_path(cwd, pr)?;
+    let plan_path = run_plan_path(cwd, pr)?;
     let plan_path = plan_path.trim();
     if plan_path.is_empty() {
         return None;
@@ -416,12 +416,6 @@ pub(crate) fn plan_fidelity_blocker<P: GateReads>(
     }
 }
 
-/// The plan_path bound to this PR's delivery row in the ledger, or None.
-/// PR numbers are per-repo and the ledger is global, so when several rows
-/// match, the one whose pr_url names this checkout's remote wins; a row
-/// with no pr_url answers next. A row whose pr_url names another repo never
-/// answers (the fnh/fno-web PR 70 specimen: another repo's plan refused a
-/// merge here). A missing or broken ledger is None: no signal, no gate.
 /// Whether a pr_url names this checkout's remote. GitHub spells the pair as
 /// the path segment before `/pull/`, so the match is segment-tight: a
 /// prefix-sibling repo (`org/fno` vs `org/fno-web`) never contains-matches.
@@ -430,7 +424,7 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 }
 
 /// The `owner/name` slug this checkout's origin names, empty when
-/// unresolvable. One shell so the ledger leg and the graph leg of the
+/// unresolvable. One shell so the run-row leg and the graph leg of the
 /// merge-gate scoping cannot disagree about which remote answered.
 fn origin_slug(cwd: &Path) -> String {
     use std::process::Command;
@@ -449,15 +443,20 @@ fn origin_slug(cwd: &Path) -> String {
     repo_slug_from_origin(&origin).unwrap_or_default()
 }
 
-fn ledger_plan_path(cwd: &Path, pr: u64) -> Option<String> {
-    // Read-only: the ledger is global (the Python writer appends to the
-    // same file), so an undeclared test process answers None, the same
-    // no-signal shape as a missing ledger, instead of reading the
-    // operator's history.
+/// The plan_path bound to this PR's run row in the event store, or None.
+/// PR numbers are per-repo and the run store is global, so when several rows
+/// match, the one whose pr_url names this checkout's remote wins; a row
+/// with no pr_url answers next. A row whose pr_url names another repo never
+/// answers (the fnh/fno-web PR 70 specimen: another repo's plan refused a
+/// merge here). A missing or broken store is None: no signal, no gate.
+fn run_plan_path(cwd: &Path, pr: u64) -> Option<String> {
+    // Read-only: the run store is global, so an undeclared test process
+    // answers None, the same no-signal shape as an empty store, instead of
+    // reading the operator's history.
     if cfg!(test) && !crate::paths::test_root_declared() {
         return None;
     }
-    let rows = crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd));
+    let rows = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     if rows.is_empty() {
         return None;
     }
@@ -2076,7 +2075,7 @@ pub(crate) fn law_chat_clears_pr<P: GateReads>(
 
 /// The `owner/name` pair a remote url names, normalized across the ssh
 /// (`git@host:owner/repo.git`), https (`https://host/owner/repo.git`), and
-/// trailing-slash spellings, so the ledger scoping test reads the same
+/// trailing-slash spellings, so the run-row scoping test reads the same
 /// repository whatever form the checkout's origin takes.
 pub(crate) fn repo_slug_from_origin(url: &str) -> Option<String> {
     let trimmed = url.trim().trim_end_matches('/');

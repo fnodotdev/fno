@@ -2,7 +2,7 @@
 //!
 //! A worker can burn hours and dollars while its node's `touched_at` and its
 //! branch sit flat; nothing else in the fleet reads cost against progress.
-//! This arm samples every live session carrying an open execute phase: ledger
+//! This arm samples every live session carrying an open execute phase: metered
 //! spend, branch head, commit count and newest commit time (`git` in the
 //! worker's own checkout: the node's target manifest and the session's live
 //! node claim name its worktree, and a checkout the arm cannot resolve
@@ -21,7 +21,7 @@
 //! deliverable is a plan document, so commits are not its progress signal.
 //! No transcript is read - a doom loop writes its transcript constantly,
 //! which is exactly the shape this arm exists to catch, so quietness gates
-//! nothing here. An unreadable input (no ledger, no git, unparsable
+//! nothing here. An unreadable input (no run rows, no git, unparsable
 //! `touched_at`) is never evidence: the arm it would feed stays silent.
 
 use std::collections::{BTreeMap, HashMap};
@@ -199,7 +199,7 @@ pub enum Decision {
     /// Flat sample, budget spent, operator not yet asked: file one task.
     Escalate(String),
     /// Wait: an already-escalated flat row, or a probe that died this pass
-    /// (git hung, ledger unreadable). The ladder and the last good sample
+    /// (git hung, run store unreadable). The ladder and the last good sample
     /// are carried; nothing resets and nothing fires on unknown.
     Hold,
 }
@@ -1217,7 +1217,7 @@ fn sample_session(
     Sample {
         cost_usd: session_cost_exact(
             &home.otel_dir().join("otel.db"),
-            &crate::paths_cli::ledger_json(Path::new(cwd)),
+            &crate::paths_cli::global_events_json(Path::new(cwd)),
             sid,
         ),
         head,
@@ -1228,9 +1228,9 @@ fn sample_session(
     }
 }
 
-/// Exact OTel cost, a live estimate, or a ledger estimate for this session.
-pub(crate) fn session_cost_exact(otel_db: &Path, ledger: &Path, sid: &str) -> Option<f64> {
-    crate::team_spend::session_meter(otel_db, ledger, None, Some(sid)).usd()
+/// Exact OTel cost, a live estimate, or a run-row estimate for this session.
+pub(crate) fn session_cost_exact(otel_db: &Path, runs_journal: &Path, sid: &str) -> Option<f64> {
+    crate::team_spend::session_meter(otel_db, runs_journal, None, Some(sid)).usd()
 }
 
 /// One worktree manifest's checkout answer: where the worker sits, and the

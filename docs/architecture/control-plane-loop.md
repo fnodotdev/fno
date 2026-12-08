@@ -126,7 +126,7 @@ fno agent loop check \
   --transcript <transcript.jsonl> \
   --cwd <project-root> \
   [--events <p>] [--global-events <p>] \
-  [--settings <p>] [--ledger <p>] \
+  [--settings <p>] \
   [--now <rfc3339>] [--gh-bin=<p>] [--git-bin=<p>]
 ```
 
@@ -366,6 +366,6 @@ It splits into two trigger classes:
 - **Legacy ship** (`DonePRGreen` / `DoneAdvisory`): plan stamp + graduate (`plan_doc::stamp`, `finalize.rs` `stamp_and_graduate`) and a git-derived handoff artifact.
 - **Generic delivery** (`DoneDelivery`): consume the already selected verdict, stamp or safely graduate the plan with its deterministic `fno-delivery://` receipt, write a generic handoff without PR or research assumptions, then durably append the authoritative termination event.
 
-It is idempotent: a `session_finalized` event keyed by `session_id` short-circuits re-fires, and a sub-step failure emits `session_finalize_failed` naming the step while running the remaining steps. Legacy terminal failures remain non-blocking. A `DoneDelivery` failure returns nonzero so the Claude and agy stop-hook adapters keep the session alive and retry the required receipt, stamp, handoff, and terminal-event writes. The authoritative `DoneDelivery` termination is absent until those writes succeed, so the active dispatcher cannot close the node mid-retry. Nothing it writes is read by a future `loop-check` decision as a gate: the budget axis filters ledger cost by `session_id`, so a terminal write can only push the same terminating session toward termination, never away. A delegating self-handoff session writes its own ledger record (`termination_reason: delegated`, ledger-only) inside `handoff.sh` before manifest archival, because the shim's finalize cannot read the archived manifest. New event kinds: `session_finalized`, `session_finalize_failed`.
+It is idempotent: a `session_finalized` event keyed by `session_id` short-circuits re-fires, and a sub-step failure emits `session_finalize_failed` naming the step while running the remaining steps. Legacy terminal failures remain non-blocking. A `DoneDelivery` failure returns nonzero so the Claude and agy stop-hook adapters keep the session alive and retry the required receipt, stamp, handoff, and terminal-event writes. The authoritative `DoneDelivery` termination is absent until those writes succeed, so the active dispatcher cannot close the node mid-retry. Nothing it writes is read by a future `loop-check` decision as a gate: the budget axis filters run-row cost (`run_recorded` events) by `session_id`, so a terminal write can only push the same terminating session toward termination, never away. A delegating self-handoff session writes its own ledger record (`termination_reason: delegated`, ledger-only) inside `handoff.sh` before manifest archival, because the shim's finalize cannot read the archived manifest. New event kinds: `session_finalized`, `session_finalize_failed`.
 
 The control-plane collapse is complete: a legacy code unit's completion authority is exactly three external reads (PR + CI + reviews) plus a budget ceiling, while an explicitly activated generic unit uses its complete current delivery-evidence verdict. Nothing an agent writes as an unvalidated status flag is a precondition of `<promise>`.

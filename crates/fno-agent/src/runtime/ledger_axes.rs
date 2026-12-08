@@ -718,23 +718,19 @@ fn index_receipts(registry_path: Option<&str>) -> HashMap<String, ReceiptAxes> {
 }
 
 // ---------------------------------------------------------------------------
-// The ledger join (`fno.ledger_join`), ported. `pr-watch pr-sessions` is its
-// transport door; retro and carveout call the op through `command_call`.
+// The PR -> sessions join over the event store's run rows. `pr-watch
+// pr-sessions` is its transport door; retro and carveout call it directly.
 // ---------------------------------------------------------------------------
 
 /// Opening words of every reason that names an INFRA failure - something that
 /// should have worked did not - as opposed to a benign no-match. Kept beside
 /// the return sites that produce them so the two cannot drift apart silently.
-const INFRA_REASON_OPENERS: [&str; 3] = [
-    "repo slug unresolved",
-    "ledger unreadable",
-    "ledger malformed",
-];
+const INFRA_REASON_OPENERS: [&str; 2] = ["repo slug unresolved", "run history unreadable"];
 
 /// Whether `reason` names a broken environment rather than a clean miss.
 ///
 /// A caller that flattens the result to a bare list needs this: without it a
-/// ledger that would not parse reads exactly like "this PR has no owning
+/// store that would not open reads exactly like "this PR has no owning
 /// session", and the infra failure is never investigated.
 pub(crate) fn reason_is_infra_failure(reason: Option<&str>) -> bool {
     reason.is_some_and(|r| INFRA_REASON_OPENERS.iter().any(|op| r.starts_with(op)))
@@ -765,7 +761,7 @@ fn python_str(v: &Value) -> String {
 /// Whether `entry`'s `pr_url` names PR `pr` in the repo `slug_l`.
 ///
 /// The url is the ONLY attribution signal. A url-less row carries no repo, and
-/// this ledger is GLOBAL, so a bare `pr`/`pr_number` match can claim a
+/// the run history is GLOBAL, so a bare `pr`/`pr_number` match can claim a
 /// foreign repo's session for this PR - it attributes nothing and the caller
 /// takes its designed read-only path instead.
 fn entry_owns_pr(entry: &Value, pr: i64, slug_l: &str) -> bool {
@@ -789,16 +785,17 @@ fn entry_owns_pr(entry: &Value, pr: i64, slug_l: &str) -> bool {
     !url_s.is_empty() && url_s.ends_with(&format!("/{slug_l}/pull/{pr}"))
 }
 
-/// Return `(session_ids, reason)` for the PR's owning ledger entries.
+/// Return `(session_ids, reason)` for the PR's owning run rows, read from the
+/// event store behind `runs_journal`.
 ///
 /// `reason` is None when ids were resolved, and otherwise a printable phrase
-/// naming why none were: an unresolvable repo, an absent/unreadable/malformed
-/// ledger, or a genuine no-match. Callers MUST surface it - "no owning
-/// session" that is really "the ledger would not parse" is the failure this
-/// returns for. Attribution needs a `pr_url`; a url-less row resolves nothing
-/// for every caller alike.
+/// naming why none were: an unresolvable repo, an absent or unreadable store,
+/// or a genuine no-match. Callers MUST surface it - "no owning session" that
+/// is really "the store would not open" is the failure this returns for.
+/// Attribution needs a `pr_url`; a url-less row resolves nothing for every
+/// caller alike.
 pub(crate) fn pr_sessions(
-    ledger: Option<&Path>,
+    runs_journal: Option<&Path>,
     pr: i64,
     repo_slug: Option<&str>,
 ) -> (Vec<String>, Option<String>) {
@@ -810,35 +807,29 @@ pub(crate) fn pr_sessions(
             )),
         );
     };
-    let Some(path) = ledger else {
-        return (Vec::new(), Some("no ledger at <unset>".to_string()));
+    let Some(journal) = runs_journal else {
+        return (Vec::new(), Some("no run history at <unset>".to_string()));
     };
-    if !path.exists() {
-        return (Vec::new(), Some(format!("no ledger at {}", path.display())));
-    }
-    let data: Value = match std::fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
-    {
-        Ok(data) => data,
-        Err(exc) => return (Vec::new(), Some(format!("ledger unreadable: {exc}"))),
+    let store = match crate::event_store::try_store_path(journal) {
+        Ok(store) => store,
+        Err(exc) => return (Vec::new(), Some(format!("run history unreadable: {exc}"))),
     };
-    let entries = if data.is_object() {
-        data.get("entries")
-    } else {
-        Some(&data)
-    };
-    let Some(entries) = entries.and_then(Value::as_array) else {
+    if !store.exists() {
         return (
             Vec::new(),
-            Some("ledger malformed: no entries list".to_string()),
+            Some(format!("no run history at {}", store.display())),
         );
+    }
+    let filter = crate::event_store::runs::RunFilter::default();
+    let entries = match crate::event_store::runs::query_runs(journal, &filter) {
+        Ok(rows) => rows,
+        Err(exc) => return (Vec::new(), Some(format!("run history unreadable: {exc}"))),
     };
 
     let slug_l = slug.to_lowercase();
     let mut out: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for e in entries {
+    for e in &entries {
         if !e.is_object() || !entry_owns_pr(e, pr, &slug_l) {
             continue;
         }
@@ -860,7 +851,7 @@ pub(crate) fn pr_sessions(
             // The unresolved marker says "we looked and found nothing"; it is
             // not a session and must never reach a consumer's id filter. When
             // it is the only value, `out` stays empty and the honest
-            // `no ledger entry` reason below is the answer.
+            // `no run row` reason below is the answer.
             if s == UNRESOLVED {
                 continue;
             }
@@ -870,7 +861,7 @@ pub(crate) fn pr_sessions(
         }
     }
     if out.is_empty() {
-        return (Vec::new(), Some(format!("no ledger entry for PR #{pr}")));
+        return (Vec::new(), Some(format!("no run row for PR #{pr}")));
     }
     (out, None)
 }

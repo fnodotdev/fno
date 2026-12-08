@@ -163,8 +163,8 @@ pub fn decide(input: &NudgeInput) -> (NudgeAction, LadderState) {
     }
     // 3. Pause: a merge order, the owner's pr-hold, a fleet loop halt, an
     // open operator question, or the merge authority's own refusal holds
-    // the row. So does a user gate: the run already ended (Done* in the
-    // ledger) or the PR reads draft, and the PR sits settled green and
+    // the row. So does a user gate: the run already ended (Done* in its
+    // run row) or the PR reads draft, and the PR sits settled green and
     // open, which leaves a person's verdict as the only gate left. Driving
     // either shape repeats an order the worker cannot act on. The pause
     // names itself at most once per hour. A settled red never parks: the
@@ -241,7 +241,7 @@ pub struct NudgeInput {
     /// Every blocker on the merge decision is an authority code (no CI or
     /// review blocker rides along). Implies `merge_refused`.
     pub merge_authority_only: bool,
-    /// The node's newest ledger run terminated with a Done* reason: the
+    /// The node's newest recorded run terminated with a Done* reason: the
     /// loop itself concluded, so a green PR owes the worker no drive order.
     pub run_terminated: bool,
     /// The status payload read the PR as a draft: the lead's hold lives in
@@ -852,8 +852,8 @@ fn park_tail(status: &Result<Value, i32>) -> Option<crate::pr_status::de::Status
     serde_json::from_value(payload.clone()).ok()
 }
 
-/// The newest ledger run for `node` terminated with a Done* reason. Newest
-/// wins because the ledger is append-ordered history: an entry without a
+/// The newest run row for `node` terminated with a Done* reason. Newest
+/// wins because run rows read in commit order: a row without a
 /// termination_reason is an in-flight run, and it unparks the row. A
 /// Done* termination is the loop's own conclusion, so after it a green PR
 /// owes this worker no drive order. No file read settles the park alone;
@@ -862,17 +862,17 @@ fn newest_run_terminal_rows(rows: &[Value], node: &str) -> bool {
     rows.iter()
         .rev()
         .find_map(|row| {
-            let run: LedgerRunTail = serde_json::from_value(row.clone()).ok()?;
+            let run: RunTail = serde_json::from_value(row.clone()).ok()?;
             (run.graph_node_id.as_deref() == Some(node)).then_some(run)
         })
         .and_then(|run| run.termination_reason)
         .is_some_and(|reason| reason.starts_with("Done"))
 }
 
-/// One ledger entry's fields the park reads, parsed once at the boundary
+/// One run row's fields the park reads, parsed once at the boundary
 /// (docs/rust-style.md R1).
 #[derive(Deserialize)]
-struct LedgerRunTail {
+struct RunTail {
     #[serde(default)]
     graph_node_id: Option<String>,
     #[serde(default)]
@@ -880,14 +880,14 @@ struct LedgerRunTail {
 }
 
 /// The file-reading half of [`newest_run_terminal_rows`]. The same
-/// test-root guard the merge gate's `ledger_plan_path` carries: the ledger
+/// test-root guard the merge gate's `run_plan_path` carries: the run store
 /// is global history, so an undeclared test process answers false instead
 /// of reading the operator's runs.
 fn newest_run_terminal(cwd: &std::path::Path, node: &str) -> bool {
     if cfg!(test) && !crate::paths::test_root_declared() {
         return false;
     }
-    let rows = crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd));
+    let rows = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     newest_run_terminal_rows(&rows, node)
 }
 
@@ -1417,7 +1417,7 @@ mod tests {
     /// A lead's `hold-set` writes `dispatch_hold`, on the node row when the
     /// node has no plan. The nudge must read it: a held node got "drive it to
     /// merge" retries the merge gate would refuse. The same predicate family
-    /// holds the user-gate park (the ledger's newest Done* run, the draft
+    /// holds the user-gate park (the newest Done* run row, the draft
     /// bit, the settled-green shape, and the red head that never parks), so
     /// the pause arm's rows all pin here rather than as separate
     /// declarations: the G3 net cap is 0.
