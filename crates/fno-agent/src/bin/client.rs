@@ -1196,6 +1196,14 @@ fn hold_daemon_spawn_gate(
     }
     drop(lease.roster_scope.take());
     gate_result.map_err(|refusal| {
+        // The caller holds this refusal, so the first-turn watch owes it no
+        // "stuck at gate" notice for the same launch.
+        fno_agent::spawn_watch::settle_gate_refusal(
+            home,
+            fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+            agent_name,
+            &refusal,
+        );
         if let Some(receipt) = &refusal.receipt {
             println!("{receipt}");
         }
@@ -1896,6 +1904,12 @@ fn run_spawn_gate(
     }) {
         Ok(g) => Ok(g),
         Err(refusal) => {
+            fno_agent::spawn_watch::settle_gate_refusal(
+                home,
+                fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+                name,
+                &refusal,
+            );
             // One line by default; the receipt rides --json.
             if params.get("json_out").and_then(Value::as_bool) == Some(true) {
                 if let Some(receipt) = &refusal.receipt {

@@ -191,7 +191,7 @@ fn refusal_axis(r: &Refusal) -> &str {
         .unwrap_or_else(|| exit_class(r.exit_code))
 }
 
-fn refusal_reason(r: &Refusal) -> &str {
+pub(crate) fn refusal_reason(r: &Refusal) -> &str {
     r.receipt
         .as_ref()
         .and_then(|v| v.get("reason"))

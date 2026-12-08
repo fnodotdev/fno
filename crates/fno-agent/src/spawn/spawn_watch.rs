@@ -192,6 +192,19 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
     let _ = std::fs::remove_file(path);
 }
 
+/// [`settle_refused`] for a refusal the spawn gate returned. The reason is
+/// the receipt's, else the event's: the machine brake carries it only in the
+/// event.
+pub fn settle_gate_refusal(
+    home: &AgentsHome,
+    caller: Option<&str>,
+    name: &str,
+    refusal: &crate::spawn_gate::Refusal,
+) {
+    let reason = crate::spawn_gate::refusal_reason(refusal);
+    settle_refused(home, caller, name, reason);
+}
+
 /// Copy each recent launch record into a watch file, so the record's prune
 /// loses nothing, and carry a claim's child session onto the watch.
 fn adopt(home: &AgentsHome, now: i64) {

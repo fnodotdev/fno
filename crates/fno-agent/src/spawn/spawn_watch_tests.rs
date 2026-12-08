@@ -354,3 +354,47 @@ fn a_head_with_no_adopt_and_no_live_worker_reads_as_a_missing_adopt() {
     let (name, _) = stage(&adopted, None, None);
     assert_eq!(name, "first prompt");
 }
+
+#[test]
+fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    let launch = Launch {
+        harness: "claude".into(),
+        resume: None,
+        name: None,
+        node: None,
+        slot: None,
+        provider: None,
+        cwd: cwd.clone(),
+    };
+    crate::launch_record::write_record(home.root(), launch, "lead-1", Some("claude"), &cwd, t0)
+        .unwrap();
+    // The brake carries its reason in the event, never in a receipt.
+    let refusal = crate::spawn_gate::Refusal::code(crate::spawn_gate::EXIT_FLEET_STOP)
+        .ev("reason", json!("machine-runaway"));
+    settle_gate_refusal(&home, Some("lead-1"), "x", &refusal);
+
+    let mut sent = 0;
+    let mut deliver = |_: &[String], _: &str| {
+        sent += 1;
+        (0, "accepted-new-turn".to_string(), String::new())
+    };
+    run_pass_with(&home, t0 + DEADLINE_MS + 60_000, &mut deliver, &no_roster).unwrap();
+    assert_eq!(sent, 0, "a refused call raises no stuck notice");
+    let watches: Vec<Watch> = std::fs::read_dir(watch_dir(&home))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| read(&e.path()).ok().flatten())
+        .collect();
+    let [watch] = watches.as_slice() else {
+        panic!("one watch expected, got {}", watches.len());
+    };
+    assert!(watch.closed);
+    assert_eq!(
+        watch.answered.as_deref(),
+        Some("refused at the gate (machine-runaway)")
+    );
+}
