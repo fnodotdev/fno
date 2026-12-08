@@ -2418,15 +2418,8 @@ impl RealProbes {
         // read in process: six spawns per decide pass became zero, and the
         // decide+effect double pass answers from the same cache. Non-hooks
         // argv and an unreadable-store line keep the spawn path.
-        if let Some(answer) = crate::backlog::decisions_cache::payload(args) {
-            return Ok(match answer {
-                crate::backlog::decisions_cache::Answer::Bytes(bytes) => {
-                    (Some(0), bytes, Vec::new())
-                }
-                crate::backlog::decisions_cache::Answer::Unreadable(reason) => {
-                    (Some(1), Vec::new(), format!("{reason}\n").into_bytes())
-                }
-            });
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
         }
         Self::fno_env(
             cwd,

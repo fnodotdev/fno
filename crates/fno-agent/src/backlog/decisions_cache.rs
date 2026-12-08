@@ -324,6 +324,15 @@ pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     Some(render(&query))
 }
 
+/// The cached answer shaped as a spawned CLI's `(exit code, stdout,
+/// stderr)`, so a probe swaps the spawn for it without a second match.
+pub(crate) fn as_cli_output(args: &[String]) -> Option<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    Some(match payload(args)? {
+        Answer::Bytes(bytes) => (Some(0), bytes, Vec::new()),
+        Answer::Unreadable(reason) => (Some(1), Vec::new(), format!("{reason}\n").into_bytes()),
+    })
+}
+
 fn render(query: &Query) -> Answer {
     match store_rows() {
         StoreRead::Rows(rows, damaged) => render_rows(&rows, damaged, query),
