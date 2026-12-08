@@ -824,7 +824,6 @@ PY
             --events ".fno/events.jsonl" \
             --global-events "$TMP_DIR/home/.fno/events.jsonl" \
             --settings "$TMP_DIR/.fno/missing-settings.toml" \
-            --ledger "$TMP_DIR/.fno/missing-ledger.json" \
             --gh-bin "$TMP_DIR/stubs/gh" \
             --git-bin "$TMP_DIR/stubs/git"
     )

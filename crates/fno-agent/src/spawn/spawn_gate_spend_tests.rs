@@ -70,13 +70,14 @@ fn refuses_a_child_spawn_over_the_metered_team_cap() {
         ]);
     })
     .unwrap();
-    let ledger = crate::paths_cli::ledger_json(&cwd);
-    std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-    std::fs::write(
-            ledger,
-            r#"{"entries":[{"fno_id":"root-run","session_id":"root-run","sessions":["h-root"],"cost_usd":10.2}]}"#,
-        )
-        .unwrap();
+    let journal = crate::paths_cli::global_events_json(&cwd);
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    crate::loopcheck::seed_run_rows(
+        &journal,
+        &[
+            serde_json::json!({"fno_id":"root-run","session_id":"root-run","sessions":["h-root"],"cost_usd":10.2}),
+        ],
+    );
 
     let input = GateInput {
         name: "t-retry".into(),
