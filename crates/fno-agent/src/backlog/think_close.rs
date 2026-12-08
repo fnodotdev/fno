@@ -87,10 +87,11 @@ fn recommendation_items(doc: &str) -> Vec<String> {
 
 fn names_live_node(item: &str, rows: &[Value]) -> bool {
     let id = Regex::new(r"\b[a-z][a-z0-9]{0,7}-[0-9a-f]{4,8}\b").expect("static pattern");
-    id.find_iter(item).any(|m| {
+    let named = id.find_iter(item).any(|m| {
         m.as_str().bytes().any(|b| b.is_ascii_digit())
             && rows.iter().any(|r| text_at(r, "id") == Some(m.as_str()))
-    })
+    });
+    named
 }
 
 fn gives_not_now_reason(item: &str) -> bool {
