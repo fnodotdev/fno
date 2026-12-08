@@ -1076,6 +1076,7 @@ fn replay_cost_cap(cwd: &Path) -> f64 {
 /// `_read_scratch_cost` (cli.py:1207): best-effort real spend from the
 /// throwaway worktree's isolated run rows. Unknown -> 0.0.
 fn read_scratch_cost(scratch: &Path) -> f64 {
+    // events-discipline:allow - a read of the scratch store, not a journal writer
     let rows = crate::loopcheck::run_rows(&scratch.join(".fno").join("events.jsonl"));
     let total: f64 = rows
         .iter()
