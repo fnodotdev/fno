@@ -25,10 +25,7 @@ fn is_study_node(node: &Value) -> bool {
         .and_then(Value::as_array)
         .map(|s| s.iter().filter_map(|x| text_at(x, "phase")).collect())
         .unwrap_or_default();
-    phases.contains(&"think")
-        && phases
-            .iter()
-            .all(|p| *p == "think" || *p == "review")
+    phases.contains(&"think") && phases.iter().all(|p| *p == "think" || *p == "review")
 }
 
 fn candidate_docs(node: &Value, note: Option<&str>) -> Vec<PathBuf> {
@@ -53,8 +50,8 @@ fn candidate_docs(node: &Value, note: Option<&str>) -> Vec<PathBuf> {
     docs
 }
 
-/// The top-level list items under the first recommendation heading, each as
-/// its full text (continuation lines joined).
+/// The list items under every recommendation heading, each as its full text
+/// (continuation lines joined).
 fn recommendation_items(doc: &str) -> Vec<String> {
     let mut in_section = false;
     let mut level = 0;
@@ -65,7 +62,7 @@ fn recommendation_items(doc: &str) -> Vec<String> {
         if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
             let title = line[hashes..].trim().to_lowercase();
             if in_section && hashes <= level {
-                break;
+                in_section = false;
             }
             if !in_section && HEADINGS.contains(&title.as_str()) {
                 in_section = true;

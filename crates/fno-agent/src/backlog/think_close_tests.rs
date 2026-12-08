@@ -46,6 +46,10 @@ fn a_node_that_is_not_a_think_node_or_a_doc_without_the_heading_closes() {
 #[test]
 fn a_hex_shaped_word_is_not_a_node_id() {
     let dir = tempfile::tempdir().unwrap();
-    let doc = study(dir.path(), "## Next steps\n\n- Drop the pre-added hook.\n");
-    assert!(refusal(&think_node(&doc), &rows(), None).is_some());
+    let doc = study(
+        dir.path(),
+        "## Ranked gaps\n\n1. Filed as x-4fed.\n\n## Next steps\n\n- Drop the pre-added hook.\n",
+    );
+    let msg = refusal(&think_node(&doc), &rows(), None).expect("the second section counts");
+    assert!(msg.contains("pre-added"), "{msg}");
 }
