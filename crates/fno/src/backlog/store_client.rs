@@ -388,8 +388,154 @@ fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duratio
 pub fn call(graph: &Path, method: &str, params: Value) -> Reply {
     match connect(&store_socket_for(graph)) {
         Ok(mut stream) => round_trip(&mut stream, method, params),
-        Err(ConnectError::Absent | ConnectError::NoListener) => exec_call(graph, method, params),
+        Err(ConnectError::Absent | ConnectError::NoListener) => {
+            exec_call_cached(graph, method, params)
+        }
         Err(ConnectError::Other(e)) => Err(StoreClientError::Unreachable(e)),
+    }
+}
+
+/// [`exec_call`] behind the version-keyed reply cache. The slot's version is
+/// read before the child runs, so a reply is never filed under a version
+/// newer than the rows it holds; a write that lands mid-read only makes the
+/// entry miss on the next call.
+fn exec_call_cached(graph: &Path, method: &str, params: Value) -> Reply {
+    let slot = reply_cache::Slot::open(graph, method, &params);
+    if let Some(hit) = slot.as_ref().and_then(|s| s.load(reply_cache::now_ms())) {
+        return Ok(hit);
+    }
+    let reply = exec_call(graph, method, params)?;
+    if let Some(slot) = slot {
+        slot.store(&reply, reply_cache::now_ms());
+    }
+    Ok(reply)
+}
+
+/// A reply cache for the one-shot lane: a read whose answer is a function of
+/// the stored rows is filed on disk under the store's write counter, so the
+/// next process asks sqlite for the counter in-process and skips the child
+/// spawn when it still matches. No resident process holds it. The age cap
+/// bounds what the counter cannot see (the board facts read the clock).
+mod reply_cache {
+    use super::*;
+
+    const TTL_MS: u64 = 30_000;
+
+    pub(super) fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    }
+
+    fn cacheable(method: &str, params: &Value) -> bool {
+        method == "api" && matches!(params["op"].as_str(), Some("rows" | "nodes" | "node"))
+    }
+
+    #[cfg(feature = "app")]
+    fn read_version(db: &Path) -> Option<i64> {
+        use rusqlite::OptionalExtension as _;
+        if !db.exists() {
+            return None;
+        }
+        let connection = crate::store_conn::open_read(db).ok()?;
+        connection
+            .query_row(
+                "SELECT value FROM graph_meta WHERE key = 'api_version'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()??
+            .parse()
+            .ok()
+    }
+
+    /// The contract build links no sqlite: it never caches.
+    #[cfg(not(feature = "app"))]
+    fn read_version(_db: &Path) -> Option<i64> {
+        None
+    }
+
+    pub(super) struct Slot {
+        path: PathBuf,
+        version: i64,
+    }
+
+    impl Slot {
+        pub(super) fn open(graph: &Path, method: &str, params: &Value) -> Option<Slot> {
+            if !cacheable(method, params) {
+                return None;
+            }
+            let version = read_version(&graph.with_extension("db"))?;
+            use sha2::Digest as _;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(graph.to_string_lossy().as_bytes());
+            hasher.update([0]);
+            hasher.update(params.to_string().as_bytes());
+            let hex: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let dir = graph
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("rows-cache");
+            Some(Slot {
+                path: dir.join(format!("{}.json", &hex[..32])),
+                version,
+            })
+        }
+
+        pub(super) fn load(&self, now: u64) -> Option<Value> {
+            let entry: Value = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
+            let fresh = now.saturating_sub(entry["stored_ms"].as_u64()?) < TTL_MS;
+            (fresh && entry["version"].as_i64() == Some(self.version))
+                .then(|| entry["reply"].clone())
+        }
+
+        /// Best effort: a failed write only costs the next call its hit.
+        pub(super) fn store(&self, reply: &Value, now: u64) {
+            let Some(dir) = self.path.parent() else {
+                return;
+            };
+            if std::fs::create_dir_all(dir).is_err() {
+                return;
+            }
+            // Bound the directory: entries past the age cap can never hit.
+            for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let aged = old
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_millis() as u64 >= TTL_MS);
+                if aged {
+                    let _ = std::fs::remove_file(old.path());
+                }
+            }
+            let body = json!({"version": self.version, "stored_ms": now, "reply": reply});
+            let tmp = self
+                .path
+                .with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, body.to_string()).is_ok()
+                && std::fs::rename(&tmp, &self.path).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "app"))]
+    pub(super) fn bump(db: &Path, to: i64) {
+        let connection = rusqlite::Connection::open(db).unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS graph_meta(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO graph_meta(key, value) VALUES('api_version', '{to}')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+            ))
+            .unwrap();
     }
 }
 
@@ -841,6 +987,54 @@ mod tests {
             Err(StoreClientError::Protocol(m)) if m.starts_with("x: ")
         ));
     }
+    /// A matching write counter serves the reply from disk with no child; a
+    /// bump, an aged entry, or a write method each go back to the worker.
+    #[cfg(feature = "app")]
+    #[test]
+    fn the_rows_cache_skips_the_child_until_the_counter_moves() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("fno-rows-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let graph = dir.join("graph.json");
+        let runs = dir.join("runs");
+        reply_cache::bump(&dir.join("graph.db"), 1);
+        std::env::set_var(
+            "FNO_AGENT_WORKER",
+            stub_worker(
+                &dir,
+                "worker-count",
+                &format!(
+                    "echo x >> {}\nprintf '{{\"ok\":true,\"result\":{{\"rows\":[]}}}}\n'",
+                    runs.display()
+                ),
+            ),
+        );
+        let spawned = || std::fs::read_to_string(&runs).map_or(0, |s| s.lines().count());
+        let rows = || call(&graph, "api", json!({"op": "rows"})).unwrap();
+        assert_eq!(rows()["rows"], json!([]));
+        rows();
+        assert_eq!(spawned(), 1, "the second read rode the cache");
+        reply_cache::bump(&dir.join("graph.db"), 2);
+        rows();
+        assert_eq!(
+            spawned(),
+            2,
+            "a write moved the counter, so the read missed"
+        );
+        call(&graph, "op", json!({"name": "defer"})).unwrap();
+        call(&graph, "op", json!({"name": "defer"})).unwrap();
+        assert_eq!(spawned(), 4, "writes never ride the cache");
+        let slot = reply_cache::Slot::open(&graph, "api", &json!({"op": "rows"})).unwrap();
+        assert!(slot.load(reply_cache::now_ms()).is_some());
+        assert!(
+            slot.load(reply_cache::now_ms() + 31_000).is_none(),
+            "an aged entry misses"
+        );
+        std::env::remove_var("FNO_AGENT_WORKER");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The deadline bounds a slow child and never costs a healthy one: a
     /// stub past the deadline dies with a `timed out` error inside the
     /// caller's bound (the process-group kill reaps it), and an instant
