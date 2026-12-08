@@ -95,7 +95,7 @@ Read-only. For each edge a node carries (node-birth and/or spawn), it runs the r
 
 ## The spawn door: required origin, separate owner (schema v33)
 
-The one spawn door lives in `crates/fno-agent/src/spawn/spawn_contract.rs` and `spawn_transaction.rs`. It replaced ambient capture as the birth contract. Every new worker birth carries a validated structured record, and the ambient triple becomes a generated compatibility projection of it.
+The one spawn door lives in `crates/fno-agent/src/spawn/spawn_contract.rs`; `spawn_transaction.rs` allocates the spawn id. It replaced ambient capture as the birth contract. Every new worker birth carries a validated structured record, and the ambient triple becomes a generated compatibility projection of it.
 
 | Field | Meaning |
 |---|---|
