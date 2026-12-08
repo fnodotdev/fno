@@ -432,7 +432,7 @@ mod reply_cache {
     }
 
     #[cfg(feature = "app")]
-    fn read_version(db: &Path) -> Option<i64> {
+    pub(super) fn read_version(db: &Path) -> Option<i64> {
         use rusqlite::OptionalExtension as _;
         if !db.exists() {
             return None;
@@ -452,7 +452,7 @@ mod reply_cache {
 
     /// The contract build links no sqlite: it never caches.
     #[cfg(not(feature = "app"))]
-    fn read_version(_db: &Path) -> Option<i64> {
+    pub(super) fn read_version(_db: &Path) -> Option<i64> {
         None
     }
 
@@ -813,6 +813,11 @@ pub fn rows(
 /// The store's mutation counter: one bump per write, legacy writers
 /// included.
 pub fn version(graph: &Path) -> Result<i64, StoreClientError> {
+    // The counter is one sqlite row: read it here rather than spawning a
+    // child for it. A keeper and this read see the same committed counter.
+    if let Some(version) = reply_cache::read_version(&graph.with_extension("db")) {
+        return Ok(version);
+    }
     let reply = ApiReply::of(call(graph, "api", json!({ "op": "version" }))?);
     reply
         .version
