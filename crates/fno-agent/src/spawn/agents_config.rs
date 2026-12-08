@@ -1780,7 +1780,7 @@ pub fn pr_watch_interval_s(cwd: &Path) -> u64 {
             .as_table()?
             .get("interval_seconds")
             .and_then(|v| v.as_integer())
-            .map(|v| v as u64)
+            .and_then(|v| u64::try_from(v).ok())
     })
     .filter(|v| *v > 0)
     .unwrap_or(600)
