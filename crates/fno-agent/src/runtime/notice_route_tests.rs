@@ -526,3 +526,23 @@ fn durable_receipt_records_and_reads_delivered() {
         Some("n-7")
     );
 }
+
+/// A sweep run inside a linked worktree writes its result under that
+/// worktree's `.fno/`. The pass must widen each root with the worktrees
+/// that hold a result file, and skip the ones that hold none.
+#[test]
+fn worktree_root_result_files_join_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let with_result = dir.path().join("wt-result");
+    let with_orphan = dir.path().join("wt-orphan");
+    let bare = dir.path().join("wt-bare");
+    for tree in [&with_result, &with_orphan, &bare] {
+        std::fs::create_dir_all(tree.join(".fno")).unwrap();
+    }
+    std::fs::write(with_result.join(".fno/.reconcile-result.json"), "{}").unwrap();
+    std::fs::write(with_orphan.join(".fno/.orphan-plans-result.json"), "{}").unwrap();
+    let listed = vec![with_result.clone(), with_orphan.clone(), bare];
+    let roots = with_worktrees(vec![root.clone()], |_| listed.clone());
+    assert_eq!(roots, vec![root, with_result, with_orphan]);
+}
