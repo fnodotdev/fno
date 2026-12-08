@@ -174,10 +174,13 @@ fn run_case(label: &str, argv: &[String]) -> (i32, String, String) {
     copy_dir(&golden, &tmp);
     rebuild_git(&tmp.join("repo"));
     rewrite_fixture_paths(&tmp, "<CAPTURE>", tmp.to_str().expect("utf8 tmp"));
-    // This process routes no state root, so the store lands beside the
-    // journal (`state/events.db`), the spot the door's layout read finds.
-    fno_agent::event_store::import_all(&tmp.join("state/events.jsonl"))
-        .expect("seed the case store");
+    // The import routes the same state root the binary runs under, so the
+    // store lands where the door's layout read looks (`state/db/events.db`).
+    // (the route reads FNO_AGENT_HOME's parent, pinned below to state/agents).
+    std::env::set_var("FNO_AGENT_HOME", tmp.join("state/agents"));
+    let seeded = fno_agent::event_store::import_all(&tmp.join("state/events.jsonl"));
+    std::env::remove_var("FNO_AGENT_HOME");
+    seeded.expect("seed the case store");
     let bin = env!("CARGO_BIN_EXE_fno-agent");
     let mut cmd = Command::new(bin);
     // The capture driver ran the leg with cwd at the case REPO (the same
