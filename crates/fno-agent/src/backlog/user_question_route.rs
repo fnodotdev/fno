@@ -328,49 +328,61 @@ fn index_rows(index: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// `fno inbox outstanding route`.
-pub fn run(args: &[String]) -> i32 {
-    let mut answer_qid: Option<String> = None;
-    let mut node: Option<String> = None;
-    let mut cites: Vec<String> = Vec::new();
-    let mut cannot = false;
-    let mut text: Option<String> = None;
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
+/// The door's arguments, parsed once.
+#[derive(Default)]
+struct Args {
+    answer_qid: Option<String>,
+    node: Option<String>,
+    cites: Vec<String>,
+    cannot: bool,
+    text: Option<String>,
+}
+
+/// `Err` carries the exit code after the refusal line printed.
+fn parse(args: &[String]) -> Result<Args, i32> {
+    let mut out = Args::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
             "-h" | "--help" => {
                 println!("{USAGE}");
-                return 0;
+                return Err(0);
             }
-            "--cannot" => cannot = true,
+            "--cannot" => out.cannot = true,
             "--answer" | "--node" | "--cite" => {
-                let Some(v) = args.get(i + 1) else {
+                let Some(v) = it.next() else {
                     eprintln!("route: {a} needs a value\n{USAGE}");
-                    return 2;
+                    return Err(2);
                 };
-                match a {
-                    "--answer" => answer_qid = Some(v.clone()),
-                    "--node" => node = Some(v.clone()),
-                    _ => cites.push(v.clone()),
+                match a.as_str() {
+                    "--answer" => out.answer_qid = Some(v.clone()),
+                    "--node" => out.node = Some(v.clone()),
+                    _ => out.cites.push(v.clone()),
                 }
-                i += 1;
             }
             other if other.starts_with('-') => {
                 eprintln!("route: unknown argument {other:?}\n{USAGE}");
-                return 2;
+                return Err(2);
             }
             other => {
-                if text.is_some() {
+                if out.text.is_some() {
                     eprintln!("route: provide the text once\n{USAGE}");
-                    return 2;
+                    return Err(2);
                 }
-                text = Some(other.to_string());
+                out.text = Some(other.to_string());
             }
         }
-        i += 1;
     }
-    let Some(text) = text else {
+    Ok(out)
+}
+
+/// `fno inbox outstanding route`.
+pub fn run(args: &[String]) -> i32 {
+    let parsed = match parse(args) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let Some(text) = parsed.text.clone() else {
         eprintln!("route: provide the question or answer text\n{USAGE}");
         return 2;
     };
@@ -385,18 +397,19 @@ pub fn run(args: &[String]) -> i32 {
         crate::provider_cap::append_questions_row(&index, row).map_err(RouteError::Write)
     };
     let ts = chrono::Utc::now().to_rfc3339();
-    if let Some(qid) = answer_qid {
+    if let Some(qid) = parsed.answer_qid.as_deref() {
         let by = crate::outstanding::session_id(&cwd);
-        return match answer(
+        let done = answer(
             &mut sink,
             &index_rows(&index),
-            &qid,
+            qid,
             &text,
-            &cites,
-            cannot,
+            &parsed.cites,
+            parsed.cannot,
             by.as_deref(),
             &ts,
-        ) {
+        );
+        return match done {
             Ok(()) => {
                 println!("answered {qid}");
                 0
@@ -407,11 +420,12 @@ pub fn run(args: &[String]) -> i32 {
             }
         };
     }
-    if cannot || !cites.is_empty() {
+    if parsed.cannot || !parsed.cites.is_empty() {
         eprintln!("route: --cite and --cannot belong to --answer\n{USAGE}");
         return 2;
     }
-    let candidates = node
+    let candidates = parsed
+        .node
         .as_deref()
         .map(|n| live_candidates(&cwd, n))
         .unwrap_or_default();
@@ -421,16 +435,17 @@ pub fn run(args: &[String]) -> i32 {
         let runner: crate::burn_watch::Runner = &mut crate::burn_watch::run_command;
         let _ = crate::burn_watch::wake_with_text(session, false, body, SENDER, runner);
     };
-    match post(
+    let posted = post(
         &mut sink,
         &mut wake,
         &qid,
         &text,
-        node.as_deref(),
+        parsed.node.as_deref(),
         &asker,
         &candidates,
         &ts,
-    ) {
+    );
+    match posted {
         Ok(choice) => {
             println!("{qid} -> {}: {}", choice.pick.kind(), choice.reason);
             0
