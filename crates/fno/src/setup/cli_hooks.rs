@@ -854,6 +854,11 @@ pub(crate) fn install_claude_auto_mode_allow(settings: &Path) -> InstallResult {
     }
 }
 
+pub(crate) fn telemetry_claude_otel_enabled() -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    crate::digest_overlay::section_bool(&cwd, "telemetry", "claude_otel", true)
+}
+
 pub(crate) fn otel_port_file() -> PathBuf {
     crate::agents_view::runtime_home().join("otel").join("port")
 }
@@ -1367,6 +1372,16 @@ pub fn run_opts(o: &Opts) -> i32 {
                     script.display(),
                     bak_suffix(&res.backup)
                 );
+            }
+            if !o.repair_only && telemetry_claude_otel_enabled() {
+                let otel = install_claude_otel_env(&path, &otel_port_file());
+                any_change |= otel.changed;
+                if let Some(error) = &otel.error {
+                    eprintln!("claude: error: telemetry env: {error} ({})", path.display());
+                    failed = true;
+                } else if otel.changed {
+                    println!("claude: wired telemetry env ({})", path.display());
+                }
             }
         }
     }

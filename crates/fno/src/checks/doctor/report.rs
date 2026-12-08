@@ -78,14 +78,9 @@ pub(crate) fn repair_auto_mode_rules(
     Some(crate::cli_hooks::install_claude_auto_mode_allow(settings))
 }
 
-fn claude_otel_enabled() -> bool {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    crate::digest_overlay::section_bool(&cwd, "telemetry", "claude_otel", true)
-}
-
 pub(crate) fn claude_otel_env(settings: &Path) -> Value {
     let settings_path = settings.display().to_string();
-    if !claude_otel_enabled() {
+    if !crate::cli_hooks::telemetry_claude_otel_enabled() {
         return json!({"status": "disabled", "settings_path": settings_path});
     }
     match crate::cli_hooks::claude_otel_env_status(settings, &crate::cli_hooks::otel_port_file()) {
