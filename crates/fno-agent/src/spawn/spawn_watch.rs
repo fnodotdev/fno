@@ -201,13 +201,7 @@ pub fn settle_gate_refusal(
     name: &str,
     refusal: &crate::spawn_gate::Refusal,
 ) {
-    let reason = refusal
-        .receipt
-        .as_ref()
-        .and_then(|r| r.get("reason"))
-        .or_else(|| refusal.event.get("reason"))
-        .and_then(Value::as_str)
-        .unwrap_or("refused");
+    let reason = crate::spawn_gate::refusal_reason(refusal);
     settle_refused(home, caller, name, reason);
 }
 

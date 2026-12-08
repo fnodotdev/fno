@@ -389,10 +389,12 @@ fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
         .flatten()
         .filter_map(|e| read(&e.path()).ok().flatten())
         .collect();
-    assert_eq!(watches.len(), 1);
-    assert!(watches[0].closed);
+    let [watch] = watches.as_slice() else {
+        panic!("one watch expected, got {}", watches.len());
+    };
+    assert!(watch.closed);
     assert_eq!(
-        watches[0].answered.as_deref(),
+        watch.answered.as_deref(),
         Some("refused at the gate (machine-runaway)")
     );
 }
