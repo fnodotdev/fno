@@ -1861,7 +1861,7 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// A title that names a node id (`x-3b4c`) or a PR number (`#12`, `PR 12`)
+/// A title that names a node id (`ab-12cd`) or a PR number (`#12`, `PR 12`)
 /// would put the reference on a page that promises none.
 fn title_names_reference(title: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
