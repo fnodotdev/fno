@@ -1106,7 +1106,7 @@ fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
-        if argv[2] == "mail" {
+        if argv.get(2).is_some_and(|step| step == "mail") {
             (1, String::new(), "refused".into())
         } else {
             (0, String::new(), String::new())
@@ -1137,7 +1137,7 @@ fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
 #[test]
 fn a_send_that_printed_an_id_never_journals_a_second_row() {
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv[2] == "mail" {
+        if argv.get(2).is_some_and(|step| step == "mail") {
             (
                 1,
                 "{\"msg_id\":\"fmail-0123456789ab\",\"status\":\"not-confirmed\"}".into(),
@@ -1167,7 +1167,11 @@ fn a_refused_journal_write_never_undoes_a_landed_wake() {
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
         (
-            if argv[2] == "mail" { 1 } else { 0 },
+            if argv.get(2).is_some_and(|step| step == "mail") {
+                1
+            } else {
+                0
+            },
             String::new(),
             String::new(),
         )
