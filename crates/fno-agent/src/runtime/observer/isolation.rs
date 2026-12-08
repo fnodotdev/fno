@@ -171,11 +171,7 @@ pub(crate) fn check_isolation(
         };
     }
     let mut all: Vec<Violation> = Vec::new();
-    for key in [
-        "graph_json",
-        "repo_events_jsonl",
-        "global_events_jsonl",
-    ] {
+    for key in ["graph_json", "repo_events_jsonl", "global_events_jsonl"] {
         if let Some(Value::String(raw)) = real_state_paths.get(key) {
             all.extend(scan_state_file(Path::new(raw), eval_session_ids, key));
         }

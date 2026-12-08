@@ -76,4 +76,3 @@ fn parse_transcript_accumulates_dedups_and_classifies() {
     assert_eq!(out["cost_usd"], serde_json::Value::Null);
     assert_eq!(out["unpriced_model"], "m1");
 }
-
