@@ -1817,9 +1817,9 @@ fn public_roadmap_items(
     let cols = public_columns(entries, project);
     PUBLIC_COLUMNS
         .iter()
-        .filter(|(col, _)| !cols[col].is_empty())
-        .map(|(col, label)| {
-            let items = cols[col]
+        .filter_map(|(col, label)| {
+            let rows = cols.get(col).filter(|rows| !rows.is_empty())?;
+            let items = rows
                 .iter()
                 .map(|e| {
                     let title = Some(one_line(e.get("title")))
@@ -1832,7 +1832,7 @@ fn public_roadmap_items(
                     (title, meta)
                 })
                 .collect();
-            (*label, items)
+            Some((*label, items))
         })
         .collect()
 }
