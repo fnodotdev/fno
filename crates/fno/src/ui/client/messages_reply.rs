@@ -64,16 +64,12 @@ fn choice_popup(receiver: &str, sender: &str) -> Popup {
 
 fn compose_popup(body: &str) -> Popup {
     Popup::new(
-        vec![
-            PopupRow::Header("comment".into()),
-            PopupRow::Rule,
-            PopupRow::Input {
-                label: "text".into(),
-                text: body.into(),
-                cursor: body.chars().count(),
-                placeholder: "write a comment".into(),
-            },
-        ],
+        vec![PopupRow::Input {
+            label: "text".into(),
+            text: body.into(),
+            cursor: body.chars().count(),
+            placeholder: "write a comment".into(),
+        }],
         Anchor::Center,
     )
     .title("comment")
