@@ -312,7 +312,7 @@ async fn config_tab_lists_the_schema_and_filters() {
         rows.iter().any(|r| matches!(
             r,
             PopupRow::Entry { label, hint, .. }
-                if label == "Paths" && hint.starts_with("17 · ")
+                if label == "Paths" && hint.starts_with("18 · ")
         )),
         "the Paths group row paints its count and override summary"
     );
