@@ -151,7 +151,7 @@ fn main() {
     }
     if let Some(body) = args
         .first()
-        .filter(|_| is_help_request(&args[1..]))
+        .filter(|_| matches!(args.get(1).map(String::as_str), Some("--help" | "-h")))
         .and_then(|command| fno_agent::usage::machine_door_help(command))
     {
         println!("{body}");
