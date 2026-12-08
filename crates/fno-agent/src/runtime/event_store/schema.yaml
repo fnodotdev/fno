@@ -5111,6 +5111,69 @@ event_types:
           description: "Optional. Session id that wrote the row, which may be a lead quoting the user."
     consumers: [operator, fno-agent needs]
 
+  - name: user_question
+    description: "A question the user posted on the board for an agent to answer (fno inbox outstanding route). The reverse of operator_question: it is never the user's to answer. Folded by question_id with user_question_routed and user_question_answered."
+    sources: [target, hook, subagent, daemon, test]
+    data:
+      required: [question_id, question]
+      properties:
+        question_id:
+          type: string
+          description: "The row id the routed and answered events share."
+        question:
+          type: string
+          description: "The question text."
+        node:
+          type: [string, "null"]
+          description: "The node the question names; the router reads its claim holder and scope lead."
+        asker:
+          type: string
+          description: "Who posted it."
+    consumers: [fno-agent route]
+
+  - name: user_question_routed
+    description: "The router's choice for a user_question and why: the live holder of the named node, else its scope lead, else unanswerable."
+    sources: [target, hook, subagent, daemon, test]
+    data:
+      required: [question_id, kind, reason]
+      properties:
+        question_id:
+          type: string
+          description: "The user_question this routes."
+        kind:
+          type: string
+          description: "node_holder, scope_lead or unanswerable."
+        answerer:
+          type: [string, "null"]
+          description: "The session asked; null when unanswerable."
+        reason:
+          type: string
+          description: "One line naming the fact the choice read."
+    consumers: [fno-agent route]
+
+  - name: user_question_answered
+    description: "The answer written back to a user_question row, with its citations (path:line or node ids). An unanswerable question is answered the same way, saying so, with no citations. Append-only; one answer per question."
+    sources: [target, hook, subagent, daemon, test]
+    data:
+      required: [question_id, answer]
+      properties:
+        question_id:
+          type: string
+          description: "The user_question this answers."
+        answer:
+          type: string
+          description: "The answer text; an unanswerable one starts with `unanswerable:`."
+        citations:
+          type: array
+          description: "path:line or node-id citations."
+        unanswerable:
+          type: boolean
+          description: "True when the answerer or the router could not answer."
+        answered_by:
+          type: [string, "null"]
+          description: "The answering session, or router."
+    consumers: [fno-agent route]
+
   - name: attention_answer
     retention: durable
     description: "One durable answer row from an attention sink: the projection the daemon arm delivers (a question or pin the user answered away from a terminal, through the configured questions file, or later a sink adapter) recorded before the clear runs, so the answer survives a slow or refused clear. The row commits to the store beside the questions journal (the feed's question store), first answer wins, a later one records superseded and changes nothing. The `fno inbox outstanding clear` it precedes records the actual decision; this row is the provenance receipt naming the sink and the answer lane. Written by the attention daemon arm; never written by Python."

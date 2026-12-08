@@ -26,6 +26,7 @@ pub fn dispatch(word: &str, rest: &[String]) -> Option<i32> {
         "clear" => Some(run_clear_cmd(rest)),
         "snooze" => Some(run_snooze(rest)),
         "ask" => Some(run_ask(rest)),
+        "route" => Some(crate::user_question_route::run(rest)),
         "climb" => Some(crate::question_ladder::run_climb(rest)),
         "judge" => Some(crate::question_judge::run_cmd(rest)),
         _ => None,

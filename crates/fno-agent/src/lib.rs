@@ -113,7 +113,7 @@ pub use backlog::{
     question_intake, question_judge, question_ladder, question_probe, question_sweep,
     repeated_asks, row_truth, row_verdict, rules, rules_check, rules_source, rundown, select_read,
     store_conn, store_exec, store_export, store_heal, store_remote, think_daily, think_dispatch,
-    think_inspect, wave, wave_ready, worked_nodes, you_threads,
+    think_inspect, user_question_route, wave, wave_ready, worked_nodes, you_threads,
 };
 pub(crate) use eval::lead_eval_grade;
 use eval::refusal_surface_owner;
