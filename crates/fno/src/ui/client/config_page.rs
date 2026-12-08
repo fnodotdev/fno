@@ -871,10 +871,7 @@ mod tests {
         assert!(handoffs.ends_with("{project}/"));
         assert!(handoffs.contains('\u{2026}'));
         let briefs = row_display("paths.briefs_dir", "");
-        assert_eq!(
-            briefs, "<state>/db/briefs/",
-            "a short sketch stays whole"
-        );
+        assert_eq!(briefs, "<state>/db/briefs/", "a short sketch stays whole");
         assert_eq!(row_display("obsidian.vault", ""), "not set");
         assert_eq!(row_display("branch.prefix", "fno"), "fno");
     }

@@ -34,7 +34,7 @@ There were no `fno_invoked` or `fno_completed` events in `.fno/events.jsonl` to 
 
 3. **Per-session estimation.** The harness multiplies the median per-call latency by the per-command expected count per phase, tallied by grepping `skills/target/`, `skills/operator/`, `hooks/`, and the do/check-pr/sigma-review skill bodies for `fno <command>` invocations.
 
-4. **Session sample.** Sampled sessions come from `.fno/ledger.json`, filtered to those with the `do` phase and duration greater than 3 minutes. Eight sessions met the criteria, ranging from 3.4 min to 121 min total wall time.
+4. **Session sample.** Sampled sessions come from the event store's run rows (`run_recorded`), filtered to those with the `do` phase and duration greater than 3 minutes. Eight sessions met the criteria, ranging from 3.4 min to 121 min total wall time.
 
 5. **Ratio computation.** Aggregate ratio is volume-weighted: `sum(fno_wall_seconds) / sum(phase_wall_seconds)` across the sample. The denominator is total session wall time (conservative against the daemon — using just the "do" sub-phase would make the daemon look more attractive but is harder to bound).
 

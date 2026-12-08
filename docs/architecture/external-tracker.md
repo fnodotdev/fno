@@ -71,7 +71,7 @@ A repo with more than 1,000 open issues is truncated, as is the listing cap.
 
 The sidecar lives at `~/.fno/db/sidecar/<url-encoded-id>.json`.
 It resolves through `fno.paths`, one file per work item, keyed by the opaque id.
-Placement is beside `graph.json` and `ledger.json`.
+Placement is beside `graph.json` and the event store's run rows.
 It inherits the existing `config.paths` and `state_dir` override with no new machinery.
 
 One file per item means concurrent workers on different items never contend.

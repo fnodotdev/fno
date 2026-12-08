@@ -366,7 +366,7 @@ After outputting `<promise>...</promise>`:
 
 ### 5. Log Metrics
 
-Append feature-level metrics to `.fno/ledger.json`. Per-wave cost estimates use `scripts/metrics/cost-tracker.sh`. See [references/settings.md](settings.md).
+Append feature-level metrics to the event store's run rows (`run_recorded`). Per-wave cost estimates use `scripts/metrics/cost-tracker.sh`. See [references/settings.md](settings.md).
 
 ### 6. Completion (Pre-Promise Sequence)
 

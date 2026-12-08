@@ -29,7 +29,7 @@ graph TD
 
     ENV --> SUBPROC["subprocess.run(env=...)"]
 
-    LEDGER["cost.update(provider_id=..., account_id=...)"] --> JSON["~/.fno/ledger.json<br/>entries with provider_id + account_id"]
+    LEDGER["cost.update(provider_id=..., account_id=...)"] --> JSON["the event store's run rows<br/>entries with provider_id + account_id"]
     REGTASK["register-task.py<br/>(reads target-state.md)"] --> LEDGER
 ```
 

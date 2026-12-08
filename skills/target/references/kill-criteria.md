@@ -51,7 +51,7 @@ hooks/target-stop-hook.sh (grep for <aborted>, parse reason)
    │
    ▼
 fno agent loop finalize (the native ledger writer)
-   │   writes ledger.json entry with status: aborted, reason: {reason}
+   │   writes the run rows entry with status: aborted, reason: {reason}
    │
    ▼
 emit_approve → clean exit (no retry)
@@ -152,7 +152,7 @@ checkpoint logic for that iteration - the session exits.
 |------|-----------|---------|
 | `.fno/target-state.md` (`status: ABORTED`, `abort_reason: {reason}`) | stop hook | Terminal state visible to next session / target resume |
 | `.fno/.aborted-archive/target-state.{ts}.md` | stop hook | Audit trail preserved across sessions |
-| `.fno/ledger.json` (`status: aborted`, `reason: {reason}`) | the finalize writer (`ledger_register.rs`) | Queryable history |
+| the event store's run rows (`run_recorded`) (`status: aborted`, `reason: {reason}`) | the finalize writer (`ledger_register.rs`) | Queryable history |
 | Event stream `stop-hook / aborted` | emit_event | JSON `{reason, iteration}` payload |
 
 See `skills/target/references/state-schema.md` for the full status model.

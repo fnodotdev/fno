@@ -185,5 +185,5 @@ Legacy manifests (those with a `status:` key) are recognized by `fno agent loop 
 | `.fno/target-state.md` | Immutable session manifest (written once by `fno do target init`) | target |
 | `.fno/STATE.md` | Wave/task progress | /execute waves |
 | `.fno/SUMMARY.md` | Task completion notes | archer |
-| `.fno/ledger.json` | Feature metrics | target |
+| the event store's run rows (`run_recorded`) | Feature metrics | target |
 | `.fno/events.jsonl` | Loop-check events (loop_check, termination, etc.) | fno agent loop check |

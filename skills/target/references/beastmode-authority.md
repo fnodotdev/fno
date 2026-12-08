@@ -70,7 +70,7 @@ Every decision taken under authority appends ONE entry, immediately, before acti
 
 **Append to a DURABLE artifact: `{plan_path}.artifacts/COMPLETION.md` for a quick plan, or the plan folder's `COMPLETION.md` for a wave plan.**
 Not `.fno/SUMMARY.md`: `.fno/` is gitignored and session-state files are explicitly transient and never archived, so a ledger written there dies with the worktree when it is pruned - taking the morning review with it.
-The durable record is the plan artifact, the frontmatter stamp, `ledger.json`, and git history; the audit trail for decisions made on your behalf belongs with them.
+The durable record is the plan artifact, the frontmatter stamp, the event store's run rows, and git history; the audit trail for decisions made on your behalf belongs with them.
 **Before a plan exists** (a beastmode run is node-bound, but `/think` still decides in its early steps while the plan is written in its last), stage entries in the session scratchpad (`scratchpad_path`) as `autonomous-decisions.md`.
 **Flush them to the plan's `COMPLETION.md` the moment `plan_path` is filled - not at ship.**
 
