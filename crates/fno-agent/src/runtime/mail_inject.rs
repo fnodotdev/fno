@@ -460,13 +460,17 @@ pub fn parse_args(rest: &[String]) -> Result<MailInjectArgs, (i32, String)> {
 /// unit-tested.
 pub fn outcome_json(state: &DeliveryState) -> String {
     let mut v = state.to_json();
-    let queued = state.parked_where() == Some(Parked::HarnessQueue);
-    v["reason"] = serde_json::json!(if queued {
-        fno_mail::state::QUEUED_NOT_DELIVERED
-    } else {
-        state.reason().unwrap_or(state.word())
-    });
-    v["delivered"] = serde_json::json!(!queued && legacy_outcome(Ok(state.clone())).is_ok());
+    v["reason"] = serde_json::json!(state.reason().unwrap_or(state.word()));
+    v["delivered"] = serde_json::json!(legacy_outcome(Ok(state.clone())).is_ok());
+    if state.parked_where() == Some(Parked::HarnessQueue) {
+        if let Some(o) = v.as_object_mut() {
+            o.insert(
+                "reason".into(),
+                fno_mail::state::QUEUED_NOT_DELIVERED.into(),
+            );
+            o.insert("delivered".into(), false.into());
+        }
+    }
     v.to_string()
 }
 
