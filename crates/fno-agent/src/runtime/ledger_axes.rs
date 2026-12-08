@@ -117,8 +117,9 @@ fn run_locked(
     let entries = doc["entries"].as_array_mut().expect("checked above");
 
     let mut outcome: Option<&'static str> = None;
+    let mut touched: Option<usize> = None;
     if let (Some(node_id), Some(pr_number)) = (node_id, pr_number) {
-        outcome = Some(upsert(
+        let (word, row) = upsert(
             entries,
             node_id,
             pr_number,
@@ -127,7 +128,9 @@ fn run_locked(
             merged_at,
             plan_path,
             node_sessions,
-        ));
+        );
+        outcome = Some(word);
+        touched = row;
     }
     let fill = fill_axes(entries, graph, registry_path);
     // The write carries the UPSERT too: a created/stamped row whose axes the
@@ -136,6 +139,18 @@ fn run_locked(
     let mutated = !matches!(outcome.as_deref(), None | Some("already-present"));
     if (mutated || fill.changed > 0) && !dry_run {
         write_ledger(ledger, &doc)?;
+        // Every run reader folds the store, so the PR join this row carries
+        // must land there too, not only in the file. The carrier's declared
+        // sources are the run writers; the backstop completes a target run.
+        // An undeclared test process never writes the operator's store.
+        let hermetic = !cfg!(test) || crate::paths::test_root_declared();
+        if let Some(row) = touched
+            .and_then(|i| doc["entries"].get(i))
+            .filter(|_| hermetic)
+        {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            crate::ledger_register::emit_run_recorded(&cwd, "target", row);
+        }
     }
     Ok(json!({
         "outcome": outcome,
@@ -164,7 +179,7 @@ fn upsert(
     merged_at: Option<&str>,
     plan_path: Option<&str>,
     node_sessions: &[String],
-) -> &'static str {
+) -> (&'static str, Option<usize>) {
     let rows: Vec<usize> = entries
         .iter()
         .enumerate()
@@ -179,7 +194,7 @@ fn upsert(
         .iter()
         .any(|&i| entries[i].get("pr_number").and_then(Value::as_i64) == Some(pr_number))
     {
-        return "already-present";
+        return ("already-present", None);
     }
     // Stamp a DELIVERY row that finalized without resolving its PR - never a
     // failed attempt (Budget/NoProgress/... stays unstamped; the delivery
@@ -199,7 +214,7 @@ fn upsert(
         if let Some(url) = pr_url {
             entries[i]["pr_url"] = json!(url);
         }
-        return "stamped";
+        return ("stamped", Some(i));
     }
     let mut row = Map::new();
     row.insert("type".into(), json!("execution"));
@@ -221,7 +236,7 @@ fn upsert(
     row.insert("session_id".into(), Value::Null);
     row.insert("sessions".into(), sessions_or_unresolved(node_sessions));
     entries.push(Value::Object(row));
-    "created"
+    ("created", Some(entries.len() - 1))
 }
 
 /// The ported `_utc_iso`: aware UTC with a `+00:00` suffix at seconds
