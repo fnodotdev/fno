@@ -165,6 +165,10 @@ fn fetch_source() -> std::io::Result<PathBuf> {
     let dest = crate::plugin_install::state_root()
         .join("install")
         .join("opencode-src");
+    let url = std::env::var("FNO_SOURCE_REPO_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| SOURCE_REPO_URL.to_string());
     let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
     let mut last = String::new();
     for branch in [Some(tag.as_str()), None] {
@@ -177,7 +181,7 @@ fn fetch_source() -> std::io::Result<PathBuf> {
         if let Some(b) = branch {
             cmd.args(["--branch", b]);
         }
-        cmd.arg(SOURCE_REPO_URL).arg(&dest);
+        cmd.arg(&url).arg(&dest);
         match cmd.output_bounded(crate::bounded_cmd::NET_SECS) {
             Ok(out) if out.status.success() && is_footnote_tree(&dest) => return Ok(dest),
             Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
@@ -185,7 +189,7 @@ fn fetch_source() -> std::io::Result<PathBuf> {
         }
     }
     Err(std::io::Error::other(format!(
-        "fetching {SOURCE_REPO_URL} into {} failed: {last}",
+        "fetching {url} into {} failed: {last}",
         dest.display()
     )))
 }
