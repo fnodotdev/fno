@@ -728,3 +728,37 @@ fn a_deliberately_stopped_keeper_row_on_a_merged_node_stays_down() {
         "{skipped:?}"
     );
 }
+
+#[test]
+fn a_revived_worker_with_no_pr_still_gets_a_wake_line() {
+    let pr = (
+        "https://github.com/o/r/pull/7".to_string(),
+        "green".to_string(),
+    );
+    let with_pr = wake_body("x-4099", Some(&pr));
+    assert!(with_pr.contains("pull/7 CI green"), "{with_pr}");
+    assert!(with_pr.contains("Re-arm your watcher"), "{with_pr}");
+    let no_pr = wake_body("x-4099", None);
+    assert!(no_pr.contains("no PR read from the graph"), "{no_pr}");
+    assert!(no_pr.contains("continue the target"), "{no_pr}");
+}
+
+#[test]
+fn mail_wake_sends_to_a_revived_worker_whose_node_has_no_pr() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let state = tmp.path().join("state");
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _home =
+        crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", &state.join("agents").to_string_lossy());
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &state.to_string_lossy());
+    let mut worker = row("kestrel", "11112222-bbbb", AgentStatus::Live);
+    worker.node = Some("x-4099".into());
+    mail_wake(&worker).unwrap();
+    let bus = std::fs::read_to_string(crate::mail_paths::bus_log_path(&state)).unwrap();
+    assert!(
+        bus.contains("kestrel") && bus.contains("no PR read from the graph"),
+        "{bus}"
+    );
+}

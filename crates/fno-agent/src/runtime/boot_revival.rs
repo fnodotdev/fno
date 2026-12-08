@@ -689,24 +689,34 @@ fn respawn_line(home: &AgentsHome, worker: &RegistryEntry) -> String {
 }
 
 /// One line to the revived worker: its node, the open PR on it, that PR's
-/// CI verdict, and the watcher to re-arm. A node with no recorded PR sends
-/// nothing - a worker between ships wakes to its node context alone.
+/// CI verdict, and the watcher to re-arm. A node with no recorded PR still
+/// gets a line: a respawned claude job idles until something prompts it, so
+/// sending nothing left a pre-PR worker silent until a lead resumed it by hand.
 fn mail_wake(worker: &RegistryEntry) -> Result<(), String> {
     let Some(node) = worker.node.as_deref() else {
         return Ok(());
     };
-    let Some((number, url, merged)) = open_pr(node) else {
-        return Ok(());
-    };
-    let verdict = if merged {
-        "merged".to_string()
-    } else {
-        ci_verdict(worker, number)
-    };
-    let body = format!(
-        "Revived after the reboot. Node {node}: {url} CI {verdict}. Re-arm your watcher, continue."
-    );
-    crate::lead_mail::send_to_name(SENDER, &worker.name, &body)
+    let pr = open_pr(node).map(|(number, url, merged)| {
+        let verdict = if merged {
+            "merged".to_string()
+        } else {
+            ci_verdict(worker, number)
+        };
+        (url, verdict)
+    });
+    crate::lead_mail::send_to_name(SENDER, &worker.name, &wake_body(node, pr.as_ref()))
+}
+
+/// The wake line's text, split from the sends so a test reads both shapes.
+fn wake_body(node: &str, pr: Option<&(String, String)>) -> String {
+    match pr {
+        Some((url, verdict)) => format!(
+            "Revived after the reboot. Node {node}: {url} CI {verdict}. Re-arm your watcher, continue."
+        ),
+        None => format!(
+            "Revived after the reboot. Node {node}: no PR read from the graph. Check `fno backlog get {node}`, then continue the target from current evidence."
+        ),
+    }
 }
 
 /// The node's recorded PR: number, url, and whether the primary ship already
