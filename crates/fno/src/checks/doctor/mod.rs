@@ -1123,6 +1123,9 @@ mod tests {
             report::missing_otel_keys("claude HOME=/h NOT_OTEL_LOGS_EXPORTER=otlp").len(),
             6
         );
+        let own_collector = "claude HOME=/h CLAUDE_CODE_ENABLE_TELEMETRY=1 \
+            OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://otel.example/v1/logs";
+        assert!(report::missing_otel_keys(own_collector).is_empty());
     }
 
     /// A fall-through is the front door usage refusal, exit 2.

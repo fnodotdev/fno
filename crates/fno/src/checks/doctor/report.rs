@@ -109,7 +109,23 @@ pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
 /// The telemetry keys a `ps eww` env dump lacks. One key alone is not proof:
 /// a daemon born with a partial env still reports nothing usable.
 pub(crate) fn missing_otel_keys(env: &str) -> Vec<&'static str> {
-    crate::claude_otel_env::KEYS
+    // An endpoint that is not fno's loopback receiver is the operator's own
+    // collector: the settings writer leaves it alone, so the probe only asks
+    // that telemetry is on.
+    let operator_owned = env
+        .split_whitespace()
+        .find_map(|token| {
+            token
+                .strip_prefix(crate::claude_otel_env::LOGS_ENDPOINT)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .is_some_and(|url| !url.starts_with("http://127.0.0.1:"));
+    let required = if operator_owned {
+        &crate::claude_otel_env::KEYS[..1]
+    } else {
+        &crate::claude_otel_env::KEYS[..]
+    };
+    required
         .iter()
         .copied()
         .filter(|key| {
