@@ -135,30 +135,6 @@ pub fn close(
         .map_err(|e| e.to_string())
 }
 
-/// The spawn edge, recorded at a birth: parent session -Spawn-> child
-/// session. Best effort at the call site: a store failure logs there and
-/// never fails the spawn.
-pub(crate) fn record_spawn(
-    home: &crate::paths::AgentsHome,
-    parent_session: &str,
-    child_session: &str,
-) -> Result<(), String> {
-    let root = home
-        .root()
-        .parent()
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let graph = crate::state_layout::graph_anchor(&root);
-    let connection = super::open(&graph)?;
-    append(
-        &connection,
-        &EntityRef::agent(parent_session),
-        &EntityRef::agent(child_session),
-        EdgeKind::Spawn,
-    )?;
-    Ok(())
-}
-
 /// Rename one node id across every endpoint. The update --to rename's
 /// satellite pass calls this under the store lock; edge rows carry no FK,
 /// so the

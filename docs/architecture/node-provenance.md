@@ -12,7 +12,7 @@ So provenance is stamped from the environment at the moment of node birth and wo
 
 ## The schema
 
-Every graph node carries (all nullable, defaulted on read in `cli/src/fno/graph/store.py`, declared on the `Entry` model in `types.py`):
+Every graph node carries (all nullable, stored in the graph store, `crates/fno-agent/src/backlog/graph_store.rs`):
 
 | Field | Meaning | Stamped at |
 |---|---|---|
@@ -28,17 +28,17 @@ Every graph node carries (all nullable, defaulted on read in `cli/src/fno/graph/
 | `node` | the backlog node the worker is FOR, stamped at the spawn seam - never the spawner's ambient value | worker spawn (registry v21) |
 | `node_reason` | why the row works no node when the spawn NAMED one: the seed's command argument read as a node id but resolved to no readable row. Absent when the node resolved; absent when none was named | worker spawn (registry v36) |
 
-The `agent_spawned` event (`cli/src/fno/events/schema.yaml`) carries the same `spawned_by_*` triple, so the durable event log keeps the parent edge even if a registry row is later rewritten.
+The `agent_spawned` event (`crates/fno-agent/src/runtime/event_store/schema.yaml`) carries the same `spawned_by_*` triple, so the durable event log keeps the parent edge even if a registry row is later rewritten.
 
 ## Where capture happens
 
-**Node birth** (`cli/src/fno/graph/cli.py`, `_session_provenance`, merged in `_build_backlog_node`). Reads the running session's env and `.fno/target-state.md`. Centralized in the shared builder, so `add`, `idea`, and `decompose` all self-describe. `source_node_id` / `source_plan_path` resolve only when manifest ownership is proven: the manifest's `claude_transcript_id` must equal `CLAUDE_CODE_SESSION_ID`, mirroring the native `find_held_node_at`, so a stale, reused, or foreign-worktree manifest never leaks a node the session does not hold. Node + plan resolution is claude-only (the only proven transcript-resolver lane); codex/gemini stamp session + harness and degrade the rest.
+**Node birth** (`crates/fno-agent/src/backlog/create_cli.rs`, `session_provenance`). Reads the running session's env and `.fno/target-state.md`. Centralized in the shared builder, so `add`, `idea`, and `decompose` all self-describe. `source_node_id` / `source_plan_path` resolve only when manifest ownership is proven: the manifest's `claude_transcript_id` must equal `CLAUDE_CODE_SESSION_ID`, mirroring the native `find_held_node_at`, so a stale, reused, or foreign-worktree manifest never leaks a node the session does not hold. Node + plan resolution is claude-only (the only proven transcript-resolver lane); codex/gemini stamp session + harness and degrade the rest.
 
-**Worker spawn** (`cli/src/fno/agents/dispatch.py`, `_capture_parent_edge`, wired into the claude create path). `fno agent spawn` runs as a subprocess of the spawning session, so the parent's `CLAUDE_CODE_SESSION_ID` / `CODEX_SESSION_ID` / `GEMINI_SESSION_ID` and `PWD` are inherited in `os.environ`. The triple is recorded on the new `AgentEntry` and emitted on exactly one `agent_spawned` event after the registry write. `_capture_parent_edge` refuses markers from two harness families rather than ranking them. A machine dispatcher (`ac`, `rd`, `ab`) sets `FNO_SPAWN_TRIGGER=dispatch:<source>` and strips the identity markers from the spawn env. The row then records the dispatcher in `spawn_trigger` and no parent session. The ask event reads `caller_kind` `dispatcher`.
+**Worker spawn** (`crates/fno-agent/src/runtime/claims.rs`, `ambient_parent_edge`). `fno agent spawn` runs as a subprocess of the spawning session, so the parent's `CLAUDE_CODE_SESSION_ID` / `CODEX_SESSION_ID` / `GEMINI_SESSION_ID` and `PWD` are inherited in `os.environ`. The triple is recorded on the new `AgentEntry` and emitted on exactly one `agent_spawned` event after the registry write. `ambient_parent_edge` refuses markers from two harness families rather than ranking them. A machine dispatcher (`ac`, `rd`, `ab`) sets `FNO_SPAWN_TRIGGER=dispatch:<source>` and strips the identity markers from the spawn env. The row then records the dispatcher in `spawn_trigger` and no parent session. The ask event reads `caller_kind` `dispatcher`.
 
 Both helpers trim env values and coerce empty/whitespace to `None`. Neither raises: a missing env or absent manifest degrades every field to null and the create path proceeds unchanged.
 
-**Node launch edge** (`cli/src/fno/agents/spawn_lineage.py`, `_stamp_launch_edge`, called at both spawn sites beside `_stamp_spawned_session_row`). A registry row is reaped and a node is durable, so a spawn that names a node writes the same triple onto the node. Until this stamp existed the three graph fields were declared and read, but written by nothing. 0 of 2356 nodes carried one, flat zero in every `created_at` cohort.
+**Node launch edge** (`crates/fno-agent/src/spawn/spawn_guard.rs`, `stamp_launch_edge`, over `launch_record::stamp_node`). A registry row is reaped and a node is durable, so a spawn that names a node writes the same triple onto the node. Until this stamp existed the three graph fields were declared and read, but written by nothing. 0 of 2356 nodes carried one, flat zero in every `created_at` cohort.
 
 **Launch records** (`crates/fno-agent/src/spawn/launch_record.rs`). A session started with `claude --bg`, `codex exec`, `agy`, `opencode run`, `pi` or another harness binary from a Bash tool call has no spawn birth. A `claude --bg` child cannot see its launcher either. Every bg worker is a child of one claude daemon pid. Its env carries no launcher session id. So the launcher's own PreToolUse Bash hook (`fno agent internal harness hook pretooluse-bash`) writes a launch record after the guards allow the command. The record names the launcher session, harness and cwd, the worker's harness, name, node and cwd, and the time. It lives in `<agents home>/launches/pending/` for 10 minutes. A `fno agent spawn` typed in Bash writes the same record.
 
