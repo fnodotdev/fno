@@ -428,11 +428,7 @@ mod reply_cache {
     }
 
     fn cacheable(method: &str, params: &Value) -> bool {
-        method == "api"
-            && matches!(
-                params.get("op").and_then(Value::as_str),
-                Some("rows" | "nodes" | "node")
-            )
+        method == "api" && matches!(params["op"].as_str(), Some("rows" | "nodes" | "node"))
     }
 
     #[cfg(feature = "app")]
@@ -1026,7 +1022,7 @@ mod tests {
         );
         let spawned = || std::fs::read_to_string(&runs).map_or(0, |s| s.lines().count());
         let rows = || call(&graph, "api", json!({"op": "rows"})).unwrap();
-        assert_eq!(rows().get("rows"), Some(&json!([])));
+        assert_eq!(rows(), json!({"rows": []}));
         rows();
         assert_eq!(spawned(), 1, "the second read rode the cache");
         reply_cache::bump(&dir.join("graph.db"), 2);
