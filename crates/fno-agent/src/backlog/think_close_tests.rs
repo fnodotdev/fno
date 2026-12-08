@@ -37,7 +37,10 @@ fn a_node_that_is_not_a_think_node_or_a_doc_without_the_heading_closes() {
     let dir = tempfile::tempdir().unwrap();
     let doc = study(dir.path(), "## Ranked gaps\n\n1. Unfiled.\n");
     let mut code = think_node(&doc);
-    code["sessions"] = json!([{"phase": "think"}, {"phase": "execute"}]);
+    code.as_object_mut().expect("object").insert(
+        "sessions".into(),
+        json!([{"phase": "think"}, {"phase": "execute"}]),
+    );
     assert!(refusal(&code, &rows(), None).is_none());
     let plain = study(dir.path(), "## Summary\n\n1. Not a recommendation.\n");
     assert!(refusal(&think_node(&plain), &rows(), None).is_none());
