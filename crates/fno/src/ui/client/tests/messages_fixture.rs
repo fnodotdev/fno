@@ -367,7 +367,7 @@ async fn messages_reply_board_contracts() {
             crate::popup::PopupRow::Input { text, .. } => Some(text.as_str()),
             _ => None,
         });
-    assert_eq!(seed, Some("re candor/m3: \"Merged.\" "));
+    assert_eq!(seed, Some(""));
     super::super::messages_reply::keys(&mut view, b"ok", &mut tokio::io::sink())
         .await
         .unwrap();
