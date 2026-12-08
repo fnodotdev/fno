@@ -145,6 +145,67 @@
       "title": "AgentBeatBlock",
       "type": "object"
     },
+    "AgentCapacityBlock": {
+      "description": "Learned worker-cap tuning (nested under 'config.agents.capacity').",
+      "properties": {
+        "cut_fleet_share": {
+          "default": 0.75,
+          "title": "Cut Fleet Share",
+          "type": "number"
+        },
+        "cut_fraction": {
+          "default": 0.25,
+          "title": "Cut Fraction",
+          "type": "number"
+        },
+        "cut_hold_seconds": {
+          "default": 600,
+          "title": "Cut Hold Seconds",
+          "type": "integer"
+        },
+        "floor": {
+          "default": 1,
+          "title": "Floor",
+          "type": "integer"
+        },
+        "raise_fleet_share": {
+          "default": 0.35,
+          "title": "Raise Fleet Share",
+          "type": "number"
+        },
+        "raise_hold_seconds": {
+          "default": 900,
+          "title": "Raise Hold Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "AgentCapacityBlock",
+      "type": "object"
+    },
+    "AgentConsultBlock": {
+      "description": "Worker consult line (nested under 'config.agents.consult').",
+      "properties": {
+        "context_bytes": {
+          "default": 400000,
+          "title": "Context Bytes",
+          "type": "integer"
+        },
+        "lanes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Lanes",
+          "type": "array"
+        },
+        "max_calls": {
+          "default": 2,
+          "title": "Max Calls",
+          "type": "integer"
+        }
+      },
+      "title": "AgentConsultBlock",
+      "type": "object"
+    },
     "AgentProviderBlock": {
       "description": "Per-provider agent-runtime settings (nested under 'config.agents.<provider>').\n\n`headless_yolo` (redefined by the bounded-posture amendment)\nselects FULL yolo vs the BOUNDED posture for an autonomous (headless,\nMODE==exec) codex/gemini worker. Both postures never prompt (no hang); they\ndiffer on the sandbox:\n\n  - False (default) -> BOUNDED: sandboxed AND never-prompt. codex\n    `--sandbox workspace-write --ask-for-approval never`; gemini\n    `--approval-mode yolo --sandbox`. No hang, and the worker cannot roam\n    outside the workspace.\n  - True -> FULL YOLO: unsandboxed bypass. codex\n    `--dangerously-bypass-approvals-and-sandbox`; gemini bare `--yolo`. The\n    explicit opt-in for an operator who genuinely wants no sandbox.\n\nThe default is False (bounded) because it kills the headless hang WITHOUT\ndropping the sandbox - strictly safer than the full bypass. A malformed\nblock fails safe to bounded. Only the autonomous exec lane consults it; an\ninteractive `host`/`drive` launch and claude (yolo is a no-op) are never\naffected.",
       "properties": {
@@ -155,6 +216,18 @@
         }
       },
       "title": "AgentProviderBlock",
+      "type": "object"
+    },
+    "AgentRemoteBlock": {
+      "description": "Remote-store settings for agents (nested under 'config.agents.remote').",
+      "properties": {
+        "pull_interval_secs": {
+          "default": 15,
+          "title": "Pull Interval Secs",
+          "type": "integer"
+        }
+      },
+      "title": "AgentRemoteBlock",
       "type": "object"
     },
     "AgentsBlock": {
@@ -168,6 +241,9 @@
           "title": "Auto Register Sessions",
           "type": "boolean"
         },
+        "capacity": {
+          "$ref": "#/$defs/AgentCapacityBlock"
+        },
         "claude": {
           "$ref": "#/$defs/AgentBeatBlock"
         },
@@ -178,6 +254,9 @@
           "default": "auto",
           "title": "Confirm",
           "type": "string"
+        },
+        "consult": {
+          "$ref": "#/$defs/AgentConsultBlock"
         },
         "defaults": {
           "$ref": "#/$defs/SpawnDefaultsBlock"
@@ -292,6 +371,21 @@
         },
         "reap_receipts": {
           "$ref": "#/$defs/ReapReceiptsBlock"
+        },
+        "remote": {
+          "$ref": "#/$defs/AgentRemoteBlock"
+        },
+        "reserve_apps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reserve Apps",
+          "type": "array"
+        },
+        "reserve_auto": {
+          "default": true,
+          "title": "Reserve Auto",
+          "type": "boolean"
         },
         "retire_grace_s": {
           "default": 900,
@@ -712,6 +806,18 @@
       "title": "BlueprintBlock",
       "type": "object"
     },
+    "BoundsBlock": {
+      "description": "Wait bounds (nested under 'config.bounds').",
+      "properties": {
+        "merge_gh_read_secs": {
+          "default": 30,
+          "title": "Merge Gh Read Secs",
+          "type": "integer"
+        }
+      },
+      "title": "BoundsBlock",
+      "type": "object"
+    },
     "BranchBlock": {
       "description": "Dispatch branch naming (nested under 'config.branch', W3).\n\n``prefix`` is the leading segment of a dispatched worktree branch:\n``<prefix>/<slug>-<node>`` (e.g. ``fno/plan-docs-...-x-aaaa``). A legible\nbranch that round-trips back to its node beats the opaque ``feature/<hex>``.",
       "properties": {
@@ -776,6 +882,58 @@
         }
       },
       "title": "BuildBlock",
+      "type": "object"
+    },
+    "BurnWatchBlock": {
+      "description": "Burn-watch sweep settings (nested under 'config.burn_watch').",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "escalate_conflict_merges": {
+          "default": 2,
+          "title": "Escalate Conflict Merges",
+          "type": "integer"
+        },
+        "escalate_diff_lines": {
+          "default": 2500,
+          "title": "Escalate Diff Lines",
+          "type": "integer"
+        },
+        "escalate_hours": {
+          "default": 24,
+          "title": "Escalate Hours",
+          "type": "integer"
+        },
+        "escalate_red_rounds": {
+          "default": 3,
+          "title": "Escalate Red Rounds",
+          "type": "integer"
+        },
+        "escalate_slot_wait_minutes": {
+          "default": 60,
+          "title": "Escalate Slot Wait Minutes",
+          "type": "integer"
+        },
+        "first_edit_minutes": {
+          "default": 20,
+          "title": "First Edit Minutes",
+          "type": "integer"
+        },
+        "idle_threshold_s": {
+          "default": 7200,
+          "title": "Idle Threshold S",
+          "type": "integer"
+        },
+        "spend_threshold_usd": {
+          "default": 0.01,
+          "title": "Spend Threshold Usd",
+          "type": "number"
+        }
+      },
+      "title": "BurnWatchBlock",
       "type": "object"
     },
     "CiBlock": {
@@ -1136,6 +1294,47 @@
         }
       },
       "title": "FailoverBlock",
+      "type": "object"
+    },
+    "FleetBlock": {
+      "description": "Fleet identity (nested under 'config.fleet').",
+      "properties": {
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        }
+      },
+      "title": "FleetBlock",
+      "type": "object"
+    },
+    "FrictionBlock": {
+      "description": "Friction folding (nested under 'config.friction').",
+      "properties": {
+        "refusal_fold": {
+          "$ref": "#/$defs/FrictionRefusalFoldBlock"
+        }
+      },
+      "title": "FrictionBlock",
+      "type": "object"
+    },
+    "FrictionRefusalFoldBlock": {
+      "description": "Refusal-fold settings (nested under 'config.friction.refusal_fold').",
+      "properties": {
+        "file_nodes": {
+          "default": true,
+          "title": "File Nodes",
+          "type": "boolean"
+        }
+      },
+      "title": "FrictionRefusalFoldBlock",
       "type": "object"
     },
     "GateBlock": {
@@ -1554,6 +1753,33 @@
         }
       },
       "title": "LoopEntry",
+      "type": "object"
+    },
+    "MailBlock": {
+      "description": "Mail settings (nested under 'config.mail').",
+      "properties": {
+        "hold": {
+          "$ref": "#/$defs/MailHoldBlock"
+        }
+      },
+      "title": "MailBlock",
+      "type": "object"
+    },
+    "MailHoldBlock": {
+      "description": "Mail hold timings (nested under 'config.mail.hold').",
+      "properties": {
+        "answer_minutes": {
+          "default": 10,
+          "title": "Answer Minutes",
+          "type": "integer"
+        },
+        "max_minutes": {
+          "default": 480,
+          "title": "Max Minutes",
+          "type": "integer"
+        }
+      },
+      "title": "MailHoldBlock",
       "type": "object"
     },
     "MainRepairBlock": {
@@ -2510,6 +2736,18 @@
           "default": null,
           "title": "Data Dir"
         },
+        "docs_web_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Docs Web Dir"
+        },
         "evals_history": {
           "anyOf": [
             {
@@ -2970,6 +3208,25 @@
       "title": "ProviderCapBlock",
       "type": "object"
     },
+    "ProvidersBlock": {
+      "description": "Provider selection (nested under 'config.providers').",
+      "properties": {
+        "active": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Active"
+        }
+      },
+      "title": "ProvidersBlock",
+      "type": "object"
+    },
     "QuestionsBlock": {
       "description": "Question judge settings (nested under ``config.questions``).",
       "properties": {
@@ -3043,6 +3300,18 @@
         }
       },
       "title": "ReapReceiptsBlock",
+      "type": "object"
+    },
+    "ReclaimBlock": {
+      "description": "Reclaim-lane settings (nested under 'config.reclaim').",
+      "properties": {
+        "backups_retention_days": {
+          "default": 14,
+          "title": "Backups Retention Days",
+          "type": "integer"
+        }
+      },
+      "title": "ReclaimBlock",
       "type": "object"
     },
     "RecoveryBlock": {
@@ -3225,6 +3494,21 @@
         "cpu_busy_fraction": {
           "default": 0.9,
           "title": "Cpu Busy Fraction",
+          "type": "number"
+        },
+        "hot_escalation_seconds": {
+          "default": 1800,
+          "title": "Hot Escalation Seconds",
+          "type": "integer"
+        },
+        "runaway_load_hold_seconds": {
+          "default": 600,
+          "title": "Runaway Load Hold Seconds",
+          "type": "integer"
+        },
+        "runaway_load_per_core": {
+          "default": 4.0,
+          "title": "Runaway Load Per Core",
           "type": "number"
         },
         "swap_used_gb": {
@@ -4620,6 +4904,9 @@
     "blueprint": {
       "$ref": "#/$defs/BlueprintBlock"
     },
+    "bounds": {
+      "$ref": "#/$defs/BoundsBlock"
+    },
     "branch": {
       "$ref": "#/$defs/BranchBlock"
     },
@@ -4628,6 +4915,9 @@
     },
     "build": {
       "$ref": "#/$defs/BuildBlock"
+    },
+    "burn_watch": {
+      "$ref": "#/$defs/BurnWatchBlock"
     },
     "ci": {
       "$ref": "#/$defs/CiBlock"
@@ -4660,6 +4950,12 @@
     "experimental": {
       "$ref": "#/$defs/ExperimentalBlock"
     },
+    "fleet": {
+      "$ref": "#/$defs/FleetBlock"
+    },
+    "friction": {
+      "$ref": "#/$defs/FrictionBlock"
+    },
     "github": {
       "$ref": "#/$defs/GithubBlock"
     },
@@ -4690,6 +4986,9 @@
       },
       "title": "Loops",
       "type": "object"
+    },
+    "mail": {
+      "$ref": "#/$defs/MailBlock"
     },
     "main_repair": {
       "$ref": "#/$defs/MainRepairBlock"
@@ -4746,8 +5045,14 @@
     "provider_cap": {
       "$ref": "#/$defs/ProviderCapBlock"
     },
+    "providers": {
+      "$ref": "#/$defs/ProvidersBlock"
+    },
     "questions": {
       "$ref": "#/$defs/QuestionsBlock"
+    },
+    "reclaim": {
+      "$ref": "#/$defs/ReclaimBlock"
     },
     "recovery": {
       "$ref": "#/$defs/RecoveryBlock"

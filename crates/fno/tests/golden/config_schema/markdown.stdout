@@ -31,6 +31,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `paths.observer_reports_dir` | str (optional) | _(none)_ | never | Digests the observer harness writes, one dir per skill owner. Defaults into the vault when enabled, else the state dir. |
 | `paths.operator_lane` | str (optional) | _(none)_ | never | The operator's priorities file, one per person, pinned global like the ledger. |
 | `paths.spaces_dir` | str (optional) | _(none)_ | never | The per-repo spaces root: graph, claims and worktrees live under it. Move it when the default disk runs short. |
+| `paths.docs_web_dir` | str (optional) | _(none)_ | never | The fno-web checkout the docs gate runs in. Unset, the gate looks for a sibling `fno-web` beside the repo root. |
 | `obsidian.enabled` | bool | `false` | always | Whether this project uses an Obsidian vault for plans/docs. |
 | `obsidian.vault` | str (optional) | _(none)_ | always | Path to your Obsidian vault folder (~ expands). While Obsidian is on, defaults that name the vault resolve under it. |
 | `project.id` | str (optional) | _(none)_ | advanced | Project identifier. |
@@ -199,6 +200,18 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `agents.max_fleet_cpu_share` | float | `0.5` | advanced | Share of CPU capacity the fleet may hold, checked on EVERY spawn (default 0.5). An attribution gap widens the share to an interval bounded above by the whole machine's measured CPU: over by its own attributed work the gate holds and re-samples; the ceiling inside the interval refuses and names both bounds plus the gap; above the interval the gate admits and says the reading was an upper bound. Leave 0.5 unless the machine is dedicated, then 0.6. |
 | `agents.worker_qos` | str | `utility` | advanced | Worker CPU/IO priority: utility (background QoS, default) or off. |
 | `agents.footprint_sustained_cpu_cores` | float (optional) | _(none)_ | advanced | Absolute override for the doctor footprint sustained-CPU threshold, in cores. Unset, the threshold derives from measured CPU capacity (a fraction per core) instead of an absolute constant that asked a 12-core machine's fleet to idle at 8%. |
+| `agents.reserve_apps` | list[str] | `["OBS=stream", "Final Cut Pro", "Premiere Pro", "DaVinci Resolve"]` | never | Apps whose running presence arms a fleet reserve hold. `Name=stream` arms the stream preset (spawns and tests held); any other entry arms edit (tests held). Setting the list replaces the built-in four. |
+| `agents.reserve_auto` | bool | `true` | never | While true, the daemon arms the reserve hold when a listed app runs and lifts it when the app exits. |
+| `agents.capacity.cut_fleet_share` | float | `0.75` | never | Fleet CPU share above which a breach counts toward cutting the learned worker cap. |
+| `agents.capacity.cut_hold_seconds` | int | `600` | never | Seconds a breach must hold before the learned cap is cut. |
+| `agents.capacity.cut_fraction` | float | `0.25` | never | Each cut multiplies the effective cap by 1 - fraction. Must lie between 0 and 1 exclusive. |
+| `agents.capacity.raise_fleet_share` | float | `0.35` | never | Fleet CPU share below which the machine counts as calm. |
+| `agents.capacity.raise_hold_seconds` | int | `900` | never | Seconds of calm required before the learned cap decays one step back up. |
+| `agents.capacity.floor` | int | `1` | never | The learned cap never drops below this. |
+| `agents.consult.lanes` | list[str] | `[]` | never | Lane names a worker may consult through `fno agent loop consult`. Empty turns the consult line off. |
+| `agents.consult.max_calls` | int | `2` | never | Cap on consult calls one session may make (0 disables). |
+| `agents.consult.context_bytes` | int | `400000` | never | Bytes of the session transcript tail sent with a consult question. |
+| `agents.remote.pull_interval_secs` | int | `15` | never | Seconds between remote-store pulls by the daemon's mail arm. Read from the global config only. A value of 0 or below keeps the default. |
 | `process_admission.max_processes` | int | `400` | advanced | Maximum fno-attributed OS processes admitted by the native pre-spawn gate; counts processes, not agents or panes (default 400). |
 | `dispatch.harness` | str | `` | advanced | DEPRECATED: the stage table (config.agents.profiles.<command>.provider) is the home for the harness axis; this key reads as the fallback rung beneath it for one release. Migrate with `fno config set agents.profiles.target.provider <harness>`. Formerly the configured harness for autonomous dispatch. |
 | `dispatch.as` | str | `` | advanced | Default dispatch lane, the `fno agent spawn --as` word (thread\|headless\|pane). Formerly `dispatch.substrate`; the first config load renames it in a TOML file. Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven). |
@@ -304,6 +317,9 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `resource_meter.refresh_seconds` | int | `5` | advanced | How often the status-row meter re-samples the machine (seconds). |
 | `resource_meter.thresholds.cpu_busy_fraction` | float | `0.9` | never | Whole-machine CPU busy fraction the meter flags as hot. |
 | `resource_meter.thresholds.swap_used_gb` | float | `1.0` | never | Swap in use (GB) above which the meter flags memory pressure. |
+| `resource_meter.thresholds.runaway_load_per_core` | float | `4.0` | never | One-minute load average per core above which the machine-watch arm counts a runaway. |
+| `resource_meter.thresholds.runaway_load_hold_seconds` | int | `600` | never | Seconds the load must stay above runaway_load_per_core before machine-watch acts. |
+| `resource_meter.thresholds.hot_escalation_seconds` | int | `1800` | never | Seconds the machine must stay hot before machine-watch escalates. |
 | `resource_meter.notifications.surfaces` | list[str] | `["terminal"]` | never | Meter notification surfaces (terminal/discord/webhook/log_only). |
 | `resource_meter.notifications.discord_channel` | str (optional) | _(none)_ | never | Discord channel for meter notifications. |
 | `resource_meter.notifications.webhook_url` | str (optional) | _(none)_ | never | Webhook URL for meter notifications. |
@@ -419,4 +435,20 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `buddy.model_line_cooldown_s` | int | `10` | never | Fewest seconds between buddy model lines fired by tool-result reactions: at most one per cooldown. Canned lines cost no model call and do not wait (default 10). |
 | `buddy.model` | str | `haiku` | never | The model alias every buddy line asks for through the session's API client (default haiku). |
 | `buddy.fleet_interval_s` | int | `300` | never | Seconds between fleet reads; one read serves every session on the machine (default 300). |
+| `bounds.merge_gh_read_secs` | int | `30` | never | Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it. |
+| `burn_watch.enabled` | bool | `true` | never | Run the daemon's burn-watch sweep (idle workers that still spend). |
+| `burn_watch.idle_threshold_s` | int | `7200` | never | Seconds of idleness after which a spending worker is flagged. |
+| `burn_watch.spend_threshold_usd` | float | `0.01` | never | Spend that makes an idle worker count as burning. |
+| `burn_watch.escalate_red_rounds` | int | `3` | never | Red CI rounds on one PR before burn-watch escalates (0 turns the counter off). |
+| `burn_watch.escalate_conflict_merges` | int | `2` | never | Conflict merges on one PR before burn-watch escalates (0 turns the counter off). |
+| `burn_watch.escalate_diff_lines` | int | `2500` | never | Diff size in lines before burn-watch escalates (0 turns the counter off). |
+| `burn_watch.escalate_hours` | int | `24` | never | Hours a node may run before burn-watch escalates (0 turns the counter off). |
+| `burn_watch.escalate_slot_wait_minutes` | int | `60` | never | Minutes a worker may wait on a merge slot before burn-watch escalates (0 turns the counter off). |
+| `burn_watch.first_edit_minutes` | int | `20` | never | Minutes a worker may run before its first edit before burn-watch flags it (0 turns the counter off). |
+| `fleet.owner` | str (optional) | _(none)_ | never | The person's display name, as a nonblank token. A display name, never proof: the law door's wide-scope gate reads the certificate. Read from the global config only. |
+| `friction.refusal_fold.file_nodes` | bool | `true` | never | While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing. |
+| `mail.hold.answer_minutes` | int | `10` | never | Minutes a mail hold waits for an answer before it backstops. $FNO_AGENT_ANSWER_MINUTES wins. Clamped to the hold ceiling. |
+| `mail.hold.max_minutes` | int | `480` | never | Longest a mail hold may last, in minutes. Capped at one week. |
+| `providers.active` | str (optional) | _(none)_ | never | The provider the autonomous route falls back to when a node names none. |
+| `reclaim.backups_retention_days` | int | `14` | never | Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins. |
 
