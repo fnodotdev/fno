@@ -24,7 +24,7 @@ Output goes to `cli/benchmarks/fno_in_target_results.json`. The script also prin
 
 ### Requirements
 
-- The event store must hold at least three completed target runs. Each needs the `do` phase and a duration over 3 minutes. Without this, the harness exits with a `<help reason="insufficient-sample-data">` marker.
+- The repo root must contain a populated `.fno/ledger.json` with at least three completed target sessions that have the `do` phase and duration > 3 minutes. Without this, the harness exits with a `<help reason="insufficient-sample-data">` marker.
 - The `fno` binary must be on `PATH`. If `fno --version` fails before running the harness, recover by running `fno update`.
 
 ### What gets measured
