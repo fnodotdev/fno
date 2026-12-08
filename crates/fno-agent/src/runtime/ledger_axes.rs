@@ -145,7 +145,7 @@ fn run_locked(
         // An undeclared test process never writes the operator's store.
         let hermetic = !cfg!(test) || crate::paths::test_root_declared();
         if let Some(row) = touched
-            .and_then(|i| doc["entries"].get(i))
+            .and_then(|i| doc.get("entries").and_then(|e| e.get(i)))
             .filter(|_| hermetic)
         {
             let cwd = std::env::current_dir().unwrap_or_default();

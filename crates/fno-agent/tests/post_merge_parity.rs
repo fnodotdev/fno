@@ -67,22 +67,25 @@ fn seed_runs_payload(case_dir: &std::path::Path) -> String {
         serde_json::from_str(&fs::read_to_string(case_dir.join("case.json")).expect("case.json"))
             .expect("case.json parses");
     let journal = case_dir.join("events.jsonl");
-    match case["ledger_kind"].as_str() {
+    match case.get("ledger_kind").and_then(Value::as_str) {
         Some("corrupt") => {
             let bytes = fs::read(case_dir.join("ledger.json")).expect("corrupt fixture");
             fs::write(fno_agent::event_store::store_path(&journal), bytes).expect("corrupt store");
         }
         Some(_) => {}
         None => {
-            for (index, row) in case["ledger"]
-                .as_array()
+            for (index, row) in case
+                .get("ledger")
+                .and_then(Value::as_array)
                 .expect("ledger rows")
                 .iter()
                 .enumerate()
             {
                 let mut run = row.clone();
-                if run.get("fno_id").is_none() && run.get("session_id").is_none() {
-                    run["fno_id"] = Value::from(format!("case-run-{index}"));
+                if let Some(obj) = run.as_object_mut() {
+                    if !obj.contains_key("fno_id") && !obj.contains_key("session_id") {
+                        obj.insert("fno_id".into(), Value::from(format!("case-run-{index}")));
+                    }
                 }
                 let line = serde_json::json!({
                     "ts": "2026-01-01T00:00:00Z",
@@ -98,8 +101,8 @@ fn seed_runs_payload(case_dir: &std::path::Path) -> String {
     }
     serde_json::json!({
         "runs_journal": journal.to_string_lossy(),
-        "pr": case["pr"],
-        "repo_slug": case["slug"],
+        "pr": case.get("pr"),
+        "repo_slug": case.get("slug"),
     })
     .to_string()
 }
