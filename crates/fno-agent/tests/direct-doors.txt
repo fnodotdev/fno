@@ -1,7 +1,3 @@
-152:    run_gh_and_front_doors(&args);
-190:fn run_gh_and_front_doors(args: &[String]) {
-265:fn run_transport_doors(args: &[String]) {
-366:fn run_evals_and_watch_doors(args: &[String]) {
 active-backlog-receipt
 adopt
 announce
