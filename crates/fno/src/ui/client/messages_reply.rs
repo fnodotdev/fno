@@ -26,7 +26,6 @@ pub(super) struct ReplyState {
     message: String,
     sender: Endpoint,
     receiver: Endpoint,
-    summary: String,
     mode: Mode,
     esc: Vec<u8>,
 }
@@ -52,32 +51,28 @@ fn choice_popup(receiver: &str, sender: &str) -> Popup {
     };
     Popup::new(
         vec![
-            PopupRow::Header("reply from".into()),
+            PopupRow::Header("comment as".into()),
             PopupRow::Rule,
             entry(receiver),
             entry(sender),
         ],
         Anchor::Center,
     )
-    .title("reply to message")
+    .title("comment on message")
     .footer("↑↓ choose · enter · esc cancel")
 }
 
 fn compose_popup(body: &str) -> Popup {
     Popup::new(
-        vec![
-            PopupRow::Header("reply".into()),
-            PopupRow::Rule,
-            PopupRow::Input {
-                label: "text".into(),
-                text: body.into(),
-                cursor: body.chars().count(),
-                placeholder: "type a reply".into(),
-            },
-        ],
+        vec![PopupRow::Input {
+            label: "text".into(),
+            text: body.into(),
+            cursor: body.chars().count(),
+            placeholder: "write a comment".into(),
+        }],
         Anchor::Center,
     )
-    .title("mux reply composer")
+    .title("comment")
     .footer("enter send · esc cancel")
 }
 
@@ -114,7 +109,6 @@ pub(super) fn open(view: &mut View, row: Value) {
     if let Some(board) = view.messages_board.as_mut() {
         board.reply = Some(ReplyState {
             message,
-            summary: text(&row, "summary").to_string(),
             mode: Mode::Choose(choice_popup(&receiver.name, &sender.name)),
             sender,
             receiver,
@@ -197,15 +191,11 @@ fn start_compose(state: &mut ReplyState, sender: bool) {
     } else {
         state.receiver.clone()
     };
-    let seed = format!(
-        "re {}/{}: \"{}\" ",
-        state.sender.name, state.message, state.summary
-    );
-    let body: String = seed.chars().take(MAX_MAIL_TEXT).collect();
+    // The comment threads under its parent by id, so the field starts empty.
     state.mode = Mode::Compose {
-        popup: compose_popup(&body),
+        popup: compose_popup(""),
         target,
-        body,
+        body: String::new(),
         esc: Vec::new(),
     };
 }
@@ -261,7 +251,10 @@ pub(super) async fn keys(
                         let request_id = view.next_reply_request_id;
                         view.next_reply_request_id =
                             view.next_reply_request_id.wrapping_add(1).max(1);
-                        let mut input = body.as_bytes().to_vec();
+                        // The agent reads which message this answers; the
+                        // field the user typed in stays clean.
+                        let mut input = format!("re {}: ", state.message).into_bytes();
+                        input.extend_from_slice(body.as_bytes());
                         input.push(b'\r');
                         // A bus reply is a delivery claim; journal only after
                         // the server acknowledges this exact pane write.
