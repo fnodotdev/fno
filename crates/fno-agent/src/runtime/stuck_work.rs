@@ -507,63 +507,39 @@ pub fn status_value(cwd: &Path) -> Value {
     }
 }
 
+/// The `fno agent status` stuck-work object, read once into typed fields.
+#[derive(serde::Deserialize, Default)]
+struct StuckStatus {
+    error: Option<String>,
+    #[serde(default)]
+    hung_commands: Vec<String>,
+    #[serde(default)]
+    dead_holders: Vec<String>,
+    #[serde(default)]
+    dead_sinks: Vec<String>,
+    #[serde(default)]
+    waiting_on_key: Vec<String>,
+}
+
 /// The `stuck work:` block the human status prints: nothing when the read is
 /// clean, one line per finding, the reason when the read failed.
 pub fn render_lines(value: &Value) -> Vec<String> {
-    if let Some(err) = value.get("error").and_then(Value::as_str) {
+    let status: StuckStatus = serde_json::from_value(value.clone()).unwrap_or_default();
+    if let Some(err) = status.error {
         return vec![format!("stuck work: unreadable ({err})")];
     }
-    let hung = value
-        .get("hung_commands")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let holders = value
-        .get("dead_holders")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let sinks = value
-        .get("dead_sinks")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let waiting: Vec<String> = value
-        .get("waiting_on_key")
-        .and_then(Value::as_array)
+    let stuck: Vec<String> = status
+        .hung_commands
         .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_string))
+        .chain(status.dead_holders)
+        .chain(status.dead_sinks)
         .collect();
-    if hung + holders + sinks == 0 {
-        return waiting;
+    if stuck.is_empty() {
+        return status.waiting_on_key;
     }
     let mut lines = vec!["stuck work:".to_string()];
-    for item in value
-        .get("hung_commands")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .chain(
-            value
-                .get("dead_holders")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten(),
-        )
-        .chain(
-            value
-                .get("dead_sinks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten(),
-        )
-    {
-        if let Some(text) = item.as_str() {
-            lines.push(format!("  {text}"));
-        }
-    }
-    lines.extend(waiting);
+    lines.extend(stuck.into_iter().map(|text| format!("  {text}")));
+    lines.extend(status.waiting_on_key);
     lines
 }
 
