@@ -20,9 +20,8 @@ const HEADINGS: &[&str] = &["ranked gaps", "recommendations", "next steps"];
 /// went on to blueprint, execute or ship closes on its PR, and its plan's
 /// "Next steps" list is not a study's recommendations.
 fn is_study_node(node: &Value) -> bool {
-    let phases: Vec<&str> = node
-        .get("sessions")
-        .and_then(Value::as_array)
+    let phases: Vec<&str> = node["sessions"]
+        .as_array()
         .map(|s| s.iter().filter_map(|x| text_at(x, "phase")).collect())
         .unwrap_or_default();
     phases.contains(&"think") && phases.iter().all(|p| *p == "think" || *p == "review")
