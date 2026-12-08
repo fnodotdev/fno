@@ -39,8 +39,11 @@ fn a_frame_from_outside_fno_is_not_spooled() {
         !is_foreign_frame(&frame, true, &home),
         "a launch record is fleet work"
     );
-    let mut worker = frame.clone();
-    worker["agent_self"] = json!("w1");
+    let worker = json!({
+        "harness": "claude",
+        "agent_self": "w1",
+        "payload": {"session_id": "sess-foreign"},
+    });
     assert!(
         !is_foreign_frame(&worker, false, &home),
         "a spawned worker keeps its spool"
