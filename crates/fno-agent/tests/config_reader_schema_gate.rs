@@ -2,8 +2,9 @@
 //! `crates/fno/config_schema.json`.
 //!
 //! `config_lookup`, `config_lookup_global`, `config_string` and `config_bool`
-//! read raw TOML with no schema check when given a `&["a", "b"]` key array, and the readers' own tests write temp TOML directly, so none of them
-//! ever ran `fno config set`. A key the schema lacks reads fine in a test and
+//! read raw TOML with no schema check when given a `&["a", "b"]` key array.
+//! The readers' own tests write temp TOML directly, so none of them ever ran
+//! `fno config set`. A key the schema lacks reads fine in a test and
 //! is refused (or warned as unknown) in the real CLI. This gate scans the
 //! crate sources for literal key paths and fails when one has no leaf.
 //!
@@ -35,15 +36,16 @@ fn schema_leaves(root: &Path) -> Vec<Leaf> {
     let raw = std::fs::read_to_string(root.join("crates/fno/config_schema.json"))
         .expect("config_schema.json reads");
     let doc: serde_json::Value = serde_json::from_str(&raw).expect("config_schema.json parses");
-    doc["leaves"]
-        .as_array()
+    doc.get("leaves")
+        .and_then(serde_json::Value::as_array)
         .expect("schema carries a leaves array")
         .iter()
         .map(|leaf| {
-            let ty = leaf["type"].as_str().unwrap_or("");
+            let ty = leaf.get("type").and_then(|t| t.as_str()).unwrap_or("");
             Leaf {
-                path: leaf["path"]
-                    .as_str()
+                path: leaf
+                    .get("path")
+                    .and_then(|p| p.as_str())
                     .expect("leaf has a path")
                     .split('.')
                     .map(str::to_string)
@@ -56,11 +58,7 @@ fn schema_leaves(root: &Path) -> Vec<Leaf> {
 
 fn covered(leaves: &[Leaf], path: &[String]) -> bool {
     leaves.iter().any(|leaf| {
-        let shared = leaf.path.len().min(path.len());
-        let agree = leaf.path[..shared]
-            .iter()
-            .zip(&path[..shared])
-            .all(|(a, b)| a == b || b == "*");
+        let agree = leaf.path.iter().zip(path).all(|(a, b)| a == b || b == "*");
         agree && (path.len() <= leaf.path.len() || leaf.is_dict)
     })
 }
