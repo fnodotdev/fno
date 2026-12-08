@@ -1886,8 +1886,8 @@ pub(crate) fn run_with_release(
             }
         }
     }
-    // One ledger parse per sweep: every receipt's enrichment reads these rows.
-    let ledger = ledger_rows(&default_ledger_path());
+    // One run-row read per sweep: every receipt's enrichment reads these rows.
+    let ledger = sweep_run_rows();
     let mut receipts: std::collections::BTreeMap<String, ReapReceipt> =
         std::collections::BTreeMap::new();
     // Keyed by row name -> the `created_at` we evaluated. Applied under the
@@ -4046,36 +4046,21 @@ fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>>
         .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
-/// The global ledger's rows, parsed ONCE per sweep. Best-effort: a missing or
-/// unreadable ledger answers None and every receipt stands on its row's own
-/// fields.
-pub(crate) fn ledger_rows(ledger_path: &std::path::Path) -> Option<Vec<Value>> {
-    let content = std::fs::read_to_string(ledger_path).ok()?;
-    let data: Value = serde_json::from_str(&content).ok()?;
-    match data.get("entries").unwrap_or(&data) {
-        Value::Array(rows) => Some(rows.to_vec()),
-        _ => None,
-    }
+/// The machine journal's run rows, read ONCE per sweep. Best-effort: no
+/// store or an unreadable one answers None and every receipt stands on its
+/// row's own fields. Tests inject their own rows when building receipts.
+pub(crate) fn sweep_run_rows() -> Option<Vec<Value>> {
+    let journal = crate::decision_index::default_state_path("").join("events.jsonl");
+    crate::event_store::runs::query_runs(&journal, &Default::default()).ok()
 }
 
-/// The ledger row naming `session_id` in its `sessions`, if any.
+/// The run row naming `session_id` in its `sessions`, if any.
 pub(crate) fn ledger_entry_in<'a>(rows: &'a [Value], session_id: &str) -> Option<&'a Value> {
     rows.iter().find(|r| {
         r.get("sessions")
             .and_then(Value::as_array)
             .is_some_and(|sessions| sessions.iter().any(|s| s.as_str() == Some(session_id)))
     })
-}
-
-/// The ledger's default global path: the shared default-state resolution
-/// (`$FNO_HOME`, else `$HOME/.fno`) read through the layout row. Tests
-/// inject their own by building receipts with an explicit `ledger` value
-/// instead.
-pub(crate) fn default_ledger_path() -> std::path::PathBuf {
-    crate::state_layout::place(
-        &crate::decision_index::default_state_path(""),
-        "ledger.json",
-    )
 }
 
 #[cfg(test)]

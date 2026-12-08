@@ -45,13 +45,18 @@
     "paths": [
       {
         "path": "<CASE>/state/events.jsonl",
-        "status": "malformed",
-        "malformed_lines": 1
+        "status": "ok",
+        "malformed_lines": 0
       },
       {
         "path": "<CASE>/state/events.jsonl.ephemeral",
         "status": "missing",
         "malformed_lines": 0
+      },
+      {
+        "path": "<CASE>/state/agents/events.jsonl.ephemeral",
+        "status": "malformed",
+        "malformed_lines": 1
       }
     ]
   },

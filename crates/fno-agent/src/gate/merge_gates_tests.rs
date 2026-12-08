@@ -149,7 +149,7 @@ fn a_decline_after_the_approved_commit_voids_the_carry() {
     assert!(board_decline_text(&board("Ship as painted"), 9).is_none());
 }
 
-/// The specimen behind the scoping rule: the ledger is global and fnh
+/// The specimen behind the scoping rule: the run store is global and fnh
 /// PR 70 exists, so a fno-web checkout asking about its own PR 70 saw
 /// fnh's plan answer and the fidelity gate refused the wrong PR. A row
 /// whose pr_url names another repo never answers; a slug-matching row or
@@ -230,16 +230,13 @@ fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
         assert!(status.success(), "git {args:?} failed");
     }
 
-    let ledger_path = crate::paths_cli::ledger_json(repo.path());
-    std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
-    let write_ledger = |entries: serde_json::Value| {
-        std::fs::write(
-            &ledger_path,
-            serde_json::to_string(&json!({ "entries": entries })).unwrap(),
-        )
-        .unwrap();
+    // The store keeps each run's newest row, so the checkout's own run
+    // (one session id) is re-recorded per case instead of rewritten.
+    let record = |cwd: &Path, run: serde_json::Value| {
+        crate::loopcheck::seed_run_rows(&crate::paths_cli::global_events_json(cwd), &[run]);
     };
     let fnh_row = json!({
+        "session_id": "fnh-run",
         "pr_number": 70,
         "pr_url": "https://github.com/fnodotdev/fnh/pull/70",
         "plan_path": "/fnh/plan.md",
@@ -247,47 +244,43 @@ fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
 
     // The specimen: only the other repo's row exists. It names another
     // repo, so it never answers and the gate stays silent.
-    write_ledger(json!([fnh_row]));
-    assert_eq!(ledger_plan_path(repo.path(), 70), None);
+    record(repo.path(), fnh_row.clone());
+    assert_eq!(run_plan_path(repo.path(), 70), None);
 
     // An unresolvable origin cannot prove any pr_url is ours, so a row
     // that carries one stays silent there too.
     let bare = tempfile::tempdir().unwrap();
-    write_ledger(json!([fnh_row]));
-    assert_eq!(ledger_plan_path(bare.path(), 70), None);
+    record(bare.path(), fnh_row);
+    assert_eq!(run_plan_path(bare.path(), 70), None);
 
     // A row with no pr_url may answer: unmarked provenance keeps the old
     // first-match fail-open shape.
-    write_ledger(json!([
-        fnh_row,
-        json!({"pr_number": 70, "plan_path": "/web/plan.md"})
-    ]));
+    record(
+        repo.path(),
+        json!({"session_id": "web-run", "pr_number": 70, "plan_path": "/web/plan.md"}),
+    );
     assert_eq!(
-        ledger_plan_path(repo.path(), 70).as_deref(),
+        run_plan_path(repo.path(), 70).as_deref(),
         Some("/web/plan.md")
     );
 
     // The slug match outranks the rest, whatever order the rows hold.
-    write_ledger(json!([
-        fnh_row,
+    record(
+        repo.path(),
         json!({
+            "session_id": "web-run",
             "pr_number": 70,
             "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
             "plan_path": "/web/chosen.md",
         }),
-    ]));
+    );
     assert_eq!(
-        ledger_plan_path(repo.path(), 70).as_deref(),
+        run_plan_path(repo.path(), 70).as_deref(),
         Some("/web/chosen.md")
     );
 
     // A prefix-sibling repo's url contains this slug as a substring but
     // names a different path segment; it never reads as a match.
-    write_ledger(json!([json!({
-        "pr_number": 70,
-        "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-        "plan_path": "/web/plan.md",
-    })]));
     let sibling = tempfile::tempdir().unwrap();
     let status = std::process::Command::new("git")
         .args(["init", "-q"])
@@ -305,19 +298,16 @@ fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
         .status()
         .expect("git runs");
     assert!(status.success(), "git config failed");
-    let sibling_ledger = crate::paths_cli::ledger_json(sibling.path());
-    std::fs::create_dir_all(sibling_ledger.parent().unwrap()).unwrap();
-    std::fs::write(
-        &sibling_ledger,
-        serde_json::to_string(&json!({ "entries": [json!({
-                "pr_number": 70,
-                "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-                "plan_path": "/web/plan.md",
-            })] }))
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(ledger_plan_path(sibling.path(), 70), None);
+    record(
+        sibling.path(),
+        json!({
+            "session_id": "web-run",
+            "pr_number": 70,
+            "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
+            "plan_path": "/web/plan.md",
+        }),
+    );
+    assert_eq!(run_plan_path(sibling.path(), 70), None);
 }
 #[test]
 fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {

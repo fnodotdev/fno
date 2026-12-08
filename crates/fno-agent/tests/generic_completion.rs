@@ -87,8 +87,6 @@ fn run(env: &GenericEnv) -> Value {
         .arg(&env.global_events)
         .arg("--settings")
         .arg(env.cwd.join("missing-settings.toml"))
-        .arg("--ledger")
-        .arg(env.cwd.join("missing-ledger.json"))
         .arg("--gh-bin")
         .arg(env.cwd.join("missing-gh"))
         .arg("--git-bin")

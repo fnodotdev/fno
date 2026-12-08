@@ -188,14 +188,26 @@ enum Kind {
     UnknownFlag,
 }
 
-fn ledger_with(pid: &str) -> String {
-    format!("{{\"entries\": [{{\"session_id\": \"sess-a\", \"provider_id\": \"{pid}\"}}]}}")
+/// The journal the run rows are recorded against (`FNO_STATE_DIR` is the
+/// case's `state/`). Its fixture text is one run row per line, recorded as
+/// `run_recorded` envelopes instead of written.
+const RUNS: &str = "state/events.jsonl";
+
+fn runs_with(pid: &str) -> String {
+    format!("{{\"session_id\": \"sess-a\", \"provider_id\": \"{pid}\"}}")
 }
 
-fn ledger_two_rows() -> String {
-    "{\"entries\": [{\"session_id\": \"sess-a\", \"provider_id\": \"claude\"}, \
-     {\"session_id\": \"sess-a\", \"provider_id\": \"codex\"}]}"
-        .to_string()
+fn runs_two_rows() -> String {
+    format!("{}\n{}", runs_with("claude"), runs_with("codex"))
+}
+
+fn record_runs(journal: &Path, rows: &str) {
+    for run in rows.lines() {
+        let line = format!(
+            "{{\"ts\":\"2026-01-01T00:00:00Z\",\"type\":\"run_recorded\",\"source\":\"target\",\"data\":{{\"run\":{run}}}}}"
+        );
+        fno_agent::event_store::append_envelope(journal, &line, None).unwrap();
+    }
 }
 
 const STATE_FILE: &str = "---\nsession_id: sess-a\n---\n# state\n";
@@ -297,10 +309,10 @@ fn cases(now: f64) -> Vec<Case> {
         markers: &["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"],
         kind: assess(Some("M"), vec![], None, false),
     });
-    // Ledger identity.
+    // Run-row identity.
     v.push(Case {
         label: "ledger-kind-row-diverse",
-        files: vec![("state/ledger.json".into(), ledger_with("codex"))],
+        files: vec![(RUNS.into(), runs_with("codex"))],
         markers: &["CLAUDE_CODE_SESSION_ID"],
         kind: assess(Some("M"), vec![], Some("sess-a"), false),
     });
@@ -308,27 +320,27 @@ fn cases(now: f64) -> Vec<Case> {
         label: "ledger-account-id-row",
         files: vec![
             ("home/.fno/config.toml".into(), records_toml()),
-            ("state/ledger.json".into(), ledger_with("codex-main")),
+            (RUNS.into(), runs_with("codex-main")),
         ],
         markers: &["CLAUDE_CODE_SESSION_ID"],
         kind: assess(Some("M"), vec![], Some("sess-a"), false),
     });
     v.push(Case {
         label: "ledger-unmappable-row",
-        files: vec![("state/ledger.json".into(), ledger_with("ghost-account"))],
+        files: vec![(RUNS.into(), runs_with("ghost-account"))],
         markers: &["CLAUDE_CODE_SESSION_ID"],
         kind: assess(Some("M"), vec![], Some("sess-a"), false),
     });
     v.push(Case {
         label: "ledger-two-rows-latest-wins",
-        files: vec![("state/ledger.json".into(), ledger_two_rows())],
+        files: vec![(RUNS.into(), runs_two_rows())],
         markers: &["CLAUDE_CODE_SESSION_ID"],
         kind: assess(Some("M"), vec![], Some("sess-a"), false),
     });
     v.push(Case {
         label: "state-file-session",
         files: vec![
-            ("state/ledger.json".into(), ledger_with("codex")),
+            (RUNS.into(), runs_with("codex")),
             (".fno/target-state.md".into(), STATE_FILE.to_string()),
         ],
         markers: &["CLAUDE_CODE_SESSION_ID"],
@@ -337,18 +349,18 @@ fn cases(now: f64) -> Vec<Case> {
     v.push(Case {
         label: "state-file-other-session",
         files: vec![
-            ("state/ledger.json".into(), ledger_with("codex")),
+            (RUNS.into(), runs_with("codex")),
             (".fno/target-state.md".into(), STATE_FILE.to_string()),
         ],
         markers: &["CLAUDE_CODE_SESSION_ID"],
         kind: assess(Some("M"), vec![], Some("sess-b"), true),
     });
-    // Capacity with the switch on: global records + switch, a claude ledger
+    // Capacity with the switch on: global records + switch, a claude run
     // row fixes the implementer, the claude marker stands ambient.
     let cap_files = |config: String, runtime: String| -> Vec<(String, String)> {
         vec![
             ("home/.fno/config.toml".into(), config),
-            ("state/ledger.json".into(), ledger_with("claude")),
+            (RUNS.into(), runs_with("claude")),
             ("runtime-state.json".into(), runtime),
         ]
     };
@@ -416,7 +428,7 @@ fn cases(now: f64) -> Vec<Case> {
     });
     v.push(Case {
         label: "cap-switch-absent",
-        files: vec![("state/ledger.json".into(), ledger_with("claude"))],
+        files: vec![(RUNS.into(), runs_with("claude"))],
         markers: &["CLAUDE_CODE_SESSION_ID"],
         kind: assess(Some("M"), vec![], None, false),
     });
@@ -511,7 +523,11 @@ fn review_policy_golden_parity() {
         std::fs::create_dir_all(base.join("home")).unwrap();
         std::fs::create_dir_all(base.join("state")).unwrap();
         for (rel, content) in &test_case.files {
-            write_file(&base.join(rel), content);
+            if rel == RUNS {
+                record_runs(&base.join(rel), content);
+            } else {
+                write_file(&base.join(rel), content);
+            }
         }
         // Pin the case env exactly as the capture driver did: scrub, then
         // the pin set, then the case's own markers.

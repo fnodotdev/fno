@@ -89,7 +89,7 @@ fn file_is_executable(path: &Path) -> bool {
 /// The event journals one verification read consults, plus the discovery
 /// errors that make coverage uncertain: the global journal, the repo's
 /// space journal, and every delivery-root (and its salvage) journal the
-/// ledger names. Ports `_preflight.verification_event_paths`.
+/// run rows name. Ports `_preflight.verification_event_paths`.
 pub(crate) fn verification_event_paths(cwd: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let mut errors: Vec<String> = Vec::new();
     let repo = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
@@ -98,40 +98,26 @@ pub(crate) fn verification_event_paths(cwd: &Path) -> (Vec<PathBuf>, Vec<String>
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
         .unwrap_or_else(|| repo.clone());
-    let mut paths = vec![
-        crate::paths_cli::global_events_json(&repo),
-        crate::paths::events_path(&root),
-    ];
-    let ledger = crate::paths_cli::ledger_json(&repo);
-    let Ok(text) = std::fs::read_to_string(&ledger) else {
-        // FileNotFoundError: pass, exactly like the Python leg.
-        return (paths, errors);
-    };
-    match delivery_journals_from_ledger(&text) {
+    let global = crate::paths_cli::global_events_json(&repo);
+    // A missing store is no run rows: nothing more to scan.
+    let rows = crate::loopcheck::run_rows(&global);
+    let mut paths = vec![global, crate::paths::events_path(&root)];
+    match delivery_journals_from_runs(&rows) {
         Ok(extra) => paths.extend(extra),
         Err(e) => errors.push(format!("delivery journal discovery failed: {e}")),
     }
     (paths, errors)
 }
 
-/// The delivery-root and salvage journals the ledger names. A row carries
+/// The delivery-root and salvage journals the run rows name. A row carries
 /// `root_path` (its space journal joins the scan) and
 /// `canonical_root_path` (each salvage checkout's journal joins). Malformed
 /// structure refuses loudly: uncertain coverage must say so.
-fn delivery_journals_from_ledger(text: &str) -> Result<Vec<PathBuf>, String> {
-    let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let rows: Vec<Value> = match &raw {
-        Value::Array(items) => items.clone(),
-        Value::Object(map) => match map.get("entries") {
-            Some(Value::Array(items)) => items.clone(),
-            _ => return Err("ledger must be a list or an object with an entries list".into()),
-        },
-        _ => return Err("ledger must be a list or an object with an entries list".into()),
-    };
+fn delivery_journals_from_runs(rows: &[Value]) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
-    for row in &rows {
+    for row in rows {
         let Some(map) = row.as_object() else {
-            return Err("ledger entries must be objects".into());
+            return Err("run rows must be objects".into());
         };
         for field in ["root_path", "canonical_root_path"] {
             if let Some(value) = map.get(field) {
@@ -144,7 +130,9 @@ fn delivery_journals_from_ledger(text: &str) -> Result<Vec<PathBuf>, String> {
                 }
                 let s = value.as_str().map(str::trim).unwrap_or("");
                 if s.is_empty() {
-                    return Err(format!("ledger {field} must be a non-empty string or null"));
+                    return Err(format!(
+                        "run row {field} must be a non-empty string or null"
+                    ));
                 }
             }
         }

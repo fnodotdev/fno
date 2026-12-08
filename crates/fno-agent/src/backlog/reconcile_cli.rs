@@ -37,7 +37,7 @@ use super::supersession::{
 use crate::backlog::pr_link::{repo_slug_from_url, resolve_current_repo_slug};
 use crate::backlog::workflows::{
     apply_completion_fields, cascade_close_parents, live_child_ids, reopen_outranks_merge,
-    reparent_live_children, rollup_from_ledger, stamp_and_graduate_plan, text_at,
+    reparent_live_children, rollup_from_runs, stamp_and_graduate_plan, text_at,
 };
 use crate::backlog_ready::node_is_open;
 use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
@@ -1540,7 +1540,7 @@ fn close_leg(
     if !any_work {
         return None;
     }
-    // Ledger rollup, precomputed outside the lock (ledger I/O must not
+    // Run-row rollup, precomputed outside the lock (store I/O must not
     // block other graph mutations). Reconcile is the MAINSTREAM close: a
     // session lands its PR open, `done` exits 5 awaiting merge, and
     // reconcile closes it at the merge - so without the rollup here,
@@ -1551,7 +1551,7 @@ fn close_leg(
             entries
                 .iter()
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(record.node_id.as_str()))
-                .map(|node| (record.node_id.clone(), rollup_from_ledger(node)))
+                .map(|node| (record.node_id.clone(), rollup_from_runs(node)))
         })
         .collect();
     let result: std::cell::RefCell<CloseResult> = std::cell::RefCell::new(CloseResult {

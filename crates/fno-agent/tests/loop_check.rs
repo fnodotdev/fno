@@ -722,12 +722,14 @@ fn ac3_hp_budget_flat_key_trips_cost() {
     let settings_path = cwd.join(".fno/config.toml");
     fs::write(&settings_path, "budget_cap = 0.01\n").unwrap();
 
-    let ledger_path = cwd.join(".fno/ledger.json");
-    std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
-    let ledger = serde_json::json!({"entries": [
-        {"session_id": "sess-budget", "cost_usd": 0.05, "tokens": 1000}
-    ]});
-    fs::write(&ledger_path, serde_json::to_string(&ledger).unwrap()).unwrap();
+    let global_events = cwd.join(".fno/global-events.jsonl");
+    let run = serde_json::json!({
+        "ts": "2026-01-01T00:00:00Z",
+        "type": "run_recorded",
+        "source": "target",
+        "data": {"run": {"session_id": "sess-budget", "cost_usd": 0.05, "tokens": 1000}}
+    });
+    fno_agent::event_store::append_envelope(&global_events, &run.to_string(), None).unwrap();
 
     let mock = MockBins::green();
 
@@ -743,8 +745,8 @@ fn ac3_hp_budget_flat_key_trips_cost() {
         "2026-06-05T00:30:00Z",
         "--settings",
         settings_path.to_str().unwrap(),
-        "--ledger",
-        ledger_path.to_str().unwrap(),
+        "--global-events",
+        global_events.to_str().unwrap(),
         &format!("--gh-bin={}", mock.gh.display()),
         &format!("--git-bin={}", mock.git.display()),
     ]);
