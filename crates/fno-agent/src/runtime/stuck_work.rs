@@ -307,7 +307,11 @@ fn ps_rows() -> Result<Vec<PsRow>, String> {
         let Some(age) = crate::gc::parse_etime(etime) else {
             continue;
         };
-        rows.push((pid, age, stat_waits_on_key(stat), args.to_string()));
+        // A declared --timeout marks a bounded batch command, never a view
+        // that waits for a person, so it stays on the age rule.
+        let on_key =
+            stat_waits_on_key(stat) && !args.split_whitespace().any(|a| a.starts_with("--timeout"));
+        rows.push((pid, age, on_key, args.to_string()));
     }
     Ok(rows)
 }
