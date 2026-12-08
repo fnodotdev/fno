@@ -27,7 +27,7 @@ budget caps (`cost_cap_usd`) tripped sessions at ~13% of their real budget.
 |---|---|
 | `crates/fno-agent/src/spawn/model_price.rs` | **Single pricing source of truth.** Reads the `<state>/cache/models-dev.json` catalog `fno` fetches daily (`crates/fno/src/config/model_catalog.rs`); `PriceBook::rates` + `cost()` + the running fold. No fallback tier: a nonzero token kind with no rate is unpriced. |
 | `fno agent internal session context-run --model-price` | The price leg's CLI door: tokens in, four-decimal dollars out; `unpriced` + exit 3 on a miss. |
-| `cli/src/fno/cost/_session_cost.py` | Transcript parser + ledger writer. Dedups usage by `(message.id, requestId)`; `calculate_cost` shells the price leg; unpriced sessions write `cost_usd: null` + `unpriced_model`. |
+| `crates/fno-agent/src/spawn/model_price.rs` | Session cost measurement (`measure_session_cost`). Unpriced sessions write `cost_usd: null` + `unpriced_model`. |
 | `fno doctor --cost-check` | Opt-in drift tripwire vs the reference cost tool. |
 
 ```
