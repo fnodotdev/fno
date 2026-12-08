@@ -16,6 +16,22 @@ const ROUTED: &str = "user_question_routed";
 const ANSWERED: &str = "user_question_answered";
 const SENDER: &str = "fno/questions";
 
+/// Why a route or answer wrote nothing: the store refused the write, or the
+/// input broke a rule the door states.
+#[derive(Debug)]
+pub(crate) enum RouteError {
+    Write(String),
+    Refused(String),
+}
+
+impl std::fmt::Display for RouteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RouteError::Write(m) | RouteError::Refused(m) => f.write_str(m),
+        }
+    }
+}
+
 /// Who the router chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Pick {
@@ -90,7 +106,7 @@ fn event(kind: &str, data: Value, ts: &str) -> Value {
 /// File, route and (when someone is chosen) wake. A routed question with no
 /// taker is answered on the spot, saying so.
 pub(crate) fn post(
-    sink: &mut dyn FnMut(&Value) -> Result<(), String>,
+    sink: &mut dyn FnMut(&Value) -> Result<(), RouteError>,
     wake: &mut dyn FnMut(&str, &str),
     qid: &str,
     question: &str,
@@ -98,7 +114,7 @@ pub(crate) fn post(
     asker: &str,
     c: &Candidates,
     ts: &str,
-) -> Result<Choice, String> {
+) -> Result<Choice, RouteError> {
     let choice = route(node, c);
     sink(&event(
         POSTED,
@@ -213,7 +229,7 @@ pub(crate) fn fold(rows: &[Value], qid: &str) -> Row {
 /// Write one answer back to its row. An answer carries a citation, or says it
 /// cannot answer; either way the question must exist and be unanswered.
 pub(crate) fn answer(
-    sink: &mut dyn FnMut(&Value) -> Result<(), String>,
+    sink: &mut dyn FnMut(&Value) -> Result<(), RouteError>,
     rows: &[Value],
     qid: &str,
     text: &str,
@@ -221,24 +237,30 @@ pub(crate) fn answer(
     cannot: bool,
     by: Option<&str>,
     ts: &str,
-) -> Result<(), String> {
+) -> Result<(), RouteError> {
     let row = fold(rows, qid);
     if row.question.is_none() {
-        return Err(format!("{qid} is not a posted user question"));
+        return Err(RouteError::Refused(format!(
+            "{qid} is not a posted user question"
+        )));
     }
     if row.answer.is_some() {
-        return Err(format!("{qid} is already answered"));
+        return Err(RouteError::Refused(format!("{qid} is already answered")));
     }
     if let Some(bad) = cites.iter().find(|c| !is_cite(c)) {
-        return Err(format!(
+        return Err(RouteError::Refused(format!(
             "citation {bad:?} is neither path:line nor a node id"
-        ));
+        )));
     }
     if cites.is_empty() && !cannot {
-        return Err("an answer cites file:line or a node id; or pass --cannot".into());
+        return Err(RouteError::Refused(
+            "an answer cites file:line or a node id; or pass --cannot".into(),
+        ));
     }
     if cannot && !cites.is_empty() {
-        return Err("--cannot and --cite exclude each other".into());
+        return Err(RouteError::Refused(
+            "--cannot and --cite exclude each other".into(),
+        ));
     }
     let answer = if cannot {
         format!("unanswerable: {text}")
@@ -351,11 +373,11 @@ pub fn run(args: &[String]) -> i32 {
     let home = crate::paths::AgentsHome::from_env();
     let journal = crate::paths::events_path(&cwd);
     let index = crate::provider_cap::questions_path(&home);
-    let mut sink = |row: &Value| -> Result<(), String> {
+    let mut sink = |row: &Value| -> Result<(), RouteError> {
         crate::event_store::append_envelope(&journal, &row.to_string(), None)
             .map(|_| ())
-            .map_err(|e| e.to_string())?;
-        crate::provider_cap::append_questions_row(&index, row)
+            .map_err(|e| RouteError::Write(e.to_string()))?;
+        crate::provider_cap::append_questions_row(&index, row).map_err(RouteError::Write)
     };
     let ts = chrono::Utc::now().to_rfc3339();
     if let Some(qid) = answer_qid {
@@ -420,7 +442,7 @@ mod tests {
     use super::*;
 
     fn file(rows: &mut Vec<Value>, woken: &mut Vec<String>, qid: &str, c: &Candidates) -> Pick {
-        let mut sink = |r: &Value| -> Result<(), String> {
+        let mut sink = |r: &Value| -> Result<(), RouteError> {
             rows.push(r.clone());
             Ok(())
         };
@@ -444,10 +466,10 @@ mod tests {
         qid: &str,
         cites: &[String],
         cannot: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), RouteError> {
         let mut out: Vec<Value> = Vec::new();
         let done = answer(
-            &mut |r: &Value| -> Result<(), String> {
+            &mut |r: &Value| -> Result<(), RouteError> {
                 out.push(r.clone());
                 Ok(())
             },
@@ -495,9 +517,11 @@ mod tests {
 
         assert!(reply(&mut rows, "q1", &[], false)
             .unwrap_err()
+            .to_string()
             .contains("cites"));
         assert!(reply(&mut rows, "q1", &["nope".into()], false)
             .unwrap_err()
+            .to_string()
             .contains("neither"));
         reply(
             &mut rows,
@@ -513,6 +537,7 @@ mod tests {
         assert_eq!(q1.citations, vec!["crates/a.rs:12", "x-a2c8"]);
         assert!(reply(&mut rows, "q1", &[], true)
             .unwrap_err()
+            .to_string()
             .contains("already answered"));
     }
 }
