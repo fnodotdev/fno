@@ -202,7 +202,7 @@ fn a_high_intake_node_admits_both_family_payloads() {
     let outcomes: Vec<_> = ["/fno:blueprint x-dddd", "/fno:target x-dddd"]
         .iter()
         .map(|seed| {
-            let argv: Vec<String> = ["spawn", "--node", "x-dddd", "--message", seed]
+            let argv: Vec<String> = ["spawn", "--node", "x-dddd", "--message", *seed]
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
