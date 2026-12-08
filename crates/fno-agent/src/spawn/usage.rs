@@ -103,6 +103,90 @@ shim forward-compat. stdout is one JSON decision; exit 0 = a decision
 (verdict allow or block), 2 = bad arguments.
 ";
 
+/// Machine doors fno invokes itself: they parse their own grammar and refused
+/// `--help`. The intercept in `main` answers before any door runs, so a help
+/// request never reaches one that would do real work on it. A door with a
+/// richer help of its own stays out of this list.
+pub const MACHINE_DOORS: &[&str] = &[
+    "backlog-orphan-plans",
+    "board",
+    "canonical-check",
+    "chats",
+    "claim",
+    "claude-birth-exec",
+    "codex-assign-project",
+    "context-run",
+    "day",
+    "delivery-evaluate",
+    "detect",
+    "do",
+    "docs",
+    "evals",
+    "evals-arm",
+    "evals-attempt",
+    "evals-trend",
+    "harness-roster",
+    "hook",
+    "lead-shape",
+    "lead-state",
+    "machine-mail-send",
+    "mail-backfill",
+    "mail-envelope",
+    "mail-hold",
+    "mail-inject",
+    "mail-notify-self",
+    "mail-receipt",
+    "mail-record",
+    "mail-remote",
+    "mail-threads",
+    "manifest-eval",
+    "manifest-for-session",
+    "name-mint",
+    "node-origin",
+    "node-route",
+    "notify-watch",
+    "org-remote",
+    "pane-rebind",
+    "pending-session-row",
+    "plugin-install",
+    "pr-heal",
+    "pr-park",
+    "pr-push",
+    "pr-rebase",
+    "pr-worktree",
+    "publish-review",
+    "question-clear",
+    "question-intake",
+    "reclaim",
+    "reentry-plan",
+    "registry-commit",
+    "release-notes",
+    "resume-argv",
+    "resume-receipt",
+    "review-start",
+    "roster-reap",
+    "scratch",
+    "spawn-remote",
+    "state",
+    "sync-canonical",
+    "term-shape",
+    "term-state",
+    "terminals",
+    "territory-verdict",
+    "test-delta",
+    "update-journal",
+    "user-hours",
+    "wave",
+    "worker-wake",
+];
+
+/// The help body for a machine door, or `None` when `command` is not one.
+pub fn machine_door_help(command: &str) -> Option<String> {
+    MACHINE_DOORS.contains(&command).then(|| {
+        format!("usage: fno-agent {command} [args]  # an internal machine door that fno invokes itself, not a public command; its argument grammar is its module's own")
+    })
+}
+
 /// The fuller help body for `command`, when one exists above. `None` falls
 /// through to the one-line `command_usage` entry.
 pub fn command_help(command: &str) -> Option<&'static str> {

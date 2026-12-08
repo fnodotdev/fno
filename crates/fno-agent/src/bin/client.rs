@@ -149,6 +149,14 @@ fn main() {
             .join("debug.log");
         fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
     }
+    if let Some(body) = args
+        .first()
+        .filter(|_| matches!(args.get(1).map(String::as_str), Some("--help" | "-h")))
+        .and_then(|command| fno_agent::usage::machine_door_help(command))
+    {
+        println!("{body}");
+        fno_agent::usage_events::exit_cli(0);
+    }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
     let rt = tokio::runtime::Builder::new_current_thread()
