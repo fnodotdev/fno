@@ -142,3 +142,29 @@ fn an_anonymous_refusal_writes_no_shared_hold() {
         "authed refusal opens the hold"
     );
 }
+
+#[test]
+fn resolve_real_gh_falls_back_to_the_moved_aside_pre_fno_copy() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let write_exec = |name: &str, body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write_exec("gh", &format!("#!/bin/sh\n{PROXY_EXEC_LINE}\n"));
+    write_exec("gh.pre-fno", "#!/bin/sh\necho real\n");
+    let _state = EnvGuard::set("FNO_STATE_DIR", tmp.path().join("state").as_os_str());
+    let _path = EnvGuard::set("PATH", bin.as_os_str());
+    let _real = EnvGuard::set("FNO_REAL_GH", std::ffi::OsStr::new(""));
+    let found = resolve_real_gh().unwrap().expect("pre-fno copy resolves");
+    assert!(found.ends_with("gh.pre-fno"), "{found}");
+    // A shim stored as the backup is never offered back.
+    write_exec("gh.pre-fno", &format!("#!/bin/sh\n{PROXY_EXEC_LINE}\n"));
+    assert_eq!(resolve_real_gh().unwrap(), None);
+}
