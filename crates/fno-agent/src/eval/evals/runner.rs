@@ -704,10 +704,11 @@ const SEALED_WORKER_ENV: [(&str, &str); 5] = [
 const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
 
 /// The worker's cwd is a throwaway tree, and any fno call it makes would mint
-/// a space for that path under the real spaces root. Pin the root to a dir
+/// a space for that path under the real spaces root. A grader's shell runs in
+/// the same tree, so it takes the same pin. Pin the root to a dir
 /// that dies when the returned guard drops, so the caller holds it for the
 /// life of the child.
-fn pin_spaces_root(cmd: &mut std::process::Command) -> Option<tempfile::TempDir> {
+pub(super) fn pin_spaces_root(cmd: &mut std::process::Command) -> Option<tempfile::TempDir> {
     let dir = tempfile::tempdir().ok()?;
     cmd.env(SPACES_PIN_ENV, dir.path());
     Some(dir)

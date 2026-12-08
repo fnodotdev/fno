@@ -62,7 +62,12 @@ fn all_contracts_in_one_declaration() {
 fn exit_grader_sees_the_shared_cargo_target_dir() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("target-env");
-    let cmd = format!(r#"printf %s "$CARGO_TARGET_DIR" > '{}'"#, out.display());
+    let spaces = dir.path().join("spaces-env");
+    let cmd = format!(
+        r#"printf %s "$CARGO_TARGET_DIR" > '{}'; printf %s "$FNO_SPACES_DIR" > '{}'"#,
+        out.display(),
+        spaces.display()
+    );
     let r = grade_exit(&exit_check(&cmd, 0), dir.path(), 30, None, None);
     assert!(r.passed, "{}", r.detail);
     let seen = std::fs::read_to_string(&out).unwrap();
@@ -70,6 +75,9 @@ fn exit_grader_sees_the_shared_cargo_target_dir() {
         seen,
         super::super::tests_grade::target_dir().to_string_lossy()
     );
+    // The grader's spaces root is a throwaway pin that died with the grade.
+    let pinned = std::fs::read_to_string(&spaces).unwrap();
+    assert!(!pinned.is_empty() && !std::path::Path::new(&pinned).exists());
 }
 
 fn a_failing_exit_still_grades_failed_with_the_code() {
