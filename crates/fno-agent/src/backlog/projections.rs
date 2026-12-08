@@ -1807,24 +1807,41 @@ fn public_columns<'a>(
     cols
 }
 
-fn render_public_roadmap_md(entries: &[Value], project: &str) -> String {
+/// The roadmap's visible facts per column: label, then title and meta.
+/// Ids, slugs, PR links and every other row field stay out by construction.
+fn public_roadmap_items(
+    entries: &[Value],
+    project: &str,
+) -> Vec<(&'static str, Vec<(String, Vec<String>)>)> {
     let cols = public_columns(entries, project);
+    PUBLIC_COLUMNS
+        .iter()
+        .filter_map(|(col, label)| {
+            let rows = cols.get(col).filter(|rows| !rows.is_empty())?;
+            let items = rows
+                .iter()
+                .map(|e| {
+                    let title = Some(one_line(e.get("title")))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "(untitled)".to_string());
+                    let meta = ["priority", "size"]
+                        .iter()
+                        .filter_map(|k| e.get(*k).filter(|v| truthy(Some(v))).map(py_str))
+                        .collect();
+                    (title, meta)
+                })
+                .collect();
+            Some((*label, items))
+        })
+        .collect()
+}
+
+fn render_public_roadmap_md(entries: &[Value], project: &str) -> String {
     let mut out = vec![format!("# {project} roadmap"), String::new()];
-    for (col, label) in PUBLIC_COLUMNS {
-        let items = &cols[col];
-        if items.is_empty() {
-            continue;
-        }
+    for (label, items) in public_roadmap_items(entries, project) {
         out.push(format!("## {label}"));
         out.push(String::new());
-        for e in items {
-            let title = Some(one_line(e.get("title")))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "(untitled)".to_string());
-            let meta: Vec<String> = ["priority", "size"]
-                .iter()
-                .filter_map(|k| e.get(*k).filter(|v| truthy(Some(v))).map(py_str))
-                .collect();
+        for (title, meta) in items {
             out.push(if meta.is_empty() {
                 format!("- {title}")
             } else {
@@ -1834,6 +1851,63 @@ fn render_public_roadmap_md(entries: &[Value], project: &str) -> String {
         out.push(String::new());
     }
     format!("{}\n", out.join("\n").trim_end())
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A title that names a node id (`ab-12cd`) or a PR number (`#12`, `PR 12`)
+/// would put the reference on a page that promises none.
+fn title_names_reference(title: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b[a-z]{1,6}-[0-9a-f]{0,3}[0-9][0-9a-f]{0,3}\b|#\d+|\bPRs? ?\d+")
+            .expect("static regex")
+    })
+    .is_match(title)
+}
+
+/// The static public page: the roadmap's Now / Next / Later / Shipped lists
+/// as plain HTML, with no node id, slug, link, or PR number anywhere.
+fn render_public_roadmap_html(entries: &[Value], project: &str) -> String {
+    let mut omitted = 0usize;
+    let mut body = String::new();
+    for (label, items) in public_roadmap_items(entries, project) {
+        let mut lis = String::new();
+        for (title, meta) in items {
+            if title_names_reference(&title) {
+                omitted += 1;
+                continue;
+            }
+            let meta = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" <small>{}</small>", html_escape(&meta.join(" · ")))
+            };
+            lis.push_str(&format!("<li>{}{meta}</li>\n", html_escape(&title)));
+        }
+        if !lis.is_empty() {
+            body.push_str(&format!("<h2>{label}</h2>\n<ul>\n{lis}</ul>\n"));
+        }
+    }
+    if omitted > 0 {
+        eprintln!(
+            "Warning: omitted {omitted} public row(s) from the {project} roadmap page: title \
+             names a node id or PR number; the rest published."
+        );
+    }
+    let name = html_escape(project);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{name} roadmap</title>\n\
+         <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}}small{{color:#666}}</style>\n\
+         </head>\n<body>\n<h1>{name} roadmap</h1>\n{body}</body>\n</html>\n"
+    )
 }
 
 /// Drop rows whose public title carries a leak class (the write-time title
@@ -1905,23 +1979,26 @@ fn render_public_backlog_html(project: &str, out: &str) -> bool {
     }
 }
 
-/// `fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH]`:
+/// `fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH] [--public-html PATH]`:
 /// the public roadmap and open-work projections through one leak gate.
 pub fn run_roadmap(tail: &[String]) -> i32 {
     if wants_help(tail) {
         println!(
-            "Usage: fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH]\n\n  \
-             Render public roadmap and backlog projections through one leak gate."
+            "Usage: fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH] \
+             [--public-html PATH]\n\n  \
+             Render public roadmap and backlog projections through one leak gate.\n  \
+             --public-html writes the roadmap as static HTML with no node id, slug, or PR number."
         );
         return 0;
     }
-    let (mut project, mut out, mut backlog_html) = (None, None, None);
+    let (mut project, mut out, mut backlog_html, mut public_html) = (None, None, None, None);
     let mut args = tail.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--project" => &mut project,
             "--out" => &mut out,
             "--backlog-html" => &mut backlog_html,
+            "--public-html" => &mut public_html,
             other => return usage_error("roadmap", other),
         };
         match args.next() {
@@ -1956,6 +2033,13 @@ pub fn run_roadmap(tail: &[String]) -> i32 {
     if let Some(html) = &backlog_html {
         if !render_public_backlog_html(&project, html) {
             eprintln!("Error: public backlog HTML render failed; see the warning above");
+            return 1;
+        }
+    }
+    if let Some(html) = &public_html {
+        let path = expand(html);
+        if let Err(e) = write_file(&path, &render_public_roadmap_html(&entries, &project)) {
+            eprintln!("Error: public roadmap HTML write failed: {e}");
             return 1;
         }
     }
