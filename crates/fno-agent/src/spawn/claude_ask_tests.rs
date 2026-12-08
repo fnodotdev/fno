@@ -704,10 +704,13 @@ fn an_agent_caller_is_refused_on_allow_and_nothing_is_typed_or_answered() {
 #[test]
 fn a_spawned_claude_worker_is_told_it_may_merge_its_own_pr() {
     let tokens = merge_authority_tokens(&[]);
-    assert_eq!(tokens[0], "--append-system-prompt");
-    assert!(tokens[1].contains("D1089"));
-    assert!(tokens[1].contains("fno do pr merge"));
-    assert!(tokens[1].contains("auto_merge_approved"));
+    let [flag, prompt] = tokens.as_slice() else {
+        panic!("expected a flag and a prompt, got {tokens:?}");
+    };
+    assert_eq!(flag, "--append-system-prompt");
+    assert!(prompt.contains("D1089"));
+    assert!(prompt.contains("fno do pr merge"));
+    assert!(prompt.contains("auto_merge_approved"));
 }
 
 #[test]
