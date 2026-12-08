@@ -69,7 +69,8 @@ footnote/                              # Flat root - plugin.json at .claude-plug
 ├── AGENTS.md                           # Root agent definitions
 ├── GEMINI.md                           # Gemini-specific instructions
 ├── README.md                           # Public documentation
-├── LICENSE                             # MIT License
+├── LICENSE-APACHE                      # Apache License 2.0
+├── LICENSE-MIT                         # MIT License
 └── .gitignore
 ```
 

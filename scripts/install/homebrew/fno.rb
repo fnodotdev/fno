@@ -38,7 +38,7 @@ class Fno < Formula
   # for `brew info`/upgrade and the tap's own audit.
   version "0.0.16"
   sha256 "2ee812fc2fccbce6f367f070a62f15a2628cbf85a4287970c40512aba68dfc57"
-  license "Apache-2.0"
+  license any_of: ["MIT", "Apache-2.0"]
 
   depends_on :macos
 
