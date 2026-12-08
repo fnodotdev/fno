@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn a_killed_reconcile_leg_names_the_last_phase_it_entered() {
+    let stderr =
+        "warning: x\nreconcile-phase: graph-read +0s\nreconcile-phase: promise-gate +412s\nnoise\n";
+    assert_eq!(last_phase(stderr).as_deref(), Some("promise-gate +412s"));
+    assert_eq!(last_phase("no stamps here\n"), None);
+    assert!(mechanical_legs(30)
+        .iter()
+        .any(|(name, args)| *name == "reconcile" && args.contains(&"--trace-phases".to_string())));
+}
+
+#[test]
 fn the_daily_claim_runs_once_and_a_failed_launch_hands_the_day_back() {
     let _lock = crate::claims::test_env_lock()
         .lock()

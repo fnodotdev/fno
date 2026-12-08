@@ -272,7 +272,7 @@ fn mechanical_legs(age: i64) -> Vec<(&'static str, Vec<String>)> {
             "archive",
             argv(&["archive", "--apply", "--older-than-days", &age.to_string()]),
         ),
-        ("reconcile", argv(&["reconcile"])),
+        ("reconcile", argv(&["reconcile", "--trace-phases"])),
         ("maintain", argv(&["maintain", "--apply", "--no-validity"])),
         ("relatedness", argv(&["relatedness", "build"])),
     ]
@@ -319,6 +319,15 @@ fn reconcile_leg_outcome(stdout: &str) -> String {
     format!("ok (re-parented {healed})")
 }
 
+/// The last `reconcile-phase: <name> +<s>s` stamp a killed leg wrote.
+fn last_phase(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("reconcile-phase: "))
+        .map(str::to_string)
+}
+
 /// Run one leg through this binary's own backlog door, captured and bounded:
 /// the receipt must stay one JSON document, and one wedged leg must not cost
 /// the night the other three.
@@ -337,7 +346,13 @@ fn run_leg(name: &str, args: &[String]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let Some(code) = out.status.code() else {
         if started.elapsed() >= Duration::from_secs(LEG_TIMEOUT_S) {
-            return format!("failed: TimeoutExpired: timed out after {LEG_TIMEOUT_S} seconds");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return match last_phase(&stderr) {
+                Some(phase) => format!(
+                    "failed: TimeoutExpired: timed out after {LEG_TIMEOUT_S} seconds in phase {phase}"
+                ),
+                None => format!("failed: TimeoutExpired: timed out after {LEG_TIMEOUT_S} seconds"),
+            };
         }
         return "failed: killed by a signal".to_string();
     };
