@@ -335,7 +335,7 @@ async fn config_tab_lists_the_schema_and_filters() {
     );
     assert!(
         !rows.iter().any(
-            |r| matches!(r, PopupRow::Entry { label, .. } if label == "Run history and cost file")
+            |r| matches!(r, PopupRow::Entry { label, .. } if label == "Node briefs folder")
         ),
         "the folded path roots stay inside the group"
     );

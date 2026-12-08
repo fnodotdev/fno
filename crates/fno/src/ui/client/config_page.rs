@@ -323,7 +323,7 @@ fn changed_since(id: &str, seed: &str, file: &TrustedFile) -> bool {
 
 /// The painted value for one row: the generic unset paint, or the path
 /// shapes. An unset `paths.*` leaf paints its resolved default sketch, dim,
-/// relative to the state dir or its class home (`<state>/db/history/ledger.json`);
+/// relative to the state dir or its class home (`<state>/db/briefs/`);
 /// a set one paints the shortened path; State Dir paints the shortened raw
 /// path (`~` for home, middle-truncated when long).
 fn row_display(key: &str, raw: &str) -> String {
@@ -421,7 +421,6 @@ fn row_label(key: &str, label: &str) -> String {
 fn path_default_display(key: &str) -> Option<String> {
     let sketch = |s: &str| format!("<state>/{s}");
     match key {
-        "paths.ledger_json" => Some(sketch("db/history/ledger.json")),
         "paths.evals_history" => Some(sketch("db/history/evals-history.jsonl")),
         "paths.briefs_dir" => Some(sketch("db/briefs/")),
         "paths.postmortems_dir" => Some(sketch("db/postmortems/")),
@@ -871,9 +870,9 @@ mod tests {
         assert!(handoffs.starts_with("<vault>/internal/{project}/"));
         assert!(handoffs.ends_with("{project}/"));
         assert!(handoffs.contains('\u{2026}'));
-        let ledger = row_display("paths.ledger_json", "");
+        let briefs = row_display("paths.briefs_dir", "");
         assert_eq!(
-            ledger, "<state>/db/history/ledger.json",
+            briefs, "<state>/db/briefs/",
             "a short sketch stays whole"
         );
         assert_eq!(row_display("obsidian.vault", ""), "not set");
@@ -896,7 +895,7 @@ mod tests {
         };
         let rows = fold_paths(vec![
             row("state_dir", "State folder"),
-            row("paths.ledger_json", "Run history and cost file"),
+            row("paths.postmortems_dir", "Postmortems folder"),
             row("paths.briefs_dir", "Node briefs folder"),
             row("paths.cache_dir", "Cache folder"),
             row("obsidian.vault", "Obsidian vault folder"),
@@ -919,7 +918,7 @@ mod tests {
                 "obsidian.vault",
                 "paths.cache_dir",
                 "paths.briefs_dir",
-                "paths.ledger_json",
+                "paths.postmortems_dir",
             ]
         );
     }

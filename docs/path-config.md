@@ -65,7 +65,6 @@ plans_dir = ".fno/plans/"   # the legacy default; unset it resolves to <space>/p
 # Per-resource overrides. TOML has no null: OMIT a key to derive it from
 # state_dir. Each line below names the default an omitted key resolves to.
 [paths]
-# ledger_json     = ...   # default: <state_dir>/db/history/ledger.json
 # briefs_dir      = ...   # default: <state_dir>/briefs/
 # postmortems_dir = ...   # default: <state_dir>/postmortems/
 # worktrees_base  = ...   # default: <state_dir>/spaces/worktrees/ (older checkouts under <state_dir>/worktrees/ stay readable)

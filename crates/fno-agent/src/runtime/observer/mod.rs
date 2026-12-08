@@ -1097,7 +1097,6 @@ fn write_workdir_settings(workdir: &Path) {
             "no_ship": true,
             "state_dir": format!("{}/", fno_dir.display()),
             "paths": {
-                "ledger_json": fno_dir.join("ledger.json").display().to_string(),
                 "briefs_dir": format!("{}/", fno_dir.join("briefs").display()),
             },
         },

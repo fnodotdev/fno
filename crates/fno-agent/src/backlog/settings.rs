@@ -602,14 +602,13 @@ pub fn dispatch_commands_from_config() -> (Vec<String>, Vec<String>) {
 
 /// The `paths.*` leaves the Python resolver consumes, bare-keyed in the
 /// receipt. All default to null, like the model.
-const PATH_KEYS: [&str; 13] = [
+const PATH_KEYS: [&str; 12] = [
     "worktrees_base",
     "spaces_dir",
     "postmortems_dir",
     "operator_lane",
     "observer_reports_dir",
     "memory_dir",
-    "ledger_json",
     "inbox_path",
     "hook_logs_dir",
     "handoffs_dir",

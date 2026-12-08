@@ -617,7 +617,6 @@ pub fn run_finalize(args: &[String]) -> i32 {
                 cwd: cwd.clone(),
                 project_events: project_events.clone(),
                 global_events: global_events.clone(),
-                ledger: crate::paths_cli::ledger_json(&cwd),
             },
             &crate::verify_advise::spawn_verifier,
         );
