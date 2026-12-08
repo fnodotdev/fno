@@ -35,7 +35,7 @@ transcript JSONL ──parse (dedup by message.id+requestId)──> SessionMetri
                                                                  │
                         context-run --model-price (models.dev) ──┤
                                                                  ▼
-fno agent loop finalize ──> _session_cost.py ──> ledger.json
+fno agent loop finalize ──> _session_cost.py ──> the run rows
                                                                  │
                 budget cap (loopcheck.rs cost/wall-clock caps)   ┤
                 graph.json cost_sessions (register path)─────────┘

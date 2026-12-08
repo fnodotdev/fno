@@ -14,7 +14,6 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `build.agent_freeze` | bool | `false` | never | Agent build freeze: while set, the rustc wrapper's doors refuse an agent session's compile and test run with exit 86 and name CI as the gate; the user's own cargo and the install build still compile. |
 | `build.sccache` | bool | `false` | never | Shared compile cache: while true and sccache is installed, the rustc wrapper compiles through sccache, so a fresh worktree reuses the dependency compiles of other worktrees. The project file settles it over the global one. SCCACHE_DISABLE=1 wins over it. |
 | `experimental.pane_share` | bool | `false` | never | Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch. |
-| `paths.ledger_json` | str (optional) | _(none)_ | never | One JSONL row per finished session across every repo: run history and cost. Move it to keep history on another disk. |
 | `paths.evals_history` | str (optional) | _(none)_ | never | The bank-run eval journal, one JSONL row per run. Move it when the state disk runs short. |
 | `paths.briefs_dir` | str (optional) | _(none)_ | never | Sidecar discovery briefs, one markdown file per backlog node. Move it to keep briefs beside your notes vault. |
 | `paths.postmortems_dir` | str (optional) | _(none)_ | never | Postmortems a stuck terminal writes when it gives up. Move them to keep postmortems beside your docs. |

@@ -368,8 +368,7 @@ pub fn run_host(spec_path: &Path, socket: &Path, name: &str) -> i32 {
     }
     let home = AgentsHome::from_env();
     let record = transcript::transcript_file(&spec.session_dir, &spec.fno_id);
-    let ledger = crate::paths_cli::ledger_json(&spec.cwd);
-    super::mark_row(&home, name, &record, &spec, &ledger);
+    super::mark_row(&home, name, &record, &spec);
     0
 }
 

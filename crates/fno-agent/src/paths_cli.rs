@@ -127,7 +127,6 @@ pub fn emit_paths_sh_defaults() -> String {
         bash_quote(&home_relative("~/.fno/"))
     ));
     for (name, sub) in [
-        ("LEDGER_JSON_PATH", "db/history/ledger.json"),
         ("BRIEFS_DIR", "db/briefs"),
         ("POSTMORTEMS_DIR", "db/postmortems"),
         ("WORKTREES_BASE", "spaces/worktrees"),
@@ -661,8 +660,7 @@ pub(crate) fn state_home(cwd: &Path) -> PathBuf {
 
 /// Python `paths.global_events_json()`: the machine journal at the pinned
 /// state root. An absolute `state_dir` anchors it; a relative one falls back
-/// to the default state root. No `paths.ledger_json` override is consulted:
-/// the journals stopped anchoring on the ledger's folder.
+/// to the default state root.
 pub fn global_events_json(cwd: &Path) -> PathBuf {
     state_root(cwd).join("events.jsonl")
 }
@@ -713,35 +711,6 @@ pub(crate) fn handoffs_dir(cwd: &Path) -> PathBuf {
     }
 }
 
-/// Python `paths.ledger_json()`: the cross-project ledger, one row per
-/// terminal session across every repo, so it must never fork into a
-/// per-repo stray. The `FNO_STATE_DIR` seal wins, then an absolute or `~`
-/// `paths.ledger_json` override (a relative one anchors under the default
-/// state root), then an absolute `state_dir`. A relative `state_dir` falls
-/// back to the default state root rather than landing the ledger inside a
-/// checkout, as in Python.
-pub fn ledger_json(cwd: &Path) -> PathBuf {
-    let sealed = std::env::var_os("FNO_STATE_DIR").is_some_and(|v| !v.is_empty());
-    if let Some(raw) = cfg_str(cwd, &["paths", "ledger_json"]).filter(|_| !sealed) {
-        if let Ok(p) = resolve_override_path(&raw) {
-            if p.is_absolute() {
-                return p;
-            }
-            return crate::decision_index::default_state_path("").join(p);
-        }
-    }
-    state_dir_resolved(cwd)
-        .ok()
-        .filter(|d| d.is_absolute())
-        .map(|d| crate::state_layout::place(&d, "ledger.json"))
-        .unwrap_or_else(|| {
-            crate::state_layout::place(
-                &crate::decision_index::default_state_path(""),
-                "ledger.json",
-            )
-        })
-}
-
 /// The external worktrees base when no `paths.worktrees_base` override is
 /// set: `<state>/spaces/worktrees`, with checkouts at `<base>/<repo>/<name>`.
 /// Allocation (`worktree::policy`) and the relocation allow both ask here, so
@@ -770,8 +739,7 @@ fn explicit_worktrees_base(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The `paths.worktrees_base` override, else `default_worktrees_base`. A
-/// relative state dir falls back to the default state root, as `ledger_json`
-/// does.
+/// relative state dir falls back to the default state root.
 pub fn worktrees_base(cwd: &Path) -> PathBuf {
     explicit_worktrees_base(cwd)
         .unwrap_or_else(|| default_worktrees_base(&state_root_for_worktrees(cwd)))
@@ -917,7 +885,6 @@ pub fn emit_paths_sh_live(cwd: &Path) -> Result<String, String> {
     lines.push(format!("export STATE_DIR={}", bash_quote(&state_tmpl)));
 
     for (name, key, sub) in [
-        ("LEDGER_JSON_PATH", "ledger_json", "db/history/ledger.json"),
         ("BRIEFS_DIR", "briefs_dir", "db/briefs"),
         ("POSTMORTEMS_DIR", "postmortems_dir", "db/postmortems"),
         ("WORKTREES_BASE", "worktrees_base", "spaces/worktrees"),
@@ -928,28 +895,7 @@ pub fn emit_paths_sh_live(cwd: &Path) -> Result<String, String> {
         if let Some(raw) = &override_ {
             glob_check("paths override", raw)?;
         }
-        let v = if name == "LEDGER_JSON_PATH" {
-            // Python paths.ledger_json: the seal wins before any override,
-            // a relative override anchors under ~/.fno, and with no
-            // override a RELATIVE state root pins there too -- the ledger
-            // is cross-project and never lands inside a checkout.
-            match override_.as_deref().filter(|_| !sealed) {
-                Some(raw) => {
-                    let v = resolve_override(raw)?;
-                    if v.starts_with('$') || v.starts_with('/') {
-                        v
-                    } else {
-                        format!("$HOME/.fno/{}", v)
-                    }
-                }
-                None if !sealed && is_project_relative(state_stripped) => {
-                    "$HOME/.fno/db/history/ledger.json".to_string()
-                }
-                None => "$STATE_DIR/db/history/ledger.json".to_string(),
-            }
-        } else {
-            state_subpath(override_, sub)?
-        };
+        let v = state_subpath(override_, sub)?;
         lines.push(format!("export {name}={}", bash_quote(&v)));
     }
     // No config override: LATCHES_DIR tracks state_dir by design.

@@ -47,8 +47,6 @@ sccache = false
 pane_share = false
 
 [paths]
-# One JSONL row per finished session across every repo: run history and cost. Move it to keep history on another disk.
-# ledger_json = <unset>   # optional; no default
 # The bank-run eval journal, one JSONL row per run. Move it when the state disk runs short.
 # evals_history = <unset>   # optional; no default
 # Sidecar discovery briefs, one markdown file per backlog node. Move it to keep briefs beside your notes vault.

@@ -7,19 +7,15 @@ status: accepted
 
 ## Is this page for you?
 
-You want to know from the plan file alone whether a plan shipped, where the PR lives, and which sessions ran it. This page owns the frontmatter stamp. Misreading it sends you into `ledger.json` and `git log` for an answer the plan already carries.
+You want to know from the plan file alone whether a plan shipped, where the PR lives, and which sessions ran it. This page owns the frontmatter stamp. Misreading it sends you into the event store's run rows and `git log` for an answer the plan already carries.
 
 Not for: how completion is decided from the world (PR + CI + review). That is [control-plane-loop.md](control-plane-loop.md).
 
 ## Overview
 
-The plan completion stamp makes shipped plans self-describing. When a `/target` run ships, it writes structured metadata directly into the plan's YAML frontmatter. A reviewer browsing the plans folder sees at a glance whether a plan shipped, the ship time, and the PR link. No look at `ledger.json`, `git log`, or any external registry is needed.
+The plan completion stamp makes shipped plans self-describing. When a `/target` run ships, it writes structured metadata directly into the plan's YAML frontmatter. A reviewer browsing the plans folder sees at a glance whether a plan shipped, the ship time, and the PR link. No look at the event store's run rows, `git log`, or any external registry is needed.
 
-Before this feature, a plan file looked identical whether it had been shipped
-last week or was still sitting in the backlog. The only way to answer "did
-this ship?" was to cross-reference `~/.fno/ledger.json` by `plan_path`
-or grep git history for a PR that touched the same files. Both paths required
-context outside the plan itself and were invisible to Obsidian-based browsing.
+Before this feature, a plan file looked identical whether it had been shipped last week or was still sitting in the backlog. To answer "did this ship?" you had to match the run rows in the event store by `plan_path`. Or you grepped git history for a PR that touched the same files. Both paths required context outside the plan itself and were invisible to Obsidian-based browsing.
 
 ## Schema
 
@@ -163,7 +159,7 @@ The stamp no longer writes `COMPLETION.md`. All durable stamp state is in the fr
 
 ## Sidecar Artifacts
 
-Nothing archives session state into the plan folder any more. Session-state files (`HANDOFF.md`, `SUMMARY.md`, `STATE.md`, `target-state.md`) are transient. The durable record is the plan frontmatter stamp, `ledger.json`, git history, and any `COMPLETION.md` decisions ledger. An older plan can still hold a `.completed/` folder or a `scratchpad-archive/` folder. No reader opens them, so you can delete them.
+Nothing archives session state into the plan folder any more. Session-state files (`HANDOFF.md`, `SUMMARY.md`, `STATE.md`, `target-state.md`) are transient. The durable record is the plan frontmatter stamp, the event store's run rows, git history, and any `COMPLETION.md` decisions ledger. An older plan can still hold a `.completed/` folder or a `scratchpad-archive/` folder. No reader opens them, so you can delete them.
 
 ## What Is Not in Scope
 
@@ -173,7 +169,7 @@ Several extensions were considered and deliberately deferred:
 |----------------|-----------------|
 | `done` → `merged` transition on PR merge | Requires merge-detection integration; added complexity for marginal value. Graph node already tracks merge via `--merge-status`. |
 | Obsidian Bases view of stamp fields | Requires Obsidian-side schema; no support gap today since Kanban reads `graph.md`. |
-| Backfill for pre-PR-#159 shipped plans | Pre-feature plans have no `shipped_at`; backfill would require heuristic PR matching from ledger.json. Low ROI. |
+| Backfill for pre-PR-#159 shipped plans | Pre-feature plans have no `shipped_at`. Backfill would need heuristic PR matching from the run rows. Low ROI. |
 
 ## Files
 

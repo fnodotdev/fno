@@ -65,9 +65,6 @@ const fn lock(name: &'static str, secs: u64, on_expiry: OnExpiry) -> Chokepoint 
 pub static REGISTRY_STATE: Chokepoint = lock("registry-state", 10, OnExpiry::Refuse);
 /// Held across a census plus a spawn, so a burst of spawns queues behind it.
 pub static SPAWN_ADMISSION: Chokepoint = lock("spawn-admission", 30, OnExpiry::Refuse);
-pub static LEDGER: Chokepoint = lock("ledger", 10, OnExpiry::Refuse);
-/// The session harvest is idempotent: a skipped pass reruns on the next tick.
-pub static LEDGER_HARVEST: Chokepoint = lock("ledger-harvest", 10, OnExpiry::SkipAndJournal);
 pub static LEAD_STATE: Chokepoint = lock("lead-state", 10, OnExpiry::Refuse);
 pub static ACCOUNTS: Chokepoint = lock("accounts", 10, OnExpiry::Refuse);
 pub static TEAM_REAP: Chokepoint = lock("team-reap", 10, OnExpiry::Refuse);
@@ -102,8 +99,6 @@ pub static BOARD_RENDER: Chokepoint = lock("board-render", 240, OnExpiry::Refuse
 pub static REGISTRY: &[&Chokepoint] = &[
     &REGISTRY_STATE,
     &SPAWN_ADMISSION,
-    &LEDGER,
-    &LEDGER_HARVEST,
     &LEAD_STATE,
     &ACCOUNTS,
     &TEAM_REAP,

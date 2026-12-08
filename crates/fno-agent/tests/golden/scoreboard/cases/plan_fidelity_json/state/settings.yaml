@@ -11,7 +11,6 @@ config:
     handoffs_dir: null
     hook_logs_dir: null
     inbox_path: null
-    ledger_json: null
     memory_dir: null
     observer_reports_dir: null
     operator_lane: null

@@ -32,17 +32,17 @@ fn state_roots_rule_a_fires_on_a_hand_built_path_and_both_directions_hold() {
     write(
         &dir,
         "cli/src/fno/bad.py",
-        "from pathlib import Path\n\ndef bad(root):\n    return root / '.fno' / 'ledger.json'\n",
+        "from pathlib import Path\n\ndef bad(root):\n    return root / '.fno' / 'registry.json'\n",
     );
     let hits = state_roots::rule_a_violations(&dir);
     assert_eq!(hits.len(), 1, "{hits:?}");
     let (filename, rel, _msg) = &hits[0];
-    assert_eq!(filename, "ledger.json");
+    assert_eq!(filename, "registry.json");
     assert_eq!(rel, "cli/src/fno/bad.py");
     // The stale direction: a baselined site that no longer matches fails.
     let baseline = dir.join("scripts/ci/state-roots-baseline.txt");
     std::fs::create_dir_all(baseline.parent().unwrap()).unwrap();
-    std::fs::write(&baseline, "A\tcli/src/fno/fixed.py\tledger.json\n").unwrap();
+    std::fs::write(&baseline, "A\tcli/src/fno/fixed.py\tregistry.json\n").unwrap();
     let inv = Invocation {
         check: "state-roots".into(),
         root: dir.clone(),

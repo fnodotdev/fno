@@ -2439,18 +2439,6 @@
    "PathsBlock": {
     "description": "Per-resource path overrides; an omitted field derives from state_dir.",
     "properties": {
-     "ledger_json": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "default": null,
-      "title": "Ledger Json"
-     },
      "evals_history": {
       "anyOf": [
        {
@@ -4938,17 +4926,6 @@
    "default_source": "",
    "doc": "Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
    "edit": "toggle"
-  },
-  {
-   "path": "paths.ledger_json",
-   "label": "Run history and cost file",
-   "type": "str (optional)",
-   "default": null,
-   "wizard": "never",
-   "question": "",
-   "default_source": "",
-   "doc": "One JSONL row per finished session across every repo: run history and cost. Move it to keep history on another disk.",
-   "edit": "editor"
   },
   {
    "path": "paths.evals_history",

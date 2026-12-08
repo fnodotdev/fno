@@ -41,7 +41,6 @@
     {
      "name": "paths",
      "default": {
-      "ledger_json": null,
       "evals_history": null,
       "briefs_dir": null,
       "postmortems_dir": null,
@@ -884,10 +883,6 @@
   "PathsBlock": {
    "extra": "ignore",
    "fields": [
-    {
-     "name": "ledger_json",
-     "default": null
-    },
     {
      "name": "evals_history",
      "default": null
@@ -3747,7 +3742,6 @@
   "plans_filename",
   "repo_aliases",
   "branch.prefix",
-  "paths.ledger_json",
   "paths.evals_history",
   "paths.briefs_dir",
   "paths.postmortems_dir",

@@ -600,10 +600,6 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         args.json_out,
     );
 
-    // Ledger session harvest: fill every execution row's ABSENT `sessions`
-    // from its graph node and mark the rest explicitly, before the report.
-    let ledger_harvest = harvest_leg(&post_entries, args.dry_run, args.json_out);
-
     // Persisted-vs-derived status drift, full sweep only (the `reclaimed`
     // roll the goldens pin).
     let reclaimed = if full_sweep {
@@ -642,7 +638,6 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             reverted,
             sync_catchup,
             claim_reap,
-            ledger_harvest,
             epics_waiting,
             reclaimed,
             closed_unmerged,
@@ -2089,7 +2084,7 @@ fn retro_pending_dir() -> Option<PathBuf> {
 }
 
 /// The post-lock leg per actually-closed record: plan stamp, retro
-/// sentinel, session-satisfied, human touch, ledger backstop, the
+/// sentinel, session-satisfied, human touch, the
 /// dead-bot escape, and merge-triggered auto-continue (still the Python
 /// advance until its port). Every step best-effort.
 fn post_close_leg(
@@ -2100,7 +2095,6 @@ fn post_close_leg(
 ) -> Vec<Value> {
     let mut closed_rows: Vec<Value> = Vec::new();
     let sentinel_root = retro_pending_root();
-    let ledger = ledger_path_for_leg();
     for record in &close.actually_closed {
         // The stamp twin is fire-and-forget (best-effort inside), so the
         // receipt reports whether a stamp RAN, not whether it landed.
@@ -2138,7 +2132,6 @@ fn post_close_leg(
         };
         emit_session_satisfied_for_record(record, "reconcile_detected_merge");
         emit_human_touch_for_record(record);
-        ledger_backstop_leg(record, post_entries, ledger.as_deref(), stderr_log);
         let bots = required_bots_for(record.cwd.as_deref());
         emit_gate_escape_for_record(record, &bots, None);
         closed_rows.push(json!({
@@ -2151,68 +2144,6 @@ fn post_close_leg(
         auto_continue(record, post_entries, stderr_log);
     }
     closed_rows
-}
-
-/// The ledger backstop (US3): the ledger's only writer is the origin's own
-/// finalize, so a killed/reaped origin leaks its row. Stamp a minimal row
-/// for the transcript-gone tail; the direct-finalize rung's full row
-/// supersedes it via the collapse rule. The graph node already carries the
-/// durable per-phase provenance (sessions[] with harness + session_id), so
-/// a created row never lands session-less. Best-effort: never aborts the
-/// close (AC1-ERR).
-fn ledger_backstop_leg(
-    record: &MergeDriftRecord,
-    post_entries: &[Value],
-    ledger: Option<&Path>,
-    stderr_log: &mut Vec<String>,
-) {
-    let Some(ledger) = ledger else { return };
-    let node = post_entries
-        .iter()
-        .find(|e| e.get("id").and_then(Value::as_str) == Some(record.node_id.as_str()));
-    let project = resolve_current_repo_slug(None).or_else(|| {
-        node.and_then(|n| n.get("project"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    let sessions: Vec<String> = node
-        .and_then(|n| n.get("sessions"))
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|s| s.get("session_id"))
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let params = json!({
-        "ledger_path": ledger.to_string_lossy(),
-        "node_id": record.node_id,
-        "pr_number": record.pr_number,
-        "pr_url": record.pr_url,
-        "project": project,
-        "merged_at": record.merged_at,
-        "plan_path": record.plan_path,
-        "node_sessions": sessions,
-    });
-    if let Err(e) = crate::ledger_axes::ledger_backstop_core(post_entries, &params) {
-        stderr_log.push(format!(
-            "warning: ledger upsert for {} (PR #{}) failed: {e}; node close unaffected",
-            record.node_id, record.pr_number
-        ));
-    }
-}
-
-/// The ledger path for the shelled legs: the global ledger the Python
-/// writer appends to, under the same lock. An undeclared test process
-/// answers None so no leg reads or writes the operator's real ledger.
-fn ledger_path_for_leg() -> Option<PathBuf> {
-    if cfg!(test) && !crate::paths::test_root_declared() {
-        return None;
-    }
-    let cwd = std::env::current_dir().ok()?;
-    Some(crate::paths_cli::ledger_json(&cwd))
 }
 
 /// Merge-triggered auto-continue for one closed node: still the Python
@@ -2289,7 +2220,6 @@ struct LegOutcomes {
     reverted: Vec<Value>,
     sync_catchup: Value,
     claim_reap: Value,
-    ledger_harvest: Value,
     epics_waiting: Vec<Value>,
     reclaimed: Vec<(String, String, String)>,
     closed_unmerged: Vec<Value>,
@@ -2503,36 +2433,6 @@ fn epics_waiting_leg(
         out.push(json!({"epic": eid, "outstanding": outstanding}));
     }
     out
-}
-
-/// Ledger session harvest: fill every execution row's ABSENT `sessions`
-/// from its graph node and mark the rest explicitly, before the sweep
-/// reports. Reconcile auto-fires on SessionStart, so this lands before any
-/// reaping work can consult a row. The counts ride the JSON payload on
-/// --json (a stray stdout line breaks json.loads consumers) and a plain
-/// line on the human path.
-fn harvest_leg(post_entries: &[Value], dry_run: bool, json_out: bool) -> Value {
-    let nodes: serde_json::Map<String, Value> = post_entries
-        .iter()
-        .filter_map(|e| {
-            let id = e.get("id").and_then(Value::as_str)?;
-            Some((id.to_string(), e.clone()))
-        })
-        .collect();
-    let ledger = ledger_path_for_leg();
-    let (filled, marked) = match ledger.as_deref() {
-        Some(path) => {
-            crate::ledger_axes::harvest_sessions(path, &nodes, dry_run).unwrap_or_else(|e| {
-                eprintln!("warning: ledger harvest skipped: {e}");
-                (0, 0)
-            })
-        }
-        None => (0, 0),
-    };
-    if !json_out {
-        println!("ledger harvest: filled {filled}, marked {marked}");
-    }
-    json!({"filled": filled, "marked": marked})
 }
 
 /// The dry-run preview: the exact close + cascade + sweep simulated on a
@@ -2893,7 +2793,6 @@ fn report_leg(
             "reverted": outcomes.reverted,
             "sync_catchup": outcomes.sync_catchup,
             "claim_reap": outcomes.claim_reap,
-            "ledger_harvest": outcomes.ledger_harvest,
             "failures": sweep.failures.iter().map(|r| json!({
                 "node_id": r.node_id, "pr_number": r.pr_number,
                 "error": r.error, "kind": r.error_kind, "remedy": r.remedy,
