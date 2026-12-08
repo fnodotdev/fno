@@ -7415,6 +7415,33 @@
           "const": "shell",
           "description": "An intentional empty shell slot.",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A shell slot that names where it starts and what a hand-run apply\ntypes into it. Both fields are explicit operator input: nothing\ncaptures a live foreground command, and a restore never types `cmd`.",
+          "properties": {
+            "shell_at": {
+              "properties": {
+                "cmd": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cwd": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "shell_at"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7966,7 +7993,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 136,
+  "proto_version": 137,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

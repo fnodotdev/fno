@@ -14156,7 +14156,7 @@ crates/fno/src/mux/server.rs	clippy::indexing_slicing	.unwrap_or(leaves[0]);
 crates/fno/src/mux/server.rs	clippy::indexing_slicing	.unwrap_or(self.session.squads[si].tabs[ti].focus);
 crates/fno/src/mux/server.rs	clippy::indexing_slicing	Some(panes) if panes.len() == 1 => Ok(Some(panes[0])),
 crates/fno/src/mux/server.rs	clippy::indexing_slicing	Some(self.session.squad(sid).expect("resolve live").tabs[ti].id)
-crates/fno/src/mux/server.rs	clippy::indexing_slicing	for p in tree::leaves(&self.session.squad(sid).expect("live").tabs[ti].root) {
+crates/fno/src/mux/server/template_restore.rs	clippy::indexing_slicing	for p in tree::leaves(&self.session.squad(sid).expect("live").tabs[ti].root) {
 crates/fno/src/mux/server.rs	clippy::indexing_slicing	if !tree::leaves(&self.session.squads[si].tabs[ti].root).contains(&anchor) {
 crates/fno/src/mux/server.rs	clippy::indexing_slicing	if held.len() == 1 && self.panes.contains_key(&held[0]) {
 crates/fno/src/mux/server.rs	clippy::indexing_slicing	if split.is_none() || self.session.squads[si].tabs.is_empty() {
@@ -14239,7 +14239,7 @@ crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = write_msg(&
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = write_msg(&mut stream, &info).await;
 crates/fno/src/mux/server.rs	clippy::let_underscore_must_use	let _ = write_msg(&mut stream, &msg).await;
 crates/fno/src/mux/server.rs	clippy::too_many_lines	async fn handle_control(
-crates/fno/src/mux/server.rs	clippy::too_many_lines	fn apply_spec(
+crates/fno/src/mux/server.rs	clippy::too_many_lines	fn apply_spec_with(
 crates/fno/src/mux/server.rs	clippy::too_many_lines	fn command(&mut self, client_id: u64, cmd: Command) -> Flow {
 crates/fno/src/mux/server.rs	clippy::too_many_lines	fn handle_msg(&mut self, msg: CoreMsg) -> Flow {
 crates/fno/src/mux/server.rs	clippy::too_many_lines	fn layout_graft(
