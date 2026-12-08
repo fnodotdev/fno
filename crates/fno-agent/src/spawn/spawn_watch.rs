@@ -393,6 +393,26 @@ fn find_row<'r>(
         .min_by_key(|r| millis(&r.created_at))
 }
 
+/// The one follow-up a stuck-noticed launch sends once its first turn lands.
+fn follow_up_body(watch: &Watch, name: &str, latency: i64) -> String {
+    let stage = watch.stage.as_deref().unwrap_or("an earlier stage");
+    let secs = latency / 1000;
+    // A watch written before the notice age was kept has no age to name.
+    match watch.notified_age_ms {
+        Some(stuck_at) if latency < stuck_at => format!(
+            "spawn {name}: first turn {secs}s after the call, before the {}m stuck notice at {stage}. The worker was running. The watch read its transcript late.",
+            stuck_at / 60_000
+        ),
+        Some(stuck_at) => format!(
+            "spawn {name}: first turn {secs}s after the call, after the {}m stuck notice at {stage}.",
+            stuck_at / 60_000
+        ),
+        None => format!(
+            "spawn {name}: first turn {secs}s after the call (reported stuck at {stage} earlier)."
+        ),
+    }
+}
+
 fn judge(
     watch: &mut Watch,
     registry: &state::Registry,
@@ -459,22 +479,7 @@ fn judge(
     }
     if let Some(latency) = watch.latency_ms {
         if watch.notified && !watch.followed_up {
-            let stage = watch.stage.as_deref().unwrap_or("an earlier stage");
-            let secs = latency / 1000;
-            // A watch written before the notice age was kept has no age to name.
-            let body = match watch.notified_age_ms {
-                Some(stuck_at) if latency < stuck_at => format!(
-                    "spawn {name}: first turn {secs}s after the call, before the {}m stuck notice at {stage}. The worker was running. The watch read its transcript late.",
-                    stuck_at / 60_000
-                ),
-                Some(stuck_at) => format!(
-                    "spawn {name}: first turn {secs}s after the call, after the {}m stuck notice at {stage}.",
-                    stuck_at / 60_000
-                ),
-                None => format!(
-                    "spawn {name}: first turn {secs}s after the call (reported stuck at {stage} earlier)."
-                ),
-            };
+            let body = follow_up_body(watch, &name, latency);
             crate::first_check::send_notice(runner, SENDER, &watch.caller, &body)?;
             watch.followed_up = true;
         }
