@@ -14,7 +14,9 @@ const TAIL_BYTES: u64 = 256 * 1024;
 
 /// What a worker parked by order runs to stop these wakes: a park ruling
 /// on its node holds the seat until the date lapses (`parked_by_newest_ruling`).
-const PARK_HINT: &str = "If parked by order: fno inbox decide <node> \"Park: <reason>\" --expiry date:<YYYY-MM-DD> --audience internal --why <reason>";
+fn park_hint(node: &str) -> String {
+    format!("If parked by order: fno inbox decide {node} \"Park: <reason>\" --expiry date:<YYYY-MM-DD> --audience internal --why <reason>.")
+}
 
 /// A parked session stays shielded for one quiet interval past its watch's
 /// ring: the moment its alarm last went off. The ring is the bound itself,
@@ -1233,10 +1235,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                         if tail.failed {
                             format!("control: previous turn failed on {node}. Continue the assigned work or emit <help>. [{marker}]")
                         } else {
-                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. {PARK_HINT} [{marker}]")
+                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. {} [{marker}]", park_hint(node))
                         }
                     } else {
-                        format!("control: quiet 30 min on {node}. Continue or emit <help>. {PARK_HINT} Exact harness resume: {} [{marker}]", receipt.resume)
+                        format!("control: quiet 30 min on {node}. Continue or emit <help>. {} Exact harness resume: {} [{marker}]", park_hint(node), receipt.resume)
                     };
                     // A transport ack is only handed. The next transcript read
                     // confirms read before this attempt can advance the ladder.
