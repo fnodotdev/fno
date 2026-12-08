@@ -286,12 +286,12 @@ fn claude_otel_env_writes_only_while_the_receiver_owns_the_port() {
     std::fs::write(&port_file, "4319\n").unwrap();
     let result = install_claude_otel_env(&settings, &port_file);
     assert!(result.changed && result.error.is_none(), "{result:?}");
-    let env = read_json(&settings)["env"].clone();
-    assert_eq!(env["KEEP"], "1");
-    assert_eq!(env["CLAUDE_CODE_ENABLE_TELEMETRY"], "1");
+    let env = read_json(&settings).get("env").cloned().unwrap_or_default();
+    assert_eq!(env.get("KEEP"), Some(&json!("1")));
+    assert_eq!(env.get("CLAUDE_CODE_ENABLE_TELEMETRY"), Some(&json!("1")));
     assert_eq!(
-        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"],
-        "http://127.0.0.1:4319/v1/logs"
+        env.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
+        Some(&json!("http://127.0.0.1:4319/v1/logs"))
     );
     assert_eq!(claude_otel_env_status(&settings, &port_file), Ok(true));
 

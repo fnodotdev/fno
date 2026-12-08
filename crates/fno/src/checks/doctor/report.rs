@@ -110,13 +110,14 @@ pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
 /// with, so a settings fix does not reach it until it restarts.
 /// The pid is `Some` only when a running daemon lacks the keys.
 pub(crate) fn claude_daemon_otel() -> (Option<String>, Value) {
+    use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
     use std::process::{Command, Stdio};
     let run = |program: &str, args: &[&str]| {
         Command::new(program)
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
