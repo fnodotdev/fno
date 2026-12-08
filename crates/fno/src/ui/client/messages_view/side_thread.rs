@@ -101,6 +101,18 @@ impl MessagesBoard {
         Some(parent)
     }
 
+    /// Open `id`'s side pane with the cursor on it, as a snapshot shows it.
+    pub(crate) fn show_side(&mut self, id: &str) {
+        if let Some(at) = self
+            .conversation_rows()
+            .iter()
+            .position(|r| text_of(r, "id") == id)
+        {
+            self.cursors[2] = at;
+            self.side = Some(id.to_string());
+        }
+    }
+
     /// `t` on the selected message: open its side pane, or close it.
     pub(super) fn toggle_side(&mut self) {
         let id = self
