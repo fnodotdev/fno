@@ -2054,12 +2054,14 @@ fn appended_change_data(
     text: &str,
 ) -> Option<Map<String, Value>> {
     let parse = |t: &str| t.parse::<chrono::DateTime<chrono::Utc>>().ok();
-    let mut data = previous.get("data")?.as_object()?.clone();
+    let prev = de::parse::<de::PrevRow>(previous);
+    let mut data = prev.data?.as_object()?.clone();
     // An appended row keeps its source beat's stamp, so a chain of appends
     // ages from the readings, never from the latest sentence.
-    let read_at = match data.get("change_appended_to").and_then(Value::as_str) {
+    let beat = de::BeatData::snapshot(&data);
+    let read_at = match beat.change_appended_to.as_deref() {
         Some(t) => parse(t)?,
-        None => parse(s_str(previous, "ts")?)?,
+        None => parse(prev.ts.as_deref()?)?,
     };
     let age = now.signed_duration_since(read_at);
     if age < chrono::Duration::zero()
@@ -2067,10 +2069,7 @@ fn appended_change_data(
     {
         return None;
     }
-    let drifted = de::BeatData::snapshot(&data)
-        .posture_drifted
-        .unwrap_or(false);
-    if drifted && text == "no change" {
+    if beat.posture_drifted.unwrap_or(false) && text == "no change" {
         return None;
     }
     data.insert("change".into(), json!(text));
