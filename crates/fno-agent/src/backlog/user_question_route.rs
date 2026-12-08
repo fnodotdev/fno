@@ -172,16 +172,24 @@ fn is_cite(s: &str) -> bool {
     }
 }
 
-fn data_of(row: &Value) -> &Value {
-    row.get("data").unwrap_or(row)
+/// The envelope fields the fold reads, typed once at the boundary.
+#[derive(Debug, Default, serde::Deserialize)]
+struct Data {
+    question_id: Option<String>,
+    question: Option<String>,
+    kind: Option<String>,
+    reason: Option<String>,
+    answer: Option<String>,
+    #[serde(default)]
+    citations: Vec<String>,
 }
 
-fn qid_of(row: &Value) -> Option<&str> {
-    data_of(row).get("question_id").and_then(Value::as_str)
-}
-
-fn type_of(row: &Value) -> Option<&str> {
-    row.get("type").and_then(Value::as_str)
+#[derive(serde::Deserialize)]
+struct Envelope {
+    #[serde(rename = "type")]
+    ty: Option<String>,
+    #[serde(default)]
+    data: Data,
 }
 
 /// The row one question reads as: its three events folded by id. The
@@ -198,26 +206,23 @@ pub(crate) struct Row {
 
 pub(crate) fn fold(rows: &[Value], qid: &str) -> Row {
     let mut out = Row::default();
-    for row in rows.iter().filter(|r| qid_of(r) == Some(qid)) {
-        let d = data_of(row);
-        let text = |k: &str| d.get(k).and_then(Value::as_str).map(String::from);
-        match type_of(row) {
-            Some(POSTED) => out.question = text("question"),
+    for row in rows {
+        let Ok(env) = serde_json::from_value::<Envelope>(row.clone()) else {
+            continue;
+        };
+        if env.data.question_id.as_deref() != Some(qid) {
+            continue;
+        }
+        let d = env.data;
+        match env.ty.as_deref() {
+            Some(POSTED) => out.question = d.question,
             Some(ROUTED) => {
-                out.choice_kind = text("kind");
-                out.reason = text("reason");
+                out.choice_kind = d.kind;
+                out.reason = d.reason;
             }
             Some(ANSWERED) => {
-                out.answer = text("answer");
-                out.citations = d
-                    .get("citations")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|c| c.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                out.answer = d.answer;
+                out.citations = d.citations;
             }
             _ => {}
         }
