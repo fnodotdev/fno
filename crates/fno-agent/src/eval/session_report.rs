@@ -1640,22 +1640,38 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
 /// marker. The daemon would drop it on replay, so a down daemon must not
 /// leave its payload (session id, transcript path) on disk.
 fn is_foreign_frame(params: &Value, has_record: bool, home: &AgentsHome) -> bool {
-    if has_record || params.get("agent_self").is_some() {
+    /// The three fields the verdict reads. A frame that does not parse stays
+    /// spooled: dropping is the claim, so it needs proof.
+    #[derive(serde::Deserialize, Default)]
+    struct FrameIdentity {
+        #[serde(default)]
+        harness: String,
+        #[serde(default)]
+        agent_self: Option<Value>,
+        #[serde(default)]
+        session_id: String,
+        #[serde(default)]
+        payload: Option<PayloadIdentity>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct PayloadIdentity {
+        #[serde(default)]
+        session_id: String,
+    }
+    let Ok(frame) = serde_json::from_value::<FrameIdentity>(params.clone()) else {
+        return false;
+    };
+    if has_record || frame.agent_self.is_some() {
         return false;
     }
-    let session_id = params
-        .get("payload")
-        .and_then(|p| p.get("session_id"))
-        .or_else(|| params.get("session_id"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let harness = params
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let session_id = frame
+        .payload
+        .map(|p| p.session_id)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(frame.session_id);
     !session_id.is_empty()
-        && !harness.is_empty()
-        && !crate::native_adopt::is_fno_session(home.root(), harness, session_id)
+        && !frame.harness.is_empty()
+        && !crate::native_adopt::is_fno_session(home.root(), &frame.harness, &session_id)
 }
 
 /// `claude rm` for a reaped session that reported after its retirement,
