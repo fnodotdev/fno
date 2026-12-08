@@ -19,8 +19,8 @@
 pub mod egress;
 pub mod engine;
 pub mod github;
-pub mod keyproxy;
 pub mod guest;
+pub mod keyproxy;
 pub mod ops;
 pub mod relay;
 pub mod repo;
