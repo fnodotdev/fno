@@ -531,7 +531,7 @@ mod tests {
         reply(
             &mut rows,
             "q1",
-            &["crates/a.rs:12".into(), "x-1234".into()],
+            &["crates/a.rs:12".into(), "docs/b.md:3".into()],
             false,
         )
         .unwrap();
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(q1.question.as_deref(), Some("why?"));
         assert_eq!(q1.choice_kind.as_deref(), Some("node_holder"));
         assert_eq!(q1.answer.as_deref(), Some("because of the claim"));
-        assert_eq!(q1.citations, vec!["crates/a.rs:12", "x-1234"]);
+        assert_eq!(q1.citations, vec!["crates/a.rs:12", "docs/b.md:3"]);
         assert!(reply(&mut rows, "q1", &[], true)
             .unwrap_err()
             .to_string()
