@@ -282,7 +282,7 @@ fn a_string_content_synthetic_row_is_evidence_too() {
         child_session: Some("f676976f-dead-beef".into()),
         ..Default::default()
     };
-    let (stage, evidence) = stage(&watch, None, Some(&path));
+    let (stage, evidence) = stage(&watch, None, Some(&path), None);
     assert_eq!(stage, "first prompt");
     assert!(
         evidence.contains("unavailable. try another lane"),
@@ -326,7 +326,7 @@ fn a_long_synthetic_quote_folds_to_what_the_notice_door_accepts() {
     assert_eq!(quote.split_whitespace().count(), 26, "{quote}");
     assert!(!quote.contains(';'), "{quote}");
     // The stage line carries the quote behind its prefix and still folds.
-    let (_, evidence) = stage(&watch, None, Some(&path));
+    let (_, evidence) = stage(&watch, None, Some(&path), None);
     assert!(evidence.ends_with("..."), "{evidence}");
     assert!(evidence.contains("word25"), "{evidence}");
     assert!(!evidence.contains("word26"), "{evidence}");
