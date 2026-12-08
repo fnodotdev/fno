@@ -383,11 +383,11 @@ async fn messages_reply_board_contracts() {
         )
         .await
         .is_err(),
-        "no wire bytes are sent without a live pane"
+        "no pane bytes are sent without a live pane"
     );
     assert_eq!(
         view.notice.as_ref().map(|(text, _)| text.as_str()),
-        Some("reply: first has no pane on screen; open a portal first")
+        Some("reply to first queued on the bus")
     );
     super::super::messages_reply::keys(&mut view, b"\x1b", &mut writer)
         .await
