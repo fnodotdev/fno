@@ -410,6 +410,44 @@ pub fn ts_key_of(ts: &str) -> (u8, i64) {
     }
 }
 
+/// A whole-word label of at most 6 columns for a kind, so the narrow
+/// panel's 6-wide kind column never cuts a word. A kind with no entry
+/// returns itself and ellipsizes as before. Only the column paints it:
+/// the detail pane, filter and group-by keep the full name.
+pub fn short_kind(kind: &str) -> &str {
+    match kind {
+        "question_asked" => "ask",
+        "question_closed" => "answer",
+        "decision_recorded" => "decide",
+        "sendmessage_fallback" => "msg",
+        "mail_to_user" => "notify",
+        "node_created" => "new",
+        "node_started" => "start",
+        "node_ended" => "end",
+        "node_shipped" => "ship",
+        "pr_merged" => "merge",
+        "session_spawned" => "spawn",
+        "session_spawn_refused" => "refuse",
+        "session_reaped" => "reap",
+        "agent_corrected" | "agent_corrected_agent" | "agent_corrected_machine" => "amend",
+        "wrong_path" => "wrong",
+        "worker_stalled" => "stall",
+        "help_emitted" => "help",
+        "team_granted" => "grant",
+        "team_vacated" => "vacate",
+        "pane_closed" => "pane",
+        "server_stopped" => "stop",
+        "composer_shell_ran" => "shell",
+        "composer_shell_refused" => "denied",
+        "day_boundary" => "day",
+        "daemon_restarted" => "daemon",
+        "update_started" => "update",
+        "update_finished" => "fresh",
+        "main_ci_changed" => "ci",
+        _ => kind,
+    }
+}
+
 /// The kind as printed. The ship event renamed to `node_shipped` (ruling
 /// 2026-09-29); the projection derives rows at read time, so only a string
 /// embedded in an older surface spells the old name - this is the one reader.
