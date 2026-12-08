@@ -3806,7 +3806,7 @@ impl Core {
         focus: bool,
     ) -> Result<Vec<SlotResult>, (u32, String)> {
         let sid = self.resolve_squad(squad)?;
-        self.apply_spec(sid, tab_sel, spec, focus)
+        self.apply_spec_with(sid, tab_sel, spec, focus, true)
     }
 
     /// Realize an [`AnchoredLayoutSpec`] as a local subtree at `anchor`
@@ -3971,6 +3971,19 @@ impl Core {
         spec: &LayoutSpec,
         focus: bool,
     ) -> Result<Vec<SlotResult>, (u32, String)> {
+        self.apply_spec_with(sid, tab_sel, spec, focus, false)
+    }
+
+    /// `run_cmds` types each `ShellAt` command into its fresh shell: true only
+    /// for a hand-run apply, never for a restore replaying a stored spec.
+    fn apply_spec_with(
+        &mut self,
+        sid: u64,
+        tab_sel: &TabSel,
+        spec: &LayoutSpec,
+        focus: bool,
+        run_cmds: bool,
+    ) -> Result<Vec<SlotResult>, (u32, String)> {
         let k = spec.slots.len();
 
         // 1. Topology + arity (pure, pre-mutation).
@@ -4044,6 +4057,7 @@ impl Core {
         enum Plan {
             Reuse(u64),
             Shell,   // explicit `-`
+            ShellAt, // explicit cwd and/or command: always a fresh shell
             Unbound, // an fno that resolved to no live pane -> shell, reported
         }
         let plans: Vec<Plan> = spec
@@ -4051,6 +4065,7 @@ impl Core {
             .iter()
             .map(|b| match b {
                 SlotBinding::Shell => Plan::Shell,
+                SlotBinding::ShellAt { .. } => Plan::ShellAt,
                 SlotBinding::Fno(id) => match self.resolve_local_pane(id) {
                     Some(p) => Plan::Reuse(p),
                     None => Plan::Unbound,
@@ -4124,14 +4139,37 @@ impl Core {
         for (i, plan) in plans.into_iter().enumerate() {
             let (pane, outcome) = match plan {
                 Plan::Reuse(p) => (Some(p), SlotOutcome::Reused),
-                Plan::Shell | Plan::Unbound => {
+                Plan::Shell | Plan::Unbound | Plan::ShellAt => {
                     // An fno slot that reached here resolved to no live pane -> shell,
                     // reported Unbound; an explicit `-` slot is a plain Shell.
                     let is_unbound = matches!(spec.slots[i], SlotBinding::Fno(_));
-                    let pane = spare.pop_front().or_else(|| {
-                        self.spawn_pane(vt::DEFAULT_ROWS, vt::DEFAULT_COLS, &cwd)
-                            .ok()
-                    });
+                    // A `ShellAt` never recycles a spare: its cwd and command
+                    // are part of what the slot is.
+                    let at = match &spec.slots[i] {
+                        SlotBinding::ShellAt { cwd, cmd } => Some((cwd.as_deref(), cmd.as_deref())),
+                        _ => None,
+                    };
+                    let pane = match at {
+                        Some((at_cwd, at_cmd)) => {
+                            let pane = self
+                                .spawn_pane(
+                                    vt::DEFAULT_ROWS,
+                                    vt::DEFAULT_COLS,
+                                    at_cwd.unwrap_or(&cwd),
+                                )
+                                .ok();
+                            if let (true, Some(p), Some(c)) = (run_cmds, pane, at_cmd) {
+                                if let Some(e) = self.panes.get_mut(&p) {
+                                    let _ = e.pty.write_input(format!("{c}\n").as_bytes());
+                                }
+                            }
+                            pane
+                        }
+                        None => spare.pop_front().or_else(|| {
+                            self.spawn_pane(vt::DEFAULT_ROWS, vt::DEFAULT_COLS, &cwd)
+                                .ok()
+                        }),
+                    };
                     match pane {
                         Some(p) => (
                             Some(p),
@@ -4314,7 +4352,7 @@ impl Core {
             let all_resolve = pr.specs.iter().all(|st| {
                 st.spec.slots.iter().all(|s| match s {
                     SlotBinding::Fno(id) => self.resolve_local_pane(id).is_some(),
-                    SlotBinding::Shell => true,
+                    SlotBinding::Shell | SlotBinding::ShellAt { .. } => true,
                 })
             });
             if !all_resolve && pr.attempts < MAX_RESTORE_ATTEMPTS {

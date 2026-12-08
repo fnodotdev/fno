@@ -2325,12 +2325,24 @@ fn parse_template_name(s: &str) -> Result<crate::proto::TemplateName, String> {
 }
 
 /// A `--slot <spec>` -> [`SlotBinding`]. `-` is an explicit shell slot;
-/// `fno:<id>` (or a bare `<id>`) binds a session. Only `-` is a shell, so a
-/// coordinator never accidentally leaves an intended binding empty.
+/// `sh:<cwd>[:<cmd>]` is a shell that starts in `<cwd>` and, on a hand-run
+/// apply, has `<cmd>` typed into it; `fno:<id>` (or a bare `<id>`) binds a
+/// session. Only `-` and `sh:` are shells, so a coordinator never
+/// accidentally leaves an intended binding empty.
 fn parse_slot(s: &str) -> crate::proto::SlotBinding {
     use crate::proto::SlotBinding;
     if s == "-" {
         SlotBinding::Shell
+    } else if let Some(rest) = s.strip_prefix("sh:") {
+        let (cwd, cmd) = match rest.split_once(':') {
+            Some((c, m)) => (c, Some(m)),
+            None => (rest, None),
+        };
+        let some = |v: &str| Some(v.to_string()).filter(|v| !v.is_empty());
+        SlotBinding::ShellAt {
+            cwd: some(cwd),
+            cmd: cmd.and_then(some),
+        }
     } else if let Some(id) = s.strip_prefix("fno:") {
         SlotBinding::Fno(id.to_string())
     } else {
@@ -5946,6 +5958,31 @@ mod tests {
         );
         assert!(take_workspace_flag("v", vec!["--squad".into()]).is_err());
         assert_eq!(take_workspace_flag("v", vec!["6".into()]).unwrap().0, None);
+    }
+}
+
+#[cfg(test)]
+mod parse_slot_tests {
+    use super::parse_slot;
+    use crate::proto::SlotBinding;
+
+    #[test]
+    fn sh_slot_carries_cwd_and_the_rest_as_cmd() {
+        assert_eq!(parse_slot("-"), SlotBinding::Shell);
+        assert_eq!(
+            parse_slot("sh:/w:cargo test -p a:b"),
+            SlotBinding::ShellAt {
+                cwd: Some("/w".into()),
+                cmd: Some("cargo test -p a:b".into())
+            }
+        );
+        assert_eq!(
+            parse_slot("sh:/w"),
+            SlotBinding::ShellAt {
+                cwd: Some("/w".into()),
+                cmd: None
+            }
+        );
     }
 }
 
