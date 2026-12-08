@@ -728,3 +728,17 @@ fn a_deliberately_stopped_keeper_row_on_a_merged_node_stays_down() {
         "{skipped:?}"
     );
 }
+
+#[test]
+fn a_revived_worker_with_no_pr_still_gets_a_wake_line() {
+    let pr = (
+        "https://github.com/o/r/pull/7".to_string(),
+        "green".to_string(),
+    );
+    let with_pr = wake_body("x-4099", Some(&pr));
+    assert!(with_pr.contains("pull/7 CI green"), "{with_pr}");
+    assert!(with_pr.contains("Re-arm your watcher"), "{with_pr}");
+    let no_pr = wake_body("x-4099", None);
+    assert!(no_pr.contains("Node x-4099 has no PR on record"), "{no_pr}");
+    assert!(no_pr.contains("Continue the target"), "{no_pr}");
+}
