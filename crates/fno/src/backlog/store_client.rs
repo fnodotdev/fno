@@ -428,7 +428,11 @@ mod reply_cache {
     }
 
     fn cacheable(method: &str, params: &Value) -> bool {
-        method == "api" && matches!(params["op"].as_str(), Some("rows" | "nodes" | "node"))
+        method == "api"
+            && matches!(
+                params.get("op").and_then(Value::as_str),
+                Some("rows" | "nodes" | "node")
+            )
     }
 
     #[cfg(feature = "app")]
@@ -488,10 +492,15 @@ mod reply_cache {
         }
 
         pub(super) fn load(&self, now: u64) -> Option<Value> {
-            let entry: Value = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
-            let fresh = now.saturating_sub(entry["stored_ms"].as_u64()?) < TTL_MS;
-            (fresh && entry["version"].as_i64() == Some(self.version))
-                .then(|| entry["reply"].clone())
+            #[derive(Deserialize)]
+            struct Entry {
+                version: i64,
+                stored_ms: u64,
+                reply: Value,
+            }
+            let entry: Entry = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
+            let fresh = now.saturating_sub(entry.stored_ms) < TTL_MS;
+            (fresh && entry.version == self.version).then_some(entry.reply)
         }
 
         /// Best effort: a failed write only costs the next call its hit.
@@ -511,7 +520,7 @@ mod reply_cache {
                     .and_then(|t| t.elapsed().ok())
                     .is_some_and(|age| age.as_millis() as u64 >= TTL_MS);
                 if aged {
-                    let _ = std::fs::remove_file(old.path());
+                    std::fs::remove_file(old.path()).ok();
                 }
             }
             let body = json!({"version": self.version, "stored_ms": now, "reply": reply});
@@ -521,7 +530,7 @@ mod reply_cache {
             if std::fs::write(&tmp, body.to_string()).is_ok()
                 && std::fs::rename(&tmp, &self.path).is_err()
             {
-                let _ = std::fs::remove_file(&tmp);
+                std::fs::remove_file(&tmp).ok();
             }
         }
     }
@@ -1017,7 +1026,7 @@ mod tests {
         );
         let spawned = || std::fs::read_to_string(&runs).map_or(0, |s| s.lines().count());
         let rows = || call(&graph, "api", json!({"op": "rows"})).unwrap();
-        assert_eq!(rows()["rows"], json!([]));
+        assert_eq!(rows().get("rows"), Some(&json!([])));
         rows();
         assert_eq!(spawned(), 1, "the second read rode the cache");
         reply_cache::bump(&dir.join("graph.db"), 2);
