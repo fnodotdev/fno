@@ -1,8 +1,8 @@
 //! Every config key a Rust reader looks up must exist in
 //! `crates/fno/config_schema.json`.
 //!
-//! `config_lookup` and `config_lookup_global` read raw TOML with no schema
-//! check, and the readers' own tests write temp TOML directly, so none of them
+//! `config_lookup`, `config_lookup_global`, `config_string` and `config_bool`
+//! read raw TOML with no schema check when given a `&["a", "b"]` key array, and the readers' own tests write temp TOML directly, so none of them
 //! ever ran `fno config set`. A key the schema lacks reads fine in a test and
 //! is refused (or warned as unknown) in the real CLI. This gate scans the
 //! crate sources for literal key paths and fails when one has no leaf.
@@ -124,7 +124,7 @@ fn split_top_level(list: &str) -> Vec<&str> {
 }
 
 fn scanned_paths(root: &Path) -> (usize, BTreeSet<String>) {
-    let call = Regex::new(r"config_lookup(?:_global)?\s*\(").unwrap();
+    let call = Regex::new(r"config_(?:lookup(?:_global)?|string|bool)\s*\(").unwrap();
     let mut files = Vec::new();
     for krate in std::fs::read_dir(root.join("crates"))
         .expect("crates dir reads")
