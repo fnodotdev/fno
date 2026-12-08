@@ -662,7 +662,7 @@ fno backlog update <id> public=false
 fno backlog roadmap --project fno --out ROADMAP.md
 ```
 
-The roadmap emits only title / priority / size grouped Now / Next / Later / Shipped (Triage folds into Later), markdown only. The output emits no IDs, details, plan paths, cwd, blockers, PR links, or sessions. The public HTML board now rides `fno backlog publish` (below), or `fno backlog roadmap --backlog-html <path>` for a local file.
+The roadmap emits only title / priority / size grouped Now / Next / Later / Shipped (Triage folds into Later), markdown only. The output emits no IDs, details, plan paths, cwd, blockers, PR links, or sessions. The public HTML board now rides `fno backlog publish` (below), or `fno backlog roadmap --backlog-html <path>` for a local file. `fno backlog roadmap --public-html <path>` writes the same Now / Next / Later / Shipped lists as one static page with no node id, slug, link, or PR number. A row whose title names an id or a PR number is omitted with one warning.
 
 Before any public file is replaced, the shared gate scans every emitted title for home paths and session IDs. One offender makes the command exit nonzero, prints the complete cleanup queue on private stderr, and leaves every requested output unchanged.
 
