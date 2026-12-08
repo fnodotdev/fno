@@ -1324,12 +1324,10 @@ fn position_messages(
         b.show_side(DEMO_MESSAGE_ID);
     }
     if matches!(kind, Some(ViewKind::MessagesReply)) {
-        let row = view.messages_board.as_ref().and_then(|b| {
-            b.conversation_rows()
-                .into_iter()
-                .find(|r| r.get("id").and_then(Value::as_str) == Some(DEMO_MESSAGE_ID))
-                .cloned()
-        });
+        let row = view
+            .messages_board
+            .as_ref()
+            .and_then(|b| b.main_row(DEMO_MESSAGE_ID));
         if let Some(row) = row {
             super::messages_reply::open_composer(view, row);
         }

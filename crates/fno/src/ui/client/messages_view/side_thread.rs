@@ -101,6 +101,12 @@ impl MessagesBoard {
         Some(parent)
     }
 
+    /// The main-column row with this id.
+    pub(crate) fn main_row(&self, id: &str) -> Option<Value> {
+        let rows = self.conversation_rows();
+        rows.into_iter().find(|r| text_of(r, "id") == id).cloned()
+    }
+
     /// Open `id`'s side pane with the cursor on it, as a snapshot shows it.
     pub(crate) fn show_side(&mut self, id: &str) {
         if let Some(at) = self
