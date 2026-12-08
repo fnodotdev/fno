@@ -461,28 +461,31 @@ fn dead_sinks_from_health(path: &Path) -> Vec<Finding> {
 /// nothing and never fails the read, because an unconfigured sink list is
 /// quiet.
 pub fn collect(cwd: &Path) -> Result<Vec<Finding>, String> {
-    read(cwd).map(|(findings, _)| findings)
-}
-
-/// `collect` plus the interactive views waiting on a key, from one ps pass.
-fn read(cwd: &Path) -> Result<(Vec<Finding>, Vec<String>), String> {
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let rows = ps_rows()?;
-    let mut findings = hung_commands(&rows, now_unix);
+    let now_unix = unix_now();
+    let mut findings = hung_commands(&ps_rows()?, now_unix);
     findings.extend(dead_holders(&claims_dirs(cwd))?);
     if let Some(path) = sink_health_file() {
         findings.extend(dead_sinks_from_health(&path));
     }
-    Ok((findings, waiting_on_key(&rows, now_unix)))
+    Ok(findings)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// The `fno agent status` JSON shape: the two finding lists, or one error.
 pub fn status_value(cwd: &Path) -> Value {
-    match read(cwd) {
-        Ok((findings, waiting)) => {
+    match collect(cwd) {
+        Ok(findings) => {
+            // A blind second ps pass names no views, never an error: the
+            // findings read above already failed loud on an unreadable ps.
+            let waiting = ps_rows()
+                .map(|rows| waiting_on_key(&rows, unix_now()))
+                .unwrap_or_default();
             let hung: Vec<&str> = findings
                 .iter()
                 .filter(|f| f.kind == "hung_command")
