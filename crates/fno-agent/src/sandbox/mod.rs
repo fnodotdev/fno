@@ -10,6 +10,7 @@
 //! - [`transcript`]: the one host file per sandbox.
 //! - [`ops`]: the loop ops a sandboxed target worker asks the host for.
 //! - [`github`]: guest text made inert before the host posts it.
+//! - [`keyproxy`]: the loopback proxy that swaps a worker token for the real key.
 //!
 //! The relay stamps identity; the guest never does. The host never checks
 //! out, extracts or executes sandbox-written content, and no failure falls
@@ -18,6 +19,7 @@
 pub mod egress;
 pub mod engine;
 pub mod github;
+pub mod keyproxy;
 pub mod guest;
 pub mod ops;
 pub mod relay;
