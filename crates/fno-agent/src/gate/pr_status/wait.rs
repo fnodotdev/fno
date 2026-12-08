@@ -771,7 +771,7 @@ pub(crate) fn cancel_in_flight(
             )
         })
         .collect();
-    let runs = crate::pr_push::pending_run_ids(&pending);
+    let runs = cancellable_runs(&pending);
     if runs.is_empty() {
         return Some(vec![format!(
             "wait: red at {short}; no run in flight to cancel"
@@ -804,6 +804,30 @@ pub(crate) fn cancel_in_flight(
     }
     journal_cancel(cwd, pr, head, &cause, &results);
     Some(cancelled)
+}
+
+/// Check names of artifact jobs a merge gate reads: a paint PR's merge
+/// needs the bell panel snapshot shots, and a red elsewhere on the head
+/// does not make them worth re-running.
+const SPARED_ARTIFACT_JOBS: [&str; 1] = ["bell panel snapshot shots"];
+
+/// The pending runs a red may cancel. The cancel endpoint speaks runs, so a
+/// run that hosts a pending artifact job stays alive whole: cancelling it
+/// would kill the shots with it.
+fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
+    let spared: Vec<&Value> = pending
+        .iter()
+        .copied()
+        .filter(|row| {
+            let tail = crate::lenient_de::parse::<crate::pr_status::de::RowTail>(row);
+            SPARED_ARTIFACT_JOBS.contains(&tail.name.as_deref().unwrap_or(""))
+        })
+        .collect();
+    let spared_runs = crate::pr_push::pending_run_ids(&spared);
+    crate::pr_push::pending_run_ids(pending)
+        .into_iter()
+        .filter(|id| !spared_runs.contains(id))
+        .collect()
 }
 
 /// One `ci_wait_cancel` row per cancel action, best-effort: the stderr
