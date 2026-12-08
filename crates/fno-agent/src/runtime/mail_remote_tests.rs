@@ -152,7 +152,7 @@ fn relay_units_guard_their_contracts() {
     assert!(words.contains(&"rowan@mbp3/r".to_string()));
     let pair = |flag: &str| {
         let at = words.iter().position(|w| w == flag).expect(flag);
-        words[at + 1].clone()
+        words.get(at + 1).cloned().expect("flag value")
     };
     assert_eq!(pair("--bus-id"), "fmail-0123456789ab");
     assert_eq!(pair("--reply-to"), "fmail-ba9876543210");

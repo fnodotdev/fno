@@ -693,8 +693,9 @@ pub(crate) fn mirror_sent_row(
     if let Some(s) = subject.filter(|s| !s.is_empty()) {
         row["subject"] = serde_json::json!(s);
     }
-    if let Some(parent) = in_reply_to.filter(|p| !p.is_empty()) {
-        row["in_reply_to"] = serde_json::json!(parent);
+    if let (Some(parent), Some(obj)) = (in_reply_to.filter(|p| !p.is_empty()), row.as_object_mut())
+    {
+        obj.insert("in_reply_to".into(), serde_json::json!(parent));
     }
     let live = crate::mail_paths::live_bus_log();
     let chats_dir = crate::chats::chats_dir();
