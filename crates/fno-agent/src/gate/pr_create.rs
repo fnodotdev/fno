@@ -942,27 +942,31 @@ fn related_open_notices(
             );
         }
     }
-    let status = |id: &str| {
-        entries
-            .iter()
-            .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
-            .and_then(|e| e.get("status").and_then(Value::as_str))
-            .unwrap_or("")
-    };
+    #[derive(serde::Deserialize, Default)]
+    struct Row {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        title: String,
+    }
+    let rows: std::collections::HashMap<String, Row> = entries
+        .iter()
+        .filter_map(|e| serde_json::from_value::<Row>(e.clone()).ok())
+        .map(|r| (r.id.clone(), r))
+        .collect();
     crate::backlog::relatedness::similar_nodes(&incoming, entries, usize::MAX, None)
         .into_iter()
         .filter(|(id, _, _)| {
+            let status = rows.get(id).map_or("", |r| r.status.as_str());
             !named.contains(id)
                 && own != Some(id.as_str())
-                && !matches!(status(id), "" | "done" | "superseded" | "deferred")
+                && !matches!(status, "" | "done" | "superseded" | "deferred")
         })
         .take(3)
         .map(|(id, score, _)| {
-            let title = entries
-                .iter()
-                .find(|e| e.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                .and_then(|e| e.get("title").and_then(Value::as_str))
-                .unwrap_or("");
+            let title = rows.get(&id).map_or("", |r| r.title.as_str());
             format!(
                 "pr-create: notice: open node {id} ({score:.2}) reads like this PR: \"{title}\"\n  if this PR delivers what {id} set out to do, add {id} to Fixes with one line on how; otherwise write `Not fixed: {id} <why>`"
             )
