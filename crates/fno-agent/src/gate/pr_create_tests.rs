@@ -434,3 +434,24 @@ fn a_title_or_commit_subject_with_the_retired_word_refuses() {
         None
     );
 }
+
+#[test]
+fn a_pr_reading_like_an_open_node_names_it_unless_fixes_or_not_fixed_does() {
+    let title = "reconcile closes stale nodes after merge fixes land";
+    let row = |id: &str, status: &str| json!({"id": id, "title": title, "slug": id, "details": "", "status": status});
+    let rows = vec![
+        row("x-0001", "ready"),
+        row("x-0002", "done"),
+        row("x-0003", "ready"),
+    ];
+    let files = vec!["crates/fno-agent/src/backlog/reconcile_cli.rs".to_string()];
+    let ids = |body: &str, own: Option<&str>| -> Vec<String> {
+        related_open_notices(&rows, title, &files, body, own)
+            .iter()
+            .map(|n| n.split_whitespace().nth(4).unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(ids("", None), vec!["x-0001", "x-0003"]);
+    assert_eq!(ids("Fixes x-0001\n", None), vec!["x-0003"]);
+    assert!(ids("Not fixed: x-0003 other outcome\n", Some("x-0001")).is_empty());
+}
