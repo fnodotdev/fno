@@ -638,7 +638,7 @@ jobs:
         timeout-minutes: 5
         run: |
           sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
-          sudo apt-get update && sudo apt-get install -y strace
+          bash scripts/ci/apt-install.sh strace
 
       - name: Build fno and fno-agent
         # The classic target layout, so the script's default paths resolve.
