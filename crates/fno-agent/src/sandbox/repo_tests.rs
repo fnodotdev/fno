@@ -15,10 +15,10 @@ fn intake_writes_only_the_sandbox_ref_with_hooks_off() {
             .unwrap();
         assert!(ok.success(), "{s}");
     };
-    sh(host.path(), "git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m base");
+    sh(host.path(), "git init -q -b main && git config user.name t && git config user.email t@t && git commit -q --allow-empty -m base");
     let base = git(host.path(), &["rev-parse", "HEAD"]).unwrap();
     let main_before = git(host.path(), &["rev-parse", "refs/heads/main"]).unwrap();
-    sh(guest.path(), &format!("git clone -q {} w && cd w && echo x > f && git add f && git -c user.name=t -c user.email=t@t commit -q -m work && git bundle create -q ../out.bundle {base}..HEAD", host.path().display()));
+    sh(guest.path(), &format!("git clone -q {} w && cd w && echo x > f && git add f && git config user.name t && git config user.email t@t && git commit -q -m work && git bundle create -q ../out.bundle {base}..HEAD", host.path().display()));
     let marker = host.path().join("hook-ran");
     sh(host.path(), &format!("mkdir -p .git/hooks && printf '#!/bin/sh\\ntouch {}\\n' > .git/hooks/reference-transaction && chmod +x .git/hooks/reference-transaction", marker.display()));
     let b = guest.path().join("out.bundle").display().to_string();

@@ -46,8 +46,9 @@ GIT_INSTALL = (
 GIT_INIT = (
     "if [ -e .git ]; then echo tree=existing; "
     "elif ! command -v git >/dev/null 2>&1; then echo tree=no-git; "
-    "else git init -q -b task && git add -A && "
-    "git -c user.name=eval -c user.email=eval@localhost commit -q --allow-empty -m base && "
+    "else git init -q -b task && git config user.name eval && "
+    "git config user.email eval@localhost && git add -A && "
+    "git commit -q --allow-empty -m base && "
     "echo tree=init || echo tree=init-failed; fi"
 )
 
