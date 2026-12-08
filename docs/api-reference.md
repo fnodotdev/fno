@@ -75,7 +75,6 @@ Pre-implementation analysis and documentation.
 
 | Skill | Command | Purpose |
 |-------|---------|---------|
-| `audit` | `/fno:audit` | Multi-perspective completeness analysis of a feature or plan |
 
 `what-if` is a route of think, not a separate skill: `/fno:think what-if "X"` stress-tests failure modes; `panel` runs a multi-persona debate.
 
@@ -87,7 +86,6 @@ Building, testing, fixing, and verifying code.
 |-------|---------|---------|
 | `tdd` | `/fno:tdd` | Test-driven development enforcement (red-green-refactor) |
 | `fix` | `/fno:fix` | Autonomous fix loop - max 15 iterations, auto-reverts on regression. The `investigate` route runs the scientific-method hypothesis loop |
-| `speculate` | `/fno:speculate` | Run N parallel variations of an approach and pick the best |
 
 #### fix Loop Protocol
 

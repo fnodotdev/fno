@@ -238,7 +238,7 @@ One file per session, per day, or per throttle window.
 | Entry | Writer | Lifetime |
 |---|---|---|
 | `state/latches/.context-nudge-*` | `hooks/context-nudge.sh` | pruned by the same hook at `-mtime +2` |
-| `state/latches/.worktree-create-<session-id>` | `hooks/worktree-setup.sh` (and its /speculate copy) | create-attempt counter, deleted by the same hook on a successful create, stale copies pruned at `-mtime +2` |
+| `state/latches/.worktree-create-<session-id>` | `hooks/worktree-setup.sh` | create-attempt counter, deleted by the same hook on a successful create, stale copies pruned at `-mtime +2` |
 | `.a2a-confirmed` | `crates/fno-agent/src/runtime/mail_cli/send/engine.rs` | single file, overwritten |
 | `.active-backlog-nudge` | `crates/fno-agent/src/backlog/active_backlog.rs` (the keeper's publish touches it) | single file |
 | `.think-spawn-daily.json` | `crates/fno-agent/src/backlog/think_daily.rs` | daily, overwritten |

@@ -180,7 +180,7 @@ The daily trace tick runs the weekly leg. The first tick of an ISO week writes `
 
 `~/.fno/db/evals/learnings.jsonl` holds one append-only row per eval-caused change. The `kind` field is `go_node`, `pr` or `persona`. The other fields are `change`, `trace_ids`, `golden`, `go_node`, `score_before`, `pr` and `score_after`. Then come `score` (what the scores measure), `outcome` and `recorded_at`. An unknown field reads null. A change id lands once, so a rerun writes nothing.
 
-The weekly leg writes a go node's row 7 days after the node closes. Its scores are the failure traces of the cluster's signal kind in the 7 days before the close and the 7 days after. Fewer after reads `improved`. Other writers record their own proof with `--record ROW.json`. A `persona` row is accuracy on the persona's labeled set, and the ledger refuses one whose `score_after` does not exceed `score_before`. That refusal is the gate on a persona edit: see the `persona-new-user` skill.
+The weekly leg writes a go node's row 7 days after the node closes. Its scores are the failure traces of the cluster's signal kind in the 7 days before the close and the 7 days after. Fewer after reads `improved`. Other writers record their own proof with `--record ROW.json`. A `persona` row is accuracy on the persona's labeled set, and the ledger refuses one whose `score_after` does not exceed `score_before`. That refusal is the gate on a persona edit.
 
 ### Local user profiles
 
