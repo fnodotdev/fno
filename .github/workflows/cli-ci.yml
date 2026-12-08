@@ -651,7 +651,7 @@ jobs:
         # to archive.ubuntu.com.
         run: |
           sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
-          sudo apt-get update && sudo apt-get install -y strace
+          bash scripts/ci/apt-install.sh strace
       - name: Build release binary
         # Build ONCE through the test target: `cargo test --no-run` compiles
         # the fno-agent lib, bin, and the hook_latency harness in one pass,
