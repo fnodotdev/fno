@@ -294,7 +294,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
             "You lead the demo repo. Watch the board and the mail, then stop.",
             "--as",
             "headless",
-            "--no-wait",
         ]),
         step(&[
             "fno",
@@ -304,7 +303,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
             "You work the demo repo. Read your mail, then stop.",
             "--as",
             "headless",
-            "--no-wait",
         ]),
         step(&[
             "fno",
@@ -317,6 +315,21 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
             "lead",
         ]),
     ]
+}
+
+/// One recipe step's verdict. The mail step retries: a freshly spawned
+/// worker registers its mailbox a moment after `spawn` returns.
+fn step_succeeds(cmd: &mut Command, retry: bool) -> bool {
+    let attempts = if retry { 5 } else { 1 };
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Run the recipe inside the sandbox, then print the three reads a stranger
@@ -332,7 +345,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         let mut cmd = Command::new(&words[0]);
         cmd.args(&words[1..]).current_dir(&demo);
         apply_env(&mut cmd, manifest);
-        if !cmd.status().map(|s| s.success()).unwrap_or(false) {
+        if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
             eprintln!(
                 "recipe {RECIPE_FIRST_FLEET}: step failed: {}",
                 words.join(" ")
