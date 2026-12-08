@@ -278,9 +278,9 @@ fn claude_otel_env_writes_only_while_the_receiver_owns_the_port() {
 
     let no_receiver = install_claude_otel_env(&settings, &port_file);
     assert!(!no_receiver.changed && no_receiver.already_present);
-    assert!(read_json(&settings)["env"]
-        .get("OTEL_LOGS_EXPORTER")
-        .is_none());
+    assert!(!std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("OTEL_LOGS_EXPORTER"));
 
     std::fs::create_dir_all(port_file.parent().unwrap()).unwrap();
     std::fs::write(&port_file, "4319\n").unwrap();
