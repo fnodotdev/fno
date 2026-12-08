@@ -3,8 +3,8 @@
 //! prose: each item names a node id or a not-now reason, or the close refuses
 //! and lists the unfiled items.
 //!
-//! Narrow on purpose. The rule fires only when the node ran a think session
-//! and a study doc is reachable (the `plan_path`, or an `.md` path in the
+//! Narrow on purpose. The rule fires only when the node ran a think session and
+//! nothing that builds, and a study doc is reachable (the `plan_path`, or an `.md` path in the
 //! close note or the stored completion note), and that doc has one of the
 //! recommendation headings below. Anything else closes as it always did.
 
@@ -16,10 +16,19 @@ use std::path::PathBuf;
 
 const HEADINGS: &[&str] = &["ranked gaps", "recommendations", "next steps"];
 
-fn ran_think_session(node: &Value) -> bool {
-    node.get("sessions")
+/// A study node: it ran a think session and nothing that builds. A node that
+/// went on to blueprint, execute or ship closes on its PR, and its plan's
+/// "Next steps" list is not a study's recommendations.
+fn is_study_node(node: &Value) -> bool {
+    let phases: Vec<&str> = node
+        .get("sessions")
         .and_then(Value::as_array)
-        .is_some_and(|s| s.iter().any(|x| text_at(x, "phase") == Some("think")))
+        .map(|s| s.iter().filter_map(|x| text_at(x, "phase")).collect())
+        .unwrap_or_default();
+    phases.contains(&"think")
+        && phases
+            .iter()
+            .all(|p| *p == "think" || *p == "review")
 }
 
 fn candidate_docs(node: &Value, note: Option<&str>) -> Vec<PathBuf> {
@@ -97,7 +106,7 @@ fn gives_not_now_reason(item: &str) -> bool {
 /// The unfiled recommendation items of this node's study doc, oldest first.
 /// Empty means the close may go on.
 pub(crate) fn unfiled_items(node: &Value, rows: &[Value], note: Option<&str>) -> Vec<String> {
-    if !ran_think_session(node) {
+    if !is_study_node(node) {
         return Vec::new();
     }
     for path in candidate_docs(node, note) {
