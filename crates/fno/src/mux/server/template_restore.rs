@@ -103,7 +103,9 @@ impl Core {
             )
             .ok()?;
         if let (true, Some(c), Some(e)) = (run_cmds, cmd, self.panes.get(&pane)) {
-            let _ = e.pty.write_input(format!("{c}\n").as_bytes());
+            if let Err(err) = e.pty.write_input(format!("{c}\n").as_bytes()) {
+                e2e_log(format_args!("shell slot command not typed: {err:?}"));
+            }
         }
         Some(pane)
     }

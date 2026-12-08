@@ -4146,8 +4146,8 @@ impl Core {
                     let is_unbound = matches!(spec.slots[i], SlotBinding::Fno(_));
                     // A `ShellAt` never recycles a spare: its cwd and command
                     // are part of what the slot is.
-                    let pane = match &spec.slots[i] {
-                        SlotBinding::ShellAt { cwd: at, cmd } => {
+                    let pane = match spec.slots.get(i) {
+                        Some(SlotBinding::ShellAt { cwd: at, cmd }) => {
                             self.spawn_shell_slot(at.as_deref(), cmd.as_deref(), &cwd, run_cmds)
                         }
                         _ => spare.pop_front().or_else(|| {
