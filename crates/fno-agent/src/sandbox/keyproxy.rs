@@ -179,13 +179,14 @@ impl Head {
 /// The upstream request head: the worker's own headers minus every auth and
 /// hop header, plus the real key and the pinned host.
 fn rewrite(head: &Head, grant: &Grant) -> String {
-    const DROP: [&str; 6] = [
+    const DROP: [&str; 7] = [
         "x-api-key",
         "authorization",
         "proxy-authorization",
         "host",
         "connection",
         "accept-encoding",
+        "expect",
     ];
     let mut out = format!(
         "{}\r\nHost: {}\r\nConnection: close\r\n",
@@ -269,6 +270,12 @@ fn serve(table: &Table, connector: &Connector, mut conn: TcpStream) {
             "413 Payload Too Large",
             "request body over the cap",
         );
+    }
+    let expects = head
+        .header("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
+    if expects && body.len() < want {
+        let _ = conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
     while body.len() < want {
         let mut chunk = [0u8; 8192];
