@@ -1325,12 +1325,25 @@ fn dead_mux_ref_to_drop(
     entry: &crate::state::RegistryEntry,
     probe: &dyn Fn(&str, u64) -> crate::daemon::PaneProbe,
 ) -> Option<crate::state::MuxRef> {
-    if entry.harness.as_deref().map(crate::harness::Harness::parse)
-        != Some(crate::harness::Harness::Claude)
-    {
+    dead_mux_ref_for(
+        registry_path,
+        entry.harness.as_deref()?,
+        entry.harness_session_id.as_deref()?,
+        probe,
+    )
+}
+
+/// [`dead_mux_ref_to_drop`] keyed on the harness and session id, for a door
+/// (register) that holds no synthesized entry.
+pub(crate) fn dead_mux_ref_for(
+    registry_path: &Path,
+    harness: &str,
+    sid: &str,
+    probe: &dyn Fn(&str, u64) -> crate::daemon::PaneProbe,
+) -> Option<crate::state::MuxRef> {
+    if crate::harness::Harness::parse(harness) != crate::harness::Harness::Claude {
         return None;
     }
-    let sid = entry.harness_session_id.as_deref()?;
     let registry = crate::state::load_registry(registry_path).ok()?;
     let mux = registry
         .entries
