@@ -1231,7 +1231,9 @@ fn write_update(
                         }
                         println!("Updated {node_id}");
                         if crate::numbers::reads_as_node_number(&args.task_id) {
-                            let title = stored.get("title").and_then(Value::as_str).unwrap_or("");
+                            let title =
+                                crate::backlog::question_intake::str_field(&stored, "title")
+                                    .unwrap_or("");
                             eprintln!("node {} -> {node_id}: {title}", args.task_id);
                         }
                         // The receipt line the node asked for: every details

@@ -1080,9 +1080,9 @@ pub fn resolve_provenance(
                     })
                     .or_else(|| {
                         let id = crate::numbers::resolve_node(&raw)?;
-                        rows.iter()
-                            .filter(live)
-                            .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        rows.iter().filter(live).find(|r| {
+                            crate::backlog::row_facts::RowFacts::id_of(r) == Some(id.as_str())
+                        })
                     });
                 if let Some(row) = found {
                     let field = |k: &str| {
