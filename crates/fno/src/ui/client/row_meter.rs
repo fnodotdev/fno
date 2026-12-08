@@ -94,7 +94,7 @@ pub(super) fn token_cell(tokens: u64) -> String {
             fixed
         }
     };
-    format!("{number}{} tk", SUFFIXES[unit])
+    format!("{number}{} tk", SUFFIXES.get(unit).copied().unwrap_or("B"))
 }
 
 /// The name column's width at a panel text width: the fixed cells and a
