@@ -100,13 +100,20 @@ fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
     assert!(reason.contains("#3708"), "{reason}");
     assert!(reason.contains("--force --reason"), "{reason}");
 
-    // CLOSED unmerged waits too: the split is not delivered.
+    // A PR closed unmerged beside a merged sibling is superseded (a stack
+    // collapsed into one PR): the hold lifts.
     let v = resolve_promise_evidence_with(&node, None, &[], None, &|pr, _, _| {
         if pr == 3658 {
             Ok(("MERGED".into(), None))
         } else {
             Ok(("CLOSED".into(), None))
         }
+    });
+    assert!(v.satisfied(), "{:?}", v.reason);
+
+    // Nothing merged: closed PRs still hold, the split is not delivered.
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &|_, _, _| {
+        Ok(("CLOSED".into(), None))
     });
     assert!(!v.satisfied());
     assert!(v.reason.as_deref().unwrap_or_default().contains("#3708"));

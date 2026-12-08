@@ -659,6 +659,8 @@ where
     Q: Fn(i64, Option<&str>, Option<&str>) -> Result<(String, Option<String>), PrReadError>,
 {
     let mut unmerged: Vec<i64> = Vec::new();
+    let mut closed: Vec<i64> = Vec::new();
+    let mut any_merged = false;
     let mut failure: Option<PrReadError> = None;
     let mut repo: Option<String> = None;
     for (pr_number, pr_url) in refs {
@@ -686,12 +688,19 @@ where
                     "malformed",
                 ));
             }
-            Ok((state, _url)) => {
-                if state != "MERGED" {
-                    unmerged.push(*pr_number);
-                }
-            }
+            Ok((state, _url)) => match state.as_str() {
+                "MERGED" => any_merged = true,
+                "CLOSED" => closed.push(*pr_number),
+                _ => unmerged.push(*pr_number),
+            },
         }
+    }
+    // A PR closed unmerged is superseded once a sibling merged (a stack
+    // collapsed into one PR closes the rest). With nothing merged it still
+    // holds: the split is not delivered.
+    if !any_merged {
+        unmerged.extend(closed);
+        unmerged.sort_unstable();
     }
     (unmerged, failure)
 }
