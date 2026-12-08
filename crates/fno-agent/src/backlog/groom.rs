@@ -363,8 +363,16 @@ fn run_leg(name: &str, args: &[String]) -> String {
             _ => "ok".to_string(),
         };
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let raw = if stderr.is_empty() { stdout } else { stderr };
+    let stderr: String = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|l| !l.starts_with("reconcile-phase: "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let raw = if stderr.is_empty() {
+        stdout.into_owned()
+    } else {
+        stderr
+    };
     let detail = raw.trim().replace('\n', " ");
     let label = if code == PARTIAL_EXIT {
         "partial"

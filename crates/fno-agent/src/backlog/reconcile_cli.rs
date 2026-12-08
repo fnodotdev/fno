@@ -311,8 +311,6 @@ fn report_held(key: &str, held_by: &str, json_out: bool) {
     }
 }
 
-/// The sweep body, gate-free: one reconcile pass. Legs in _reconcile_once's
-/// order; every leg degrades to a warning, never aborts the sweep.
 /// Stamps each phase's start on stderr when `--trace-phases` is set. The
 /// groom pass reads the last stamp from a leg it had to kill.
 struct PhaseClock {
@@ -338,6 +336,8 @@ impl PhaseClock {
     }
 }
 
+/// The sweep body, gate-free: one reconcile pass. Legs in _reconcile_once's
+/// order; every leg degrades to a warning, never aborts the sweep.
 fn once_at(args: &Args, graph_path: &Path) -> i32 {
     let clock = PhaseClock::new(args.trace_phases);
     clock.enter("graph-read");
