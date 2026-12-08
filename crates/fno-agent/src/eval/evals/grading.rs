@@ -134,6 +134,9 @@ fn grade_exit(
         // A disposable worktree has no target/ of its own, so an unset cache
         // cold-builds on every tick; graders share the tests grade's target.
         .env("CARGO_TARGET_DIR", super::tests_grade::target_dir());
+    // A grader's `fno` call in the throwaway tree would mint a space under
+    // the real root; the pin dies with this function.
+    let _spaces = super::runner::pin_spaces_root(&mut cmd);
     // Capture is best-effort: a broken TMPDIR degrades to the null streams
     // of the pre-tail grader instead of failing every grade.
     let capture = ProbeCapture::new();
