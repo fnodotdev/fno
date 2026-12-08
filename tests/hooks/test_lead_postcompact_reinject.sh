@@ -251,6 +251,29 @@ RC=$?
   && pass "no summary entry: no id section, brief intact" \
   || fail "no-summary rc=$RC payload=${OUT:0:300}"
 
+# 9. Two leads in one cwd, each compacting: every session gets its own level,
+#    scope and canon doc, whatever lead's id the ambient env still carries. A
+#    session with no registry role gets no lead block.
+CANON_L2="$TMP/canon-l2.md"
+printf 'Recall word: 0\nlevel two canon\n' > "$CANON_L2"
+printf '%s\n' "$CANON_L2" > "$LEAD_HANDOFF_PATH_FIXTURE"
+printf '{"agents":[%s,%s,%s]}\n' \
+  '{"session_id":"l0aaaaaa","harness_session_id":"l0aaaaaa-0000","status":"live","role_level":0,"role_scope":"all"}' \
+  '{"session_id":"l2bbbbbb","harness_session_id":"l2bbbbbb-0000","status":"live","role_level":2,"role_scope":"x-1"}' \
+  '{"session_id":"wcccccc0","harness_session_id":"wcccccc0-0000","status":"live","role_level":null,"role_scope":null}' \
+  > "$LEAD_REG_FIXTURE"
+FNO_PLATFORM=claude
+OUT="$(printf '%s' '{"source":"compact","session_id":"l2bbbbbb-0000"}' \
+  | env CLAUDE_CODE_SESSION_ID="l0aaaaaa-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
+[[ $RC -eq 0 ]] && echo "$OUT" | jq -e --arg c "$CANON_L2" '.hookSpecificOutput.additionalContext
+    | contains("level 2 over x-1") and contains($c) and (contains("level 0") | not)' >/dev/null 2>&1 \
+  && pass "two leads one cwd: level 2 gets its own team line and canon despite a level 0 env id" \
+  || fail "two-leads rc=$RC payload=${OUT:0:300}"
+OUT="$(printf '%s' '{"source":"compact","session_id":"wcccccc0-0000"}' \
+  | env CLAUDE_CODE_SESSION_ID="l0aaaaaa-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
+[[ $RC -eq 0 && -z "$OUT" ]] && pass "role-less session beside leads: no lead block" \
+  || fail "role-less rc=$RC out=${OUT:0:300}"
+
 # 7. Byte budget: the brief is paid on every compaction of every lead.
 BRIEF_BYTES=$(wc -c < "$BRIEF" | tr -d '[:space:]')
 [[ "$BRIEF_BYTES" -le "$BRIEF_MAX_BYTES" ]] \
