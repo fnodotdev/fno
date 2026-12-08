@@ -20,7 +20,7 @@ A pane's pty master does not live in the mux server. It lives in a keeper proces
 
 **Why not the daemon.** One process holding N ptys is one failure domain for N sessions. A pty master fd belongs to the process that opened it, so a restarted daemon cannot recover the dead one's masters without `SCM_RIGHTS` fd passing. With a keeper the new server just reconnects to a socket, which is what the re-adoption scan does today.
 
-**It is not a cache argument.** The provider prompt cache is server side, keyed on the prompt-prefix bytes, with a TTL. An idle keeper makes no requests, so its cache expires on the same clock as a dead session's. Holding a process changes no prompt bytes. Keeping a cache warm means resuming the conversation and sending traffic on a schedule, which is what the cache-keepalive skill does. The keeper buys a live session, not a warm cache.
+**It is not a cache argument.** The provider prompt cache is server side, keyed on the prompt-prefix bytes, with a TTL. An idle keeper makes no requests, so its cache expires on the same clock as a dead session's. Holding a process changes no prompt bytes. Keeping a cache warm means resuming the conversation and sending traffic on a schedule. The keeper buys a live session, not a warm cache.
 
 **The cost, honestly.** One pid per live session. A keeper is a pty pair, a socket and a bounded ring. The daemon is the roster, the registry and the HTTP surface. A keeper therefore costs far less memory than the daemon it outlives. Process count binds long before memory does, and [the reaper contract](#the-reaper-contract) is what keeps that count honest.
 

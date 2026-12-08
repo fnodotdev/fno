@@ -48,7 +48,6 @@ Forbidden locations (regardless of config):
 - `../<name>` or any sibling-of-canonical path.
 - Anything beneath `$CODEX_HOME/worktrees`. Footnote never allocates there.
 
-When `worktrees_base` is set, `/speculate` still keeps its own `.claude/worktrees/<name>` placement. Do not generalize the exception.
 
 ## Branch names
 

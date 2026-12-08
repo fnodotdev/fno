@@ -13,7 +13,7 @@
 //! provenance ([`crate::provenance`]), joined to its operator turns, tool
 //! calls, commits, node, and PR; every bus row addressed to the session is
 //! judged for delivery, reply, and the 80-word contract. No model: the
-//! narrative judgment runs in the invoking session (`/fno:intel`), never
+//! narrative judgment runs in the invoking session, never
 //! here. Default scope is this project including its worktrees; `--project`
 //! names others, `--all-projects` reads the machine.
 

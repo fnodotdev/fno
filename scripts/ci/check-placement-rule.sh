@@ -475,7 +475,6 @@ crates/fno/src/ui/connections_view.rs
 crates/fno/src/ui/transcript_tail.rs
 crates/fno/src/checks/claude_fallback.rs
 hooks/attest-model.sh
-hooks/cache-keepalive-inject.sh
 hooks/write-gate.sh
 crates/fno-agent/src/runtime/hook/write_gate.rs
 hooks/lead-delegation-guard.sh

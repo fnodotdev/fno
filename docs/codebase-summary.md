@@ -20,7 +20,6 @@ footnote/                              # Flat root - plugin.json at .claude-plug
 │   ├── tdd/                            # Test-driven development protocol
 │   ├── fix/                            # Autonomous fix loop (one fix/iteration)
 │   ├── debug/                          # Scientific method bug hunting
-│   ├── speculate/                      # Parallel approach exploration
 │   ├── review/                         # The owned review lane
 │   ├── create-pr/                      # PR creation from commits
 │   ├── check-pr/                       # Poll for external review feedback

@@ -16,8 +16,7 @@
 # HOME is overridden to the sandbox so any conductor/relocation target
 # materializes under the tempdir, never the developer's real ~.
 #
-# Scope: HOOK-ONLY. The /speculate copy keeps its .claude/worktrees/ placement
-# (sanctioned exception), so this targets only hooks/worktree-setup.sh.
+# Scope: HOOK-ONLY. This targets only hooks/worktree-setup.sh.
 
 set -uo pipefail
 
