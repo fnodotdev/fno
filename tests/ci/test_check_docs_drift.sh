@@ -45,27 +45,27 @@ run_gate() { DOCS_DRIFT_FNO="$WORK/fno" bash "$GATE" "$@" 2>&1; }
 
 cat > docs/good.md <<'DOC'
 Live: `fno backlog get some-slug --flag`, `fno doctor style`, and `fno backlog groom`.
-Not a claim: `fno <verb>`, `fno --help`, and `cargo run`.
+Not a claim: `fno <cmd>`, `fno --help`, and `cargo run`.
 ```
 fno lint inside a fence is skipped
 ```
 DOC
 out=$(run_gate docs/good.md); rc=$?
-[[ $rc -eq 0 ]] || fail "live verbs should pass (rc=$rc): $out"
-pass "live verbs and arguments resolve"
+[[ $rc -eq 0 ]] || fail "live commands should pass (rc=$rc): $out"
+pass "live commands and arguments resolve"
 
 cat > docs/bad.md <<'DOC'
-Dead leaf under a group: `fno backlog retired-verb --x`.
+Dead leaf under a group: `fno backlog retired-cmd --x`.
 Dead group: `fno lint style`.
-<!-- docs-drift-ok: names the retired verb on purpose -->
+<!-- docs-drift-ok: names the retired command on purpose -->
 Marked: `fno lint style`.
 DOC
 out=$(run_gate docs/bad.md); rc=$?
-[[ $rc -eq 1 ]] || fail "removed verbs should exit 1 (rc=$rc): $out"
-grep -q 'docs/bad.md:1:.*fno backlog retired-verb' <<< "$out" || fail "missing group-child drift: $out"
+[[ $rc -eq 1 ]] || fail "removed commands should exit 1 (rc=$rc): $out"
+grep -q 'docs/bad.md:1:.*fno backlog retired-cmd' <<< "$out" || fail "missing group-child drift: $out"
 grep -q 'docs/bad.md:2:.*fno lint' <<< "$out" || fail "missing top-level drift: $out"
 grep -q 'docs/bad.md:4' <<< "$out" && fail "docs-drift-ok line was listed: $out"
-pass "removed verbs are listed with doc:line; a marked line is not"
+pass "removed commands are listed with doc:line; a marked line is not"
 
 : > docs/empty.md
 echo 'prose only' > docs/empty.md

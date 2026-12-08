@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# check-docs-drift.sh - list docs whose named `fno` verbs no longer resolve.
+# check-docs-drift.sh - list docs whose named `fno` commands no longer resolve.
 #
 # check-doc-claims.sh gates the paths a doc cites. This is its sibling for
-# verbs: a doc that says `fno doctor lint style` is a claim about the command
-# tree, and nothing re-reads it when a verb is renamed or retired.
+# commands: a doc that says `fno doctor lint style` is a claim about the command
+# tree, and nothing re-reads it when a command is renamed or retired.
 #
-# A claim is a backticked span that starts with `fno `. The verb chain is the
+# A claim is a backticked span that starts with `fno `. The command chain is the
 # run of plain lowercase words after it (`fno do pr wait 12` gives `do pr
 # wait 12`); it stops at the first flag, placeholder, quote, or variable.
 # Each prefix is resolved with `fno <words> --help`. A word is DRIFT when its
@@ -16,13 +16,13 @@
 # Scope: markdown under docs/, .claude/rules/, skills/*/SKILL.md, and AGENTS.md,
 # all of it by default (a periodic sweep, not a diff gate). Explicit file
 # arguments read exactly those files. Fenced code blocks are skipped. A line
-# that names a retired verb on purpose carries `docs-drift-ok` on it or on the
+# that names a retired command on purpose carries `docs-drift-ok` on it or on the
 # line above.
 #
 # Run: bash scripts/ci/check-docs-drift.sh [file.md ...]
 # Env: DOCS_DRIFT_FNO names the binary to resolve against (default: fno).
 # The verdict is only as current as that binary: an installed fno older than
-# the checkout lists verbs the docs added after it as drift. Point
+# the checkout lists commands the docs added after it as drift. Point
 # DOCS_DRIFT_FNO at this checkout's build, or run `fno doctor` to see lag.
 # Exit 0 no drift; 1 drift listed; 2 when the check cannot run.
 
@@ -39,7 +39,7 @@ command -v "$FNO" > /dev/null 2>&1 || {
   echo "check-docs-drift: '$FNO' is not on PATH; refusing to pass without the command tree" >&2
   exit 2
 }
-# The instrument control: the root help must resolve, or every verb would
+# The instrument control: the root help must resolve, or every command would
 # read as drift for the wrong reason.
 "$FNO" --help > /dev/null 2>&1 || {
   echo "check-docs-drift: '$FNO --help' failed; refusing to judge docs against a broken binary" >&2
