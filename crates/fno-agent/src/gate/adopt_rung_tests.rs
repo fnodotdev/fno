@@ -351,3 +351,77 @@ fn a_claude_worker_adopts_its_handover_with_an_inherited_codex_transcript_var() 
         std::env::remove_var(var);
     }
 }
+
+/// The native lane gives its worker no env carrier, and the launch record or
+/// the registry title can both be missing at the first `target start`. The
+/// claude job record the daemon wrote at launch still names the worker.
+#[test]
+fn a_native_lane_worker_adopts_its_handover_from_the_claude_job_record() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let vars = [
+        "FNO_NODE_CLAIM_HOLDER",
+        "FNO_WORKER_NAME",
+        "TARGET_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "FNO_AGENT_HOME",
+        "FNO_STATE_DIR",
+        "CLAUDE_CONFIG_DIR",
+    ];
+    for var in vars {
+        std::env::remove_var(var);
+    }
+    let prior_home = std::env::var_os("HOME");
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("HOME", home.path());
+    std::env::set_var("FNO_AGENT_HOME", home.path().join("agents"));
+    std::env::set_var("FNO_STATE_DIR", home.path());
+    let worker = "t-native-worker";
+    let holder = "spawn-handover:t-native-worker";
+    let own = "c3a91f20-aaaa-bbbb-cccc-000000000001";
+    let lead = "d4b02e31-aaaa-bbbb-cccc-000000000002";
+    let seed_job = |sid: &str, name: &str| {
+        let dir = home.path().join(".claude/jobs").join(&sid[..8]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = serde_json::json!({
+            "template": "bg",
+            "respawnFlags": [
+                "--settings", "/s/route.json",
+                "--permission-mode", "auto",
+                "--name", name,
+                "--model", "claude-sonnet-5-5",
+            ],
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    };
+    seed_job(own, worker);
+    seed_job(lead, "t-the-lead");
+
+    // Only the harness-stamped session id exists: no carrier, no launch
+    // record, no registry row.
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", own);
+    assert!(claim_names_current_session(holder, &record(holder)));
+    // A job named for another worker adopts nothing.
+    let other = "spawn-handover:t-someone-else";
+    assert!(!claim_names_current_session(other, &record(other)));
+    // The spawner's own id reads the spawner's job, which names the lead.
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", lead);
+    assert!(!claim_names_current_session(holder, &record(holder)));
+    // No job record at all refuses.
+    std::env::set_var(
+        "CLAUDE_CODE_SESSION_ID",
+        "e5c13f42-aaaa-bbbb-cccc-000000000003",
+    );
+    assert!(!claim_names_current_session(holder, &record(holder)));
+
+    for var in vars {
+        std::env::remove_var(var);
+    }
+    match prior_home {
+        Some(h) => std::env::set_var("HOME", h),
+        None => std::env::remove_var("HOME"),
+    }
+}
