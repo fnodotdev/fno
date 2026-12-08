@@ -1114,7 +1114,8 @@ mod tests {
             .collect();
         let full = format!("claude daemon run HOME=/h {}", all.join(" "));
         assert!(report::missing_otel_keys(&full).is_empty());
-        let partial = format!("claude daemon run HOME=/h {}", all[..1].join(" "));
+        let first: Vec<&str> = all.iter().take(1).map(String::as_str).collect();
+        let partial = format!("claude daemon run HOME=/h {}", first.join(" "));
         assert_eq!(
             report::missing_otel_keys(&partial),
             crate::claude_otel_env::KEYS[1..].to_vec()
