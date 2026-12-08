@@ -411,7 +411,7 @@ pub fn run(args: &[String]) -> i32 {
         );
         return match done {
             Ok(()) => {
-                println!("answered {qid}");
+                println!("answered {id}", id = qid);
                 0
             }
             Err(e) => {
@@ -447,7 +447,12 @@ pub fn run(args: &[String]) -> i32 {
     );
     match posted {
         Ok(choice) => {
-            println!("{qid} -> {}: {}", choice.pick.kind(), choice.reason);
+            println!(
+                "{id} -> {}: {}",
+                choice.pick.kind(),
+                choice.reason,
+                id = qid
+            );
             0
         }
         Err(e) => {
