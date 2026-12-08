@@ -145,8 +145,8 @@ fn fold_since(events_raw: &str, runs: &[Value], selector: &str, since: Since<'_>
     // a node id / title / worktree basename (what the mux client hands us from
     // the focused pane's cwd). The run rows map any of those to the concrete
     // session id(s), which is how the event fold below finds the loop_check lines.
-    let resolved = resolve_from_runs(runs, selector, since);
-    let mut session_ids: HashSet<&str> = resolved.session_ids.iter().map(String::as_str).collect();
+    let run_fold = resolve_from_runs(runs, selector, since);
+    let mut session_ids: HashSet<&str> = run_fold.session_ids.iter().map(String::as_str).collect();
     session_ids.insert(selector);
 
     let mut skipped_lines = 0usize;
@@ -261,15 +261,15 @@ fn fold_since(events_raw: &str, runs: &[Value], selector: &str, since: Since<'_>
         session: selector.to_string(),
         since: since.label(),
         commits,
-        pr_number: resolved.pr_number,
-        pr_url: resolved.pr_url,
+        pr_number: run_fold.pr_number,
+        pr_url: run_fold.pr_url,
         pr_state,
         ci,
         reviewed,
         blocked_episodes,
         last_block_reason,
         resolved,
-        cost_usd: resolved.cost_usd,
+        cost_usd: run_fold.cost_usd,
         state,
         skipped_lines,
         lines: Vec::new(),
