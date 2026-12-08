@@ -384,7 +384,7 @@ fn a_native_lane_worker_adopts_its_handover_from_the_claude_job_record() {
     let own = "c3a91f20-aaaa-bbbb-cccc-000000000001";
     let lead = "d4b02e31-aaaa-bbbb-cccc-000000000002";
     let seed_job = |sid: &str, name: &str| {
-        let dir = home.path().join(".claude/jobs").join(&sid[..8]);
+        let dir = crate::claude_ask::ClaudeHome::at(home.path()).jobs_dir_for(&sid[..8]);
         std::fs::create_dir_all(&dir).unwrap();
         let state = serde_json::json!({
             "template": "bg",
