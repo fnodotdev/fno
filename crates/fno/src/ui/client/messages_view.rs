@@ -1896,10 +1896,12 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
                             b.cursors[1] = i;
                         }
                     }
+                    // A link to a reply lands on its parent, side pane open.
+                    let at = b.open_reply_parent(&id).unwrap_or_else(|| id.clone());
                     b.cursors[2] = b
                         .conversation_rows()
                         .iter()
-                        .position(|row| names_message(row, &id))
+                        .position(|row| names_message(row, &at))
                         .unwrap_or(0);
                     b.selected_message_id = Some(id);
                     b.unbounded_tried = false;

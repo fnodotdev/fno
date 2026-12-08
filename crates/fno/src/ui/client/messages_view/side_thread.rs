@@ -87,6 +87,19 @@ impl MessagesBoard {
         }
     }
 
+    /// When `id` names a reply, open its parent's side pane and return the
+    /// parent's id.
+    pub(super) fn open_reply_parent(&mut self, id: &str) -> Option<String> {
+        let parent = {
+            let rows = self.all_conversation_rows();
+            let at = rows.iter().position(|r| names_message(r, id))?;
+            let root = roots(&rows)[at]?;
+            text_of(rows[root], "id").to_string()
+        };
+        self.side = Some(parent.clone());
+        Some(parent)
+    }
+
     /// `t` on the selected message: open its side pane, or close it.
     pub(super) fn toggle_side(&mut self) {
         let id = self
