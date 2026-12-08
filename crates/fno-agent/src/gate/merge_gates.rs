@@ -136,6 +136,13 @@ impl GateReads for ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
+        // The merge command's visual and docs gates read decisions through
+        // here. A spawned CLI re-read the whole store cold each time, 60 to
+        // 76 s under fleet load; the in-process cache answers once per store
+        // version, as it does for the decide pass.
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
+        }
         let refs: Vec<_> = args.iter().map(String::as_str).collect();
         crate::authorized_merge::RealProbes::fno_env(
             cwd,
