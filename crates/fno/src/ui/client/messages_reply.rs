@@ -255,7 +255,10 @@ pub(super) async fn keys(
                         let request_id = view.next_reply_request_id;
                         view.next_reply_request_id =
                             view.next_reply_request_id.wrapping_add(1).max(1);
-                        let mut input = body.as_bytes().to_vec();
+                        // The agent reads which message this answers; the
+                        // field the user typed in stays clean.
+                        let mut input = format!("re {}: ", state.message).into_bytes();
+                        input.extend_from_slice(body.as_bytes());
                         input.push(b'\r');
                         // A bus reply is a delivery claim; journal only after
                         // the server acknowledges this exact pane write.
