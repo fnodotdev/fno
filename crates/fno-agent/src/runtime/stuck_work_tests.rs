@@ -159,13 +159,11 @@ fn a_view_waiting_on_a_key_is_labelled_never_hung() {
     )];
     assert!(hung_commands(&rows, now).is_empty());
     let lines = waiting_on_key(&rows, now);
-    assert_eq!(lines.len(), 1);
-    assert!(
-        lines[0].starts_with("waiting on a key pid 41001 2h "),
-        "{}",
-        lines[0]
-    );
-    assert!(lines[0].contains("do not kill"), "{}", lines[0]);
+    let [line] = lines.as_slice() else {
+        panic!("one labelled line, got {lines:?}");
+    };
+    assert!(line.starts_with("waiting on a key pid 41001 2h "), "{line}");
+    assert!(line.contains("do not kill"), "{line}");
     assert!(stat_waits_on_key("S+") && stat_waits_on_key("Ss+"));
     assert!(!stat_waits_on_key("S") && !stat_waits_on_key("R+"));
 }
