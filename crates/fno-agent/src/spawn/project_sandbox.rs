@@ -340,8 +340,11 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         return 1;
     }
     for words in first_fleet_steps() {
-        let mut cmd = Command::new(&words[0]);
-        cmd.args(&words[1..]).current_dir(&demo);
+        let Some((program, rest)) = words.split_first() else {
+            continue;
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(rest).current_dir(&demo);
         apply_env(&mut cmd, manifest);
         if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
             eprintln!(
