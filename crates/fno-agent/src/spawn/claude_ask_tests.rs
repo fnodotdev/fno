@@ -700,3 +700,23 @@ fn an_agent_caller_is_refused_on_allow_and_nothing_is_typed_or_answered() {
     assert!(answer_thread_prompt(&home, "lead-row", "allow_once", &human).is_none());
     assert!(answer_thread_prompt(&home, "lead-row", "deny", &agent).is_none());
 }
+
+#[test]
+fn a_spawned_claude_worker_is_told_it_may_merge_its_own_pr() {
+    let tokens = merge_authority_tokens(&[]);
+    let [flag, prompt] = tokens.as_slice() else {
+        panic!("expected a flag and a prompt, got {tokens:?}");
+    };
+    assert_eq!(flag, "--append-system-prompt");
+    assert!(prompt.contains("D1089"));
+    assert!(prompt.contains("fno do pr merge"));
+    assert!(prompt.contains("auto_merge_approved"));
+}
+
+#[test]
+fn a_passthrough_system_prompt_keeps_its_own_text() {
+    let pass = vec!["--append-system-prompt".to_string(), "mine".to_string()];
+    assert!(merge_authority_tokens(&pass).is_empty());
+    let eq = vec!["--append-system-prompt=mine".to_string()];
+    assert!(merge_authority_tokens(&eq).is_empty());
+}
