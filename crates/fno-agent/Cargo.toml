@@ -50,7 +50,7 @@ tempfile = "3"
 serde_json = { version = "1", features = ["preserve_order"] }
 # The mail protocol core. The registry line restarts at 0.0.x, where
 # a caret range pins the patch: dependents ride one exact version.
-fno-mail = { path = "../fno-mail", version = "0.0.1" }
+fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # The pack UI declaration types (mods, layouts). Their serde shape is pack
 # digest input and the published pack-UI schema regenerates from them, so
 # both spellings must stay one crate. No features: the schema derivation
