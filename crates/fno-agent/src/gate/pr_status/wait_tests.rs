@@ -478,3 +478,16 @@ fn the_review_wait_refuses_a_conflicting_open_pr_before_it_sleeps() {
         );
     }
 }
+
+#[test]
+fn a_red_spares_the_run_hosting_the_bell_shots_job() {
+    let row = |name: &str, run: u64| {
+        json!({"name": name, "bucket": "pending",
+               "link": format!("https://github.com/o/r/actions/runs/{run}/job/1")})
+    };
+    let shots = row("bell panel snapshot shots", 301);
+    let lint = row("lint", 301);
+    let other = row("hook latency", 302);
+    assert_eq!(cancellable_runs(&[&shots, &lint, &other]), vec![302]);
+    assert_eq!(cancellable_runs(&[&lint, &other]), vec![301, 302]);
+}
