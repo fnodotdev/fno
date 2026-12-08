@@ -1230,6 +1230,10 @@ fn write_update(
                             );
                         }
                         println!("Updated {node_id}");
+                        if crate::numbers::reads_as_node_number(&args.task_id) {
+                            let title = stored.get("title").and_then(Value::as_str).unwrap_or("");
+                            eprintln!("node {} -> {node_id}: {title}", args.task_id);
+                        }
                         // The receipt line the node asked for: every details
                         // change is visible in the transcript, clobber or
                         // not. Printed only when the count moved.
