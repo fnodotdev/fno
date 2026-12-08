@@ -21,12 +21,20 @@ pub(super) fn gather(payload: &Value) -> Facts {
     let row = crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json())
         .ok()
         .and_then(|r| {
-            r.entries.into_iter().find(|e| {
+            let by_session = |e: &&crate::state::RegistryEntry| {
                 sid.as_deref().is_some_and(|s| {
                     e.session_id.as_deref() == Some(s) || e.harness_session_id.as_deref() == Some(s)
-                }) || e.name == handle
-                    || e.short_id == handle
-            })
+                })
+            };
+            let by_name =
+                |e: &&crate::state::RegistryEntry| e.name == handle || e.short_id == handle;
+            let pick = r
+                .entries
+                .iter()
+                .find(by_session)
+                .or_else(|| r.entries.iter().find(by_name))
+                .cloned();
+            pick
         });
     let mut facts = Facts {
         mail: row
