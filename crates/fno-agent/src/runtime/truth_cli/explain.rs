@@ -95,8 +95,8 @@ pub(super) fn lines(payload: &Value, facts: &Facts) -> Vec<String> {
         format!("transcript: last activity {} ago by {by}{tag}", age.trim()),
         format!(
             "process: {} via {}",
-            py_str(payload.get("reachability")),
-            py_str(payload.get("basis"))
+            py_str(Some(&payload["reachability"])),
+            py_str(Some(&payload["basis"]))
         ),
     ];
     out.push(if facts.claims.is_empty() {
