@@ -181,6 +181,47 @@ fn a_planless_low_node_passes_a_target_payload() {
     assert_eq!(profile, None);
 }
 
+/// The filing's second shape: an intake node of high difficulty derives
+/// /blueprint, and both a /fno:blueprint and a /fno:target payload admit
+/// (the second as named, with a notice). Neither refuses with the
+/// lifecycle note ("command=lifecycle(...)") standing where a command goes.
+#[test]
+fn a_high_intake_node_admits_both_family_payloads() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let entries = vec![serde_json::json!({
+        "id": "x-dddd", "slug": "x-dddd", "title": "the big one", "type": "feature",
+        "status": "idea", "priority": "p2", "project": "proj", "domain": "code",
+        "created_at": "2026-09-07T00:00:00Z", "difficulty": "high",
+    })];
+    crate::graph_store::seed_rows(&dir.path().join("graph.json"), &entries).unwrap();
+    let prior = std::env::var_os("FNO_STATE_DIR");
+    std::env::set_var("FNO_STATE_DIR", dir.path());
+    let outcomes: Vec<_> = ["/fno:blueprint x-dddd", "/fno:target x-dddd"]
+        .iter()
+        .map(|seed| {
+            let argv: Vec<String> = ["spawn", "--node", "x-dddd", "--message", seed]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            (argv.clone(), node_seed_rewrite(&argv))
+        })
+        .collect();
+    match prior {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
+    }
+    for (argv, outcome) in outcomes {
+        let (rewritten, profile) = outcome.unwrap_or_else(|text| {
+            panic!("a high intake node refused its payload: {text}");
+        });
+        assert_eq!(rewritten, argv);
+        assert_eq!(profile, None);
+    }
+}
+
 /// A prompt that is one resolvable node id reads as the target command
 /// for it, so the worker starts and its name comes from the node.
 #[test]
