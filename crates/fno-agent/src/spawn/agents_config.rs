@@ -1775,15 +1775,11 @@ pub fn pr_watch_enabled(cwd: &Path) -> bool {
 
 /// `[pr_watch] interval_seconds` (default 600): the launchd watcher's cadence. A missing, zero or non-integer value reads the default.
 pub fn pr_watch_interval_s(cwd: &Path) -> u64 {
-    resolve(cwd, |t| {
-        t.get("pr_watch")?
-            .as_table()?
-            .get("interval_seconds")
-            .and_then(|v| v.as_integer())
-            .and_then(|v| u64::try_from(v).ok())
-    })
-    .filter(|v| *v > 0)
-    .unwrap_or(600)
+    config_lookup(cwd, &["pr_watch", "interval_seconds"])
+        .and_then(|v| v.as_integer())
+        .and_then(|v| u64::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(600)
 }
 
 /// `[auto_heal] enabled` (default false): whether the CI healer drive loop is armed.
