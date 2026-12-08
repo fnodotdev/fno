@@ -9,7 +9,7 @@ version = "0.0.1"
 edition = "2021"
 rust-version = "1.92"
 description = "The fno desktop app: a native GPUI window over a running fno mux server."
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/fnodotdev/fno"
 # gpui-pre is a pinned release and fno is a path dependency, so this crate ships
 # as a release tarball, never to crates.io.

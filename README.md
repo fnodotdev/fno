@@ -72,4 +72,4 @@ macOS (Apple Silicon or Intel), Linux (x86_64 / arm64), or Windows via WSL2. `gi
 
 ## License
 
-Apache-2.0, [Jason Noah Choi](https://github.com/bllshttng)
+MIT OR Apache-2.0, [Jason Noah Choi](https://github.com/bllshttng)

@@ -131,7 +131,7 @@ need_grep "test-binaries" 'fno-agent.+fno-agent-daemon.+fno-agent-worker' \
   "test block asserts all three agent binaries"
 need_grep "test-frontdoor" 'fno mux ls' \
   "test block proves the front door runs (mux ls)"
-need_grep "license"     'license +"Apache-2\.0"' "declares the license"
+need_grep "license"     'license any_of: \["MIT", "Apache-2\.0"\]' "declares the license"
 
 # --- check 3: brew style (ignore tap-context-only Sorbet/frozen/PyPiUrls cops) ---
 if command -v brew >/dev/null 2>&1; then
@@ -200,7 +200,7 @@ class Fno < Formula
   homepage "https://github.com/fnodotdev/fno"
   url "file://$TARBALL"
   sha256 "$TSHA"
-  license "Apache-2.0"
+  license any_of: ["MIT", "Apache-2.0"]
 
   depends_on :macos
 

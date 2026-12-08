@@ -69,7 +69,8 @@ footnote/                              # Flat root - plugin.json at .claude-plug
 ├── AGENTS.md                           # Root agent definitions
 ├── GEMINI.md                           # Gemini-specific instructions
 ├── README.md                           # Public documentation
-├── LICENSE                             # MIT License
+├── LICENSE-APACHE                      # Apache License 2.0
+├── LICENSE-MIT                         # MIT License
 └── .gitignore
 ```
 
@@ -231,8 +232,8 @@ The plugin supports three CLI environments with platform-specific hook configura
 | CLI | Hook Config | Status |
 |-----|-------------|--------|
 | Claude Code | `hooks/hooks.json` | Primary, full support |
-| Gemini CLI | `hooks/hooks-gemini.json` | Supported, sequential fallback |
-| Codex CLI | `hooks/hooks-codex.json` | Supported, basic |
+| Gemini CLI | `gemini-extension.json` | Supported, sequential fallback |
+| Codex CLI | `hooks/codex-hooks.json` | Supported, basic |
 
 Skills (markdown-based) are portable across all three CLIs without modification. Hooks (shell scripts triggered by lifecycle events) require platform-specific configuration because each CLI has different lifecycle event names and invocation patterns.
 

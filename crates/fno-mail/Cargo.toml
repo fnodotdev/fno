@@ -10,7 +10,7 @@ edition = "2021"
 # toolchain instead of failing with a confusing "no method named try_lock".
 rust-version = "1.89"
 description = "The fno mail protocol: envelope, bus log, address forms, delivery states, the lane trait and session ids."
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/fnodotdev/fno"
 documentation = "https://docs.rs/fno-mail"
 readme = "README.md"

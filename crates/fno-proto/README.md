@@ -19,4 +19,4 @@ Authoring a pack's UI? The same door publishes the mod and layout surface as [`s
 
 The socket path is not resolved here. Ask `fno mux ls --json`.
 
-Licensed under Apache-2.0.
+Licensed under MIT OR Apache-2.0.

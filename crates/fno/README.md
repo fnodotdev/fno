@@ -28,4 +28,4 @@ fno --help
 
 `cargo install fno fno-agent` installs the full set into the cargo bin dir. The front door alone (`cargo install fno`) refuses an agents command with the install remedy.
 
-Apache-2.0.
+MIT OR Apache-2.0.
