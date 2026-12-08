@@ -21,6 +21,9 @@
 #
 # Run: bash scripts/ci/check-docs-drift.sh [file.md ...]
 # Env: DOCS_DRIFT_FNO names the binary to resolve against (default: fno).
+# The verdict is only as current as that binary: an installed fno older than
+# the checkout lists verbs the docs added after it as drift. Point
+# DOCS_DRIFT_FNO at this checkout's build, or run `fno doctor` to see lag.
 # Exit 0 no drift; 1 drift listed; 2 when the check cannot run.
 
 set -uo pipefail
