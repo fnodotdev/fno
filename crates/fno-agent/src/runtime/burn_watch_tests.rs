@@ -1101,7 +1101,7 @@ fn the_once_note_outlives_a_scope_exit() {
 }
 
 #[test]
-fn a_refused_send_journals_one_mail_row_and_the_resume_only_wakes() {
+fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
     let mut rows: Vec<(String, String, String)> = Vec::new();
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
@@ -1130,7 +1130,8 @@ fn a_refused_send_journals_one_mail_row_and_the_resume_only_wakes() {
         vec![("fno/notice-router".into(), "s-1".into(), "body".into())]
     );
     let resume = calls.last().expect("the wake resume ran");
-    assert!(resume.iter().any(|a| a == "--message-already-queued"));
+    assert!(!resume.iter().any(|a| a == "--message-already-queued"));
+    assert!(resume.iter().any(|a| a == "body"));
 }
 
 #[test]
@@ -1161,7 +1162,7 @@ fn a_send_that_printed_an_id_never_journals_a_second_row() {
 }
 
 #[test]
-fn a_refused_journal_write_keeps_the_resume_that_types_the_text() {
+fn a_refused_journal_write_never_undoes_a_landed_wake() {
     let mut calls: Vec<Vec<String>> = Vec::new();
     let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
         calls.push(argv.to_vec());
@@ -1182,7 +1183,5 @@ fn a_refused_journal_write_keeps_the_resume_that_types_the_text() {
         &mut journal,
     );
     assert_eq!((landed, via), (true, "resume"));
-    let resume = calls.last().expect("the resume ran");
-    assert!(!resume.iter().any(|a| a == "--message-already-queued"));
-    assert!(resume.iter().any(|a| a == "body"));
+    assert_eq!(calls.len(), 2, "one send, one resume, no retry");
 }
