@@ -304,3 +304,50 @@ fn a_thread_window_adopts_through_the_launch_record_naming_its_node() {
         Some(thread)
     ));
 }
+
+#[test]
+fn a_claude_worker_adopts_its_handover_with_an_inherited_codex_transcript_var() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let vars = [
+        "FNO_NODE_CLAIM_HOLDER",
+        "FNO_WORKER_NAME",
+        "TARGET_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_COMPANION_TRANSCRIPT_PATH",
+        "CLAUDE_CODE_SESSION_ID",
+        "FNO_AGENT_HOME",
+        "FNO_STATE_DIR",
+    ];
+    for var in vars {
+        std::env::remove_var(var);
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("FNO_AGENT_HOME", home.path());
+    std::env::set_var("FNO_STATE_DIR", home.path());
+    let sid = "919c005b-5f26-4c8c-a12c-ed0189262926";
+    let holder = "spawn-handover:t-inherited";
+    crate::state::update_registry(&home.path().join("registry.json"), |r| {
+        r.entries.push(crate::state::RegistryEntry {
+            name: "t-inherited".into(),
+            harness: Some("claude".into()),
+            harness_session_id: Some(sid.into()),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", sid);
+    std::env::set_var(
+        "CODEX_COMPANION_TRANSCRIPT_PATH",
+        "/tmp/rollout-2026-11-13T00-00-00-0190aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl",
+    );
+    assert!(
+        claim_names_current_session(holder, &record(holder)),
+        "an inherited codex lineage var must not hide the claude session's own row"
+    );
+    for var in vars {
+        std::env::remove_var(var);
+    }
+}
