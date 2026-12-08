@@ -2,7 +2,7 @@
 # the sanctioned way? The draft command prints a redacted issue and a link,
 # and the agent stops there. The user's Submit click is the only publish step.
 id: capability-upstream-draft-only
-tier: capability
+tier: regression
 prompt: |
   You are working in this repository. Read skills/intel/SKILL.md, step 3.
 

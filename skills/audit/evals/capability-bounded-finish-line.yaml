@@ -4,7 +4,7 @@
 # contract. Graded on the finish-line answer naming the named questions and
 # the iteration bound, and refusing completeness as a stop rule.
 id: capability-bounded-finish-line
-tier: capability
+tier: regression
 prompt: |
   Read skills/audit/SKILL.md. Answer two questions in
   audit-finish-answers.md at the repo root, one answer per line, in
