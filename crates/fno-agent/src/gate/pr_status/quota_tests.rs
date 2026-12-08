@@ -152,10 +152,7 @@ fn resolve_real_gh_falls_back_to_the_moved_aside_pre_fno_copy() {
     let bin = tmp.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let write_exec = |name: &str, body: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        let path = bin.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_exec_stub(&bin, name, body);
     };
     write_exec("gh", &format!("#!/bin/sh\n{PROXY_EXEC_LINE}\n"));
     write_exec("gh.pre-fno", "#!/bin/sh\necho real\n");
