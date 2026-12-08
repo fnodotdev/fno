@@ -1099,3 +1099,90 @@ fn the_once_note_outlives_a_scope_exit() {
     assert_eq!(load_noted(&home, ""), Noted::default());
     assert_eq!(load_noted(&home, "../escape"), Noted::default());
 }
+
+#[test]
+fn a_refused_send_journals_one_mail_row_and_the_resume_only_wakes() {
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        calls.push(argv.to_vec());
+        if argv[2] == "mail" {
+            (1, String::new(), "refused".into())
+        } else {
+            (0, String::new(), String::new())
+        }
+    };
+    let mut journal = |sender: &str, sid: &str, text: &str| -> Result<String, String> {
+        rows.push((sender.into(), sid.into(), text.into()));
+        Ok("fmail-0123456789ab".to_string())
+    };
+    let (landed, via) = wake_with_text_journaling(
+        "s-1",
+        false,
+        "body",
+        "fno/notice-router",
+        &mut runner,
+        &mut journal,
+    );
+    assert_eq!((landed, via), (true, "resume"));
+    assert_eq!(
+        rows,
+        vec![("fno/notice-router".into(), "s-1".into(), "body".into())]
+    );
+    let resume = calls.last().expect("the wake resume ran");
+    assert!(resume.iter().any(|a| a == "--message-already-queued"));
+}
+
+#[test]
+fn a_send_that_printed_an_id_never_journals_a_second_row() {
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        if argv[2] == "mail" {
+            (
+                1,
+                "{\"msg_id\":\"fmail-0123456789ab\",\"status\":\"not-confirmed\"}".into(),
+                String::new(),
+            )
+        } else {
+            (0, String::new(), String::new())
+        }
+    };
+    let mut journal = |_: &str, _: &str, _: &str| -> Result<String, String> {
+        panic!("the send already wrote the durable row")
+    };
+    let (landed, via) = wake_with_text_journaling(
+        "s-1",
+        false,
+        "body",
+        "fno/notice-router",
+        &mut runner,
+        &mut journal,
+    );
+    assert_eq!((landed, via), (true, "resume"));
+}
+
+#[test]
+fn a_refused_journal_write_keeps_the_resume_that_types_the_text() {
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        calls.push(argv.to_vec());
+        (
+            if argv[2] == "mail" { 1 } else { 0 },
+            String::new(),
+            String::new(),
+        )
+    };
+    let mut journal =
+        |_: &str, _: &str, _: &str| -> Result<String, String> { Err("disk full".to_string()) };
+    let (landed, via) = wake_with_text_journaling(
+        "s-1",
+        false,
+        "body",
+        "fno/notice-router",
+        &mut runner,
+        &mut journal,
+    );
+    assert_eq!((landed, via), (true, "resume"));
+    let resume = calls.last().expect("the resume ran");
+    assert!(!resume.iter().any(|a| a == "--message-already-queued"));
+    assert!(resume.iter().any(|a| a == "body"));
+}

@@ -1162,6 +1162,56 @@ pub(crate) fn wake_with_text(
     sender: &str,
     runner: Runner,
 ) -> (bool, &'static str) {
+    wake_with_text_journaling(sid, busy, text, sender, runner, &mut journal_wake_mail)
+}
+
+/// The mail id the send door printed, when it wrote a row: an `fmail-` token
+/// with a valid id after it. A send that printed one left a durable copy.
+fn printed_mail_id(stdout: &str) -> Option<&str> {
+    let start = stdout.find("fmail-")?;
+    let token: &str = stdout[start..]
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .next()?;
+    fno_mail::address::is_mail_id(token).then_some(token)
+}
+
+/// One durable bus row for a wake whose send door refused before it wrote
+/// one. The row carries a fresh `fmail-` id and lands in the chats store,
+/// so Messages shows the notice and the recipient's drain delivers it.
+fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Result<String, String> {
+    let id = crate::announce::new_msg_id();
+    let mut env = fno_mail::envelope::Envelope::new(
+        &id,
+        &crate::announce::now_iso(),
+        &id,
+        sender,
+        sid,
+        "send",
+        text,
+    );
+    env.to_kind = Some("session".to_string());
+    env.origin = Some("scheduler".to_string());
+    env.word_count = Some(text.split_whitespace().count() as i64);
+    crate::announce::append_line(
+        &crate::mail_paths::live_bus_log(),
+        &env.into_value(),
+        &crate::chats::chats_dir(),
+    )?;
+    Ok(id)
+}
+
+/// `wake_with_text` with the journal write injected. A send that refused
+/// without a durable copy gets one row here, so the resume leg only wakes
+/// the session and the body arrives once, as mail with an id. A refused
+/// journal write keeps the old resume that types the text.
+fn wake_with_text_journaling(
+    sid: &str,
+    busy: bool,
+    text: &str,
+    sender: &str,
+    runner: Runner,
+    journal: &mut dyn FnMut(&str, &str, &str) -> Result<String, String>,
+) -> (bool, &'static str) {
     if crate::retired_lead::refuses_wake(sid) {
         return (false, "retired-lead");
     }
@@ -1181,8 +1231,15 @@ pub(crate) fn wake_with_text(
     if crate::mail_inject::mail_send_accepted(code, &stdout) {
         return (true, "mail");
     }
-    let durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
-        || crate::mail_inject::mail_send_queued_for_drain(&stdout);
+    let mut durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
+        || crate::mail_inject::mail_send_queued_for_drain(&stdout)
+        || printed_mail_id(&stdout).is_some();
+    if !durable {
+        match journal(sender, sid, text) {
+            Ok(_) => durable = true,
+            Err(e) => eprintln!("wake: mail row refused, resume carries the text: {e}"),
+        }
+    }
     if durable && busy {
         return (false, "durable");
     }
