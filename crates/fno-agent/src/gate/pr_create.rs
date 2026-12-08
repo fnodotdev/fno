@@ -908,6 +908,82 @@ fn open_blocker_notices(entries: &[Value], body: &str) -> Vec<String> {
     out
 }
 
+/// One notice per open node (top 3) that reads like this PR's title and
+/// changed paths but that neither the Fixes line nor a `Not fixed: <id>
+/// <why>` line names. A fix that lands under another node's PR leaves the
+/// sibling open; the test to apply is outcome, not wording: does this PR
+/// deliver what that node set out to do.
+fn related_open_notices(
+    entries: &[Value],
+    title: &str,
+    files: &[String],
+    body: &str,
+    own: Option<&str>,
+) -> Vec<String> {
+    // File stems of the first six paths: the whole list would dilute the
+    // token overlap on a large PR until nothing scored.
+    let stems: Vec<&str> = files
+        .iter()
+        .take(6)
+        .filter_map(|f| Path::new(f).file_stem().and_then(|s| s.to_str()))
+        .collect();
+    let incoming = json!({ "title": title, "details": stems.join(" ") });
+    let mut named = crate::org_board::pr_closure::parse(body);
+    // A `Not fixed:` line is prose after the id, so the closure grammar
+    // (which rejects a line with a non-id token) cannot read it: take the
+    // first token as the id.
+    for line in body.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Not fixed:") {
+            let first = rest.split_whitespace().next().unwrap_or("");
+            named.push(
+                first
+                    .trim_matches(|c: char| c == ',' || c == '.')
+                    .to_string(),
+            );
+        }
+    }
+    let status = |id: &str| {
+        entries
+            .iter()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|e| e.get("status").and_then(Value::as_str))
+            .unwrap_or("")
+    };
+    crate::backlog::relatedness::similar_nodes(&incoming, entries, usize::MAX, None)
+        .into_iter()
+        .filter(|(id, _, _)| {
+            !named.contains(id)
+                && own != Some(id.as_str())
+                && !matches!(status(id), "" | "done" | "superseded" | "deferred")
+        })
+        .take(3)
+        .map(|(id, score, _)| {
+            let title = entries
+                .iter()
+                .find(|e| e.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                .and_then(|e| e.get("title").and_then(Value::as_str))
+                .unwrap_or("");
+            format!(
+                "pr-create: notice: open node {id} ({score:.2}) reads like this PR: \"{title}\"\n  if this PR delivers what {id} set out to do, add {id} to Fixes with one line on how; otherwise write `Not fixed: {id} <why>`"
+            )
+        })
+        .collect()
+}
+
+fn related_gate(title: &str, files: &[String], body: &str, branch: &str) {
+    match crate::graph_store::read_rows_strict(&crate::backlog::settings::graph_path()) {
+        Ok(entries) => {
+            let own = crate::eval::correction_fold::node_from_branch(branch);
+            for notice in related_open_notices(&entries, title, files, body, own.as_deref()) {
+                eprintln!("{notice}");
+            }
+        }
+        Err(e) => {
+            eprintln!("pr-create: warning: related-node check skipped, the graph read failed: {e}")
+        }
+    }
+}
+
 fn blocker_gate(body: &str) {
     if !body.contains("Fixes") {
         return;
@@ -1214,6 +1290,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 eprintln!("{notice}");
             }
             blocker_gate(&body);
+            related_gate(&a.title, &my_files, &body, &branch);
             contained_gate(&a.cwd, &body, &a.base, &branch, &a.head);
             if !a.body_file.is_empty() {
                 let touched = crate::docs_gate::surface_files(&my_files, &a.cwd);
