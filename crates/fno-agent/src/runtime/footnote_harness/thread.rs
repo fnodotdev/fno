@@ -596,7 +596,8 @@ pub fn dispatch_thread(
         return outcome(2, String::new(), why);
     }
     let node = params.get("node").and_then(Value::as_str);
-    let mode = params.get("permission_mode").and_then(Value::as_str);
+    let requested_mode = super::requested_permission_mode(params);
+    let mode = requested_mode.as_deref();
     let written = super::write_pane_spec(cwd, model.unwrap_or(""), node, mode, None).and_then(
         |(path, sid)| {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
