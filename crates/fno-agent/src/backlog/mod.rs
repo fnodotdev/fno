@@ -216,6 +216,7 @@ pub mod store_remote;
 pub mod think_daily;
 pub mod think_dispatch;
 pub mod think_inspect;
+pub mod user_question_route;
 pub mod wave;
 pub mod wave_ready;
 pub mod worked_nodes;
