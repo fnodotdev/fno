@@ -39,13 +39,13 @@ const QUOTA_PENALTY_WINDOW_S: f64 = 5.0 * 3600.0;
 const PANE_PROBE_BUDGET: Duration = Duration::from_secs(30);
 
 /// The coerced per-provider lane caps. The legacy `max_lanes` spelling is
-/// read only when `provider_limits` is absent; malformed input restores the
-/// shared-account default, while an explicit empty table disables all caps.
+/// lifted to `provider_limits` by the config loader and is not read here;
+/// malformed input restores the shared-account default, while an explicit
+/// empty table disables all caps.
 /// `Some(0)` is a closed lane: every live count is at the cap, so the gate
 /// refuses each spawn. `None` is the uncapped lane.
 pub(crate) fn provider_lane_caps(config_cwd: &Path) -> BTreeMap<String, Option<usize>> {
-    let raw = agents_config::config_lookup(config_cwd, &["agents", "provider_limits"])
-        .or_else(|| agents_config::config_lookup(config_cwd, &["agents", "max_lanes"]));
+    let raw = agents_config::config_lookup(config_cwd, &["agents", "provider_limits"]);
     let mut caps = match raw {
         Some(raw) => coerce_provider_lane_caps(&raw).unwrap_or_else(built_in_provider_lane_caps),
         None => built_in_provider_lane_caps(),

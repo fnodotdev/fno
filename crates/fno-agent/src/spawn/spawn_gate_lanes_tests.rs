@@ -842,7 +842,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n",
-                expected(&[("openai", Some(3))]),
+                expected(&[("zai", Some(2))]),
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n[agents.provider_limits]\nzai = 2\n",
