@@ -623,13 +623,14 @@ TOML
     TRANSCRIPT="${TMP_DIR}/${UUID}.jsonl"
     printf '{"message":{"role":"user","content":"go"}}\n' > "$TRANSCRIPT"
 
-    # Write ledger with cost > cap for this session. The hook resolves the
-    # global ledger under the case's HOME; the FNO_STATE_DIR seal in the
-    # run_hook env keeps an ambient pin from moving the read.
+    # Record a run row with cost > cap for this session. The hook reads run
+    # rows from the store behind the case's global journal; the
+    # FNO_STATE_DIR seal in the run_hook env keeps an ambient pin from
+    # moving the read.
     mkdir -p "${HOME_DIR}/.fno"
-    cat > "${HOME_DIR}/.fno/ledger.json" <<LEDGER
-{"entries":[{"session_id":"${SESSION_ID}","cost_usd":0.05,"tokens":1000}]}
-LEDGER
+    printf '{"ts":"2026-06-05T00:00:00Z","type":"run_recorded","source":"target","data":{"run":{"session_id":"%s","cost_usd":0.05,"tokens":1000}}}' "$SESSION_ID" \
+        | HOME="$HOME_DIR" FNO_STATE_DIR="${HOME_DIR}/.fno" "$MUX_BIN" doctor event emit-envelope --events "${HOME_DIR}/.fno/events.jsonl" >/dev/null \
+        || fail "Case C: could not record the run row"
 
     # Write a manifest with attended: false (so command picks unattended cap 0.01)
     STATE_FILE="${TMP_DIR}/.fno/target-state.md"
