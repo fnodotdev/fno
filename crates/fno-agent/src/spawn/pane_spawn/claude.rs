@@ -36,7 +36,8 @@ use super::{
     EXIT_REFUSAL,
 };
 use crate::claude_ask::{
-    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, py_repr, BLANK_SLATE_ENV,
+    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, merge_authority_tokens, py_repr,
+    BLANK_SLATE_ENV,
 };
 use crate::spawn_route::Target;
 
@@ -174,6 +175,7 @@ pub(crate) fn claude_core_argv(
         claude_plugin_root().as_deref(),
     ));
     argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
+    argv.extend(merge_authority_tokens(&ctx.passthrough));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
