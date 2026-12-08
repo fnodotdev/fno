@@ -819,8 +819,8 @@ fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
         .iter()
         .copied()
         .filter(|row| {
-            let name = row.get("name").and_then(Value::as_str).unwrap_or("");
-            SPARED_ARTIFACT_JOBS.contains(&name)
+            let tail = crate::lenient_de::parse::<crate::pr_status::de::RowTail>(row);
+            SPARED_ARTIFACT_JOBS.contains(&tail.name.as_deref().unwrap_or(""))
         })
         .collect();
     let spared_runs = crate::pr_push::pending_run_ids(&spared);
