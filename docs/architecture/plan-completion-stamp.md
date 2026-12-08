@@ -15,11 +15,7 @@ Not for: how completion is decided from the world (PR + CI + review). That is [c
 
 The plan completion stamp makes shipped plans self-describing. When a `/target` run ships, it writes structured metadata directly into the plan's YAML frontmatter. A reviewer browsing the plans folder sees at a glance whether a plan shipped, the ship time, and the PR link. No look at the event store's run rows, `git log`, or any external registry is needed.
 
-Before this feature, a plan file looked identical whether it had been shipped
-last week or was still sitting in the backlog. The only way to answer "did
-this ship?" was to cross-reference the event store's run rows (`run_recorded`) by `plan_path`
-or grep git history for a PR that touched the same files. Both paths required
-context outside the plan itself and were invisible to Obsidian-based browsing.
+Before this feature, a plan file looked identical whether it had been shipped last week or was still sitting in the backlog. The only way to answer "did this ship?" was to cross-reference the event store's run rows (`run_recorded`) by `plan_path` or grep git history for a PR that touched the same files. Both paths required context outside the plan itself and were invisible to Obsidian-based browsing.
 
 ## Schema
 
@@ -173,7 +169,7 @@ Several extensions were considered and deliberately deferred:
 |----------------|-----------------|
 | `done` → `merged` transition on PR merge | Requires merge-detection integration; added complexity for marginal value. Graph node already tracks merge via `--merge-status`. |
 | Obsidian Bases view of stamp fields | Requires Obsidian-side schema; no support gap today since Kanban reads `graph.md`. |
-| Backfill for pre-PR-#159 shipped plans | Pre-feature plans have no `shipped_at`; backfill would require heuristic PR matching from the run rows. Low ROI. |
+| Backfill for pre-PR-#159 shipped plans | Pre-feature plans have no `shipped_at`. Backfill would need heuristic PR matching from the run rows. Low ROI. |
 
 ## Files
 

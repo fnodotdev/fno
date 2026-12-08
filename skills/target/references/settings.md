@@ -70,7 +70,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/metrics/cost-tracker.sh"
 cost=$(estimate_cost "opus" "$input_tokens" "$output_tokens")
 ```
 
-- Add `cost_estimate_usd` to each the run rows entry
+- Add `cost_estimate_usd` to each run row
 - Display running cost in stop hook system message
 
 ## Log Metrics

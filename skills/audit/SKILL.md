@@ -209,7 +209,7 @@ For each major user journey, trace the full path:
 After feature discovery, cross-reference against project goals:
 
 1. Read `project.goals` from config.toml (`.fno/config.toml` or `~/.fno/config.toml`)
-2. Read the event store's run rows (`run_recorded`) entries (if exists)
+2. If run rows exist in the event store, read them
 3. For each goal, find tasks whose `branch` or `summary` relates to the goal
 4. Produce a progress table:
 
@@ -227,11 +227,11 @@ After feature discovery, cross-reference against project goals:
 Recommendation: G1 has no work yet. Consider prioritizing if open source is a near-term objective.
 ```
 
-This mapping is approximate — use task summaries and branches to infer goal alignment. Explicit goal tags in the run rows may be added in a future iteration.
+This mapping is approximate — use task summaries and branches to infer goal alignment. A later iteration can add explicit goal tags to the run rows.
 
-If the run rows or config.toml doesn't exist, note: "Goal progress unavailable — no the run rows or config.toml found"
+If the run rows or config.toml do not exist, note: "Goal progress unavailable: no run rows or config.toml found"
 
-If a goal has status `not_started` and zero the run rows entries, flag it: "⚠️ No work started — consider prioritizing"
+If a goal has status `not_started` and zero run rows, flag it: "⚠️ No work started — consider prioritizing"
 
 ### 4. Prioritize into Phases
 

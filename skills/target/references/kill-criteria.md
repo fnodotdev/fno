@@ -51,7 +51,7 @@ hooks/target-stop-hook.sh (grep for <aborted>, parse reason)
    │
    ▼
 fno agent loop finalize (the native ledger writer)
-   │   writes the run rows entry with status: aborted, reason: {reason}
+   │   writes a run row with status: aborted, reason: {reason}
    │
    ▼
 emit_approve → clean exit (no retry)
