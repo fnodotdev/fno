@@ -743,12 +743,23 @@ fn run_home(args: &[String]) -> i32 {
 
     let auto_mode_settings = crate::cli_hooks::user_claude_settings_path();
     let must_enable = crate::must_enable::doctor_report();
+    let (otel_status, otel_finding) = report::claude_otel_env(&auto_mode_settings);
+    let (daemon_missing_pid, daemon_finding) = if otel_status == "disabled" {
+        (None, None)
+    } else {
+        let (pid, finding) = report::claude_daemon_otel();
+        (pid, Some(finding))
+    };
     let mut rep = Report::build(source.as_deref());
     if let Value::Object(report) = &mut rep.value {
         report.insert(
             "auto_mode_rules".into(),
             report::auto_mode_rules(&auto_mode_settings),
         );
+        report.insert("claude_otel_env".into(), otel_finding);
+        if let Some(finding) = daemon_finding {
+            report.insert("claude_daemon_otel".into(), finding);
+        }
         report.insert(
             "must_enable_rules".into(),
             serde_json::to_value(&must_enable).unwrap_or(Value::Null),
@@ -797,6 +808,17 @@ fn run_home(args: &[String]) -> i32 {
                 auto_mode_settings.display()
             )),
             _ => {}
+        }
+        if otel_status == "missing" {
+            echo_stdout(&format!(
+                "fno doctor: Claude Code telemetry env is missing from {}, so sessions fno did not start send no usage. Fix: `fno doctor --fix`.",
+                auto_mode_settings.display()
+            ));
+        }
+        if let Some(pid) = &daemon_missing_pid {
+            echo_stdout(&format!(
+                "fno doctor: the running claude daemon (pid {pid}) was born without the telemetry env, so its sessions send no usage. Restart it: `claude daemon stop --any`, then start any `claude --bg` command."
+            ));
         }
         for line in crate::must_enable::doctor_lines(&must_enable) {
             echo_stdout(&line);
@@ -865,6 +887,21 @@ fn run_home(args: &[String]) -> i32 {
             "fno doctor: --fix Auto Mode rules: settings could not be read; left unchanged",
         );
         auto_mode_fix_failed = true;
+    }
+    if let Some(repaired) =
+        report::repair_claude_otel_env(&auto_mode_settings, otel_status, fix, json)
+    {
+        match repaired.error {
+            Some(error) => {
+                echo_stderr(&format!("fno doctor: --fix Claude telemetry env: {error}"));
+                auto_mode_fix_failed = true;
+            }
+            None if repaired.changed => echo_stderr(&format!(
+                "fno doctor: --fix Claude telemetry env: wrote {}",
+                auto_mode_settings.display()
+            )),
+            None => echo_stderr("fno doctor: --fix Claude telemetry env: already present"),
+        }
     }
     if fix {
         // Heal a dead/wedged pr-watch first; the stale --fix path below

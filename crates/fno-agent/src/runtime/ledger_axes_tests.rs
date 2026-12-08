@@ -225,44 +225,36 @@ fn utc_iso_and_session_list_shapes_match_the_python_writer() {
     assert_eq!(r["sessions"], json!(["unresolved:no-harness-session"]));
     assert_eq!(r["completed"], Value::Null);
 
-    // A MISSING ledger shapes: the reason embeds the path, so the corpus
+    // A MISSING store shapes: the reason embeds the store path, so the corpus
     // masks the case dir; here the full path is asserted directly.
-    let (out, reason) = pr_sessions(Some(&w.dir.path().join("absent.json")), 7, Some("o/r"));
+    let journal = w.dir.path().join("events.jsonl");
+    let (out, reason) = pr_sessions(Some(&journal), 7, Some("o/r"));
     assert_eq!(out, Vec::<String>::new());
     assert_eq!(
         reason,
         Some(format!(
-            "no ledger at {}",
-            w.dir.path().join("absent.json").display()
+            "no run history at {}",
+            crate::event_store::store_path(&journal).display()
         ))
     );
+    assert!(!reason_is_infra_failure(reason.as_deref()));
 
-    // A bare list ledger parses (entries = the list itself).
-    std::fs::write(
-        w.dir.path().join("bare.json"),
-        json!([{"pr_url": "https://github.com/o/r/pull/9", "sessions": ["z1"]}]).to_string(),
-    )
-    .unwrap();
-    let (out, reason) = pr_sessions(Some(&w.dir.path().join("bare.json")), 9, Some("o/r"));
+    // A run row owning the PR resolves its sessions.
+    crate::loopcheck::seed_run_rows(
+        &journal,
+        &[json!({"fno_id": "r1", "pr_url": "https://github.com/o/r/pull/9", "sessions": ["z1"]})],
+    );
+    let (out, reason) = pr_sessions(Some(&journal), 9, Some("o/r"));
     assert_eq!(out, vec!["z1"]);
     assert_eq!(reason, None);
 
-    // A dict without an entries list is malformed.
-    std::fs::write(w.dir.path().join("bad.json"), "{}").unwrap();
-    let (out, reason) = pr_sessions(Some(&w.dir.path().join("bad.json")), 9, Some("o/r"));
-    assert_eq!(out, Vec::<String>::new());
-    assert_eq!(
-        reason,
-        Some("ledger malformed: no entries list".to_string())
-    );
-    assert!(reason_is_infra_failure(reason.as_deref()));
-
-    // A corrupt ledger reads as unreadable, classified infra.
-    std::fs::write(w.dir.path().join("junk.json"), "not json").unwrap();
-    let (out, reason) = pr_sessions(Some(&w.dir.path().join("junk.json")), 9, Some("o/r"));
+    // A corrupt store reads as unreadable, classified infra.
+    let junk = w.dir.path().join("junk.jsonl");
+    std::fs::write(crate::event_store::store_path(&junk), "not a database").unwrap();
+    let (out, reason) = pr_sessions(Some(&junk), 9, Some("o/r"));
     assert_eq!(out, Vec::<String>::new());
     assert!(reason
         .as_deref()
-        .is_some_and(|r| r.starts_with("ledger unreadable: ")));
+        .is_some_and(|r| r.starts_with("run history unreadable: ")));
     assert!(reason_is_infra_failure(reason.as_deref()));
 }

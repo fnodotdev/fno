@@ -43,6 +43,7 @@ pub mod claims_root;
 pub mod claude_adopt;
 pub mod claude_attach;
 pub mod claude_drive;
+pub mod claude_otel_env;
 pub mod claude_records;
 pub(crate) mod claude_restart_watch;
 pub mod claude_resume;

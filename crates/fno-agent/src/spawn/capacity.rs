@@ -439,7 +439,10 @@ pub fn feed(
     state.memory = memory_figure(sample);
     state.workers_live = sample.workers;
     state.leads_live = sample.leads;
-    state.accounts = fold_accounts(cwd, home, ledger_rows(cwd, home), now_epoch);
+    // The machine's run rows, empty when the store is missing: the fold
+    // answers from whatever runs were recorded and never invents tokens.
+    let runs = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
+    state.accounts = fold_accounts(cwd, home, runs, now_epoch);
     state.updated_epoch = now_epoch;
     write_state(home, &state)?;
     Ok(state)
@@ -530,30 +533,6 @@ pub(crate) fn memory_figure(sample: &MachineSample) -> Option<MemoryFigure> {
         compressor_occupied_gb: occupied,
         compressor_stored_gb: sample.compressed_gb.unwrap_or(0.0),
     })
-}
-
-/// The global ledger (`~/.fno/ledger.json` by default,
-/// `config.paths.ledger_json` when the install moves it), `[]` when missing
-/// or unreadable: the fold answers from whatever the ledger holds and never
-/// invents tokens.
-fn ledger_rows(cwd: &std::path::Path, home: &AgentsHome) -> Vec<Value> {
-    let configured = crate::agents_config::config_lookup(cwd, &["paths", "ledger_json"])
-        .and_then(|v| v.as_str().map(PathBuf::from));
-    let path = configured.unwrap_or_else(|| {
-        let root = home
-            .root()
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(".fno"));
-        crate::state_layout::place(&root, "ledger.json")
-    });
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("entries").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
 }
 
 /// One `[[accounts.records]]` row the fold can use. The billing fields are

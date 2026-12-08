@@ -1237,31 +1237,22 @@ fn backfill_tasks_json(dry_run: bool) -> i32 {
     0
 }
 
-/// Print a cost breakdown by provider_id from the ledger. Entries without a
-/// provider_id bucket under "unattributed"; the bucket sorts last.
+/// Print a cost breakdown by provider_id from the run rows. Entries without
+/// a provider_id bucket under "unattributed"; the bucket sorts last.
 fn print_by_provider() -> i32 {
-    let ledger = crate::paths_cli::ledger_json(&std::env::current_dir().unwrap_or_default());
-    if !ledger.exists() {
-        println!("No ledger.json found at {}", ledger.display());
+    let journal =
+        crate::paths_cli::global_events_json(&std::env::current_dir().unwrap_or_default());
+    let entries = match crate::scoreboard::readers::load_ledger_rows(&journal) {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("Error: run rows unreadable: {err}");
+            return 1;
+        }
+    };
+    if entries.is_empty() {
+        println!("No run rows found beside {}", journal.display());
         return 0;
     }
-    let Ok(raw) = std::fs::read_to_string(&ledger) else {
-        eprintln!("Error: ledger.json is unreadable");
-        return 1;
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&raw) else {
-        eprintln!("Error: ledger.json is corrupt: parse failed");
-        return 1;
-    };
-    let entries = match &data {
-        Value::Array(items) => items.clone(),
-        Value::Object(o) => o
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
     let mut buckets: Vec<(String, usize, f64)> = Vec::new();
     let mut total_cost = 0.0f64;
     for entry in &entries {

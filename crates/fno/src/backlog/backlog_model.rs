@@ -13,19 +13,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The ledger the flow aggregate reads, through the layout row. Under test
-/// the proto root is not compiled, so point at a path that reads as absent:
-/// no ledger, no rows.
+/// The events journal whose store holds the run rows the flow aggregate
+/// reads. Under test the proto root is not compiled, so point at a journal
+/// with no store: no rows.
 #[cfg(not(test))]
-fn ledger_path() -> PathBuf {
-    crate::state_layout::place(&crate::proto::mux_sidecar_root(), "ledger.json")
+fn runs_journal() -> PathBuf {
+    crate::proto::mux_sidecar_root().join("events.jsonl")
 }
 
 #[cfg(test)]
-fn ledger_path() -> PathBuf {
+fn runs_journal() -> PathBuf {
     std::env::temp_dir()
-        .join(format!("fno-model-ledger-{}", std::process::id()))
-        .join("ledger.json")
+        .join(format!("fno-model-runs-{}", std::process::id()))
+        .join("events.jsonl")
 }
 
 pub const REGATHER_AFTER: Duration = Duration::from_secs(30);
@@ -1534,9 +1534,10 @@ fn parse_snapshot_doc(v: &Value) -> (Vec<NodeRow>, Vec<String>) {
     (rows, errors)
 }
 
-/// The delivery `flow` aggregate: the ledger at <state root>/ledger.json and
-/// the rows go to the classifier. A caller that skips flow never reads the
-/// ledger either. An unreadable ledger is an errors line.
+/// The delivery `flow` aggregate: the run rows from the event store and the
+/// graph rows go to the classifier. A caller that skips flow never reads the
+/// runs either. An absent store is no runs; an unreadable one is an errors
+/// line.
 fn read_flow(
     graph: &Path,
     rows: &[NodeRow],
@@ -1547,29 +1548,22 @@ fn read_flow(
     if flow_read == FlowRead::Skip {
         return json!({"available": false, "reason": "this read skips the flow aggregate"});
     }
-    /// The ledger document; only its rows ride to the classifier.
-    #[derive(Default, Deserialize)]
-    #[serde(default)]
-    struct Ledger {
-        entries: Value,
-    }
-    let ledger: Vec<Value> = match std::fs::read_to_string(ledger_path()) {
-        Err(_) => Vec::new(),
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(v) => match Ledger::deserialize(&v).unwrap_or_default().entries {
-                Value::Array(entries) => entries,
-                _ => Vec::new(),
-            },
-            Err(e) => {
-                errors.push(format!("ledger unreadable: {e}"));
-                Vec::new()
-            }
-        },
-    };
+    let journal = runs_journal();
+    let read = crate::event_store::runs::query_runs(&journal, &Default::default());
+    let runs: Vec<Value> = read.unwrap_or_else(|e| {
+        let present = matches!(
+            crate::event_store::try_store_path(&journal),
+            Ok(store) if store.exists()
+        );
+        if present {
+            errors.push(format!("run rows unreadable: {e}"));
+        }
+        Vec::new()
+    });
     if external {
         return json!({"available": false, "reason": "no ledger flow on an external backend"});
     }
-    match store_client::flow(graph, rows, &ledger) {
+    match store_client::flow(graph, rows, &runs) {
         Ok(f) => f,
         Err(e) => json!({"available": false, "reason": e.to_string()}),
     }
@@ -1650,7 +1644,7 @@ fn gather_blocking(
             (Vec::new(), HashSet::new(), HashMap::new())
         }
     };
-    // (5) and (6): the ledger, then flow over the rows and the ledger.
+    // (5) and (6): the run rows, then flow over the graph rows and the runs.
     let flow = read_flow(graph, &rows, external, flow_read, &mut errors);
     // (7) The spawn-env scope. Each failure is a named line, never an empty
     // board.

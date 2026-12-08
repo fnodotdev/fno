@@ -78,6 +78,87 @@ pub(crate) fn repair_auto_mode_rules(
     Some(crate::cli_hooks::install_claude_auto_mode_allow(settings))
 }
 
+pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
+    let settings_path = settings.display().to_string();
+    if !crate::cli_hooks::telemetry_claude_otel_enabled() {
+        return (
+            "disabled",
+            json!({"status": "disabled", "settings_path": settings_path}),
+        );
+    }
+    match crate::cli_hooks::claude_otel_env_status(settings, &crate::cli_hooks::otel_port_file()) {
+        Ok(true) => (
+            "present",
+            json!({"status": "present", "settings_path": settings_path}),
+        ),
+        Ok(false) => (
+            "missing",
+            json!({
+                "status": "missing",
+                "settings_path": settings_path,
+                "next_action": "fno doctor --fix",
+            }),
+        ),
+        Err(detail) => (
+            "unknown",
+            json!({"status": "unknown", "settings_path": settings_path, "detail": detail.0}),
+        ),
+    }
+}
+
+/// The running claude daemon's own env: a daemon keeps the env it was born
+/// with, so a settings fix does not reach it until it restarts.
+/// The pid is `Some` only when a running daemon lacks the keys.
+pub(crate) fn claude_daemon_otel() -> (Option<String>, Value) {
+    use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+    use std::process::{Command, Stdio};
+    let run = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let pid = run("claude", &["daemon", "status"]).and_then(|text| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("pid:"))
+            .map(|pid| pid.trim().to_string())
+    });
+    let Some(pid) = pid.filter(|pid| pid.parse::<u32>().is_ok()) else {
+        return (None, json!({"status": "none"}));
+    };
+    match run("ps", &["eww", "-o", "command=", "-p", &pid]) {
+        Some(env) if env.contains("HOME=") => {
+            let status = if env.contains("CLAUDE_CODE_ENABLE_TELEMETRY=") {
+                "present"
+            } else {
+                "missing"
+            };
+            let missing = (status == "missing").then(|| pid.clone());
+            (missing, json!({"status": status, "pid": pid}))
+        }
+        _ => (None, json!({"status": "unknown", "pid": pid})),
+    }
+}
+
+pub(crate) fn repair_claude_otel_env(
+    settings: &Path,
+    status: &str,
+    fix: bool,
+    json: bool,
+) -> Option<crate::cli_hooks::InstallResult> {
+    if !fix || json || status != "missing" {
+        return None;
+    }
+    Some(crate::cli_hooks::install_claude_otel_env(
+        settings,
+        &crate::cli_hooks::otel_port_file(),
+    ))
+}
+
 /// The store the backlog reads: the db twin of the graph.json anchor, on
 /// `fno.paths.place_anchor`'s ladder (a root mid-migration answers the store
 /// it actually holds).

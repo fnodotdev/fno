@@ -124,11 +124,10 @@ pub(crate) struct RunInputs {
 }
 
 pub(crate) fn load_run(project: Option<&str>) -> Result<RunInputs, String> {
-    let ledger_path = crate::paths_cli::ledger_json(&std::env::current_dir().unwrap_or_default());
-    let rows = match super::readers::load_ledger_rows(&ledger_path) {
-        Ok(rows) => rows,
-        Err(broken) => return Err(format!("BROKEN_LEDGER\u{1}{}", broken.message())),
-    };
+    let runs_journal =
+        crate::paths_cli::global_events_json(&std::env::current_dir().unwrap_or_default());
+    let rows = super::readers::load_ledger_rows(&runs_journal)
+        .map_err(|e| format!("run rows unreadable: {e}"))?;
     let graph_nodes = read_graph_nodes(&super::readers::graph_db_path());
     let classified = classify_deliveries(&graph_nodes, &rows, project, None, None)
         .map_err(|e| format!("classifier: {e}"))?;
@@ -137,7 +136,7 @@ pub(crate) fn load_run(project: Option<&str>) -> Result<RunInputs, String> {
         .cloned()
         .unwrap_or_else(|| json!({}));
     Ok(RunInputs {
-        events_paths: super::readers::events_paths(&ledger_path),
+        events_paths: super::readers::events_paths(&runs_journal),
         rows,
         graph_nodes,
         classified,

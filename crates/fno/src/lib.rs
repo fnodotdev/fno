@@ -13,6 +13,7 @@ pub mod app_control;
 #[cfg(feature = "app")]
 pub mod bus_read;
 pub mod chokepoint;
+pub mod claude_otel_env;
 #[cfg(feature = "app")]
 pub mod cli_args;
 pub mod debug_log;

@@ -50,7 +50,6 @@ fn with_default_stores(args: &[OsString]) -> Vec<OsString> {
         });
     for (flag, path) in [
         ("--graph", crate::backlog_view::graph_path()),
-        ("--ledger", crate::config_doctor::ledger_json(&settings)),
         (
             "--events",
             crate::config_doctor::state_dir(&settings).join("events.jsonl"),
@@ -178,7 +177,6 @@ fn run_to(args: &[OsString], stdout: &mut impl Write, stderr: &mut impl Write) -
 fn parse_args(args: &[OsString]) -> Result<Paths, String> {
     let mut arg = None;
     let mut graph = None;
-    let mut ledger = None;
     let mut events = None;
     let mut agents_home = None;
     let mut repo_slug = None;
@@ -189,7 +187,6 @@ fn parse_args(args: &[OsString]) -> Result<Paths, String> {
         };
         match token {
             "--graph" => graph = Some(next_path(&mut iter, "--graph")?),
-            "--ledger" => ledger = Some(next_path(&mut iter, "--ledger")?),
             "--events" => events = Some(next_path(&mut iter, "--events")?),
             "--agents-home" => agents_home = Some(next_path(&mut iter, "--agents-home")?),
             "--repo-slug" => {
@@ -208,7 +205,6 @@ fn parse_args(args: &[OsString]) -> Result<Paths, String> {
     Ok(Paths {
         arg: arg.ok_or_else(|| "a session, node or PR argument is required".to_string())?,
         graph: graph.ok_or_else(|| "--graph <path> is required".to_string())?,
-        ledger: ledger.ok_or_else(|| "--ledger <path> is required".to_string())?,
         events: events.ok_or_else(|| "--events <path> is required".to_string())?,
         agents_home: agents_home.ok_or_else(|| "--agents-home <dir> is required".to_string())?,
         repo_slug,

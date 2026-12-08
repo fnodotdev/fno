@@ -292,7 +292,7 @@ pub(crate) fn ci_reds_from_fires(ci_ordered: &[Option<&str>]) -> (Option<u64>, u
 }
 
 /// `_PHASE_TO_SKILL` (scoreboard/fold.py:584). "do" is the phase's retired
-/// spelling: ledger.json history rows still carry it, so its key stays until
+/// spelling: imported run-history rows still carry it, so its key stays until
 /// those rows age out.
 fn phase_to_skill(phase: &str) -> Option<&'static str> {
     match phase {

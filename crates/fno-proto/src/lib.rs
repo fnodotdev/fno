@@ -457,6 +457,8 @@ fn default_true() -> bool {
 /// (serde default); floor stays 58.
 /// v134: `Command::NewSquad.project` and `SquadMeta.project` (serde default),
 /// the explicit project id a workspace was made for; floor stays 58.
+/// v137: `SlotBinding::ShellAt`, a shell slot with an explicit cwd and an
+/// optional command typed on a hand-run apply; floor stays 58.
 /// v136: `ControlCommand::ThreadPane.origin` and
 /// `AgentLaunchRequest.open_as` (serde default), the pre-birth placement
 /// check and the composer's typed placement. `ClientMsg::ShellRun` and
@@ -464,7 +466,7 @@ fn default_true() -> bool {
 /// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
 /// the row as a guest while `squad` stays the one canonical home, plus
 /// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
-pub const PROTO_VERSION: u32 = 136;
+pub const PROTO_VERSION: u32 = 137;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -1074,6 +1076,15 @@ pub enum SlotBinding {
     Fno(String),
     /// An intentional empty shell slot.
     Shell,
+    /// A shell slot that names where it starts and what a hand-run apply
+    /// types into it. Both fields are explicit operator input: nothing
+    /// captures a live foreground command, and a restore never types `cmd`.
+    ShellAt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cmd: Option<String>,
+    },
 }
 
 /// One slot's outcome in a [`ServerMsg::LayoutApplied`] receipt (v42).
@@ -3573,7 +3584,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 136);
+        assert_eq!(PROTO_VERSION, 137);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the
@@ -4218,5 +4229,18 @@ binding = { mod = "fno-panels/review-ledger" }
         let got: GraftSlotResult = serde_json::from_str(old).unwrap();
         assert_eq!(got.reason, None);
         assert!(!serde_json::to_string(&got).unwrap().contains("reason"));
+    }
+
+    #[test]
+    fn shell_at_is_additive_to_the_stored_shell_string() {
+        let old: SlotBinding = serde_json::from_str("\"shell\"").unwrap();
+        assert_eq!(old, SlotBinding::Shell);
+        let at = SlotBinding::ShellAt {
+            cwd: Some("/w".into()),
+            cmd: None,
+        };
+        let json = serde_json::to_string(&at).unwrap();
+        assert_eq!(json, r#"{"shell_at":{"cwd":"/w"}}"#);
+        assert_eq!(serde_json::from_str::<SlotBinding>(&json).unwrap(), at);
     }
 }

@@ -1496,7 +1496,7 @@ fn spawn_needs<'scope>(
 /// and measured ~7s on a busy fleet, so it rides the slice like a source.
 fn needs_read(cwd: &Path) -> SourceRead {
     let home = crate::paths::AgentsHome::from_env();
-    let (mut event_paths, default_ledger) = default_needs_sources(&home);
+    let (mut event_paths, runs_journal) = default_needs_sources(&home);
     // The canonical checkout's journal, exactly as `run_needs`
     // adds it: a question asked from a worktree writes the
     // CANONICAL .fno/events.jsonl, never the worktree's. The
@@ -1514,7 +1514,7 @@ fn needs_read(cwd: &Path) -> SourceRead {
     let items = crate::needs::collect_needs_items(
         &home,
         &event_paths,
-        &default_ledger,
+        &runs_journal,
         since,
         crate::needs::DEFAULT_FIRES_FLOOR,
         &cwd,
@@ -2156,7 +2156,7 @@ pub(crate) fn enrich_worked_rows(
 }
 
 /// The needs command's default sources (needs.default_sources): project + global
-/// events + questions, and the ledger.
+/// events + questions, and the run-row journal (the global events journal).
 pub(crate) fn default_needs_sources(home: &crate::paths::AgentsHome) -> (Vec<PathBuf>, PathBuf) {
     let fno_dir = home
         .root()
@@ -2166,8 +2166,10 @@ pub(crate) fn default_needs_sources(home: &crate::paths::AgentsHome) -> (Vec<Pat
     let global_events = fno_dir.join("events.jsonl");
     let questions = fno_dir.join("questions.jsonl");
     let project_events = PathBuf::from(".fno").join("events.jsonl");
-    let ledger = crate::state_layout::place(&fno_dir, "ledger.json");
-    (vec![project_events, global_events, questions], ledger)
+    (
+        vec![project_events, global_events.clone(), questions],
+        global_events,
+    )
 }
 
 #[cfg(test)]
