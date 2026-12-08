@@ -135,7 +135,14 @@ fn relay_units_guard_their_contracts() {
     // Sender identity normalizes the host part.
     assert_eq!(sender_id("u", "mac2.local", "nemo"), "u:mac2/nemo");
     // The pull arm's argv carries the name, the sender, and the payload.
-    let argv = local_send_argv("nemo", "hello there", false, "rowan@mbp3/r");
+    let argv = local_send_argv(
+        "nemo",
+        "hello there",
+        false,
+        "rowan@mbp3/r",
+        "fmail-0123456789ab",
+        "fmail-ba9876543210",
+    );
     let words: Vec<String> = argv
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -143,6 +150,12 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(words.last().expect("payload rides last"), "hello there");
     assert!(words.contains(&"--from-name".to_string()));
     assert!(words.contains(&"rowan@mbp3/r".to_string()));
+    let pair = |flag: &str| {
+        let at = words.iter().position(|w| w == flag).expect(flag);
+        words[at + 1].clone()
+    };
+    assert_eq!(pair("--bus-id"), "fmail-0123456789ab");
+    assert_eq!(pair("--reply-to"), "fmail-ba9876543210");
     // Strict payload shape: the message is the word after the target;
     // a leading flag means no message rode directly and the strict
     // shape refuses rather than guessing.

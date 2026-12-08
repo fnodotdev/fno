@@ -39,17 +39,22 @@ status TEXT NOT NULL DEFAULT 'pending', \
 delivered_at INTEGER, \
 refused TEXT, \
 pubkey TEXT, \
-sig TEXT)";
+sig TEXT, \
+in_reply_to TEXT)";
 
 /// Columns added to a table created before they existed. SQLite has no
 /// `ADD COLUMN IF NOT EXISTS`, so each runs alone and a duplicate-column
 /// error from a host that won the race reads as success.
-const ADDED_COLUMNS: [(&str, &str); 3] = [
+const ADDED_COLUMNS: [(&str, &str); 4] = [
     ("pubkey", "ALTER TABLE fno_mail_bus ADD COLUMN pubkey TEXT"),
     ("sig", "ALTER TABLE fno_mail_bus ADD COLUMN sig TEXT"),
     (
         "refused",
         "ALTER TABLE fno_mail_bus ADD COLUMN refused TEXT",
+    ),
+    (
+        "in_reply_to",
+        "ALTER TABLE fno_mail_bus ADD COLUMN in_reply_to TEXT",
     ),
 ];
 
@@ -110,7 +115,9 @@ pub fn ensure_schema(remote: &Remote) -> Result<(), String> {
 
 /// The bytes a row's signature covers: every field the sender writes and
 /// the receiver acts on, hosts already normalized. A JSON array, so no
-/// field can bleed into the next.
+/// field can bleed into the next. `in_reply_to` joins the array only when a
+/// reply names a parent, so a row signed before the field existed still
+/// verifies, while a stripped or forged parent breaks the signature.
 pub fn signed_bytes(
     msg_id: &str,
     from_id: &str,
@@ -120,10 +127,22 @@ pub fn signed_bytes(
     payload: &str,
     raw: bool,
     subject: &str,
+    in_reply_to: &str,
 ) -> Vec<u8> {
-    serde_json::json!([msg_id, from_id, from_host, to_name, to_host, payload, raw, subject])
-        .to_string()
-        .into_bytes()
+    let mut fields = vec![
+        serde_json::json!(msg_id),
+        serde_json::json!(from_id),
+        serde_json::json!(from_host),
+        serde_json::json!(to_name),
+        serde_json::json!(to_host),
+        serde_json::json!(payload),
+        serde_json::json!(raw),
+        serde_json::json!(subject),
+    ];
+    if !in_reply_to.is_empty() {
+        fields.push(serde_json::json!(in_reply_to));
+    }
+    serde_json::Value::Array(fields).to_string().into_bytes()
 }
 
 /// What one send wrote. `duplicated` marks an `INSERT OR IGNORE` miss: the
@@ -148,17 +167,27 @@ pub fn insert(
     payload: &str,
     raw: bool,
     subject: Option<&str>,
+    in_reply_to: Option<&str>,
 ) -> Result<InsertOutcome, String> {
     let insert = "INSERT OR IGNORE INTO fno_mail_bus \
 (msg_id, from_id, from_host, to_name, to_host, payload, raw, subject, pubkey, sig, \
-created_at, expire_at) \
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT strftime('%s','now')), \
+in_reply_to, created_at, expire_at) \
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT strftime('%s','now')), \
 (SELECT strftime('%s','now')) + ?)";
     let (from_host, to_host) = (normalize_host(from_host), normalize_host(to_host));
     let subject = subject.unwrap_or_default();
+    let in_reply_to = in_reply_to.unwrap_or_default();
     let key = crate::machine_key::own()?;
     let signature = key.sign(&signed_bytes(
-        msg_id, from_id, &from_host, to_name, &to_host, payload, raw, subject,
+        msg_id,
+        from_id,
+        &from_host,
+        to_name,
+        &to_host,
+        payload,
+        raw,
+        subject,
+        in_reply_to,
     ));
     let args = vec![
         SqlValue::Text(msg_id.to_string()),
@@ -171,6 +200,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT strftime('%s','now')), \
         SqlValue::Text(subject.to_string()),
         SqlValue::Text(key.public_key()),
         SqlValue::Text(signature),
+        SqlValue::Text(in_reply_to.to_string()),
         SqlValue::Integer(MAIL_TTL_SECS),
     ];
     let reply = remote.execute(insert, &args)?;
@@ -216,6 +246,8 @@ pub struct BusRow {
     pub from_host: String,
     pub to_host: String,
     pub subject: String,
+    /// The bus id of the mail this one answers; empty for a first message.
+    pub in_reply_to: String,
     /// The sender's public key and signature; `None` from a sender that
     /// predates signing.
     pub pubkey: Option<String>,
@@ -234,12 +266,14 @@ impl BusRow {
             &self.payload,
             self.raw,
             &self.subject,
+            &self.in_reply_to,
         )
     }
 }
 
 const PENDING_COLUMNS: &str =
-    "seq, msg_id, from_id, to_name, payload, raw, expire_at, from_host, to_host, subject, pubkey, sig";
+    "seq, msg_id, from_id, to_name, payload, raw, expire_at, from_host, to_host, subject, pubkey, sig, \
+in_reply_to";
 
 fn row_from_values(values: &[SqlValue]) -> Option<BusRow> {
     let optional = |i: usize| values.get(i).and_then(|v| v.text()).map(str::to_string);
@@ -256,6 +290,7 @@ fn row_from_values(values: &[SqlValue]) -> Option<BusRow> {
         subject: optional(9).unwrap_or_default(),
         pubkey: optional(10),
         sig: optional(11),
+        in_reply_to: optional(12).unwrap_or_default(),
     })
 }
 
@@ -412,6 +447,7 @@ pub struct FleetRow {
     pub to_host: String,
     pub payload: String,
     pub subject: String,
+    pub in_reply_to: String,
     pub created_at: i64,
     pub status: String,
     /// The sending machine's public key; empty from a sender that predates
@@ -425,7 +461,7 @@ pub struct FleetRow {
 pub fn recent_rows(remote: &Remote, since: i64, limit: i64) -> Result<Vec<FleetRow>, String> {
     let reply = remote.execute(
         "SELECT msg_id, from_id, from_host, to_name, to_host, payload, subject, created_at, status, \
-pubkey FROM fno_mail_bus WHERE created_at >= ? ORDER BY seq DESC LIMIT ?",
+pubkey, in_reply_to FROM fno_mail_bus WHERE created_at >= ? ORDER BY seq DESC LIMIT ?",
         &[SqlValue::Integer(since), SqlValue::Integer(limit)],
     )?;
     let mut rows: Vec<FleetRow> = reply
@@ -449,6 +485,7 @@ pubkey FROM fno_mail_bus WHERE created_at >= ? ORDER BY seq DESC LIMIT ?",
                 created_at: v.get(7)?.integer()?,
                 status: text(8),
                 pubkey: text(9),
+                in_reply_to: text(10),
             })
         })
         .collect();
