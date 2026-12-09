@@ -346,6 +346,65 @@ pub(crate) fn work_pairs(doc: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// The work-map `type` of a project, over the same config candidates
+/// `detect_project` walks. None when the project is unmapped or carries no
+/// type. A `docs`-type project is a markdown checkout: it cannot build code.
+/// The work map is parsed at the boundary into typed structs (R1), so no
+/// string-key read walks past the parse.
+pub(crate) fn project_type(project: &str) -> Option<String> {
+    if project.is_empty() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: Option<String>,
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Work {
+        #[serde(default)]
+        workspaces: std::collections::BTreeMap<String, Workspace>,
+        #[serde(default)]
+        projects: std::collections::BTreeMap<String, Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        work: Option<Work>,
+    }
+    for doc in super::settings::config_candidates() {
+        let Ok(parsed) = serde_json::from_value::<Doc>(doc) else {
+            continue;
+        };
+        let Some(work) = parsed.work else {
+            continue;
+        };
+        // Multi-workspace shape first, then the flat shape, in declaration
+        // order: the first row or entry naming the project wins.
+        for ws in work.workspaces.values() {
+            for row in &ws.projects {
+                if row.name.as_deref() == Some(project) {
+                    return row.ty.clone();
+                }
+            }
+        }
+        if let Some(entry) = work.projects.get(project) {
+            return entry.ty.clone();
+        }
+    }
+    None
+}
+
 pub(crate) fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(home) = std::env::var_os("HOME") {
@@ -1507,6 +1566,25 @@ pub(crate) fn create_node(
             )
         };
 
+    // A docs-type project is a markdown checkout: it cannot build code. When
+    // the door auto-detects one (no --project, no --cwd), a code bug filed
+    // from a docs session would land under the docs project and surface to
+    // its lead's pick, which cannot build the code. Mint unscoped and ask
+    // which project owns the node instead, mirroring the --audience ask hold.
+    let docs_auto_project = if args.project.is_none() && args.cwd.is_none() {
+        resolved_project
+            .as_deref()
+            .filter(|p| project_type(p).as_deref() == Some("docs"))
+            .map(String::from)
+    } else {
+        None
+    };
+    let resolved_project = if docs_auto_project.is_some() {
+        None
+    } else {
+        resolved_project
+    };
+
     // One snapshot read feeds the fail-closed assertions, the mint, and the
     // mutation: an unresolvable assertion must leave the graph untouched. The
     // write cycle retries on conflict the way the keeper's op loop does: a
@@ -1882,6 +1960,62 @@ pub(crate) fn create_node(
                     &format!(
                         "audience: ask filing exited {code}; the node still holds at audience?"
                     ),
+                );
+            }
+        }
+    }
+    // A docs-type auto-detection mints the node unscoped and asks which
+    // project owns it, mirroring the --audience ask hold. The unscoped node
+    // is invisible to a project pick until the answer names a project.
+    if let Some(docs_project) = &docs_auto_project {
+        let ask_file = crate::outstanding_cmds::question_file_text(
+            crate::outstanding_cmds::QuestionFile {
+                question: "Which project does this node belong to?",
+                options: &[
+                    (docs_project.as_str(), "the node is about the docs site in this checkout"),
+                    ("fno", "the node is a bug or feature in the fno code"),
+                ],
+                blocked_because: "the node mints unscoped and no project lead picks it until the owner is named",
+                rationale: "a docs-type checkout cannot build code; a code bug filed from a docs session must not land under the docs project",
+                downside: "the question waits on the operator and the node stays unscoped meanwhile",
+                recommend: 1,
+                recommend_why: "fno when the node is a bug in the fno code; the docs project when it is about the docs site",
+                not_thought_through: "which other configured projects exist; the answer names one",
+                tried: "the create door cannot tell a docs-site idea from a code bug at filing time",
+                evidence: "the auto-detected project is a docs-type checkout and the node was filed from it",
+                reversible: "yes",
+                meanwhile: "the node stays unscoped; everything but project routing keeps moving",
+            },
+        );
+        match crate::outstanding_cmds::file_ask(
+            crate::outstanding_cmds::AskFiling {
+                text: ask_file,
+                template: false,
+                ask: Some(format!("fno backlog update {minted} project=<name>")),
+                options: Vec::new(),
+                blocks: vec![minted.clone()],
+                node: Some(minted.clone()),
+                subject: Some(format!("project ask for {minted}")),
+                // The ask itself serves this project's own operation.
+                audience: Some("internal".to_string()),
+                why: args.why.clone(),
+                job: Vec::new(),
+                images: Vec::new(),
+            },
+            &cwd_root,
+        ) {
+            (0, Some(qid)) => {
+                super::receipt::emit_line_to(
+                    std::io::stderr(),
+                    &format!(
+                        "project: docs-type auto-detection '{docs_project}'; ask filed {qid}; the node mints unscoped until the owner is named"
+                    ),
+                );
+            }
+            (code, _) => {
+                super::receipt::emit_line_to(
+                    std::io::stderr(),
+                    &format!("project: ask filing exited {code}; the node still mints unscoped"),
                 );
             }
         }

@@ -32,7 +32,9 @@ Options:
                           feature]
   --project TEXT          Project name. Defaults to the project whose `path:`
                           in settings.yaml matches the current working
-                          directory.
+                          directory. When the auto-detected project is a
+                          docs-type project, the door files a question instead
+                          of stamping it: a docs checkout cannot build code.
   -c, --cwd TEXT          Working directory. Defaults to the current working
                           directory.
   --roadmap-id TEXT       Roadmap group ID

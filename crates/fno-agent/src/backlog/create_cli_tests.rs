@@ -32,6 +32,22 @@ fn unreadable_config_refuses_the_mint() {
 }
 
 #[test]
+fn a_docs_type_project_reads_its_work_map_type() {
+    let _lock = crate::claims::test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("cfg.toml");
+    std::fs::write(
+        &cfg,
+        "[[work.workspaces.main.projects]]\nname = \"testdocs\"\npath = \"/tmp/testdocs\"\ntype = \"docs\"\n\n[[work.workspaces.main.projects]]\nname = \"testcode\"\npath = \"/tmp/testcode\"\ntype = \"backend\"\n",
+    )
+    .unwrap();
+    let _guard = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
+    assert_eq!(project_type("testdocs").as_deref(), Some("docs"));
+    assert_eq!(project_type("testcode").as_deref(), Some("backend"));
+    assert_eq!(project_type("no-such-project-here"), None);
+}
+
+#[test]
 fn the_receipt_carries_the_number_only_when_minted() {
     let hash_only = Born {
         id: "x-aaaa".into(),
