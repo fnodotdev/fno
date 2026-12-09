@@ -8,6 +8,7 @@ fn all_contracts_in_one_declaration() {
     cap_with_merge_sha_falls_back_to_the_git_diff();
     cap_with_a_failing_git_fallback_names_both();
     cap_without_a_merge_sha_and_non_cap_errors_propagate();
+    a_github_5xx_read_retries_and_a_refusal_does_not();
 }
 
 fn an_aliased_recorded_repo_reads_the_new_location() {
@@ -174,4 +175,43 @@ fn cap_without_a_merge_sha_and_non_cap_errors_propagate() {
     )
     .expect_err("non-cap error propagates");
     assert_eq!(err.message, "gh: rate limit");
+}
+
+fn a_github_5xx_read_retries_and_a_refusal_does_not() {
+    // A template path keeps the plain spawn, so no etag cache is touched.
+    let path = "repos/{owner}/{repo}/pulls/7";
+    let dir = tempfile::tempdir().unwrap();
+    let answer = |answers: Vec<(bool, &'static str, &'static str)>| {
+        let calls = std::cell::Cell::new(0usize);
+        let mut waits: Vec<u64> = Vec::new();
+        let got = gh_api_json_retried(dir.path(), path, &mut |s| waits.push(s), |_argv| {
+            let (ok, out, err) = answers[calls.get().min(answers.len() - 1)];
+            calls.set(calls.get() + 1);
+            Ok((ok, out.as_bytes().to_vec(), err.to_string()))
+        });
+        (got, calls.get(), waits)
+    };
+    let bad_gateway = (false, "", "gh: Bad Gateway (HTTP 502)");
+    let (got, calls, waits) = answer(vec![bad_gateway, (true, r#"{"number":7}"#, "")]);
+    assert_eq!(got.unwrap()["number"], 7);
+    assert_eq!((calls, waits), (2, vec![2]));
+
+    let (got, calls, waits) = answer(vec![bad_gateway]);
+    let err = got.expect_err("an exhausted read fails");
+    assert_eq!(
+        err.message, "gh: Bad Gateway (HTTP 502)",
+        "the last error, verbatim"
+    );
+    assert_eq!((calls, waits), (5, vec![2, 4, 8, 16]));
+
+    // GitHub answering no (the outer not_found loop owns 404) and a body
+    // that is not JSON both return at once.
+    for once in [
+        (false, "", "gh: Not Found (HTTP 404)"),
+        (true, "<html>", ""),
+    ] {
+        let (got, calls, waits) = answer(vec![once]);
+        assert!(got.is_err());
+        assert_eq!((calls, waits), (1, vec![]));
+    }
 }

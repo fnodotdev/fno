@@ -375,10 +375,31 @@ pub(crate) fn read_commit_messages(
 /// point; a template path keeps the plain spawn with the escape-sequences
 /// flag, whose substitution the door's fingerprint cannot carry.
 fn gh_api_json(path: &str, cwd: &Path) -> Result<Value, PrReadError> {
-    gh_api_json_via(cwd, path, |argv| {
+    let sleep = &mut |secs: u64| std::thread::sleep(Duration::from_secs(secs));
+    gh_api_json_retried(cwd, path, sleep, |argv| {
         run_labeled("backlog-evidence", "gh", argv, cwd, QUERY_TIMEOUT)
             .map(|(ok, out, err)| (ok, out.into_bytes(), err))
     })
+}
+
+/// [`gh_api_json_via`] retried while GitHub itself is failing (a 5xx, a
+/// 429, a transport error). A body that is not JSON is the read's answer,
+/// never a transient, so it returns at once like a named 4xx.
+fn gh_api_json_retried(
+    cwd: &Path,
+    path: &str,
+    sleep: &mut dyn FnMut(u64),
+    spawn: impl Fn(&[&str]) -> Result<(bool, Vec<u8>, String), String>,
+) -> Result<Value, PrReadError> {
+    crate::gate::gh_retry::retried_read(
+        crate::gate::gh_retry::READ_ATTEMPTS,
+        crate::gate::gh_retry::READ_BACKOFF_S,
+        sleep,
+        || gh_api_json_via(cwd, path, &spawn),
+        |err: &PrReadError| {
+            err.kind != "malformed" && crate::gate::gh_retry::transient(&err.message)
+        },
+    )
 }
 
 /// The door-routing body behind [`gh_api_json`], with the gh spawn
