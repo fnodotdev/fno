@@ -720,3 +720,29 @@ fn a_passthrough_system_prompt_keeps_its_own_text() {
     let eq = vec!["--append-system-prompt=mine".to_string()];
     assert!(merge_authority_tokens(&eq).is_empty());
 }
+
+#[test]
+fn a_routed_servers_mode_applies_only_when_the_spawn_names_no_posture() {
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let declared = Some("dontAsk");
+    assert_eq!(route_default_permission_mode(&[], declared), declared);
+    assert_eq!(route_default_permission_mode(&[], None), None);
+    assert_eq!(route_default_permission_mode(&[], Some("")), None);
+    for named in [
+        words(&["--permission-mode", "plan"]),
+        words(&["--permission-mode=plan"]),
+        words(&["--yolo"]),
+        words(&["-Y"]),
+        words(&["--dangerously-skip-permissions"]),
+    ] {
+        assert_eq!(
+            route_default_permission_mode(&named, declared),
+            None,
+            "{named:?}"
+        );
+    }
+    assert_eq!(
+        route_default_permission_mode(&words(&["--effort", "high"]), declared),
+        declared
+    );
+}

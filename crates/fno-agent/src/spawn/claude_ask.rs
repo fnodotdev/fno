@@ -877,6 +877,23 @@ pub(crate) fn recorded_permission_mode(
         .map(str::to_string)
 }
 
+/// The mode a routed server declares, kept only while the spawn names no
+/// posture of its own: a fenced `--permission-mode`, `--yolo` or
+/// `--dangerously-skip-permissions` always wins.
+pub fn route_default_permission_mode<'a>(
+    passthrough: &[String],
+    declared: Option<&'a str>,
+) -> Option<&'a str> {
+    let named = passthrough_value(passthrough, "--permission-mode", None).is_some()
+        || passthrough.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "--yolo" | "-Y" | "--dangerously-skip-permissions"
+            )
+        });
+    declared.filter(|m| !m.is_empty() && !named)
+}
+
 /// The model a fenced passthrough names (`--model M`, `--model=M`, `-m M`).
 pub fn passthrough_model(tokens: &[String]) -> Option<&str> {
     passthrough_value(tokens, "--model", Some("-m"))
