@@ -162,3 +162,33 @@ fn named_repo_fills_a_urlless_split_before_the_hold_reads() {
         });
     assert!(v.satisfied(), "{:?}", v.reason);
 }
+
+#[test]
+fn split_with_a_foreign_org_docs_pr_closes_once_both_merge() {
+    // x-d945's shape: a code PR in this repo plus a docs twin in
+    // footnote-sh/fno-web. The stub answers like GitHub: only the docs
+    // repo's live name has the PR, the old org 404s. Both spellings of the
+    // stored url must read the live name, never the org as written.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = |pr: i64, repo: Option<&str>, _cwd: Option<&str>| {
+        let slug = crate::backlog::pr_link::canonical_repo(dir.path(), repo.unwrap_or(""));
+        match (pr, slug.as_str()) {
+            (777, "fnodotdev/fno") | (351, "footnote-sh/fno-web") => Ok(("MERGED".into(), None)),
+            _ => Err(PrReadError::new("Not Found", "not_found")),
+        }
+    };
+    for docs_url in [
+        "https://github.com/footnote-sh/fno-web/pull/351",
+        "https://github.com/fnodotdev/fno-web/pull/351",
+    ] {
+        let node = serde_json::json!({
+            "id": "x-d945",
+            "status": "in_progress",
+            "pr_number": 777,
+            "pr_url": "https://github.com/fnodotdev/fno/pull/777",
+            "additional_prs": [{"number": 351, "url": docs_url, "note": "docs"}],
+        });
+        let v = resolve_promise_evidence_with(&node, None, &[], None, &gh);
+        assert!(v.satisfied(), "{docs_url}: {:?}", v.reason);
+    }
+}
