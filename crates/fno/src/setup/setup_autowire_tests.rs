@@ -124,12 +124,17 @@ fn auto_wire_pure_contracts_hold() {
     opencode_wire(std::path::Path::new("fno-agent"), Some(tree), &record);
     opencode_wire(std::path::Path::new("fno-agent"), None, &record);
     let seen = seen.into_inner();
-    assert!(seen[1].ends_with(&format!("--path \"$1\" sh {}", tree_home.display())));
-    assert!(seen[3].ends_with("https://github.com/fnodotdev/fno"));
-    assert!(
-        seen[5].starts_with("env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install --json opencode")
-    );
-    assert!(seen[7].starts_with("fno-agent plugin-install --json opencode"));
+    let at = |i: usize, f: &dyn Fn(&str) -> bool| seen.get(i).is_some_and(|row| f(row));
+    assert!(at(1, &|r| r.ends_with(&format!(
+        "--path \"$1\" sh {}",
+        tree_home.display()
+    ))));
+    assert!(at(3, &|r| r.ends_with("https://github.com/fnodotdev/fno")));
+    assert!(at(5, &|r| r.starts_with(
+        "env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install --json opencode"
+    )));
+    assert!(at(7, &|r| r
+        .starts_with("fno-agent plugin-install --json opencode")));
     std::fs::remove_dir_all(&tree_home).ok();
 
     // The footnote receipt line names the link; a failed install stays failed.
