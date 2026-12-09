@@ -214,12 +214,14 @@ pub(crate) fn start_command(command: &str, id: &str, labelled: bool) -> String {
     }
 }
 
-/// A row whose `project` key is present and null or blank. The spawn the pick
-/// prints resolves its cwd from the project, so such a node refuses or prints
-/// nothing until the project is set. An absent key is unknown, never refused.
+/// A row with no project string: the key is null, blank or absent. The spawn
+/// the pick prints resolves its cwd from the project, so such a node refuses
+/// or prints nothing until the project is set. A feed that omits a null key
+/// reads the same as one that prints it.
 fn projectless(row: &Value) -> bool {
     row.get("project")
-        .is_some_and(|p| p.is_null() || p.as_str().is_some_and(|s| s.trim().is_empty()))
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
 }
 
 fn no_project_reason(id: &str) -> String {
