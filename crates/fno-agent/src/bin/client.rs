@@ -456,10 +456,12 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
     // payload reaches the spawned command instead of being captured here.
     // A leaf that rides `status` as its first argument parses its own
     // `--help`; the status usage line would answer for the wrong command.
-    let status_leaf = command == "status"
+    // `compaction outstanding` likewise answers its own `--help`, per leaf.
+    let status_leaf = (command == "status"
         && args
             .get(1)
-            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str()));
+            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
+        || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
     if !status_leaf && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
