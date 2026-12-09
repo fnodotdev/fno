@@ -628,6 +628,19 @@ fn failed_round_answer(
     a
 }
 
+/// Whether a failed `gh api` call names a status GitHub answers with a no: a
+/// named 4xx other than 429. A named 5xx or a 429 is GitHub itself failing and
+/// heals on a retry; any other named status will not heal, so moving the pin is
+/// the only move left. A stderr with no named status at all is a transport
+/// error, which is the transient arm.
+fn named_client_refusal(stderr: &str) -> bool {
+    let Some(rest) = stderr.split("(HTTP ").nth(1) else {
+        return false;
+    };
+    let code: String = rest.chars().take(3).collect();
+    !code.is_empty() && code.starts_with('4') && code != "429"
+}
+
 /// Read the PR's newest review round for its branch and post it as ONE
 /// formal `pulls/{n}/reviews` review under the caller's own gh auth - a
 /// zero-finding clean pass included. Idempotent by the marker: a review
@@ -764,24 +777,44 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
         &verdict,
         &findings,
     );
-    let post: Vec<String> = [
-        "api",
-        "-X",
-        "POST",
-        &format!("/repos/{slug}/pulls/{number}/reviews"),
-        "-f",
-        "event=COMMENT",
-        "-f",
-        &format!("commit_id={reviewed_head}"),
-        "-f",
-        &format!("body={body}"),
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let out = gh.run(&post, None, cwd);
+    let review_post = |commit: &str| -> Vec<String> {
+        [
+            "api",
+            "-X",
+            "POST",
+            &format!("/repos/{slug}/pulls/{number}/reviews"),
+            "-f",
+            "event=COMMENT",
+            "-f",
+            &format!("commit_id={commit}"),
+            "-f",
+            &format!("body={body}"),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    };
+    let mut out = gh.run(&review_post(&reviewed_head), None, cwd);
+    // A history rewrite before the first push leaves the attested sha out of
+    // the PR, and the pinned POST then draws a refusal GitHub will not heal by
+    // waiting. The round still owes its proof, so re-pin it at the head the PR
+    // carries. A transient 5xx never reaches here: that is GitHub failing, not
+    // a refusal of the sha, and re-pinning it would move the review somewhere
+    // nobody asked for it.
+    let mut repinned = false;
+    if !out.ok && reviewed_head != pr_head && named_client_refusal(&out.stderr) {
+        out = gh.run(&review_post(&pr_head), None, cwd);
+        repinned = true;
+    }
     if !out.ok {
-        return failed_round_answer(&out, "POST review", &reviewed_head, &pr_head, findings);
+        let mut a = failed_round_answer(&out, "POST review", &reviewed_head, &pr_head, findings);
+        if repinned {
+            a.reason = format!(
+                "{} (re-pinned at PR head {pr_head} after the reviewed {reviewed_head} was refused)",
+                a.reason
+            );
+        }
+        return a;
     }
     // The response JSON carries the new review's `html_url`. The link is the
     // deliverable (the reviewed-at line reads it from the journal row this
@@ -800,26 +833,24 @@ pub fn publish_round(payload: &Value, gh: &dyn Gh, journals: &[PathBuf]) -> Roun
         "stale-posted"
     };
     // Best-effort, after the review already landed: never let an inline
-    // anchoring failure undo or mask the review post above.
+    // anchoring failure undo or mask the review post above. The anchors ride
+    // the pin the review landed at, so a re-pinned round anchors its findings
+    // on a commit GitHub holds too.
+    let pin = if repinned { &pr_head } else { &reviewed_head };
     let inline_posted = if findings.is_empty() {
         None
     } else {
-        Some(post_inline_comments(
-            gh,
-            cwd,
-            &slug,
-            number,
-            &reviewed_head,
-            &findings,
-        ))
+        Some(post_inline_comments(gh, cwd, &slug, number, pin, &findings))
     };
-    let mut answer = RoundAnswer::done(
-        status,
-        format!("round posted on #{number}"),
-        &reviewed_head,
-        &pr_head,
-    )
-    .with_findings(findings);
+    let posted_reason = if repinned {
+        format!(
+            "round posted on #{number} at PR head {pr_head} after GitHub refused the reviewed {reviewed_head}"
+        )
+    } else {
+        format!("round posted on #{number}")
+    };
+    let mut answer = RoundAnswer::done(status, posted_reason.as_str(), &reviewed_head, &pr_head)
+        .with_findings(findings);
     answer.inline_posted = inline_posted;
     answer.review_url = review_url;
     journal_round_review(
