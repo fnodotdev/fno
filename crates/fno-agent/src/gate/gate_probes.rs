@@ -94,12 +94,32 @@ fn probe_run(cmd: &mut Command, timeout: Duration) -> Option<Run> {
 pub(crate) type RunProbe<'a> = &'a dyn Fn(&[&str], &Path) -> Option<Run>;
 
 fn gh_json(run: RunProbe, cwd: &Path, endpoint: &str) -> Option<Value> {
-    let args = ["gh", "api", endpoint];
-    let out = run(&args, cwd)?;
-    if !out.ok {
-        return None;
-    }
-    serde_json::from_str(&out.stdout).ok()
+    let sleep = &mut |secs: u64| std::thread::sleep(std::time::Duration::from_secs(secs));
+    let body = gh_api_retried(run, cwd, &["gh", "api", endpoint], sleep)?;
+    serde_json::from_str(&body).ok()
+}
+
+/// One `gh api` read over the probe seam, retried while GitHub itself is
+/// failing. The stdout of the first success, or `None` once the last
+/// attempt fails or GitHub refuses: an absent result, never a verdict.
+pub(crate) fn gh_api_retried(
+    run: RunProbe,
+    cwd: &Path,
+    argv: &[&str],
+    sleep: &mut dyn FnMut(u64),
+) -> Option<String> {
+    crate::gate::gh_retry::retried_read(
+        crate::gate::gh_retry::READ_ATTEMPTS,
+        crate::gate::gh_retry::READ_BACKOFF_S,
+        sleep,
+        || match run(argv, cwd) {
+            Some(out) if out.ok => Ok(out.stdout),
+            Some(out) => Err(out.stderr),
+            None => Err("gh api could not run".to_string()),
+        },
+        |err: &String| crate::gate::gh_retry::transient(err),
+    )
+    .ok()
 }
 
 fn s_of(v: &Value, key: &str) -> Option<String> {

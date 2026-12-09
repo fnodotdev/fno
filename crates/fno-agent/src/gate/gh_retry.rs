@@ -28,8 +28,12 @@ pub(crate) const READ_BACKOFF_S: u64 = 2;
 
 /// True when `err` is GitHub itself failing rather than GitHub refusing:
 /// a named `(HTTP 5xx)`, a named `(HTTP 429)`, or no named status at all.
-/// Any other named status returns false.
+/// Any other named status returns false, and so does gh asking for a login.
 pub(crate) fn transient(err: &str) -> bool {
+    // gh with no login refuses before any request, so no status is named.
+    if err.contains("gh auth login") {
+        return false;
+    }
     let mut rest = err;
     let mut named = false;
     while let Some(i) = rest.find("(HTTP ") {
