@@ -186,7 +186,11 @@ fn a_github_5xx_read_retries_and_a_refusal_does_not() {
         let mut waits: Vec<u64> = Vec::new();
         let got = gh_api_json_retried(&mut |s| waits.push(s), || {
             gh_api_json_via(dir.path(), path, |_argv| {
-                let (ok, out, err) = answers[calls.get().min(answers.len() - 1)];
+                let (ok, out, err) = answers
+                    .get(calls.get())
+                    .or(answers.last())
+                    .copied()
+                    .unwrap_or_default();
                 calls.set(calls.get() + 1);
                 Ok((ok, out.as_bytes().to_vec(), err.to_string()))
             })
@@ -195,7 +199,7 @@ fn a_github_5xx_read_retries_and_a_refusal_does_not() {
     };
     let bad_gateway = (false, "", "gh: Bad Gateway (HTTP 502)");
     let (got, calls, waits) = answer(vec![bad_gateway, (true, r#"{"number":7}"#, "")]);
-    assert_eq!(got.unwrap()["number"], 7);
+    assert_eq!(got.unwrap().get("number"), Some(&json!(7)));
     assert_eq!((calls, waits), (2, vec![2]));
 
     let (got, calls, waits) = answer(vec![bad_gateway]);
