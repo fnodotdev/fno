@@ -605,7 +605,7 @@ pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
 }
 
 /// One `mux_pane_counters` journal row, parsed at the boundary (R1): the
-/// reader takes typed fields, never a `.get("field")` on a `Value`.
+/// reader takes typed fields, never a string-key read on a `Value`.
 #[derive(Deserialize)]
 struct PaneCountersEvent {
     #[serde(rename = "type")]
