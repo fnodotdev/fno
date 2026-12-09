@@ -266,6 +266,15 @@ pub struct MachineSample {
     pub live_rows: Option<u64>,
     pub leads: Option<u64>,
     pub workers: Option<u64>,
+    /// Live mux pane count: the newest `mux_pane_counters` event per session,
+    /// summed. None when the journal holds no such event, because an idle mux
+    /// emits nothing and "no event" is not "zero panes".
+    #[serde(default)]
+    pub pane_count: Option<u64>,
+    /// Bytes of the largest open (live-session) transcript, so a TUI crash
+    /// leaves a transcript-load trace. None when no live row is statable.
+    #[serde(default)]
+    pub largest_transcript_bytes: Option<u64>,
     pub verdict: Option<String>,
     pub busy_band: Option<f64>,
     pub load_band_per_core: Option<f64>,
@@ -351,6 +360,8 @@ pub fn read(
         live_rows: None,
         leads: None,
         workers: None,
+        pane_count: None,
+        largest_transcript_bytes: None,
         verdict: None,
         busy_band: None,
         load_band_per_core: None,
@@ -388,6 +399,8 @@ pub fn read(
     sample.workers = Some(working_count(&worker_rows, &|row| {
         session_age_s(&live, row)
     }));
+    sample.pane_count = pane_count_from_journal(&crate::daemon::global_events_path(home));
+    sample.largest_transcript_bytes = largest_transcript_bytes(&live);
     #[cfg(target_os = "macos")]
     {
         if let Ok(out) = std::process::Command::new("vm_stat").output_bounded(LOCAL_SECS) {
@@ -574,6 +587,62 @@ fn newest_tail_text(journal: &Path) -> Option<String> {
         Some(pos) => Some(text[pos + 1..].to_string()),
         None => None,
     }
+}
+
+/// The live pane count the newest `mux_pane_counters` event per session
+/// reports, summed across sessions. The mux server emits one every 30 s
+/// (`PANE_STATS_CADENCE` in the server); `None` when the journal holds no
+/// such event, because an idle mux emits nothing and "no event" is not "zero
+/// panes".
+pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
+    if let Some(text) = newest_tail_text(journal) {
+        if let Some(count) = pane_count_from_text(&text) {
+            return Some(count);
+        }
+    }
+    pane_count_from_text(&std::fs::read_to_string(journal).ok()?)
+}
+
+fn pane_count_from_text(text: &str) -> Option<u64> {
+    let mut per_session: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for line in text.lines().rev() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event.get("type").and_then(Value::as_str) != Some("mux_pane_counters") {
+            continue;
+        }
+        let Some(data) = event.get("data") else {
+            continue;
+        };
+        let Some(session) = data.get("session").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(panes) = data.get("panes").and_then(Value::as_array) else {
+            continue;
+        };
+        // Reverse scan: the first hit per session is its newest event, so an
+        // older event for the same session must not overwrite it.
+        per_session
+            .entry(session.to_string())
+            .or_insert(panes.len() as u64);
+    }
+    (!per_session.is_empty()).then(|| per_session.values().sum())
+}
+
+/// Bytes of the largest open transcript among the live rows: the session
+/// transcript the harness reported at SessionStart, else its sandbox copy.
+/// `None` when no live row names a statable transcript.
+pub(crate) fn largest_transcript_bytes(rows: &[&crate::state::RegistryEntry]) -> Option<u64> {
+    rows.iter()
+        .filter_map(|row| {
+            let path = row
+                .transcript_path
+                .as_deref()
+                .or(row.sandbox_transcript.as_deref())?;
+            std::fs::metadata(path).ok().map(|meta| meta.len())
+        })
+        .max()
 }
 
 fn display(value: Option<&Value>, digits: usize) -> String {
