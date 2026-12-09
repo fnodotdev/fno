@@ -6,6 +6,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A refusal or failed step, printed as one line.
+#[derive(Debug)]
+struct MoveError(String);
+
+impl std::fmt::Display for MoveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for MoveError {
+    fn from(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl From<&str> for MoveError {
+    fn from(s: &str) -> Self {
+        Self(s.to_owned())
+    }
+}
+
 const BACKUP_SUFFIX: &str = ".bak-checkout-move";
 
 #[derive(Debug, PartialEq)]
@@ -127,7 +149,7 @@ fn usage(message: &str) -> i32 {
 
 /// The canonical checkout of the repo holding the cwd, whichever of its
 /// worktrees the cwd sits in.
-fn canonical_checkout() -> Result<PathBuf, String> {
+fn canonical_checkout() -> Result<PathBuf, MoveError> {
     let out = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()
@@ -142,7 +164,7 @@ fn canonical_checkout() -> Result<PathBuf, String> {
         .ok_or_else(|| "git common dir has no parent".into())
 }
 
-fn plan(home: &Path, old: &Path, new: &Path) -> Result<Vec<Step>, String> {
+fn plan(home: &Path, old: &Path, new: &Path) -> Result<Vec<Step>, MoveError> {
     let old = old
         .canonicalize()
         .map_err(|e| format!("{} does not resolve: {e}", old.display()))?;
@@ -150,13 +172,11 @@ fn plan(home: &Path, old: &Path, new: &Path) -> Result<Vec<Step>, String> {
         return Err(format!(
             "{} is not a canonical checkout (no .git directory)",
             old.display()
-        ));
+        )
+        .into());
     }
     if new.exists() {
-        return Err(format!(
-            "{} already exists: refusing to overwrite",
-            new.display()
-        ));
+        return Err(format!("{} already exists: refusing to overwrite", new.display()).into());
     }
     let new_name = new
         .file_name()
@@ -238,10 +258,9 @@ fn plan(home: &Path, old: &Path, new: &Path) -> Result<Vec<Step>, String> {
     for step in &steps {
         if let Step::Rename { to, .. } = step {
             if to.exists() {
-                return Err(format!(
-                    "{} already exists: refusing to overwrite",
-                    to.display()
-                ));
+                return Err(
+                    format!("{} already exists: refusing to overwrite", to.display()).into(),
+                );
             }
         }
     }
@@ -271,13 +290,14 @@ fn replace_path(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-fn execute(step: &Step) -> Result<(), String> {
+fn execute(step: &Step) -> Result<(), MoveError> {
     match step {
         Step::MoveFolder { from, to } | Step::Rename { from, to } => {
             if to.exists() {
-                return Err(format!("{} already exists", to.display()));
+                return Err(format!("{} already exists", to.display()).into());
             }
-            fs::rename(from, to).map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
+            fs::rename(from, to)
+                .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()).into())
         }
         Step::RepairWorktrees { repo } => {
             let admin = repo.join(".git").join("worktrees");
@@ -306,7 +326,7 @@ fn execute(step: &Step) -> Result<(), String> {
             if status.success() {
                 Ok(())
             } else {
-                Err(format!("git worktree repair exited {status}"))
+                Err(format!("git worktree repair exited {status}").into())
             }
         }
         Step::Rewrite { file, pairs } => {
@@ -318,7 +338,7 @@ fn execute(step: &Step) -> Result<(), String> {
             for (from, to) in pairs {
                 out = replace_path(&out, from, to);
             }
-            fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()))
+            fs::write(file, out).map_err(|e| format!("{}: {e}", file.display()).into())
         }
     }
 }
@@ -355,7 +375,7 @@ mod tests {
         let new = tmp.path().join("taken");
         fs::create_dir(&new).unwrap();
         let err = plan(tmp.path(), &old, &new).unwrap_err();
-        assert!(err.contains("already exists"), "{err}");
+        assert!(err.to_string().contains("already exists"), "{err}");
     }
 
     #[test]
