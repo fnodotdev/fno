@@ -316,7 +316,7 @@ fn pressure_check(
 fn handoff_doc(flag: &str, value: &str, cwd: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let args = [flag.to_string(), value.to_string()];
-    crate::paths_cli::handoff_out(&args, cwd, home.as_deref())
+    crate::paths_cli::handoff_path(&args, cwd, home.as_deref())
         .map(|line| first_line(&line))
         .unwrap_or_default()
 }

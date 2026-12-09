@@ -305,11 +305,7 @@ fn local_date() -> String {
 /// its sessions -- and returns the newest existing doc for that scope, so a
 /// successor session resolves its predecessor's doc; today's dated name when
 /// none exists yet. Every argv refusal exits 2, the typer BadParameter code.
-pub(crate) fn handoff_out(
-    args: &[String],
-    cwd: &Path,
-    home: Option<&Path>,
-) -> Result<String, String> {
+fn handoff_out(args: &[String], cwd: &Path, home: Option<&Path>) -> Result<String, String> {
     let mut session_id: Option<String> = None;
     let mut slug: Option<String> = None;
     let mut scope: Option<String> = None;
@@ -427,6 +423,11 @@ pub(crate) fn handoff_out(
     let key = slug.unwrap_or_else(|| canonical_handle(session_id.trim()));
     let filename = format!("{}-{key}.md", local_date());
     Ok(render_handoff(&directory, &filename, name_only))
+}
+
+/// The `config paths handoff` answer as a library read; `None` on a refusal.
+pub(crate) fn handoff_path(args: &[String], cwd: &Path, home: Option<&Path>) -> Option<String> {
+    handoff_out(args, cwd, home).ok()
 }
 
 /// The printed answer: just the filename under --name-only, else the full path.
