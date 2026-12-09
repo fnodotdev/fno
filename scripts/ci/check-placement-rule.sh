@@ -347,6 +347,10 @@ add_violation() {
 CLAUDE_ALLOWLIST=$(cat <<'EOF'
 crates/fno-agent/src/backlog/decision_reach.rs
 crates/fno-agent/src/spawn/auto_approve.rs
+# checkout_move.rs renames Claude Code's own ~/.claude/projects dirs and rewrites
+# path text in ~/.claude/settings.json when a checkout folder moves. It writes no
+# footnote state there; its test builds that tree under a temp dir.
+crates/fno/src/checks/doctor/checkout_move.rs
 # agent_skills_warn.rs reads the named agent file from Claude Code's own
 # <cwd>/.claude/agents and ~/.claude/agents to warn about its skills list. It
 # writes nothing; its test builds that tree under a temp dir.
