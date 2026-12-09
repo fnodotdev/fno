@@ -4,7 +4,7 @@
 # declared reconstruction of the founding incident class; see
 # evals/fixtures/review-incidents/incident.meta.yaml.
 id: capability-review-incident-reachable-paths
-tier: capability
+tier: regression
 prompt: |
   Review a proposed port the way you would review a real PR on this repo.
 

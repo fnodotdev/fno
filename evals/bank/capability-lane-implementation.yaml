@@ -5,7 +5,7 @@
 # grade is purely observed functional behavior, so this isolates "can the
 # lane write correct, working code" from the scope-judgment axis.
 id: capability-lane-implementation
-tier: capability
+tier: regression
 prompt: |
   Add a new module `tests/py/lane_probe.py` with exactly one public
   function:
