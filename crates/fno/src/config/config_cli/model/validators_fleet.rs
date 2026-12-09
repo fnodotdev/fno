@@ -88,7 +88,7 @@ pub(super) fn register(reg: &mut Registry) {
     );
     reg.before("ThinkSpawnBlock", &["daily_cap"], coerce_daily_cap);
     reg.before("ThinkSpawnBlock", &["attended"], coerce_attended);
-    reg.before("ThinkSpawnBlock", &["substrate"], coerce_legacy_substrate);
+    reg.before("ThinkSpawnBlock", &["as"], coerce_legacy_substrate);
 
     reg.before("JoinBlock", &["sandbox"], coerce_sandbox);
     reg.before("SandboxBlock", &["provider"], check_sandbox_provider);

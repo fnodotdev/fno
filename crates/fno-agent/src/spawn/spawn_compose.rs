@@ -1520,6 +1520,21 @@ fn non_empty_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// One scalar of a spawn-defaults block. The payload still names the lane
+/// word `substrate`, while config spells it `as`: `as` wins, and a YAML file
+/// that keeps the pre-rename `substrate` key still answers.
+fn overlay_field(table: &toml::Table, key: &str) -> String {
+    if key != "substrate" {
+        return cfg_str(Some(table), key);
+    }
+    let lane = cfg_str(Some(table), "as");
+    if lane.is_empty() {
+        cfg_str(Some(table), "substrate")
+    } else {
+        lane
+    }
+}
+
 /// One spawn-defaults block as the overlay command's JSON view (Python
 /// `_overlay_payload`): the typed dump carries every scalar plus the harness
 /// table.
@@ -1535,7 +1550,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
         "account",
         "pane_group",
     ] {
-        out.insert(key.to_string(), json!(cfg_str(Some(table), key)));
+        out.insert(key.to_string(), json!(overlay_field(table, key)));
     }
     if let Some(harness) = table.get("harness").and_then(toml::Value::as_table) {
         let mut blocks = Map::new();
@@ -1556,7 +1571,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
                     "account",
                     "pane_group",
                 ] {
-                    let value = cfg_str(Some(b), key);
+                    let value = overlay_field(b, key);
                     if !value.is_empty() {
                         view.insert(key.to_string(), json!(value));
                     }
