@@ -12,6 +12,7 @@
 
 mod bind_canary;
 mod bundle;
+mod checkout_move;
 mod human;
 mod report;
 
@@ -225,6 +226,9 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         }
         // `migrate ids [--check|--dry-run|--apply|--rollback <dir>] [--json]`:
         // the q-/d- hex keys to their numbers, riding `census --ids`.
+        Some("migrate") if args.get(2).and_then(|a| a.to_str()) == Some("checkout") => {
+            Some(Claim::Home(args[1..].to_vec()))
+        }
         Some("migrate") => {
             if args.get(2).and_then(|a| a.to_str()) != Some("ids") {
                 return None;
@@ -543,6 +547,7 @@ pub fn run(tail: &[OsString]) -> i32 {
     match words.first().map(String::as_str) {
         Some("bundle") => run_bundle(&words[1..]),
         Some("plugin-file") => run_plugin_file(&words[1..]),
+        Some("migrate") => checkout_move::run(&words[2..]),
         _ => run_home(&words),
     }
 }
