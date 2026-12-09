@@ -362,6 +362,18 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
             }),
         ),
         (
+            "a re-run of an older run records its restarted clock",
+            json!([
+                {"id": 9, "run_started_at": "2026-12-01T09:00:00Z"},
+                {"id": 7, "run_started_at": "2026-12-01T09:45:00Z"},
+            ]),
+            None,
+            Some(RunsFingerprint {
+                run_id: 9,
+                run_started_at: Some("2026-12-01T09:45:00Z".into()),
+            }),
+        ),
+        (
             "a rollup Actions link records the id without a clock",
             Value::Null,
             Some(json!([

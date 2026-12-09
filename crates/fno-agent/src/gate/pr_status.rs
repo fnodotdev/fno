@@ -1582,9 +1582,10 @@ pub(crate) fn status_payload<P: GhProbe>(
         .and_then(Value::as_str)
         .unwrap_or("main")
         .to_string();
-    // The head's newest run identity: settled cache rows record it so their
-    // serve can bust when a same-head re-fire (a body edit) mints a newer
-    // run the key material never sees.
+    // The head's newest run id and latest run start: settled cache rows
+    // record them so their serve can bust when a same-head re-fire (a body
+    // edit) mints a newer run, or a re-run restarts an older one, which the
+    // key material never sees.
     let runs_fingerprint = runs_fingerprint::from_projection(
         pj.workflowRuns.as_ref().unwrap_or(&Value::Null),
         pj.statusCheckRollup.as_ref(),
