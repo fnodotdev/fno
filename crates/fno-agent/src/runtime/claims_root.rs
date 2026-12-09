@@ -62,13 +62,6 @@ pub(crate) fn scoped_key_in(prefix: &str, rest: &str, cwd: &Path) -> String {
     )
 }
 
-/// [`scoped_key_in`] for the process cwd, the same directory `claims_dir`
-/// resolved a repo-local key from before claims shared one store.
-pub(crate) fn scoped_key(prefix: &str, rest: &str) -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    scoped_key_in(prefix, rest, &cwd)
-}
-
 pub(crate) fn claims_dir(key: &str, root: Option<&Path>) -> Result<PathBuf, String> {
     let claims_root_env = std::env::var_os("FNO_CLAIMS_ROOT");
     claims_dir_in(

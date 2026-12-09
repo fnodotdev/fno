@@ -2744,7 +2744,8 @@ refusing to assume no review is running"
         let holder = slot_holder_key(pr);
         let _ = crate::claims::release(&key, &holder, None, None);
         if let Some(root) = canonical_repo_root(cwd) {
-            let _ = crate::claims::release(&legacy_slot_key(base_ref), &holder, Some(&root), None);
+            let key = legacy_slot_key(base_ref);
+            let _ = crate::claims::release(&key, &holder, Some(&root), None);
         }
     }
 
@@ -2789,12 +2790,8 @@ refusing to assume no review is running"
         // and costs one open, so covering the legacy window is unconditional.
         let _ = crate::claims::mark_metadata(&key, &holder, &metadata, None);
         if let Some(root) = canonical_repo_root(cwd) {
-            let _ = crate::claims::mark_metadata(
-                &legacy_slot_key(base_ref),
-                &holder,
-                &metadata,
-                Some(&root),
-            );
+            let key = legacy_slot_key(base_ref);
+            let _ = crate::claims::mark_metadata(&key, &holder, &metadata, Some(&root));
         }
     }
 

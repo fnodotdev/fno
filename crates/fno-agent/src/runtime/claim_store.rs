@@ -252,14 +252,12 @@ pub(crate) fn open_directory(dir: &Path) -> Result<Connection, String> {
 /// on the way, as every writer now spells it. A
 /// `spawn-name:` row is a launch-window reservation whose holder exited with
 /// its client, so it is dropped (the source keeps it in `claim_history`).
-fn import_space_claims(connection: &Connection, dir: &Path) -> Result<(), String> {
-    let marked: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM claim_meta WHERE key = 'space_claims_v1')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+fn import_space_claims(connection: &Connection, dir: &Path) -> rusqlite::Result<()> {
+    let marked: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM claim_meta WHERE key = 'space_claims_v1')",
+        [],
+        |r| r.get(0),
+    )?;
     if marked {
         return Ok(());
     }
@@ -276,10 +274,14 @@ fn import_space_claims(connection: &Connection, dir: &Path) -> Result<(), String
     if global.as_deref() != Some(dir) {
         return Ok(());
     }
-    let own = database_path_from_directory(dir)?;
+    let (Ok(own), Ok(entries)) = (
+        database_path_from_directory(dir),
+        std::fs::read_dir(&spaces),
+    ) else {
+        return Ok(());
+    };
     let mut failed = Vec::new();
-    for entry in std::fs::read_dir(&spaces).map_err(|e| format!("{}: {e}", spaces.display()))? {
-        let Ok(entry) = entry else { continue };
+    for entry in entries.flatten() {
         let store = entry.path().join("db").join("graph.db");
         if store == own || !store.is_file() {
             continue;
@@ -296,40 +298,33 @@ fn import_space_claims(connection: &Connection, dir: &Path) -> Result<(), String
     if !failed.is_empty() {
         eprintln!("claims: space stores left unmoved: {}", failed.join("; "));
     }
-    connection
-        .execute(
-            "INSERT OR REPLACE INTO claim_meta (key, value) VALUES ('space_claims_v1', '1')",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
+    connection.execute(
+        "INSERT OR REPLACE INTO claim_meta (key, value) VALUES ('space_claims_v1', '1')",
+        [],
+    )?;
     Ok(())
 }
 
-fn move_space_claims(connection: &Connection, slug: &str, store: &Path) -> Result<(), String> {
+fn move_space_claims(connection: &Connection, slug: &str, store: &Path) -> rusqlite::Result<()> {
     let has_claims: bool = {
         let source = Connection::open_with_flags(
             store,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| e.to_string())?;
-        source
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'claims')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?
+        )?;
+        source.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'claims')",
+            [],
+            |r| r.get(0),
+        )?
     };
     if !has_claims {
         return Ok(());
     }
-    connection
-        .execute(
-            "ATTACH DATABASE ?1 AS space_src",
-            params![store.to_string_lossy()],
-        )
-        .map_err(|e| e.to_string())?;
-    let moved = (|| -> Result<(), String> {
+    connection.execute(
+        "ATTACH DATABASE ?1 AS space_src",
+        params![store.to_string_lossy()],
+    )?;
+    let moved = (|| -> rusqlite::Result<()> {
         let copy = format!(
             "INSERT OR IGNORE INTO main.claims ({COLUMNS})
              SELECT CASE
@@ -339,17 +334,11 @@ fn move_space_claims(connection: &Connection, slug: &str, store: &Path) -> Resul
                     host, machine_id, reason, harness, session_id, pid_provenance, metadata
              FROM space_src.claims WHERE key NOT LIKE 'spawn-name:%'"
         );
-        connection
-            .execute(&copy, params![slug])
-            .map_err(|e| e.to_string())?;
-        connection
-            .execute("DELETE FROM space_src.claims", [])
-            .map_err(|e| e.to_string())?;
+        connection.execute(&copy, params![slug])?;
+        connection.execute("DELETE FROM space_src.claims", [])?;
         Ok(())
     })();
-    let detached = connection
-        .execute("DETACH DATABASE space_src", [])
-        .map_err(|e| e.to_string());
+    let detached = connection.execute("DETACH DATABASE space_src", []);
     moved?;
     detached.map(|_| ())
 }
