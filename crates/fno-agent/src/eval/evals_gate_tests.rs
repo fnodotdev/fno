@@ -368,7 +368,7 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
 #[test]
 fn a_tier_file_no_golden_covers_is_named_in_the_status_and_a_covered_one_is_not() {
     for (cover, named) in [("crates/x/", true), ("skills/x/", false)] {
-        let w = World::new("skills/x/SKILL.md\ncrates/x/a.rs\n");
+        let w = World::new("skills/x/SKILL.md\n");
         std::fs::write(
             w.dir.path().join("evals/bank/c1.yaml"),
             format!("id: c1\ntier: regression\ngrade:\n  - kind: file-exists\n    path: x\ncovers: [\"{cover}\"]\n"),
