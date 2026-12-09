@@ -1546,17 +1546,44 @@ pub fn job_known(home: &ClaudeHome, short_id: &str) -> bool {
     })
 }
 
-/// [`job_known`], retried across the trace window.
-fn job_known_within_window(home: &ClaudeHome, short_id: &str) -> bool {
+/// The two fields of a job's `state.json` the trace window reads.
+#[derive(serde::Deserialize)]
+struct JobState {
+    state: Option<String>,
+    detail: Option<String>,
+}
+
+/// The cause a failed job recorded. `claude --bg` prints the short id before
+/// the forked child parses its argv, so a child that dies on its flags
+/// (`unknown option '-m'`) leaves no session record and no log: its
+/// `jobs/<id>/state.json` reading `failed` is the one trace of why.
+fn failed_job_detail(home: &ClaudeHome, short_id: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(home.jobs_dir_for(short_id).join("state.json")).ok()?;
+    let job: JobState = serde_json::from_str(&raw).ok()?;
+    (job.state.as_deref() == Some("failed")).then(|| job.detail.unwrap_or_default())
+}
+
+enum JobTrace {
+    Known,
+    Failed(String),
+    Absent,
+}
+
+/// [`job_known`], retried across the trace window. A job that records its
+/// own failure ends the wait: no later read can land it.
+fn job_trace_within_window(home: &ClaudeHome, short_id: &str) -> JobTrace {
     for attempt in 0..SPAWN_JOB_TRACE_ATTEMPTS {
         if job_known(home, short_id) {
-            return true;
+            return JobTrace::Known;
+        }
+        if let Some(detail) = failed_job_detail(home, short_id) {
+            return JobTrace::Failed(detail);
         }
         if attempt + 1 < SPAWN_JOB_TRACE_ATTEMPTS {
             std::thread::sleep(SPAWN_JOB_TRACE_BACKOFF);
         }
     }
-    false
+    JobTrace::Absent
 }
 
 /// Classify why a `locate_session` miss occurred (`_classify_orphan_reason`):
@@ -3914,12 +3941,34 @@ fn create(
     // harnesses/claude.py's resolution.
     let session_uuid = resolve_session_uuid_at_spawn(claude_home, &short_id);
     let identity_complete = session_uuid.is_some();
-    if !identity_complete && !job_known_within_window(claude_home, &short_id) {
+    let trace = if identity_complete {
+        JobTrace::Known
+    } else {
+        job_trace_within_window(claude_home, &short_id)
+    };
+    let refusal = match trace {
+        JobTrace::Known => None,
+        JobTrace::Failed(detail) => Some((
+            "job-failed",
+            format!(
+                "{pre_stderr}fno agent: claude --bg printed short_id {short_id}, then the job failed before it started: {}. No row written. Fix the spawn line and retry.\n",
+                if detail.is_empty() { "claude recorded no cause" } else { detail.as_str() }
+            ),
+        )),
+        JobTrace::Absent => Some((
+            "job-never-landed",
+            format!(
+                "{pre_stderr}fno agent: claude --bg printed short_id {short_id} but the daemon holds no session record or roster row for it after {}s. No row written. The worker never started; retry the spawn, and check `claude logs {short_id}`.\n",
+                SPAWN_JOB_TRACE_ATTEMPTS as u64 * SPAWN_JOB_TRACE_BACKOFF.as_millis() as u64 / 1000
+            ),
+        )),
+    };
+    if let Some((stage, stderr)) = refusal {
         emit_event(
             events,
             "agent_ask_failed",
             &[
-                ("stage", "job-never-landed".into()),
+                ("stage", stage.into()),
                 ("name", name.into()),
                 ("provider", "claude".into()),
                 ("short_id", short_id.clone().into()),
@@ -3927,10 +3976,7 @@ fn create(
         );
         return AskOutcome {
             stdout: String::new(),
-            stderr: format!(
-                "{pre_stderr}fno agent: claude --bg printed short_id {short_id} but the daemon holds no session record or roster row for it after {}s. No row written. The worker never started; retry the spawn, and check `claude logs {short_id}`.\n",
-                SPAWN_JOB_TRACE_ATTEMPTS as u64 * SPAWN_JOB_TRACE_BACKOFF.as_millis() as u64 / 1000
-            ),
+            stderr,
             exit_code: 1,
         };
     }
