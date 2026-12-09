@@ -44,7 +44,10 @@ fn new_target_seat_over_cap_is_refused_with_the_count() {
     assert_eq!(receipt["reason"], "open_pr_cap");
     assert_eq!(receipt["open_prs"], 36);
     assert_eq!(receipt["max_open_prs"], 20);
-    assert_eq!(receipt["draft_prs_skipped"], 0);
+    assert_eq!(
+        receipt.pointer("/draft_prs_skipped"),
+        Some(&serde_json::json!(0))
+    );
 }
 
 #[test]
@@ -64,7 +67,11 @@ fn drafts_are_skipped_and_the_receipt_names_them() {
         },
     )
     .unwrap_err();
-    assert_eq!(refusal.receipt.expect("receipt")["draft_prs_skipped"], 8);
+    let receipt = refusal.receipt.expect("receipt");
+    assert_eq!(
+        receipt.pointer("/draft_prs_skipped"),
+        Some(&serde_json::json!(8))
+    );
 }
 
 #[test]
