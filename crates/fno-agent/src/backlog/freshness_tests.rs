@@ -192,13 +192,13 @@ fn main_matches_names_commits_since_filing_that_read_like_the_node() {
         "created_at": "2026-10-01T00:00:00+00:00",
     });
     let found = main_matches(repo_dir.path(), &row, 3);
-    let subjects: Vec<&str> = found.iter().filter_map(|m| m["subject"].as_str()).collect();
+    let subjects: Vec<&str> = found.iter().map(|m| m.subject.as_str()).collect();
     assert_eq!(
         subjects,
         [
             "feat(x): unrelated words here",
             "fix(spawn): lane walk skips a down local server again"
         ],
-        "an id mention ranks first, a pre-filing commit and an unrelated one drop: {found:?}"
+        "an id mention ranks first, a pre-filing commit and an unrelated one drop"
     );
 }

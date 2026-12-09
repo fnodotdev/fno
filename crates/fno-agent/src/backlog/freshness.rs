@@ -585,12 +585,19 @@ fn line_of(v: &Value, head: &str) -> String {
     }
 }
 
+/// One main commit that may already hold a node's fix.
+pub(crate) struct MainMatch {
+    pub sha: String,
+    pub subject: String,
+    pub score: f64,
+}
+
 /// Commits on origin/main since the node was filed whose subject reads like
 /// the node's own work, best first. A commit that names the node id outranks
 /// every text match. The text match is the share of the subject's terms that
 /// also sit in the node's title or details, with at least three shared. The
 /// read is advisory: it names where to look first, never a verdict.
-pub(crate) fn main_matches(repo: &Path, row: &Value, k: usize) -> Vec<Value> {
+pub(crate) fn main_matches(repo: &Path, row: &Value, k: usize) -> Vec<MainMatch> {
     let Some(since) = super::workflows::text_at(row, "created_at").and_then(parse_ts) else {
         return Vec::new();
     };
@@ -653,8 +660,10 @@ pub(crate) fn main_matches(repo: &Path, row: &Value, k: usize) -> Vec<Value> {
     scored
         .into_iter()
         .take(k)
-        .map(|(score, _, sha, subject)| {
-            json!({"sha": sha, "subject": subject, "score": (score * 100.0).round() / 100.0})
+        .map(|(score, _, sha, subject)| MainMatch {
+            sha,
+            subject,
+            score: (score * 100.0).round() / 100.0,
         })
         .collect()
 }
@@ -678,12 +687,7 @@ fn run_matches(graph: &Path, repo: &Path, token: &str) -> i32 {
         return 0;
     };
     for m in main_matches(repo, row, 3) {
-        println!(
-            "main-match: {} {} ({})",
-            m["sha"].as_str().unwrap_or(""),
-            m["subject"].as_str().unwrap_or(""),
-            m["score"]
-        );
+        println!("main-match: {} {} ({})", m.sha, m.subject, m.score);
     }
     0
 }

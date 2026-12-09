@@ -2998,9 +2998,9 @@ fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Re
     });
     let now_s = chrono::Utc::now().timestamp();
     let found = relatedness::duplicate_candidates(&entry, &entries, 3, now_s);
-    if found.is_empty() {
+    let Some(top) = found.first().map(|f| f.0.clone()) else {
         return Ok(());
-    }
+    };
     let mut lines = vec![format!(
         "Error: filing refused, no id minted. {} existing node(s) read as the same outcome:",
         found.len()
@@ -3026,7 +3026,6 @@ fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Re
             .collect();
         lines.push(format!("  {cid}  {status:<10}{score:.2}  \"{title}\""));
     }
-    let top = &found[0].0;
     lines.push(format!(
         "Same outcome, file it joined: fno backlog idea {} --peer {top}",
         shlex_quote(&mint.title)
