@@ -10,6 +10,7 @@
 //! deliberately NOT cached: new reviews can land mid-decide.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Answer = Arc<(bool, String)>;
@@ -30,10 +31,58 @@ fn files_key(args: &[String]) -> bool {
         })
 }
 
+/// The argv of one `gh pr view <n> --json <field>` read the preview walk
+/// prefetches (`files` or `labels`). One builder, so the lane and the gates
+/// that read the answer can never spell the key two ways.
+pub(crate) fn pr_view_args(pr: u64, field: &str) -> Vec<String> {
+    ["pr", "view", &pr.to_string(), "--json", field]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// Open preview walks. The files and labels views memoize only while one is
+/// open: labels change between status reads, so a process-long memo would
+/// serve a stale hold.
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
+fn view_key(args: &[String]) -> bool {
+    matches!(
+        args,
+        [a, b, _, c, d] if a == "pr" && b == "view" && c == "--json" && (d == "files" || d == "labels")
+    )
+}
+
+fn keyed(args: &[String]) -> bool {
+    files_key(args) || (view_key(args) && WINDOWS.load(Ordering::SeqCst) > 0)
+}
+
+/// One preview walk's memo window over one PR. Closing it purges that PR's
+/// view answers, so overlapping walks of other PRs never keep them alive and
+/// the next walk reads the PR fresh.
+pub(crate) struct Window(String);
+
+impl Window {
+    pub(crate) fn open(pr: u64) -> Window {
+        WINDOWS.fetch_add(1, Ordering::SeqCst);
+        Window(pr.to_string())
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        WINDOWS.fetch_sub(1, Ordering::SeqCst);
+        memo()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !(view_key(key) && key.get(2) == Some(&self.0)));
+    }
+}
+
 /// The memoized answer for one files argv, or None when the argv is not a
 /// pulls/<n>/files read (the caller runs gh as today).
 pub(crate) fn answer(args: &[String]) -> Option<(bool, String)> {
-    if !files_key(args) {
+    if !keyed(args) {
         return None;
     }
     memo()
@@ -46,7 +95,7 @@ pub(crate) fn answer(args: &[String]) -> Option<(bool, String)> {
 /// Store one files answer. A failed read stores nothing, so the next
 /// projection retries the network as today.
 pub(crate) fn remember(args: &[String], value: (bool, String)) {
-    if !files_key(args) || !value.0 {
+    if !keyed(args) || !value.0 {
         return;
     }
     memo()

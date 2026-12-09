@@ -55,14 +55,21 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
     let _held = crate::gh_budget::FileLock::try_acquire(&dir.join(format!("{key}.lock")))
         .expect("the test holds the lock");
 
-    let (code, stdout, _) = miss_lock(&dir, key, "Owner--Repo", 42, Some(1))
+    let (code, stdout, _) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);
     assert!(stdout.contains("\"settled\":false"), "{stdout}");
     assert!(stdout.contains("status_lock_busy"), "{stdout}");
 
+    assert!(
+        miss_lock(&dir, key, "Owner--Repo", 42, true, Some(1))
+            .expect("a refresh caller is never answered with the wait row")
+            .is_none(),
+        "a refresh caller proceeds to its own live read without the lock"
+    );
+
     seed_row(&dir, key, "aaaaaaaa1111");
-    let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, Some(1))
+    let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);
     assert!(stdout.contains("\"settled\":false"), "{stdout}");
@@ -200,6 +207,25 @@ fn a_bare_read_in_a_checkout_with_no_pr_refuses_naming_the_number() {
     assert!(stdout.contains("\"verdict\":\"error\""), "{stdout}");
     assert!(stdout.contains("fno do pr status <number>"), "{stdout}");
     assert!(stderr.contains("fno do pr status <number>"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A read past its deadline answers a named wait, never a verdict.
+#[test]
+fn a_slow_read_answers_status_slow_unsettled() {
+    let dir = temp_cache_dir("slow");
+    let (code, stdout, stderr) = unknown_serve(
+        &dir,
+        "",
+        "Owner--Repo",
+        42,
+        "status_slow",
+        "the live read passed 10s",
+    );
+    assert_eq!(code, 3);
+    assert!(stdout.contains("\"settled\":false"), "{stdout}");
+    assert!(stdout.contains("status_slow"), "{stdout}");
+    assert!(stderr.contains("passed 10s"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -3,6 +3,8 @@
 //! anywhere) and attaches raw `UnixStream` fake clients speaking the wire
 //! protocol via the sync codec.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::io::ErrorKind;

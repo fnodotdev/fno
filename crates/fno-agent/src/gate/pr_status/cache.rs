@@ -10,6 +10,7 @@
 use super::compose::{serve_notes, verdict_line};
 use super::runs_fingerprint::RunsFingerprint;
 use super::RestReason;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::GhProbe;
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -236,6 +237,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
+/// The repo the operand named (a URL or `owner/repo#n`, or `--repo`).
+pub(crate) fn payload_repo(payload: &Value) -> Option<String> {
+    payload["repo"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+}
+
 fn status_read(payload: &Value) -> (i32, String, String) {
     let cwd_str = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
     let cwd = Path::new(cwd_str);
@@ -256,9 +265,16 @@ fn status_read(payload: &Value) -> (i32, String, String) {
     // read: the repo the node's rows record for THIS pr, so a cross-repo
     // additional_prs row pins its own repo and a number no row names keeps
     // the ambient origin.
-    let session_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
-    let (mut code, mut out, mut stderr_lines, calls) =
-        cached_status_in(cwd_str, pr, refresh, None, false, session_repo.as_deref());
+    let session_repo = payload_repo(payload)
+        .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
+    let deadline_s = payload["deadline_s"].as_u64().unwrap_or(0);
+    let (mut code, mut out, mut stderr_lines, calls) = bounded_status(
+        cwd_str,
+        pr,
+        refresh,
+        session_repo,
+        std::time::Duration::from_secs(deadline_s),
+    );
     // The pinned read: `--expect-head SHA` (or `HEAD`, the checkout's own
     // sha, read free from git) refuses any answer about another head
     // (exit 6) instead of settling the question against whatever commit the
@@ -319,6 +335,93 @@ fn status_read(payload: &Value) -> (i32, String, String) {
     ));
     let stdout = format!("{}\n", serde_json::to_string(&out).unwrap_or_default());
     (code, stdout, stderr)
+}
+
+/// The status command's bounded read. A cold read is ~30 sequential gh
+/// subprocesses and runs past a minute under fleet load, so past `deadline`
+/// (zero means unbounded: the in-process merge gate and the warmer) the caller
+/// gets the newest row degraded to `status_slow`, and a detached copy of this
+/// command finishes the read into the cache for the next ask.
+fn bounded_status(
+    cwd_str: &str,
+    pr: u64,
+    refresh: bool,
+    session_repo: Option<String>,
+    deadline: std::time::Duration,
+) -> (i32, Value, Vec<String>, usize) {
+    if deadline.is_zero() {
+        return cached_status_in(cwd_str, pr, refresh, None, false, session_repo.as_deref());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let owned_cwd = cwd_str.to_string();
+    let repo = session_repo.clone();
+    std::thread::spawn(move || {
+        let answer = cached_status_in(&owned_cwd, pr, refresh, None, false, repo.as_deref());
+        // The receiver is gone once the deadline passed; nobody reads this.
+        tx.send(answer).ok();
+    });
+    if let Ok(answer) = rx.recv_timeout(deadline) {
+        return answer;
+    }
+    let cwd = Path::new(cwd_str);
+    let slug = session_repo.or_else(|| git_slug(cwd)).unwrap_or_default();
+    let slug_key = slug.replace('/', "--");
+    let dir = cache_dir(cwd).unwrap_or_default();
+    let warming = start_warmer(&dir, &slug_key, cwd, pr);
+    let reason = format!(
+        "the live read passed {}s; {}",
+        deadline.as_secs(),
+        if warming {
+            "a background read is filling the cache, ask again in about a minute"
+        } else {
+            "a background read is already filling the cache"
+        }
+    );
+    let (code, stdout, stderr) = unknown_serve(&dir, "", &slug_key, pr, "status_slow", &reason);
+    let out = serde_json::from_str::<Value>(stdout.trim()).unwrap_or_else(|_| json!({}));
+    (code, out, stderr.lines().map(str::to_string).collect(), 0)
+}
+
+/// Spawn the detached unbounded copy of this status read, at most one per
+/// PR per two minutes (a marker file's mtime is the guard). True when this
+/// call started it.
+fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
+    use std::os::unix::process::CommandExt as _;
+    const WARM_WINDOW_S: u64 = 120;
+    if dir.as_os_str().is_empty() {
+        return false;
+    }
+    let marker = dir.join(format!("{slug_key}-{pr}.warm"));
+    let fresh = std::fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < WARM_WINDOW_S);
+    if fresh {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if std::fs::write(&marker, b"").is_err() {
+        return false;
+    }
+    std::process::Command::new(exe)
+        .args([
+            "do",
+            "pr",
+            "status",
+            &pr.to_string(),
+            "--refresh",
+            "--no-deadline",
+        ])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .is_ok()
 }
 
 /// `cached_status_in`: the coalescing chokepoint. Head-keyed rows, one live
@@ -480,7 +583,7 @@ pub(crate) fn cached_status_in(
     }
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
-    let _lock = match miss_lock(&dir, &key, &slug_key, pr, None) {
+    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
         Ok(lock) => lock,
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
@@ -511,20 +614,27 @@ pub(crate) fn cached_status_in(
 }
 
 /// The per-key miss lock, or the answer to give when it stays held past its
-/// retry bound. `tries` is None for the real bound.
+/// retry bound. `tries` is None for the real bound. A busy lock under
+/// `refresh` yields no lock rather than a wait row: the flag bought one live
+/// read, so the caller runs its own.
 fn miss_lock(
     dir: &Path,
     key: &str,
     slug_key: &str,
     pr: u64,
+    refresh: bool,
     tries: Option<u32>,
-) -> Result<crate::gh_budget::FileLock, (i32, String, String)> {
+) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
-    locked.map_err(|why| contended_serve(dir, key, slug_key, pr, &why))
+    match locked {
+        Ok(lock) => Ok(Some(lock)),
+        Err(_) if refresh => Ok(None),
+        Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
+    }
 }
 
 /// The miss lock stayed held past its retry bound. The answer is a wait, never
@@ -538,6 +648,18 @@ fn contended_serve(
     why: &str,
 ) -> (i32, String, String) {
     let reason = format!("the status cache lock is busy ({why}); this is no verdict, read again");
+    unknown_serve(dir, key, slug_key, pr, "status_lock_busy", &reason)
+}
+
+/// An answer that is a wait, never a verdict, named by `blocker`.
+fn unknown_serve(
+    dir: &Path,
+    key: &str,
+    slug_key: &str,
+    pr: u64,
+    blocker: &str,
+    reason: &str,
+) -> (i32, String, String) {
     let served = read_row(dir, key)
         .or_else(|| newest_row(dir, slug_key, &pr.to_string()))
         .and_then(|row| serve(&row, true));
@@ -551,7 +673,9 @@ fn contended_serve(
             String::new(),
         ),
     };
-    out["ready_blockers"] = json!(["status_lock_busy"]);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("ready_blockers".into(), json!([blocker]));
+    }
     out["stale_reason"] = json!(reason);
     let stdout = format!("{}\n", serde_json::to_string(&out).unwrap_or_default());
     let stderr = format!("{stderr}\nnote: {reason}").trim_start().to_string();
@@ -655,7 +779,7 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let url = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
@@ -853,18 +977,23 @@ pub(crate) fn fresh_tick(
 /// The full pulls payload rides along so the live read never re-fetches the
 /// same PR seconds later (one `pulls/{n}` read per status, not two).
 fn read_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Result<Value, RestReason> {
-    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
-    let (ok, stdout, stderr) = probe.run_gh(cwd, &args).map_err(|e| RestReason {
-        text: e,
-        rate_limit_class: String::new(),
-    })?;
-    if !ok {
-        return Err(super::rest_reason(probe, cwd, &stderr));
-    }
-    let pulls: Value = serde_json::from_str(&stdout).map_err(|e| RestReason {
-        text: format!("unparseable PR read: {e}"),
-        rate_limit_class: String::new(),
-    })?;
+    let pulls: Value = match crate::pr_worktree::take_stashed_pulls(pr, slug) {
+        Some(pulls) => pulls,
+        None => {
+            let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+            let (ok, stdout, stderr) = probe.run_gh(cwd, &args).map_err(|e| RestReason {
+                text: e,
+                rate_limit_class: String::new(),
+            })?;
+            if !ok {
+                return Err(super::rest_reason(probe, cwd, &stderr));
+            }
+            serde_json::from_str(&stdout).map_err(|e| RestReason {
+                text: format!("unparseable PR read: {e}"),
+                rate_limit_class: String::new(),
+            })?
+        }
+    };
     let head_sha = pulls
         .pointer("/head/sha")
         .and_then(Value::as_str)

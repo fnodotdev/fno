@@ -10,6 +10,8 @@
 //! crates/fno-agent/src/runtime/event_store/validate.rs must answer every frozen
 //! case identically. No oracle leg is left, so the goldens are the contract.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::fs;
 use std::path::PathBuf;

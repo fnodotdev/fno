@@ -64,6 +64,19 @@ pub fn landed_envelope(id: &str, now_iso: &str, m: &Value) -> Value {
     })
 }
 
+const SENT_HELP: &str = "\
+usage: fno agent mail sent [--unclaimed] [-u] [--from-name NAME] [--json] [-J] [--help]
+
+List mail this session sent, with the claim state the recipient's cursor
+implies.
+
+options:
+  -u, --unclaimed    only mail still unclaimed past the nag window
+  --from-name NAME   list mail sent under this handle (default: this session)
+  -J, --json         emit JSON regardless of TTY
+  -h, --help         print this help
+";
+
 /// Run the view. `default_handle` answers the session's handle when
 /// `--from-name` is absent.
 pub fn run_sent(
@@ -78,6 +91,10 @@ pub fn run_sent(
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--help" | "-h" => {
+                print!("{SENT_HELP}");
+                return 0;
+            }
             "--unclaimed" | "-u" => unclaimed_only = true,
             "--json" | "-J" => json_out = true,
             "--from-name" => match it.next() {

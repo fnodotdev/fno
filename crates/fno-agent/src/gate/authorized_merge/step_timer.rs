@@ -46,6 +46,13 @@ impl Drop for Step {
     }
 }
 
+/// Runs `f` inside a named step, so a call site times one read without a
+/// binding that outlives it.
+pub fn timed<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    let _step = step(name);
+    f()
+}
+
 /// The step a killed child was inside: the last `began` line with no `took`
 /// line after it for the same name. None when every step finished.
 pub fn unfinished(stderr: &str) -> Option<String> {

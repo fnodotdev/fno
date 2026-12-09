@@ -345,6 +345,9 @@ pub fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The route reason the lane-headroom-low arm reports.
+pub const LANE_HEADROOM_LOW_REASON: &str = "lane-headroom-low";
+
 /// Resolve one autonomous launch's route from one quota read.
 pub fn select_autonomous_route(
     provider_id: &str,
@@ -376,6 +379,23 @@ pub fn select_autonomous_route(
                 retry_at: sig.resets_at,
                 window: Some(window),
                 defer_fallback: sig.defer,
+            };
+        }
+    }
+    // The lane-headroom-low row: a lane under its floor (LOW or EXHAUSTED)
+    // sends the new spawn to the fallback lane with observation alone. A
+    // deferring window keeps its defer, and no destination leaves the lane.
+    if !sig.defer && !pinned && matches!(sig.state, HeadroomState::Low | HeadroomState::Exhausted) {
+        if let Some((record_id, harness)) = select_destination(node_cwd, &sig.provider_id, now) {
+            return AutonomousRoute {
+                action: "cutover".to_string(),
+                reason: LANE_HEADROOM_LOW_REASON.to_string(),
+                source_record: sig.provider_id.clone(),
+                record_id: Some(record_id),
+                harness: Some(harness),
+                retry_at: sig.resets_at,
+                window: Some(window),
+                defer_fallback: false,
             };
         }
     }

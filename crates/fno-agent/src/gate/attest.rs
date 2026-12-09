@@ -18,6 +18,7 @@
 #[path = "event_context.rs"]
 mod event_context;
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::finalize::repo_identity_from_git_remote;
 use crate::store_remote::{configured, Remote, SqlValue};
 use serde_json::{json, Value};
@@ -442,7 +443,7 @@ fn retract_emit(
     let branch = std::process::Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

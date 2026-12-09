@@ -5,6 +5,7 @@
 
 use super::carried_checks;
 use crate::authorized_merge::ChecksRead;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,7 +25,7 @@ fn git(cwd: &Path, args: &[&str]) {
         .env("GIT_AUTHOR_EMAIL", "t@fno")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@fno")
-        .output()
+        .output_bounded(LOCAL_SECS)
         .unwrap();
     assert!(
         out.status.success(),
@@ -49,7 +50,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> std::process::Output {
         .env("GIT_AUTHOR_EMAIL", "t@fno")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@fno")
-        .output()
+        .output_bounded(LOCAL_SECS)
         .expect("git spawns")
 }
 
@@ -57,7 +58,7 @@ fn rev_parse(cwd: &Path, rev: &str) -> String {
     let out = Command::new("git")
         .args(["rev-parse", rev])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .unwrap();
     assert!(out.status.success(), "rev-parse {rev} failed");
     String::from_utf8_lossy(&out.stdout).trim().to_string()

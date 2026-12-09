@@ -60,7 +60,19 @@ fn claude_theme_rides_right_after_the_command_and_skips_attach() {
         with_claude_theme(&mut argv, "custom:fno:footnote-paper");
         argv
     };
-    let flag = ["--settings", "{\"theme\":\"custom:fno:footnote-paper\"}"];
+    let blob = pane_settings_blob("custom:fno:footnote-paper");
+    let flag = ["--settings", blob.as_str()];
+    let parsed: serde_json::Value = serde_json::from_str(&blob).unwrap();
+    assert_eq!(
+        parsed.get("theme").and_then(|t| t.as_str()),
+        Some("custom:fno:footnote-paper")
+    );
+    assert!(parsed
+        .pointer("/permissions/allow")
+        .and_then(|a| a.as_array())
+        .is_some_and(|rows| rows.iter().any(|r| r
+            .as_str()
+            .is_some_and(|r| r.starts_with("Bash(fno do target")))));
     // After the command token, so a `--` seed stays the prompt positional.
     assert_eq!(
         themed(&["env", "A=b", "claude", "--", "seed"]),

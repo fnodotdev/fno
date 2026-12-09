@@ -7,7 +7,7 @@
 //! stale one before they remove. A lock with any other reason is on purpose and
 //! is never touched.
 
-use super::{git_out, resolve_lenient};
+use super::resolve_lenient;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -19,14 +19,7 @@ const INIT_REASON: &str = "initializing";
 /// The admin dir under `<common>/worktrees/` whose `gitdir` file points at
 /// `wt/.git`. Works when the worktree dir is half built and has no `.git` yet.
 fn admin_dir(repo_hint: &Path, wt: &Path) -> Option<PathBuf> {
-    let out = git_out(
-        repo_hint,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    if !out.status.success() {
-        return None;
-    }
-    let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let common = crate::git_paths::common_dir(repo_hint)?;
     let want = resolve_lenient(&wt.join(".git"));
     std::fs::read_dir(common.join("worktrees"))
         .ok()?

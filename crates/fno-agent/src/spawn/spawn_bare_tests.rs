@@ -36,6 +36,24 @@ fn a_resume_marker_in_the_fence_exempts_the_seedless_claude_thread() {
 }
 
 #[test]
+fn a_bare_footnote_spawn_takes_the_thread_default_and_refuses_with_the_headless_remedy() {
+    let mut bare = params(&[("provider", json!("footnote"))]);
+    settle_substrate(&mut bare);
+    assert_eq!(
+        bare.get("substrate").and_then(Value::as_str),
+        Some("thread"),
+        "no --as never lands on headless or a pane"
+    );
+    let (line, code) = admit(&mut bare).expect_err("footnote has no thread lane");
+    assert_eq!(code, 2);
+    assert!(
+        line.contains("the footnote thread lane is not seatable; add --as headless"),
+        "{line}"
+    );
+    assert!(!line.contains("--as pane"), "{line}");
+}
+
+#[test]
 fn flags_parse_and_the_substrate_settles() {
     let contract = HarnessContract::packaged().unwrap();
     let chips: Vec<String> = [
@@ -580,4 +598,39 @@ fn the_launch_dir_decision_table() {
     // A checkout identical to the tree (worktree policy never) reads as
     // the same path either way.
     assert_eq!(node_launch_dir(false, true, checkout, checkout), checkout);
+}
+
+#[test]
+fn the_native_lane_receipt_names_the_worker_and_omits_the_unminted_short_id() {
+    // The routed spawn answers the receipt, not a bare exit: the lead reads
+    // stdout to find the worker it just named. The native lane mints no row
+    // (it lands at the SessionStart adopt), so the line carries no short_id
+    // and reads spawning rather than claiming an identity it does not have.
+    let route = Route {
+        env: Default::default(),
+        provider: "zai".into(),
+        model: "glm-5.3-flash".into(),
+        effort: None,
+        settings: String::new(),
+        permission_mode: None,
+        codex: None,
+    };
+    let line = native_receipt("t-question-cursor", &route);
+    let v: Value = serde_json::from_str(&line).expect("the receipt must be valid JSON");
+    // Whole-object equality, not per-key reads: the receipt is a wire contract,
+    // so a key appearing or vanishing fails here and forces the decision. That
+    // is also how the missing short_id is proved - no row exists yet, so none
+    // may ride the line.
+    assert_eq!(
+        v,
+        json!({
+            "name": "t-question-cursor",
+            "harness": "claude",
+            "provider": "zai",
+            "model": "glm-5.3-flash",
+            "model_basis": "route",
+            "status": "spawning",
+        }),
+        "the receipt carries exactly these keys: {line}"
+    );
 }

@@ -115,7 +115,7 @@ fn read_corrections(log: &Path, out: &mut Vec<Candidate>) {
 }
 
 /// A person's typed corrections from the event store. The daemon's fold writes
-/// them, so this source needs no `/fno:intel` report.
+/// them, so this source needs no intel report.
 fn read_correction_events(journal: &Path, out: &mut Vec<Candidate>) {
     let query = crate::event_store::EventQuery::of_types(&["agent_corrected"]);
     for event in crate::event_store::query_events(journal, &query).unwrap_or_default() {

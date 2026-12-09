@@ -251,10 +251,17 @@ pub fn newest_state(rows: &[Value], id: &str) -> DeliveryState {
     DeliveryState::from_legacy(own_delivery.unwrap_or("durable"))
 }
 
+/// What a sender reads for a body the harness queued behind a running turn: it
+/// reached the recipient, so no durable copy follows, but no turn holds it yet.
+pub const QUEUED_NOT_DELIVERED: &str = "queued-not-delivered";
+
 /// The detail after the state word: where it is parked, why it failed, or
 /// the record that proves an acceptance.
 pub fn detail(state: &DeliveryState) -> String {
     match state {
+        DeliveryState::Parked {
+            where_: Parked::HarnessQueue,
+        } => format!("({}, {QUEUED_NOT_DELIVERED})", Parked::HarnessQueue.word()),
         DeliveryState::Parked { where_ } => format!("({})", where_.word()),
         DeliveryState::Failed { reason } => format!("({reason})"),
         DeliveryState::AcceptedNewTurn { evidence } | DeliveryState::AcceptedSteer { evidence } => {
@@ -398,8 +405,23 @@ mod tests {
         for s in all {
             assert_eq!(DeliveryState::from_json(&s.to_json()), Some(s.clone()));
             let r = receipt(&s, "[live codex session x]");
-            assert!(!r.contains("delivered"), "{r}");
+            assert!(
+                !r.replace(QUEUED_NOT_DELIVERED, "").contains("delivered"),
+                "{r}"
+            );
             assert!(r.starts_with(s.word()), "{r}");
         }
+    }
+
+    #[test]
+    fn a_harness_queue_park_reads_queued_not_delivered_and_stays_reached() {
+        let s = DeliveryState::Parked {
+            where_: Parked::HarnessQueue,
+        };
+        assert_eq!(
+            receipt(&s, ""),
+            "parked (harness-queue, queued-not-delivered)"
+        );
+        assert!(s.reached() && !s.is_accepted());
     }
 }

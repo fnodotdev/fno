@@ -5,6 +5,8 @@
 //! - dispatch_claude_spawn: collision check, receipt byte shape
 //! - dispatch_codex_once / dispatch_gemini_once: teardown, collision, create failure
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::paths::AgentsHome;
 use std::fs;
 use std::path::{Path, PathBuf};

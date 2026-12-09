@@ -95,7 +95,13 @@ jobs:
 
       - name: Install musl tools (linux)
         if: startsWith(matrix.target.name, 'linux')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        timeout-minutes: 5
+        # Inline, not scripts/ci/apt-install.sh: a pinned ref can predate the
+        # script. The options and caps match it.
+        run: |
+          apt_opts="-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 -o Dpkg::Lock::Timeout=60"
+          sudo timeout --kill-after=10 100 apt-get $apt_opts update
+          sudo timeout --kill-after=10 150 apt-get $apt_opts install -y musl-tools
 
       - name: Install cargo-zigbuild (linux)
         if: startsWith(matrix.target.name, 'linux')

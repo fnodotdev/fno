@@ -720,15 +720,14 @@ fn scan_rows() {
     assert_eq!(out, "ask");
     assert!(question_path(&home, &lane.lane).exists());
     assert!(calls.borrow().iter().all(|c| !c.starts_with("spawn:")));
-    // A second tick does not re-ask: the question is already open.
+    // A second tick does not re-ask, and a lane cap never reaches the
+    // question board: it names no node and carries no card.
     let _ = run_leave_lane(&home, &scan, &lane, None, &cfg, now_epoch_secs(), &deps);
     let rows = crate::event_store::journal_text(&questions_path(&home), &["operator_question"]);
-    let asks = rows
-        .lines()
-        .filter(|l| l.contains("\"choices\""))
-        .filter(|l| l.contains("provider-cap:zai:zai-main"))
-        .count();
-    assert_eq!(asks, 1, "exactly one open question row per strand");
+    assert!(
+        !rows.contains("provider-cap:zai:zai-main"),
+        "no board row for a strand"
+    );
 
     let home = AgentsHome::at(std::env::temp_dir().join(format!("pc3a-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(home.root());
@@ -1066,5 +1065,43 @@ fn ac4_unk_unreadable_canary_blocks_the_trickle_for_the_epoch() {
             .count(),
         1,
         "exactly one unknown verdict row: {j:?}"
+    );
+}
+
+/// The zai shape from the proposal: a member with no account record splits
+/// a `zai:unknown` lane off `zai:zai-main`, both capped to one reset. The
+/// cap alerts once; a later cap with a new reset alerts again.
+#[test]
+fn one_provider_cap_alerts_once_across_its_lanes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(tmp.path().join("agents"));
+    let reset = now_epoch_secs() + 3 * 3600;
+    let main = lane_fixture(Some(reset), None);
+    let unknown = CapLane {
+        lane: "zai:unknown".into(),
+        account: "unknown".into(),
+        ..main.clone()
+    };
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let deps = rec_deps(calls.clone(), true);
+    let now = now_epoch_secs();
+    for lane in [&main, &unknown, &main] {
+        alert_once(&home, lane, "Nothing moves.", now, &deps);
+    }
+    let next = CapLane {
+        reset_epoch: Some(reset + 5 * 3600),
+        ..unknown.clone()
+    };
+    alert_once(&home, &next, "Nothing moves.", now, &deps);
+    let alerts: Vec<String> = calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("alert:"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        alerts,
+        ["alert:zai:zai-main", "alert:zai:unknown"],
+        "one alert per cap"
     );
 }

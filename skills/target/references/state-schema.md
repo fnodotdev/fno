@@ -82,7 +82,7 @@ authority: full          # `/target beastmode` / `fno do target init --beastmode
 
 Absence is the default posture, so an ungranted session is byte-for-byte unchanged.
 Read the grant from the `attended` line of `fno do target status`, never from the raw file: a dead manifest never grants authority.
-Contract: [SKILL.md §Authority](../SKILL.md#authority-the-beastmode-grant).
+Contract: [beastmode-authority.md](beastmode-authority.md).
 
 ### Budget caps (omitted when unconfigured)
 
@@ -175,3 +175,15 @@ fno whoami status    # derives session status from latest termination event in e
 ## Back-compat
 
 Legacy manifests (those with a `status:` key) are recognized by `fno agent loop check` as pre-wedge and handled in allow-exit mode (a `loop_check_legacy_manifest` event is emitted). They are not migrated automatically.
+
+## Moved from SKILL.md: state files
+
+## State Files
+
+| File | Purpose | Owner |
+|------|---------|-------|
+| `.fno/target-state.md` | Immutable session manifest (written once by `fno do target init`) | target |
+| `.fno/STATE.md` | Wave/task progress | /execute waves |
+| `.fno/SUMMARY.md` | Task completion notes | archer |
+| the event store's run rows (`run_recorded`) | Feature metrics | target |
+| `.fno/events.jsonl` | Loop-check events (loop_check, termination, etc.) | fno agent loop check |

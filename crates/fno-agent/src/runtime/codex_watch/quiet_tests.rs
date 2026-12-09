@@ -48,10 +48,10 @@ fn quota_tail_reads_not_blocked_for_passed_reset_or_clean_work() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcript.jsonl");
     std::fs::write(&path, quota_row(now - 2000, Some(now - 60))).unwrap();
-    assert_eq!(quota_reset_ahead(Some(&path), false, now), None);
+    assert_eq!(quota_reset_ahead(Some(&path), false, now, || None), None);
     // A 429 with no parsable reset holds one pool window from the error.
     std::fs::write(&path, quota_row(now - 30, None)).unwrap();
-    let reset = quota_reset_ahead(Some(&path), false, now).unwrap_or_else(|| {
+    let reset = quota_reset_ahead(Some(&path), false, now, || None).unwrap_or_else(|| {
         panic!(
             "a resetless 429 still holds one window; the tail reading: {:?}",
             crate::provider_cap::capped_tail(&path)
@@ -67,7 +67,39 @@ fn quota_tail_reads_not_blocked_for_passed_reset_or_clean_work() {
         ts = crate::provider_cap::epoch_to_rfc3339(now - 30),
     );
     std::fs::write(&path, work).unwrap();
-    assert_eq!(quota_reset_ahead(Some(&path), false, now), None);
+    assert_eq!(quota_reset_ahead(Some(&path), false, now, || None), None);
+}
+
+#[test]
+fn a_naive_vendor_reset_stamp_resolves_in_the_vendor_zone() {
+    // A z.ai 1308 names its reset on the vendor's UTC+8 clock with no offset.
+    let now = chrono::DateTime::parse_from_rfc3339("2026-09-15T09:00:00Z")
+        .unwrap()
+        .timestamp();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    let row = format!(
+        concat!(
+            r#"{{"timestamp":"{ts}","type":"assistant","isApiErrorMessage":true,"#,
+            r#""message":{{"content":[{{"type":"text","text":"API Error: 429 usage limit reset at 2026-09-15 18:41:02]"}}]}}}}"#,
+            "\n"
+        ),
+        ts = crate::provider_cap::epoch_to_rfc3339(now - 30),
+    );
+    std::fs::write(&path, row).unwrap();
+    let named = chrono::DateTime::parse_from_rfc3339("2026-09-15T10:41:02Z")
+        .unwrap()
+        .timestamp();
+    assert_eq!(
+        quota_reset_ahead(Some(&path), false, now, || Some("Asia/Shanghai".into())),
+        Some(named),
+        "the zone puts the named reset at 10:41:02Z"
+    );
+    assert_eq!(
+        quota_reset_ahead(Some(&path), false, now, || None),
+        Some(now - 30 + QUOTA_UNKNOWN_RESET_HOLD_S),
+        "no zone falls back to one window from the error"
+    );
 }
 
 #[test]
@@ -895,6 +927,7 @@ fn only_wake_owners_other_than_the_ladder_park_the_seat() {
     assert!(route_parks_the_seat("off-session"));
     assert!(route_parks_the_seat("climbed"));
     assert!(route_parks_the_seat("question-page"));
+    assert!(route_parks_the_seat("holder-self"));
     assert!(!route_parks_the_seat("ruled"));
     assert!(!route_parks_the_seat("in-session"));
     assert!(!route_parks_the_seat(""));

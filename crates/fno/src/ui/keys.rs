@@ -99,7 +99,7 @@ pub struct KeymapWarning(pub String);
 /// Parse a key spec into the byte a terminal sends for it.
 ///
 /// Accepted: `ctrl+a` / `C-a` / `Ctrl-a` / `^a` for a control byte, or a single
-/// printable ASCII character for itself. `ctrl+` is the printed form
+/// printable ASCII character for itself, or `space`. `ctrl+` is the printed form
 /// ([`key_disp`]), so a label copied into config round-trips; the older dash
 /// spellings stay accepted. Deliberately narrow: a spec vocabulary wider than
 /// the scanner (which dispatches on ONE post-prefix byte) would advertise binds
@@ -110,6 +110,9 @@ pub fn parse_key(spec: &str) -> Option<u8> {
         c.is_ascii_alphabetic()
             .then(|| (c.to_ascii_lowercase() as u8) - b'a' + 1)
     };
+    if s.eq_ignore_ascii_case("space") {
+        return Some(b' ');
+    }
     let mut chars = s.chars();
     match (chars.next(), s.len()) {
         (Some(c), 1) if c.is_ascii_graphic() => Some(c as u8),
@@ -173,6 +176,7 @@ pub fn prefix_disp(byte: u8, alt: bool) -> String {
 pub fn key_disp(b: u8) -> String {
     match b {
         1..=26 => format!("ctrl+{}", (b - 1 + b'a') as char),
+        b' ' => "space".to_string(),
         _ => (b as char).to_string(),
     }
 }
@@ -1003,6 +1007,14 @@ impl Scanner {
                         self.repeat = None;
                         flush(&mut plain, &mut out);
                         self.state = State::Prefix;
+                    } else if let Some(m) = self.csi_u_prefix(&seq) {
+                        if m {
+                            self.repeat = None;
+                            flush(&mut plain, &mut out);
+                            self.state = State::Prefix;
+                        } else {
+                            self.state = State::ChordEsc(seq);
+                        }
                     } else if GLOBAL_CHORD_PREFIX.starts_with(&seq) {
                         self.state = State::ChordEsc(seq);
                     } else if seq.len() == 2 && seq[1].is_ascii_digit() {
@@ -1128,6 +1140,14 @@ impl Scanner {
                     if self.is_alt_prefix(&seq) {
                         // Prefix-prefix with an Alt prefix: one literal Alt key.
                         out.push(Event::Forward(seq));
+                    } else if let Some(done) = self.csi_u_prefix(&seq) {
+                        // Prefix-prefix under the kitty protocol: the pane gets
+                        // the literal key in the spelling it asked for.
+                        if done {
+                            out.push(Event::Forward(seq));
+                        } else {
+                            self.state = State::PrefixEsc(seq);
+                        }
                     } else if seq == PASTE_OPEN {
                         // AC5-EDGE: a paste-open lands while a chord is
                         // pending - BEL the dangling chord deterministically,
@@ -1277,6 +1297,28 @@ impl Scanner {
         }
     }
 
+    /// The prefix spelled in the kitty keyboard protocol, which the host
+    /// terminal sends once a focused pane turned disambiguate on: Ctrl+B is
+    /// `ESC [ 98 ; 5 u` (optionally `; 5 : 1 u`), never the raw byte. `Some(true)`
+    /// is a complete match, `Some(false)` a still-matching partial, `None` no match.
+    fn csi_u_prefix(&self, seq: &[u8]) -> Option<bool> {
+        let (b, alt) = self.prefix_key();
+        if alt || !(1..=26).contains(&b) {
+            return None;
+        }
+        let want = format!("\x1b[{};5", b + 0x60);
+        let want = want.as_bytes();
+        if seq.len() <= want.len() {
+            return want.starts_with(seq).then_some(false);
+        }
+        match seq.strip_prefix(want)? {
+            b":" | b":1" => Some(false),
+            _ => decode_csi_u(seq)
+                .filter(|k| k.mods == 5 && k.event == 1)
+                .map(|_| true),
+        }
+    }
+
     fn is_alt_prefix(&self, seq: &[u8]) -> bool {
         let (b, alt) = self.prefix_key();
         alt && seq == [0x1b, b]
@@ -1293,6 +1335,37 @@ impl Scanner {
             ..Scanner::default()
         }
     }
+}
+
+/// One key in the kitty keyboard protocol's CSI-u spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CsiUKey {
+    /// The unicode codepoint (`ESC[27u` is Esc, `ESC[98;5u` is `b` with Ctrl).
+    pub code: u32,
+    /// The modifier parameter as sent: 1 is none, 5 is Ctrl, 3 is Alt.
+    pub mods: u32,
+    /// 1 press (the default), 2 repeat, 3 release.
+    pub event: u32,
+}
+
+/// Decode a complete `ESC [ code [; mods [: event]] u` sequence, the form a host
+/// terminal sends once a focused pane turned the protocol on. Any other bytes
+/// decode to `None`.
+pub fn decode_csi_u(seq: &[u8]) -> Option<CsiUKey> {
+    let body = seq.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
+    let body = std::str::from_utf8(body).ok()?;
+    let (code, rest) = body.split_once(';').unwrap_or((body, ""));
+    let (mods, event) = rest.split_once(':').unwrap_or((rest, ""));
+    let num = |t: &str, default: u32| match t {
+        "" => Some(default),
+        t if t.bytes().all(|c| c.is_ascii_digit()) => t.parse().ok(),
+        _ => None,
+    };
+    Some(CsiUKey {
+        code: num(code, 0).filter(|c| *c != 0)?,
+        mods: num(mods, 1)?,
+        event: num(event, 1)?,
+    })
 }
 
 fn flush(plain: &mut Vec<u8>, out: &mut Vec<Event>) {
@@ -2689,6 +2762,16 @@ mod tests {
         assert_eq!(parse_key(" C-b "), Some(0x02), "trimmed");
         assert_eq!(parse_key("q"), Some(b'q'));
         assert_eq!(parse_key("?"), Some(b'?'));
+        assert_eq!(parse_key("space"), Some(b' '));
+        assert_eq!(
+            parse_key(&key_disp(b' ')),
+            Some(b' '),
+            "the printed form parses"
+        );
+        assert_eq!(parse_prefix("alt+space"), Some((b' ', true)));
+        let (map, warn) = resolve_keymap(Some("alt+space"), &[]);
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!((map.prefix, map.prefix_alt), (b' ', true));
         // Nothing the scanner could dispatch on: it reads ONE post-prefix byte,
         // so a spec it cannot reduce to one byte must be refused, not guessed.
         assert_eq!(parse_key("C-"), None);
@@ -3337,6 +3420,61 @@ mod tests {
             vec![Event::Forward(b"\x1bA".to_vec())]
         );
         assert_eq!(sc.scan(&[0x02], t), vec![Event::Forward(vec![0x02])]);
+    }
+
+    #[test]
+    fn csi_u_ctrl_b_arms_the_prefix_like_the_raw_byte() {
+        let mut sc = Scanner::default();
+        let t = Instant::now();
+        let split = sc.scan(b"\x02%", t);
+        assert!(matches!(split[..], [Event::Cmd(_)]), "{split:?}");
+        for spelled in [&b"\x1b[98;5u"[..], b"\x1b[98;5:1u"] {
+            assert!(sc.scan(spelled, t).is_empty(), "{spelled:?}");
+            assert!(sc.prefix_pending());
+            assert_eq!(sc.scan(b"%", t), split);
+        }
+        // Prefix twice sends the literal key, in the spelling it arrived in.
+        sc.scan(b"\x1b[98;5u", t);
+        assert_eq!(
+            sc.scan(b"\x1b[98;5u", t),
+            vec![Event::Forward(b"\x1b[98;5u".to_vec())]
+        );
+        // Split across reads, then an unrelated CSI-u key forwards whole.
+        assert!(sc.scan(b"\x1b[98", t).is_empty());
+        assert!(sc.scan(b";5u", t).is_empty());
+        assert!(sc.prefix_pending());
+        sc.scan(b"%", t);
+        assert_eq!(
+            sc.scan(b"\x1b[99;5u", t),
+            vec![Event::Forward(b"\x1b[99;5u".to_vec())]
+        );
+    }
+
+    #[test]
+    fn csi_u_keys_decode_and_esc_reaches_the_pane_whole() {
+        let key = |code, mods, event| Some(CsiUKey { code, mods, event });
+        assert_eq!(decode_csi_u(b"\x1b[98;5u"), key(98, 5, 1));
+        assert_eq!(decode_csi_u(b"\x1b[98;5:3u"), key(98, 5, 3));
+        assert_eq!(decode_csi_u(b"\x1b[27u"), key(27, 1, 1));
+        assert_eq!(decode_csi_u(b"\x1b[1;7D"), None);
+        let mut sc = Scanner::default();
+        let t = Instant::now();
+        // Esc in the protocol's spelling is no chord: the pane that asked for
+        // the protocol gets it verbatim, also when split across reads.
+        assert_eq!(
+            sc.scan(b"\x1b[27u", t),
+            vec![Event::Forward(b"\x1b[27u".to_vec())]
+        );
+        let mut split = sc.scan(b"\x1b[2", t);
+        split.extend(sc.scan(b"7u", t));
+        let bytes: Vec<u8> = split
+            .into_iter()
+            .flat_map(|ev| match ev {
+                Event::Forward(b) => b,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(bytes, b"\x1b[27u");
     }
 
     #[test]

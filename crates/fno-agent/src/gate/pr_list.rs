@@ -7,6 +7,7 @@
 //! names the repo it read and where that choice came from. A failed read never
 //! prints the receipt and exits 4, so an empty repo and a failed read differ.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::org_board::budget::run_with_timeout;
 use crate::org_board::prs::pr_binding_verdicts;
 use serde_json::{json, Map, Value};
@@ -316,7 +317,9 @@ pub(crate) fn origin_slug(cwd: &Path, git_ceiling: Option<&Path>) -> Result<Stri
     if let Some(ceiling) = git_ceiling {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
     }
-    let out = cmd.output().map_err(|e| format!("git: {e}"))?;
+    let out = cmd
+        .output_bounded(LOCAL_SECS)
+        .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         // Python `_repo_slug_reason`'s rule: the reason is git's own first
         // stderr line, userinfo-redacted, falling back to the bare sentence.

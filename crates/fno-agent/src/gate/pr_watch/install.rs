@@ -12,6 +12,8 @@
 //! leg did, and keeps its refusal behavior off other hosts (launchctl absent
 //! reads as a failed activation, never a crash).
 
+use crate::bounded_cmd::OutputBounded;
+use crate::bounded_cmd::LOCAL_SECS;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -192,7 +194,10 @@ pub(crate) fn render_plist(
 
 /// Run launchctl; return exit code. Best-effort: never panics.
 fn run_launchctl(args: &[&str]) -> i32 {
-    match Command::new("launchctl").args(args).output() {
+    match Command::new("launchctl")
+        .args(args)
+        .output_bounded(LAUNCHCTL_TIMEOUT_S)
+    {
         Ok(out) => out.status.code().unwrap_or(-1),
         Err(_) => -1,
     }
@@ -236,7 +241,10 @@ fn run_launchctl_timed(args: &[&str], timeout_s: u64) -> (i32, bool) {
 /// stdout of `argv`, or "" when the command is missing, hangs, or fails.
 /// An unread answer never blocks a cure (fail-open).
 fn stdout_of(argv: &[&str]) -> String {
-    let Ok(output) = Command::new(argv[0]).args(&argv[1..]).output() else {
+    let Ok(output) = Command::new(argv[0])
+        .args(&argv[1..])
+        .output_bounded(LOCAL_SECS)
+    else {
         return String::new();
     };
     String::from_utf8_lossy(&output.stdout).to_string()

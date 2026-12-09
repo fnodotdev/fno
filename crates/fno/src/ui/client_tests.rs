@@ -1066,10 +1066,7 @@ fn seam_accent_rows() {
     );
 
     // A drag in flight keeps it accented even while the pointer runs ahead.
-    view.sideline_drag = Some(SidelineDrag {
-        start_width: view.sideline_width,
-        last_at: Instant::now(),
-    });
+    arm_sideline_drag(&mut view, Instant::now());
     let drag_f = view.compose();
     assert_eq!(
         cell(&drag_f, 5, border).flags,
@@ -1119,10 +1116,7 @@ fn seam_accent_rows() {
         "stale seam accent cleared on cancel"
     );
 
-    view.sideline_drag = Some(SidelineDrag {
-        start_width: view.sideline_width,
-        last_at: Instant::now(),
-    });
+    arm_sideline_drag(&mut view, Instant::now());
     view.hover_sideline_border = true;
     view.end_sideline_drag(5, 40); // off the border column
     assert!(view.sideline_drag.is_none(), "the sideline drag ended");
@@ -1139,6 +1133,7 @@ fn arm_sideline_drag(view: &mut View, t0: Instant) {
     view.sideline_drag = Some(SidelineDrag {
         start_width: view.sideline_width,
         last_at: t0,
+        moved: false,
     });
 }
 

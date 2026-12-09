@@ -1,6 +1,14 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn a_stored_url_under_a_moved_repo_reads_at_its_new_home() {
+    assert_eq!(
+        rest_path_and_number("https://github.com/fnodotdev/fno-web/pull/368"),
+        Some(("repos/footnote-sh/fno-web/pulls/368".to_string(), 368)),
+    );
+}
+
 fn node(id: &str, pr_url: &str, merge_status: Value) -> Value {
     json!({"id": id, "pr_url": pr_url, "merge_status": merge_status})
 }

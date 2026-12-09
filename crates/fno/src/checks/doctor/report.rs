@@ -78,6 +78,119 @@ pub(crate) fn repair_auto_mode_rules(
     Some(crate::cli_hooks::install_claude_auto_mode_allow(settings))
 }
 
+pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
+    let settings_path = settings.display().to_string();
+    if !crate::cli_hooks::telemetry_claude_otel_enabled() {
+        return (
+            "disabled",
+            json!({"status": "disabled", "settings_path": settings_path}),
+        );
+    }
+    match crate::cli_hooks::claude_otel_env_status(settings, &crate::cli_hooks::otel_port_file()) {
+        Ok(true) => (
+            "present",
+            json!({"status": "present", "settings_path": settings_path}),
+        ),
+        Ok(false) => (
+            "missing",
+            json!({
+                "status": "missing",
+                "settings_path": settings_path,
+                "next_action": "fno doctor --fix",
+            }),
+        ),
+        Err(detail) => (
+            "unknown",
+            json!({"status": "unknown", "settings_path": settings_path, "detail": detail.0}),
+        ),
+    }
+}
+
+/// The telemetry keys a `ps eww` env dump lacks. One key alone is not proof:
+/// a daemon born with a partial env still reports nothing usable.
+pub(crate) fn missing_otel_keys(env: &str) -> Vec<&'static str> {
+    // An endpoint that is not fno's loopback receiver is the operator's own
+    // collector: the settings writer leaves it alone, so the probe only asks
+    // that telemetry is on.
+    let operator_owned = env
+        .split_whitespace()
+        .find_map(|token| {
+            token
+                .strip_prefix(crate::claude_otel_env::LOGS_ENDPOINT)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .is_some_and(|url| !url.starts_with("http://127.0.0.1:"));
+    let required = if operator_owned {
+        &crate::claude_otel_env::KEYS[..1]
+    } else {
+        &crate::claude_otel_env::KEYS[..]
+    };
+    required
+        .iter()
+        .copied()
+        .filter(|key| {
+            !env.split_whitespace().any(|token| {
+                token
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('='))
+            })
+        })
+        .collect()
+}
+
+/// The running claude daemon's own env: a daemon keeps the env it was born
+/// with, so a settings fix does not reach it until it restarts.
+/// The pid is `Some` only when a running daemon lacks the keys.
+pub(crate) fn claude_daemon_otel() -> (Option<String>, Value) {
+    use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+    use std::process::{Command, Stdio};
+    let run = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output_bounded(LOCAL_SECS)
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let pid = run("claude", &["daemon", "status"]).and_then(|text| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("pid:"))
+            .map(|pid| pid.trim().to_string())
+    });
+    let Some(pid) = pid.filter(|pid| pid.parse::<u32>().is_ok()) else {
+        return (None, json!({"status": "none"}));
+    };
+    match run("ps", &["eww", "-o", "command=", "-p", &pid]) {
+        Some(env) if env.contains("HOME=") => {
+            let absent = missing_otel_keys(&env);
+            if absent.is_empty() {
+                (None, json!({"status": "present", "pid": pid}))
+            } else {
+                let finding = json!({"status": "missing", "pid": pid, "missing_keys": absent});
+                (Some(pid), finding)
+            }
+        }
+        _ => (None, json!({"status": "unknown", "pid": pid})),
+    }
+}
+
+pub(crate) fn repair_claude_otel_env(
+    settings: &Path,
+    status: &str,
+    fix: bool,
+    json: bool,
+) -> Option<crate::cli_hooks::InstallResult> {
+    if !fix || json || status != "missing" {
+        return None;
+    }
+    Some(crate::cli_hooks::install_claude_otel_env(
+        settings,
+        &crate::cli_hooks::otel_port_file(),
+    ))
+}
+
 /// The store the backlog reads: the db twin of the graph.json anchor, on
 /// `fno.paths.place_anchor`'s ladder (a root mid-migration answers the store
 /// it actually holds).
@@ -354,9 +467,24 @@ pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
 pub(crate) struct Probes(Value);
 
 impl Probes {
+    /// One readiness read per source argument per process: each read spawns
+    /// source-pin, census, mux ls and version probes, and a report asks
+    /// for it from a dozen collectors.
     pub(crate) fn compute(source: Option<&str>) -> Probes {
-        let source = source.map(PathBuf::from);
-        Probes(crate::doctor_update::update_readiness(source.as_deref()))
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<Option<String>, Value>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let key = source.map(str::to_string);
+        if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return Probes(hit);
+        }
+        let path = source.map(PathBuf::from);
+        let value = crate::doctor_update::update_readiness(path.as_deref());
+        if let Ok(mut c) = cache.lock() {
+            c.insert(key, value.clone());
+        }
+        Probes(value)
     }
     pub(crate) fn get(&self, key: &str) -> Value {
         self.0

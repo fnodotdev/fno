@@ -35,6 +35,8 @@ use serde_json::{json, Value};
 
 pub(crate) use crate::additional_prs::{PrStamp, PrState};
 use crate::events::EventEmitter;
+#[path = "graph_snapshot.rs"]
+pub(crate) mod graph_snapshot;
 use crate::gc::{
     gc_decide, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason, TreeAction,
 };
@@ -546,17 +548,51 @@ pub(crate) fn graph_path(home: &AgentsHome) -> PathBuf {
 /// reader (`graph_store::archive_rows`), so an archived node's status reads
 /// from the SQLite archive the import actually maintains, not from a legacy
 /// JSON file that no longer exists.
-pub(crate) fn read_graph_rows(home: &AgentsHome) -> Option<Vec<Value>> {
+pub(crate) fn read_graph_rows(home: &AgentsHome) -> Option<std::sync::Arc<Vec<Value>>> {
+    let (graph, extra) = snapshot_inputs(home);
+    graph_snapshot::shared_rows(&graph, &extra, || read_graph_rows_uncached(home))
+}
+
+/// The working graph path plus the archive spellings `archive_rows` folds
+/// in: the inputs of the change token every daemon arm shares.
+fn snapshot_inputs(home: &AgentsHome) -> (PathBuf, Vec<PathBuf>) {
+    let state_root = home.root().parent().unwrap_or(home.root());
+    let mut extra = Vec::new();
+    for name in ["graph-archive.db", "graph-archive.json"] {
+        extra.push(crate::graph_store::archive_file_path(state_root, name));
+        extra.push(state_root.join(name));
+    }
+    (graph_path(home), extra)
+}
+
+fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
+    let (graph, extra) = snapshot_inputs(home);
+    graph_snapshot::token(&graph, &extra)
+}
+
+fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
     let store = crate::backlog::api::Store::new(&graph_path(home));
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = crate::backlog::api::rows(&store).ok()?;
+    let mut entries = crate::backlog::api::rows(&store).map_err(|_| ())?;
     entries.extend(crate::graph_store::archive_rows(state_root));
-    Some(entries)
+    Ok(entries)
 }
 
 /// Read the working graph plus the archive and build the reverse-join index
 /// and the open-do map.
 pub fn read_graph_entries(home: &AgentsHome) -> Option<GraphRead> {
+    static READ: graph_snapshot::Snapshot<std::sync::Arc<GraphRead>> =
+        graph_snapshot::Snapshot::new();
+    READ.get_or_read(snapshot_token(home), || {
+        read_graph_entries_uncached(home)
+            .map(std::sync::Arc::new)
+            .ok_or(())
+    })
+    .ok()
+    .map(|read| (*read).clone())
+}
+
+fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let entries = read_graph_rows(home)?;
     let index = graph_store::sessions_index(&entries);
     let work_index = graph_store::work_index(&entries);
@@ -569,7 +605,7 @@ pub fn read_graph_entries(home: &AgentsHome) -> Option<GraphRead> {
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let (pr_number, pr_state) = pr_facts(&entries);
-    for entry in &entries {
+    for entry in entries.iter() {
         let Some(node_id) = RowFacts::id_of(entry) else {
             continue;
         };
@@ -1213,8 +1249,8 @@ pub(crate) fn read_graph_node_states(
     let entries = read_graph_rows(home)?;
     let primaries = crate::additional_prs::primary_index(&entries);
     let mut states = HashMap::new();
-    for entry in entries {
-        let Some(id) = RowFacts::id_of(&entry) else {
+    for entry in entries.iter() {
+        let Some(id) = RowFacts::id_of(entry) else {
             continue;
         };
         let additional = entry
@@ -1850,8 +1886,8 @@ pub(crate) fn run_with_release(
             }
         }
     }
-    // One ledger parse per sweep: every receipt's enrichment reads these rows.
-    let ledger = ledger_rows(&default_ledger_path());
+    // One run-row read per sweep: every receipt's enrichment reads these rows.
+    let ledger = sweep_run_rows();
     let mut receipts: std::collections::BTreeMap<String, ReapReceipt> =
         std::collections::BTreeMap::new();
     // Keyed by row name -> the `created_at` we evaluated. Applied under the
@@ -2044,6 +2080,7 @@ pub(crate) fn run_with_release(
             hold_age_s,
             hold_age_basis,
             e.spawn_payload.as_deref(),
+            e.origin.as_deref(),
         ) {
             summary
                 .kept_attended
@@ -4010,36 +4047,21 @@ fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>>
         .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
-/// The global ledger's rows, parsed ONCE per sweep. Best-effort: a missing or
-/// unreadable ledger answers None and every receipt stands on its row's own
-/// fields.
-pub(crate) fn ledger_rows(ledger_path: &std::path::Path) -> Option<Vec<Value>> {
-    let content = std::fs::read_to_string(ledger_path).ok()?;
-    let data: Value = serde_json::from_str(&content).ok()?;
-    match data.get("entries").unwrap_or(&data) {
-        Value::Array(rows) => Some(rows.to_vec()),
-        _ => None,
-    }
+/// The machine journal's run rows, read ONCE per sweep. Best-effort: no
+/// store or an unreadable one answers None and every receipt stands on its
+/// row's own fields. Tests inject their own rows when building receipts.
+pub(crate) fn sweep_run_rows() -> Option<Vec<Value>> {
+    let journal = crate::decision_index::default_state_path("").join("events.jsonl");
+    crate::event_store::runs::query_runs(&journal, &Default::default()).ok()
 }
 
-/// The ledger row naming `session_id` in its `sessions`, if any.
+/// The run row naming `session_id` in its `sessions`, if any.
 pub(crate) fn ledger_entry_in<'a>(rows: &'a [Value], session_id: &str) -> Option<&'a Value> {
     rows.iter().find(|r| {
         r.get("sessions")
             .and_then(Value::as_array)
             .is_some_and(|sessions| sessions.iter().any(|s| s.as_str() == Some(session_id)))
     })
-}
-
-/// The ledger's default global path: the shared default-state resolution
-/// (`$FNO_HOME`, else `$HOME/.fno`) read through the layout row. Tests
-/// inject their own by building receipts with an explicit `ledger` value
-/// instead.
-pub(crate) fn default_ledger_path() -> std::path::PathBuf {
-    crate::state_layout::place(
-        &crate::decision_index::default_state_path(""),
-        "ledger.json",
-    )
 }
 
 #[cfg(test)]

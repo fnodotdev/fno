@@ -183,6 +183,22 @@ fn default_holder(holder: &mut String) -> bool {
     }
 }
 
+/// Whether the acquire is for an owner other than the caller: an explicit
+/// `--holder` that does not carry the caller's ambient session id. A
+/// takeover (`--handover-from`) keeps its own pid rule, and with no ambient
+/// identity there is no caller to tell apart.
+fn names_another_owner(a: &LeafArgs) -> bool {
+    let ambient = claims::resolve_identity().0;
+    holder_is_another_owner(&a.holder, a.handover_from.is_some(), ambient.as_deref())
+}
+
+fn holder_is_another_owner(holder: &str, handover: bool, ambient: Option<&str>) -> bool {
+    if handover || holder.starts_with(HANDOVER_HOLDER_PREFIX) {
+        return false;
+    }
+    ambient.is_some_and(|session_id| !holder.contains(session_id))
+}
+
 fn run_parsed(mut a: LeafArgs) -> i32 {
     // Lane mode first: a slot is acquired by lane id, never by claim key
     // (cli.py:187-197).
@@ -242,9 +258,25 @@ fn run_parsed(mut a: LeafArgs) -> i32 {
     let mut pid = a.pid;
     let mut pid_unavailable = a.pid_unavailable;
     if pid.is_none() && !pid_unavailable {
-        pid = claims::open_session_pid().map(|p| p as u32);
-        if pid.is_none() && ttl_ms.is_some() {
+        if names_another_owner(&a) {
+            // The session pid is the caller's, not the holder's: a claim
+            // granted to another owner would read stale the moment this
+            // shell exits. Its TTL is its liveness.
+            if ttl_ms.is_none() {
+                eprintln!(
+                    "validation error: --holder {} names another owner, so the claim \
+                     cannot anchor to this session's pid; pass --ttl (the claim then \
+                     lives by its TTL) or --pid <the holder's pid>",
+                    a.holder
+                );
+                return 2;
+            }
             pid_unavailable = true;
+        } else {
+            pid = claims::open_session_pid().map(|p| p as u32);
+            if pid.is_none() && ttl_ms.is_some() {
+                pid_unavailable = true;
+            }
         }
     }
     if pid_unavailable && ttl_ms.is_none() {
@@ -859,4 +891,19 @@ fn emit_rebound(claim: &ClaimRecord, previous_pid: Option<i32>, previous_state: 
     );
     data.insert("mode".into(), Value::String(mode.into()));
     claims::emit_audit_event(None, "claim_rebound", data);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holder_is_another_owner;
+
+    #[test]
+    fn a_holder_naming_another_owner_is_told_from_the_callers_own() {
+        let me = Some("sess-1");
+        assert!(holder_is_another_owner("worktree:/w/x", false, me));
+        assert!(!holder_is_another_owner("target-session:sess-1", false, me));
+        assert!(!holder_is_another_owner("worktree:/w/x", true, me));
+        assert!(!holder_is_another_owner("spawn-handover:t", false, me));
+        assert!(!holder_is_another_owner("worktree:/w/x", false, None));
+    }
 }

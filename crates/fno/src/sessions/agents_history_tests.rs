@@ -370,8 +370,6 @@ fn agents_history_miss_names_every_source_and_returns_one() {
         OsString::from("never-seen"),
         OsString::from("--graph"),
         dir.path().join("unavailable-graph-store").into_os_string(),
-        OsString::from("--ledger"),
-        dir.path().join("ledger.json").into_os_string(),
         OsString::from("--events"),
         dir.path().join("events.jsonl").into_os_string(),
         OsString::from("--agents-home"),
@@ -452,39 +450,38 @@ fn agents_history_corrupt_session_elements_do_not_hide_valid_siblings() {
 #[test]
 fn agents_history_node_prints_ledger_only_row_and_missing_session_reason() {
     let dir = tempdir().unwrap();
-    let ledger = dir.path().join("ledger.json");
+    let events = dir.path().join("events.jsonl");
     let agents_home = dir.path().join("agents");
     fs::create_dir_all(&agents_home).unwrap();
-    fs::write(
-        &ledger,
+    for run in [
         json!({
-            "entries": [
-                {
-                    "graph_node_id": "x-3344",
-                    "pr_number": 44,
-                    "status": "done",
-                    "completed": "2026-09-23T12:00:00Z"
-                },
-                {
-                    "graph_node_id": "x-9f2e",
-                    "pr_number": 45,
-                    "status": "done",
-                    "sessions": [LEDGER_SESSION_UNRESOLVED]
-                }
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
+            "graph_node_id": "x-3344",
+            "pr_number": 44,
+            "status": "done",
+            "completed": "2026-09-23T12:00:00Z"
+        }),
+        json!({
+            "graph_node_id": "x-9f2e",
+            "pr_number": 45,
+            "status": "done",
+            "sessions": [LEDGER_SESSION_UNRESOLVED]
+        }),
+    ] {
+        let line = json!({
+            "ts": "2026-09-23T12:00:00Z",
+            "type": "run_recorded",
+            "source": "target",
+            "data": {"run": run}
+        });
+        crate::event_store::append_envelope(&events, &line.to_string(), None).unwrap();
+    }
     let run = |arg: &str| {
         let args = vec![
             OsString::from(arg),
             OsString::from("--graph"),
             dir.path().join("graph.db").into_os_string(),
-            OsString::from("--ledger"),
-            ledger.clone().into_os_string(),
             OsString::from("--events"),
-            dir.path().join("events.jsonl").into_os_string(),
+            events.clone().into_os_string(),
             OsString::from("--agents-home"),
             agents_home.clone().into_os_string(),
         ];

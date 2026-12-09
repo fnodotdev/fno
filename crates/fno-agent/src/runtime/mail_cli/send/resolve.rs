@@ -486,9 +486,29 @@ pub(super) fn unreachable_token_line(name: &str, candidates: &[String]) -> Strin
     )
 }
 
+/// A worker bound to a node (`FNO_NODE`) that mails a handle nobody knows
+/// still has a place to send its RESULT: the live lead of the node's project
+/// or epic. The line names that lead and the exact retry.
+fn node_lead_hint(token: &str) -> Option<String> {
+    let node = std::env::var("FNO_NODE").ok().filter(|v| !v.is_empty())?;
+    let cwd = std::env::current_dir().ok()?;
+    let (session, scope) = crate::backlog::autobrief::live_node_lead(&node, &cwd)?;
+    Some(node_lead_hint_line(token, &node, &session, &scope))
+}
+
+pub(super) fn node_lead_hint_line(token: &str, node: &str, session: &str, scope: &str) -> String {
+    format!(
+        "node {node} is bound to this session, and {} is not a live handle. The live lead of {scope} is {session}: fno agent mail send {session}",
+        py_repr(token)
+    )
+}
+
 /// `pub(crate)`: the reply leaf mirrors the send leaf's refusal exits.
 pub(crate) fn unreachable_token_exit(name: &str, candidates: &[String], code: i32) -> i32 {
     eprintln!("{}", unreachable_token_line(name, candidates));
+    if let Some(hint) = node_lead_hint(name) {
+        eprintln!("{hint}");
+    }
     code
 }
 

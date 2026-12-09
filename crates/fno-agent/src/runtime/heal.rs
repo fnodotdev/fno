@@ -267,8 +267,8 @@ struct Signature {
 const PINNED_FMT: &str = "+1.94.1";
 
 /// First match wins. Ordered so a narrower class is asked before a wider one:
-/// ruff and mypy both name a `.py` line, and the guard-script catch-all would
-/// otherwise swallow anything a guard printed alongside a real failure.
+/// the guard-script catch-all would otherwise swallow anything a guard printed
+/// alongside a real failure.
 const SIGNATURES: &[Signature] = &[
     Signature {
         name: "timed_out",
@@ -329,50 +329,6 @@ const SIGNATURES: &[Signature] = &[
         },
         resolve: |c| Remedy::EditBody {
             nodes: closure_nodes(c.log),
-        },
-        rerunnable: false,
-    },
-    Signature {
-        name: "ruff-lint",
-        plan: "auto: ruff check --fix over cli/src, exactly the gate's scope",
-        matches: |c| ruff_re().is_match(c.log),
-        // The remedy mirrors the GATE, not ruff's fuller surface: `uv run
-        // ruff check --no-respect-gitignore src/`, no `ruff format`, never
-        // `tests/`. Wider rewrites files the gate does not read -- `ruff
-        // format` over this tree touches more than a thousand.
-        resolve: |_| Remedy::Auto {
-            run: vec![Cmd::new(
-                "cli",
-                &[
-                    "uv",
-                    "run",
-                    "ruff",
-                    "check",
-                    "--fix",
-                    "--no-respect-gitignore",
-                    "src/",
-                ],
-            )],
-            verify: vec![Cmd::new(
-                "cli",
-                &[
-                    "uv",
-                    "run",
-                    "ruff",
-                    "check",
-                    "--no-respect-gitignore",
-                    "src/",
-                ],
-            )],
-        },
-        rerunnable: false,
-    },
-    Signature {
-        name: "mypy",
-        plan: "escalate: a type error is a decision, never a mechanical rewrite",
-        matches: |c| mypy_re().is_match(c.log),
-        resolve: |_| Remedy::Escalate {
-            repro: "cd cli && uv run mypy src/".to_string(),
         },
         rerunnable: false,
     },
@@ -620,21 +576,6 @@ fn closure_nodes(log: &str) -> Vec<String> {
             .collect(),
         None => Vec::new(),
     }
-}
-
-/// Ruff's diagnostic header. Modern ruff prints the CODE on its own line and
-/// the location beneath it (`F821 Undefined name` / `   --> src/x.py:886:21`),
-/// NOT the one-line `path:line:col: CODE` form -- a pattern written for the
-/// old shape matches nothing and reads as "no ruff failures ever".
-fn ruff_re() -> Regex {
-    Regex::new(r"(?m)^[EFNW]\d{3} \S|^\s*--> \S+\.py:\d+:\d+$").expect("static regex")
-}
-
-/// Mypy's one-line diagnostic. Disjoint from [`ruff_re`] on purpose: mypy
-/// writes `path.py:12: error:` (one colon-number), ruff's location line writes
-/// `path.py:886:21` (two) and never the word `error:`.
-fn mypy_re() -> Regex {
-    Regex::new(r"(?m)^\S+\.py:\d+: error:").expect("static regex")
 }
 
 /// Pytest's short-summary node ids. The job runs with `cli/` as its working
@@ -927,6 +868,8 @@ struct PrState {
     head: String,
     head_ref: String,
     body: String,
+    /// The PR's `html_url`: the scope key for a graph back-pointer match.
+    url: String,
     /// The PR's base branch, the `merge-slot:<ref>` claim's key.
     base_ref: String,
     /// GitHub answers `null` while it computes the merge commit; `null` must
@@ -958,6 +901,11 @@ fn read_pr(a: &Args, pr: &str) -> Result<PrState, String> {
         .and_then(|s| s.as_str())
         .unwrap_or_default()
         .to_string();
+    let url = v
+        .pointer("/html_url")
+        .and_then(|s| s.as_str())
+        .unwrap_or_default()
+        .to_string();
     let base_ref = v
         .pointer("/base/ref")
         .and_then(|s| s.as_str())
@@ -980,6 +928,7 @@ fn read_pr(a: &Args, pr: &str) -> Result<PrState, String> {
         head,
         head_ref,
         body,
+        url,
         base_ref,
         mergeable,
         outside,
@@ -1282,6 +1231,7 @@ fn apply_edit_body(
     pr: &str,
     head: &str,
     head_ref: &str,
+    url: &str,
     body: &str,
     findings: &mut [Finding],
 ) -> Result<Option<String>, String> {
@@ -1323,7 +1273,7 @@ fn apply_edit_body(
                 head.get(..7).unwrap_or(head)
             ),
             &format!("fno do pr heal {pr}"),
-            head_ref,
+            attributed_node(a, pr, head_ref, url, body).as_deref(),
         );
         return Ok(None);
     }
@@ -1609,11 +1559,8 @@ fn merge_slot_holder_pr(
     if base_ref.is_empty() {
         return None;
     }
-    let root = match claims_root {
-        Some(r) => Some(r.to_path_buf()),
-        None => crate::paths::canonical_repo_root(cwd),
-    };
-    let (state, rec) = crate::claims::status(&format!("merge-slot:{base_ref}"), root.as_deref());
+    let key = crate::authorized_merge::slot_key(cwd, base_ref);
+    let (state, rec) = crate::claims::status(&key, claims_root);
     if !matches!(
         state,
         crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
@@ -1673,6 +1620,16 @@ fn abort_fold(git: &str, wt: &std::path::Path, timeout: std::time::Duration) -> 
     }
 }
 
+/// The repair a person runs when the heal could not undo a fold: the same
+/// abort, aimed at the PR's worktree. A stale `index.lock` is the usual
+/// reason the abort refuses, so the line names it too.
+fn fold_repair(wt: &std::path::Path) -> String {
+    format!(
+        "run `git -C '{}' merge --abort` (remove a stale .git index.lock first if git names one)",
+        wt.display()
+    )
+}
+
 /// Undo a fold that a failed push left in progress. A push killed at its
 /// remedy timeout dies mid-merge and leaves `MERGE_HEAD` set; a spawn that
 /// never ran leaves none. `None` when no fold is in progress or the abort
@@ -1713,11 +1670,40 @@ fn questions_store(a: &Args) -> std::path::PathBuf {
     journal_path(a).with_file_name("questions.jsonl")
 }
 
+/// The node a PR's heal task files against, by the binding keys every other
+/// reader uses: the branch's node, unless an unambiguous graph back-pointer
+/// or a Retarget line moved the PR elsewhere, then the node the graph binds.
+/// Only an unreadable graph falls back to the raw branch name.
+fn attributed_node(a: &Args, pr: &str, head_ref: &str, url: &str, body: &str) -> Option<String> {
+    let entries = crate::territory::graph_entries(&a.cwd).unwrap_or_default();
+    if entries.is_empty() {
+        return branch_node_ids(head_ref).into_iter().next();
+    }
+    let number = pr.parse::<i64>().unwrap_or(0);
+    bound_node(number, head_ref, url, body, &entries)
+}
+
+fn bound_node(
+    number: i64,
+    head_ref: &str,
+    url: &str,
+    body: &str,
+    entries: &[Value],
+) -> Option<String> {
+    let keys = crate::org_board::prs::pr_binding_keys(
+        number,
+        head_ref,
+        Some(url).filter(|u| !u.is_empty()),
+        Some(body),
+        entries,
+    );
+    keys.branch.into_iter().chain(keys.backrefs).next()
+}
+
 /// File one heal fleet task, deduplicated on (lane, key, cwd), attributed to
-/// the node the branch names. True when a NEW task was filed; an already
-/// open one reads false, so the escalated receipt stays honest.
-fn file_task(a: &Args, key: &str, text: &str, run_cmd: &str, head_ref: &str) -> bool {
-    let node = branch_node_ids(head_ref).into_iter().next();
+/// `node`. True when a NEW task was filed; an already open one reads false,
+/// so the escalated receipt stays honest.
+fn file_task(a: &Args, key: &str, text: &str, run_cmd: &str, node: Option<&str>) -> bool {
     match crate::fleet_task::file_once(
         &questions_store(a),
         "heal",
@@ -1725,7 +1711,7 @@ fn file_task(a: &Args, key: &str, text: &str, run_cmd: &str, head_ref: &str) -> 
         a.cwd.to_string_lossy().as_ref(),
         text,
         Some(run_cmd),
-        node.as_deref(),
+        node,
     ) {
         Ok(crate::fleet_task::Filed::New(_)) => true,
         Ok(crate::fleet_task::Filed::Duplicate(_)) => false,
@@ -1739,14 +1725,14 @@ fn file_task(a: &Args, key: &str, text: &str, run_cmd: &str, head_ref: &str) -> 
 /// File one fleet task for a failing check no signature recognized.
 /// Deduplicated on (lane, key, cwd), so a 600s tick cannot re-file a task
 /// the store already carries.
-fn escalate_unknown_signature(a: &Args, pr: &str, check: &str, head_ref: &str) -> bool {
+fn escalate_unknown_signature(a: &Args, pr: &str, check: &str, node: Option<&str>) -> bool {
     let key = format!("PR {pr} check {check}");
     let text = format!(
         "heal: {key} failed with no playbook signature. Classify it with \
          `fno do pr heal {pr}` (that report carries the log tail) or add a \
          signature in crates/fno-agent/src/runtime/heal.rs."
     );
-    file_task(a, &key, &text, &format!("fno do pr heal {pr}"), head_ref)
+    file_task(a, &key, &text, &format!("fno do pr heal {pr}"), node)
 }
 
 /// The events journal for this invocation. `--events-file` is the test seam;
@@ -2634,7 +2620,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
     // The trailing Option is the finding's rerun key (`sha:runid`), present
     // when the check's link names a run: an unknown that just got its one
     // rerun must not escalate in the same breath.
-    let mut unknown: Vec<(String, String, String, Option<String>)> = Vec::new();
+    let mut unknown: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     let mut reran_keys: Vec<String> = Vec::new();
     let mut bodywrite_keys: Vec<String> = Vec::new();
     let mut acted_prs: Vec<String> = Vec::new();
@@ -2890,7 +2876,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                     let undo = abort_fold(&a.git_bin, wt, remedy_timeout(a));
                     let left = match &undo {
                         None => "the fold is undone and the worktree is as found".to_string(),
-                        Some(why) => format!("the fold is not undone ({why})"),
+                        Some(why) => format!("the fold is not undone ({why}); {}", fold_repair(wt)),
                     };
                     println!(
                         "skip fold_conflict: PR {pr} conflicts folding origin/main by merge; {left}; the owner decides"
@@ -2919,11 +2905,13 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                              `fno do pr push --pr {pr}` folds it again and leaves the conflict for you. {door}"
                         ),
                         Some(why) => format!(
-                            "heal: {key} onto origin/main{at}. The heal could not undo its fold ({why}). {door}"
+                            "heal: {key} onto origin/main{at}. The heal could not undo its fold ({why}), so the worktree stays conflicted and refuses every push. To repair it, {}. {door}",
+                            fold_repair(wt)
                         ),
                     };
                     let run = format!("fno do pr push --pr {pr}");
-                    if file_task(a, &key, &text, &run, &head_ref) {
+                    let node = attributed_node(a, &pr, &head_ref, &state.url, &state.body);
+                    if file_task(a, &key, &text, &run, node.as_deref()) {
                         println!("escalated: PR {pr} fold conflict is now a fleet task");
                     }
                     continue;
@@ -2937,7 +2925,10 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                     // the door is not the caller that resolves it. Undo it so
                     // the worktree is not left conflicted for every later push.
                     if let Some(why) = undo_unfinished_fold(&a.git_bin, wt, remedy_timeout(a)) {
-                        detail = format!("{detail}; the fold is not undone ({why})");
+                        detail = format!(
+                            "{detail}; the fold is not undone ({why}); {}",
+                            fold_repair(wt)
+                        );
                     }
                     println!(
                         "skip rebase_failed: the push command refused ({detail}); \
@@ -3007,7 +2998,8 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
         // AFTER its one rerun, never in the same breath as issuing it.
         for f in own.iter().filter(|f| f.signature == "unknown") {
             let key = run_id(&f.link).map(|r| format!("{head}:{r}"));
-            unknown.push((pr.clone(), f.check.clone(), head_ref.clone(), key));
+            let node = attributed_node(a, &pr, &head_ref, &state.url, &state.body);
+            unknown.push((pr.clone(), f.check.clone(), node, key));
         }
         let healable = own.iter().any(|f| match &f.remedy {
             Remedy::Auto { .. }
@@ -3020,7 +3012,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
             Remedy::Inherited => false,
         });
         if !healable {
-            // Known-but-escalate rows (pytest, mypy, a guard refusal) have a
+            // Known-but-escalate rows (pytest, a guard refusal) have a
             // playbook entry and a repro; the report is their lane.
             report(&findings, true, true);
             bump(&mut counts, "skip_escalate_only");
@@ -3100,7 +3092,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
     }
     let unknown_n = unknown.len();
     if !dry_run {
-        for (pr, check, head_ref, key) in &unknown {
+        for (pr, check, node, key) in &unknown {
             // A rerun issued THIS run already wrote its key to the journal
             // only after this point; a key present NOW is a PRIOR run's
             // rerun, so the second red is the verdict and the ask fires. An
@@ -3109,7 +3101,7 @@ fn run_all_apply(a: &Args, dry_run: bool) -> i32 {
                 .as_ref()
                 .is_some_and(|k| journal_has_rerun(&journal_path(a), k));
             if already_reran || key.is_none() {
-                if escalate_unknown_signature(a, pr, check, head_ref) {
+                if escalate_unknown_signature(a, pr, check, node.as_deref()) {
                     println!("escalated: PR {pr} check {check} is now a fleet task");
                 }
             }
@@ -3178,7 +3170,7 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
         println!("skip outside: {why}");
         return (EXIT_CLEAN, Vec::new(), Vec::new());
     }
-    let (head, head_ref, body) = (state.head, state.head_ref, state.body);
+    let (head, head_ref, body, url) = (state.head, state.head_ref, state.body, state.url);
     if a.apply {
         if let Some(why) = refuse_wrong_worktree(a, &head_ref) {
             eprintln!("pr-heal: refusing to apply: {why}");
@@ -3201,7 +3193,7 @@ fn run_one(a: &Args, pr: &str) -> (i32, Vec<String>, Vec<String>) {
     // A failed body edit must DEMOTE its rows. Logging the error and leaving
     // them as `EditBody` let `report` see zero escalations and exit 0 with the
     // trailer never appended and the check still red.
-    let body_edit = apply_edit_body(a, pr, &head, &head_ref, &body, &mut findings);
+    let body_edit = apply_edit_body(a, pr, &head, &head_ref, &url, &body, &mut findings);
     if matches!(&body_edit, Ok(None)) {
         // A skipped edit (satisfied body or empty union) left no work: drop
         // the rows the skip resolved, so the report stops listing settled

@@ -21,7 +21,6 @@ use crate::spawn_gate_command::probe_answer;
 /// subscription. The tool streams forever, so the bounded kill is the NORMAL
 /// exit path, and a sample that never arrived is a DARK arm.
 pub(crate) const MACMON_TIMEOUT_S: u64 = 5;
-pub(crate) const MEMORY_PRESSURE_TIMEOUT_S: u64 = 5;
 
 /// Per-lane seed costs (cores, GB) when no live roster row exists to measure
 /// from; observed resident sizes on the specifying node.
@@ -150,56 +149,59 @@ fn which_macmon() -> Option<std::path::PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// The system free-memory percentage (0..1) from `memory_pressure`: the
-/// fallback arm for a machine with no swap file.
-fn read_memory_pressure(timeout: u64) -> (Option<f64>, Option<String>) {
-    let child = Command::new("memory_pressure")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return (None, Some("memory_pressure failed: spawn".to_string()));
-    };
-    let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut stream) = stdout {
-            use std::io::Read;
-            let _ = stream.read_to_end(&mut buf);
+/// RAM used and total (GB) for the no-swap fallback: `vm_stat`'s used sum
+/// (Activity Monitor's Memory Used), never `memory_pressure`'s free
+/// percentage, which counts file cache and inactive pages as free.
+fn read_vm_stat_used(total_hint: Option<f64>) -> (Option<(f64, f64)>, Option<String>) {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+        let Ok(out) = Command::new("vm_stat").output_bounded(LOCAL_SECS) else {
+            return (None, Some("vm_stat failed: spawn".to_string()));
+        };
+        let total_gb = total_hint
+            .filter(|t| *t > 0.0)
+            .map(|t| t / 1e9)
+            .or_else(|| {
+                let out = Command::new("/usr/sbin/sysctl")
+                    .args(["-n", "hw.memsize"])
+                    .output_bounded(LOCAL_SECS)
+                    .ok()?;
+                let bytes = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .parse::<f64>()
+                    .ok()?;
+                Some(bytes / 1e9)
+            });
+        let Some(total_gb) = total_gb else {
+            return (None, Some("hw.memsize unreadable".to_string()));
+        };
+        match crate::machine_sample::parse_vm_stat_memory(&String::from_utf8_lossy(&out.stdout)) {
+            // parse_vm_stat_memory scales by GiB; the arm speaks decimal GB.
+            Some((_, _, used_gib)) => (Some((used_gib * 1.073_741_824, total_gb)), None),
+            None => (None, Some("vm_stat produced no used figure".to_string())),
         }
-        buf
-    });
-    let deadline = Instant::now() + Duration::from_secs(timeout);
-    while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    let raw = reader.join().unwrap_or_default();
-    let text = String::from_utf8_lossy(&raw);
-    let Some(re) = regex::Regex::new(r"System-wide memory free percentage:\s*(\d+)%").ok() else {
-        return (
-            None,
-            Some("memory_pressure produced no free-percentage line".to_string()),
-        );
-    };
-    let Some(caps) = re.captures(&text) else {
-        return (
-            None,
-            Some("memory_pressure produced no free-percentage line".to_string()),
-        );
-    };
-    let Some(pct) = caps.get(1).and_then(|m| m.as_str().parse::<f64>().ok()) else {
-        return (
-            None,
-            Some("memory_pressure produced no free-percentage line".to_string()),
-        );
-    };
-    (Some(pct / 100.0), None)
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = total_hint;
+        (None, Some("vm_stat is macOS only".to_string()))
+    }
+}
+
+/// `(free_fraction, available_gb)` from used and total GB.
+fn free_from_used(used_gb: f64, total_gb: f64) -> (f64, f64) {
+    (
+        ((1.0 - used_gb / total_gb).clamp(0.0, 1.0) * 100.0).round() / 100.0,
+        round1((total_gb - used_gb).max(0.0)),
+    )
+}
+
+/// The fallback arm's value: used from `vm_stat`, reported as the fraction
+/// still free so the org overlay's `1 - free` reads Memory Used.
+fn used_to_memory_value(used_gb: f64, total_gb: f64) -> Value {
+    let (free_fraction, available_gb) = free_from_used(used_gb, total_gb);
+    json!({"free_fraction": free_fraction, "available_gb": available_gb})
 }
 
 impl ArmReading {
@@ -347,7 +349,7 @@ fn machine_cpu_arm(
 }
 
 /// The memory arm: macmon's swap numbers when a swap file exists, else
-/// memory_pressure - swap pinned at zero is CONFIGURATION there, which
+/// vm_stat used - swap pinned at zero is CONFIGURATION there, which
 /// proves nothing, and zero swap is never read as headroom.
 fn memory_arm(sample: Option<&Value>, macmon_reason: Option<&str>) -> ArmReading {
     let mem = sample
@@ -373,32 +375,26 @@ fn memory_arm(sample: Option<&Value>, macmon_reason: Option<&str>) -> ArmReading
         }
     }
     let no_swap = swap_total == Some(0.0);
-    let (free_pct, reason) = read_memory_pressure(MEMORY_PRESSURE_TIMEOUT_S);
-    if let Some(free_pct) = free_pct {
-        let available_gb = total
-            .filter(|t| *t > 0.0)
-            .map(|t| round1(free_pct * t / 1e9));
+    let (used, reason) = read_vm_stat_used(total);
+    if let Some((used_gb, total_gb)) = used {
         return ArmReading::measured(
             "memory",
-            json!({
-                "free_fraction": (free_pct * 100.0).round() / 100.0,
-                "available_gb": available_gb,
-            }),
+            used_to_memory_value(used_gb, total_gb),
             if no_swap {
-                "memory_pressure (swap_total is 0 - no swap file)"
+                "vm_stat memory used (swap_total is 0 - no swap file)"
             } else {
-                "memory_pressure (macmon memory block unreadable)"
+                "vm_stat memory used (macmon memory block unreadable)"
             },
         );
     }
     let why = if no_swap {
         format!(
-            "no swap file and memory_pressure unreadable: {}",
+            "no swap file and vm_stat unreadable: {}",
             reason.unwrap_or_default()
         )
     } else {
         format!(
-            "macmon memory unreadable ({}) and memory_pressure unreadable: {}",
+            "macmon memory unreadable ({}) and vm_stat unreadable: {}",
             macmon_reason.unwrap_or("memory block unreadable"),
             reason.unwrap_or_default()
         )

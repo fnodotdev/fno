@@ -490,6 +490,17 @@ impl View {
         self.refresh_hover_affordances(row, col);
     }
 
+    /// One lone press+release on the sideline border, no motion between: step
+    /// to the next density preset, and collapse the rail from the widest one.
+    /// Touch clients send no motion reports, so a tap must work alone.
+    pub(super) fn tap_sideline_border(&mut self) {
+        if self.density == Density::Extended {
+            self.panel_on = false;
+        } else {
+            self.cycle_density();
+        }
+    }
+
     /// End a sideline drag by reverting to the width at grab (a bare
     /// Esc), mirroring [`View::revert_seam_drag`]. Returns whether the width
     /// changed, so the caller re-reports the content viewport only when it did.

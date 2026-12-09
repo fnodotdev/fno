@@ -6,7 +6,7 @@
 //! exhausted verdict is `fallback_chain::headroom` (the one port of
 //! `runtime_state.headroom`), the lock is `spawn_gate_lanes::account_locked_until`
 //! over `route_capacity::runtime_state_payload`, the ambient harness is
-//! `claims::resolve_harness`, the ledger path is `paths_cli::ledger_json`, and
+//! `claims::resolve_harness`, the run rows are `loopcheck::run_rows`, and
 //! the record line renders through `client_commands::to_python_json`.
 //!
 //! The account records come from `accounts::records::load`, the one port of
@@ -286,7 +286,7 @@ fn local_runtime_kind() -> Option<String> {
     crate::claims::resolve_harness().map(|h| h.trim().to_ascii_lowercase())
 }
 
-/// `policy.load_implementer_identity` via the ledger: `(kind, established)`,
+/// `policy.load_implementer_identity` via the run rows: `(kind, established)`,
 /// established only when a row carried a provider_id mapping to a real
 /// dispatchable kind. An unmappable id defaults to claude WITHOUT being an
 /// established family. Never fails.
@@ -294,18 +294,9 @@ pub(crate) fn load_implementer_identity(session_id: &str, cwd: &Path) -> (String
     if session_id.is_empty() {
         return (CLAUDE.to_string(), false);
     }
-    let ledger_path = crate::paths_cli::ledger_json(cwd);
-    let Ok(text) = std::fs::read_to_string(&ledger_path) else {
-        return (CLAUDE.to_string(), false);
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&text) else {
-        return (CLAUDE.to_string(), false);
-    };
-    let Some(entries) = data.get("entries").and_then(Value::as_array) else {
-        return (CLAUDE.to_string(), false);
-    };
+    let entries = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     let mut provider_id: Option<&str> = None;
-    for row in entries {
+    for row in &entries {
         let Some(row) = row.as_object() else { continue };
         if row.get("session_id").and_then(Value::as_str) != Some(session_id) {
             continue;

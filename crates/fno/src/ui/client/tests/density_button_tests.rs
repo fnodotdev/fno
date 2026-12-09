@@ -38,16 +38,16 @@ fn the_strip_presents_tabs_density_and_the_tab_bar_bell() {
     assert_eq!(pad_cell.c, ' ', "plain pad before the gap");
     assert_eq!(pad_cell.flags, 0, "pad stays plain");
     assert_eq!(range.end, pw - 1, "the density button ends the strip");
-    // One column in from the edge: the last bell cell sits beside
-    // the pane border's top-right corner, never on it.
+    // Inset from the edge: host corner chrome can cover the last cells, so
+    // the bell and its count end five columns in.
     assert_eq!(
         bell.end,
-        v.term.1 as usize - 1,
-        "the bell ends one column in"
+        v.term.1 as usize - 5,
+        "the bell ends five columns in"
     );
     assert!(
         matches!(
-            v.chrome_hit(0, (v.term.1 - 2) as u16),
+            v.chrome_hit(0, (v.term.1 - 6) as u16),
             Some(ChromeHit::Bell(bell::Hit::Toggle))
         ),
         "the tab-bar bell toggles"

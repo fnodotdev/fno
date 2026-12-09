@@ -3,6 +3,7 @@
 //! and `aggregate` directly; one test drives `run()` for the usage exit.
 
 use super::{aggregate, compute, Args};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::git_test_helpers::git_bin;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,7 +18,7 @@ fn git(repo: &Path, args: &[&str], date: &str) {
         .env("GIT_COMMITTER_DATE", date)
         .args(args)
         .current_dir(repo)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .expect("git runs");
     assert!(
         out.status.success(),

@@ -12,10 +12,12 @@
 
 mod bind_canary;
 mod bundle;
+mod checkout_move;
 mod human;
 mod report;
 
 use crate::pid::Pid;
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::io::Write;
 
@@ -224,6 +226,9 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         }
         // `migrate ids [--check|--dry-run|--apply|--rollback <dir>] [--json]`:
         // the q-/d- hex keys to their numbers, riding `census --ids`.
+        Some("migrate") if args.get(2).and_then(|a| a.to_str()) == Some("checkout") => {
+            Some(Claim::Home(args.get(1..).unwrap_or_default().to_vec()))
+        }
         Some("migrate") => {
             if args.get(2).and_then(|a| a.to_str()) != Some("ids") {
                 return None;
@@ -542,6 +547,7 @@ pub fn run(tail: &[OsString]) -> i32 {
     match words.first().map(String::as_str) {
         Some("bundle") => run_bundle(&words[1..]),
         Some("plugin-file") => run_plugin_file(&words[1..]),
+        Some("migrate") => checkout_move::run(words.get(2..).unwrap_or_default()),
         _ => run_home(&words),
     }
 }
@@ -742,12 +748,23 @@ fn run_home(args: &[String]) -> i32 {
 
     let auto_mode_settings = crate::cli_hooks::user_claude_settings_path();
     let must_enable = crate::must_enable::doctor_report();
+    let (otel_status, otel_finding) = report::claude_otel_env(&auto_mode_settings);
+    let (daemon_missing_pid, daemon_finding) = if otel_status == "disabled" {
+        (None, None)
+    } else {
+        let (pid, finding) = report::claude_daemon_otel();
+        (pid, Some(finding))
+    };
     let mut rep = Report::build(source.as_deref());
     if let Value::Object(report) = &mut rep.value {
         report.insert(
             "auto_mode_rules".into(),
             report::auto_mode_rules(&auto_mode_settings),
         );
+        report.insert("claude_otel_env".into(), otel_finding);
+        if let Some(finding) = daemon_finding {
+            report.insert("claude_daemon_otel".into(), finding);
+        }
         report.insert(
             "must_enable_rules".into(),
             serde_json::to_value(&must_enable).unwrap_or(Value::Null),
@@ -796,6 +813,17 @@ fn run_home(args: &[String]) -> i32 {
                 auto_mode_settings.display()
             )),
             _ => {}
+        }
+        if otel_status == "missing" {
+            echo_stdout(&format!(
+                "fno doctor: Claude Code telemetry env is missing from {}, so sessions fno did not start send no usage. Fix: `fno doctor --fix`.",
+                auto_mode_settings.display()
+            ));
+        }
+        if let Some(pid) = &daemon_missing_pid {
+            echo_stdout(&format!(
+                "fno doctor: the running claude daemon (pid {pid}) was born without the telemetry env, so its sessions send no usage. Restart it: `claude daemon stop --any`, then start any `claude --bg` command."
+            ));
         }
         for line in crate::must_enable::doctor_lines(&must_enable) {
             echo_stdout(&line);
@@ -865,6 +893,21 @@ fn run_home(args: &[String]) -> i32 {
         );
         auto_mode_fix_failed = true;
     }
+    if let Some(repaired) =
+        report::repair_claude_otel_env(&auto_mode_settings, otel_status, fix, json)
+    {
+        match repaired.error {
+            Some(error) => {
+                echo_stderr(&format!("fno doctor: --fix Claude telemetry env: {error}"));
+                auto_mode_fix_failed = true;
+            }
+            None if repaired.changed => echo_stderr(&format!(
+                "fno doctor: --fix Claude telemetry env: wrote {}",
+                auto_mode_settings.display()
+            )),
+            None => echo_stderr("fno doctor: --fix Claude telemetry env: already present"),
+        }
+    }
     if fix {
         // Heal a dead/wedged pr-watch first; the stale --fix path below
         // execs `fno doctor update` and never returns (doctor.py:4526+).
@@ -900,7 +943,7 @@ fn run_home(args: &[String]) -> i32 {
                     argv_full.extend(argv);
                     match std::process::Command::new(&argv_full[0])
                         .args(&argv_full[1..])
-                        .output()
+                        .output_bounded(LOCAL_SECS)
                     {
                         Ok(out) => {
                             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1065,6 +1108,30 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<std::ffi::OsString> {
         args.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    /// A daemon born with only some telemetry keys still counts as missing.
+    #[test]
+    fn daemon_env_with_a_partial_telemetry_set_names_the_absent_keys() {
+        let all: Vec<String> = crate::claude_otel_env::KEYS
+            .iter()
+            .map(|key| format!("{key}=1"))
+            .collect();
+        let full = format!("claude daemon run HOME=/h {}", all.join(" "));
+        assert!(report::missing_otel_keys(&full).is_empty());
+        let first: Vec<&str> = all.iter().take(1).map(String::as_str).collect();
+        let partial = format!("claude daemon run HOME=/h {}", first.join(" "));
+        assert_eq!(
+            report::missing_otel_keys(&partial),
+            crate::claude_otel_env::KEYS[1..].to_vec()
+        );
+        assert_eq!(
+            report::missing_otel_keys("claude HOME=/h NOT_OTEL_LOGS_EXPORTER=otlp").len(),
+            6
+        );
+        let own_collector = "claude HOME=/h CLAUDE_CODE_ENABLE_TELEMETRY=1 \
+            OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://otel.example/v1/logs";
+        assert!(report::missing_otel_keys(own_collector).is_empty());
     }
 
     /// A fall-through is the front door usage refusal, exit 2.

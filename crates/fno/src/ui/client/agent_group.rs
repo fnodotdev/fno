@@ -8,9 +8,9 @@ use super::*;
 /// The team a row renders under: the row itself when teamed, else the first
 /// teamed ancestor on its lineage (the same walk [`View::lead_label`]
 /// runs). `None` = no teamed ancestor: the `~ unteamed` band.
-pub(super) fn team_lead_name(view: &View, a: &AgentRow) -> Option<String> {
+pub(super) fn team_lead<'a>(view: &'a View, a: &'a AgentRow) -> Option<&'a AgentRow> {
     if a.role_level.is_some() {
-        return Some(a.name.clone());
+        return Some(a);
     }
     let mut parent = lineage_parent(a);
     let mut steps = 0;
@@ -24,7 +24,7 @@ pub(super) fn team_lead_name(view: &View, a: &AgentRow) -> Option<String> {
             .iter()
             .find(|r| r.harness_session_id.as_deref() == Some(pid))?;
         if row.role_level.is_some() {
-            return Some(row.name.clone());
+            return Some(row);
         }
         parent = lineage_parent(row);
         steps += 1;
@@ -32,12 +32,21 @@ pub(super) fn team_lead_name(view: &View, a: &AgentRow) -> Option<String> {
     None
 }
 
-/// The bucket label a row lands in on the active axis, shared by the row
+/// The lead's name: the label a team band and a row-1 lead tag render.
+pub(super) fn team_lead_name(view: &View, a: &AgentRow) -> Option<String> {
+    team_lead(view, a).map(|lead| lead.name.clone())
+}
+
+/// The key a Team row buckets on: its lead's row id, so two leads sharing a
+/// name stay two bands. No lead reads the `~ unteamed` label.
+fn band_key(view: &View, a: &AgentRow) -> String {
+    team_lead(view, a).map_or_else(|| "~ unteamed".into(), AgentRow::row_id)
+}
+
+/// The bucket key a row lands in on the active axis, shared by the row
 /// builder and the reorder guard so the two cannot disagree about membership.
-fn group_key_of(view: &View, name: &str) -> String {
-    let Some(a) = view.layout.agents.iter().find(|a| a.name == name) else {
-        return String::new();
-    };
+/// Only the Team axis keys on something other than its label.
+fn group_key_of(view: &View, a: &AgentRow) -> String {
     match view.agent_group {
         AgentGroup::Workspace => view
             .layout
@@ -46,7 +55,8 @@ fn group_key_of(view: &View, name: &str) -> String {
             .find(|s| a.squad == Some(s.id))
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "~ elsewhere".into()),
-        AgentGroup::Team | AgentGroup::Cwd | AgentGroup::Harness => keyed_label(view, a),
+        AgentGroup::Team => band_key(view, a),
+        AgentGroup::Cwd | AgentGroup::Harness => keyed_label(view, a),
         AgentGroup::Flat => String::new(),
         AgentGroup::Status => match agent_lattice_state(a) {
             LatticeState::Blocked | LatticeState::DoneUnseen => "Needs input".into(),
@@ -173,12 +183,14 @@ pub fn click_command(a: &AgentRow) -> RowClick {
     }
 }
 
-type Bucket<'a> = (String, Vec<&'a AgentRow>);
+/// One band: the key rows join it on, the label its header paints, and its
+/// members. Key and label differ on the Team axis only.
+type Bucket<'a> = (String, String, Vec<&'a AgentRow>);
 
-fn push<'a>(buckets: &mut Vec<Bucket<'a>>, key: String, a: &'a AgentRow) {
-    match buckets.iter_mut().find(|(k, _)| *k == key) {
-        Some((_, members)) => members.push(a),
-        None => buckets.push((key, vec![a])),
+fn push<'a>(buckets: &mut Vec<Bucket<'a>>, key: String, label: String, a: &'a AgentRow) {
+    match buckets.iter_mut().find(|(k, _, _)| *k == key) {
+        Some((_, _, members)) => members.push(a),
+        None => buckets.push((key, label, vec![a])),
     }
 }
 
@@ -201,7 +213,7 @@ pub(super) fn grouped_rows_with_depths(view: &View) -> (Vec<DisplayRow<'_>>, Vec
         AgentGroup::Team | AgentGroup::Cwd | AgentGroup::Harness => {
             let mut buckets: Vec<Bucket<'_>> = Vec::new();
             for a in &view.layout.agents {
-                push(&mut buckets, keyed_label(view, a), a);
+                push(&mut buckets, group_key_of(view, a), keyed_label(view, a), a);
             }
             buckets
         }
@@ -219,9 +231,9 @@ pub(super) fn grouped_rows_with_depths(view: &View) -> (Vec<DisplayRow<'_>>, Vec
                 }
             }
             vec![
-                ("Needs input".into(), needs),
-                ("Working".into(), working),
-                ("Completed".into(), done),
+                ("Needs input".into(), "Needs input".into(), needs),
+                ("Working".into(), "Working".into(), working),
+                ("Completed".into(), "Completed".into(), done),
             ]
         }
     };
@@ -231,7 +243,7 @@ pub(super) fn grouped_rows_with_depths(view: &View) -> (Vec<DisplayRow<'_>>, Vec
 fn emit<'a>(view: &'a View, buckets: Vec<Bucket<'a>>) -> (Vec<DisplayRow<'a>>, Vec<usize>) {
     let mut out: Vec<DisplayRow<'a>> = Vec::new();
     let mut depth_at: HashMap<usize, usize> = HashMap::new();
-    for (label, members) in buckets.iter() {
+    for (_, label, members) in buckets.iter() {
         // An empty band renders nothing: a `Completed (0)` header is noise,
         // and the Status axis always builds all three buckets.
         if members.is_empty() {
@@ -275,12 +287,12 @@ pub(super) fn reorder_agent_rows(view: &mut View, cur: usize, delta: isize) {
     // other selector command reads - painted_rows() names a different row in
     // full-screen mode, where the two catalogs diverge.
     let rows = view.display_rows();
-    let name = match rows.get(cur) {
+    let held = match rows.get(cur) {
         Some(DisplayRow::Agent(a)) if a.remote.is_some() => {
             view.set_notice("reorder works on this machine's rows".into());
             return;
         }
-        Some(DisplayRow::Agent(a)) => a.name.clone(),
+        Some(DisplayRow::Agent(a)) => (*a).clone(),
         _ => {
             view.set_notice("shift+arrow reorders an agent row".into());
             return;
@@ -288,54 +300,36 @@ pub(super) fn reorder_agent_rows(view: &mut View, cur: usize, delta: isize) {
     };
     let dir = delta.signum();
     let mut j = cur as isize + dir;
-    let neighbor_at;
     let neighbor = loop {
         if j < 0 || j as usize >= rows.len() {
             view.set_notice("no agent row that way".into());
             return;
         }
         if let DisplayRow::Agent(n) = &rows[j as usize] {
-            neighbor_at = j as usize;
-            break n.name.clone();
+            break (*n).clone();
         }
         j += dir;
     };
     // Every axis guards the band edge, workspace included: the run sort
     // orders inside each contiguous run, so a cross-band swap would persist
     // an order the paint can never show.
-    if group_key_of(view, &name) != group_key_of(view, &neighbor) {
+    if group_key_of(view, &held) != group_key_of(view, &neighbor) {
         view.set_notice("reorder stays inside one band".into());
         return;
     }
     let mut order: Vec<String> = rows
         .iter()
         .filter_map(|r| match r {
-            DisplayRow::Agent(x) => Some(x.name.clone()),
+            DisplayRow::Agent(x) => Some(x.row_id()),
             _ => None,
         })
         .collect();
-    // Same-named rows resolve by occurrence, not by first match, so a
-    // name-collision pair swaps the pair under the cursor.
-    let occurrence = |at: usize| -> usize {
-        let Some(DisplayRow::Agent(a)) = rows.get(at) else {
-            return 0;
-        };
-        let label = a.name.as_str();
-        rows[..at]
-            .iter()
-            .filter(|r| matches!(r, DisplayRow::Agent(x) if x.name == label))
-            .count()
-    };
-    let nth_of = |list: &[String], label: &str, nth: usize| -> Option<usize> {
-        list.iter()
-            .enumerate()
-            .filter(|(_, n)| *n == label)
-            .nth(nth)
-            .map(|(i, _)| i)
-    };
+    // Rows are told apart by id, so a name-collision pair swaps the pair
+    // under the cursor.
+    let (held_id, neighbor_id) = (held.row_id(), neighbor.row_id());
     let (Some(i), Some(k)) = (
-        nth_of(&order, &name, occurrence(cur)),
-        nth_of(&order, &neighbor, occurrence(neighbor_at)),
+        order.iter().position(|id| *id == held_id),
+        order.iter().position(|id| *id == neighbor_id),
     ) else {
         view.set_notice("row is not in the manual order yet".into());
         return;

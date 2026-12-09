@@ -149,6 +149,14 @@ fn main() {
             .join("debug.log");
         fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
     }
+    if let Some(body) = args
+        .first()
+        .filter(|_| matches!(args.get(1).map(String::as_str), Some("--help" | "-h")))
+        .and_then(|command| fno_agent::usage::machine_door_help(command))
+    {
+        println!("{body}");
+        fno_agent::usage_events::exit_cli(0);
+    }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -448,10 +456,12 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
     // payload reaches the spawned command instead of being captured here.
     // A leaf that rides `status` as its first argument parses its own
     // `--help`; the status usage line would answer for the wrong command.
-    let status_leaf = command == "status"
+    // `compaction outstanding` likewise answers its own `--help`, per leaf.
+    let status_leaf = (command == "status"
         && args
             .get(1)
-            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str()));
+            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
+        || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
     if !status_leaf && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
@@ -1196,6 +1206,14 @@ fn hold_daemon_spawn_gate(
     }
     drop(lease.roster_scope.take());
     gate_result.map_err(|refusal| {
+        // The caller holds this refusal, so the first-turn watch owes it no
+        // "stuck at gate" notice for the same launch.
+        fno_agent::spawn_watch::settle_gate_refusal(
+            home,
+            fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+            agent_name,
+            &refusal,
+        );
         if let Some(receipt) = &refusal.receipt {
             println!("{receipt}");
         }
@@ -1896,6 +1914,12 @@ fn run_spawn_gate(
     }) {
         Ok(g) => Ok(g),
         Err(refusal) => {
+            fno_agent::spawn_watch::settle_gate_refusal(
+                home,
+                fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+                name,
+                &refusal,
+            );
             // One line by default; the receipt rides --json.
             if params.get("json_out").and_then(Value::as_bool) == Some(true) {
                 if let Some(receipt) = &refusal.receipt {
@@ -2133,7 +2157,10 @@ fn launch_claude_thread(
         timeout,
         route_env,
         None,
-        None,
+        fno_agent::claude_ask::route_default_permission_mode(
+            claude_flags.passthrough,
+            route.and_then(|r| r.permission_mode.as_deref()),
+        ),
         route.and_then(|r| r.effort.as_deref()),
         claude_flags,
         surface_cwd,
@@ -2254,6 +2281,7 @@ fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
         cwd,
         timeout,
         harness_args,
+        route,
         route_env,
         claude_flags,
         output_format,
@@ -2275,7 +2303,10 @@ fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
                 false,
                 timeout,
                 None,
-                None,
+                fno_agent::claude_ask::route_default_permission_mode(
+                    claude_flags.passthrough,
+                    route.and_then(|r| r.permission_mode.as_deref()),
+                ),
                 None,
                 output_format,
                 claude_flags,

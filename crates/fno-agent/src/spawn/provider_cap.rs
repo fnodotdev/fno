@@ -136,6 +136,34 @@ fn built_in_reset_zone(provider: &str) -> Option<&'static str> {
     (provider == "zai").then_some("Asia/Shanghai")
 }
 
+/// The zone a lane's naive vendor reset stamps are written in: the account's
+/// own setting, then the config record zones (by account, then provider),
+/// then the vendor's built-in zone.
+fn lane_reset_zone(
+    account_zones: &BTreeMap<String, String>,
+    record_zones: &BTreeMap<String, String>,
+    provider: &str,
+    account: &str,
+) -> Option<String> {
+    account_zones
+        .get(account)
+        .or_else(|| record_zones.get(account))
+        .or_else(|| record_zones.get(provider))
+        .cloned()
+        .or_else(|| built_in_reset_zone(provider).map(String::from))
+}
+
+/// [`lane_reset_zone`] resolved from the settings and records on disk, for a
+/// caller holding one session's provider and account rather than a scan.
+pub(crate) fn reset_zone_for(cwd: &Path, provider: &str, account: &str) -> Option<String> {
+    lane_reset_zone(
+        &account_reset_timezones(&settings_candidates(cwd)),
+        &record_reset_timezones(cwd),
+        provider,
+        account,
+    )
+}
+
 /// The id a claude row's transcript is asked for and looked up by. The bridge
 /// request and the member lookup must read this one answer: a spawned
 /// worker's full id lives in `harness_session_id`, so a request that skipped
@@ -766,14 +794,13 @@ pub fn snapshot_with(
                 member.capped = true;
                 member.excerpt = Some(excerpt);
             }
-            let cs = crate::compaction::compaction_state(
+            if crate::compaction::possibly_compacting(
                 &crate::paths::AgentsHome::at(scan.compaction_home.clone()),
                 &harness,
                 compaction_id.as_deref().unwrap_or(""),
                 Some(t),
                 now_epoch,
-            );
-            if cs.possibly_compacting() {
+            ) {
                 member.held = Some("compacting".to_string());
             }
         } else if bridge_key.is_none() {
@@ -793,12 +820,7 @@ pub fn snapshot_with(
         let capped: Vec<&CapMember> = members.iter().filter(|m| m.capped).collect();
         // Zone for the lane's vendor stamps: the account key first, then the
         // record id / route-provider keys the config record table adds.
-        let lane_tz = timezones
-            .get(&account)
-            .cloned()
-            .or_else(|| scan.record_zones.get(&account).cloned())
-            .or_else(|| scan.record_zones.get(&provider).cloned())
-            .or_else(|| built_in_reset_zone(&provider).map(String::from));
+        let lane_tz = lane_reset_zone(&timezones, &scan.record_zones, &provider, &account);
         let reset_raw = health_reset_at(&scan.runtime_state, &account).or_else(|| {
             // No health lock: the newest stamp among the capped members is
             // the lane's reset. An undated clock stamp resolves against the
@@ -1435,8 +1457,10 @@ pub fn run_return_lane(
         // Step 2: fresh epoch. Retire the leave question and decision: they
         // answered the reset that passed.
         close_leave_question(home, lane, now_epoch);
-        // An absent marker is the common case: the lane never alerted.
-        std::fs::remove_file(alert_marker(home, &lane.lane)).ok();
+        // The cap this lane announced is over: the next cap speaks again.
+        let (store, _) = cap_signal(home);
+        store.resolve(&cap_key(&lane.provider, Some(epoch)), now_epoch);
+        store.resolve(&cap_key(&lane.provider, None), now_epoch);
         let mut candidates = return_candidates(home, lane);
         if candidates.is_empty() {
             journal(
@@ -1762,18 +1786,30 @@ fn destination_flags(name: &str, row: Option<&Value>) -> Vec<String> {
     vec!["--route".to_string(), name.to_string()]
 }
 
-fn alert_marker(home: &AgentsHome, lane: &str) -> PathBuf {
-    lanes_dir(home).join(format!("{}.alerted", lane_file_token(lane)))
+/// The provider-cap condition key: one cap is one provider and one reset.
+/// Two lanes of one provider that share a reset are one cap, even when a
+/// member with no account record splits off a `<provider>:unknown` lane.
+fn cap_key(provider: &str, reset: Option<i64>) -> String {
+    let reset = reset.map_or_else(|| "unknown".to_string(), |r| r.to_string());
+    format!("provider-cap:{provider}:{reset}")
 }
 
-/// One alert per strand: the marker names the reset it announced, and the
-/// return ladder drops it when the lane comes back.
+/// The signal store in this home, with the provider-cap row. The row's
+/// config overlay reads from the state root, the daemon's config scope.
+fn cap_signal(home: &AgentsHome) -> (crate::signal::Store, crate::signal::Condition) {
+    let config_root = home.root().parent().unwrap_or(home.root());
+    (
+        crate::signal::Store::for_home(home),
+        crate::signal::condition(crate::signal::PROVIDER_CAP, config_root),
+    )
+}
+
+/// One alert per cap: the provider-cap condition keys on the provider and
+/// its reset, and the return ladder resolves it when the lane comes back.
 fn alert_once(home: &AgentsHome, lane: &CapLane, plan: &str, now_epoch: i64, deps: &LeaveDeps) {
-    let key = lane
-        .reset_epoch
-        .map_or_else(|| "unknown".to_string(), |r| r.to_string());
-    let path = alert_marker(home, &lane.lane);
-    if std::fs::read_to_string(&path).is_ok_and(|k| k.trim() == key) {
+    let key = cap_key(&lane.provider, lane.reset_epoch);
+    let (store, cond) = cap_signal(home);
+    if store.read().quiet(&key, "", now_epoch) {
         return;
     }
     let when = lane
@@ -1791,14 +1827,13 @@ fn alert_once(home: &AgentsHome, lane: &CapLane, plan: &str, now_epoch: i64, dep
         capped.join(", ")
     );
     if (deps.alert)(lane, &body) {
-        let _ = std::fs::create_dir_all(lanes_dir(home));
-        // An unwritten marker re-alerts next tick; the journal says why.
-        let step = match std::fs::write(&path, &key) {
-            Ok(()) => json!({"step": "alerted", "reset": lane.reset_epoch}),
-            Err(e) => json!({"step": "alerted", "reset": lane.reset_epoch,
-                             "marker": format!("unwritten: {e}")}),
-        };
-        journal(home, &lane.lane, now_epoch, &step);
+        store.record(&cond, std::slice::from_ref(&key), "", "", now_epoch);
+        journal(
+            home,
+            &lane.lane,
+            now_epoch,
+            &json!({"step": "alerted", "reset": lane.reset_epoch, "key": key}),
+        );
     }
 }
 
@@ -2016,37 +2051,13 @@ fn question_path(home: &AgentsHome, lane: &str) -> PathBuf {
     lanes_dir(home).join(format!("question-{}.json", lane_file_token(lane)))
 }
 
+/// Open the strand's decision: the marker `provider-cap decide` consumes.
+/// The operator hears it through the stranded notice; the question board
+/// takes no row, since a lane cap names no node and carries no card.
 fn open_question(home: &AgentsHome, lane: &CapLane, now_epoch: i64) {
     let _ = std::fs::create_dir_all(lanes_dir(home));
-    let question_id = format!("provider-cap:{}", lane.lane);
-    let members: Vec<String> = lane
-        .members
-        .iter()
-        .map(|m| format!("{} ({})", m.name, m.provider))
-        .collect();
-    let mut row = json!({
-        "ts": epoch_to_rfc3339(now_epoch),
-        "type": "operator_question",
-        "source": "daemon",
-        "data": {
-            "question_id": question_id,
-            "question": format!(
-                "lane {} capped, reset {}, members: {}. Answer: fno agent provider-cap decide {} --answer all|some:<id,id>|wait",
-                lane.lane,
-                lane.reset_epoch.map(epoch_to_rfc3339).unwrap_or_else(|| "unknown".into()),
-                members.join(", "),
-                lane.lane,
-            ),
-            "choices": ["all", "some:<id,id>", "wait"],
-            "node": lane.members.iter().filter_map(|m| m.node.clone()).next(),
-        },
-    });
-    if let Some(data) = row.get_mut("data").and_then(Value::as_object_mut) {
-        crate::identity::stamp_person(data);
-    }
-    let _ = append_questions_row(&questions_path(home), &row);
     let marker = json!({
-        "question_id": question_id,
+        "question_id": format!("provider-cap:{}", lane.lane),
         "opened_at": epoch_to_rfc3339(now_epoch),
         "reset_epoch": lane.reset_epoch,
     });
@@ -2055,12 +2066,14 @@ fn open_question(home: &AgentsHome, lane: &CapLane, now_epoch: i64) {
 
 fn ask_body(lane: &CapLane) -> String {
     format!(
-        "lane {} capped ({} member(s)), reset {}. Run fno agent provider-cap status for details.",
+        "lane {} capped ({} member(s)), reset {}. Decide: fno agent provider-cap decide {} \
+         --answer all|some:<id,id>|wait. Details: fno agent provider-cap status.",
         lane.lane,
         lane.members.len(),
         lane.reset_epoch
             .map(epoch_to_rfc3339)
             .unwrap_or_else(|| "unknown".into()),
+        lane.lane,
     )
 }
 

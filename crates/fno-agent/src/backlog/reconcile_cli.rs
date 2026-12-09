@@ -7,6 +7,7 @@
 //! the auto-continue round-trip.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use super::drift_emit::{
 use super::drift_scan::ids_named_in_text;
 use super::drift_scan::{
     collect_open_binding_heals, detect_reverted_nodes, effective_reconcile_cwd, query_seam,
-    scan_merge_drift, ListingCache, MergeDriftRecord, OpenBindingHeal,
+    scan_merge_drift_prefetched, ListingCache, MergeDriftRecord, OpenBindingHeal,
 };
 use super::merge_state::{fetch_pr_closure_context, read_commit_messages};
 use super::promise::{resolve_promise_evidence, PromiseOutcome};
@@ -36,12 +37,12 @@ use super::supersession::{
 use crate::backlog::pr_link::{repo_slug_from_url, resolve_current_repo_slug};
 use crate::backlog::workflows::{
     apply_completion_fields, cascade_close_parents, live_child_ids, reopen_outranks_merge,
-    reparent_live_children, rollup_from_ledger, stamp_and_graduate_plan, text_at,
+    reparent_live_children, rollup_from_runs, stamp_and_graduate_plan, text_at,
 };
 use crate::backlog_ready::node_is_open;
 use crate::graph_store::{self, read_rows, settle_blocked_by_edges};
 
-const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
+const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
 
 /// The door owns the help now: the Python parser that rendered the option
 /// surface is deleted with its command. The epilog's reopen pointer survives
@@ -78,6 +79,7 @@ Options:
                    Refuses every non-docs primary, and a twin-less docs primary
                    (nothing proves the primary was docs).
   --json, -J       Emit structured JSON instead of a human summary.
+  --trace-phases   Print `reconcile-phase: <name> +<s>s` on stderr as each phase starts, so a caller that kills a slow run can name the phase it died in.
   --pr-number N    Bind every node named in this merged PR's exact closure line (Fixes, or the retired Backlog-Closure: spelling) to the PR (filling an absent primary or appending to additional_prs) BEFORE the drift scan below runs, so a PR naming several nodes closes all of them in this one invocation rather than only the one node stamped at creation. All-or-nothing: an unknown, malformed, or cross-repo claim binds nothing.
   --repo OWNER/REPO  owner/repo scoping --pr-number's gh query and cross-repo claim check. Resolved from the checkout's origin remote when omitted.
   --audit-contained  List contained children the cascade closed although the owner PR never names them (body closure line or commit message). Read-only unless --apply.
@@ -94,6 +96,7 @@ struct Args {
     dry_run: bool,
     node: Option<String>,
     json_out: bool,
+    trace_phases: bool,
     pr_number: Option<i64>,
     repo: Option<String>,
     audit_contained: bool,
@@ -106,6 +109,7 @@ fn parse_args(tail: &[String]) -> Option<Args> {
         dry_run: false,
         node: None,
         json_out: false,
+        trace_phases: false,
         pr_number: None,
         repo: None,
         audit_contained: false,
@@ -117,6 +121,7 @@ fn parse_args(tail: &[String]) -> Option<Args> {
         match tail[index].as_str() {
             "--dry-run" | "-N" => a.dry_run = true,
             "--json" | "-J" => a.json_out = true,
+            "--trace-phases" => a.trace_phases = true,
             "--audit-contained" => a.audit_contained = true,
             "--apply" => a.apply = true,
             "--repair-docs-twin" => a.repair_docs_twin = true,
@@ -306,9 +311,36 @@ fn report_held(key: &str, held_by: &str, json_out: bool) {
     }
 }
 
+/// Stamps each phase's start on stderr when `--trace-phases` is set. The
+/// groom pass reads the last stamp from a leg it had to kill.
+struct PhaseClock {
+    on: bool,
+    started: std::time::Instant,
+}
+
+impl PhaseClock {
+    fn new(on: bool) -> Self {
+        Self {
+            on,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    fn enter(&self, name: &str) {
+        if self.on {
+            eprintln!(
+                "reconcile-phase: {name} +{}s",
+                self.started.elapsed().as_secs()
+            );
+        }
+    }
+}
+
 /// The sweep body, gate-free: one reconcile pass. Legs in _reconcile_once's
 /// order; every leg degrades to a warning, never aborts the sweep.
 fn once_at(args: &Args, graph_path: &Path) -> i32 {
+    let clock = PhaseClock::new(args.trace_phases);
+    clock.enter("graph-read");
     let mut entries = match read_rows(graph_path) {
         Ok(rows) => rows,
         Err(e) => {
@@ -346,6 +378,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
 
     // Open-PR binding heals: one bounded listing per repo BEFORE the scan
     // feeds the forward scan. Full and explicit-node runs only.
+    clock.enter("open-binding-heals");
     let listings = ListingCache::new();
     let mut open_bound: Vec<Value> = Vec::new();
     let mut open_advisories: Vec<String> = Vec::new();
@@ -381,6 +414,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
 
     // The scan scope: --node wins; --pr-number sweeps only what THIS PR
     // could touch; a bare run sweeps the graph.
+    clock.enter("merge-drift-scan");
     let scope = scan_scope(
         &entries,
         args.node.as_deref(),
@@ -391,11 +425,13 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         args.json_out,
         &mut stderr_log,
     );
-    let mut records = scan_merge_drift(&entries, scope.as_ref(), Some(&listings), query_seam);
+    let mut records =
+        scan_merge_drift_prefetched(&entries, scope.as_ref(), Some(&listings), query_seam);
 
     // Auto-discovery (full sweep): merge-closure claims on OTHER discovered
     // PRs bind too, capped and budgeted like the Python leg.
     if full_sweep {
+        clock.enter("auto-discover");
         let snapshot = records_closeable_snapshot(&records);
         auto_discover_leg(
             &mut entries,
@@ -412,10 +448,12 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         if !closure_bound.is_empty() {
             // Binds just landed (persisted, or in memory on a dry run): the
             // scan reruns on the healed rows.
-            records = scan_merge_drift(&entries, scope.as_ref(), Some(&listings), query_seam);
+            records =
+                scan_merge_drift_prefetched(&entries, scope.as_ref(), Some(&listings), query_seam);
         }
     }
 
+    clock.enter("partition-and-probe");
     let mut sweep = partition_and_probe(records, &entries, full_sweep, args.dry_run);
 
     if !full_sweep {
@@ -442,6 +480,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
     let merged_records = sweep.closeable.clone();
 
     // The promise gate + reopen guard partition the closeable set.
+    clock.enter("promise-gate");
     let (gated, mut promise_held, promise_warnings, reopen_expired) =
         promise_gate_leg(&sweep.closeable, &entries, args.json_out, &mut stderr_log);
     // The epic-children hold partitions the gated set: a merge bound to an
@@ -508,9 +547,11 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
 
     // Commit-message naming evidence for the cascade, gathered once for
     // the close and the dry-run preview alike (a read-only gh leg).
+    clock.enter("commit-claims");
     let commit_claims = gather_commit_claims(&sweep.closeable, &entries);
 
     // The close: ONE locked mutation, then the post-lock legs.
+    clock.enter("close");
     let close = if args.dry_run {
         None
     } else {
@@ -557,6 +598,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
     });
 
     // Full sweep only: stamp `reverted` on nodes a merged revert PR names.
+    clock.enter("revert");
     let reverted = revert_leg(
         &entries,
         graph_path,
@@ -567,12 +609,15 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
 
     // Canonical-sync catch-up: when the pr-watch daemon is dead the next
     // interactive session catches the canonical up. --dry-run skips.
+    clock.enter("sync-catchup");
     let sync_catchup = sync_catchup_leg(args.dry_run, args.json_out);
 
     // Claim GC: the unattended reaper reaches every path that fires
     // reconcile. --dry-run propagates as a would-archive count.
+    clock.enter("claim-reap");
     let claim_reap = claim_reap_leg(args.dry_run, args.json_out);
 
+    clock.enter("closed-unmerged");
     let closed_unmerged = super::closed_unmerged::closed_unmerged_leg(
         graph_path,
         &sweep.closed_unmerged,
@@ -599,10 +644,6 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         args.json_out,
     );
 
-    // Ledger session harvest: fill every execution row's ABSENT `sessions`
-    // from its graph node and mark the rest explicitly, before the report.
-    let ledger_harvest = harvest_leg(&post_entries, args.dry_run, args.json_out);
-
     // Persisted-vs-derived status drift, full sweep only (the `reclaimed`
     // roll the goldens pin).
     let reclaimed = if full_sweep {
@@ -619,6 +660,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         eprintln!("{line}");
     }
 
+    clock.enter("report");
     let supersession_unverified = close
         .as_ref()
         .map(|c| c.supersession_unverified.clone())
@@ -641,7 +683,6 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             reverted,
             sync_catchup,
             claim_reap,
-            ledger_harvest,
             epics_waiting,
             reclaimed,
             closed_unmerged,
@@ -831,7 +872,7 @@ fn scan_scope(
 fn checkout_root() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -984,6 +1025,8 @@ fn records_closeable_snapshot(records: &[MergeDriftRecord]) -> Vec<MergeDriftRec
     records.iter().filter(|r| r.closeable()).cloned().collect()
 }
 
+pub(crate) const AUTO_DISCOVER_BUDGET_S: u64 = 60;
+
 /// Auto-discovery (full sweep): every closeable record's PR other than the
 /// explicitly-scoped one gets its closure body read once; exact claims bind
 /// through the same all-or-nothing door. Capped at 20 PRs and a 60s budget.
@@ -1004,7 +1047,6 @@ fn auto_discover_leg(
     _stderr_log: &mut Vec<String>,
 ) {
     const MAX_AUTO_DISCOVER: usize = 20;
-    const AUTO_DISCOVER_BUDGET_S: u64 = 60;
     let mut discovered: Vec<&MergeDriftRecord> = Vec::new();
     let mut seen: BTreeSet<i64> = BTreeSet::new();
     for r in snapshot {
@@ -1539,7 +1581,7 @@ fn close_leg(
     if !any_work {
         return None;
     }
-    // Ledger rollup, precomputed outside the lock (ledger I/O must not
+    // Run-row rollup, precomputed outside the lock (store I/O must not
     // block other graph mutations). Reconcile is the MAINSTREAM close: a
     // session lands its PR open, `done` exits 5 awaiting merge, and
     // reconcile closes it at the merge - so without the rollup here,
@@ -1550,7 +1592,7 @@ fn close_leg(
             entries
                 .iter()
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(record.node_id.as_str()))
-                .map(|node| (record.node_id.clone(), rollup_from_ledger(node)))
+                .map(|node| (record.node_id.clone(), rollup_from_runs(node)))
         })
         .collect();
     let result: std::cell::RefCell<CloseResult> = std::cell::RefCell::new(CloseResult {
@@ -2088,7 +2130,7 @@ fn retro_pending_dir() -> Option<PathBuf> {
 }
 
 /// The post-lock leg per actually-closed record: plan stamp, retro
-/// sentinel, session-satisfied, human touch, ledger backstop, the
+/// sentinel, session-satisfied, human touch, the
 /// dead-bot escape, and merge-triggered auto-continue (still the Python
 /// advance until its port). Every step best-effort.
 fn post_close_leg(
@@ -2099,7 +2141,6 @@ fn post_close_leg(
 ) -> Vec<Value> {
     let mut closed_rows: Vec<Value> = Vec::new();
     let sentinel_root = retro_pending_root();
-    let ledger = ledger_path_for_leg();
     for record in &close.actually_closed {
         // The stamp twin is fire-and-forget (best-effort inside), so the
         // receipt reports whether a stamp RAN, not whether it landed.
@@ -2137,7 +2178,6 @@ fn post_close_leg(
         };
         emit_session_satisfied_for_record(record, "reconcile_detected_merge");
         emit_human_touch_for_record(record);
-        ledger_backstop_leg(record, post_entries, ledger.as_deref(), stderr_log);
         let bots = required_bots_for(record.cwd.as_deref());
         emit_gate_escape_for_record(record, &bots, None);
         closed_rows.push(json!({
@@ -2150,68 +2190,6 @@ fn post_close_leg(
         auto_continue(record, post_entries, stderr_log);
     }
     closed_rows
-}
-
-/// The ledger backstop (US3): the ledger's only writer is the origin's own
-/// finalize, so a killed/reaped origin leaks its row. Stamp a minimal row
-/// for the transcript-gone tail; the direct-finalize rung's full row
-/// supersedes it via the collapse rule. The graph node already carries the
-/// durable per-phase provenance (sessions[] with harness + session_id), so
-/// a created row never lands session-less. Best-effort: never aborts the
-/// close (AC1-ERR).
-fn ledger_backstop_leg(
-    record: &MergeDriftRecord,
-    post_entries: &[Value],
-    ledger: Option<&Path>,
-    stderr_log: &mut Vec<String>,
-) {
-    let Some(ledger) = ledger else { return };
-    let node = post_entries
-        .iter()
-        .find(|e| e.get("id").and_then(Value::as_str) == Some(record.node_id.as_str()));
-    let project = resolve_current_repo_slug(None).or_else(|| {
-        node.and_then(|n| n.get("project"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    let sessions: Vec<String> = node
-        .and_then(|n| n.get("sessions"))
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|s| s.get("session_id"))
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let params = json!({
-        "ledger_path": ledger.to_string_lossy(),
-        "node_id": record.node_id,
-        "pr_number": record.pr_number,
-        "pr_url": record.pr_url,
-        "project": project,
-        "merged_at": record.merged_at,
-        "plan_path": record.plan_path,
-        "node_sessions": sessions,
-    });
-    if let Err(e) = crate::ledger_axes::ledger_backstop_core(post_entries, &params) {
-        stderr_log.push(format!(
-            "warning: ledger upsert for {} (PR #{}) failed: {e}; node close unaffected",
-            record.node_id, record.pr_number
-        ));
-    }
-}
-
-/// The ledger path for the shelled legs: the global ledger the Python
-/// writer appends to, under the same lock. An undeclared test process
-/// answers None so no leg reads or writes the operator's real ledger.
-fn ledger_path_for_leg() -> Option<PathBuf> {
-    if cfg!(test) && !crate::paths::test_root_declared() {
-        return None;
-    }
-    let cwd = std::env::current_dir().ok()?;
-    Some(crate::paths_cli::ledger_json(&cwd))
 }
 
 /// Merge-triggered auto-continue for one closed node: still the Python
@@ -2288,7 +2266,6 @@ struct LegOutcomes {
     reverted: Vec<Value>,
     sync_catchup: Value,
     claim_reap: Value,
-    ledger_harvest: Value,
     epics_waiting: Vec<Value>,
     reclaimed: Vec<(String, String, String)>,
     closed_unmerged: Vec<Value>,
@@ -2439,7 +2416,7 @@ fn claim_reap_leg(dry_run: bool, json_out: bool) -> Value {
 /// The reconcile beat's share for the claim reap. The rest of the sweep
 /// runs under the same caller bound, so the reap takes a slice of it, and
 /// rows it leaves are `deferred` to the next beat.
-const CLAIM_REAP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const CLAIM_REAP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Parent epics of this run's closure claims that are still open, each
 /// naming its still-open sibling children exactly - else a PR that ships
@@ -2502,36 +2479,6 @@ fn epics_waiting_leg(
         out.push(json!({"epic": eid, "outstanding": outstanding}));
     }
     out
-}
-
-/// Ledger session harvest: fill every execution row's ABSENT `sessions`
-/// from its graph node and mark the rest explicitly, before the sweep
-/// reports. Reconcile auto-fires on SessionStart, so this lands before any
-/// reaping work can consult a row. The counts ride the JSON payload on
-/// --json (a stray stdout line breaks json.loads consumers) and a plain
-/// line on the human path.
-fn harvest_leg(post_entries: &[Value], dry_run: bool, json_out: bool) -> Value {
-    let nodes: serde_json::Map<String, Value> = post_entries
-        .iter()
-        .filter_map(|e| {
-            let id = e.get("id").and_then(Value::as_str)?;
-            Some((id.to_string(), e.clone()))
-        })
-        .collect();
-    let ledger = ledger_path_for_leg();
-    let (filled, marked) = match ledger.as_deref() {
-        Some(path) => {
-            crate::ledger_axes::harvest_sessions(path, &nodes, dry_run).unwrap_or_else(|e| {
-                eprintln!("warning: ledger harvest skipped: {e}");
-                (0, 0)
-            })
-        }
-        None => (0, 0),
-    };
-    if !json_out {
-        println!("ledger harvest: filled {filled}, marked {marked}");
-    }
-    json!({"filled": filled, "marked": marked})
 }
 
 /// The dry-run preview: the exact close + cascade + sweep simulated on a
@@ -2892,7 +2839,6 @@ fn report_leg(
             "reverted": outcomes.reverted,
             "sync_catchup": outcomes.sync_catchup,
             "claim_reap": outcomes.claim_reap,
-            "ledger_harvest": outcomes.ledger_harvest,
             "failures": sweep.failures.iter().map(|r| json!({
                 "node_id": r.node_id, "pr_number": r.pr_number,
                 "error": r.error, "kind": r.error_kind, "remedy": r.remedy,

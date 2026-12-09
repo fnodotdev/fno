@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::resolve;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,4 +72,25 @@ fn the_resolver_pins_the_read_and_scans_worktrees() {
         pulls_query(Some("../../x"), "341"),
         "repos/{owner}/{repo}/pulls/341"
     );
+}
+
+#[test]
+fn the_stashed_pulls_payload_serves_one_read_of_the_same_pr_and_repo() {
+    use super::{stash_pulls, take_stashed_pulls};
+    let pulls = serde_json::json!({"head": {"ref": "feature/x"}, "base": {"repo": {"full_name": "Org/Repo"}}});
+    stash_pulls(41, pulls.clone());
+    assert_eq!(take_stashed_pulls(41, "org/repo"), Some(pulls.clone()));
+    assert_eq!(
+        take_stashed_pulls(41, "org/repo"),
+        None,
+        "a stash serves once"
+    );
+    stash_pulls(41, pulls.clone());
+    assert_eq!(
+        take_stashed_pulls(42, "org/repo"),
+        None,
+        "another PR number"
+    );
+    stash_pulls(41, pulls);
+    assert_eq!(take_stashed_pulls(41, "other/repo"), None, "another repo");
 }

@@ -100,6 +100,8 @@ In the terminal view, other keys go to the focused pane as a terminal sends them
 | cmd-] / cmd-[ | Next pane / previous pane |
 | cmd-t | New tab |
 | cmd-w | Close pane |
+| cmd-option-right / cmd-option-down | Grow the focused pane |
+| cmd-option-left / cmd-option-up | Shrink the focused pane |
 | cmd-c | Copy the focused pane's selection |
 | cmd-v | Paste (bracketed when the pane asks for it) |
 | cmd-f | Find in the focused pane (terminal view), or in the chat (chat view) |
@@ -131,7 +133,7 @@ The flags still win: `--font`, `--font-size` and `--mode` override the config ro
 
 ## Mouse
 
-A click on a pane focuses it. A drag selects text, and the release copies it. The wheel scrolls the pane's history, and `[+N]` at the top right shows how many lines up the pane is. A click on a border or a gap does nothing.
+A click on a pane focuses it. A drag selects text, and the release copies it. The wheel scrolls the pane's history, and `[+N]` at the top right shows how many lines up the pane is. A press on the gap between two side-by-side or stacked panes grabs that split line. Drag it to resize both panes. Esc during the drag puts the split back where you grabbed it. Releasing keeps the new size for the session. A press on a gap where two split lines cross, or on a gap beside no pair of panes, does nothing.
 
 ## Measured performance
 

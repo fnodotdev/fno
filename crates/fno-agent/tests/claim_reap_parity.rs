@@ -24,6 +24,8 @@
 //! the sleeper: an unreaped zombie still answers kill(pid, 0) and would
 //! read as alive.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::path::{Path, PathBuf};
 use std::process::Command;

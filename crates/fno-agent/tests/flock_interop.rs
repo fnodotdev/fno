@@ -12,6 +12,8 @@
 //! Skips cleanly (does not fail) when `python3` is unavailable, so a Rust-only
 //! dev machine still passes; CI for this Python-first project always has python3.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

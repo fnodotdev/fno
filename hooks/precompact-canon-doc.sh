@@ -338,6 +338,18 @@ _session_block_raw() {
   ' "$DOC_PATH" 2>/dev/null
 }
 
+_section_preamble() {
+  # $1 = heading label substring. The text a reader wrote between the
+  # "## <label>" heading and its opening marker, trailing blank lines trimmed.
+  # The assembly re-emits the heading and markers itself, so without this the
+  # text there was deleted on the next refresh with no warning.
+  awk -v label="$1" '
+    /^## / { heading = $0; pre = ""; next }
+    /<!-- fno:session -->/ { if (index(heading, label) > 0) { printf "%s", pre; exit } ; heading = ""; next }
+    heading != "" && index(heading, label) > 0 { pre = pre $0 "\n" }
+  ' "$DOC_PATH" 2>/dev/null
+}
+
 _session_block() {
   # $1 = heading label substring, $2 = default instruction text. Matched by
   # the "## <label>" heading immediately above each marker, not by ordinal
@@ -366,15 +378,16 @@ _unowned_session_blocks() {
       -v k3="Gaps and open thinking" -v k4="Workarounds in force" '
     /^# Canon doc: / { started = 1; heading = ""; next }
     !started { next }
-    /^## / { heading = $0; next }
+    /^## / { heading = $0; pre = ""; next }
     {
+      if (!keep && heading != "" && index($0, "<!-- fno:session -->") == 0) { pre = pre $0 "\n" }
       if (index($0, "<!-- fno:session -->") > 0) {
         known = index(heading, k1) > 0 || index(heading, k2) > 0 \
              || index(heading, k3) > 0 || index(heading, k4) > 0
         keep = !known
         bhead = heading
-        if (keep && heading != "") buf = buf heading "\n"
-        heading = ""
+        if (keep && heading != "") buf = buf heading "\n" pre
+        heading = ""; pre = ""
       }
       if (keep) {
         buf = buf $0 "\n"
@@ -404,8 +417,17 @@ DEFAULT_WORKAROUNDS="_Workarounds in force only this team is running. Nothing ex
 # reading inside that block would see an empty file and always default.
 SB1="$(_session_block "Merge order and why" "$DEFAULT_MERGE")"
 SB2="$(_session_block "Open decisions awaiting the operator" "$DEFAULT_DECISIONS")"
+PB1="" PB2="" PB3="" PB4=""
+if [[ -f "$DOC_PATH" ]]; then
+  PB1="$(_section_preamble "Merge order and why")"
+  PB2="$(_section_preamble "Open decisions awaiting the operator")"
+fi
 SB3="" SB4=""
 if [[ "$IS_TEAMED" == "1" ]]; then
+  if [[ -f "$DOC_PATH" ]]; then
+    PB3="$(_section_preamble "Gaps and open thinking")"
+    PB4="$(_section_preamble "Workarounds in force")"
+  fi
   SB3="$(_session_block "Gaps and open thinking" "$DEFAULT_GAPS")"
   SB4="$(_session_block "Workarounds in force" "$DEFAULT_WORKAROUNDS")"
 fi
@@ -533,22 +555,26 @@ if [[ -n "$_TMP_OUT" ]]; then
   echo "<!-- /fno:auto -->"
   echo ""
   echo "## Merge order and why (session)"
+  [[ -n "$PB1" ]] && printf '%s\n' "$PB1"
   echo "<!-- fno:session -->"
   printf '%s\n' "$SB1"
   echo "<!-- /fno:session -->"
   echo ""
   echo "## Open decisions awaiting the operator (session)"
+  [[ -n "$PB2" ]] && printf '%s\n' "$PB2"
   echo "<!-- fno:session -->"
   printf '%s\n' "$SB2"
   echo "<!-- /fno:session -->"
   echo ""
   if [[ "$IS_TEAMED" == "1" ]]; then
     echo "## Gaps and open thinking (session)"
+    [[ -n "$PB3" ]] && printf '%s\n' "$PB3"
     echo "<!-- fno:session -->"
     printf '%s\n' "$SB3"
     echo "<!-- /fno:session -->"
     echo ""
     echo "## Workarounds in force (session)"
+    [[ -n "$PB4" ]] && printf '%s\n' "$PB4"
     echo "<!-- fno:session -->"
     printf '%s\n' "$SB4"
     echo "<!-- /fno:session -->"

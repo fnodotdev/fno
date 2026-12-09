@@ -1617,6 +1617,10 @@ fn defer_batch(ids_raw: &[String], reason: &str, kind: Option<&str>, command: &s
             eprintln!("Error: feature(s) not found: {id}");
             return 1;
         }
+        if let Some(message) = super::patch::resolved_reason_refusal(id, reason, kind) {
+            eprintln!("Error: {message}");
+            return 1;
+        }
         let dependents: Vec<String> = rows
             .iter()
             .filter(|e| {

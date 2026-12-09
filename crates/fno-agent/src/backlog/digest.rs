@@ -1,8 +1,9 @@
 //! `fno-agent digest` — the "while you were gone" fold.
 //!
 //! A pure read-time fold: given a session and a `--since` timestamp, summarize
-//! what happened by reading events.jsonl (gate/loop signal) and ledger.json
-//! (cost + PR). NO new storage — every fact already persists for other reasons.
+//! what happened by reading events.jsonl (gate/loop signal) and the event
+//! store's run rows (cost + PR). NO new storage — every fact already persists
+//! for other reasons.
 //!
 //! Two event envelopes coexist in the same file and both are read:
 //!   - Branch A (Python target/hooks): nested `{"type","source","data":{...}}`.
@@ -14,7 +15,7 @@
 //!
 //! Commit count is derived from HEAD-sha transitions in the `loop_check`
 //! fingerprint (`HEAD|pr_state|ci|review_ts`), since events never carry a
-//! commit event directly. PR url/number and cost come from the ledger, not
+//! commit event directly. PR url/number and cost come from the run rows, not
 //! events. Blocked episodes come from `loop_check` `decision:"block"`; "who
 //! answered" is not stamped anywhere (see SUMMARY follow-up), so resolution is
 //! reported as resolved-or-not (a later non-block decision for the session),
@@ -110,12 +111,12 @@ impl Since<'_> {
     }
 }
 
-/// Parse an RFC3339-ish timestamp to epoch seconds, tolerating the ledger's
+/// Parse an RFC3339-ish timestamp to epoch seconds, tolerating the run rows'
 /// non-strict forms. `rfc3339_like_to_secs` requires exactly `...SSZ` (20 bytes,
-/// trailing Z), but ledger `completed`/`timestamp` are Python
+/// trailing Z), but run-row `completed`/`timestamp` are Python
 /// `datetime.now().isoformat()` (`2026-07-02T17:11:14.397919`, no Z, fractional
 /// seconds). Truncating to the second and appending `Z` reuses the same strict
-/// parser, so the `--since-epoch` bound actually filters ledger rows instead of
+/// parser, so the `--since-epoch` bound actually filters run rows instead of
 /// letting every row through as unparseable.
 fn to_epoch_lenient(ts: &str) -> Option<u64> {
     crate::state::rfc3339_like_to_secs(ts).or_else(|| {
@@ -133,24 +134,19 @@ fn event_session_in(v: &Value, set: &HashSet<&str>) -> bool {
 }
 
 /// The pure fold. `events_raw` is the newline-joined concatenation of every
-/// events.jsonl source; `ledger_raw` is ledger.json content. Both are tolerant:
-/// a bad event line bumps `skipped_lines`; an unparseable ledger yields cost 0.
-pub fn fold(events_raw: &str, ledger_raw: &str, selector: &str, since: &str) -> DigestSummary {
-    fold_since(events_raw, ledger_raw, selector, Since::Str(since))
+/// events.jsonl source; `runs` are the event store's run rows. A bad event
+/// line bumps `skipped_lines`; no run rows yields cost 0.
+pub fn fold(events_raw: &str, runs: &[Value], selector: &str, since: &str) -> DigestSummary {
+    fold_since(events_raw, runs, selector, Since::Str(since))
 }
 
-fn fold_since(
-    events_raw: &str,
-    ledger_raw: &str,
-    selector: &str,
-    since: Since<'_>,
-) -> DigestSummary {
-    // Resolve the ledger FIRST: the selector may be a real fno session id, or a
-    // node id / title / worktree basename (what the mux client hands us from the
-    // focused pane's cwd). The ledger maps any of those to the concrete session
-    // id(s), which is how the event fold below finds the loop_check lines.
-    let ledger = resolve_from_ledger(ledger_raw, selector, since);
-    let mut session_ids: HashSet<&str> = ledger.session_ids.iter().map(String::as_str).collect();
+fn fold_since(events_raw: &str, runs: &[Value], selector: &str, since: Since<'_>) -> DigestSummary {
+    // Resolve the run rows FIRST: the selector may be a real fno session id, or
+    // a node id / title / worktree basename (what the mux client hands us from
+    // the focused pane's cwd). The run rows map any of those to the concrete
+    // session id(s), which is how the event fold below finds the loop_check lines.
+    let run_fold = resolve_from_runs(runs, selector, since);
+    let mut session_ids: HashSet<&str> = run_fold.session_ids.iter().map(String::as_str).collect();
     session_ids.insert(selector);
 
     let mut skipped_lines = 0usize;
@@ -265,15 +261,15 @@ fn fold_since(
         session: selector.to_string(),
         since: since.label(),
         commits,
-        pr_number: ledger.pr_number,
-        pr_url: ledger.pr_url,
+        pr_number: run_fold.pr_number,
+        pr_url: run_fold.pr_url,
         pr_state,
         ci,
         reviewed,
         blocked_episodes,
         last_block_reason,
         resolved,
-        cost_usd: ledger.cost_usd,
+        cost_usd: run_fold.cost_usd,
         state,
         skipped_lines,
         lines: Vec::new(),
@@ -282,9 +278,9 @@ fn fold_since(
     summary
 }
 
-/// What the ledger resolves for a selector.
+/// What the run rows resolve for a selector.
 #[derive(Default)]
-struct LedgerFold {
+struct RunFold {
     /// Concrete fno session ids discovered from matched entries (used to find
     /// the matching events).
     session_ids: HashSet<String>,
@@ -299,12 +295,12 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Does this ledger entry match `selector`? An entry matches by scalar
+/// Does this run row match `selector`? An entry matches by scalar
 /// `session_id`, membership in its `sessions[]` array (execution rows carry both
 /// a provider UUID and the fno session id there), `graph_node_id`, `title`, or
 /// the basename of `worktree` / `root_path` (so a node id like `x-aaaa`, which
 /// is also the worktree directory name, resolves).
-fn ledger_entry_matches(entry: &Value, selector: &str) -> bool {
+fn run_row_matches(entry: &Value, selector: &str) -> bool {
     if entry.get("session_id").and_then(|s| s.as_str()) == Some(selector) {
         return true;
     }
@@ -332,30 +328,17 @@ fn ledger_entry_matches(entry: &Value, selector: &str) -> bool {
     false
 }
 
-/// Resolve session ids + sum `cost_usd` + pull the latest PR ref from ledger
-/// entries matching `selector`, restricted to `ts >= since`. Tolerant: an
-/// unparseable ledger yields an empty fold.
-fn resolve_from_ledger(ledger_raw: &str, selector: &str, since: Since<'_>) -> LedgerFold {
-    let mut out = LedgerFold::default();
-    let Ok(root) = serde_json::from_str::<Value>(ledger_raw) else {
-        return out;
-    };
-    // Tolerate both {"entries":[...]} and a bare [...].
-    let Some(entries) = root
-        .get("entries")
-        .and_then(|e| e.as_array())
-        .or_else(|| root.as_array())
-    else {
-        return out;
-    };
-
-    for entry in entries {
-        if !ledger_entry_matches(entry, selector) {
+/// Resolve session ids + sum `cost_usd` + pull the latest PR ref from run
+/// rows matching `selector`, restricted to `ts >= since`.
+fn resolve_from_runs(runs: &[Value], selector: &str, since: Since<'_>) -> RunFold {
+    let mut out = RunFold::default();
+    for entry in runs {
+        if !run_row_matches(entry, selector) {
             continue;
         }
         // Collect the concrete session id(s) even from a pre-`since` entry, so
         // the event fold can still find in-window events for a node resolved via
-        // an older ledger row.
+        // an older run row.
         if let Some(sid) = entry.get("session_id").and_then(|s| s.as_str()) {
             out.session_ids.insert(sid.to_string());
         }
@@ -435,10 +418,11 @@ fn render_lines(s: &DigestSummary) -> Vec<String> {
     lines
 }
 
-/// Default event/ledger source paths. The Python target/hook events + ledger
-/// live in `~/.fno/` (the PARENT of the agents home `~/.fno/agents`); project
-/// events additionally in `<cwd>/.fno/events.jsonl`.
-fn default_sources(home: &AgentsHome) -> (Vec<PathBuf>, PathBuf) {
+/// Default event source paths. The target/hook events and the run rows live
+/// in `~/.fno/` (the PARENT of the agents home `~/.fno/agents`); project
+/// events additionally in `<cwd>/.fno/events.jsonl`. The global journal is
+/// last: its store holds the run rows.
+fn default_sources(home: &AgentsHome) -> Vec<PathBuf> {
     let fno_dir = home
         .root()
         .parent()
@@ -446,8 +430,7 @@ fn default_sources(home: &AgentsHome) -> (Vec<PathBuf>, PathBuf) {
         .unwrap_or_else(|| PathBuf::from(".fno"));
     let global_events = fno_dir.join("events.jsonl");
     let project_events = PathBuf::from(".fno").join("events.jsonl");
-    let ledger = crate::state_layout::place(&fno_dir, "ledger.json");
-    (vec![project_events, global_events], ledger)
+    vec![project_events, global_events]
 }
 
 struct DigestArgs {
@@ -458,7 +441,6 @@ struct DigestArgs {
     since_epoch: Option<u64>,
     json: bool,
     events_override: Vec<PathBuf>,
-    ledger_override: Option<PathBuf>,
 }
 
 fn parse_args(rest: &[String]) -> Result<DigestArgs, String> {
@@ -467,7 +449,6 @@ fn parse_args(rest: &[String]) -> Result<DigestArgs, String> {
     let mut since_epoch: Option<u64> = None;
     let mut json = false;
     let mut events_override: Vec<PathBuf> = Vec::new();
-    let mut ledger_override: Option<PathBuf> = None;
 
     let mut it = expand_eq(rest).into_iter();
     while let Some(a) = it.next() {
@@ -482,12 +463,10 @@ fn parse_args(rest: &[String]) -> Result<DigestArgs, String> {
                 )
             }
             "--json" | "-J" => json = true,
-            // Hidden test hooks: point the fold at fixture files.
+            // Hidden test hook: point the fold at fixture journals; the last
+            // one's store supplies the run rows.
             "--events" => {
                 events_override.push(PathBuf::from(it.next().ok_or("--events needs a path")?))
-            }
-            "--ledger" => {
-                ledger_override = Some(PathBuf::from(it.next().ok_or("--ledger needs a path")?))
             }
             other => return Err(format!("unknown digest flag: {other}")),
         }
@@ -502,7 +481,6 @@ fn parse_args(rest: &[String]) -> Result<DigestArgs, String> {
         since_epoch,
         json,
         events_override,
-        ledger_override,
     })
 }
 
@@ -533,13 +511,11 @@ pub async fn run_digest(rest: &[String], home: &AgentsHome) -> i32 {
         }
     };
 
-    let (default_events, default_ledger) = default_sources(home);
     let event_paths = if args.events_override.is_empty() {
-        default_events
+        default_sources(home)
     } else {
         args.events_override
     };
-    let ledger_path = args.ledger_override.unwrap_or(default_ledger);
 
     let mut events_raw = String::new();
     for p in &event_paths {
@@ -552,13 +528,16 @@ pub async fn run_digest(rest: &[String], home: &AgentsHome) -> i32 {
             }
         }
     }
-    let ledger_raw = std::fs::read_to_string(&ledger_path).unwrap_or_default();
+    let runs = event_paths
+        .last()
+        .map(|journal| crate::loopcheck::run_rows(journal))
+        .unwrap_or_default();
 
     let since = match args.since_epoch {
         Some(e) => Since::Epoch(e),
         None => Since::Str(&args.since),
     };
-    let summary = fold_since(&events_raw, &ledger_raw, &args.session, since);
+    let summary = fold_since(&events_raw, &runs, &args.session, since);
 
     if args.json {
         println!(
