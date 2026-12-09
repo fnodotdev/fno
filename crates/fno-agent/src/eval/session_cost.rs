@@ -1159,7 +1159,6 @@ pub(crate) fn cost_json_quiet(transcript_uuid: &str) -> Option<Value> {
 /// `fno-agent context-run --session-cost [args]`. Flag names, modes, and
 /// exit codes match the argparse CLI the Python leg answered; the JSON
 /// contract (`--json`) is the byte-level one the doctor check reads.
-
 pub fn run_session_cost(args: &[String]) -> i32 {
     let mut branches_mode = false;
     let mut by_provider = false;
