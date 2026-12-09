@@ -1196,12 +1196,18 @@ fn phase_heal(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     Ok(())
 }
 
+/// Consecutive zero-completion cuts of one root before the cut reads as a
+/// wedge. Each cut leads the root on the next tick, so a root that only needs
+/// a longer slice finishes within a few ticks.
+const STRANDED_WEDGE_CUTS: u32 = 3;
+
 /// A cut after a completed root is the designed progressive slice (the
-/// rotate starts the next run one root later), so the row explains itself
-/// instead of reading starved. Zero completed roots is a wedge and keeps
-/// the starved cut row.
-fn stranded_cut_token(completed_roots: usize) -> Option<&'static str> {
-    (completed_roots > 0).then_some("progressing")
+/// carry starts the next run with the cut root). A cut that completed
+/// nothing reads the same way until the same root has been cut
+/// `STRANDED_WEDGE_CUTS` ticks running; then it is a wedge and keeps the
+/// starved cut row.
+fn stranded_cut_token(completed_roots: usize, cut_streak: u32) -> Option<&'static str> {
+    (completed_roots > 0 || cut_streak < STRANDED_WEDGE_CUTS).then_some("progressing")
 }
 
 /// The stranded leg's carry: roots sort oldest sweep first (never swept = 0),
@@ -1265,7 +1271,12 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
                 payload
             }
             Err(DoorError::Cut) => {
-                if let Some(token) = stranded_cut_token(completed) {
+                let streak = if completed == 0 {
+                    state::bump_stranded_cut_streak(root)
+                } else {
+                    0
+                };
+                if let Some(token) = stranded_cut_token(completed, streak) {
                     // Name what landed and that the rotate resumes, so the
                     // status verdict stays healthy on routine slicing.
                     t.live.emitter.row(
