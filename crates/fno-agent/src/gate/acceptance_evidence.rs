@@ -1246,7 +1246,11 @@ pub(crate) fn decide_probe_run(args: &[String]) -> (i32, String) {
         None => (false, &[][..]),
     };
 
-    let work_dir = std::path::Path::new(cwd.as_deref().unwrap_or("."));
+    // A close list runs after the merge, when a canonical checkout may sit
+    // behind origin; its probe root reads the merged tree instead.
+    let given_dir = std::path::Path::new(cwd.as_deref().unwrap_or("."));
+    let probe_root = (key == "close_probes").then(|| crate::gate::probe_root::resolve(given_dir));
+    let work_dir = probe_root.as_ref().map_or(given_dir, |r| r.path());
     let mut results: Vec<Value> = Vec::new();
     let mut outcomes: Vec<(String, String)> = Vec::new();
     let mut failed_reason: Option<String> = None;
