@@ -10,48 +10,6 @@ use std::path::{Path, PathBuf};
 /// branch is the ONE exception: it joins `claims` directly.
 pub(crate) const CLAIMS_DIRNAME: &str = ".fno/claims";
 
-/// Claim prefixes whose identifier is globally unique (mirrors
-/// `io._GLOBAL_ID_PREFIXES`): these coordinate across worktrees/repos via the
-/// global root, never a cwd-local dir.
-///
-/// `flight:` is here because the fan-out it latches is machine-wide: the seven
-/// concurrent `agents truth` children that motivated it came from five parents
-/// in different worktrees. A cwd-local root would give each of them its own
-/// lock and dedupe nothing.
-const GLOBAL_ID_PREFIXES: &[&str] = &[
-    "node",
-    "dispatch",
-    "reconcile",
-    "session",
-    "groom",
-    "update",
-    "config-optout",
-    "flight",
-    "gate",
-    // `main-red:<owner/repo>`, the `fno agent claim main-red` repair claim:
-    // one repo has one red main at a time, and the leads and fixers that see
-    // it run in different worktrees, so the claim must route to the global
-    // root like every other cross-worktree key. The key embeds the slug, so
-    // two repos never share a claim.
-    "main-red",
-    // `worker:<name>`, the spawn gate's provider-lane reservation: the gate
-    // mints it under global_claims_root() (gate_claims_root), so a root-less
-    // reader resolves the same file the gate wrote.
-    "worker",
-    // `test:suite` (test_run.rs): a caller with no explicit `--claims-root`
-    // and no FNO_CLAIMS_ROOT/HOME in its environment must not hard-fail the
-    // claim lookup - it degrades to the machine-wide root like every other
-    // global key, never to a refusal that no root can be found.
-    "test",
-    // `gh-budget:fleet[:<login>]`, the GitHub request budget's shared
-    // refusal hold: GitHub limits the user, not the machine, so one host's
-    // backoff must read from the same store every other host on that login
-    // admits against.
-    "gh-budget",
-    // `build:cargo` (test_run.rs build-admit): one cargo build per machine.
-    "build",
-];
-
 /// The global claims ROOT: `$FNO_CLAIMS_ROOT`, else `$HOME`. A set-but-EMPTY
 /// env value is UNSET (falls to `$HOME`) — Python's `os.environ.get` returns
 /// the empty string, which is falsy there; resolving it here as a real path
@@ -84,16 +42,31 @@ pub fn global_claims_dir() -> Option<PathBuf> {
     global_claims_root().map(|root| root.join(CLAIMS_DIRNAME))
 }
 
-/// Resolve the claims ROOT for `key` by prefix (mirrors `io.claims_root_for`):
-/// `<prefix>:<id>` with a global-id prefix routes to the global root; a
-/// colon-less key or unrecognized prefix returns `None` and `claims_dir`
-/// falls back to the repo's space (the ported half of Python's
-/// `claims_dir(None)` default).
-pub fn claims_root_for(key: &str) -> Option<PathBuf> {
-    match key.split_once(':') {
-        Some((prefix, _)) if GLOBAL_ID_PREFIXES.contains(&prefix) => global_claims_root(),
-        _ => None,
-    }
+/// The claims ROOT for `key`: the global root for every key. Claims live in
+/// one store, so a read from any space sees every holder. A key that names a
+/// repo-local resource carries the repo in the key itself ([`scoped_key`]), not
+/// in the store it lives in. `None` only when neither `$FNO_CLAIMS_ROOT` nor
+/// `$HOME` resolves, and `claims_dir` then falls back to the repo's space.
+pub fn claims_root_for(_key: &str) -> Option<PathBuf> {
+    global_claims_root()
+}
+
+/// `<prefix><space slug>:<rest>`: a claim key for a resource that is local to
+/// one repo (`merge-slot:main` exists in every repo), spelled with `cwd`'s
+/// space so two repos never share it. Every worktree of one repo mints the
+/// same key.
+pub(crate) fn scoped_key_in(prefix: &str, rest: &str, cwd: &Path) -> String {
+    format!(
+        "{prefix}{}:{rest}",
+        crate::paths::space_slug(&crate::paths::space_root_for(cwd))
+    )
+}
+
+/// [`scoped_key_in`] for the process cwd, the same directory `claims_dir`
+/// resolved a repo-local key from before claims shared one store.
+pub(crate) fn scoped_key(prefix: &str, rest: &str) -> String {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    scoped_key_in(prefix, rest, &cwd)
 }
 
 pub(crate) fn claims_dir(key: &str, root: Option<&Path>) -> Result<PathBuf, String> {
@@ -111,18 +84,16 @@ pub(crate) fn claims_dir(key: &str, root: Option<&Path>) -> Result<PathBuf, Stri
 }
 
 /// Testable core of [`claims_dir`]: cwd, the override env, and the spaces
-/// root are explicit. A repo-local key (no global-id prefix, no explicit
-/// root) resolves to the default store: the
-/// `$FNO_CLAIMS_ROOT` override first (set-and-nonempty only; the
-/// empty-is-unset rule), else the repo's space. The resume-attach
-/// single-writer lock rides this: the live and parked Rust resume arms must
-/// mint the same lockfile or the guard guards nothing.
+/// root are explicit. An explicit root wins. Every other key resolves to the
+/// one global store ([`claims_root_for`]); only a machine with neither
+/// `$FNO_CLAIMS_ROOT` nor `$HOME` falls through to the override, then to the
+/// repo's space. The resume-attach single-writer lock rides this: the live
+/// and parked Rust resume arms must mint the same lockfile or the guard
+/// guards nothing.
 ///
-/// `cwd` is a PROVIDER, not a path, and only the space branch calls it. An
-/// explicit root and a machine-wide key such as `session:<uuid>` resolved
-/// from the root or `$HOME` alone before this fallback existed, and must
-/// keep doing so: a process sitting in a deleted directory would otherwise
-/// lose every global claim to an unreadable cwd it never needed.
+/// `cwd` is a PROVIDER, not a path, and only the space branch calls it: a
+/// process sitting in a deleted directory must not lose a claim to an
+/// unreadable cwd it never needed.
 pub(crate) fn claims_dir_in(
     key: &str,
     root: Option<&Path>,

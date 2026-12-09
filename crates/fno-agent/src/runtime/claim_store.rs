@@ -239,7 +239,116 @@ pub(crate) fn open_directory(dir: &Path) -> Result<Connection, String> {
         }
     }
     import_lockfiles(&mut connection, dir)?;
+    // A failed move leaves its marker unset, so the next open retries it; it
+    // never refuses a claim operation.
+    if let Err(error) = import_space_claims(&connection, dir) {
+        eprintln!("claims: space store import deferred: {error}");
+    }
     Ok(connection)
+}
+
+/// Claims once lived in one graph.db per repo space beside the global store,
+/// so a read from one space missed the holders in another. Move every space
+/// row into the global store, once. A `merge-slot:` key takes its space slug
+/// on the way, as every writer now spells it. A
+/// `spawn-name:` row is a launch-window reservation whose holder exited with
+/// its client, so it is dropped (the source keeps it in `claim_history`).
+fn import_space_claims(connection: &Connection, dir: &Path) -> Result<(), String> {
+    let marked: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM claim_meta WHERE key = 'space_claims_v1')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if marked {
+        return Ok(());
+    }
+    // Only the machine's own global store takes space rows. A store under an
+    // explicit root (a test, a relocated claims root) has no spaces to fold.
+    let global = claims::global_claims_root_from(
+        std::env::var_os("FNO_CLAIMS_ROOT"),
+        std::env::var_os("HOME"),
+    )
+    .map(|root| root.join(crate::claims_root::CLAIMS_DIRNAME));
+    let Some(spaces) = crate::paths::spaces_root_opt() else {
+        return Ok(());
+    };
+    if global.as_deref() != Some(dir) {
+        return Ok(());
+    }
+    let own = database_path_from_directory(dir)?;
+    let mut failed = Vec::new();
+    for entry in std::fs::read_dir(&spaces).map_err(|e| format!("{}: {e}", spaces.display()))? {
+        let Ok(entry) = entry else { continue };
+        let store = entry.path().join("db").join("graph.db");
+        if store == own || !store.is_file() {
+            continue;
+        }
+        let slug = entry.file_name().to_string_lossy().into_owned();
+        if let Err(error) = move_space_claims(connection, &slug, &store) {
+            failed.push(format!("{}: {error}", store.display()));
+        }
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO claim_meta (key, value) VALUES ('space_claims_v1', '1')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn move_space_claims(connection: &Connection, slug: &str, store: &Path) -> Result<(), String> {
+    let has_claims: bool = {
+        let source = Connection::open_with_flags(
+            store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| e.to_string())?;
+        source
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'claims')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?
+    };
+    if !has_claims {
+        return Ok(());
+    }
+    connection
+        .execute(
+            "ATTACH DATABASE ?1 AS space_src",
+            params![store.to_string_lossy()],
+        )
+        .map_err(|e| e.to_string())?;
+    let moved = (|| -> Result<(), String> {
+        let copy = format!(
+            "INSERT OR IGNORE INTO main.claims ({COLUMNS})
+             SELECT CASE
+                      WHEN key LIKE 'merge-slot:%' THEN 'merge-slot:' || ?1 || ':' || substr(key, 12)
+                      ELSE key END,
+                    holder, schema_version, acquired_at, expires_at, pid, pid_unavailable,
+                    host, machine_id, reason, harness, session_id, pid_provenance, metadata
+             FROM space_src.claims WHERE key NOT LIKE 'spawn-name:%'"
+        );
+        connection
+            .execute(&copy, params![slug])
+            .map_err(|e| e.to_string())?;
+        connection
+            .execute("DELETE FROM space_src.claims", [])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    let detached = connection
+        .execute("DETACH DATABASE space_src", [])
+        .map_err(|e| e.to_string());
+    moved?;
+    detached.map(|_| ())
 }
 
 /// Stores whose claim DDL this process has already ensured, keyed by the
