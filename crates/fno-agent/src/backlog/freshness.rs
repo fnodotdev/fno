@@ -591,11 +591,7 @@ fn line_of(v: &Value, head: &str) -> String {
 /// also sit in the node's title or details, with at least three shared. The
 /// read is advisory: it names where to look first, never a verdict.
 pub(crate) fn main_matches(repo: &Path, row: &Value, k: usize) -> Vec<Value> {
-    let Some(since) = row
-        .get("created_at")
-        .and_then(Value::as_str)
-        .and_then(parse_ts)
-    else {
+    let Some(since) = super::workflows::text_at(row, "created_at").and_then(parse_ts) else {
         return Vec::new();
     };
     let node_id = RowFacts::id_of(row).unwrap_or_default().to_string();

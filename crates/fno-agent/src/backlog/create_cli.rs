@@ -2962,6 +2962,14 @@ fn emit_prior_work(idea: &IdeaArgs) {
     }
 }
 
+/// The fields the duplicate refusal prints for one match.
+#[derive(serde::Deserialize, Default)]
+struct DupRow {
+    status: Option<String>,
+    title: Option<String>,
+    completed_at: Option<String>,
+}
+
 /// The pre-mint duplicate check. A filing that scores at the refusal floor
 /// against a live node, or one done in the last 30 days, mints nothing: the
 /// refusal names the match and the two doors out. `--peer <id>` files the
@@ -2998,19 +3006,19 @@ fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Re
         found.len()
     )];
     for (cid, score, _reason) in &found {
-        let cand = entries
+        let cand: DupRow = entries
             .iter()
-            .find(|e| e.get("id").and_then(Value::as_str) == Some(cid.as_str()));
-        let status = if cand.is_some_and(|c| c.get("completed_at").is_some_and(|v| !v.is_null())) {
+            .find(|e| super::workflows::text_at(e, "id") == Some(cid.as_str()))
+            .and_then(|e| serde_json::from_value(e.clone()).ok())
+            .unwrap_or_default();
+        let status = if cand.completed_at.is_some() {
             "done"
         } else {
-            cand.and_then(|c| c.get("status"))
-                .and_then(Value::as_str)
-                .unwrap_or("?")
+            cand.status.as_deref().unwrap_or("?")
         };
         let title: String = cand
-            .and_then(|c| c.get("title"))
-            .and_then(Value::as_str)
+            .title
+            .as_deref()
             .unwrap_or("")
             .trim()
             .chars()

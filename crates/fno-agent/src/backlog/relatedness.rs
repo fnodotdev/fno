@@ -289,9 +289,7 @@ pub fn duplicate_candidates(
     let pool: Vec<Value> = entries
         .iter()
         .filter(|e| {
-            let done_at = e
-                .get("completed_at")
-                .and_then(Value::as_str)
+            let done_at = super::workflows::text_at(e, "completed_at")
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp());
             done_at.is_none_or(|t| now_s - t <= DONE_ANSWER_WINDOW_S)

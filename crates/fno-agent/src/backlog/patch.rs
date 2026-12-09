@@ -728,11 +728,8 @@ fn stamp_deferred(
             "refused: {id} deferred_reason cannot be blank. Supply it with: --set deferred_reason=<why>"
         )));
     }
-    let kind_now = entry.get("deferred_kind").and_then(Value::as_str);
-    let reason_now = entry
-        .get("deferred_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let kind_now = super::workflows::text_at(entry, "deferred_kind");
+    let reason_now = super::workflows::text_at(entry, "deferred_reason").unwrap_or("");
     if let Some(message) = resolved_reason_refusal(id, reason_now, kind_now) {
         return Err(PatchRefusal::refused(message));
     }
