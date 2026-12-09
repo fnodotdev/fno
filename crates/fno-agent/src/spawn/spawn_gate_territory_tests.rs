@@ -148,5 +148,8 @@ fn territory_cap_override_binds_at_the_spawn_gate() {
     let err = check_territory_cap(dir.path(), &reg, "x-2", 4).unwrap_err();
     let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
     assert_eq!(parsed["reason"], serde_json::json!("territory_cap"));
-    assert_eq!(parsed["max_live_per_territory"], 1);
+    assert_eq!(
+        parsed.get("max_live_per_territory"),
+        Some(&serde_json::json!(1))
+    );
 }
