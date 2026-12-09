@@ -387,6 +387,32 @@ fn wait_lock_path(
     dir.join("pr-wait").join(format!("{key}.lock"))
 }
 
+/// The live wait that already holds the lock, as the receipt names it.
+#[derive(Debug)]
+struct WaitHeld {
+    pr: u64,
+    until: String,
+    pid: String,
+}
+
+impl std::fmt::Display for WaitHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pid = if self.pid.is_empty() {
+            "unknown"
+        } else {
+            &self.pid
+        };
+        writeln!(
+            f,
+            "fno do pr wait: this session already runs a wait on PR {} --until {} \
+             (pid {pid}). Nothing starts a second one. End the turn on the first wait's \
+             <watching> tag; it wakes this session when it exits. A different --until \
+             mode is allowed.",
+            self.pr, self.until
+        )
+    }
+}
+
 /// Take the one-wait-per-shape lock, or name the wait that holds it. `Ok(None)`
 /// is the no-guard answer: no session id or no lock dir means nothing to key
 /// on, and a wait never fails for want of a guard.
@@ -396,7 +422,7 @@ fn single_wait_guard(
     slug: &str,
     pr: u64,
     until: &str,
-) -> Result<Option<crate::gh_budget::FileLock>, String> {
+) -> Result<Option<crate::gh_budget::FileLock>, WaitHeld> {
     let (Some(dir), Some(session)) = (dir, session) else {
         return Ok(None);
     };
@@ -406,17 +432,14 @@ fn single_wait_guard(
         // An unwritable lock dir is no reason to refuse the wait: only the
         // "locked elsewhere" error from `FileLock` means a live holder.
         Err(err) if !err.contains("locked elsewhere") => Ok(None),
-        Err(_) => {
-            let pid = std::fs::read_to_string(&path).unwrap_or_default();
-            let pid = pid.trim();
-            Err(format!(
-                "fno do pr wait: this session already runs a wait on PR {pr} --until {until} \
-                 (pid {}). Nothing starts a second one. End the turn on the first wait's \
-                 <watching> tag; it wakes this session when it exits. A different --until \
-                 mode is allowed.\n",
-                if pid.is_empty() { "unknown" } else { pid }
-            ))
-        }
+        Err(_) => Err(WaitHeld {
+            pr,
+            until: until.to_string(),
+            pid: std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        }),
     }
 }
 
@@ -482,7 +505,7 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
     let _one_wait =
         match single_wait_guard(locks.as_deref(), session.as_deref(), &guard_slug, pr, until) {
             Ok(guard) => guard,
-            Err(receipt) => return (7, String::new(), receipt),
+            Err(held) => return (7, String::new(), held.to_string()),
         };
     if until == "slot" {
         // The base ref resolves once; an unresolved one retries per tick.

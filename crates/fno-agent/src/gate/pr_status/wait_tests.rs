@@ -500,7 +500,7 @@ fn a_second_same_session_wait_on_one_pr_and_mode_exits_with_a_named_receipt() {
     };
     let first = take("sess-a", 9, "settled").unwrap();
     assert!(first.is_some(), "the first wait takes the lock");
-    let receipt = take("sess-a", 9, "settled").unwrap_err();
+    let receipt = take("sess-a", 9, "settled").unwrap_err().to_string();
     assert!(
         receipt.contains("already runs a wait on PR 9 --until settled"),
         "{receipt}"
