@@ -599,3 +599,31 @@ fn the_launch_dir_decision_table() {
     // the same path either way.
     assert_eq!(node_launch_dir(false, true, checkout, checkout), checkout);
 }
+
+#[test]
+fn the_native_lane_receipt_names_the_worker_and_omits_the_unminted_short_id() {
+    // The routed spawn answers the receipt, not a bare exit: the lead reads
+    // stdout to find the worker it just named. The native lane mints no row
+    // (it lands at the SessionStart adopt), so the line carries no short_id
+    // and reads spawning rather than claiming an identity it does not have.
+    let route = Route {
+        env: Default::default(),
+        provider: "zai".into(),
+        model: "glm-5.3-flash".into(),
+        effort: None,
+        settings: String::new(),
+        codex: None,
+    };
+    let line = native_receipt("t-question-cursor", &route);
+    let v: Value = serde_json::from_str(&line).expect("the receipt must be valid JSON");
+    assert_eq!(v["name"], "t-question-cursor");
+    assert_eq!(v["harness"], "claude");
+    assert_eq!(v["provider"], "zai");
+    assert_eq!(v["model"], "glm-5.3-flash");
+    assert_eq!(v["model_basis"], "route");
+    assert_eq!(v["status"], "spawning");
+    assert!(
+        v.get("short_id").is_none(),
+        "no row exists yet, so no short_id may ride the line: {line}"
+    );
+}
