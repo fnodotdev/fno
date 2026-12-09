@@ -411,3 +411,27 @@ fn the_live_claim_admits_the_entered_tree_for_its_holder() {
         None
     );
 }
+
+#[test]
+fn a_stale_registry_claim_falls_through_to_the_claims_leg() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("worktrees/repo/x-first");
+    let second = tmp.path().join("worktrees/repo/x-second");
+    for dir in [&first, &second] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let enter = call(tmp.path(), &second.to_string_lossy());
+    // The row still names the first node, whose tree exists: the claims
+    // leg answers for the entered tree.
+    let stale = Some((first.clone(), "own_worktree"));
+    let own = resolve_own(&enter, stale.clone(), || {
+        Some((second.clone(), "own_claim"))
+    });
+    assert_eq!(own, Some((second.clone(), "own_claim")));
+    // No claim names the entered tree: the stale claim stays for the deny.
+    assert_eq!(resolve_own(&enter, stale.clone(), || None), stale);
+    // A claim that allows never consults the claims store.
+    let back = call(tmp.path(), &first.to_string_lossy());
+    let kept = resolve_own(&back, stale.clone(), || panic!("claims leg ran"));
+    assert_eq!(kept, stale);
+}
