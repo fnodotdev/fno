@@ -1278,6 +1278,11 @@
           "default": false,
           "title": "Pane Share",
           "type": "boolean"
+        },
+        "other_machines": {
+          "default": false,
+          "title": "Other Machines",
+          "type": "boolean"
         }
       },
       "title": "ExperimentalBlock",

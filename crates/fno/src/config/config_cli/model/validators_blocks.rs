@@ -95,7 +95,7 @@ pub(super) fn register(reg: &mut Registry) {
     );
 
     reg.before("BuildBlock", &["agent_freeze", "sccache"], reject_non_bool);
-    reg.before("ExperimentalBlock", &["pane_share"], reject_non_bool);
+    reg.before("ExperimentalBlock", &["pane_share", "other_machines"], reject_non_bool);
 
     // SpawnProfileBlock subclasses SpawnDefaultsBlock and inherits its validator.
     reg.before("SpawnDefaultsBlock", &["harness"], keep_dict_values);

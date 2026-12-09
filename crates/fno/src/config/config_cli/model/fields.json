@@ -35,7 +35,8 @@
     {
      "name": "experimental",
      "default": {
-      "pane_share": false
+      "pane_share": false,
+      "other_machines": false
      }
     },
     {
@@ -958,6 +959,10 @@
    "fields": [
     {
      "name": "pane_share",
+     "default": false
+    },
+    {
+     "name": "other_machines",
      "default": false
     }
    ]
@@ -4118,6 +4123,7 @@
   "build.agent_freeze",
   "build.sccache",
   "experimental.pane_share",
+  "experimental.other_machines",
   "paths.docs_web_dir",
   "agents.reserve_apps",
   "agents.reserve_auto",

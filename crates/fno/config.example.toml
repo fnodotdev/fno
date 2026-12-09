@@ -45,6 +45,8 @@ sccache = false
 [experimental]
 # Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.
 pane_share = false
+# Experimental: shows the other machines of your fleet in the mux sideline and reads the fleet map every 15s. Off until set. The settings > experimental toggle in the mux menu sets the same switch.
+other_machines = false
 
 [paths]
 # The bank-run eval journal, one JSONL row per run. Move it when the state disk runs short.
