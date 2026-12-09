@@ -1224,6 +1224,7 @@ pub(crate) fn default_stamps_dir() -> PathBuf {
 enum PreflightMode {
     Full,
     Fmt,
+    Docs,
     Skipped,
     Absent,
 }
@@ -1233,6 +1234,7 @@ impl PreflightMode {
         match self {
             PreflightMode::Full => "full",
             PreflightMode::Fmt => "fmt",
+            PreflightMode::Docs => "docs",
             PreflightMode::Skipped => "skipped",
             PreflightMode::Absent => "absent",
         }
@@ -1322,6 +1324,70 @@ fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> 
         }
     }
     Some((PreflightMode::Fmt, true, String::new()))
+}
+
+/// The shipped-text guards a CI leg runs and the push door used to leave to
+/// it. Both scan tracked text and both already print `file:line:content`, so
+/// their output is the refusal.
+const DOC_GATES: [&str; 2] = ["check-skill-decision-ids.sh", "check-no-internal-refs.sh"];
+/// The scans carry their own bound. `check-no-internal-refs.sh` measured 47s
+/// wall on this repo, past the 60s read bound, and a timeout here reads as a
+/// false red that blocks the push.
+const DOC_GATE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The doc gates a push owes when its diff touches `docs/`. A red here would
+/// otherwise cost a full CI round. `None` when the diff touches no doc, so a
+/// code-only push spends nothing here. A script that is not present skips with
+/// a note, never a false red.
+fn docs_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
+    let read = |args: &[&str]| match run_labeled("pr-push-docs", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok((true, out, _)) => Some(out),
+        Ok((false, _, err)) => {
+            eprintln!(
+                "pr-push: doc gates skipped: git {} failed: {}",
+                args.join(" "),
+                err.trim()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "pr-push: doc gates skipped: git {} unreadable: {e}",
+                args.join(" ")
+            );
+            None
+        }
+    };
+    let changed = read(&["diff", "--name-only", "origin/main...HEAD"])?;
+    if !changed.lines().any(|l| l.starts_with("docs/")) {
+        return None;
+    }
+    let root = PathBuf::from(read(&["rev-parse", "--show-toplevel"])?.trim());
+    let mut ok = true;
+    let mut report = String::new();
+    for gate in DOC_GATES {
+        let path = root.join("scripts").join("ci").join(gate);
+        if !path.is_file() {
+            eprintln!(
+                "pr-push: doc gate skipped: {} is not present",
+                path.display()
+            );
+            continue;
+        }
+        let script = path.to_string_lossy().into_owned();
+        match run_labeled("pr-push-docs", &script, &[], &root, DOC_GATE_TIMEOUT) {
+            Ok((true, _, _)) => {}
+            Ok((false, out, err)) => {
+                ok = false;
+                report.push_str(&format!("{gate}:\n{out}{err}"));
+            }
+            Err(e) => {
+                ok = false;
+                report.push_str(&format!("{gate}: spawn failed: {e}\n"));
+            }
+        }
+    }
+    Some((PreflightMode::Docs, ok, report))
 }
 
 /// `<repo root>/scripts/ci/preflight.sh`, present and executable. The root
@@ -2074,7 +2140,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
 
     // (8) Preflight.
-    let (mode, preflight_ok) = if a.preflight {
+    let (mut mode, mut preflight_ok) = if a.preflight {
         match resolve_preflight_runner(&git, &cwd) {
             Some(runner) => {
                 let runner_str = runner.to_string_lossy().into_owned();
@@ -2119,15 +2185,29 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
             None => (PreflightMode::Absent, true),
         }
-    } else if let Some((mode, ok, report)) = fmt_gate(&git, &cwd) {
+    } else if let Some((m, ok, report)) = fmt_gate(&git, &cwd) {
         if !ok {
             eprintln!("pr-push: cargo fmt --check is red; nothing pushed");
             eprint!("{report}");
         }
-        (mode, ok)
+        (m, ok)
     } else {
         (PreflightMode::Skipped, true)
     };
+    // The doc gates are a push obligation on any diff that touches `docs/`,
+    // the full rehearsal or not. `preflight.sh` runs no shipped-text guard, so
+    // gating only the focused path would leave an opted-in push one CI round
+    // short.
+    if let Some((m, ok, report)) = docs_gate(&git, &cwd) {
+        if !ok {
+            eprintln!("pr-push: the doc gates are red; nothing pushed");
+            eprint!("{report}");
+        }
+        if !matches!(mode, PreflightMode::Full) {
+            mode = m;
+        }
+        preflight_ok = preflight_ok && ok;
+    }
     if !preflight_ok {
         return 1;
     }
