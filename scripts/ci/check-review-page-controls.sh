@@ -7,12 +7,10 @@
 # page with no Reject and admits a complete one.
 set -euo pipefail
 
-has_controls() {
-  local f=$1
-  grep -q '"approve"' "$f" && grep -q '"reject"' "$f" && grep -q 'textarea' "$f"
-}
-
-writes_verdicts() { grep -q 'verdicts/\|taps/' "$1"; }
+# shellcheck source=../../hooks/helpers/review-page-controls.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/hooks/helpers/review-page-controls.sh"
+has_controls() { review_page_has_controls "$1"; }
+writes_verdicts() { review_page_writes_verdicts "$1"; }
 
 if [ "${1:-}" = "--self-test" ]; then
   tmp=$(mktemp -d)
