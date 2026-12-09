@@ -282,7 +282,7 @@ fn a_string_content_synthetic_row_is_evidence_too() {
         child_session: Some("f676976f-dead-beef".into()),
         ..Default::default()
     };
-    let (stage, evidence) = stage(&watch, None, Some(&path));
+    let (stage, evidence) = stage(&watch, None, Some(&path), None);
     assert_eq!(stage, "first prompt");
     assert!(
         evidence.contains("unavailable. try another lane"),
@@ -326,7 +326,7 @@ fn a_long_synthetic_quote_folds_to_what_the_notice_door_accepts() {
     assert_eq!(quote.split_whitespace().count(), 26, "{quote}");
     assert!(!quote.contains(';'), "{quote}");
     // The stage line carries the quote behind its prefix and still folds.
-    let (_, evidence) = stage(&watch, None, Some(&path));
+    let (_, evidence) = stage(&watch, None, Some(&path), None);
     assert!(evidence.ends_with("..."), "{evidence}");
     assert!(evidence.contains("word25"), "{evidence}");
     assert!(!evidence.contains("word26"), "{evidence}");
@@ -342,7 +342,7 @@ fn a_head_with_no_adopt_and_no_live_worker_reads_as_a_missing_adopt() {
         launch_short_id: Some("2ee23622".into()),
         ..Default::default()
     };
-    let (name, evidence) = stage(&watch, None, None);
+    let (name, evidence) = stage(&watch, None, None, None);
     assert_eq!(name, "adopt");
     assert!(evidence.contains("2ee23622"), "{evidence}");
     assert!(!evidence.contains("started"), "{evidence}");
@@ -351,7 +351,7 @@ fn a_head_with_no_adopt_and_no_live_worker_reads_as_a_missing_adopt() {
         child_session: Some("2ee23622-aaaa".into()),
         ..watch
     };
-    let (name, _) = stage(&adopted, None, None);
+    let (name, _) = stage(&adopted, None, None, None);
     assert_eq!(name, "first prompt");
 }
 
@@ -397,4 +397,30 @@ fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
         watch.answered.as_deref(),
         Some("refused at the gate (machine-runaway)")
     );
+}
+
+#[test]
+fn a_pre_adopt_exit_names_the_roster_reading_and_the_logs_command() {
+    let gone = pre_adopt_exit(&no_roster(), "2ee23622");
+    assert!(gone.contains("holds no row"), "{gone}");
+    assert!(gone.contains("claude logs 2ee23622"), "{gone}");
+    let mut failed = crate::claude_roster::ClaudeAgentRow::new("2ee23622", Some("failed"));
+    failed.session_id = Some("2ee23622-aaaa".into());
+    let dead = pre_adopt_exit(&ClaudeAgentsSnapshot::known(vec![failed]), "2ee23622");
+    assert!(dead.contains("exited in state failed"), "{dead}");
+    let mut live = crate::claude_roster::ClaudeAgentRow::new("2ee23622", Some("busy"));
+    live.pid = Some(7);
+    let running = pre_adopt_exit(&ClaudeAgentsSnapshot::known(vec![live]), "2ee23622");
+    assert!(running.contains("still running"), "{running}");
+    let unread = pre_adopt_exit(&ClaudeAgentsSnapshot::unknown("daemon down"), "2ee23622");
+    assert!(unread.contains("unproven"), "{unread}");
+    assert!(!gone.contains(';') && !dead.contains(';') && !unread.contains(';'));
+    let watch = Watch {
+        name: Some("w".into()),
+        launch_short_id: Some("2ee23622".into()),
+        ..Default::default()
+    };
+    let (name, evidence) = stage(&watch, None, None, Some(&gone));
+    assert_eq!(name, "adopt");
+    assert!(evidence.contains("holds no row"), "{evidence}");
 }
