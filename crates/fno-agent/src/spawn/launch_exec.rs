@@ -241,12 +241,7 @@ fn write_dispatch_record(
                 .get("provider")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            model: payload
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_string),
+            model: Some(str_field(payload, "model").trim().to_string()).filter(|m| !m.is_empty()),
             cwd: cwd.to_string_lossy().into_owned(),
         },
         launcher_session,
