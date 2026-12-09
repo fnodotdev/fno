@@ -47,6 +47,7 @@ pub(super) fn register(reg: &mut Registry) {
         &["max_live_per_territory"],
         coerce_max_live_per_territory,
     );
+    reg.before("AgentsBlock", &["territory_caps"], coerce_territory_caps);
     reg.before("AgentsBlock", &["pane_group_max"], coerce_pane_group_max);
     reg.model_before("AgentsBlock", accept_legacy_max_lanes);
     reg.model_before("AgentsBlock", accept_legacy_spawn_permission_mode);
@@ -371,6 +372,21 @@ fn coerce_max_live(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
 
 fn coerce_max_live_per_territory(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
     Ok(positive_int_or(&v, Value::from(4)))
+}
+
+/// `agents.territory_caps` is a scope -> cap map. Keep only the positive-int
+/// entries; a non-object or a bad entry drops so the territory falls back to
+/// `agents.max_live_per_territory`, never walls itself off.
+fn coerce_territory_caps(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
+    let Value::Object(table) = &v else {
+        return Ok(Value::Object(Map::new()));
+    };
+    let out: Map<String, Value> = table
+        .iter()
+        .filter(|(_, cap)| is_positive_int(cap))
+        .map(|(scope, cap)| (scope.clone(), cap.clone()))
+        .collect();
+    Ok(Value::Object(out))
 }
 
 fn coerce_pane_group_max(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {

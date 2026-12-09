@@ -817,14 +817,18 @@ pub(crate) fn check_territory_cap(
         }
     };
     let count = crate::territory::live_held_in(&members, &held);
-    if count as u32 >= cap {
+    // A territory named in agents.territory_caps binds its own cap; every
+    // other territory keeps the passed default. The unknown-territory receipts
+    // above stay on the default: there is no scope to look an override up by.
+    let effective_cap = agents_config::territory_cap_override(config_cwd, &scope).unwrap_or(cap);
+    if count as u32 >= effective_cap {
         return Err(serde_json::json!({
             "status": "refused",
             "reason": "territory_cap",
             "territory": scope,
             "count": count,
             "current_count": count,
-            "max_live_per_territory": cap,
+            "max_live_per_territory": effective_cap,
         })
         .to_string());
     }

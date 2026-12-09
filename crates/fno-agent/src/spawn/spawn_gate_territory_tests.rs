@@ -105,3 +105,48 @@ fn write_suspect_node_claim(root: &Path, node: &str) {
         "{outcome:?}"
     );
 }
+
+/// The spawn gate binds a per-territory override: a territory named in
+/// agents.territory_caps uses its own cap, not the passed default. Here the
+/// override caps loose:proj at 1 while the default of 4 would admit.
+#[test]
+fn territory_cap_override_binds_at_the_spawn_gate() {
+    let _g = claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _env = EnvPin::take(&["FNO_HOME", "FNO_CLAIMS_ROOT"]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
+    std::fs::write(
+        dir.path().join(".fno/config.toml"),
+        "schema_version = 1\n[agents.territory_caps]\n\"loose:proj\" = 1\n",
+    )
+    .unwrap();
+    let entries: Vec<Value> = ["x-1", "x-2"]
+        .iter()
+        .map(|id| {
+            serde_json::json!({"id": id, "slug": id, "title": id, "type": "feature",
+                "status": "idea", "priority": "p2", "project": "proj", "domain": "code",
+                "created_at": "2026-09-07T00:00:00Z"})
+        })
+        .collect();
+    crate::graph_store::seed_rows(&dir.path().join("graph.json"), &entries).unwrap();
+    std::env::set_var("FNO_HOME", dir.path());
+    std::env::set_var("FNO_CLAIMS_ROOT", dir.path());
+    let reg = dir.path().join("registry.json");
+    std::fs::write(
+        &reg,
+        serde_json::json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": []})
+            .to_string(),
+    )
+    .unwrap();
+    write_live_node_claim(dir.path(), "x-1");
+    write_suspect_node_claim(dir.path(), "x-2");
+
+    // The default cap of 4 would admit (two live claims < 4), but the
+    // override binds loose:proj to 1 and refuses.
+    let err = check_territory_cap(dir.path(), &reg, "x-2", 4).unwrap_err();
+    let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
+    assert_eq!(parsed["reason"], serde_json::json!("territory_cap"));
+    assert_eq!(parsed["max_live_per_territory"], 1);
+}
