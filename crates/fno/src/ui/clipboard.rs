@@ -101,7 +101,7 @@ where
             // views this pane from another machine (a remote Rex client sets
             // no SSH variable) only gets the text through OSC 52, so send it
             // too; the tool already succeeded, so a write error changes nothing.
-            let _ = emit(&payload);
+            emit(&payload).ok();
             return CopyOutcome::Local(name);
         }
         Err(failed) => failed,
