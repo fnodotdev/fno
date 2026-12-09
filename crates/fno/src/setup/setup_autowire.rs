@@ -218,7 +218,7 @@ pub fn claude_tree(home: &Path) -> Option<PathBuf> {
 
 // --- gemini -----------------------------------------------------------------
 
-fn gemini_wire(tree: Option<&Path>, run: Run) -> Outcome {
+pub fn gemini_wire(tree: Option<&Path>, run: Run) -> Outcome {
     if let Ok(list) = run(&["gemini", "extensions", "list"]) {
         if list.contains("footnote") {
             return Outcome::Already(String::new());
@@ -313,7 +313,7 @@ pub fn parse_opencode_receipt(out: &str) -> Outcome {
     }
 }
 
-fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
+pub fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
     // The flags ride AHEAD of the harness word: a deployed binary older than
     // that change parses the first flag as the mode and refuses, so a stale
     // binary can answer a PROBE with an install, never the reverse.

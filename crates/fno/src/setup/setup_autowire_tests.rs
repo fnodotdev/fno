@@ -109,6 +109,27 @@ fn auto_wire_pure_contracts_hold() {
     std::fs::create_dir_all(drop.join(".claude-plugin")).unwrap();
     std::fs::write(drop.join(".claude-plugin/plugin.json"), "{}").unwrap();
     assert_eq!(claude_tree(&tree_home), Some(drop));
+    // With a tree, gemini installs by --path and opencode gets the plugin-root
+    // hint; without one, gemini keeps the URL and opencode takes no hint.
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
+    let record = |argv: &[&str]| {
+        seen.borrow_mut().push(argv.join(" "));
+        Err("recorded".to_string())
+    };
+    let tree = std::path::Path::new("/t");
+    std::fs::create_dir_all(&tree_home).unwrap();
+    std::fs::write(tree_home.join("gemini-extension.json"), "{}").unwrap();
+    gemini_wire(Some(tree_home.as_path()), &record);
+    gemini_wire(Some(tree), &record);
+    opencode_wire(std::path::Path::new("fno-agent"), Some(tree), &record);
+    opencode_wire(std::path::Path::new("fno-agent"), None, &record);
+    let seen = seen.into_inner();
+    assert!(seen[1].ends_with(&format!("--path \"$1\" sh {}", tree_home.display())));
+    assert!(seen[3].ends_with("https://github.com/fnodotdev/fno"));
+    assert!(
+        seen[5].starts_with("env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install --json opencode")
+    );
+    assert!(seen[7].starts_with("fno-agent plugin-install --json opencode"));
     std::fs::remove_dir_all(&tree_home).ok();
 
     // The footnote receipt line names the link; a failed install stays failed.
