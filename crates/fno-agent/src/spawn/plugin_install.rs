@@ -53,7 +53,7 @@ fn legacy_stage_parent() -> Option<PathBuf> {
     (legacy != stage_parent() && is_real_dir).then_some(legacy)
 }
 
-fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, String> {
+pub(super) fn run_checked(cmd: &[String], cwd: Option<&Path>) -> Result<String, String> {
     let mut command = Command::new(&cmd[0]);
     command.args(&cmd[1..]);
     if let Some(dir) = cwd {
@@ -1180,7 +1180,7 @@ fn link_pack_status(link: &Path) -> Option<String> {
 /// is a measured absent; one that will not parse fails open, because the
 /// install cannot be ruled out from a record nobody can read (the claude
 /// leg's contract).
-fn muse_pack_status(ledger: &Path) -> Option<String> {
+pub(super) fn muse_pack_status(ledger: &Path) -> Option<String> {
     let text = match std::fs::read_to_string(ledger) {
         Ok(text) => text,
         Err(_) => return Some("missing".to_string()),
@@ -1200,7 +1200,7 @@ fn muse_pack_status(ledger: &Path) -> Option<String> {
 }
 
 /// The plugin id the muse install arm registers and reads back.
-const MUSE_PLUGIN_ID: &str = "fno";
+pub(super) const MUSE_PLUGIN_ID: &str = "fno";
 
 /// The `plugins` map of `${XDG_DATA_HOME:-$HOME/.local/share}/muse/plugins/installed.json`,
 /// as `muse plugins install` (1.4.14) writes it. Presence under the fno key
@@ -1226,7 +1226,7 @@ fn muse_data_root() -> PathBuf {
     }
 }
 
-fn muse_plugins_ledger() -> PathBuf {
+pub(super) fn muse_plugins_ledger() -> PathBuf {
     muse_data_root().join("plugins/installed.json")
 }
 
@@ -3233,273 +3233,6 @@ fn zcode_install_config(config_path: &Path, stage: &Path) -> Result<String, Stri
     ))
 }
 
-/// The ways the muse leg fails, before the single boundary into the
-/// install door's string errors.
-#[derive(Debug, thiserror::Error)]
-enum MuseInstallError {
-    /// The slim bundle cannot be staged, or the stage does not carry the
-    /// skills and manifest it bundles from. The path is named so the fix is
-    /// mechanical.
-    #[error("cannot stage the muse bundle at {path}: {reason}")]
-    Stage { path: PathBuf, reason: String },
-    /// `muse plugins install` refused, or the ledger does not read back ok.
-    #[error("muse install failed: {0}")]
-    Muse(String),
-}
-
-/// The muse Stop hook's id in the bundle manifest.
-const MUSE_STOP_HOOK_ID: &str = "stop";
-
-/// The stage files the bundle copies for the Stop hook, at the same relative
-/// paths so the shim's `../scripts/lib` and `lib/` sources resolve inside
-/// the bundle. The first entry is the hook command.
-const MUSE_HOOK_FILES: [&str; 3] = [
-    "hooks/muse-session-state-stop.sh",
-    "hooks/lib/agents-bin.sh",
-    "scripts/lib/with-timeout.sh",
-];
-
-/// The bundle source a muse install (or a later `muse plugins update`)
-/// refreshes from. Muse copies its installs into a private cache and refuses
-/// symlink entries, so a link-in-place install is unavailable; the slim
-/// bundle at this stable path is what keeps the cache refreshable.
-fn muse_bundle_dir() -> PathBuf {
-    stage_parent().join("fno-muse")
-}
-
-/// The muse leg. `muse plugins install` validates only its own native
-/// manifest at `.muse-plugin/plugin.json` (measured 1.4.14: a Claude-format
-/// stage fails closed on its Agent Definition inventory), so the arm stages
-/// a slim bundle - native manifest plus real copies of the stage's skill
-/// dirs - and installs from it. The full stage is ~763 MB and Muse copies
-/// byte-wise; the skills it needs are ~3 MB. A second run is an upsert: the
-/// cache entry refreshes from the bundle path.
-fn install_muse(stage: &Path, _force: bool) -> Result<String, MuseInstallError> {
-    // Refuse before staging: a host without the binary owes no bundle.
-    let bin = crate::muse::resolve_muse_bin().map_err(MuseInstallError::Muse)?;
-    let bundle = muse_bundle_dir();
-    stage_muse_bundle(&bundle, stage)?;
-    let had = muse_pack_status(&muse_plugins_ledger()).as_deref() == Some("ok");
-    let out = run_checked(
-        &[
-            bin.display().to_string(),
-            "plugins".into(),
-            "install".into(),
-            bundle.display().to_string(),
-            "--json".into(),
-        ],
-        None,
-    )
-    .map_err(MuseInstallError::Muse)?;
-    // Read back: the receipt prints only when the ledger now names fno.
-    match muse_pack_status(&muse_plugins_ledger()) {
-        Some(status) if status == "ok" => {}
-        other => {
-            return Err(MuseInstallError::Muse(format!(
-                "post-install the ledger reads {other:?}, want ok; muse said: {}",
-                out.lines().next().unwrap_or("")
-            )))
-        }
-    }
-    // Muse parks a third-party hook until it is approved ("hooks require
-    // review before activation"). Running this install is the review of
-    // fno's own hook, and only that one capability is approved.
-    run_checked(
-        &[
-            bin.display().to_string(),
-            "plugins".into(),
-            "approve".into(),
-            format!("plugin:{MUSE_PLUGIN_ID}:hook:{MUSE_STOP_HOOK_ID}"),
-            "--json".into(),
-        ],
-        None,
-    )
-    .map_err(MuseInstallError::Muse)?;
-    Ok(if had {
-        format!(
-            "muse plugin {MUSE_PLUGIN_ID} already in place; refreshed from {}",
-            bundle.display()
-        )
-    } else {
-        format!(
-            "muse plugin {MUSE_PLUGIN_ID} installed from {}",
-            bundle.display()
-        )
-    })
-}
-
-/// Stage the slim muse bundle: `.muse-plugin/plugin.json` listing every
-/// stage skill, plus real copies of the skill dirs (symlinks are refused by
-/// `muse plugins validate`). Written through `<dir>.new-<pid>` and renamed,
-/// the stage build's swap, so a concurrent reader never sees a half-made
-/// bundle.
-fn stage_muse_bundle(bundle: &Path, stage: &Path) -> Result<(), MuseInstallError> {
-    let refuse = |reason: String| MuseInstallError::Stage {
-        path: bundle.to_path_buf(),
-        reason,
-    };
-    if bundle.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
-        return Err(refuse(
-            "the path is a real file, not a directory; move it aside, then rerun \
-             fno config plugin install muse"
-                .to_string(),
-        ));
-    }
-    for rel in MUSE_HOOK_FILES {
-        if !stage.join(rel).is_file() {
-            return Err(MuseInstallError::Stage {
-                path: stage.join(rel),
-                reason: "the stage lacks a file the muse Stop hook needs; rebuild the stage, then rerun fno config plugin install muse".to_string(),
-            });
-        }
-    }
-    let names = stage_skill_names(stage)?;
-    if names.is_empty() {
-        return Err(MuseInstallError::Stage {
-            path: stage.to_path_buf(),
-            reason: format!(
-                "{} carries no skill dir with a SKILL.md",
-                stage.join("skills").display()
-            ),
-        });
-    }
-    let manifest = muse_manifest_bytes(stage, &names)?;
-
-    let pid = std::process::id();
-    let new_dir = bundle.with_extension(format!("new-{pid}"));
-    let old_dir = bundle.with_extension(format!("old-{pid}"));
-    let _ = std::fs::remove_dir_all(&new_dir);
-    let _ = std::fs::remove_dir_all(&old_dir);
-    let stage_all = || -> Result<(), std::io::Error> {
-        std::fs::create_dir_all(new_dir.join(".muse-plugin"))?;
-        std::fs::write(new_dir.join(".muse-plugin").join("plugin.json"), &manifest)?;
-        for name in &names {
-            copy_dir_all(
-                &stage.join("skills").join(name),
-                &new_dir.join("skills").join(name),
-            )?;
-        }
-        for rel in MUSE_HOOK_FILES {
-            let dest = new_dir.join(rel);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::copy(stage.join(rel), dest)?;
-        }
-        Ok(())
-    };
-    if let Err(e) = stage_all() {
-        let _ = std::fs::remove_dir_all(&new_dir);
-        return Err(refuse(format!("cannot write the bundle: {e}")));
-    }
-    // rename onto a non-empty dir fails, so set the live bundle aside first.
-    if bundle.is_dir() {
-        if let Err(e) = std::fs::rename(bundle, &old_dir) {
-            let _ = std::fs::remove_dir_all(&new_dir);
-            return Err(refuse(format!("cannot set aside the live bundle: {e}")));
-        }
-    }
-    if let Err(e) = std::fs::rename(&new_dir, bundle) {
-        let _ = std::fs::remove_dir_all(&new_dir);
-        let _ = std::fs::rename(&old_dir, bundle);
-        return Err(refuse(format!("cannot activate the new bundle: {e}")));
-    }
-    let _ = std::fs::remove_dir_all(&old_dir);
-    Ok(())
-}
-
-/// The stage's skill dir names that carry a SKILL.md, sorted.
-fn stage_skill_names(stage: &Path) -> Result<Vec<String>, MuseInstallError> {
-    let skills = stage.join("skills");
-    let entries = std::fs::read_dir(&skills).map_err(|e| MuseInstallError::Stage {
-        path: skills.clone(),
-        reason: e.to_string(),
-    })?;
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if entry.path().join("SKILL.md").is_file() {
-            names.push(name.into_owned());
-        }
-    }
-    names.sort();
-    Ok(names)
-}
-
-/// The native manifest bytes: the stage's own name and version
-/// (`.claude-plugin/plugin.json`), one skills entry per name. Capability
-/// paths name the SKILL.md file, not the dir - Muse requires a file there.
-fn muse_manifest_bytes(stage: &Path, names: &[String]) -> Result<String, MuseInstallError> {
-    let manifest_path = stage.join(".claude-plugin").join("plugin.json");
-    let text = std::fs::read_to_string(&manifest_path).map_err(|e| MuseInstallError::Stage {
-        path: manifest_path.clone(),
-        reason: e.to_string(),
-    })?;
-    #[derive(serde::Deserialize)]
-    struct StageManifest {
-        name: String,
-        version: String,
-        #[serde(default)]
-        description: String,
-    }
-    let parsed: StageManifest =
-        serde_json::from_str(&text).map_err(|e| MuseInstallError::Stage {
-            path: manifest_path.clone(),
-            reason: format!("does not parse as a plugin manifest ({e}); fix or remove and retry"),
-        })?;
-    let skills: Vec<serde_json::Value> = names
-        .iter()
-        .map(|name| {
-            serde_json::json!({
-                "id": name,
-                "path": format!("skills/{name}/SKILL.md"),
-            })
-        })
-        .collect();
-    let description = if parsed.description.is_empty() {
-        parsed.name.clone()
-    } else {
-        parsed.description
-    };
-    let manifest = serde_json::json!({
-        "schemaVersion": 1,
-        "name": parsed.name,
-        "displayName": parsed.name,
-        "version": parsed.version,
-        "description": description,
-        "compat": {"source": "native", "manifestDir": ".muse-plugin"},
-        "capabilities": {
-            "skills": skills,
-            "commands": [],
-            "hooks": [{
-                "id": MUSE_STOP_HOOK_ID,
-                "event": "Stop",
-                "command": [MUSE_HOOK_FILES[0]],
-            }],
-            "mcpServers": [],
-            "reminders": [],
-        },
-    });
-    Ok(manifest.to_string())
-}
-
-/// `std::fs::copy_dir_all` is unstable; a skill dir is small, so a plain
-/// recursive copy is the whole story.
-fn copy_dir_all(src: &Path, dest: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let target = dest.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_all(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
 /// Written into the stage at build: the source HEAD it was built from and
 /// when, so the check can say how far behind a stale stage is. HEAD never
 /// tracks it, and the check ignores files HEAD lacks.
@@ -3529,7 +3262,7 @@ fn install_harness(
         "grok" => install_grok(&stage, force)?,
         "zcode" => install_zcode(&stage, force)?,
         "footnote" => install_footnote(&stage)?,
-        "muse" => install_muse(&stage, force).map_err(|e| e.to_string())?,
+        "muse" => super::muse_bundle::install_muse(&stage, force).map_err(|e| e.to_string())?,
         other => {
             return Err(format!(
                 "unknown harness '{other}'; want claude, codex, opencode, pi, agy, grok, zcode, footnote or muse"
@@ -4911,84 +4644,6 @@ mod tests {
         assert_eq!(muse_pack_status(&ledger), Some("missing".to_string()));
         std::fs::write(&ledger, r#"{"plugins":{"fno":{"version":"1"}}}"#).unwrap();
         assert_eq!(muse_pack_status(&ledger), Some("ok".to_string()));
-    }
-
-    /// A minimal stage for the muse bundling tests: two skills and the
-    /// Claude manifest the muse manifest derives its name and version from.
-    fn muse_stage(dir: &Path) -> PathBuf {
-        let stage = dir.join("stage");
-        fs::create_dir_all(stage.join("skills/alpha")).unwrap();
-        fs::create_dir_all(stage.join("skills/beta")).unwrap();
-        fs::write(stage.join("skills/alpha/SKILL.md"), "alpha\n").unwrap();
-        fs::write(stage.join("skills/beta/SKILL.md"), "beta\n").unwrap();
-        fs::create_dir_all(stage.join(".claude-plugin")).unwrap();
-        fs::write(
-            stage.join(".claude-plugin/plugin.json"),
-            r#"{"name":"fno","version":"1.2.3"}"#,
-        )
-        .unwrap();
-        stage
-    }
-
-    /// AC1-HP: the bundle staging writes the native manifest and real skill
-    /// copies, and a second staging swaps over the live bundle unchanged.
-    #[test]
-    fn stage_muse_bundle_writes_manifest_and_copies() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = muse_stage(dir.path());
-        let bundle = dir.path().join("fno-muse");
-        stage_muse_bundle(&bundle, &stage).unwrap();
-        let manifest = std::fs::read_to_string(bundle.join(".muse-plugin/plugin.json")).unwrap();
-        assert!(manifest.contains(r#""name":"fno""#), "{manifest}");
-        assert!(manifest.contains(r#""version":"1.2.3""#), "{manifest}");
-        assert!(
-            manifest.contains(r#""path":"skills/alpha/SKILL.md""#),
-            "{manifest}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(bundle.join("skills/alpha/SKILL.md")).unwrap(),
-            "alpha\n"
-        );
-        // Second run swaps over the live bundle without disturbing it.
-        stage_muse_bundle(&bundle, &stage).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(bundle.join("skills/beta/SKILL.md")).unwrap(),
-            "beta\n"
-        );
-    }
-
-    /// AC1-ERR: a real file at the bundle path refuses, naming the path and
-    /// writing nothing.
-    #[test]
-    fn stage_muse_bundle_refuses_real_file_at_bundle_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = muse_stage(dir.path());
-        let bundle = dir.path().join("fno-manifest-target");
-        std::fs::write(&bundle, "occupied").unwrap();
-        let err = stage_muse_bundle(&bundle, &stage).unwrap_err();
-        let text = err.to_string();
-        assert!(text.contains(&bundle.display().to_string()), "{text}");
-        assert!(text.contains("real file"), "{text}");
-        assert_eq!(
-            std::fs::read(&bundle).unwrap(),
-            b"occupied",
-            "no bytes written"
-        );
-    }
-
-    /// AC1-ERR: a stage manifest that does not parse refuses before any
-    /// bundle byte lands, naming the manifest path.
-    #[test]
-    fn muse_manifest_refuses_unparseable_stage_manifest() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = muse_stage(dir.path());
-        std::fs::write(stage.join(".claude-plugin/plugin.json"), "{not json").unwrap();
-        let bundle = dir.path().join("fno-muse");
-        let err = stage_muse_bundle(&bundle, &stage).unwrap_err();
-        let text = err.to_string();
-        assert!(text.contains("does not parse"), "{text}");
-        assert!(text.contains(".claude-plugin/plugin.json"), "{text}");
-        assert!(!bundle.exists(), "nothing staged");
     }
 
     /// A CLI-only install (release tarball) has no stage and no plugin root,
