@@ -519,7 +519,7 @@ fn remove_stray_archives(bin_dir: &Path) {
     for e in entries.filter_map(|e| e.ok()) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with("fno-agent") && is_release_archive(&name) {
-            let _ = std::fs::remove_file(e.path());
+            std::fs::remove_file(e.path()).ok();
         }
     }
 }
