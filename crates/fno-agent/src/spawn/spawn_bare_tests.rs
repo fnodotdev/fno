@@ -616,14 +616,20 @@ fn the_native_lane_receipt_names_the_worker_and_omits_the_unminted_short_id() {
     };
     let line = native_receipt("t-question-cursor", &route);
     let v: Value = serde_json::from_str(&line).expect("the receipt must be valid JSON");
-    assert_eq!(v["name"], "t-question-cursor");
-    assert_eq!(v["harness"], "claude");
-    assert_eq!(v["provider"], "zai");
-    assert_eq!(v["model"], "glm-5.3-flash");
-    assert_eq!(v["model_basis"], "route");
-    assert_eq!(v["status"], "spawning");
-    assert!(
-        v.get("short_id").is_none(),
-        "no row exists yet, so no short_id may ride the line: {line}"
+    // Whole-object equality, not per-key reads: the receipt is a wire contract,
+    // so a key appearing or vanishing fails here and forces the decision. That
+    // is also how the missing short_id is proved - no row exists yet, so none
+    // may ride the line.
+    assert_eq!(
+        v,
+        json!({
+            "name": "t-question-cursor",
+            "harness": "claude",
+            "provider": "zai",
+            "model": "glm-5.3-flash",
+            "model_basis": "route",
+            "status": "spawning",
+        }),
+        "the receipt carries exactly these keys: {line}"
     );
 }
