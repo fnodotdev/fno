@@ -746,7 +746,12 @@ fn uncovered_suffix(uncovered: &[String]) -> String {
     };
     format!(
         "; no golden covers: {}{tail}",
-        uncovered[..uncovered.len().min(SHOWN)].join(", ")
+        uncovered
+            .iter()
+            .take(SHOWN)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
