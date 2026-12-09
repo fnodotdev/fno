@@ -306,3 +306,25 @@ fn a_scoped_node_moves_to_ready_and_a_ready_row_writes_ungated() {
     apply(&graph, &req("x-s3", None, &[("details", "a note")]))
         .expect("an already-ready row takes a field write ungated");
 }
+
+#[test]
+fn a_defer_reason_that_says_the_work_is_resolved_is_refused_unless_the_kind_names_the_wait() {
+    for reason in [
+        "already fixed on main",
+        "Duplicate of x-1",
+        "moot now",
+        "premise void",
+        "done in PR 9",
+    ] {
+        let message = resolved_reason_refusal("x-4", reason, None).expect(reason);
+        assert!(
+            message.contains("fno backlog update x-4 --status done"),
+            "{message}"
+        );
+    }
+    assert!(resolved_reason_refusal("x-4", "waits for the x-2 PR", None).is_none());
+    assert!(resolved_reason_refusal("x-4", "stale >60d, drained by maintain", None).is_none());
+    assert!(resolved_reason_refusal("x-4", "blocked until x-2 is done", Some("blocked")).is_none());
+    assert!(resolved_reason_refusal("x-4", "premise void", Some("retracted")).is_none());
+    assert!(resolved_reason_refusal("x-4", "undone", None).is_none());
+}

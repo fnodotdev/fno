@@ -41,6 +41,11 @@ const TAG_BONUS_CAP: usize = 3;
 /// Filing-time dedup floor: above this an existing node is surfaced as a
 /// likely duplicate when a new node is born.
 const DEDUP_MIN_SCORE: f64 = 0.30;
+/// Filing-time refusal floor: above this the filing is the same outcome as an
+/// existing node, so the id is not minted until the filer says otherwise.
+pub const DEDUP_REFUSE_SCORE: f64 = 0.45;
+/// A node done longer ago than this no longer answers a duplicate filing.
+const DONE_ANSWER_WINDOW_S: i64 = 30 * 86_400;
 /// Batch floor: above this two open, planless nodes in one scope read as one
 /// subject, and the check-in names them as one PR's worth of work.
 pub const BATCH_MIN_SCORE: f64 = 0.30;
@@ -270,6 +275,40 @@ pub fn similar_nodes(
     });
     scored.truncate(k);
     scored
+}
+
+/// The pre-mint refusal pool for a filing: every live node plus nodes done
+/// within the last 30 days (a fresh shipped fix answers the filing), scored
+/// at the refusal floor. `now_s` is unix seconds.
+pub fn duplicate_candidates(
+    entry: &Value,
+    entries: &[Value],
+    k: usize,
+    now_s: i64,
+) -> Vec<(String, f64, String)> {
+    let pool: Vec<Value> = entries
+        .iter()
+        .filter(|e| {
+            let done_at = e
+                .get("completed_at")
+                .and_then(Value::as_str)
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp());
+            done_at.is_none_or(|t| now_s - t <= DONE_ANSWER_WINDOW_S)
+        })
+        .cloned()
+        .collect();
+    similar_nodes(entry, &pool, k, Some(DEDUP_REFUSE_SCORE))
+}
+
+/// Tokens of free text under the same stopword and length rules as node
+/// scoring, for readers that score a node against something that is not a node.
+pub(crate) fn text_tokens(text: &str) -> BTreeSet<String> {
+    token_re()
+        .find_iter(&text.to_lowercase())
+        .map(|m| m.as_str().to_string())
+        .filter(|t| keep(t))
+        .collect()
 }
 
 /// `fno backlog find --related <id>`: every live node ranked against

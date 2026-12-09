@@ -728,6 +728,14 @@ fn stamp_deferred(
             "refused: {id} deferred_reason cannot be blank. Supply it with: --set deferred_reason=<why>"
         )));
     }
+    let kind_now = entry.get("deferred_kind").and_then(Value::as_str);
+    let reason_now = entry
+        .get("deferred_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if let Some(message) = resolved_reason_refusal(id, reason_now, kind_now) {
+        return Err(PatchRefusal::refused(message));
+    }
     let obj = entry.as_object_mut().unwrap();
     put_key(obj, changes, id, "locked_by", Value::Null);
     put_key(obj, changes, id, "locked_at", Value::Null);
@@ -736,6 +744,31 @@ fn stamp_deferred(
     put_key(obj, changes, id, "completed_at", Value::Null);
     put_key(obj, changes, id, "deferred_at", json!(now_isoformat()));
     Ok(())
+}
+
+/// Words that say the work is finished or void. A node whose defer reason
+/// says so is resolved, so it closes; deferred rows are never dispatched, so
+/// a fixed node parked there only hides from the next reader.
+const RESOLVED_REASON_WORDS: &[&str] = &["done", "fixed", "moot", "void", "duplicate"];
+
+/// The refusal for a defer reason that says the work is resolved, else None.
+/// A `blocked` or `retracted` kind names its own state, so a reason such as
+/// "waits until x-1 is done" or "premise void" passes under it.
+pub(crate) fn resolved_reason_refusal(
+    node_id: &str,
+    reason: &str,
+    kind: Option<&str>,
+) -> Option<String> {
+    if matches!(kind, Some("blocked" | "retracted")) {
+        return None;
+    }
+    let lowered = reason.to_lowercase();
+    let word = lowered
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| RESOLVED_REASON_WORDS.contains(w))?;
+    Some(format!(
+        "refused: {node_id} deferred_reason says the work is {word}. A resolved node closes, it does not wait: run `fno backlog update {node_id} --status done` (or `--status superseded` with the superseding node). Defer only work that is still owed."
+    ))
 }
 
 /// The done door's fact, not the derived column: `status: done` is also a
@@ -1120,6 +1153,9 @@ pub fn defer_facts(
                 DEFERRED_KINDS.join(", ")
             )));
         }
+    }
+    if let Some(message) = resolved_reason_refusal(node_id, reason, kind) {
+        return Err(StoreError::Invalid(message));
     }
     let obj = entries[idx].as_object_mut().unwrap();
     obj.insert("locked_by".to_string(), Value::Null);

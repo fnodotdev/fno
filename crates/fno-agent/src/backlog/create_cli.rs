@@ -2232,6 +2232,9 @@ pub struct IdeaArgs {
     pub add: AddArgs,
     pub wave_of: Option<String>,
     pub separate: bool,
+    /// `--peer <id>`: file anyway and join the new node to an existing one
+    /// filed for the same outcome (the symmetric `related` edge).
+    pub peer: Vec<String>,
     pub json_out: bool,
     pub details_file: Option<String>,
 }
@@ -2262,6 +2265,16 @@ pub fn parse_idea(tail: &[String]) -> ParsedIdea {
             "--separate" => {
                 idea.separate = true;
                 i += 1;
+            }
+            "--peer" => {
+                let Some(v) = tail.get(i + 1) else {
+                    return ParsedIdea::Refusal {
+                        message: "Error: Option '--peer' requires an argument".into(),
+                        exit: 2,
+                    };
+                };
+                idea.peer.extend(parse_blocker_list(Some(v.as_str())));
+                i += 2;
             }
             "--json" | "-J" => {
                 idea.json_out = true;
@@ -2949,6 +2962,74 @@ fn emit_prior_work(idea: &IdeaArgs) {
     }
 }
 
+/// The pre-mint duplicate check. A filing that scores at the refusal floor
+/// against a live node, or one done in the last 30 days, mints nothing: the
+/// refusal names the match and the two doors out. `--peer <id>` files the
+/// node and joins it to the existing one; `--separate` files it alone.
+fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Refusal> {
+    let graph = super::settings::graph_path();
+    let Ok(entries) = crate::graph_store::read_rows(&graph) else {
+        // Filing stays primary: an unreadable graph is create_node's error.
+        return Ok(());
+    };
+    if !idea.peer.is_empty() {
+        for token in &idea.peer {
+            let id = node_ref::resolve_asserted_id(token, &entries, "--peer", None)
+                .map_err(|(message, exit)| refused(message, exit))?;
+            mint.related.push(id);
+        }
+        return Ok(());
+    }
+    if idea.separate {
+        return Ok(());
+    }
+    let entry = json!({
+        "title": mint.title,
+        "details": mint.details.clone().or_else(|| mint.description.clone()),
+        "domain": mint.domain,
+    });
+    let now_s = chrono::Utc::now().timestamp();
+    let found = relatedness::duplicate_candidates(&entry, &entries, 3, now_s);
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut lines = vec![format!(
+        "Error: filing refused, no id minted. {} existing node(s) read as the same outcome:",
+        found.len()
+    )];
+    for (cid, score, _reason) in &found {
+        let cand = entries
+            .iter()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(cid.as_str()));
+        let status = if cand.is_some_and(|c| c.get("completed_at").is_some_and(|v| !v.is_null())) {
+            "done"
+        } else {
+            cand.and_then(|c| c.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+        };
+        let title: String = cand
+            .and_then(|c| c.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(60)
+            .collect();
+        lines.push(format!("  {cid}  {status:<10}{score:.2}  \"{title}\""));
+    }
+    let top = &found[0].0;
+    lines.push(format!(
+        "Same outcome, file it joined: fno backlog idea {} --peer {top}",
+        shlex_quote(&mint.title)
+    ));
+    lines.push(format!(
+        "Different outcome: fno backlog idea {} --separate",
+        shlex_quote(&mint.title)
+    ));
+    Err(refused(lines.join("\n"), 2))
+}
+
 /// `fno backlog idea` — the plan-less capture command with the pre-mint fold
 /// gate and wave filing. Share add's create path once the gate passes.
 pub fn run_idea(tail: &[String]) -> i32 {
@@ -3032,6 +3113,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
         push_flag(add.size.is_some(), "--size");
         push_flag(add.batch.is_some(), "--batch");
         push_flag(!add.related.is_empty(), "--related");
+        push_flag(!idea.peer.is_empty(), "--peer");
         push_flag(add.type_ != "feature", "--type");
         push_flag(add.priority != "p2", "--priority");
         if !topology_flags.is_empty() {
@@ -3159,6 +3241,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
 
     let mut mint = add.clone();
     mint.details = details;
+    refuse_duplicate_filing(idea, &mut mint)?;
     let born = create_node(&mint, &|_| None)?;
     println!(
         "{}",

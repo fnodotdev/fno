@@ -63,6 +63,15 @@ Every node-birth path states its difficulty. `add`, `idea`, `new`, `intake`, `de
 
 `fno backlog intake` is the one creation command that reads a plan file. The plan's file table is load-bearing downstream: parallel lane fill collision-checks dispatches against it. Intake therefore refuses a plan whose `## Files to Modify` parses empty (exit 2) unless you pass `--allow-no-surface`. Such a node cannot be collision-checked and dispatches fail-open. A multi-path intake refuses the whole batch before any write. The plan-less creation commands above are unaffected.
 
+### Filing refuses a duplicate
+
+`fno backlog idea` checks the new title and details against every live node and every node done in the last 30 days. A match at the refusal floor (score 0.45) mints no id. The refusal prints the top three matches with their status and score, then two ways out.
+
+- `fno backlog idea "title" --peer <id>` files the node and joins it to the match with a symmetric `related` edge. Use it when two nodes name one outcome. `--peer` takes the same ids and slugs as `--related`, and it refuses an id that does not resolve.
+- `fno backlog idea "title" --separate` files the node alone. Use it when the outcome differs.
+
+A refusal sets exit code 2 and writes nothing. A weaker match (0.30 up to the floor) still files and prints the `dedup:` warning after the id exists.
+
 ## Editing a node
 
 `fno backlog update <id>` edits a node in place. Use this instead of
@@ -284,6 +293,8 @@ A deferral is two facts wearing one status. One is an expiry: a hygiene sweep ag
 
 Classification is EXACT STRING MATCH only, never inference. `fno backlog defer <id> -R "..." --kind wont_do` stamps the kind directly. Without `--kind`, a reason that exactly matches a machine-stamped string (the maintain drain, the stale-ready quarantine) self-classifies. Anything else stays unclassified. That is the contract: an honest unknown beats a wrong label, because a wrong kind silently changes whether an epic can close. `undefer`, `done`, `reopen`, and `unsupersede` clear the kind with the rest of the deferral state.
 
+A defer reason that says the work is done, fixed, moot, void or a duplicate is refused. A resolved node closes: run `fno backlog update <id> --status done`, or `--status superseded` with the superseding node. The refusal applies to `defer` and to `update --status deferred`. A `blocked` or `retracted` kind skips it, so "waits until x-2 is done" files under `--kind blocked`.
+
 Two hidden commands serve the migration and the operator:
 
 - `fno backlog backfill-deferred-kind [--map FILE] [--apply]` classifies existing deferred rows by exact match against the built-in table plus a TSV map (`kind<TAB>exact reason` per line). Dry run by default. It never overwrites an existing kind and never closes or undefers anything.
@@ -311,6 +322,10 @@ A wave note folds a finding onto a live node and mints no id. File one with `fno
 ## Finding work by meaning: find --fts
 
 `fno backlog find --fts "free text query"` searches title, slug, and details through an FTS5 index (BM25-ranked whole-word matching) and finds concepts that share only some of the original words. The index is an FTS5 table inside the graph.db store, never a second source of truth. It is rebuilt from scratch whenever the store moves under it, so the index cannot answer stale. A build without FTS5 degrades to the ordinary substring search with a warning. The honest limit: a query sharing no words with the node still misses, so filing duplicates before searching stays the failure mode to watch.
+
+## Main may already hold the fix
+
+A fix often lands under another node's PR, so the node stays open. `fno do target start <node>` prints up to three lines at init, `target: main may already hold a fix: <sha> <subject> (<score>)`. They name commits on `origin/main`, made since the node was filed, whose subject shares terms with the node's title and details. A commit that names the node id scores 1. Read them before you build. The lines are advice and never gate a start. Run `fno backlog freshness <node> --matches` to print them on demand.
 
 ## Reviewing duplicate and expired work
 
