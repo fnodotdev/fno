@@ -20,8 +20,12 @@ Options:
   --wave-of TEXT          Append this finding to an existing live node without
                           minting a new id. It stays open until disposed: fno
                           backlog list wave-notes.
-  --separate              Force a separate node when a pre-mint fold offer is
-                          shown.
+  --separate              Force a separate node when a pre-mint fold offer or a
+                          duplicate refusal is shown.
+  --peer TEXT             File even though an existing node reads as the same
+                          outcome, and join the two with a symmetric related
+                          edge. Repeat or comma-separate. Refuses an id that
+                          does not resolve.
   --blocked-by TEXT       Comma-separated ab-IDs
   --parent TEXT           Parent node ab-ID
   -t, --type TEXT         Node type: feature|epic|bug|roadmap  [default:
