@@ -2157,7 +2157,10 @@ fn launch_claude_thread(
         timeout,
         route_env,
         None,
-        None,
+        fno_agent::claude_ask::route_default_permission_mode(
+            claude_flags.passthrough,
+            route.and_then(|r| r.permission_mode.as_deref()),
+        ),
         route.and_then(|r| r.effort.as_deref()),
         claude_flags,
         surface_cwd,

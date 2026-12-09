@@ -612,6 +612,7 @@ fn the_native_lane_receipt_names_the_worker_and_omits_the_unminted_short_id() {
         model: "glm-5.3-flash".into(),
         effort: None,
         settings: String::new(),
+        permission_mode: None,
         codex: None,
     };
     let line = native_receipt("t-question-cursor", &route);
