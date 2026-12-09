@@ -2319,12 +2319,12 @@ state = "missing"
 reason = "no fno hook registration for zcode (no plugin hook file and no capability install lane)"
 
 [harness.muse.hooks.lead_guard]
-state = "missing"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for muse beyond the Stop session shim (no pretool or reinject hook file)"
 
 [harness.muse.hooks.lead_reinject]
-state = "missing"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for muse beyond the Stop session shim (no pretool or reinject hook file)"
 
 [harness.claude.hooks.pretool_guards]
 state = "supported"
@@ -2371,8 +2371,8 @@ state = "missing"
 reason = "no fno hook registration for zcode (no plugin hook file and no capability install lane)"
 
 [harness.muse.hooks.pretool_guards]
-state = "missing"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for muse beyond the Stop session shim (no pretool or reinject hook file)"
 
 [harness.claude.hooks.session_state]
 state = "supported"
@@ -2484,8 +2484,18 @@ state = "missing"
 reason = "session-state push for zcode ships as hooks/zcode-session-report.sh via the shared plugin Stop shim hooks/session-state.sh, unproven until a live fire"
 
 [harness.muse.hooks.session_state]
-state = "missing"
-reason = "no fno hook registration for muse; the thread host (eval/muse/host.rs) shortens a live conversation hold at MSP turn/completed, and a muse TUI typed in a pane has no push"
+state = "supported"
+via = ["hooks/muse-session-state-stop.sh", "crates/fno-agent/src/runtime/hook/adapter/muse.rs", "crates/fno-agent/src/runtime/hook/session_state.rs", "crates/fno-agent/src/spawn/plugin_install.rs"]
+
+# muse's Stop ends the turn. The muse plugin bundle declares the shim as a
+# Stop hook (`fno config plugin install muse`). The thread host also shortens
+# at MSP turn/completed, and the two land the same. muse exposes no
+# permission-prompt hook event, so blocked stays "none". The payload carries
+# session_id (measured 1.4.28, echo provider) but the hook env is scrubbed,
+# so the push finds only a row already bound to that session id.
+[harness.muse.hooks.session_state.wiring]
+events = { stop = "done" }
+blocked = "none"
 
 # ── event_rules ────────────────────────────────────────────────────────────────
 # The Stop-boundary rule table (docs/architecture/event-rules.md). claude and
@@ -2539,4 +2549,4 @@ reason = "no fno hook registration for zcode beyond the shared claude plugin sta
 
 [harness.muse.hooks.event_rules]
 state = "impossible"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane), so its Stop never reaches the rule engine"
+reason = "muse's Stop hook calls only the session-state shim, so its Stop never reaches the rule engine"

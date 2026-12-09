@@ -3247,6 +3247,18 @@ enum MuseInstallError {
     Muse(String),
 }
 
+/// The muse Stop hook's id in the bundle manifest.
+const MUSE_STOP_HOOK_ID: &str = "stop";
+
+/// The stage files the bundle copies for the Stop hook, at the same relative
+/// paths so the shim's `../scripts/lib` and `lib/` sources resolve inside
+/// the bundle. The first entry is the hook command.
+const MUSE_HOOK_FILES: [&str; 3] = [
+    "hooks/muse-session-state-stop.sh",
+    "hooks/lib/agents-bin.sh",
+    "scripts/lib/with-timeout.sh",
+];
+
 /// The bundle source a muse install (or a later `muse plugins update`)
 /// refreshes from. Muse copies its installs into a private cache and refuses
 /// symlink entries, so a link-in-place install is unavailable; the slim
@@ -3289,6 +3301,20 @@ fn install_muse(stage: &Path, _force: bool) -> Result<String, MuseInstallError> 
             )))
         }
     }
+    // Muse parks a third-party hook until it is approved ("hooks require
+    // review before activation"). Running this install is the review of
+    // fno's own hook, and only that one capability is approved.
+    run_checked(
+        &[
+            bin.display().to_string(),
+            "plugins".into(),
+            "approve".into(),
+            format!("plugin:{MUSE_PLUGIN_ID}:hook:{MUSE_STOP_HOOK_ID}"),
+            "--json".into(),
+        ],
+        None,
+    )
+    .map_err(MuseInstallError::Muse)?;
     Ok(if had {
         format!(
             "muse plugin {MUSE_PLUGIN_ID} already in place; refreshed from {}",
@@ -3319,6 +3345,14 @@ fn stage_muse_bundle(bundle: &Path, stage: &Path) -> Result<(), MuseInstallError
                 .to_string(),
         ));
     }
+    for rel in MUSE_HOOK_FILES {
+        if !stage.join(rel).is_file() {
+            return Err(MuseInstallError::Stage {
+                path: stage.join(rel),
+                reason: "the stage lacks a file the muse Stop hook needs; rebuild the stage, then rerun fno config plugin install muse".to_string(),
+            });
+        }
+    }
     let names = stage_skill_names(stage)?;
     if names.is_empty() {
         return Err(MuseInstallError::Stage {
@@ -3344,6 +3378,13 @@ fn stage_muse_bundle(bundle: &Path, stage: &Path) -> Result<(), MuseInstallError
                 &stage.join("skills").join(name),
                 &new_dir.join("skills").join(name),
             )?;
+        }
+        for rel in MUSE_HOOK_FILES {
+            let dest = new_dir.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(stage.join(rel), dest)?;
         }
         Ok(())
     };
@@ -3431,7 +3472,11 @@ fn muse_manifest_bytes(stage: &Path, names: &[String]) -> Result<String, MuseIns
         "capabilities": {
             "skills": skills,
             "commands": [],
-            "hooks": [],
+            "hooks": [{
+                "id": MUSE_STOP_HOOK_ID,
+                "event": "Stop",
+                "command": [MUSE_HOOK_FILES[0]],
+            }],
             "mcpServers": [],
             "reminders": [],
         },
