@@ -69,6 +69,7 @@ fn a_spawn_reports_its_stuck_stage_once_and_its_first_turn_quietly() {
             node: None,
             slot: None,
             provider: None,
+            model: None,
             cwd: cwd.clone(),
         };
         crate::launch_record::write_record(home.root(), launch, caller, Some("claude"), &cwd, t0)
@@ -83,6 +84,7 @@ fn a_spawn_reports_its_stuck_stage_once_and_its_first_turn_quietly() {
         node: None,
         slot: None,
         provider: None,
+        model: None,
         cwd: cwd.clone(),
     };
     crate::launch_record::write_record(home.root(), twin, caller, Some("claude"), &cwd, t0 + 5_000)
@@ -368,6 +370,7 @@ fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
         node: None,
         slot: None,
         provider: None,
+        model: None,
         cwd: cwd.clone(),
     };
     crate::launch_record::write_record(home.root(), launch, "lead-1", Some("claude"), &cwd, t0)
