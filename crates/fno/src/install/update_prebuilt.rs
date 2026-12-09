@@ -477,6 +477,7 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
             .filter(|e| e.path().is_file())
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !is_release_archive(n))
             .collect(),
         Err(e) => return Err(format!("{}: {e}", unpacked.display())),
     };
@@ -500,8 +501,27 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
         std::fs::rename(tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     }
     remove_installed_stub(bin_dir);
+    remove_stray_archives(bin_dir);
     crate::install::legacy_links::retarget(bin_dir);
     Ok(())
+}
+
+/// A release tarball or its sum is download residue, never a binary.
+fn is_release_archive(name: &str) -> bool {
+    name.ends_with(".tar.gz") || name.ends_with(".tar.gz.sha256")
+}
+
+/// Earlier installers left the downloaded archive in the bin dir. Best effort.
+fn remove_stray_archives(bin_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(bin_dir) else {
+        return;
+    };
+    for e in entries.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("fno-agent") && is_release_archive(&name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// The tarball stopped carrying `footnote`, and swap_into lands only members
@@ -534,6 +554,25 @@ mod tests {
         let hex = "a".repeat(64);
         assert_eq!(parse_sha_line(&format!("{hex}  x.tar.gz\n")), Some(hex));
         assert_eq!(parse_sha_line("not-a-digest  x.tar.gz"), None);
+    }
+
+    #[test]
+    fn swap_leaves_no_release_archive_in_bin() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        for name in BINARIES {
+            std::fs::write(src.path().join(name), b"new").unwrap();
+        }
+        std::fs::write(src.path().join("fno-agent-linux-x64.tar.gz"), b"z").unwrap();
+        std::fs::write(src.path().join("fno-agent-linux-x64.tar.gz.sha256"), b"h").unwrap();
+        std::fs::write(dest.path().join("fno-agent-linux-x64.tar.gz"), b"old").unwrap();
+        swap_into(src.path(), dest.path()).unwrap();
+        let mut got: Vec<String> = std::fs::read_dir(dest.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        got.sort();
+        assert!(got.iter().all(|n| !n.contains(".tar.gz")), "{got:?}");
     }
 
     #[test]
