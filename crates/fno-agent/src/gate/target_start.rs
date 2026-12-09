@@ -311,7 +311,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args.no_merge,
             args.steps,
         )? {
-            return Ok(0);
+            return Ok(rebind_on_success(&node_id, &cwd, 0));
         }
         // No manifest in this tree (a stranded session): bind the EXISTING
         // tree instead of creating one - skip ensure and setup entirely.
@@ -325,7 +325,8 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args,
             plan_path.as_deref(),
             deadline,
-        );
+        )
+        .map(|code| rebind_on_success(&node_id, &cwd, code));
     }
 
     let repo_root_s = git_out(&cwd, &["rev-parse", "--show-toplevel"]);
@@ -503,7 +504,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         args.no_merge,
         args.steps,
     ) {
-        Ok(true) => return Ok(0),
+        Ok(true) => return Ok(rebind_on_success(&node, &wt_path, 0)),
         Ok(false) => {}
         Err(f) => {
             release_early_claim(&early_claim);
@@ -523,6 +524,55 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         plan_path.as_deref(),
         deadline,
     )
+    .map(|code| rebind_on_success(&node, &wt_path, code))
+}
+
+/// Point this session's registry row at the node it now holds, before the
+/// worker enters the worktree. A worker redirected to a second node keeps
+/// a row naming its first node, and the relocation hook reads that row
+/// first. The session id is the one init stamped in the manifest. A missing
+/// manifest, id or row, or a failed write, changes nothing: the claims leg
+/// of the hook still answers.
+fn rebind_on_success(node: &str, wt_path: &Path, code: i32) -> i32 {
+    if code != 0 {
+        return code;
+    }
+    let sid = worktree_manifest(wt_path)
+        .and_then(|m| std::fs::read_to_string(m).ok())
+        .and_then(|text| crate::hook::stop::first_raw_field(&text, &["harness_session_id"]));
+    let (Some(sid), Some(home)) = (sid, AgentsHome::from_env_opt()) else {
+        return code;
+    };
+    let registry = home.registry_json();
+    let stale = crate::state::load_registry(&registry)
+        .ok()
+        .and_then(|reg| crate::hook::worktree_relocation_allow::claimed_node(&reg, &sid))
+        .is_some_and(|held| held != node);
+    if stale {
+        if let Err(e) = crate::state::update_registry(&registry, |reg| rebind_row(reg, &sid, node))
+        {
+            eprintln!("fno do target start: registry rebind to {node} failed (non-fatal): {e}");
+        }
+    }
+    code
+}
+
+/// Rebind the first row the hook reads for `sid` to `node`. The basis is
+/// cleared, because a claimed node reads as claimed by its absence. Returns
+/// true when a row changed.
+fn rebind_row(reg: &mut crate::state::Registry, sid: &str, node: &str) -> bool {
+    let row = reg
+        .entries
+        .iter_mut()
+        .find(|e| crate::hook::worktree_relocation_allow::row_names_session(e, sid));
+    match row {
+        Some(row) if row.node.as_deref() != Some(node) => {
+            row.node = Some(node.to_string());
+            row.node_basis = None;
+            true
+        }
+        _ => false,
+    }
 }
 
 fn stage_timeout_secs(deadline: Instant) -> u64 {

@@ -149,3 +149,34 @@ fn child_rebind_swaps_node_lines_and_keeps_everything_else() {
     );
     assert!(!out.contains("x-parent0"), "{out}");
 }
+
+#[test]
+fn a_redirected_session_row_rebinds_to_the_started_node() {
+    let mine = RegistryEntry {
+        name: "t-w".into(),
+        harness_session_id: Some("sid-1".into()),
+        node: Some("x-first".into()),
+        ..Default::default()
+    };
+    let other = RegistryEntry {
+        name: "lead-x".into(),
+        harness_session_id: Some("sid-2".into()),
+        node: Some("x-lead".into()),
+        ..Default::default()
+    };
+    let mut reg = crate::state::Registry {
+        entries: vec![mine, other],
+        ..Default::default()
+    };
+    let claimed = |reg: &crate::state::Registry, sid: &str| {
+        crate::hook::worktree_relocation_allow::claimed_node(reg, sid)
+    };
+    assert!(rebind_row(&mut reg, "sid-1", "x-second"));
+    // The hook's own read now names the new node, and only this row moved.
+    assert_eq!(claimed(&reg, "sid-1").as_deref(), Some("x-second"));
+    assert_eq!(claimed(&reg, "sid-2").as_deref(), Some("x-lead"));
+    assert_eq!(reg.entries[0].node_basis, None);
+    // A re-run is a no-op, and a session with no row writes nothing.
+    assert!(!rebind_row(&mut reg, "sid-1", "x-second"));
+    assert!(!rebind_row(&mut reg, "sid-absent", "x-second"));
+}
