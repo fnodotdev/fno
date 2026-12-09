@@ -1,7 +1,8 @@
 //! Client-side clipboard delivery (brief Locked 5, US2). Copy text is extracted
 //! server-side and arrives as `ServerMsg::Copy`; this module lands it on the
 //! system clipboard via a local exec (`pbcopy`/`wl-copy`/`xclip`/`xsel`, first
-//! found), falling back to an OSC 52 escape written to the outer terminal.
+//! found), plus an OSC 52 escape written to the outer terminal every time: a
+//! terminal viewing this host from another machine gets the text only that way.
 //! Failure is reported, never silent (AC2-ERR). The one undetectable case (a
 //! terminal that silently drops OSC 52) is what `fno mux doctor` pre-flags
 //! (US6, AC6-EDGE); here the OSC 52 write is treated as best-effort success.

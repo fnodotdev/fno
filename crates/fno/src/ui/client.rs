@@ -3900,8 +3900,8 @@ async fn attach_and_run(
                 Ok(ServerMsg::DesktopNotice { title, body }) => crate::notify::deliver(&title, &body, raw_out),
                 Ok(ServerMsg::Copy { text }) => {
                     // Land the server-extracted selection on the clipboard: local
-                    // exec first, OSC 52 to the outer terminal as fallback
-                    // (Locked 5). The exec chain can hang (xclip on a slow X11
+                    // exec first, then OSC 52 to the outer terminal for a remote
+                    // viewer (Locked 5). The exec chain can hang (xclip on a slow X11
                     // link), so delivery runs on a blocking thread and reports its
                     // outcome back over `copy_tx` - NOT awaited here, so the select
                     // loop keeps draining stdin/frames meanwhile. The status flash
