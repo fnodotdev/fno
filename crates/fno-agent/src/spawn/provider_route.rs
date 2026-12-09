@@ -567,10 +567,8 @@ pub fn provider_record(cwd: &Path, name: &str) -> Option<ProviderRecord> {
 /// The permission mode a server declares for claude workers on it
 /// (`harness.claude.permission_mode`); a blank value counts as undeclared.
 pub fn claude_permission_mode(record: &ProviderRecord) -> Option<String> {
-    record
-        .decl
-        .harness
-        .claude
+    let profile = &record.decl.harness.claude;
+    profile
         .permission_mode
         .as_deref()
         .map(str::trim)
