@@ -400,7 +400,8 @@ pub fn read(
         session_age_s(&live, row)
     }));
     sample.pane_count = pane_count_from_journal(&crate::daemon::global_events_path(home));
-    sample.largest_transcript_bytes = largest_transcript_bytes(&live);
+    let transcript_rows: Vec<&crate::state::RegistryEntry> = live.iter().collect();
+    sample.largest_transcript_bytes = largest_transcript_bytes(&transcript_rows);
     #[cfg(target_os = "macos")]
     {
         if let Ok(out) = std::process::Command::new("vm_stat").output_bounded(LOCAL_SECS) {
