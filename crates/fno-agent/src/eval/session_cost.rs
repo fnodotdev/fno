@@ -1135,26 +1135,30 @@ fn print_by_provider() -> i32 {
     0
 }
 
-/// The `fno whoami cost` command's native body, reached as
-/// `fno-agent context-run --session-cost [args]`. Flag names, modes, and
-/// exit codes match the argparse CLI the Python leg answered; the JSON
-/// contract (`--json`) is the byte-level one the doctor check reads.
 /// The `--json <uuid>` leg as a library call, for finalize's two in-process
 /// consumers (the ledger row and the handoff header): find the transcript,
 /// parse, price, return the metrics object. `None` when no transcript
 /// resolves - the caller records cost=null, never a guess.
 pub(crate) fn cost_json_for_transcript(transcript_uuid: &str) -> Option<Value> {
-    let path = match crate::claude_drive::find_transcript(transcript_uuid) {
-        Some(p) => p,
-        None => {
-            eprintln!("Warning: transcript not found for {transcript_uuid}");
-            return None;
-        }
-    };
+    let found = cost_json_quiet(transcript_uuid);
+    if found.is_none() {
+        eprintln!("Warning: transcript not found for {transcript_uuid}");
+    }
+    found
+}
+
+/// The same read with no warning: a hook leg's stderr is not its answer.
+pub(crate) fn cost_json_quiet(transcript_uuid: &str) -> Option<Value> {
+    let path = crate::claude_drive::find_transcript(transcript_uuid)?;
     let mut seen: HashSet<DedupKey> = HashSet::new();
     let metrics = parse_transcript(&path, transcript_uuid, None, None, &mut seen);
     Some(metrics_json(&metrics))
 }
+
+/// The `fno whoami cost` command's native body, reached as
+/// `fno-agent context-run --session-cost [args]`. Flag names, modes, and
+/// exit codes match the argparse CLI the Python leg answered; the JSON
+/// contract (`--json`) is the byte-level one the doctor check reads.
 
 pub fn run_session_cost(args: &[String]) -> i32 {
     let mut branches_mode = false;

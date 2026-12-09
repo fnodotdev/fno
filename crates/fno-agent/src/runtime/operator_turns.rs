@@ -743,17 +743,44 @@ fn skip_report(skipped: &BTreeMap<String, u64>) -> Option<String> {
     Some(format!("skipped {total} machine turn(s): {detail}"))
 }
 
+fn status_view_json(payload: &QueuePayload) -> String {
+    python_json(&StatusView {
+        depth: payload.depth,
+        oldest_age_s: payload.oldest_age_s,
+        oldest_excerpt: payload.oldest_excerpt.as_deref(),
+        oldest_turn_id: payload.oldest_turn_id.as_deref(),
+        skipped: &payload.skipped,
+        cursor_error: payload.cursor_error.as_deref(),
+    })
+}
+
+/// `fno inbox operator status --json`, read in process. `pin` answers an
+/// `FNO_OPERATOR_*` key before the environment does.
+pub(crate) fn status_json(
+    pin: &impl Fn(&str) -> Option<String>,
+    cwd: &Path,
+) -> Result<String, String> {
+    let get = |key: &str| pin(key).or_else(|| std::env::var(key).ok());
+    let home = crate::paths::AgentsHome::from_env();
+    let resolved = resolve_operator_session(&get, &home, cwd).map_err(|e| e.message())?;
+    let session = resolved.session;
+    // The id lands in a path join; a crafted id must not escape the capture dir.
+    if session.contains('/') || session.contains('\\') || session.contains("..") {
+        return Err(format!("the session id must be a bare id: {session}"));
+    }
+    let now_epoch = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+    let outcome = read_queue(
+        &session,
+        &resolved.transcript,
+        &resolved.capture_dir,
+        now_epoch,
+    )?;
+    Ok(status_view_json(&outcome.payload))
+}
+
 fn render_status(payload: &QueuePayload, json_out: bool) {
     if json_out {
-        let view = StatusView {
-            depth: payload.depth,
-            oldest_age_s: payload.oldest_age_s,
-            oldest_excerpt: payload.oldest_excerpt.as_deref(),
-            oldest_turn_id: payload.oldest_turn_id.as_deref(),
-            skipped: &payload.skipped,
-            cursor_error: payload.cursor_error.as_deref(),
-        };
-        println!("{}", python_json(&view));
+        println!("{}", status_view_json(payload));
         return;
     }
     if let Some(report) = skip_report(&payload.skipped) {

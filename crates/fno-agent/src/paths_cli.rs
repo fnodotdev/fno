@@ -305,7 +305,11 @@ fn local_date() -> String {
 /// its sessions -- and returns the newest existing doc for that scope, so a
 /// successor session resolves its predecessor's doc; today's dated name when
 /// none exists yet. Every argv refusal exits 2, the typer BadParameter code.
-fn handoff_out(args: &[String], cwd: &Path, home: Option<&Path>) -> Result<String, String> {
+pub(crate) fn handoff_out(
+    args: &[String],
+    cwd: &Path,
+    home: Option<&Path>,
+) -> Result<String, String> {
     let mut session_id: Option<String> = None;
     let mut slug: Option<String> = None;
     let mut scope: Option<String> = None;

@@ -681,18 +681,20 @@ assert_contains "gate: miss is not a death claim" "$OUT" 'NOT a claim that you a
 # BRANCHING on the verdict; which verdict each lane deserves is pinned in
 # crates/fno-agent/tests/mail_send_raw_parity.rs, beside the native send.
 rm -f "$LATCHES"/.context-nudge-* 2>/dev/null
+# The leg asks its own fno-agent (FNO_AGENT_BIN first), so the shim stands in
+# for that binary and hands every other call to the real one.
 check_shim() {  # check_shim <line-to-print> <exit-code>
   SHIMDIR="$(mktemp -d)"
   { printf '#!/usr/bin/env bash\n'
-    printf 'if { [ "$1" = "agents" ] || [ "$1" = "agent" ]; } && [ "$2" = "mail" ] && [ "$3" = "send" ]; then\n'
+    printf 'if [ "$1" = "mail" ] && [ "$2" = "send" ]; then\n'
     printf '  for a in "$@"; do [ "$a" = "--check" ] && { printf "%%s\\n" %q; exit %s; }; done\n' "$1" "$2"
     printf 'fi\n'
-    printf 'exec %q "$@"\n' "$BINDIR/fno"
-  } > "$SHIMDIR/fno"
-  chmod +x "$SHIMDIR/fno"
-  OLD_PATH="$PATH"; PATH="$SHIMDIR:$PATH"
+    printf 'exec %q "$@"\n' "$AGENTS_BIN"
+  } > "$SHIMDIR/fno-agent"
+  chmod +x "$SHIMDIR/fno-agent"
+  export FNO_AGENT_BIN="$SHIMDIR/fno-agent"
 }
-unshim() { PATH="$OLD_PATH"; rm -rf "$SHIMDIR"; }
+unshim() { export FNO_AGENT_BIN="$AGENTS_BIN"; rm -rf "$SHIMDIR"; }
 
 check_shim 'injectable: control.sock (a paste can still refuse a busy prompt)' 0
 run_hook "$(payload "$SBX/t.jsonl")"
@@ -710,8 +712,8 @@ assert_contains "gate: path is not a landing" "$OUT" 'A path is not a landing'
 # Shimmed rather than PATH-emptied. Emptying PATH takes jq with it, and the hook
 # needs jq for its own registry read and its output, so that variant tested a
 # broken hook rather than an unmeasurable check. The shim intercepts only
-# `mail send ... --check` and delegates everything else to the real fno, so the
-# rest of the nudge (plan_path, handoff path, carveouts) behaves normally.
+# `mail send ... --check` and delegates everything else to the real fno-agent,
+# so the rest of the nudge (plan_path, handoff path, carveouts) behaves normally.
 rm -f "$LATCHES"/.context-nudge-* 2>/dev/null
 check_shim 'unmeasurable: probe-unavailable (the fno-agent binary is absent, too old to carry --probe, or did not answer)' 3
 run_hook "$(payload "$SBX/t.jsonl")"

@@ -657,6 +657,11 @@ pub(crate) fn scope_rows(
         .collect()
 }
 
+/// Every row of the ledger, every session: the `list --all --json` read.
+pub(crate) fn read_all() -> Result<Vec<Value>, String> {
+    ledger::read_carveouts(&ledger_root(), None)
+}
+
 fn cmd_list(args: &[String]) -> i32 {
     let parsed = match parse(
         args,
