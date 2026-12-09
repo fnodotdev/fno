@@ -380,7 +380,7 @@ fn a_null_project_row_skips_with_the_project_fix() {
         "high",
     )
     .unwrap();
-    assert_eq!(reading["starts"], json!(["x-has1"]), "{reading}");
+    assert_eq!(reading.get("starts"), Some(&json!(["x-has1"])), "{reading}");
     assert_eq!(
         reading["skips"],
         json!([{

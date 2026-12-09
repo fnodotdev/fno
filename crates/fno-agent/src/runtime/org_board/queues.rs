@@ -865,7 +865,7 @@ fn undispatched_rows(inputs: &BoardInputs, scoping: &mut BoardScope<'_>) -> Vec<
                     "id": node.get("id"),
                     "priority": node.get("priority"),
                     "title": node.get("title"),
-                    "project": node["project"],
+                    "project": s_str(&node, "project"),
                 })
             })
             .collect()
@@ -919,7 +919,7 @@ fn unplanned_rows(ctx: &BoardCtx<'_>, scoping: &mut BoardScope<'_>) -> Vec<Value
                 "id": node.get("id"),
                 "priority": node.get("priority"),
                 "title": node.get("title"),
-                "project": node["project"],
+                "project": s_str(&node, "project"),
                 // The command table reads these four; a slim row would refuse
                 // every candidate as undecidable, and a dropped declared
                 // command would lose its precedence over the derived answer.
