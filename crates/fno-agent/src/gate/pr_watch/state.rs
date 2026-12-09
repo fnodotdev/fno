@@ -393,7 +393,7 @@ pub(crate) fn bump_stranded_cut_streak(repo: &Path) -> u32 {
 /// Record a finished root sweep. A display-order hint never breaks the tick.
 pub(crate) fn mark_stranded_swept(repo: &Path, now: i64) {
     // A finished sweep ends the root's cut streak.
-    let _ = std::fs::remove_file(repo.join(CUT_STREAK_RELPATH));
+    std::fs::remove_file(repo.join(CUT_STREAK_RELPATH)).ok();
     let target = repo.join(SWEPT_RELPATH);
     let written = target
         .parent()
