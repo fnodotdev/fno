@@ -175,7 +175,7 @@ fn a_redirected_session_row_rebinds_to_the_started_node() {
     // The hook's own read now names the new node, and only this row moved.
     assert_eq!(claimed(&reg, "sid-1").as_deref(), Some("x-second"));
     assert_eq!(claimed(&reg, "sid-2").as_deref(), Some("x-lead"));
-    assert_eq!(reg.entries[0].node_basis, None);
+    assert_eq!(reg.entries.first().and_then(|e| e.node_basis.clone()), None);
     // A re-run is a no-op, and a session with no row writes nothing.
     assert!(!rebind_row(&mut reg, "sid-1", "x-second"));
     assert!(!rebind_row(&mut reg, "sid-absent", "x-second"));
