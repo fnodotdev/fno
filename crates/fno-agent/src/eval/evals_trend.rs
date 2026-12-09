@@ -737,6 +737,9 @@ pub(crate) fn summary_payload(history: &str, stale_days: i64, now: DateTime<Utc>
         "regression_pass_rate": pass_rate,
         "flake_count": flake_count,
         "row_count": rows.len(),
+        // The regression-bank row count: the population "last run" and the
+        // regression pass rate measure, so a reader can see the bank's size.
+        "regression_rows": reg_rows.len(),
         "never_ran": never_ran,
         "age_days": age_days,
         "stale": stale,
