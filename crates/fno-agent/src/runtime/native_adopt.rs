@@ -193,6 +193,16 @@ pub(crate) fn prepare_mint(
     // names no lane. The operator mint carries no lane claim at all (the
     // unattributed warning skips operator rows).
     entry.provider = record.and_then(record_lane);
+    // The request rides the row from birth: the route's model and vendor,
+    // read before the transcript can name what actually ran.
+    if let Some(r) = record {
+        entry.requested_model = r.launch.model.clone();
+        entry.requested_provider = record_lane(r);
+        if entry.model.is_none() {
+            entry.model = r.launch.model.clone();
+            entry.model_basis = entry.model.as_ref().map(|_| "requested".to_string());
+        }
+    }
     if record.is_some() && harness.as_harness() == Harness::Claude {
         if let Some(model) = crate::claude_adopt::transcript_model(session_id) {
             if entry.provider.is_none() {

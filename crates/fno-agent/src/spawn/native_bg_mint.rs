@@ -607,8 +607,14 @@ fn prepare_row(
         project_root: cwd,
         claude_session_uuid: row.session_id.clone().filter(|s| !s.is_empty()),
         provider: record.and_then(crate::native_adopt::record_lane),
-        model,
-        model_basis,
+        requested_model: record.and_then(|r| r.launch.model.clone()),
+        requested_provider: record.and_then(crate::native_adopt::record_lane),
+        model: model.or_else(|| record.and_then(|r| r.launch.model.clone())),
+        model_basis: model_basis.or_else(|| {
+            record
+                .and_then(|r| r.launch.model.as_ref())
+                .map(|_| "requested".to_string())
+        }),
         ..RegistryEntry::new(Some(session.to_string()), lineage)
     }
 }

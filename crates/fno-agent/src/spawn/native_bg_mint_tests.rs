@@ -351,3 +351,29 @@ fn backfill_fills_node_on_a_later_beat() {
         }
     });
 }
+
+#[test]
+fn a_routed_launch_record_stamps_the_request_before_the_transcript_speaks() {
+    let record: crate::launch_record::Record = serde_json::from_value(serde_json::json!({
+        "harness": "claude", "cwd": "/tmp/proj", "provider": "babyspark",
+        "model": "qwen4-35b-a3b-infernix",
+        "launcher_session": "31be8129-beea-4a7d-95fa-3dd95f3ccf47", "launched_at_ms": 1,
+    }))
+    .unwrap();
+    let row = prepare_row(
+        &listing_row("t-short-host", "working"),
+        "492ccda4-63ff-4736-a02a-8818f63c8b46",
+        None,
+        None,
+        None,
+        Some(&record),
+    );
+    assert_eq!(row.provider.as_deref(), Some("babyspark"));
+    assert_eq!(row.requested_provider.as_deref(), Some("babyspark"));
+    assert_eq!(
+        row.requested_model.as_deref(),
+        Some("qwen4-35b-a3b-infernix")
+    );
+    assert_eq!(row.model.as_deref(), Some("qwen4-35b-a3b-infernix"));
+    assert_eq!(row.model_basis.as_deref(), Some("requested"));
+}

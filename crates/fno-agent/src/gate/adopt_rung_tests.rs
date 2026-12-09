@@ -35,6 +35,7 @@ fn seed_launch(root: &Path, child: &str, worker: Option<&str>, node: Option<&str
             slot: None,
             provider: None,
             resume: None,
+            model: None,
             cwd: "/tmp/seed".into(),
         },
         node_basis: None,

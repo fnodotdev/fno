@@ -449,6 +449,7 @@ fn a_launch_record_child_adopts_with_parent_node_and_birth() {
                 node: explicit.map(str::to_string),
                 slot: None,
                 provider: lane.map(str::to_string),
+                model: None,
                 cwd: "/repo".into(),
             },
             node_basis: None,
