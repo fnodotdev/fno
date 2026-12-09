@@ -143,10 +143,12 @@ pub(crate) fn mint_missing_native_bg(
                 None | Some("spawn") => true,
                 Some(_) => false,
             }
-            && e.spawned_by_session
+            && (e
+                .spawned_by_session
                 .as_deref()
                 .unwrap_or_default()
                 .is_empty()
+                || unseated(e))
     }) {
         if parented.len() >= BUDGET_PER_BEAT {
             deferred = true;
@@ -317,19 +319,36 @@ pub(crate) fn mint_missing_native_bg(
         for (session, record) in parented {
             let Some(e) = r.entries.iter_mut().find(|e| {
                 e.harness_session_id.as_deref() == Some(session.as_str())
-                    && e.spawned_by_session
+                    && (e
+                        .spawned_by_session
                         .as_deref()
                         .unwrap_or_default()
                         .is_empty()
+                        || unseated(e))
             }) else {
                 continue;
             };
-            let lineage = crate::native_adopt::launcher_lineage(&record);
-            e.origin = Some("spawn".into());
-            e.spawned_by_session = lineage.session;
-            e.spawned_by_harness = lineage.harness;
-            e.spawned_by_cwd = lineage.cwd;
-            e.lineage_reason = None;
+            if e.spawned_by_session
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
+            {
+                let lineage = crate::native_adopt::launcher_lineage(&record);
+                e.origin = Some("spawn".into());
+                e.spawned_by_session = lineage.session;
+                e.spawned_by_harness = lineage.harness;
+                e.spawned_by_cwd = lineage.cwd;
+                e.lineage_reason = None;
+            }
+            // The row a racing minter wrote first never learned its lane: a
+            // launch the record names is a thread, and a thread row reads its
+            // transport key.
+            if matches!(e.substrate.as_deref(), None | Some(SUBSTRATE)) {
+                e.substrate = Some(crate::launch_record::native_substrate_word("claude").into());
+            }
+            if e.short_id.is_empty() {
+                e.short_id = crate::identity::canonical_handle(&session);
+            }
             if e.node.is_none() {
                 e.node = record.launch.node.clone();
             }
@@ -537,6 +556,14 @@ fn worker_row_name(
         .or_else(|| listed.map(listing_name_slug).filter(names))
 }
 
+/// A spawn row whose lane is unknown (a racing minter wrote it before any
+/// seat) or was filed `native-bg` by the sweep, or whose transport key is
+/// empty. A record-claimed launch is never one of these once seated.
+fn unseated(e: &RegistryEntry) -> bool {
+    e.origin.as_deref() != Some("adopted")
+        && (matches!(e.substrate.as_deref(), None | Some(SUBSTRATE)) || e.short_id.is_empty())
+}
+
 fn prepare_row(
     row: &crate::claude_roster::ClaudeAgentRow,
     session: &str,
@@ -563,7 +590,10 @@ fn prepare_row(
         status: AgentStatus::Live,
         short_id: row.short_id.clone(),
         harness: Some("claude".into()),
-        substrate: Some(SUBSTRATE.into()),
+        substrate: Some(match record {
+            Some(_) => crate::launch_record::native_substrate_word("claude").into(),
+            None => SUBSTRATE.into(),
+        }),
         node,
         node_basis: record.and_then(|r| r.node_basis.clone()),
         created_at: crate::daemon::now_rfc3339_like(),
