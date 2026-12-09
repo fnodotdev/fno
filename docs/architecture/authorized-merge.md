@@ -248,7 +248,7 @@ The recovery and the cleanup failure ride separate fields. A recovery that worke
 
 ## Who calls it
 
-- **`fno do pr merge`** (`cli/src/fno/pr/_merge.py`) asks twice. The `decide_only` pass comes first, so a merge about to be refused never publishes its coverage status receipt. The second pass re-runs the whole chain and closes the window the first one opened.
+- **`fno do pr merge`** (`crates/fno-agent/src/gate/merge_command/mod.rs`) asks twice. The `decide_only` pass comes first, so a merge about to be refused never publishes its coverage status receipt. The second pass re-runs the whole chain and closes the window the first one opened.
 - **`fno do pr verify --kind merged`** (`crates/fno-agent/src/gate/pr_verify.rs`) asks once, then re-reads the PR before it reports. This command's name is its contract, so the receipt is not its last word.
 - **`fno agent loop finalize`** arms at a green terminal. What stays in finalize is what only the terminal knows: the merge-gating opt-out claim, and the optional-App review evidence.
 
