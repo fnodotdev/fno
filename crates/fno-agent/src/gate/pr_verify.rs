@@ -743,18 +743,7 @@ fn gh_api_json(
 ) -> Option<Value> {
     let mut argv: Vec<&str> = vec!["gh", "api"];
     argv.extend_from_slice(args);
-    let body = crate::gate::gh_retry::retried_read(
-        crate::gate::gh_retry::READ_ATTEMPTS,
-        crate::gate::gh_retry::READ_BACKOFF_S,
-        sleep,
-        || match run(&argv, cwd) {
-            Some(out) if out.ok => Ok(out.stdout),
-            Some(out) => Err(out.stderr),
-            None => Err("gh api could not run".to_string()),
-        },
-        |err: &String| crate::gate::gh_retry::transient(err),
-    )
-    .ok()?;
+    let body = crate::gate_probes::gh_api_retried(run, cwd, &argv, sleep)?;
     if body.trim().is_empty() {
         return None;
     }
