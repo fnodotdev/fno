@@ -93,7 +93,7 @@ Three classes of silent failure are pinned by tests:
 
 ## Test surface
 
-Lifecycle coverage lives in `cli/tests/agents/`: `test_dispatch_lifecycle.py` (stop / rm / reconcile / attach across happy-path, error, and edge cases, with event-stream assertions), `test_cli_yolo_e2e.py` (`--yolo` passthrough end-to-end), `test_codex_flock_parallel.py` (parallel codex asks serialize via the per-agent flock), and `test_codex_fatal_error_dispatch.py` (`CodexInvocationError` / `NoSessionIdError` → `DispatchAskError` with the right exit code; events.jsonl + registry-empty atomicity).
+The Python agents suite left with the Python runtime. Lifecycle coverage now lives in the Rust leg. `crates/fno-agent/tests/daemon_e2e.rs` drives a real daemon and asserts the `agent_removed` event. `crates/fno-agent/tests/claude_ask_dispatch.rs` and `crates/fno-agent/tests/codex_ask_dispatch.rs` cover ask dispatch, its registry writes and its events. `crates/fno-agent/tests/flock_interop.rs` proves the advisory flock holds across languages.
 
 ## Not covered by these commands
 
