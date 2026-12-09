@@ -514,6 +514,74 @@ fn concurrency(server: &Server) -> Concurrency {
     }
 }
 
+/// Two flat records on one LAN host that speak different protocols: the
+/// twin-record workaround for a record that held one protocol. Folding the
+/// openai twin into the anthropic record gives one server with two endpoint
+/// tables.
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct Fold {
+    pub keep: String,
+    pub twin: String,
+    pub folded_toml: String,
+    pub set: Vec<String>,
+    pub unset: String,
+}
+
+/// Legacy twins in a merged config, in provider-name order. A record with
+/// per-protocol tables is already folded and never a twin.
+pub fn legacy_twins(config: &Value) -> Vec<Fold> {
+    let config: Config = serde_json::from_value(config.clone()).unwrap_or_default();
+    let flats: Vec<(String, String, String, Record)> = config
+        .model_routing
+        .providers
+        .into_iter()
+        .filter_map(|(name, raw)| {
+            let rec: Record = serde_json::from_value(raw).ok()?;
+            if rec.anthropic.is_some() || rec.openai.is_some() {
+                return None;
+            }
+            let base = clean(rec.base_url.clone())?;
+            let host = host_of(&base);
+            if !is_lan(&host) {
+                return None;
+            }
+            let protocol = clean(rec.protocol.clone()).unwrap_or_else(|| "anthropic".into());
+            Some((name, host, protocol, rec))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (twin, host, _, twin_rec) in flats.iter().filter(|f| f.2 == "openai") {
+        let mut keeps = flats.iter().filter(|f| f.1 == *host && f.2 == "anthropic");
+        let keep = keeps
+            .clone()
+            .find(|f| twin.starts_with(&format!("{}-", f.0)))
+            .or_else(|| keeps.next());
+        let Some((keep, _, _, keep_rec)) = keep else {
+            continue;
+        };
+        let base = clean(twin_rec.base_url.clone()).unwrap_or_default();
+        let prefix = format!("model_routing.providers.{keep}");
+        let mut set = vec![format!("fno config set {prefix}.openai.base_url={base}")];
+        let mut toml = format!("[model_routing.providers.{keep}.openai]\nbase_url = \"{base}\"\n");
+        if clean(keep_rec.api_key_env.clone()).is_none() {
+            if let Some(env) = clean(twin_rec.api_key_env.clone()) {
+                set.push(format!("fno config set {prefix}.api_key_env={env}"));
+                toml.push_str(&format!(
+                    "\n[model_routing.providers.{keep}]\napi_key_env = \"{env}\"\n"
+                ));
+            }
+        }
+        out.push(Fold {
+            keep: keep.clone(),
+            twin: twin.clone(),
+            folded_toml: toml,
+            set,
+            unset: format!("fno config unset model_routing.providers.{twin}"),
+        });
+    }
+    out
+}
+
 /// The `--local` door: print the report, exit 0.
 pub fn run(config: &Value, json_out: bool, out: &mut String) -> i32 {
     report(config, json_out, &curl_probe, out)
@@ -524,12 +592,13 @@ fn report(config: &Value, json_out: bool, prober: Prober, out: &mut String) -> i
         .iter()
         .map(|s| check(s, prober))
         .collect();
+    let twins = legacy_twins(config);
     if json_out {
-        out.push_str(&json!({ "servers": rows }).to_string());
+        out.push_str(&json!({ "servers": rows, "legacy_twins": twins }).to_string());
         out.push('\n');
         return 0;
     }
-    if rows.is_empty() {
+    if rows.is_empty() && twins.is_empty() {
         out.push_str("no local inference server declared under model_routing.providers\n");
     }
     for row in &rows {
@@ -555,6 +624,15 @@ fn report(config: &Value, json_out: bool, prober: Prober, out: &mut String) -> i
                     ));
                 }
             }
+        }
+    }
+    for f in &twins {
+        out.push_str(&format!(
+            "{}: legacy twin of {}: same host, other protocol. Fold it:\n{}",
+            f.twin, f.keep, f.folded_toml
+        ));
+        for line in f.set.iter().chain([&f.unset]) {
+            out.push_str(&format!("  {line}\n"));
         }
     }
     0
