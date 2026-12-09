@@ -396,3 +396,82 @@ fn failed_list_read_posts_nothing() {
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|c| !c.contains(&"-X".to_string())));
 }
+
+/// Both arms of the re-pin, one table. A history rewrite before the first
+/// push leaves the attested sha out of the PR, so the pinned POST draws a
+/// refusal. A named 4xx is GitHub answering no: the round re-posts once at the
+/// PR head and names both shas, because the pin and the thing reviewed are
+/// then two different commits. A named 5xx is GitHub itself failing, so the
+/// round keeps its failure and fires no second POST at another commit.
+#[test]
+fn the_repin_moves_the_pin_only_on_a_named_client_refusal() {
+    for (stderr, repins, want_status) in [
+        ("gh: Unprocessable Entity (HTTP 422)", true, "stale-posted"),
+        ("gh: Server Error (HTTP 502)", false, "failed"),
+    ] {
+        let dir = temp_repo(if repins { "repin" } else { "no-repin" });
+        let journal = dir.join("events.jsonl");
+        std::fs::write(
+                &journal,
+                "{\"type\":\"review_attestation\",\"ts\":\"2026-11-07T10:00:00Z\",\"data\":{\"reviewer\":\"code-review\",\"head_sha\":\"gone111\",\"verdict\":\"pass\",\"branch\":\"feat/x\",\"findings\":[]}}\n",
+            )
+            .unwrap();
+        let mut answers = vec![
+            GhOut {
+                ok: true,
+                code: 0,
+                stdout: r#"{"number": 931, "headRefOid": "head222", "headRefName": "feat/x", "url": "https://github.com/o/r/pull/931"}"#.to_string(),
+                stderr: String::new(),
+            },
+            GhOut {
+                ok: true,
+                code: 0,
+                stdout: "[]".to_string(),
+                stderr: String::new(),
+            },
+            GhOut {
+                ok: false,
+                code: 1,
+                stdout: String::new(),
+                stderr: stderr.to_string(),
+            },
+        ];
+        if repins {
+            answers.push(GhOut {
+                ok: true,
+                code: 0,
+                stdout: r#"{"id": 7, "html_url": "https://github.com/o/r/pull/931#pullrequestreview-7"}"#
+                    .to_string(),
+                stderr: String::new(),
+            });
+        }
+        let fake = GhFake::new(answers);
+        let answer = publish_round(
+            &json!({"pr_number": 931, "cwd": dir.to_string_lossy()}),
+            &fake,
+            &[journal],
+        );
+        // The call log is the proof: it counts the POSTs and names the pin
+        // each one carried, so a repeat of the refused pin cannot pass as a
+        // re-pin.
+        let posts: Vec<&Vec<String>> = fake
+            .calls()
+            .iter()
+            .filter(|c| c.contains(&"-X".to_string()))
+            .collect();
+        assert_eq!(answer.status, want_status, "{stderr}");
+        assert_eq!(posts.len(), usize::from(repins) + 1, "{stderr}");
+        assert!(
+            posts[0].iter().any(|a| a == "commit_id=gone111"),
+            "{stderr}"
+        );
+        if repins {
+            assert!(
+                posts[1].iter().any(|a| a == "commit_id=head222"),
+                "{stderr}"
+            );
+            assert!(answer.reason.contains("head222"), "{}", answer.reason);
+            assert!(answer.reason.contains("gone111"), "{}", answer.reason);
+        }
+    }
+}
