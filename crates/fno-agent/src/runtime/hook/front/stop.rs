@@ -105,7 +105,9 @@ fn context_nudge(args: &[String]) -> i32 {
     let cwd = super::cwd();
     let repo_root = super::repo_root(&cwd);
     let budget = super::budget_secs();
-    let settings = crate::backlog::advance_settings::load_merged(None);
+    // The hook's repo, not an FNO_CONFIG pin alone: `fno config get` also
+    // layered the repo's config.toml over a pinned settings file.
+    let settings = crate::backlog::advance_settings::load_merged(Some(repo_root.as_path()));
     let triggers = parse_triggers(settings.pointer("/target/handoff"));
     let probe = read_probe(&transcript, &session_id, &cwd, &tbase);
 

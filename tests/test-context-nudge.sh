@@ -790,11 +790,10 @@ assert_eq "latch: missing latches/ still exits 0" "$RC" "0"
 # passing absent-assertion proves the haystack was read rather than empty.
 assert_contains "hook: sweep positive control" "$HOOK_SRC" 'fno agent spawn -k'
 
-# === AC2: one boot per hook fire, and the fold preserves the values (x-3c74) ===
-# A counting fno shim: every invocation appends its argv to a counter file, so
-# the assertion is the INVOCATION COUNT, not just the trigger values reaching
-# the hook - a test that only checks values passes just as well on two boots as
-# on one. Reused for both trigger discrimination and the boot count.
+# === AC2: no fno boot per hook fire, and the configured values still land ===
+# A counting fno shim: every invocation appends its argv to a counter file. The
+# leg reads target.handoff in process, so a fire that blocks must leave the
+# counter empty - checking only the trigger values would pass on a boot too.
 COUNT_BINDIR="$(mktemp -d)"
 COUNTER="$SBX/fno-invocations.txt"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexport FNO_AGENT_WORKER="%s"\nexec "%s" "$@"\n' \
@@ -822,11 +821,7 @@ write_transcript "$SBX/ac2-gen.jsonl" 550000
 OUT=$(printf '%s' "$(payload "$SBX/ac2-gen.jsonl")" | PATH="$COUNT_BINDIR:$PATH" bash "$HOOK" 2>/dev/null); RC=$?
 assert_eq     "AC1-HP: unpromoted at 55% exits 0" "$RC" "0"
 assert_contains "AC1-HP: reason names the configured general trigger (55%)" "$OUT" 'session compact trigger (55%)'
-cfg_calls=$(grep -c 'config get' "$COUNTER"); cfg_calls="${cfg_calls:-0}"
-assert_eq     "AC2-HP: exactly one config get invocation (unpromoted fire)" "$cfg_calls" "1"
-assert_contains "AC2-HP: the one call names the block" "$(cat "$COUNTER")" 'config get target.handoff'
-assert_absent "AC2-EDGE: no separate used_pct_trigger scalar read" "$(cat "$COUNTER")" 'target.handoff.used_pct_trigger'
-assert_absent "AC2-EDGE: no separate lead_used_pct_trigger scalar read" "$(cat "$COUNTER")" 'target.handoff.lead_used_pct_trigger'
+assert_eq     "AC2-HP: no fno launch (unpromoted fire)" "$(wc -l < "$COUNTER" | tr -d ' ')" "0"
 
 # promoted, 40% (below the configured lead trigger of 41): the OLD default (40)
 # would have blocked here too, so no-block proves the new lead value landed.
@@ -843,20 +838,7 @@ write_transcript "$SBX/ac2-lead.jsonl" 410000
 : > "$COUNTER"
 OUT=$(printf '%s' "$(payload "$SBX/ac2-lead.jsonl")" | PATH="$COUNT_BINDIR:$PATH" bash "$HOOK" 2>/dev/null); RC=$?
 assert_contains "AC1-HP: promoted at 41% blocks" "$OUT" '"decision":"block"'
-cfg_calls=$(grep -c 'config get' "$COUNTER"); cfg_calls="${cfg_calls:-0}"
-assert_eq     "AC2-HP: exactly one config get invocation (promoted fire)" "$cfg_calls" "1"
-
-# AC2-EDGE (the regression the count exists to catch): a re-added second scalar
-# read must fail the count assertion and the failure message names both lines.
-FAKE_COUNTER="$SBX/fake-two-boots.txt"
-printf 'config get target.handoff.used_pct_trigger\nconfig get target.handoff.lead_used_pct_trigger\n' > "$FAKE_COUNTER"
-fake_calls=$(grep -c 'config get' "$FAKE_COUNTER")
-if [ "$fake_calls" != "1" ]; then
-  ok "AC2-EDGE: a reintroduced second scalar read fails the count (got $fake_calls: $(cat "$FAKE_COUNTER" | tr '\n' ';'))"
-else
-  bad "AC2-EDGE: two-boot fixture should not count as one"
-fi
-rm -f "$FAKE_COUNTER"
+assert_eq     "AC2-HP: no fno launch (promoted fire)" "$(wc -l < "$COUNTER" | tr -d ' ')" "0"
 rm -rf "$COUNT_BINDIR"
 
 # === The liveness-primary partition, six cases each asserting the EXACT ====
