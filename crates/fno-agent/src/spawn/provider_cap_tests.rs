@@ -1052,7 +1052,7 @@ fn a_refused_trickle_resume_is_not_retried_in_the_epoch() {
     fresh.members[0] = member_fix("w-1", Some(base + 200), false);
     let out = run_return_lane(&home, &fresh, &cfg, base + 1021, &deps);
     assert_eq!(out, "wait: trickle-unknown");
-    assert_eq!(read_return_file(&home)["failed"], json!(["w-2"]));
+    assert_eq!(read_return_file(&home).get("failed"), Some(&json!(["w-2"])));
     let out = run_return_lane(&home, &lane, &cfg, base + 1022, &deps);
     assert_eq!(out, "trickle-resumed");
     let out = run_return_lane(&home, &lane, &cfg, base + 1023, &deps);

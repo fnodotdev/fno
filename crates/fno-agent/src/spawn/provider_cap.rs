@@ -1726,7 +1726,9 @@ fn return_tick_survived(
             Err(reason) => {
                 let mut all = failed.clone();
                 all.push(next.name.clone());
-                state["failed"] = json!(all);
+                if let Some(fields) = state.as_object_mut() {
+                    fields.insert("failed".into(), json!(all));
+                }
                 write_return_state(home, &lane.lane, &state);
                 crate::operator_notice::notify_operator(
                     "provider cap: trickle resume failed",
