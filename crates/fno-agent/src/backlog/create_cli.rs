@@ -801,7 +801,7 @@ pub(crate) fn mint_node_id_prefixed(
 ) -> Result<String, String> {
     if !node_ref::valid_prefix_word(prefix) {
         return Err(format!(
-            "invalid prefix {prefix:?}: a lowercase word of up to 8 letters or digits"
+            "invalid prefix {prefix:?}: a lowercase word of up to 7 letters or digits"
         ));
     }
     let width = super::settings::node_id_hex_width();
@@ -1396,7 +1396,7 @@ fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal>
         if !node_ref::valid_prefix_word(word) {
             return Err(refused(
                 format!(
-                    "Error: invalid --prefix '{word}': use a lowercase word of up to 8 letters or digits"
+                    "Error: invalid --prefix '{word}': use a lowercase word of up to 7 letters or digits"
                 ),
                 2,
             ));
