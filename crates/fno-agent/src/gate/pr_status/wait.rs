@@ -362,6 +362,87 @@ pub(crate) fn wait_slot(
     }
 }
 
+/// The lock file one live wait holds: keyed by session, repo, PR and
+/// `--until` mode, so a second wait of the same shape from the same session
+/// meets it while a different mode (a `review` wait beside a `settled` one)
+/// does not. The flock dies with its holder, so a killed wait leaves nothing
+/// to clean up.
+fn wait_lock_path(
+    dir: &Path,
+    session: &str,
+    slug: &str,
+    pr: u64,
+    until: &str,
+) -> std::path::PathBuf {
+    let key: String = format!("{session}-{slug}-{pr}-{until}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join("pr-wait").join(format!("{key}.lock"))
+}
+
+/// The live wait that already holds the lock, as the receipt names it.
+#[derive(Debug)]
+struct WaitHeld {
+    pr: u64,
+    until: String,
+    pid: String,
+}
+
+impl std::fmt::Display for WaitHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pid = if self.pid.is_empty() {
+            "unknown"
+        } else {
+            &self.pid
+        };
+        writeln!(
+            f,
+            "fno do pr wait: this session already runs a wait on PR {} --until {} \
+             (pid {pid}). Nothing starts a second one. End the turn on the first wait's \
+             <watching> tag; it wakes this session when it exits. A different --until \
+             mode is allowed.",
+            self.pr, self.until
+        )
+    }
+}
+
+/// Take the one-wait-per-shape lock, or name the wait that holds it. `Ok(None)`
+/// is the no-guard answer: no session id or no lock dir means nothing to key
+/// on, and a wait never fails for want of a guard.
+fn single_wait_guard(
+    dir: Option<&Path>,
+    session: Option<&str>,
+    slug: &str,
+    pr: u64,
+    until: &str,
+) -> Result<Option<crate::gh_budget::FileLock>, WaitHeld> {
+    let (Some(dir), Some(session)) = (dir, session) else {
+        return Ok(None);
+    };
+    let path = wait_lock_path(dir, session, slug, pr, until);
+    match crate::gh_budget::FileLock::try_acquire_with(&path, 1, 0) {
+        Ok(lock) => Ok(Some(lock)),
+        // An unwritable lock dir is no reason to refuse the wait: only the
+        // "locked elsewhere" error from `FileLock` means a live holder.
+        Err(err) if !err.contains("locked elsewhere") => Ok(None),
+        Err(_) => Err(WaitHeld {
+            pr,
+            until: until.to_string(),
+            pid: std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        }),
+    }
+}
+
 /// The `status-wait` door op: `{cwd, pr, until, timeout, interval}`.
 /// Durations parse from the CLI's raw strings (`15m`, `60`).
 pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
@@ -413,6 +494,19 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
     // cutover shape: repo A checkout, repo B node).
     let slug_override: Option<String> = super::cache::payload_repo(payload)
         .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
+    let guard_slug = slug_override
+        .clone()
+        .or_else(|| super::cache::git_slug(cwd))
+        .unwrap_or_default();
+    let session = crate::claims::ambient_session_candidates()
+        .into_iter()
+        .next();
+    let locks = crate::agents_config::machine_locks_dir();
+    let _one_wait =
+        match single_wait_guard(locks.as_deref(), session.as_deref(), &guard_slug, pr, until) {
+            Ok(guard) => guard,
+            Err(held) => return (7, String::new(), held.to_string()),
+        };
     if until == "slot" {
         // The base ref resolves once; an unresolved one retries per tick.
         let pinned = slug_override
