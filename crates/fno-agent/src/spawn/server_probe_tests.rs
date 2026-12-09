@@ -62,20 +62,20 @@ fn a_metrics_timeout_never_skips_and_names_the_timeout() {
 #[test]
 fn a_server_with_no_health_path_reads_down_when_its_origin_answers_nothing() {
     let bare = ProbePaths::default();
-    let down = |reply: Reply| state_of("http://s", &bare, Some("start-it"), &|_| reply);
+    let down = |reply: fn() -> Reply| state_of("http://s", &bare, Some("start-it"), &|_| reply());
     assert_eq!(
-        down(Reply::TimedOut),
+        down(|| Reply::TimedOut),
         Some(ServerState::Down {
             start: Some("start-it".into())
         })
     );
     assert_eq!(
-        down(Reply::Refused),
+        down(|| Reply::Refused),
         Some(ServerState::Down {
             start: Some("start-it".into())
         })
     );
-    assert_eq!(down(Reply::Body(404, String::new())), None);
+    assert_eq!(down(|| Reply::Body(404, String::new())), None);
 }
 
 #[test]
