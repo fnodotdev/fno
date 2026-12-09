@@ -2473,9 +2473,10 @@ fn post_install_steps(
         );
         failed.push("post-install groom agent refresh".into());
     }
-    // The gh proxy shim: shadows the machine's first-PATH gh so plain gh
-    // runs the quota broker. Best-effort: doctor names absence at read
-    // time, and the update's exit never rides on a PATH nicety.
+    // The gh proxy shim: an in-place shadow only under the caller's HOME or
+    // over a shim already ours; a system gh outside HOME stays raw and the
+    // shim lands at the state root. Best-effort: doctor names absence at
+    // read time, and the update's exit never rides on a PATH nicety.
     match crate::gh_proxy::install_for_path() {
         Ok(line) => println!("fno doctor update: {line}"),
         Err(reason) => {
