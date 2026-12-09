@@ -86,6 +86,27 @@ fn auto_wire_pure_contracts_hold() {
     );
     std::fs::remove_dir_all(&home).ok();
 
+    // The gemini and opencode legs install from the tree the Claude leg left:
+    // the registry row names it, a row whose path is gone reads absent, and
+    // the skills-dir drop answers when the registry holds nothing.
+    let tree_home = std::env::temp_dir().join(format!("fno-autowire-tree-{}", std::process::id()));
+    let cached = tree_home.join(".claude/plugins/cache/fno/fno/0.0.18");
+    std::fs::create_dir_all(cached.join(".claude-plugin")).unwrap();
+    std::fs::write(cached.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    assert_eq!(claude_tree(&tree_home), None);
+    let registry = tree_home.join(".claude/plugins/installed_plugins.json");
+    let rows = |path: &std::path::Path| {
+        format!(
+            r#"{{"plugins": {{"x@y": [{{"installPath": "/elsewhere"}}], "fno@fno": [{{"installPath": "/gone"}}, {{"installPath": "{}"}}]}}}}"#,
+            path.display()
+        )
+    };
+    std::fs::write(&registry, rows(&cached)).unwrap();
+    assert_eq!(claude_tree(&tree_home), Some(cached.clone()));
+    std::fs::write(&registry, rows(std::path::Path::new("/gone"))).unwrap();
+    assert_eq!(claude_tree(&tree_home), None);
+    std::fs::remove_dir_all(&tree_home).ok();
+
     // The footnote receipt line names the link; a failed install stays failed.
     let linked =
         |_: &[&str]| Ok("plugin install footnote: linked L -> S; local checkout C\n".into());

@@ -183,9 +183,42 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
     }
 }
 
+/// The plugin tree the Claude leg left on disk: the `fno@fno` row of
+/// `installed_plugins.json`, else the skills-dir drop. A CLI-only install
+/// carries no checkout, so the gemini and opencode legs install from this
+/// copy. `None` when Claude is absent or wired nothing.
+pub fn claude_tree(home: &Path) -> Option<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Registry {
+        #[serde(default)]
+        plugins: std::collections::BTreeMap<String, Vec<Row>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "installPath", default)]
+        install_path: String,
+    }
+    let is_tree = |p: &Path| p.join(".claude-plugin").join("plugin.json").is_file();
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    let from_registry = std::fs::read_to_string(registry)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Registry>(&text).ok())
+        .and_then(|reg| {
+            reg.plugins
+                .get("fno@fno")?
+                .iter()
+                .map(|row| PathBuf::from(&row.install_path))
+                .find(|p| is_tree(p))
+        });
+    from_registry.or_else(|| {
+        let drop = home.join(".claude").join("skills").join(SKILLS_DROP);
+        is_tree(&drop).then_some(drop)
+    })
+}
+
 // --- gemini -----------------------------------------------------------------
 
-fn gemini_wire(run: Run) -> Outcome {
+fn gemini_wire(tree: Option<&Path>, run: Run) -> Outcome {
     if let Ok(list) = run(&["gemini", "extensions", "list"]) {
         if list.contains("footnote") {
             return Outcome::Already(String::new());
@@ -197,8 +230,30 @@ fn gemini_wire(run: Run) -> Outcome {
     // answer rides a printf pipe inside the command, so the bounded
     // nulled-stdin runner still feeds it; the pipeline's status is gemini's
     // own, which is what the leg decides on.
-    let install = format!("printf 'y\\n' | gemini extensions install {REPO_URL}");
-    match run(&["sh", "-c", install.as_str()]) {
+    //
+    // A GitHub source cannot install: the release carries binary assets only,
+    // so gemini falls back to the release's source tarball, extracts it
+    // without stripping its top directory, and then looks for the manifest
+    // at the wrong depth. The local tree Claude left installs by path; the
+    // URL stays the answer for a machine with no Claude tree.
+    let local = tree.filter(|t| t.join("gemini-extension.json").is_file());
+    let outcome = match local {
+        Some(t) => {
+            let path = t.display().to_string();
+            run(&[
+                "sh",
+                "-c",
+                "printf 'y\\n' | gemini extensions install --path \"$1\"",
+                "sh",
+                path.as_str(),
+            ])
+        }
+        None => {
+            let install = format!("printf 'y\\n' | gemini extensions install {REPO_URL}");
+            run(&["sh", "-c", install.as_str()])
+        }
+    };
+    match outcome {
         Ok(_) => Outcome::Installed(String::new()),
         Err(e) => Outcome::Failed(e),
     }
@@ -258,7 +313,7 @@ pub fn parse_opencode_receipt(out: &str) -> Outcome {
     }
 }
 
-fn opencode_wire(agents: &Path, run: Run) -> Outcome {
+fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
     // The flags ride AHEAD of the harness word: a deployed binary older than
     // that change parses the first flag as the mode and refuses, so a stale
     // binary can answer a PROBE with an install, never the reverse.
@@ -275,7 +330,15 @@ fn opencode_wire(agents: &Path, run: Run) -> Outcome {
             }
         }
     }
-    match run(&[agents_str(agents), "plugin-install", "--json", "opencode"]) {
+    // A CLI-only install has no stage and no checkout; the door's tree hint
+    // names the Claude leg's copy instead of refusing with nothing to read.
+    let hint = tree.map(|t| format!("FNO_REPO_ROOT={}", t.display()));
+    let mut argv: Vec<&str> = Vec::new();
+    if let Some(h) = hint.as_deref() {
+        argv.extend(["env", h]);
+    }
+    argv.extend([agents_str(agents), "plugin-install", "--json", "opencode"]);
+    match run(&argv) {
         Ok(out) => parse_opencode_receipt(&out),
         Err(e) => Outcome::Failed(e),
     }
@@ -556,14 +619,14 @@ pub fn run() -> i32 {
         let outcome = match h.name {
             "claude" if home_missing => no_home(),
             "claude" => claude_wire(&home, &real_run),
-            "gemini" => gemini_wire(&real_run),
+            "gemini" => gemini_wire(claude_tree(&home).as_deref(), &real_run),
             "codex" if !agents_ok => {
                 Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
             }
             "codex" => codex_wire(&agents, &real_run),
             "opencode" => {
                 if agents_ok {
-                    opencode_wire(&agents, &real_run)
+                    opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
                 } else {
                     Outcome::Failed(
                         "the fno-agent binary is missing; run `fno doctor update`".into(),
