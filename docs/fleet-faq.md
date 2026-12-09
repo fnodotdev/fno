@@ -285,7 +285,9 @@ Do not change reap to agree with `top`. Reap holds the correct guards, and a cha
 
 **Specimen.** A queue of depth 3. The two oldest were `<task-notification> ... <summary>Monitor event: ...`, carrying that session's own monitor output. The third opened `This session is being continued from a previous conversation that ran out of context.` No person spoke in any of the three.
 
-*Graduates to:* both shapes in the synthetic-prefix list, with one test for each.
+A third shape hid the continuation line. When the summary held other people's artifact content, the harness put `<artifact-content-authored-by-others/>` and a notice line above it. A lead's stop hook then held a stand-down on that turn as if the operator had typed it.
+
+*Graduated:* all three shapes are in the synthetic-prefix list in `crates/fno-agent/src/runtime/provenance.rs`, and `ac8_machine_shapes_never_queue_and_are_counted` covers each.
 
 ## A check-run failed under a name that is not the rule that failed
 
