@@ -74,12 +74,12 @@ A board that refuses the read gets one line in the beat report: `Review board un
 
 ## The entries leg
 
-The merge gate cannot read a page. It reads a `Visual Log entry:` note on the PR's node, which the lead posts when it adds an entry. Each beat, after the board leg, backstop a missed note:
+The merge gate cannot read a page. It reads a `Visual Log entry:` note on the PR's node. The lead posts that note with each new entry. Each beat, after the board leg, backstop a missed note:
 
 1. Read the top of each page's `LOG` array with `read_artifact` and a small `limit`. Newest entries come first.
 2. Take each entry whose PR is still open (`fno do pr info <pr> --repo <repo>`).
 3. Run `fno backlog find --notes "Visual Log entry:"`. Skip an entry whose node already carries a note that names its PR and head.
-4. Post the missing note: `fno backlog note <node> "Visual Log entry: PR <pr> head <head> on <page slug> by the lead of <epic>"`. The node's `parent` (`fno backlog get <node>`) is the epic. A node with no parent takes `by the project lead`.
+4. Post the missing note with `fno backlog note <node>`. Its text is `Visual Log entry: PR <pr> head <head> on <page slug> by the lead of <epic>`. The node's `parent` (`fno backlog get <node>`) is the epic. A node with no parent takes `by the project lead`.
 
 ## Where the data lives
 
