@@ -2,6 +2,7 @@
 //! canonical checkout folder and re-key the state the path names. The default
 //! is a dry run that prints every step.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,8 +82,8 @@ pub fn run(args: &[String]) -> i32 {
     let mut from: Option<PathBuf> = None;
     let mut apply = false;
     let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
             "--apply" => apply = true,
             "--from" => {
                 i += 1;
@@ -152,7 +153,7 @@ fn usage(message: &str) -> i32 {
 fn canonical_checkout() -> Result<PathBuf, MoveError> {
     let out = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git did not run: {e}"))?;
     if !out.status.success() {
         return Err("not inside a git repository: pass --from <old-path>".into());
@@ -221,7 +222,10 @@ fn plan(home: &Path, old: &Path, new: &Path) -> Result<Vec<Step>, MoveError> {
             .collect();
         names.sort();
         for name in names {
-            let renamed = format!("{new_slug}{}", &name[old_slug.len()..]);
+            let renamed = format!(
+                "{new_slug}{}",
+                name.get(old_slug.len()..).unwrap_or_default()
+            );
             steps.push(Step::Rename {
                 from: projects.join(&name),
                 to: projects.join(renamed),
@@ -276,15 +280,14 @@ fn slash_slug(path: &Path) -> String {
 fn replace_path(text: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(from) {
-        let end = at + from.len();
-        let continues = rest[end..]
+    while let Some((head, tail)) = rest.split_once(from) {
+        let continues = tail
             .chars()
             .next()
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        out.push_str(&rest[..at]);
+        out.push_str(head);
         out.push_str(if continues { from } else { to });
-        rest = &rest[end..];
+        rest = tail;
     }
     out.push_str(rest);
     out
@@ -444,14 +447,7 @@ mod tests {
         assert!(config
             .with_file_name(format!("config.toml{BACKUP_SUFFIX}"))
             .exists());
-        let out = Command::new("git")
-            .current_dir(&wt)
-            .args(["status", "--short"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "the linked worktree resolves its repo after repair"
-        );
+        // git() asserts success: the linked worktree resolves its repo after repair.
+        git(&wt, &["status", "--short"]);
     }
 }
