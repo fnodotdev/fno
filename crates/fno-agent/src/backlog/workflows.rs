@@ -214,6 +214,22 @@ pub(crate) fn live_child_ids(entries: &[Value], owner_id: &str) -> Vec<String> {
     live
 }
 
+/// The live children that hold `owner_id` open against `done`. A superseded
+/// child never does: its work lives on the successor node, and the supersede
+/// door writes `verified_at: null` until a covering PR merges, so counting it
+/// would refuse every epic with a freshly superseded child.
+pub(crate) fn blocking_child_ids(entries: &[Value], owner_id: &str) -> Vec<String> {
+    live_child_ids(entries, owner_id)
+        .into_iter()
+        .filter(|id| {
+            entries
+                .iter()
+                .find(|e| text_at(e, "id") == Some(id.as_str()))
+                .is_some_and(|e| text_at(e, "superseded_by").is_none())
+        })
+        .collect()
+}
+
 /// Re-parent each live membership child of `dead_id` onto the nearest live
 /// ancestor (the _reparent_live_children twin). Returns the moved pairs.
 pub(crate) fn reparent_live_children(
@@ -899,12 +915,12 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
             raced.replace(true);
             return Ok(false);
         }
-        let kids = live_child_ids(rows, &task);
-        if !kids.is_empty() && !force {
-            live_kids.replace(Some(kids));
+        let blocking = blocking_child_ids(rows, &task);
+        if !blocking.is_empty() && !force {
+            live_kids.replace(Some(blocking));
             return Ok(false);
         }
-        if !kids.is_empty() {
+        if !live_child_ids(rows, &task).is_empty() {
             let moved = reparent_live_children(rows, &task);
             reparented.replace(moved);
         }
