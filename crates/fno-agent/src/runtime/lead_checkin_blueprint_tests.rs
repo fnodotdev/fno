@@ -8,7 +8,7 @@ fn unplanned_board(rows: &[(&str, &str)], plans_ready: Option<usize>) -> Value {
     unplanned_board_tagged(
         &rows
             .iter()
-            .map(|(id, d)| json!({"id": id, "difficulty": d}))
+            .map(|(id, d)| json!({"id": id, "project": "fno", "difficulty": d}))
             .collect::<Vec<_>>(),
         plans_ready,
     )
@@ -126,8 +126,8 @@ fn an_l0_beat_seats_a_leadless_epics_children() {
         "queues": [{
             "name": "unplanned", "status": "ok", "count": 2,
             "rows": [
-                {"id": "x-own1", "difficulty": "low"},
-                {"id": "x-seat1", "parent": "x-eSeat", "difficulty": "low"},
+                {"id": "x-own1", "project": "fno", "difficulty": "low"},
+                {"id": "x-seat1", "project": "fno", "parent": "x-eSeat", "difficulty": "low"},
             ]
         }]
     });
@@ -177,7 +177,7 @@ fn a_p2_plan_in_scope_prints_plan_ready() {
     let board = json!({"queues": [
         {"name": "unplanned", "status": "ok", "count": 0, "rows": []},
         {"name": "undispatched", "status": "ok", "count": 1,
-         "rows": [{"id": "x-p2", "priority": "p2", "title": "a p2 plan"}]},
+         "rows": [{"id": "x-p2", "project": "fno", "priority": "p2", "title": "a p2 plan"}]},
     ]});
     let reading =
         blueprint_reading(&dir, "", board, Some("sess-1"), vec![], Ok(4), "high").unwrap();
@@ -258,17 +258,17 @@ fn l0_seat_legs() {
 /// live team's node, and an L2+ (or untitled) stand-up seats nothing.
 fn the_seat_walk_keys_on_leadless_epics_and_the_level() {
     let entries = vec![
-        json!({"id": "x-mine", "type": "epic", "status": "ready"}),
-        json!({"id": "x-e1", "type": "epic", "status": "ready", "parent": "x-mine"}),
-        json!({"id": "x-c1", "parent": "x-e1"}),
-        json!({"id": "x-c2", "parent": "x-c1"}),
-        json!({"id": "x-owned1", "type": "epic", "status": "ready", "parent": "x-mine"}),
-        json!({"id": "x-o1", "parent": "x-owned1"}),
-        json!({"id": "x-done", "type": "epic", "status": "done", "parent": "x-mine"}),
-        json!({"id": "x-d1", "parent": "x-done"}),
+        json!({"id": "x-mine", "project": "fno", "type": "epic", "status": "ready"}),
+        json!({"id": "x-e1", "project": "fno", "type": "epic", "status": "ready", "parent": "x-mine"}),
+        json!({"id": "x-c1", "project": "fno", "parent": "x-e1"}),
+        json!({"id": "x-c2", "project": "fno", "parent": "x-c1"}),
+        json!({"id": "x-owned1", "project": "fno", "type": "epic", "status": "ready", "parent": "x-mine"}),
+        json!({"id": "x-o1", "project": "fno", "parent": "x-owned1"}),
+        json!({"id": "x-done", "project": "fno", "type": "epic", "status": "done", "parent": "x-mine"}),
+        json!({"id": "x-d1", "project": "fno", "parent": "x-done"}),
     ];
     let board = json!({"queues": [{"name": "unplanned", "status": "ok", "count": 4,
-            "rows": [{"id": "x-c1"}, {"id": "x-c2"}, {"id": "x-o1"}, {"id": "x-d1"}]}]});
+            "rows": [{"id": "x-c1", "project": "fno"}, {"id": "x-c2", "project": "fno"}, {"id": "x-o1", "project": "fno"}, {"id": "x-d1", "project": "fno"}]}]});
     let folded = json!({"owned_scopes": {"x-owned1": "x-team", "x-o1": "x-team"}});
     let seat = seat_leads("x-mine", Some(1), &entries, Some(&folded), Some(&board));
     assert_eq!(
@@ -354,6 +354,42 @@ fn r_blueprint_starts_up_to_the_ceiling_in_board_order() {
     );
     let _ = std::fs::remove_dir_all(&dir);
     l0_seat_legs();
+    a_null_project_row_skips_with_the_project_fix();
+}
+
+/// A row with no project string (here an absent key) never reaches the pick: it skips naming the
+/// fix, and a row carrying a project still starts.
+fn a_null_project_row_skips_with_the_project_fix() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-noproj-{}", std::process::id()));
+    let board = json!({
+        "queues": [{
+            "name": "unplanned", "status": "ok", "count": 2,
+            "rows": [
+                {"id": "x-nop1", "difficulty": "high"},
+                {"id": "x-has1", "difficulty": "high", "project": "fno"},
+            ]
+        }]
+    });
+    let reading = blueprint_reading(
+        &dir,
+        "[agents.provider_limits.zai]\nsubagents = 2\n",
+        board,
+        Some("sess-1"),
+        vec![],
+        Ok(4),
+        "high",
+    )
+    .unwrap();
+    assert_eq!(reading.get("starts"), Some(&json!(["x-has1"])), "{reading}");
+    assert_eq!(
+        reading["skips"],
+        json!([{
+            "id": "x-nop1",
+            "reason": "no project: run `fno backlog update x-nop1 project=<name>` first"
+        }]),
+        "{reading}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A missing session id fails the reading: it must never read as
@@ -422,16 +458,16 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let entries = vec![
-        json!({"id": "x-top", "type": "epic", "status": "ready"}),
-        json!({"id": "x-scope", "parent": "x-top", "type": "epic", "status": "ready"}),
-        json!({"id": "x-sib", "parent": "x-top", "status": "ready",
+        json!({"id": "x-top", "project": "fno", "type": "epic", "status": "ready"}),
+        json!({"id": "x-scope", "project": "fno", "parent": "x-top", "type": "epic", "status": "ready"}),
+        json!({"id": "x-sib", "project": "fno", "parent": "x-top", "status": "ready",
                 "difficulty": "high", "title": "sibling work"}),
-        json!({"id": "x-far", "status": "idea", "difficulty": "high", "title": "far"}),
-        json!({"id": "x-low", "parent": "x-top", "status": "ready", "difficulty": "low"}),
-        json!({"id": "x-held", "parent": "x-top", "status": "ready",
+        json!({"id": "x-far", "project": "fno", "status": "idea", "difficulty": "high", "title": "far"}),
+        json!({"id": "x-low", "project": "fno", "parent": "x-top", "status": "ready", "difficulty": "low"}),
+        json!({"id": "x-held", "project": "fno", "parent": "x-top", "status": "ready",
                 "difficulty": "high", "locked_by": "sess-9"}),
-        json!({"id": "x-owned", "parent": "x-top", "status": "ready", "difficulty": "high"}),
-        json!({"id": "x-kid", "parent": "x-scope", "status": "ready",
+        json!({"id": "x-owned", "project": "fno", "parent": "x-top", "status": "ready", "difficulty": "high"}),
+        json!({"id": "x-kid", "project": "fno", "parent": "x-scope", "status": "ready",
                 "difficulty": "high", "title": "inside"}),
     ];
     let owned = HashMap::from([("x-owned".to_string(), "x-team".to_string())]);
@@ -451,7 +487,7 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
     // A scope whose only child is a user-only idea row is still drained:
     // the skipped row never counts as a candidate, so the offer prints,
     // and with no offerable node the beat says why instead of going silent.
-    let user_only = json!({"id": "x-uo", "status": "idea", "difficulty": "medium",
+    let user_only = json!({"id": "x-uo", "project": "fno", "status": "idea", "difficulty": "medium",
             "parent": "x-scope", "tags": ["user-only"]});
     let drained = |graph: &[Value]| {
         blueprint_reading_owned(
@@ -502,28 +538,28 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
 /// target that starts it.
 fn a_multi_root_scope_never_offers_its_own_subtree() {
     let entries = vec![
-        json!({"id": "x-parent", "status": "idea", "difficulty": "high", "title": "above"}),
-        json!({"id": "x-a-2", "parent": "x-parent", "status": "done", "title": "above a"}),
-        json!({"id": "x-a-1", "parent": "x-a-2", "status": "done", "title": "above a"}),
-        json!({"id": "x-root-a", "parent": "x-a-1", "type": "epic", "status": "idea",
+        json!({"id": "x-parent", "project": "fno", "status": "idea", "difficulty": "high", "title": "above"}),
+        json!({"id": "x-a-2", "project": "fno", "parent": "x-parent", "status": "done", "title": "above a"}),
+        json!({"id": "x-a-1", "project": "fno", "parent": "x-a-2", "status": "done", "title": "above a"}),
+        json!({"id": "x-root-a", "project": "fno", "parent": "x-a-1", "type": "epic", "status": "idea",
                 "difficulty": "high", "title": "own a"}),
-        json!({"id": "x-b-parent", "status": "done", "title": "above b"}),
-        json!({"id": "x-root-b", "parent": "x-b-parent", "type": "epic", "status": "idea",
+        json!({"id": "x-b-parent", "project": "fno", "status": "done", "title": "above b"}),
+        json!({"id": "x-root-b", "project": "fno", "parent": "x-b-parent", "type": "epic", "status": "idea",
                 "difficulty": "medium", "title": "own b"}),
-        json!({"id": "x-b-sib", "parent": "x-b-parent", "status": "idea", "difficulty": "high",
+        json!({"id": "x-b-sib", "project": "fno", "parent": "x-b-parent", "status": "idea", "difficulty": "high",
                 "title": "sibling of b"}),
-        json!({"id": "x-b-kid", "parent": "x-root-b", "status": "idea",
+        json!({"id": "x-b-kid", "project": "fno", "parent": "x-root-b", "status": "idea",
                 "difficulty": "medium", "title": "inside b"}),
-        json!({"id": "x-b-grand", "parent": "x-b-kid", "status": "idea",
+        json!({"id": "x-b-grand", "project": "fno", "parent": "x-b-kid", "status": "idea",
                 "difficulty": "high", "title": "deeper in b"}),
-        json!({"id": "x-sib", "parent": "x-parent", "status": "idea", "difficulty": "high",
+        json!({"id": "x-sib", "project": "fno", "parent": "x-parent", "status": "idea", "difficulty": "high",
                 "title": "sibling"}),
-        json!({"id": "x-out-hi", "status": "idea", "difficulty": "high", "title": "out high"}),
-        json!({"id": "x-out-mid", "status": "idea", "difficulty": "medium",
+        json!({"id": "x-out-hi", "project": "fno", "status": "idea", "difficulty": "high", "title": "out high"}),
+        json!({"id": "x-out-mid", "project": "fno", "status": "idea", "difficulty": "medium",
                 "title": "out mid"}),
-        json!({"id": "x-out-ready", "status": "ready", "difficulty": "medium",
+        json!({"id": "x-out-ready", "project": "fno", "status": "ready", "difficulty": "medium",
                 "title": "out ready"}),
-        json!({"id": "x-pq", "status": "idea", "difficulty": "medium",
+        json!({"id": "x-pq", "project": "fno", "status": "idea", "difficulty": "medium",
                 "tags": ["premise-question"], "title": "premise open"}),
     ];
     let owned = HashMap::new();
@@ -578,24 +614,24 @@ fn a_multi_root_scope_never_offers_its_own_subtree() {
 fn an_open_planless_scope_root_routes_like_an_idea_child() {
     let dir = std::env::temp_dir().join(format!("fno-bp-roots-{}", std::process::id()));
     let entries = vec![
-        json!({"id": "x-r-hi", "type": "epic", "status": "idea", "difficulty": "high"}),
-        json!({"id": "x-r-mid", "type": "epic", "status": "idea", "difficulty": "medium",
+        json!({"id": "x-r-hi", "project": "fno", "type": "epic", "status": "idea", "difficulty": "high"}),
+        json!({"id": "x-r-mid", "project": "fno", "type": "epic", "status": "idea", "difficulty": "medium",
                 "parent": "x-r-hi"}),
-        json!({"id": "x-r-low", "type": "epic", "status": "idea", "difficulty": "medium"}),
-        json!({"id": "x-r-done", "type": "epic", "status": "done", "difficulty": "high"}),
-        json!({"id": "x-r-plan", "type": "epic", "status": "idea", "difficulty": "high",
+        json!({"id": "x-r-low", "project": "fno", "type": "epic", "status": "idea", "difficulty": "medium"}),
+        json!({"id": "x-r-done", "project": "fno", "type": "epic", "status": "done", "difficulty": "high"}),
+        json!({"id": "x-r-plan", "project": "fno", "type": "epic", "status": "idea", "difficulty": "high",
                 "plan_path": "/plans/x-r-plan.md"}),
-        json!({"id": "x-r-lock", "type": "epic", "status": "idea", "difficulty": "high",
+        json!({"id": "x-r-lock", "project": "fno", "type": "epic", "status": "idea", "difficulty": "high",
                 "locked_by": "sess-9"}),
-        json!({"id": "x-r-over", "type": "epic", "status": "idea", "difficulty": "medium"}),
+        json!({"id": "x-r-over", "project": "fno", "type": "epic", "status": "idea", "difficulty": "medium"}),
     ];
     let mut idea_rows = vec![
-        json!({"id": "x-r-mid", "parent": "x-r-hi", "status": "idea",
+        json!({"id": "x-r-mid", "project": "fno", "parent": "x-r-hi", "status": "idea",
             "difficulty": "medium"}),
     ];
     idea_rows.extend(
         (1..=4).map(
-            |n| json!({"id": format!("x-r-i{n}"), "status": "idea", "contained_in": "x-r-hi"}),
+            |n| json!({"id": format!("x-r-i{n}"), "project": "fno", "status": "idea", "contained_in": "x-r-hi"}),
         ),
     );
     let reading = blueprint_reading_owned(
@@ -654,7 +690,7 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
 /// never did.
 fn a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots() {
     let dir = std::env::temp_dir().join(format!("fno-bp-uo-lines-{}", std::process::id()));
-    let user_only = json!({"id": "x-uo", "status": "idea", "difficulty": "medium",
+    let user_only = json!({"id": "x-uo", "project": "fno", "status": "idea", "difficulty": "medium",
             "tags": ["user-only"]});
     let skip_lines = |board: Value, entries: &[Value], scope: &str| {
         let reading = blueprint_reading_owned(

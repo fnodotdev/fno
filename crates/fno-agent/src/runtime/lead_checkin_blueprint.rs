@@ -214,6 +214,18 @@ pub(crate) fn start_command(command: &str, id: &str, labelled: bool) -> String {
     }
 }
 
+/// A row with no project string: the key is null, blank or absent. The spawn
+/// the pick prints resolves its cwd from the project, so such a node refuses
+/// or prints nothing until the project is set. A feed that omits a null key
+/// reads the same as one that prints it.
+fn projectless(row: &Value) -> bool {
+    crate::lead_checkin::s_str(row, "project").is_none_or(|s| s.trim().is_empty())
+}
+
+fn no_project_reason(id: &str) -> String {
+    format!("no project: run `fno backlog update {id} project=<name>` first")
+}
+
 /// True when the row is open work no state parks: an offerable status, no
 /// lock and no archive stamp. The offer walk and the scope-root routing read
 /// the same three fields.
@@ -321,6 +333,9 @@ pub(crate) fn adjacent_offers(
             || other_owned.contains_key(id)
             || own.contains(id)
         {
+            continue;
+        }
+        if projectless(row) {
             continue;
         }
         // The table decides the command. Only an idea takes a target.
@@ -445,6 +460,10 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": id, "reason": format!("owned by team {owner}")}));
             continue;
         }
+        if projectless(row) {
+            skips.push(json!({"id": id, "reason": no_project_reason(&id)}));
+            continue;
+        }
         match crate::backlog_ready::effective_command_with_floor(row, floor) {
             Ok((command, _)) if command.as_deref() == Some("/blueprint") => candidates.push(id),
             Ok((command, _)) if command.as_deref() == Some("/target") => target_ready.push(id),
@@ -496,6 +515,10 @@ pub(crate) fn r_blueprint(
             } else {
                 idle_beyond_cap += 1;
             }
+            continue;
+        }
+        if projectless(row) {
+            skips.push(json!({"id": id, "reason": no_project_reason(id)}));
             continue;
         }
         if idea_routed >= IDEA_LINES {
@@ -579,6 +602,10 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": null, "reason": "row carries no id"}));
             continue;
         };
+        if projectless(row) {
+            skips.push(json!({"id": id, "reason": no_project_reason(id)}));
+            continue;
+        }
         match other_owned.get(id) {
             Some(owner) => {
                 skips.push(json!({"id": id, "reason": format!("owned by team {owner}")}))
