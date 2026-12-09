@@ -141,4 +141,15 @@ fn merge_joins_a_registry_row_whose_short_id_kept_the_full_uuid() {
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].exited, "roster presence revives the row");
     assert!(rows[0].external);
+    // A live claude row with no short_id still answers to its name in the
+    // roster: it adopts the worker's job id (Drive, not the peek tail) and
+    // no foreign twin is synthesized beside it.
+    let no_short_id = derive_rows(
+        &reg(r#"{"name":"routed","cwd":"/w","status":"live","harness":"claude"}"#),
+        NOW,
+    )
+    .unwrap();
+    let rows = merge_rows(no_short_id, &[worker("bb11cc22", "routed", "/w")]);
+    assert_eq!(rows.len(), 1, "the roster worker is adopted, not foreign");
+    assert_eq!(rows[0].attach_id.as_deref(), Some("bb11cc22"));
 }
