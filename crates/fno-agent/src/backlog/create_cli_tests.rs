@@ -114,6 +114,12 @@ fn a_per_create_prefix_parses_and_the_mint_gate_refuses_a_bad_word() {
         !node_ref::valid_prefix_word("Bad-Prefix"),
         "the word gate holds the id shape"
     );
+    assert!(node_ref::valid_prefix_word("abcdefg"), "7 chars pass");
+    assert!(!node_ref::valid_prefix_word("abcdefgh"), "8 chars refuse");
+    assert!(
+        node_ref::is_wellformed_node_id("abcdefgh-1a2b"),
+        "an 8-char legacy id still resolves"
+    );
     let mint = mint_node_id_prefixed(&Default::default(), "Bad-Prefix").unwrap_err();
     assert!(mint.contains("invalid prefix"), "{mint}");
 }
