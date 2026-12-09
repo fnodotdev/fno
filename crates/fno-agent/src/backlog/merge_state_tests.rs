@@ -184,10 +184,12 @@ fn a_github_5xx_read_retries_and_a_refusal_does_not() {
     let answer = |answers: Vec<(bool, &'static str, &'static str)>| {
         let calls = std::cell::Cell::new(0usize);
         let mut waits: Vec<u64> = Vec::new();
-        let got = gh_api_json_retried(dir.path(), path, &mut |s| waits.push(s), |_argv| {
-            let (ok, out, err) = answers[calls.get().min(answers.len() - 1)];
-            calls.set(calls.get() + 1);
-            Ok((ok, out.as_bytes().to_vec(), err.to_string()))
+        let got = gh_api_json_retried(&mut |s| waits.push(s), || {
+            gh_api_json_via(dir.path(), path, |_argv| {
+                let (ok, out, err) = answers[calls.get().min(answers.len() - 1)];
+                calls.set(calls.get() + 1);
+                Ok((ok, out.as_bytes().to_vec(), err.to_string()))
+            })
         });
         (got, calls.get(), waits)
     };
