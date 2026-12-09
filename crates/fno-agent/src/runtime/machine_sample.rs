@@ -604,29 +604,35 @@ pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
     pane_count_from_text(&std::fs::read_to_string(journal).ok()?)
 }
 
+/// One `mux_pane_counters` journal row, parsed at the boundary (R1): the
+/// reader takes typed fields, never a `.get("field")` on a `Value`.
+#[derive(Deserialize)]
+struct PaneCountersEvent {
+    #[serde(rename = "type")]
+    kind: String,
+    data: PaneCountersData,
+}
+
+#[derive(Deserialize)]
+struct PaneCountersData {
+    session: String,
+    panes: Vec<Value>,
+}
+
 fn pane_count_from_text(text: &str) -> Option<u64> {
     let mut per_session: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     for line in text.lines().rev() {
-        let Ok(event) = serde_json::from_str::<Value>(line) else {
+        let Ok(event) = serde_json::from_str::<PaneCountersEvent>(line) else {
             continue;
         };
-        if event.get("type").and_then(Value::as_str) != Some("mux_pane_counters") {
+        if event.kind != "mux_pane_counters" {
             continue;
         }
-        let Some(data) = event.get("data") else {
-            continue;
-        };
-        let Some(session) = data.get("session").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(panes) = data.get("panes").and_then(Value::as_array) else {
-            continue;
-        };
         // Reverse scan: the first hit per session is its newest event, so an
         // older event for the same session must not overwrite it.
         per_session
-            .entry(session.to_string())
-            .or_insert(panes.len() as u64);
+            .entry(event.data.session)
+            .or_insert(event.data.panes.len() as u64);
     }
     (!per_session.is_empty()).then(|| per_session.values().sum())
 }
