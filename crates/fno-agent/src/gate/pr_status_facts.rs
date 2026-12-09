@@ -283,7 +283,8 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
 
     // Every live merge-slot row in this repo's space: a take or a move rekeys
     // the status fact used by every queued PR.
-    if let Ok(records) = crate::claim_store::list_repo_space("merge-slot:", false) {
+    let slot_prefix = crate::authorized_merge::slot_prefix(&cwd);
+    if let Ok(records) = crate::claim_store::list_repo_space(&slot_prefix, false) {
         material.push_str(&serde_json::to_string(&records).unwrap_or_default());
     }
     material.push('|');
