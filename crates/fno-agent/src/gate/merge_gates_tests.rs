@@ -504,15 +504,21 @@ fn a_visual_log_entry_holds_until_an_approve_at_its_head() {
     assert!(open_entries(&[old.clone(), new.clone(), approve_new], 627).is_empty());
     // No `by` names the lead: the posting session stands in.
     let open = open_entries(&[old, new], 627);
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].head, "1111111111aaaa");
-    assert_eq!(open[0].lead, "the lead that posted it (session a660d4ed)");
+    let [newest] = open.as_slice() else {
+        panic!("one page holds one entry: {open:?}");
+    };
+    assert_eq!(newest.head, "1111111111aaaa");
+    assert_eq!(newest.lead, "the lead that posted it (session a660d4ed)");
     // The reader's backstop note names the epic's lead in several words.
     let backstop = entry_note(
         "2026-11-25T20:00:00Z",
         "Visual Log entry: PR 627 head 1111111111aaaa on pageB by the lead of x-5bd0.",
     );
-    assert_eq!(open_entries(&[backstop], 627)[0].lead, "the lead of x-5bd0");
+    let leads: Vec<String> = open_entries(&[backstop], 627)
+        .into_iter()
+        .map(|e| e.lead)
+        .collect();
+    assert_eq!(leads, ["the lead of x-5bd0"]);
     // A node with no notes, or no node bound, holds nothing.
     assert!(open_entry_hold(Some(&json!({})), 627, &["a.rs"]).is_none());
     assert!(open_entry_hold(None, 627, &["a.rs"]).is_none());
