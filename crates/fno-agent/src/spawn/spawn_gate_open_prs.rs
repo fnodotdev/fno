@@ -6,8 +6,8 @@
 //! review, merge) is exempt: it shrinks the pile instead of growing it. A node
 //! holds a PR when its graph row links one, or when an open PR's head branch
 //! carries the node id (a worker that never recorded the link still owns it).
-//! A draft PR is parked work and runs no CI queue slot a reviewer waits on, so
-//! it does not count toward the cap; the refusal names how many it skipped.
+//! A draft PR is parked work, so it does not count toward the cap; the
+//! refusal names how many drafts it skipped.
 
 use std::path::Path;
 
