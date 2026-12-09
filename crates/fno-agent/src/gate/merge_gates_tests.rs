@@ -488,10 +488,7 @@ fn a_visual_log_entry_holds_until_an_approve_at_its_head() {
     assert!(open_entries(&[posted.clone(), after], 627).is_empty());
     let before = approve("2026-11-25T17:00:00Z");
     assert_eq!(open_entries(&[before, posted], 627).len(), 1);
-}
-
-#[test]
-fn the_newest_entry_on_a_page_is_the_one_that_holds() {
+    // Only the newest entry on a page holds.
     let old = entry_note(
         "2026-11-25T18:00:00Z",
         "Visual Log entry: PR 627 head 0123456789abcdef on pageA",
