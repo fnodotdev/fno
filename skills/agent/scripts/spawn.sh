@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # spawn.sh - the honest-receipt core of /fno:agent (spawn command).
 #
-# Runs the GENUINE `fno agent spawn <name> "<message>" --harness <h>`
+# Runs the GENUINE `fno agent spawn --name <name> "<message>" --harness <h>`
 # launch and reports ONLY a real captured receipt (short-id or one-shot reply). This is the cardinal guard (AC5-FR):
 # the motivating session was a non-execution that *looked* like a command and
 # was reported as success. Here the success/FAILED decision is deterministic
