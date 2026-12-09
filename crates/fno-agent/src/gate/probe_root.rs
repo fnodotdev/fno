@@ -47,10 +47,19 @@ impl Drop for ProbeRoot {
             .arg(&self.dir);
         let removed = output_with_timeout(rm, GIT_SECS).is_some_and(|o| o.status.success());
         if !removed {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            remove_tree(&self.dir);
             let mut prune = Command::new("git");
             prune.arg("-C").arg(&canonical).args(["worktree", "prune"]);
             let _ = output_with_timeout(prune, GIT_SECS);
+        }
+    }
+}
+
+/// Best-effort removal of a temporary tree; a failure is named, never fatal.
+fn remove_tree(dir: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("probe_root: could not remove {}: {e}", dir.display());
         }
     }
 }
@@ -89,7 +98,7 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
             temp_of: Some(cwd.to_path_buf()),
         },
         _ => {
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_tree(&dir);
             ProbeRoot::as_given(cwd)
         }
     }
