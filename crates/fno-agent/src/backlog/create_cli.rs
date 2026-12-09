@@ -349,47 +349,60 @@ pub(crate) fn work_pairs(doc: &Value) -> Vec<(String, String)> {
 /// The work-map `type` of a project, over the same config candidates
 /// `detect_project` walks. None when the project is unmapped or carries no
 /// type. A `docs`-type project is a markdown checkout: it cannot build code.
+/// The work map is parsed at the boundary into typed structs (R1), so no
+/// string-key read walks past the parse.
 pub(crate) fn project_type(project: &str) -> Option<String> {
     if project.is_empty() {
         return None;
     }
-    for doc in super::settings::config_candidates() {
-        for (name, ty) in type_pairs(&doc) {
-            if name == project {
-                return ty;
-            }
-        }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: Option<String>,
+        #[serde(rename = "type")]
+        ty: Option<String>,
     }
-    None
-}
-
-/// (project name, work-map `type`) over both config shapes, mirroring
-/// `work_pairs`. The type is `None` when the entry carries no `type` key.
-pub(crate) fn type_pairs(doc: &Value) -> Vec<(String, Option<String>)> {
-    let mut out = Vec::new();
-    let Some(work) = doc.get("work") else {
-        return out;
-    };
-    if let Some(workspaces) = work.get("workspaces").and_then(Value::as_object) {
-        for ws in workspaces.values() {
-            let Some(rows) = ws.get("projects").and_then(Value::as_array) else {
-                continue;
-            };
-            for row in rows {
-                if let Some(name) = row.get("name").and_then(Value::as_str) {
-                    let ty = row.get("type").and_then(Value::as_str).map(String::from);
-                    out.push((name.to_string(), ty));
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Work {
+        #[serde(default)]
+        workspaces: Map<String, Workspace>,
+        #[serde(default)]
+        projects: Map<String, Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        work: Option<Work>,
+    }
+    for doc in super::settings::config_candidates() {
+        let Ok(parsed) = serde_json::from_value::<Doc>(doc) else {
+            continue;
+        };
+        let Some(work) = parsed.work else {
+            continue;
+        };
+        // Multi-workspace shape first, then the flat shape, in declaration
+        // order: the first row or entry naming the project wins.
+        for ws in work.workspaces.values() {
+            for row in &ws.projects {
+                if row.name.as_deref() == Some(project) {
+                    return row.ty.clone();
                 }
             }
         }
-    }
-    if let Some(projects) = work.get("projects").and_then(Value::as_object) {
-        for (name, cfg) in projects {
-            let ty = cfg.get("type").and_then(Value::as_str).map(String::from);
-            out.push((name.clone(), ty));
+        if let Some(entry) = work.projects.get(project) {
+            return entry.ty.clone();
         }
     }
-    out
+    None
 }
 
 pub(crate) fn expand_home(path: &str) -> PathBuf {
