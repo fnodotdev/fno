@@ -42,9 +42,13 @@ fn stage_muse_bundle_writes_manifest_and_copies() {
         "alpha\n"
     );
     let parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    let hook = &parsed["capabilities"]["hooks"][0];
+    let hook = parsed.pointer("/capabilities/hooks/0").unwrap();
     assert_eq!(hook["event"], "Stop", "{manifest}");
-    assert_eq!(hook["command"][0], MUSE_HOOK_FILES[0], "{manifest}");
+    assert_eq!(
+        hook.pointer("/command/0").and_then(|v| v.as_str()),
+        MUSE_HOOK_FILES.first().copied(),
+        "{manifest}"
+    );
     for rel in MUSE_HOOK_FILES {
         assert!(bundle.join(rel).is_file(), "{rel} copied into the bundle");
     }
