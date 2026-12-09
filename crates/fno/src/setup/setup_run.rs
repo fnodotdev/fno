@@ -423,6 +423,13 @@ pub const STEPS: &[Step] = &[
         effect: "writes backlog.render_path = ~/.fno/render/{project}/backlog.html when the vault is on and the key is unset",
     },
     Step {
+        id: "backlog-prefix",
+        layer: Layer::Global,
+        kind: Kind::Act,
+        question: "Mint backlog node IDs as x-<4 hex> on this machine?",
+        effect: "writes backlog.id_prefix = x and backlog.id_hex_width = 4 together into the global config when no config file sets a prefix",
+    },
+    Step {
         id: "review-merge",
         layer: Layer::Global,
         kind: Kind::Approve,
@@ -491,13 +498,6 @@ pub const STEPS: &[Step] = &[
         kind: Kind::Approve,
         question: "Queue this repo's merged PRs through a merge queue?",
         effect: "writes the gate workflow fno's own queue dispatches when the repo runs it, and names the ruleset command that turns GitHub's queue on where auto or provider=github picks it",
-    },
-    Step {
-        id: "backlog-prefix",
-        layer: Layer::Project,
-        kind: Kind::Act,
-        question: "Mint backlog node IDs as fn-<4 hex> for this repo?",
-        effect: "writes backlog.id_prefix = fn and backlog.id_hex_width = 4 together when no prefix is configured",
     },
     Step {
         id: "cargo-toolchain",
@@ -1295,14 +1295,25 @@ jobs:
     .to_string()
 }
 
-/// The proposal half of the backlog-prefix step: the fixed scheme (the
-/// ruling: prefix `fn`, 4 hex digits, every repo) when no config file sets
-/// the key yet, else `None` with the skip reason pushed. A configured
-/// prefix is the project's own choice; setup never overwrites one.
-fn propose_backlog_prefix(root: &Path, skips: &mut Vec<String>) -> Option<Proposal> {
-    let global = crate::model_catalog::state_dir().join("config.toml");
-    let project = root.join(".fno").join("config.toml");
-    if crate::config_defaults::key_set(Some(&global), Some(&project), "backlog.id_prefix") {
+/// The global and project config files the backlog-prefix step reads.
+fn backlog_prefix_files(root: &Path) -> (PathBuf, PathBuf) {
+    (
+        crate::model_catalog::state_dir().join("config.toml"),
+        root.join(".fno").join("config.toml"),
+    )
+}
+
+/// The proposal half of the backlog-prefix step: the machine default (the
+/// built-in prefix `x`, 4 hex digits) when no config file sets the key yet,
+/// else `None` with the skip reason pushed. A configured prefix is the
+/// user's own choice; setup never overwrites one. `fn` is never proposed:
+/// it is the footnote harness's prefix.
+fn propose_backlog_prefix(
+    global: &Path,
+    project: &Path,
+    skips: &mut Vec<String>,
+) -> Option<Proposal> {
+    if crate::config_defaults::key_set(Some(global), Some(project), "backlog.id_prefix") {
         skips.push(
             "backlog-prefix: backlog.id_prefix is configured; setup never overwrites it".into(),
         );
@@ -1311,9 +1322,10 @@ fn propose_backlog_prefix(root: &Path, skips: &mut Vec<String>) -> Option<Propos
     Some(Proposal {
         id: "backlog-prefix",
         key: "backlog.id_prefix".into(),
-        value: "fn".into(),
-        scope: "project",
-        reason: "the fixed scheme: nodes mint as fn-<4 hex>; the width rides the same write".into(),
+        value: "x".into(),
+        scope: "global",
+        reason: "the machine default: nodes mint as x-<4 hex>; the width rides the same write"
+            .into(),
         source: "default",
     })
 }
@@ -1329,49 +1341,45 @@ fn backlog_table_exists(path: &Path) -> bool {
     }
 }
 
-/// The backlog-prefix step: the pair written so it is never half set, one
-/// `config set` call per layer, each carrying both keys as `key=value`
-/// tokens. Project-scoped always; the global file too when it has no
-/// `[backlog]` table, so a session in a fresh worktree (its project file
-/// is untracked and absent there) still mints the scheme. A configured
-/// prefix in either file is the project's own choice; setup never
-/// overwrites it.
+/// The backlog-prefix step: the pair written in one `config set` call so it
+/// is never half set, into the global file only. Never the project file:
+/// that is the repo around the working directory, which may be any git
+/// repo (a plugin install runs from wherever the session sits), and a
+/// sandboxed `HOME` reads an empty global, so a project write there lands
+/// in a real repo. A global file that already has a `[backlog]` table is
+/// left alone, so the pair never overwrites a width the user set.
 fn step_backlog_prefix(exe: &Path, root: &Path, rep: &mut Report) {
+    let (global, project) = backlog_prefix_files(root);
     let mut skips = Vec::new();
-    let Some(p) = propose_backlog_prefix(root, &mut skips) else {
+    let Some(p) = propose_backlog_prefix(&global, &project, &mut skips) else {
         rep.skipped.extend(skips);
         return;
     };
+    if backlog_table_exists(&global) {
+        rep.skipped.push(format!(
+            "backlog-prefix: {} has a [backlog] table; setup never half-sets it",
+            global.display()
+        ));
+        return;
+    }
     let pairs = [
         ("backlog.id_prefix", p.value.as_str()),
         ("backlog.id_hex_width", "4"),
     ];
-    let global = crate::model_catalog::state_dir().join("config.toml");
-    let mut targets: Vec<(bool, &str)> = vec![(true, "project")];
-    if !backlog_table_exists(&global) {
-        targets.push((false, "global"));
-    }
-    let mut paths = Vec::new();
-    let mut errors = Vec::new();
-    for (local, label) in targets {
-        match config_set(exe, &pairs, local) {
-            Ok(path) => paths.push(path),
-            Err(e) => errors.push(format!("{label}: {e}")),
+    match config_set(exe, &pairs, false) {
+        Ok(path) => {
+            rep.done.push(format!(
+                "backlog-prefix: backlog.id_prefix = {}, backlog.id_hex_width = 4",
+                p.value
+            ));
+            rep.paths.push(path.display().to_string());
         }
-    }
-    if !paths.is_empty() {
-        rep.done.push(format!(
-            "backlog-prefix: backlog.id_prefix = {}, backlog.id_hex_width = 4",
-            p.value
-        ));
-        rep.paths
-            .extend(paths.into_iter().map(|p| p.display().to_string()));
-    }
-    for e in errors {
-        let message = format!("backlog-prefix: {e}");
-        rep.rows
-            .push(row("needs_human", "config_set_refused", message.clone()));
-        rep.needs_human.push(message);
+        Err(e) => {
+            let message = format!("backlog-prefix: global: {e}");
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+        }
     }
 }
 
@@ -2221,7 +2229,8 @@ fn compute_proposals(
                 }
             }
             "backlog-prefix" => {
-                if let Some(p) = propose_backlog_prefix(root, skips) {
+                let (global, project) = backlog_prefix_files(root);
+                if let Some(p) = propose_backlog_prefix(&global, &project, skips) {
                     proposed.push(p);
                 }
             }
@@ -3327,6 +3336,7 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded),
             (Layer::Global, "projects") => step_projects(&exe, &root, &mut rep),
             (Layer::Global, "render-path") => step_render_path(&exe, &mut rep),
+            (Layer::Global, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Global, "review-merge") => step_review_merge(&mut rep),
             (Layer::Global, "messaging") => step_messaging(&exe, prompting, None, &mut rep),
             (Layer::Global, "attention-remote") => step_attention_remote(&exe, prompting, &mut rep),
@@ -3347,7 +3357,6 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Project, "review-bots") => rep.skipped.push(
                 "review-bots: review.github_apps left empty (no bot reviews requested)".into(),
             ),
-            (Layer::Project, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Project, "merge-queue") => step_merge_queue(&exe, &root, &mut rep),
             (Layer::Contributor, "cargo-toolchain") => {
                 let mut cmd = std::process::Command::new("cargo");
