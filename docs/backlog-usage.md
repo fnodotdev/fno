@@ -67,8 +67,8 @@ Every node-birth path states its difficulty. `add`, `idea`, `new`, `intake`, `de
 
 `fno backlog idea` checks the new title and details against every live node and every node done in the last 30 days. A match at the refusal floor (score 0.45) mints no id. The refusal prints the top three matches with their status and score, then two ways out.
 
-- `fno backlog idea "title" --peer <id>` files the node and joins it to the match with a symmetric `related` edge. Use it when two nodes name one outcome. `--peer` takes the same ids and slugs as `--related`, and it refuses an id that does not resolve.
-- `fno backlog idea "title" --separate` files the node alone. Use it when the outcome differs.
+- `fno backlog idea "title" --peer <id>` files the node and joins it to the match with a symmetric `related` edge. When two nodes name one outcome, use it. `--peer` takes the same ids and slugs as `--related`, and it refuses an id that does not resolve.
+- `fno backlog idea "title" --separate` files the node alone. When the outcome differs, use it.
 
 A refusal sets exit code 2 and writes nothing. A weaker match (0.30 up to the floor) still files and prints the `dedup:` warning after the id exists.
 
@@ -323,7 +323,7 @@ A wave note folds a finding onto a live node and mints no id. File one with `fno
 
 `fno backlog find --fts "free text query"` searches title, slug, and details through an FTS5 index (BM25-ranked whole-word matching) and finds concepts that share only some of the original words. The index is an FTS5 table inside the graph.db store, never a second source of truth. It is rebuilt from scratch whenever the store moves under it, so the index cannot answer stale. A build without FTS5 degrades to the ordinary substring search with a warning. The honest limit: a query sharing no words with the node still misses, so filing duplicates before searching stays the failure mode to watch.
 
-## Main may already hold the fix
+## Main can already hold the fix
 
 A fix often lands under another node's PR, so the node stays open. `fno do target start <node>` prints up to three lines at init, `target: main may already hold a fix: <sha> <subject> (<score>)`. They name commits on `origin/main`, made since the node was filed, whose subject shares terms with the node's title and details. A commit that names the node id scores 1. Read them before you build. The lines are advice and never gate a start. Run `fno backlog freshness <node> --matches` to print them on demand.
 
