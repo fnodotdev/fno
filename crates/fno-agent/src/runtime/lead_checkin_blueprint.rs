@@ -219,9 +219,7 @@ pub(crate) fn start_command(command: &str, id: &str, labelled: bool) -> String {
 /// or prints nothing until the project is set. A feed that omits a null key
 /// reads the same as one that prints it.
 fn projectless(row: &Value) -> bool {
-    row.get("project")
-        .and_then(Value::as_str)
-        .is_none_or(|s| s.trim().is_empty())
+    row["project"].as_str().is_none_or(|s| s.trim().is_empty())
 }
 
 fn no_project_reason(id: &str) -> String {
