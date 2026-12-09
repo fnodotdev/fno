@@ -235,6 +235,16 @@ fn plan(home: &Path, old: &Path, new: &Path) -> Result<Vec<Step>, String> {
             });
         }
     }
+    for step in &steps {
+        if let Step::Rename { to, .. } = step {
+            if to.exists() {
+                return Err(format!(
+                    "{} already exists: refusing to overwrite",
+                    to.display()
+                ));
+            }
+        }
+    }
     Ok(steps)
 }
 
