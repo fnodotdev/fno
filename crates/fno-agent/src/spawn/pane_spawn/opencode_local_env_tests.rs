@@ -15,6 +15,9 @@ fn the_last_model_flag_in_the_passthrough_wins() {
 
 #[test]
 fn a_pane_model_on_a_declared_server_carries_the_provider_and_the_key_in_env_only() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
     std::fs::write(
