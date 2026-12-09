@@ -44,6 +44,27 @@ fn new_target_seat_over_cap_is_refused_with_the_count() {
     assert_eq!(receipt["reason"], "open_pr_cap");
     assert_eq!(receipt["open_prs"], 36);
     assert_eq!(receipt["max_open_prs"], 20);
+    assert_eq!(receipt["draft_prs_skipped"], 0);
+}
+
+#[test]
+fn drafts_are_skipped_and_the_receipt_names_them() {
+    let td = tempfile::tempdir().unwrap();
+    let seat = input("/fno:target x-1", Some("x-1"));
+    let refusal = gate_with(
+        td.path(),
+        &seat,
+        |_| false,
+        |_| {
+            Ok(OpenPrs {
+                count: 25,
+                drafts: 8,
+                heads: Vec::new(),
+            })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(refusal.receipt.expect("receipt")["draft_prs_skipped"], 8);
 }
 
 #[test]
@@ -81,6 +102,7 @@ fn a_node_with_an_open_branch_pr_is_exempt_without_a_graph_link() {
         move |_: &Path| {
             Ok(OpenPrs {
                 count: 36,
+                drafts: 0,
                 heads: heads.clone(),
             })
         }
