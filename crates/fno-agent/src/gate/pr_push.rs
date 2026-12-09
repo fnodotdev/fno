@@ -1331,8 +1331,9 @@ fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> 
 /// their output is the refusal.
 const DOC_GATES: [&str; 2] = ["check-skill-decision-ids.sh", "check-no-internal-refs.sh"];
 /// The scans carry their own bound. `check-no-internal-refs.sh` measured 47s
-/// wall on this repo, past the 60s read bound, and a timeout here reads as a
-/// false red that blocks the push.
+/// wall on this repo and 183s on a contended machine. A bound hit says the
+/// machine was slow, not that the scan was red, so it skips and CI runs the
+/// same script.
 const DOC_GATE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The doc gates a push owes when its diff touches `docs/`. A red here would
@@ -1340,6 +1341,14 @@ const DOC_GATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// code-only push spends nothing here. A script that is not present skips with
 /// a note, never a false red.
 fn docs_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
+    docs_gate_bounded(git_bin, cwd, DOC_GATE_TIMEOUT)
+}
+
+fn docs_gate_bounded(
+    git_bin: &str,
+    cwd: &Path,
+    doc_gate_timeout: Duration,
+) -> Option<(PreflightMode, bool, String)> {
     let read = |args: &[&str]| match run_labeled("pr-push-docs", git_bin, args, cwd, READ_TIMEOUT) {
         Ok((true, out, _)) => Some(out),
         Ok((false, _, err)) => {
@@ -1375,15 +1384,34 @@ fn docs_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)>
             continue;
         }
         let script = path.to_string_lossy().into_owned();
-        match run_labeled("pr-push-docs", &script, &[], &root, DOC_GATE_TIMEOUT) {
-            Ok((true, _, _)) => {}
-            Ok((false, out, err)) => {
+        match crate::loopcheck::bounded_read(
+            script.as_ref(),
+            &[],
+            &root,
+            "pr-push-docs",
+            doc_gate_timeout,
+        ) {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
                 ok = false;
-                report.push_str(&format!("{gate}:\n{out}{err}"));
+                report.push_str(&format!(
+                    "{gate}:\n{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr_tail)
+                ));
             }
             Err(e) => {
-                ok = false;
-                report.push_str(&format!("{gate}: spawn failed: {e}\n"));
+                if let Some(bound) = e.timeout_bound() {
+                    eprintln!(
+                        "pr-push: doc gate skipped: {gate} timed out after {}s on a slow machine; CI runs it",
+                        bound.as_secs()
+                    );
+                } else {
+                    ok = false;
+                    let diag = crate::loopcheck::bounded_read_diagnostic("pr-push-docs", &e)
+                        .replacen("loop-check: ", "", 1);
+                    report.push_str(&format!("{gate}: spawn failed: {diag}\n"));
+                }
             }
         }
     }
