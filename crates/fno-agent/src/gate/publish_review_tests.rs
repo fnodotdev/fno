@@ -462,12 +462,16 @@ fn the_repin_moves_the_pin_only_on_a_named_client_refusal() {
         assert_eq!(answer.status, want_status, "{stderr}");
         assert_eq!(posts.len(), usize::from(repins) + 1, "{stderr}");
         assert!(
-            posts[0].iter().any(|a| a == "commit_id=gone111"),
+            posts
+                .first()
+                .is_some_and(|p| p.iter().any(|a| a == "commit_id=gone111")),
             "{stderr}"
         );
         if repins {
             assert!(
-                posts[1].iter().any(|a| a == "commit_id=head222"),
+                posts
+                    .get(1)
+                    .is_some_and(|p| p.iter().any(|a| a == "commit_id=head222")),
                 "{stderr}"
             );
             assert!(answer.reason.contains("head222"), "{}", answer.reason);
