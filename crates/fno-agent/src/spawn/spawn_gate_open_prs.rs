@@ -110,7 +110,11 @@ fn count_open_prs(cwd: &Path) -> Result<OpenPrs, String> {
         .collect();
     let drafts = prs
         .iter()
-        .filter(|pr| pr.get("draft").and_then(Value::as_bool).unwrap_or(false))
+        .filter(|pr| {
+            pr.pointer("/draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
         .count();
     Ok(OpenPrs {
         count: prs.len() - drafts,
