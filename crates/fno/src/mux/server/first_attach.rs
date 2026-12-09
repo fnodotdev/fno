@@ -25,12 +25,22 @@ pub(crate) struct RestoreRead {
 }
 
 pub(super) fn read_restore_store() -> RestoreStore {
+    let started = std::time::Instant::now();
     let collapse_error = crate::squad_store::collapse_duplicate_squads()
         .err()
         .map(|e| e.to_string());
+    let collapse_ms = started.elapsed().as_millis();
+    let loaded = crate::squad_store::load();
+    crate::mux_log::server(
+        "info",
+        &format!(
+            "restore read collapse_ms={collapse_ms} load_ms={}",
+            started.elapsed().as_millis() - collapse_ms
+        ),
+    );
     RestoreStore {
         collapse_error,
-        loaded: crate::squad_store::load(),
+        loaded,
     }
 }
 
@@ -95,6 +105,7 @@ struct HeldAttach {
     reliable_tx: mpsc::Sender<ServerMsg>,
     dirty: DirtyMap,
     notify: Arc<Notify>,
+    held_at: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -136,6 +147,7 @@ impl Core {
             reliable_tx,
             dirty,
             notify,
+            held_at: std::time::Instant::now(),
         });
         if self.restore_hold.reading {
             return;
@@ -162,6 +174,14 @@ impl Core {
         }
         self.restore_hold.staged = Some(read);
         for h in held {
+            crate::mux_log::server(
+                "info",
+                &format!(
+                    "first attach held client={} held_ms={}",
+                    h.id,
+                    h.held_at.elapsed().as_millis()
+                ),
+            );
             self.attach(
                 h.id,
                 h.rows,
