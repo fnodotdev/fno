@@ -306,3 +306,42 @@ fn a_retargeted_binding_survives_an_open_binding_sweep() {
     assert!(heals.is_empty(), "{heals:?}");
     assert!(advisories.is_empty(), "{advisories:?}");
 }
+
+#[test]
+fn owed_pr_reads_run_in_parallel_and_once_per_pr() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let entries: Vec<Value> = (0..12)
+        .map(|i| {
+            let mut node = open_node(json!({
+                "status": "in_review",
+                "pr_number": 100 + i % 6,
+                "pr_url": format!("https://github.com/o/r/pull/{}", 100 + i % 6),
+            }));
+            node["id"] = json!(format!("x-{i:04x}"));
+            node
+        })
+        .collect();
+    let calls = AtomicUsize::new(0);
+    let in_flight = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let records = scan_merge_drift(&entries, None, None, |pr, _, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+        Ok(PrMergeState {
+            number: pr,
+            state: "OPEN".into(),
+            url: None,
+            merged_at: None,
+            merge_sha: None,
+            changed_files: Vec::new(),
+            files_truncated: false,
+            body: None,
+        })
+    });
+    assert!(records.is_empty(), "{records:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 6, "one read per distinct PR");
+    assert!(peak.load(Ordering::SeqCst) > 1, "reads must overlap");
+}

@@ -721,6 +721,72 @@ pub(crate) fn scan_merge_drift(
     entries: &[Value],
     scope: Option<&BTreeSet<String>>,
     listings: Option<&ListingCache>,
+    query: impl Fn(i64, Option<&str>, Option<&str>, bool) -> Result<PrMergeState, PrReadError> + Sync,
+) -> Vec<MergeDriftRecord> {
+    // A dry pass with a recording query learns which per-PR reads the scan
+    // owes, so the real pass reads them in parallel instead of one gh round
+    // trip per node (the 600 s groom bound).
+    let owed: RefCell<Vec<QueryKey>> = RefCell::new(Vec::new());
+    scan_merge_drift_once(entries, scope, listings, |pr, repo, cwd, files| {
+        let key = query_key(pr, repo, cwd, files);
+        let mut owed = owed.borrow_mut();
+        if !owed.contains(&key) {
+            owed.push(key);
+        }
+        Err(PrReadError::new("prefetch pass", "availability"))
+    });
+    let owed = owed.into_inner();
+    if owed.len() < 2 {
+        return scan_merge_drift_once(entries, scope, listings, query);
+    }
+    let answers = prefetch_queries(&owed, &query);
+    scan_merge_drift_once(
+        entries,
+        scope,
+        listings,
+        |pr, repo, cwd, files| match answers.get(&query_key(pr, repo, cwd, files)) {
+            Some(answer) => answer.clone(),
+            None => query(pr, repo, cwd, files),
+        },
+    )
+}
+
+type QueryKey = (i64, Option<String>, Option<String>, bool);
+
+fn query_key(pr: i64, repo: Option<&str>, cwd: Option<&str>, files: bool) -> QueryKey {
+    (pr, repo.map(str::to_string), cwd.map(str::to_string), files)
+}
+
+/// Upper bound on concurrent per-PR gh reads: enough to hide the round-trip
+/// latency, few enough to stay clear of GitHub's secondary rate limit.
+const PREFETCH_WORKERS: usize = 6;
+
+/// Runs each owed read once, `PREFETCH_WORKERS` at a time.
+fn prefetch_queries(
+    owed: &[QueryKey],
+    query: &(impl Fn(i64, Option<&str>, Option<&str>, bool) -> Result<PrMergeState, PrReadError> + Sync),
+) -> HashMap<QueryKey, Result<PrMergeState, PrReadError>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PREFETCH_WORKERS.min(owed.len()) {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(key) = owed.get(index) else { break };
+                let answer = query(key.0, key.1.as_deref(), key.2.as_deref(), key.3);
+                if let Ok(mut done) = done.lock() {
+                    done.insert(key.clone(), answer);
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap_or_default()
+}
+
+fn scan_merge_drift_once(
+    entries: &[Value],
+    scope: Option<&BTreeSet<String>>,
+    listings: Option<&ListingCache>,
     query: impl Fn(i64, Option<&str>, Option<&str>, bool) -> Result<PrMergeState, PrReadError>,
 ) -> Vec<MergeDriftRecord> {
     let pending_supersede: BTreeSet<&str> = entries
