@@ -46,6 +46,8 @@ const HELP: &str = concat!(
     "  --local       Probe every declared local inference server: reachable,\n",
     "                protocols, auth, models, window, lane cap, load (read-only).\n",
     "                A down server is a row with its declared start command.\n",
+    "                Two flat records on one host with different protocols print\n",
+    "                the fold: the folded TOML and the `fno config set` lines.\n",
     "  -J, --json    With --post-merge or --local, emit the verdict as a single JSON object.\n",
     "  --help        Show this message and exit.\n",
 );
