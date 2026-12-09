@@ -1,4 +1,4 @@
-//! Where a `close_probes` list runs. A node closes after its PR merges, and a
+//! Where a `done_probes` or `close_probes` list runs. A node closes after its PR merges, and a
 //! merge lands on GitHub: the canonical checkout the node's `cwd` names stays
 //! behind `origin/<default>` until someone fast-forwards it, and a worktree
 //! worker's isolation refuses that fast-forward. A probe that reads files
@@ -55,7 +55,7 @@ impl Drop for ProbeRoot {
     }
 }
 
-/// Resolve the root for one `close_probes` run started from `cwd`.
+/// Resolve the root for one probe run started from `cwd`.
 pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
     if !cwd.is_dir() || !is_canonical_checkout(cwd) {
         return ProbeRoot::as_given(cwd);

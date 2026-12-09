@@ -781,6 +781,9 @@ pub(crate) fn evaluate_done_probes(
     let mut results = serde_json::Map::new();
     let mut failures = Vec::new();
     let mut plan_outcomes: Vec<(String, String)> = Vec::new();
+    // A hook that fires from the canonical checkout after the merge would
+    // read a tree behind origin; the probe root reads the merged tree.
+    let probe_root = crate::gate::probe_root::resolve(cwd);
     for (source, cmd) in project
         .iter()
         .map(|c| ("project", c))
@@ -788,7 +791,7 @@ pub(crate) fn evaluate_done_probes(
     {
         let outcome = match crate::sandbox::origin() {
             Some(origin) => run_probe_inside(cmd, origin, timeout),
-            None => run_probe(cmd, cwd, timeout),
+            None => run_probe(cmd, probe_root.path(), timeout),
         };
         // Keyed by the BARE command: cli/src/fno/scoreboard/fold.py joins this
         // map back to the plan's frontmatter by exact command string, so the
@@ -1249,8 +1252,8 @@ pub(crate) fn decide_probe_run(args: &[String]) -> (i32, String) {
     // A close list runs after the merge, when a canonical checkout may sit
     // behind origin; its probe root reads the merged tree instead.
     let given_dir = std::path::Path::new(cwd.as_deref().unwrap_or("."));
-    let probe_root = (key == "close_probes").then(|| crate::gate::probe_root::resolve(given_dir));
-    let work_dir = probe_root.as_ref().map_or(given_dir, |r| r.path());
+    let probe_root = crate::gate::probe_root::resolve(given_dir);
+    let work_dir = probe_root.path();
     let mut results: Vec<Value> = Vec::new();
     let mut outcomes: Vec<(String, String)> = Vec::new();
     let mut failed_reason: Option<String> = None;
