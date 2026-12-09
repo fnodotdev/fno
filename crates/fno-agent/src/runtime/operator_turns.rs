@@ -759,14 +759,16 @@ fn status_view_json(payload: &QueuePayload) -> String {
 pub(crate) fn status_json(
     pin: &impl Fn(&str) -> Option<String>,
     cwd: &Path,
-) -> Result<String, String> {
+) -> Result<String, ResolveError> {
     let get = |key: &str| pin(key).or_else(|| std::env::var(key).ok());
     let home = crate::paths::AgentsHome::from_env();
-    let resolved = resolve_operator_session(&get, &home, cwd).map_err(|e| e.message())?;
+    let resolved = resolve_operator_session(&get, &home, cwd)?;
     let session = resolved.session;
     // The id lands in a path join; a crafted id must not escape the capture dir.
     if session.contains('/') || session.contains('\\') || session.contains("..") {
-        return Err(format!("the session id must be a bare id: {session}"));
+        return Err(ResolveError::Other(format!(
+            "the session id must be a bare id: {session}"
+        )));
     }
     let now_epoch = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
     let outcome = read_queue(
@@ -774,7 +776,8 @@ pub(crate) fn status_json(
         &resolved.transcript,
         &resolved.capture_dir,
         now_epoch,
-    )?;
+    )
+    .map_err(ResolveError::Other)?;
     Ok(status_view_json(&outcome.payload))
 }
 

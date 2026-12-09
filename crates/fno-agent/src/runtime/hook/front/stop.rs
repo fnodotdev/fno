@@ -337,7 +337,7 @@ fn orphan_check(cx: &Nudge, team: &Team, buckets: &Buckets) -> Option<String> {
     }
     // Resolution 3: a recent carveout carrying THIS scope, filed by any
     // session (`--all`). A broken reader never clears the guard.
-    if let Ok(rows) = crate::backlog::carveout::read_all() {
+    if let Some(rows) = crate::backlog::carveout::read_all() {
         let cutoff = utc_stamp(SystemTime::now() - Duration::from_secs(24 * 3600));
         if carveout_hit(&rows, &team.scope, &cutoff) {
             resolved = true;
@@ -1263,7 +1263,7 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
     let live = || match crate::operator_turns::status_json(&pinned, &super::cwd()) {
         Ok(json) => (json, 0),
         Err(e) => {
-            *failure.borrow_mut() = e;
+            *failure.borrow_mut() = e.message();
             (String::new(), 1)
         }
     };
