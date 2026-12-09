@@ -165,3 +165,4 @@ The capability table's `hooks.<job>` rows, one cell per declared state (`support
 | cursor-agent | impossible (no pretool or reinject hook file) | impossible (no pretool or reinject hook file) | supported (`stop` -> done via hooks/cursor-session-state-stop.sh, registered by the cli-hooks cursor arm; unproven until a live fire) |
 | grok | missing | missing | missing (adapter ships as hooks/grok-session-report.sh, registered by the cli-hooks grok arm; unproven until a live fire) |
 | zcode | missing | missing | missing (adapter ships via the shared plugin Stop shim hooks/session-state.sh; unproven until a live fire) |
+| muse | impossible (no pretool or reinject hook file) | impossible (no pretool or reinject hook file) | supported (`stop` -> done via hooks/muse-session-state-stop.sh, declared in the muse plugin bundle by `fno config plugin install muse`; payload measured on 1.4.28, hook env scrubbed so only a row bound to the session id is found) |
