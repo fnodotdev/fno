@@ -440,7 +440,7 @@ fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
     );
     let ci = d.join("scripts").join("ci");
     std::fs::create_dir_all(&ci).unwrap();
-    write_exec(&ci, "check-skill-decision-ids.sh", "#!/bin/sh\nsleep 30\n");
+    write_exec(&ci, "check-skill-decision-ids.sh", "#!/bin/sh\nsleep 5\n");
     write_exec(&ci, "check-no-internal-refs.sh", "#!/bin/sh\nexit 0\n");
     let git = git.to_string_lossy().into_owned();
 
