@@ -708,16 +708,8 @@ pub(crate) fn detect_reverted_nodes(merged_prs: &[Value], entries: &[Value]) -> 
     out
 }
 
-/// Find open nodes whose PR has merged outside the ship gate and whose
-/// closure line names them (see [`closure_names`]). With
-/// `listings`, a ref resolves against the repo's listings first; the
-/// per-node query fires only for a number in neither listing.
-///
-/// The query seam keeps tests hermetic: production passes
-/// [`query_seam`]. Successors of a pending supersession need changed-file
-/// evidence, which only the per-node query fetches: they route around the
-/// listings.
-pub(crate) fn scan_merge_drift(
+/// [`scan_merge_drift`] with its owed per-PR reads run in parallel.
+pub(crate) fn scan_merge_drift_prefetched(
     entries: &[Value],
     scope: Option<&BTreeSet<String>>,
     listings: Option<&ListingCache>,
@@ -727,7 +719,7 @@ pub(crate) fn scan_merge_drift(
     // owes, so the real pass reads them in parallel instead of one gh round
     // trip per node (the 600 s groom bound).
     let owed: RefCell<Vec<QueryKey>> = RefCell::new(Vec::new());
-    scan_merge_drift_once(entries, scope, listings, |pr, repo, cwd, files| {
+    scan_merge_drift(entries, scope, listings, |pr, repo, cwd, files| {
         let key = query_key(pr, repo, cwd, files);
         let mut owed = owed.borrow_mut();
         if !owed.contains(&key) {
@@ -737,10 +729,10 @@ pub(crate) fn scan_merge_drift(
     });
     let owed = owed.into_inner();
     if owed.len() < 2 {
-        return scan_merge_drift_once(entries, scope, listings, query);
+        return scan_merge_drift(entries, scope, listings, query);
     }
     let answers = prefetch_queries(&owed, &query);
-    scan_merge_drift_once(
+    scan_merge_drift(
         entries,
         scope,
         listings,
@@ -783,7 +775,16 @@ fn prefetch_queries(
     done.into_inner().unwrap_or_default()
 }
 
-fn scan_merge_drift_once(
+/// Find open nodes whose PR has merged outside the ship gate and whose
+/// closure line names them (see [`closure_names`]). With
+/// `listings`, a ref resolves against the repo's listings first; the
+/// per-node query fires only for a number in neither listing.
+///
+/// The query seam keeps tests hermetic: production passes
+/// [`query_seam`]. Successors of a pending supersession need changed-file
+/// evidence, which only the per-node query fetches: they route around the
+/// listings.
+pub(crate) fn scan_merge_drift(
     entries: &[Value],
     scope: Option<&BTreeSet<String>>,
     listings: Option<&ListingCache>,

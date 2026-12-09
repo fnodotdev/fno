@@ -312,19 +312,18 @@ fn owed_pr_reads_run_in_parallel_and_once_per_pr() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let entries: Vec<Value> = (0..12)
         .map(|i| {
-            let mut node = open_node(json!({
+            open_node(json!({
+                "id": format!("x-{i:04x}"),
                 "status": "in_review",
                 "pr_number": 100 + i % 6,
                 "pr_url": format!("https://github.com/o/r/pull/{}", 100 + i % 6),
-            }));
-            node["id"] = json!(format!("x-{i:04x}"));
-            node
+            }))
         })
         .collect();
     let calls = AtomicUsize::new(0);
     let in_flight = AtomicUsize::new(0);
     let peak = AtomicUsize::new(0);
-    let records = scan_merge_drift(&entries, None, None, |pr, _, _, _| {
+    let records = scan_merge_drift_prefetched(&entries, None, None, |pr, _, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         peak.fetch_max(now, Ordering::SeqCst);
