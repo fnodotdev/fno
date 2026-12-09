@@ -105,6 +105,10 @@ fn auto_wire_pure_contracts_hold() {
     assert_eq!(claude_tree(&tree_home), Some(cached.clone()));
     std::fs::write(&registry, rows(std::path::Path::new("/gone"))).unwrap();
     assert_eq!(claude_tree(&tree_home), None);
+    let drop = tree_home.join(".claude/skills").join(SKILLS_DROP);
+    std::fs::create_dir_all(drop.join(".claude-plugin")).unwrap();
+    std::fs::write(drop.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    assert_eq!(claude_tree(&tree_home), Some(drop));
     std::fs::remove_dir_all(&tree_home).ok();
 
     // The footnote receipt line names the link; a failed install stays failed.
