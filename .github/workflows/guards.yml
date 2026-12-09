@@ -321,6 +321,14 @@ jobs:
           FIXTURE_DATES_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-fixture-dates.sh
 
+      # Experimental exits: every experimental.<feature> key names the release
+      # that retires it (scripts/ci/experimental-exits.tsv), and a key still
+      # registered once a final release at or past that exit has shipped fails.
+      - name: Experimental exit release check
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: bash scripts/ci/check-experimental-exits.sh
+
       # The JSON-stdout house contract: a -J command prints exactly one JSON
       # document on stdout ([] on empty, {ok:false} on a refused read), so an
       # agent parses output without a wrapper. Selftest first, so the checker
