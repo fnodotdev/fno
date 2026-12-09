@@ -35,8 +35,17 @@ pub(super) fn read_restore_store() -> RestoreStore {
 }
 
 fn read_restore() -> RestoreRead {
+    let started = std::time::Instant::now();
     let store = read_restore_store();
+    let store_ms = started.elapsed().as_millis();
     let targets = restore_plan_targets(&store.loaded);
+    crate::mux_log::server(
+        "info",
+        &format!(
+            "restore read store_ms={store_ms} targets_ms={}",
+            started.elapsed().as_millis() - store_ms
+        ),
+    );
     RestoreRead { store, targets }
 }
 
