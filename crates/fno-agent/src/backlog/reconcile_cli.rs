@@ -1025,6 +1025,8 @@ fn records_closeable_snapshot(records: &[MergeDriftRecord]) -> Vec<MergeDriftRec
     records.iter().filter(|r| r.closeable()).cloned().collect()
 }
 
+pub(crate) const AUTO_DISCOVER_BUDGET_S: u64 = 60;
+
 /// Auto-discovery (full sweep): every closeable record's PR other than the
 /// explicitly-scoped one gets its closure body read once; exact claims bind
 /// through the same all-or-nothing door. Capped at 20 PRs and a 60s budget.
@@ -1045,7 +1047,6 @@ fn auto_discover_leg(
     _stderr_log: &mut Vec<String>,
 ) {
     const MAX_AUTO_DISCOVER: usize = 20;
-    const AUTO_DISCOVER_BUDGET_S: u64 = 60;
     let mut discovered: Vec<&MergeDriftRecord> = Vec::new();
     let mut seen: BTreeSet<i64> = BTreeSet::new();
     for r in snapshot {
@@ -2415,7 +2416,7 @@ fn claim_reap_leg(dry_run: bool, json_out: bool) -> Value {
 /// The reconcile beat's share for the claim reap. The rest of the sweep
 /// runs under the same caller bound, so the reap takes a slice of it, and
 /// rows it leaves are `deferred` to the next beat.
-const CLAIM_REAP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const CLAIM_REAP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Parent epics of this run's closure claims that are still open, each
 /// naming its still-open sibling children exactly - else a PR that ships

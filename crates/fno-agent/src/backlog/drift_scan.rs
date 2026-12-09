@@ -18,7 +18,7 @@ use crate::org_board::queues::NODE_ID_BODY;
 
 /// The reverse map and open-binding scans fire one gh call per distinct
 /// repo in their scope; a wall-clock budget bounds the fan-out.
-const REVERSE_MAP_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const REVERSE_MAP_BUDGET: Duration = Duration::from_secs(60);
 
 /// One open node carrying a PR whose GitHub state we resolved. `closeable`
 /// records hold a MERGED PR and are safe to close. Records with a non-None
