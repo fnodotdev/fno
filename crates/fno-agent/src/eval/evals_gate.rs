@@ -261,6 +261,9 @@ struct HeadRun {
     /// newer than this binary), named in the pending post and the verdict.
     #[serde(default)]
     skipped: Vec<String>,
+    /// Changed skill, agent, hook or command files no golden `covers:`.
+    #[serde(default)]
+    uncovered: Vec<String>,
     /// The run built the head first, so a slow build can read as the cause.
     #[serde(default)]
     built: bool,
@@ -612,6 +615,23 @@ fn gate_tasks(
         .collect()
 }
 
+/// The changed tier files no live golden names in `covers:`. A tier diff runs
+/// the whole `gate` tier, but a golden worker loads no plugin, so it reads a
+/// skill or hook only if it opens the file: an uncovered file was likely never
+/// read. Named in the status, never red.
+fn uncovered_tier_files(files: &[String], tasks: &[crate::evals::bank::TaskSpec]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| touches_tier_path(&[f.as_str()]))
+        .filter(|f| {
+            !tasks
+                .iter()
+                .any(|t| !t.is_demoted() && is_covered(f, &t.covers))
+        })
+        .cloned()
+        .collect()
+}
+
 /// (passes, grades) over one task's newest main-stability window. The
 /// filter matches the compare's fold: scored rows of the baseline cohort.
 fn main_stability(rows: &[Row], baseline: &str, task: &str) -> (usize, usize) {
@@ -710,6 +730,24 @@ fn skip_suffix(skipped: &[String]) -> String {
         return String::new();
     }
     format!("; unread bank task(s) skipped: {}", skipped.join(", "))
+}
+
+/// The clause a status line gains for tier files no golden covers.
+fn uncovered_suffix(uncovered: &[String]) -> String {
+    const SHOWN: usize = 2;
+    if uncovered.is_empty() {
+        return String::new();
+    }
+    let more = uncovered.len().saturating_sub(SHOWN);
+    let tail = if more > 0 {
+        format!(" (+{more})")
+    } else {
+        String::new()
+    };
+    format!(
+        "; no golden covers: {}{tail}",
+        uncovered[..uncovered.len().min(SHOWN)].join(", ")
+    )
 }
 
 fn post_status(p: &Paths, d: &Deps, slug: &str, sha: &str, state: &str, text: &str) -> bool {
@@ -2021,7 +2059,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
     // A dropped POST keeps the run, so the next tick posts it. A terminal
     // post clears the run; a pending one requeues the head for the next tick.
     let skip_note = skip_suffix(&run.skipped);
-    let text = format!("{text}{skip_note}");
+    let text = format!("{text}{skip_note}{}", uncovered_suffix(&run.uncovered));
     if post_status(p, d, slug, &run.sha, status, &text) {
         if disposition == QUEUED {
             queue_head(state, &run.sha, d.now.timestamp());
@@ -2083,11 +2121,15 @@ fn launch_head(
     else {
         return format!("head {} files unread", short(&pr.sha));
     };
+    let uncovered = uncovered_tier_files(&files, &tasks);
     let tasks = gate_tasks(&tasks, &files, &pr.sha, &slow, d, p);
     if tasks.is_empty() {
         finish(
             "success",
-            "no gate golden applies at this head",
+            &format!(
+                "no gate golden applies at this head{}",
+                uncovered_suffix(&uncovered)
+            ),
             DONE.into(),
         );
         return format!("head {} has no gate golden", short(&pr.sha));
@@ -2163,13 +2205,14 @@ fn launch_head(
     // sits after the checkout resolves, so a tick that seats no run posts
     // nothing here.
     let skip_note = skip_suffix(&skipped);
+    let cover_note = uncovered_suffix(&uncovered);
     post_status(
         p,
         d,
         slug,
         &pr.sha,
         "pending",
-        &format!("run in flight{skip_note}"),
+        &format!("run in flight{skip_note}{cover_note}"),
     );
     let _ = std::fs::remove_file(receipt_path(p, "head"));
     match (d.spawn)(&argv, p.repo, &p.state_dir.join(HEAD_LOG)) {
@@ -2182,6 +2225,7 @@ fn launch_head(
                 started: d.now.timestamp(),
                 tasks,
                 skipped: skipped.clone(),
+                uncovered,
                 built: builds,
             });
             save_state(&p.state_dir, state);
