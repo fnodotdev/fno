@@ -880,7 +880,11 @@ pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
             continue;
         }
         let page = note_word(rest, "on").unwrap_or("its page").to_string();
-        let lead = note_word(rest, "by")
+        // The lead may be several words: the reader names "the lead of <epic>".
+        let lead = rest
+            .rsplit_once(" by ")
+            .map(|(_, lead)| lead.trim().trim_end_matches('.'))
+            .filter(|lead| !lead.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| {
                 let session = note

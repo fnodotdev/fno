@@ -510,6 +510,12 @@ fn the_newest_entry_on_a_page_is_the_one_that_holds() {
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].head, "1111111111aaaa");
     assert_eq!(open[0].lead, "the lead that posted it (session a660d4ed)");
+    // The reader's backstop note names the epic's lead in several words.
+    let backstop = entry_note(
+        "2026-11-25T20:00:00Z",
+        "Visual Log entry: PR 627 head 1111111111aaaa on pageB by the lead of x-5bd0.",
+    );
+    assert_eq!(open_entries(&[backstop], 627)[0].lead, "the lead of x-5bd0");
     // A node with no notes, or no node bound, holds nothing.
     assert!(open_entry_hold(Some(&json!({})), 627, &["a.rs"]).is_none());
     assert!(open_entry_hold(None, 627, &["a.rs"]).is_none());
