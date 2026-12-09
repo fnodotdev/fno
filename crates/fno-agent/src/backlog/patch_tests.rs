@@ -327,4 +327,6 @@ fn a_defer_reason_that_says_the_work_is_resolved_is_refused_unless_the_kind_name
     assert!(resolved_reason_refusal("x-4", "blocked until x-2 is done", Some("blocked")).is_none());
     assert!(resolved_reason_refusal("x-4", "premise void", Some("retracted")).is_none());
     assert!(resolved_reason_refusal("x-4", "undone", None).is_none());
+    let breaker = "auto-failure: 3 consecutive failed drains (last: duplicate lock, done twice)";
+    assert!(resolved_reason_refusal("x-4", breaker, None).is_none());
 }

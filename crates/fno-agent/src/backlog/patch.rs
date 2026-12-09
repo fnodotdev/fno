@@ -762,6 +762,11 @@ pub(crate) fn resolved_reason_refusal(
     if matches!(kind, Some("blocked" | "retracted")) {
         return None;
     }
+    // The circuit breaker's sentinel carries free-text error detail, which
+    // can hold any of these words; the machine stamp is not a judgment.
+    if reason.starts_with("auto-failure:") {
+        return None;
+    }
     let lowered = reason.to_lowercase();
     let word = lowered
         .split(|c: char| !c.is_alphanumeric())
