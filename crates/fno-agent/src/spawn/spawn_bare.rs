@@ -357,7 +357,7 @@ pub fn seed_fence_warning(tail: &[String]) -> String {
     format!(
         "fno agent spawn: a prompt after the -- is harness argv, never a seed; \
          this release still seeds from it, and the next release refuses. \
-         The corrected form is: fno agent spawn <name> {seed}"
+         The corrected form is: fno agent spawn --name <name> {seed}"
     )
 }
 
