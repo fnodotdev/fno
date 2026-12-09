@@ -553,6 +553,12 @@ pub fn providers(cwd: &Path) -> BTreeMap<String, ProviderRecord> {
         .collect()
 }
 
+/// A hosted vendor the reach table names, as opposed to a server the operator
+/// declares.
+pub(crate) fn is_vendor_preset(name: &str) -> bool {
+    reach_presets().contains_key(name)
+}
+
 /// The one named record, merged the same way [`providers`] merges.
 pub fn provider_record(cwd: &Path, name: &str) -> Option<ProviderRecord> {
     providers(cwd).remove(name)
