@@ -374,9 +374,9 @@ pub(crate) fn project_type(project: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Work {
         #[serde(default)]
-        workspaces: Map<String, Workspace>,
+        workspaces: std::collections::BTreeMap<String, Workspace>,
         #[serde(default)]
-        projects: Map<String, Entry>,
+        projects: std::collections::BTreeMap<String, Entry>,
     }
     #[derive(serde::Deserialize)]
     struct Doc {
