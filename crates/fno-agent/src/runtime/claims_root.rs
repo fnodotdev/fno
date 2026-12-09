@@ -1,5 +1,5 @@
-//! Which claims root does one claim key live under: the global root for a
-//! global-id prefix, else the repo's space. Split out of `claims.rs`: that file is over
+//! Which claims root does one claim key live under: the global root, for
+//! every key. Split out of `claims.rs`: that file is over
 //! the 5,000-line budget and shrink-only, and the root-resolution question
 //! outgrew living beside the acquire/reap machinery. `claims.rs` re-exports
 //! the public names, so callers keep their paths.

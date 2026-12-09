@@ -4,6 +4,10 @@ use super::*;
 fn every_key_resolves_to_the_global_store() {
     let spaces = std::env::temp_dir().join(format!("fno-routing-spaces-{}", std::process::id()));
     let repo = Path::new("/repo");
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::paths::pin_test_claims_root(&std::env::temp_dir().join("fno-routing-claims"));
     // A bare token, a global-id key and a repo-local key all take the one
     // global store when a root resolves; none falls to a per-space store.
     let global = global_claims_dir().map(|d| d.display().to_string());

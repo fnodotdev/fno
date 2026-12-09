@@ -239,8 +239,7 @@ pub(crate) fn open_directory(dir: &Path) -> Result<Connection, String> {
         }
     }
     import_lockfiles(&mut connection, dir)?;
-    // A failed move leaves its marker unset, so the next open retries it; it
-    // never refuses a claim operation.
+    // A failed import never refuses a claim operation.
     if let Err(error) = import_space_claims(&connection, dir) {
         eprintln!("claims: space store import deferred: {error}");
     }
@@ -290,8 +289,12 @@ fn import_space_claims(connection: &Connection, dir: &Path) -> Result<(), String
             failed.push(format!("{}: {error}", store.display()));
         }
     }
+    // The marker lands even when a store failed: one unreadable store (a
+    // truncated test space, a locked file) must not rescan every space on
+    // each of the daemon's dozens of opens a minute. Claims are leases, so a
+    // skipped row costs one re-acquire.
     if !failed.is_empty() {
-        return Err(failed.join("; "));
+        eprintln!("claims: space stores left unmoved: {}", failed.join("; "));
     }
     connection
         .execute(
