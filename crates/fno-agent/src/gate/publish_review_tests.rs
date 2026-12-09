@@ -454,8 +454,8 @@ fn the_repin_moves_the_pin_only_on_a_named_client_refusal() {
         // The call log is the proof: it counts the POSTs and names the pin
         // each one carried, so a repeat of the refused pin cannot pass as a
         // re-pin.
-        let posts: Vec<&Vec<String>> = fake
-            .calls()
+        let calls = fake.calls();
+        let posts: Vec<&Vec<String>> = calls
             .iter()
             .filter(|c| c.contains(&"-X".to_string()))
             .collect();
