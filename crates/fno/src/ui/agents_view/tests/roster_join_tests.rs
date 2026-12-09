@@ -151,5 +151,8 @@ fn merge_joins_a_registry_row_whose_short_id_kept_the_full_uuid() {
     .unwrap();
     let rows = merge_rows(no_short_id, &[worker("bb11cc22", "routed", "/w")]);
     assert_eq!(rows.len(), 1, "the roster worker is adopted, not foreign");
-    assert_eq!(rows[0].attach_id.as_deref(), Some("bb11cc22"));
+    assert_eq!(
+        rows.first().and_then(|r| r.attach_id.as_deref()),
+        Some("bb11cc22")
+    );
 }
