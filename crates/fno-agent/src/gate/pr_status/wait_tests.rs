@@ -491,3 +491,42 @@ fn a_red_spares_the_run_hosting_the_bell_shots_job() {
     assert_eq!(cancellable_runs(&[&shots, &lint, &other]), vec![302]);
     assert_eq!(cancellable_runs(&[&lint, &other]), vec![301, 302]);
 }
+
+#[test]
+fn a_second_same_session_wait_on_one_pr_and_mode_exits_with_a_named_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let take = |session: &str, pr: u64, until: &str| {
+        single_wait_guard(Some(dir.path()), Some(session), "o/r", pr, until)
+    };
+    let first = take("sess-a", 9, "settled").unwrap();
+    assert!(first.is_some(), "the first wait takes the lock");
+    let receipt = take("sess-a", 9, "settled").unwrap_err();
+    assert!(
+        receipt.contains("already runs a wait on PR 9 --until settled"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.contains(&format!("pid {}", std::process::id())),
+        "{receipt}"
+    );
+    for (session, pr, until) in [
+        ("sess-a", 9, "review"),
+        ("sess-a", 10, "settled"),
+        ("sess-b", 9, "settled"),
+    ] {
+        assert!(
+            take(session, pr, until).unwrap().is_some(),
+            "{session} {pr} {until}"
+        );
+    }
+    drop(first);
+    assert!(
+        take("sess-a", 9, "settled").unwrap().is_some(),
+        "the lock frees on drop"
+    );
+    assert!(
+        single_wait_guard(Some(dir.path()), None, "o/r", 9, "settled")
+            .unwrap()
+            .is_none()
+    );
+}
