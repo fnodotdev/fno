@@ -1456,6 +1456,11 @@
           "title": "Args",
           "type": "array"
         },
+        "as": {
+          "default": "",
+          "title": "As",
+          "type": "string"
+        },
         "effort": {
           "default": "",
           "title": "Effort",
@@ -1464,11 +1469,6 @@
         "permission_mode": {
           "default": "",
           "title": "Permission Mode",
-          "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
           "type": "string"
         }
       },
@@ -4021,6 +4021,11 @@
           "title": "Account",
           "type": "string"
         },
+        "as": {
+          "default": "",
+          "title": "As",
+          "type": "string"
+        },
         "effort": {
           "default": "",
           "title": "Effort",
@@ -4052,11 +4057,6 @@
           "default": "",
           "title": "Route",
           "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
-          "type": "string"
         }
       },
       "title": "SpawnDefaultsBlock",
@@ -4068,6 +4068,11 @@
         "account": {
           "default": "",
           "title": "Account",
+          "type": "string"
+        },
+        "as": {
+          "default": "",
+          "title": "As",
           "type": "string"
         },
         "by_difficulty": {
@@ -4130,11 +4135,6 @@
         "route": {
           "default": "",
           "title": "Route",
-          "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
           "type": "string"
         }
       },
@@ -4549,6 +4549,18 @@
     "ThinkSpawnBlock": {
       "description": "Context-carrying /think spawn settings (nested under 'config.think_spawn').\n\nThe opt-in for node : when enabled, the node-birth path (``fno backlog\nidea``) OFFERS a context-carrying ``/think`` thread for a generated organic\nnode (a birth trigger never auto-spawns -), handing it the *resolved*\norigin transcript pointer (not a paraphrase) so a later pickup starts from\nground truth. A real spawn still happens for the explicit conversational\ncommand, an armed lifecycle trigger (``on_work_start``), or a\nconsented decompose fan-out.\n\nDefault ``False`` (Locked Decision 2): shipping this changes nothing until\nthe operator arms it; an absent key reads as off. The fail-safe posture\nmirrors ``config.auto_continue``: a malformed block degrades to disabled\nrather than failing the whole settings load - false-enabled (a background\n``/think`` dispatched against the operator's intent) is the dangerous\ndirection. The enable + presence + spawn logic lives in\n``crates/fno-agent/src/backlog/think_dispatch.rs`` and ``backlog/birth.rs``.\n\n``max_per_run`` is the per-node-generation-run blast-radius cap (AC4-EDGE):\na bulk run exceeding it skips the remainder and logs the truncation.\n``idle_threshold_s`` is the discretionary activity-recency refinement\n(Claude's Discretion 1); ``0`` (default) disables it so the primary\nattended-vs-headless signal stands alone.\n\nActual context-think launches use the shared ``config.dispatch`` profile;\nthis block controls when to offer or launch them, not their harness or\nsubstrate.",
       "properties": {
+        "as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As"
+        },
         "attended": {
           "default": "offer",
           "title": "Attended",
@@ -4583,18 +4595,6 @@
           "default": false,
           "title": "On Work Start",
           "type": "boolean"
-        },
-        "substrate": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Substrate"
         }
       },
       "title": "ThinkSpawnBlock",

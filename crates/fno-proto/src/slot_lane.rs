@@ -10,11 +10,12 @@
 use serde_json::Value;
 
 /// Every field an inline lane table may carry.
-pub const FIELDS: [&str; 10] = [
+pub const FIELDS: [&str; 11] = [
     "provider",
     "model",
     "effort",
     "substrate",
+    "as",
     "permission_mode",
     "route",
     "account",
@@ -24,7 +25,7 @@ pub const FIELDS: [&str; 10] = [
 ];
 
 /// Lane fields that pass to the launch verbatim and never rank the lane.
-pub const PASSTHROUGH: [&str; 4] = ["substrate", "permission_mode", "pane_group", "args"];
+pub const PASSTHROUGH: [&str; 5] = ["substrate", "as", "permission_mode", "pane_group", "args"];
 
 /// `H-H` with `0 <= H <= 23` and start != end; the lane's UTC window.
 pub fn parse_utc_hours(spec: &str) -> Option<(u8, u8)> {

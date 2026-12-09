@@ -366,7 +366,7 @@
        "provider": "",
        "model": "",
        "effort": "",
-       "substrate": "",
+       "as": "",
        "permission_mode": "",
        "route": "",
        "account": "",
@@ -524,7 +524,7 @@
       "on_work_start": false,
       "daily_cap": 20,
       "on_decompose_wave0": false,
-      "substrate": null,
+      "as": null,
       "attended": "offer"
      }
     },
@@ -1752,7 +1752,7 @@
       "provider": "",
       "model": "",
       "effort": "",
-      "substrate": "",
+      "as": "",
       "permission_mode": "",
       "route": "",
       "account": "",
@@ -2127,7 +2127,7 @@
      "default": false
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": null
     },
     {
@@ -3098,7 +3098,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -3135,7 +3135,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -3698,7 +3698,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -4244,7 +4244,7 @@
   "agents.defaults.provider",
   "agents.defaults.model",
   "agents.defaults.effort",
-  "agents.defaults.substrate",
+  "agents.defaults.as",
   "agents.defaults.permission_mode",
   "agents.defaults.route",
   "agents.defaults.account",
@@ -4302,7 +4302,7 @@
   "think_spawn.daily_cap",
   "think_spawn.attended",
   "think_spawn.on_decompose_wave0",
-  "think_spawn.substrate",
+  "think_spawn.as",
   "active_backlog.enabled",
   "active_backlog.interval",
   "active_backlog.failure_limit",

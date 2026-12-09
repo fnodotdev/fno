@@ -132,7 +132,11 @@ fn fold(
                 for k in slot_lane::FIELDS {
                     let v = get(k);
                     if !v.is_empty() {
-                        fields.insert(k.to_string(), Value::String(v));
+                        // The lane word is `as` in config; the spawn payload
+                        // still calls it `substrate`. `as` follows `substrate`
+                        // in FIELDS, so a lane that sets both takes `as`.
+                        let key = if k == "as" { "substrate" } else { k };
+                        fields.insert(key.to_string(), Value::String(v));
                     }
                 }
                 // args is an array, not a string, so the loop above cannot
