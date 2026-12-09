@@ -19,11 +19,15 @@ pub fn bare_usage() -> String {
         .to_string()
 }
 
-/// Where the fno-app binary is: `FNO_APP_BIN` first (the demo rig's
-/// variable, kept as the override), then a sibling of the front door
-/// named `fno-app`, then PATH. `None` means every door refuses naming
-/// the lookup order.
-pub fn resolve_app_bin() -> Option<PathBuf> {
+/// Where the fno-app binary is: the `--bin` flag first (an explicit
+/// path is never second-guessed, so the caller refuses a flag that
+/// names no file), then `FNO_APP_BIN` (the demo rig's variable, kept
+/// as the fallback), then a sibling of the front door named `fno-app`,
+/// then PATH. `None` means every door refuses naming the lookup order.
+pub fn resolve_app_bin(flag: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = flag {
+        return Some(p.to_path_buf());
+    }
     if let Some(v) = std::env::var_os("FNO_APP_BIN") {
         let p = PathBuf::from(v);
         if p.is_file() {
@@ -50,7 +54,7 @@ pub fn resolve_app_bin() -> Option<PathBuf> {
 fn missing_binary() -> i32 {
     eprintln!(
         "fno mux app: the fno-app binary was not found (a runnable $FNO_APP_BIN, \
-         beside the front door, or PATH). fno-app ships with fno from \
+         beside the front door, or PATH; `shot` also takes --bin). fno-app ships with fno from \
          `fno doctor update`; a local build needs an explicit go."
     );
     127
@@ -97,7 +101,7 @@ fn open(mode: &Option<AppView>, focus: Option<&str>, common: &crate::cli_args::M
     if !require_macos("open") {
         return 2;
     }
-    let Some(bin) = resolve_app_bin() else {
+    let Some(bin) = resolve_app_bin(None) else {
         return missing_binary();
     };
     let session = session_or_default(common.server.as_ref());
@@ -707,6 +711,23 @@ fn seed_transcript(root: &Path, ask: Option<&str>, notice: bool) -> bool {
     }
 }
 
+/// The binary `shot` runs: an explicit `--bin` must name a file (it never
+/// falls through to another binary), else the shared lookup order. Prints
+/// the refusal and returns `None` when nothing answers.
+fn shot_bin(flag: Option<&str>) -> Option<PathBuf> {
+    if let Some(f) = flag {
+        if !Path::new(f).is_file() {
+            eprintln!("fno mux app shot: --bin {f} is not a file");
+            return None;
+        }
+    }
+    let bin = resolve_app_bin(flag.map(Path::new));
+    if bin.is_none() {
+        missing_binary();
+    }
+    bin
+}
+
 /// `mux app shot`: one offscreen demo frame as a png, from a world this
 /// door builds, seeds, shoots and tears down. The world never touches
 /// the caller's own state: its own HOME, mux dir, agents home and graph
@@ -723,8 +744,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     if !require_macos("shot") {
         return 2;
     }
-    let Some(bin) = resolve_app_bin() else {
-        return missing_binary();
+    let Some(bin) = shot_bin(args.bin.as_deref()) else {
+        return 127;
     };
     let Ok(front) = std::env::current_exe() else {
         eprintln!("fno mux app shot: the front door's own path is unreadable");
@@ -953,6 +974,12 @@ mod tests {
         let listing = br#"[{"keeper_pid":10,"child_pid":11},{"keeper_pid":12,"child_pid":null},{"keeper_pid":13,"child_pid":14,"stale":"child pid 14 is gone"},{"socket":"x"}]"#;
         assert_eq!(keeper_pids(listing), vec![10, 11, 12, 13]);
         assert!(keeper_pids(b"not json").is_empty());
+    }
+
+    #[test]
+    fn the_bin_flag_wins_over_the_env_override() {
+        let flag = Path::new("/tmp/fno-app-flag-probe");
+        assert_eq!(resolve_app_bin(Some(flag)), Some(flag.to_path_buf()));
     }
 
     #[test]
