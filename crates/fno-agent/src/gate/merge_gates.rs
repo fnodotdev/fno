@@ -826,6 +826,133 @@ pub(crate) fn visual_holds_merge(code: &str) -> bool {
     matches!(code, "visual_declined" | "visual_look_pending")
 }
 
+/// The note a lead posts on the PR's node when it adds a Visual Log entry:
+/// `Visual Log entry: PR <pr> head <sha> on <page> by <lead>`. The page sits
+/// on claude.ai, out of the gate's reach, so this note is the local record
+/// that the user was asked to look.
+const ENTRY_NOTE: &str = "Visual Log entry:";
+
+/// The reader's notes for an Approve tap on a page or a board.
+const ENTRY_APPROVALS: [&str; 2] = ["Visual Log: Approve", "Board verdict: Approve"];
+
+/// A Visual Log entry for the PR that the user has not approved.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OpenEntry {
+    pub(crate) page: String,
+    pub(crate) head: String,
+    pub(crate) lead: String,
+    pub(crate) at: String,
+}
+
+/// The word after `key` in a note, without trailing punctuation.
+fn note_word<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut words = text.split_whitespace();
+    words.find(|w| *w == key)?;
+    words
+        .next()
+        .map(|w| w.trim_end_matches(['.', ',', ';', ')']))
+        .filter(|w| !w.is_empty())
+}
+
+/// The open Visual Log entries for this PR among a node's notes. Only the
+/// newest entry on each page counts: a push adds a new entry and keeps the
+/// old one, whose taps then read Stale. An Approve note at the entry's head,
+/// written at or after the entry, closes it. A Change or Reject tap records
+/// no approval, so the entry stays open.
+pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
+    fn text_of(note: &Value) -> &str {
+        note.get("text").and_then(Value::as_str).unwrap_or_default()
+    }
+    fn ts_of(note: &Value) -> &str {
+        note.get("ts").and_then(Value::as_str).unwrap_or_default()
+    }
+    let mut newest: std::collections::BTreeMap<String, OpenEntry> = Default::default();
+    for note in notes {
+        let text = text_of(note);
+        let Some(rest) = text.strip_prefix(ENTRY_NOTE) else {
+            continue;
+        };
+        let is_sha = |h: &&str| h.len() >= 7 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        let Some(head) = note_word(rest, "head").filter(is_sha) else {
+            continue;
+        };
+        if !page_names_pr(rest, pr) {
+            continue;
+        }
+        let page = note_word(rest, "on").unwrap_or("its page").to_string();
+        let lead = note_word(rest, "by")
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let session = note
+                    .get("source_session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                format!(
+                    "the lead that posted it (session {})",
+                    session.get(..8).unwrap_or(session)
+                )
+            });
+        let at = ts_of(note).to_string();
+        if newest.get(&page).is_some_and(|e| e.at > at) {
+            continue;
+        }
+        let entry = OpenEntry {
+            page: page.clone(),
+            head: head.to_string(),
+            lead,
+            at,
+        };
+        newest.insert(page, entry);
+    }
+    newest
+        .into_values()
+        .filter(|entry| {
+            !notes.iter().any(|note| {
+                let text = text_of(note);
+                ENTRY_APPROVALS.iter().any(|p| text.starts_with(p))
+                    && page_names_pr(text, pr)
+                    && ts_of(note) >= entry.at.as_str()
+                    && note_word(text, "head").is_some_and(|h| {
+                        sha_names_head(h, &entry.head) || sha_names_head(&entry.head, h)
+                    })
+            })
+        })
+        .collect()
+}
+
+/// The hold for an open Visual Log entry on a paint PR: the user was asked to
+/// look on a lead's page and has not tapped Approve. The refusal names each
+/// open entry and the lead to ask.
+fn open_entry_hold(node: Option<&Value>, pr: u64, touched: &[&str]) -> Option<Blocker> {
+    let notes = node?.get("progress_notes")?.as_array()?;
+    let open = open_entries(notes, pr);
+    if open.is_empty() {
+        return None;
+    }
+    let entries = open
+        .iter()
+        .map(|e| {
+            format!(
+                "the entry for head {} on page {} (posted {}) reads open; ask {} for the user's look",
+                e.head.get(..10).unwrap_or(&e.head),
+                e.page,
+                e.at,
+                e.lead
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Blocker::held(
+        "visual_look_pending",
+        format!(
+            "PR {pr} touches the paint surface ({}); Visual Log: {entries}. The merge holds \
+             until the user taps Approve on that entry. A Change tap keeps it open: fix, push, \
+             and post a new entry at the new head",
+            touched.join(", ")
+        ),
+    ))
+}
+
 /// Visual evidence for this head. Missing looks warn; an explicit user
 /// decline holds only its named head, and an open look ask holds until the
 /// user answers it. Paint paths select optional evidence, never erase an
@@ -925,6 +1052,11 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
         || law_chat_clears_pr(probes, cwd, pr, head);
     if exact_head_clear {
         return (None, None);
+    }
+    // An open Visual Log entry is a look the user was asked for at a named
+    // head: no carried approval from an earlier head answers it.
+    if let Some(hold) = open_entry_hold(entry.as_ref(), pr, &touched) {
+        return (Some(hold), None);
     }
     let mut declined_by = None;
     let mut carry_ask = None;

@@ -441,3 +441,76 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::remove_dir_all(&spaces);
 }
+
+fn entry_note(ts: &str, text: &str) -> Value {
+    json!({"ts": ts, "text": text, "source_session_id": "a660d4ed-1234"})
+}
+
+#[test]
+fn a_visual_log_entry_holds_until_an_approve_at_its_head() {
+    let posted = entry_note(
+        "2026-11-25T18:00:00Z",
+        "Visual Log entry: PR 627 head 0123456789abcdef on AFYNBL89Kn by lara",
+    );
+    let change = entry_note(
+        "2026-11-25T18:30:00Z",
+        "Visual Log: Change at PR 627 head 0123456789. Too dim.",
+    );
+    let open = open_entries(&[posted.clone(), change.clone()], 627);
+    assert_eq!(
+        open,
+        vec![OpenEntry {
+            page: "AFYNBL89Kn".into(),
+            head: "0123456789abcdef".into(),
+            lead: "lara".into(),
+            at: "2026-11-25T18:00:00Z".into(),
+        }]
+    );
+    let node = json!({"progress_notes": [posted, change]});
+    let hold = open_entry_hold(Some(&node), 627, &["a.rs"]).expect("an open entry holds");
+    assert_eq!(hold.code, "visual_look_pending");
+    assert!(visual_holds_merge(&hold.code));
+    assert!(
+        hold.detail.contains("AFYNBL89Kn") && hold.detail.contains("ask lara"),
+        "{}",
+        hold.detail
+    );
+    // Another PR's entry, or an approve at another head, leaves it open.
+    assert!(open_entries(&[posted.clone()], 62).is_empty());
+    let other_head = entry_note(
+        "2026-11-25T19:00:00Z",
+        "Visual Log: Approve at PR 627 head fedcba9876. ",
+    );
+    assert_eq!(open_entries(&[posted.clone(), other_head], 627).len(), 1);
+    // An approve at the entry's head closes it; one written before it does not.
+    let approve = |ts| entry_note(ts, "Visual Log: Approve at PR 627 head 0123456789. ");
+    let after = approve("2026-11-25T19:00:00Z");
+    assert!(open_entries(&[posted.clone(), after], 627).is_empty());
+    let before = approve("2026-11-25T17:00:00Z");
+    assert_eq!(open_entries(&[before, posted], 627).len(), 1);
+}
+
+#[test]
+fn the_newest_entry_on_a_page_is_the_one_that_holds() {
+    let old = entry_note(
+        "2026-11-25T18:00:00Z",
+        "Visual Log entry: PR 627 head 0123456789abcdef on pageA",
+    );
+    let new = entry_note(
+        "2026-11-25T20:00:00Z",
+        "Visual Log entry: PR 627 head 1111111111aaaa on pageA",
+    );
+    let approve_new = entry_note(
+        "2026-11-25T21:00:00Z",
+        "Board verdict: Approve at PR 627 head 1111111111 on pageA.",
+    );
+    assert!(open_entries(&[old.clone(), new.clone(), approve_new], 627).is_empty());
+    // No `by` names the lead: the posting session stands in.
+    let open = open_entries(&[old, new], 627);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].head, "1111111111aaaa");
+    assert_eq!(open[0].lead, "the lead that posted it (session a660d4ed)");
+    // A node with no notes, or no node bound, holds nothing.
+    assert!(open_entry_hold(Some(&json!({})), 627, &["a.rs"]).is_none());
+    assert!(open_entry_hold(None, 627, &["a.rs"]).is_none());
+}
