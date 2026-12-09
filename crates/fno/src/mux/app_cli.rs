@@ -711,6 +711,23 @@ fn seed_transcript(root: &Path, ask: Option<&str>, notice: bool) -> bool {
     }
 }
 
+/// The binary `shot` runs: an explicit `--bin` must name a file (it never
+/// falls through to another binary), else the shared lookup order. Prints
+/// the refusal and returns `None` when nothing answers.
+fn shot_bin(flag: Option<&str>) -> Option<PathBuf> {
+    if let Some(f) = flag {
+        if !Path::new(f).is_file() {
+            eprintln!("fno mux app shot: --bin {f} is not a file");
+            return None;
+        }
+    }
+    let bin = resolve_app_bin(flag.map(Path::new));
+    if bin.is_none() {
+        missing_binary();
+    }
+    bin
+}
+
 /// `mux app shot`: one offscreen demo frame as a png, from a world this
 /// door builds, seeds, shoots and tears down. The world never touches
 /// the caller's own state: its own HOME, mux dir, agents home and graph
@@ -727,14 +744,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     if !require_macos("shot") {
         return 2;
     }
-    if let Some(flag) = args.bin.as_deref() {
-        if !Path::new(flag).is_file() {
-            eprintln!("fno mux app shot: --bin {flag} is not a file");
-            return 127;
-        }
-    }
-    let Some(bin) = resolve_app_bin(args.bin.as_deref().map(Path::new)) else {
-        return missing_binary();
+    let Some(bin) = shot_bin(args.bin.as_deref()) else {
+        return 127;
     };
     let Ok(front) = std::env::current_exe() else {
         eprintln!("fno mux app shot: the front door's own path is unreadable");
