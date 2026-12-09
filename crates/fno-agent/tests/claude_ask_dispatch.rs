@@ -406,6 +406,53 @@ fn spawn_refuses_a_job_the_daemon_never_recorded() {
     );
 }
 
+/// `claude --bg` prints its short id before the forked child parses its argv,
+/// so an unknown fenced flag dies after the receipt. The job's `state.json`
+/// is the one place the child's error lands; the refusal quotes it at once.
+#[test]
+fn spawn_refusal_quotes_the_failed_job_detail() {
+    let home = AgentsHome::at(tmpdir("failed-job-home"));
+    let ch = ClaudeHome::at(tmpdir("failed-job-claude"));
+    let cwd = tmpdir("failed-job-cwd");
+    let bin = tmpdir("failed-job-bin");
+    install_fake_claude(&bin);
+    let path = path_with(&bin);
+    let job = ch.jobs_dir_for("7c5dcf5d");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(
+        job.join("state.json"),
+        r#"{"state": "failed", "detail": "exit 1 before init - error: unknown option '-m'"}"#,
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let out = dispatch_claude_spawn(
+        &home,
+        &ch,
+        "failed-job",
+        "hello",
+        "fno",
+        &cwd,
+        false,
+        None,
+        &[("PATH", path.as_str())],
+        None,
+        None,
+        None,
+        fno_agent::claude_ask::HarnessFlags::default(),
+        false,
+    );
+
+    assert_eq!(out.exit_code, 1, "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("unknown option '-m'"), "{}", out.stderr);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "a failed job refuses without waiting out the trace window"
+    );
+    let registry = registry_text(&home.registry_json()).unwrap_or_default();
+    assert!(!registry.contains("failed-job"), "{registry}");
+}
+
 // x-dfa4: --yolo is no longer a claude no-op - it maps to
 // --permission-mode bypassPermissions (AC4-HP for the bg lane) and the
 // misleading "no effect" note is gone. The applied mode is named in the receipt.
