@@ -26,7 +26,7 @@ use super::drift_emit::{
 use super::drift_scan::ids_named_in_text;
 use super::drift_scan::{
     collect_open_binding_heals, detect_reverted_nodes, effective_reconcile_cwd, query_seam,
-    scan_merge_drift, ListingCache, MergeDriftRecord, OpenBindingHeal,
+    scan_merge_drift_prefetched, ListingCache, MergeDriftRecord, OpenBindingHeal,
 };
 use super::merge_state::{fetch_pr_closure_context, read_commit_messages};
 use super::promise::{resolve_promise_evidence, PromiseOutcome};
@@ -425,7 +425,8 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         args.json_out,
         &mut stderr_log,
     );
-    let mut records = scan_merge_drift(&entries, scope.as_ref(), Some(&listings), query_seam);
+    let mut records =
+        scan_merge_drift_prefetched(&entries, scope.as_ref(), Some(&listings), query_seam);
 
     // Auto-discovery (full sweep): merge-closure claims on OTHER discovered
     // PRs bind too, capped and budgeted like the Python leg.
@@ -447,7 +448,8 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
         if !closure_bound.is_empty() {
             // Binds just landed (persisted, or in memory on a dry run): the
             // scan reruns on the healed rows.
-            records = scan_merge_drift(&entries, scope.as_ref(), Some(&listings), query_seam);
+            records =
+                scan_merge_drift_prefetched(&entries, scope.as_ref(), Some(&listings), query_seam);
         }
     }
 
