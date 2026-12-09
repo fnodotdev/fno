@@ -94,3 +94,13 @@ fn a_linked_worktree_is_probed_in_place() {
     let root = resolve(&wt);
     assert_eq!(root.path(), wt.as_path());
 }
+
+#[test]
+fn a_canonical_checkout_on_a_feature_branch_is_probed_in_place() {
+    let (_tmp, seed, canonical) = repo_with_origin();
+    commit_file(&seed, "merged.md", "landed");
+    git(&seed, &["push", "-q", "origin", "main"]);
+    git(&canonical, &["checkout", "-q", "-b", "feat"]);
+    let root = resolve(&canonical);
+    assert_eq!(root.path(), canonical.as_path());
+}

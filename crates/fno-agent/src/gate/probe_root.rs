@@ -61,7 +61,12 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
         return ProbeRoot::as_given(cwd);
     }
     let state = probe(cwd, true);
-    let strictly_behind = state.ahead == Some(0) && state.behind.is_some_and(|b| b > 0);
+    // The counts compare the default branch, so they speak for HEAD only
+    // when HEAD is that branch; a feature branch checked out in place keeps
+    // its own tree.
+    let on_default = state.head_branch.as_deref() == Some(state.default.as_str());
+    let strictly_behind =
+        on_default && state.ahead == Some(0) && state.behind.is_some_and(|b| b > 0);
     if !strictly_behind {
         return ProbeRoot::as_given(cwd);
     }
