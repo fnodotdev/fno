@@ -860,16 +860,22 @@ fn note_word<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// written at or after the entry, closes it. A Change or Reject tap records
 /// no approval, so the entry stays open.
 pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
-    fn text_of(note: &Value) -> &str {
-        note.get("text").and_then(Value::as_str).unwrap_or_default()
+    #[derive(serde::Deserialize, Default)]
+    struct Note {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        ts: String,
+        #[serde(default)]
+        source_session_id: String,
     }
-    fn ts_of(note: &Value) -> &str {
-        note.get("ts").and_then(Value::as_str).unwrap_or_default()
-    }
+    let notes: Vec<Note> = notes
+        .iter()
+        .map(|n| <Note as serde::Deserialize>::deserialize(n).unwrap_or_default())
+        .collect();
     let mut newest: std::collections::BTreeMap<String, OpenEntry> = Default::default();
-    for note in notes {
-        let text = text_of(note);
-        let Some(rest) = text.strip_prefix(ENTRY_NOTE) else {
+    for note in &notes {
+        let Some(rest) = note.text.strip_prefix(ENTRY_NOTE) else {
             continue;
         };
         let is_sha = |h: &&str| h.len() >= 7 && h.bytes().all(|b| b.is_ascii_hexdigit());
@@ -887,16 +893,16 @@ pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
             .filter(|lead| !lead.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| {
-                let session = note
-                    .get("source_session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
+                let session = match note.source_session_id.as_str() {
+                    "" => "unknown",
+                    id => id,
+                };
                 format!(
                     "the lead that posted it (session {})",
                     session.get(..8).unwrap_or(session)
                 )
             });
-        let at = ts_of(note).to_string();
+        let at = note.ts.clone();
         if newest.get(&page).is_some_and(|e| e.at > at) {
             continue;
         }
@@ -912,11 +918,10 @@ pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
         .into_values()
         .filter(|entry| {
             !notes.iter().any(|note| {
-                let text = text_of(note);
-                ENTRY_APPROVALS.iter().any(|p| text.starts_with(p))
-                    && page_names_pr(text, pr)
-                    && ts_of(note) >= entry.at.as_str()
-                    && note_word(text, "head").is_some_and(|h| {
+                ENTRY_APPROVALS.iter().any(|p| note.text.starts_with(p))
+                    && page_names_pr(&note.text, pr)
+                    && note.ts >= entry.at
+                    && note_word(&note.text, "head").is_some_and(|h| {
                         sha_names_head(h, &entry.head) || sha_names_head(&entry.head, h)
                     })
             })
@@ -928,8 +933,13 @@ pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
 /// look on a lead's page and has not tapped Approve. The refusal names each
 /// open entry and the lead to ask.
 fn open_entry_hold(node: Option<&Value>, pr: u64, touched: &[&str]) -> Option<Blocker> {
-    let notes = node?.get("progress_notes")?.as_array()?;
-    let open = open_entries(notes, pr);
+    #[derive(serde::Deserialize)]
+    struct Noted {
+        #[serde(default)]
+        progress_notes: Vec<Value>,
+    }
+    let noted = <Noted as serde::Deserialize>::deserialize(node?).ok()?;
+    let open = open_entries(&noted.progress_notes, pr);
     if open.is_empty() {
         return None;
     }
