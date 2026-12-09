@@ -60,7 +60,7 @@ fn an_offer_is_reactive_until_taken_or_answered() {
     assert_eq!(*at(&answered, "reactive"), false);
     assert_eq!(*at(&answered, "pick"), "planned it");
     a_seat_entry_offers_the_seat_command_first();
-    a_drained_beats_offer_is_the_pick();
+    an_adjacent_offer_is_never_the_pick_and_a_declined_pick_stays_answered();
     a_failed_blueprint_reading_names_the_failure_instead_of_dropping_the_line();
 }
 
@@ -89,9 +89,10 @@ fn a_failed_blueprint_reading_names_the_failure_instead_of_dropping_the_line() {
     assert!(!unmeasured.contains_key("pick_offered"));
 }
 
-/// A drained beat's offer is the pick: the pick names the offered node
-/// with the command that starts it. With no offer the pick stays null.
-fn a_drained_beats_offer_is_the_pick() {
+/// An adjacent offer sits outside the scope, so it is never the pick: the
+/// pick stays null and reads the skip. A declined pick (answered with
+/// `--pick` while still startable) stays answered on every later beat.
+fn an_adjacent_offer_is_never_the_pick_and_a_declined_pick_stays_answered() {
     let reading = json!({
         "starts": [],
         "offers": [{"id": "x-out", "command": "/target"}],
@@ -101,20 +102,25 @@ fn a_drained_beats_offer_is_the_pick() {
     });
     let mut data = Map::new();
     annotate(&mut data, Some(&reading), None, None, None);
-    assert_eq!(
-        *at(&data, "pick_offered"),
-        "fno agent spawn \"/fno:target x-out\""
-    );
-    assert_eq!(*at(&data, "pick_node"), "x-out");
+    assert!(at(&data, "pick_offered").is_null());
+    assert!(at(&data, "pick_node").is_null());
 
-    // A blueprint offer keeps the `start` word the pick line prints.
-    let mut plan = Map::new();
-    let reading = json!({"offers": [{"id": "x-plan", "command": "/blueprint"}]});
-    annotate(&mut plan, Some(&reading), None, None, None);
-    assert_eq!(
-        *at(&plan, "pick_offered"),
-        "start /fno:blueprint subagent x-plan"
+    let prior = json!({"pick_offered": "c", "pick_node": "x-aaaa"});
+    let mut declined = Map::new();
+    annotate(
+        &mut declined,
+        Some(&bp(&["x-aaaa", "x-bbbb"])),
+        Some(&prior),
+        Some("declined: out of scope"),
+        None,
     );
+    assert_eq!(*at(&declined, "pick_answered"), json!(["x-aaaa"]));
+    assert_eq!(*at(&declined, "pick_node"), "x-bbbb");
+    let next = Value::Object(declined);
+    let mut later = Map::new();
+    annotate(&mut later, Some(&bp(&["x-aaaa"])), Some(&next), None, None);
+    assert!(at(&later, "pick_offered").is_null());
+    assert_eq!(*at(&later, "pick_answered"), json!(["x-aaaa"]));
 
     let mut none = Map::new();
     annotate(&mut none, Some(&bp(&[])), None, None, None);
