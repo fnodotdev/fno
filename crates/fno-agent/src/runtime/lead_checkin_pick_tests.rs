@@ -121,6 +121,20 @@ fn an_adjacent_offer_is_never_the_pick_and_a_declined_pick_stays_answered() {
     annotate(&mut later, Some(&bp(&["x-aaaa"])), Some(&next), None, None);
     assert!(at(&later, "pick_offered").is_null());
     assert_eq!(*at(&later, "pick_answered"), json!(["x-aaaa"]));
+    // The node leaves the offers (started), then returns: it offers again.
+    let gone = Value::Object(later);
+    let mut left = Map::new();
+    annotate(&mut left, Some(&bp(&[])), Some(&gone), None, None);
+    assert_eq!(*at(&left, "pick_answered"), json!([]));
+    let mut back = Map::new();
+    annotate(
+        &mut back,
+        Some(&bp(&["x-aaaa"])),
+        Some(&Value::Object(left)),
+        None,
+        None,
+    );
+    assert_eq!(*at(&back, "pick_node"), "x-aaaa");
 
     let mut none = Map::new();
     annotate(&mut none, Some(&bp(&[])), None, None, None);

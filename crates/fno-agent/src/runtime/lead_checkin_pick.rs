@@ -119,8 +119,11 @@ pub(crate) fn annotate(
         answered.retain(|n| n != node);
         answered.push(node.clone());
     }
-    answered = answered.split_off(answered.len().saturating_sub(ANSWERED_CAP));
     let mut now = offers(bp);
+    // An answered node that left the offers was started or closed: it is
+    // forgotten, so a worker that dies and returns the node re-offers it.
+    answered.retain(|n| now.iter().any(|(id, _)| id == n));
+    answered = answered.split_off(answered.len().saturating_sub(ANSWERED_CAP));
     now.retain(|(id, _)| !answered.contains(id));
     let reactive = last
         .as_ref()
