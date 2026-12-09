@@ -5,3 +5,4 @@
 # registered key with no row, a row with no registered key, a malformed release,
 # and a key still registered once a final release at or past its exit has shipped.
 pane_share	0.5.0
+other_machines	0.5.0

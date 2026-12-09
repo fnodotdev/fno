@@ -94,9 +94,8 @@ pub(super) fn filtered_bands<'a>(bands: &'a [Band], filter: Option<&str>) -> Vec
 
 impl MachineTree {
     pub(super) fn load() -> Self {
-        let name = crate::view_store::EXPERIMENTAL_OTHER_MACHINES;
         Self {
-            on: crate::view_store::load_experimental(name),
+            on: super::experimental::load(super::experimental::Flag::OtherMachines),
             machine_filter: crate::view_store::load_machine_filter(),
             ..Self::default()
         }

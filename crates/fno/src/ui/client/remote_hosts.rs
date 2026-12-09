@@ -730,7 +730,7 @@ async fn add_name(view: &mut View, name: String) {
     let saved = save(view).await;
     if !view.machine_tree.on {
         super::machine_tree::set_on(view, true);
-        crate::view_store::save_experimental(crate::view_store::EXPERIMENTAL_OTHER_MACHINES, true);
+        super::experimental::persist(super::experimental::Flag::OtherMachines, true);
     }
     view.set_notice(match saved {
         Ok(()) => format!("{name}: checking"),

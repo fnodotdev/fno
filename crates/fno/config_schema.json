@@ -907,6 +907,11 @@
       "default": false,
       "title": "Pane Share",
       "type": "boolean"
+     },
+     "other_machines": {
+      "default": false,
+      "title": "Other Machines",
+      "type": "boolean"
      }
     },
     "title": "ExperimentalBlock",
@@ -5230,6 +5235,17 @@
    "question": "",
    "default_source": "",
    "doc": "Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
+   "edit": "toggle"
+  },
+  {
+   "path": "experimental.other_machines",
+   "label": "Other machines (experimental)",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Experimental: shows the other machines of your fleet in the mux sideline and reads the fleet map every 15s. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
    "edit": "toggle"
   },
   {

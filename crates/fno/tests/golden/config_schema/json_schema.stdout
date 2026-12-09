@@ -1274,6 +1274,11 @@
     "ExperimentalBlock": {
       "description": "Features still in progress (nested under 'config.experimental'). Each key is a boolean that is off until set. A feature names the release that retires its key.",
       "properties": {
+        "other_machines": {
+          "default": false,
+          "title": "Other Machines",
+          "type": "boolean"
+        },
         "pane_share": {
           "default": false,
           "title": "Pane Share",

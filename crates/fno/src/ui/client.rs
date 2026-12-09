@@ -1548,9 +1548,7 @@ impl View {
             launch_screen: view_store::LaunchScreen::parse(
                 crate::config_defaults::lookup_key(view_store::LaunchScreen::KEY).as_deref(),
             ),
-            experimental_pane_share: view_store::load_experimental(
-                view_store::EXPERIMENTAL_PANE_SHARE,
-            ),
+            experimental_pane_share: experimental::load(experimental::Flag::PaneShare),
             share: None,
             share_tx: None,
             settings_tab: SettingsTab::General,
