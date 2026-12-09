@@ -148,7 +148,7 @@ fn open_row_to_end<'a>(
 /// (the port of `store._observe_model` -> `provenance.observed`). Only claude
 /// and codex keep a per-session file; a prefix-shaped id can never be proven
 /// to be this session, so it reads `unreadable`. Never fails a stamp.
-fn observe_model(harness: &str, session_id: &str) -> Value {
+pub(crate) fn observe_model(harness: &str, session_id: &str) -> Value {
     match harness.as_harness() {
         Harness::Claude | Harness::Codex => {}
         _ => return json!({"kind": "not-file-backed"}),
