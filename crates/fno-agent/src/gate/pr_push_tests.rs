@@ -422,3 +422,36 @@ fn an_inline_tests_module_over_a_main_path_include_names_the_missing_fns() {
         .collect();
     assert_eq!(missing, vec!["added".to_string()]);
 }
+
+/// A doc gate that outlives its bound is a slow machine, not a red: the push
+/// skips it and CI runs the script. A gate that exits non-zero inside the
+/// bound still refuses.
+#[test]
+fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    let root = d.display();
+    let git = write_exec(
+        d,
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in diff) echo docs/a.md;; rev-parse) echo {root};; esac\n"
+        ),
+    );
+    let ci = d.join("scripts").join("ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    write_exec(&ci, "check-skill-decision-ids.sh", "#!/bin/sh\nsleep 30\n");
+    write_exec(&ci, "check-no-internal-refs.sh", "#!/bin/sh\nexit 0\n");
+    let git = git.to_string_lossy().into_owned();
+
+    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_millis(500)).unwrap();
+    assert!(ok, "a timeout is no verdict: {report}");
+
+    write_exec(
+        &ci,
+        "check-skill-decision-ids.sh",
+        "#!/bin/sh\necho 'docs/a.md:1:x'\nexit 1\n",
+    );
+    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_secs(20)).unwrap();
+    assert!(!ok && report.contains("docs/a.md:1"), "{report}");
+}
