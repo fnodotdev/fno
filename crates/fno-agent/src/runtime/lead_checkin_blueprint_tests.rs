@@ -354,6 +354,42 @@ fn r_blueprint_starts_up_to_the_ceiling_in_board_order() {
     );
     let _ = std::fs::remove_dir_all(&dir);
     l0_seat_legs();
+    a_null_project_row_skips_with_the_project_fix();
+}
+
+/// A row whose project is null never reaches the pick: it skips naming the
+/// fix, and a row carrying a project still starts.
+fn a_null_project_row_skips_with_the_project_fix() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-noproj-{}", std::process::id()));
+    let board = json!({
+        "queues": [{
+            "name": "unplanned", "status": "ok", "count": 2,
+            "rows": [
+                {"id": "x-nop1", "difficulty": "high", "project": null},
+                {"id": "x-has1", "difficulty": "high", "project": "fno"},
+            ]
+        }]
+    });
+    let reading = blueprint_reading(
+        &dir,
+        "[agents.provider_limits.zai]\nsubagents = 2\n",
+        board,
+        Some("sess-1"),
+        vec![],
+        Ok(4),
+        "high",
+    )
+    .unwrap();
+    assert_eq!(reading["starts"], json!(["x-has1"]), "{reading}");
+    assert_eq!(
+        reading["skips"],
+        json!([{
+            "id": "x-nop1",
+            "reason": "no project: run `fno backlog update x-nop1 project=<name>` first"
+        }]),
+        "{reading}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A missing session id fails the reading: it must never read as
