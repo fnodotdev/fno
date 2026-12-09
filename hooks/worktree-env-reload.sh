@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fno hook: CwdChanged/FileChanged - worktree env reload
+# fno hook: CwdChanged and FileChanged - worktree env reload
 #
 # When Claude cd's into a worktree or a watched file changes, this hook
 # writes the direnv-exported env vars to CLAUDE_ENV_FILE so subsequent
