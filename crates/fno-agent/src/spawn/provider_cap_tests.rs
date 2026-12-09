@@ -1016,6 +1016,59 @@ fn canary_rows() {
     );
 }
 
+/// A refused trickle resume is tried once per epoch: the next tick moves on
+/// to the next member, never back to the refused one.
+#[test]
+fn a_refused_trickle_resume_is_not_retried_in_the_epoch() {
+    let home = AgentsHome::at(std::env::temp_dir().join(format!("pc4r-{}", std::process::id())));
+    std::fs::remove_dir_all(home.root()).ok();
+    let base = 1_000_000_000i64;
+    let members: Vec<CapMember> = (1..=3)
+        .map(|i| member_fix(&format!("w-{i}"), Some(base - 3600), true))
+        .collect();
+    let lane = returning_lane_fixture(members, base);
+    let cfg = ProviderCapConfig {
+        mode: "auto".into(),
+        ..Default::default()
+    };
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let mut deps = rec_deps(calls.clone(), true);
+    deps.resume = Box::new({
+        let calls = calls.clone();
+        move |m: &CapMember| {
+            calls.borrow_mut().push(format!("resume:{}", m.name));
+            if m.name == "w-2" {
+                Err("resume w-2 failed".into())
+            } else {
+                Ok(())
+            }
+        }
+    });
+    assert_eq!(
+        run_return_lane(&home, &lane, &cfg, base + 121, &deps),
+        "canary-resumed"
+    );
+    let mut fresh = lane.clone();
+    fresh.members[0] = member_fix("w-1", Some(base + 200), false);
+    let out = run_return_lane(&home, &fresh, &cfg, base + 1021, &deps);
+    assert_eq!(out, "wait: trickle-unknown");
+    assert_eq!(read_return_file(&home).get("failed"), Some(&json!(["w-2"])));
+    let out = run_return_lane(&home, &lane, &cfg, base + 1022, &deps);
+    assert_eq!(out, "trickle-resumed");
+    let out = run_return_lane(&home, &lane, &cfg, base + 1023, &deps);
+    assert_eq!(out, "complete");
+    let calls_vec = calls.borrow();
+    let resumes: Vec<&String> = calls_vec
+        .iter()
+        .filter(|c| c.starts_with("resume:"))
+        .collect();
+    assert_eq!(
+        resumes,
+        ["resume:w-1", "resume:w-2", "resume:w-3"],
+        "w-2 tried once: {calls_vec:?}"
+    );
+}
+
 #[test]
 fn ac4_unk_unreadable_canary_blocks_the_trickle_for_the_epoch() {
     let home = AgentsHome::at(std::env::temp_dir().join(format!("pc4u-{}", std::process::id())));
