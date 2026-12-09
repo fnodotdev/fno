@@ -330,9 +330,9 @@ fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
             }
         }
     }
-    // A CLI-only install has no stage and no checkout; the door's tree hint
+    // A CLI-only install has no stage and no checkout; the door's plugin-root hint
     // names the Claude leg's copy instead of refusing with nothing to read.
-    let hint = tree.map(|t| format!("FNO_REPO_ROOT={}", t.display()));
+    let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
     let mut argv: Vec<&str> = Vec::new();
     if let Some(h) = hint.as_deref() {
         argv.extend(["env", h]);
