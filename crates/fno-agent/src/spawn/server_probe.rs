@@ -3,7 +3,7 @@
 //! waiting is skipped for this walk. A load read that fails never skips: the
 //! walk falls back to the lane cap alone and the notice names why.
 
-use super::provider_route::{provider_record, ProbePaths};
+use super::provider_route::{is_vendor_preset, provider_record, ProbePaths};
 use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -98,7 +98,8 @@ pub(crate) fn curl_reply(url: &str) -> Reply {
     }
 }
 
-/// `None` reads as up, or as a server that declares neither probe path.
+/// `None` reads as up. A server that declares no health path is probed at its
+/// origin: any answer reads as up, a refusal or a timeout reads as down.
 pub(crate) fn state_of(
     origin: &str,
     paths: &ProbePaths,
@@ -106,16 +107,18 @@ pub(crate) fn state_of(
     get: &dyn Fn(&str) -> Reply,
 ) -> Option<ServerState> {
     let url = |path: &str| format!("{origin}{path}");
-    if let Some(path) = paths.health.as_deref() {
-        let down = match get(&url(path)) {
-            Reply::Body(status, _) => status >= 500,
-            Reply::Refused | Reply::TimedOut => true,
-        };
-        if down {
-            return Some(ServerState::Down {
-                start: start.map(str::to_string),
-            });
-        }
+    let down = match (
+        paths.health.as_deref(),
+        get(&url(paths.health.as_deref().unwrap_or(""))),
+    ) {
+        (Some(_), Reply::Body(status, _)) => status >= 500,
+        (None, Reply::Body(..)) => false,
+        (_, Reply::Refused | Reply::TimedOut) => true,
+    };
+    if down {
+        return Some(ServerState::Down {
+            start: start.map(str::to_string),
+        });
     }
     let path = paths.metrics.as_deref()?;
     match get(&url(path)) {
@@ -143,7 +146,8 @@ fn origin_of(base_url: &str) -> String {
 }
 
 /// The `server_states` payload map: one entry per named provider that is a
-/// declared server with probe paths and is not up and clear.
+/// declared server and is not up and clear. A hosted vendor preset with no
+/// probe paths is never probed.
 pub(crate) fn server_states<'a>(
     cwd: &Path,
     providers: impl Iterator<Item = &'a str>,
@@ -155,7 +159,7 @@ pub(crate) fn server_states<'a>(
             continue;
         };
         let paths = &record.decl.endpoints;
-        if paths.health.is_none() && paths.metrics.is_none() {
+        if paths.health.is_none() && paths.metrics.is_none() && is_vendor_preset(name) {
             continue;
         }
         let Some(endpoint) = record
