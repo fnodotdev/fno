@@ -409,6 +409,7 @@
       },
       "max_live": 3,
       "max_live_per_territory": 4,
+      "territory_caps": {},
       "provider_limits": {
        "zai": {
         "lanes": 2,
@@ -1852,6 +1853,10 @@
     {
      "name": "max_live_per_territory",
      "default": 4
+    },
+    {
+     "name": "territory_caps",
+     "default": {}
     },
     {
      "name": "provider_limits",
@@ -4267,6 +4272,7 @@
   "agents.orphan_reap_after_seconds",
   "agents.max_live",
   "agents.max_live_per_territory",
+  "agents.territory_caps",
   "process_admission.max_processes",
   "agents.provider_limits",
   "agents.min_free_gb",

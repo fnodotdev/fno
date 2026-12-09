@@ -417,6 +417,13 @@
         "state_reap": {
           "$ref": "#/$defs/StateReapBlock"
         },
+        "territory_caps": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Territory Caps",
+          "type": "object"
+        },
         "worker_qos": {
           "default": "utility",
           "title": "Worker Qos",

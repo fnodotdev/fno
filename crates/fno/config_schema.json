@@ -446,6 +446,13 @@
       "title": "Max Live Per Territory",
       "type": "integer"
      },
+     "territory_caps": {
+      "additionalProperties": {
+       "type": "integer"
+      },
+      "title": "Territory Caps",
+      "type": "object"
+     },
      "provider_limits": {
       "additionalProperties": {
        "$ref": "#/$defs/ProviderBudget"
@@ -7238,6 +7245,17 @@
    "question": "",
    "default_source": "default",
    "doc": "Per-territory team cap: the max live workers whose node is contained in one role scope, enforced in the spawn gate beside agents.max_live (the machine ceiling, which stays independent and authoritative). Rows that work no node (leads, blueprinters, ad-hoc panes) never count. Unknown territory attribution refuses; other-territory headroom is untouched (default 4).",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.territory_caps",
+   "label": "Per-territory worker caps",
+   "type": "dict[str, int]",
+   "default": {},
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "default",
+   "doc": "Per-territory cap override: a map of territory scope to the max live workers that scope may hold, enforced in the spawn gate beside agents.max_live_per_territory. A territory named here binds its own cap; every other territory keeps the default. Keys are the canonical territory scope strings the spawn gate computes. A value below 1 is ignored, so the default applies. Default {} (no overrides).",
    "edit": "editor"
   },
   {
