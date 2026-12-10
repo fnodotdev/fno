@@ -11,28 +11,45 @@
 //! inferred from counter state: a falling counter alone would credit a
 //! recycled pid's heavier new occupant to the dead process. The counter
 //! fallback covers a platform that reads the token as 0.
+//!
+//! The sampling surface is macOS-only (`proc_pid_rusage`). The pure
+//! attribution layer compiles on every platform, gated
+//! `any(macos, test)`, so the sum-pinned tests run in Linux CI too.
 
+#[cfg(any(target_os = "macos", test))]
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(target_os = "macos")]
-use std::time::Instant;
-use std::time::{Duration, SystemTime};
+use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "macos")]
 use serde::Serialize;
 
+#[cfg(target_os = "macos")]
 use crate::census::{process_table, ProcRow};
 
+#[cfg(target_os = "macos")]
 pub(crate) const DISK_WRITES_WINDOW_MIN_S: u64 = 1;
+#[cfg(target_os = "macos")]
 pub(crate) const DISK_WRITES_WINDOW_MAX_S: u64 = 30;
+#[cfg(target_os = "macos")]
 pub(crate) const DISK_WRITES_WINDOW_DEFAULT_S: u64 = 5;
+#[cfg(target_os = "macos")]
 const DISK_WRITES_TICK: Duration = Duration::from_millis(250);
 /// Obsidian's sick steady state measured 63 MB/min; the alarm floor sits
 /// six times under it, at the level where churn is already real.
+#[cfg(target_os = "macos")]
 const OBSIDIAN_ALARM_MB_PER_MIN: f64 = 10.0;
+#[cfg(target_os = "macos")]
 const VAULT_TOP_PATHS: usize = 5;
+#[cfg(target_os = "macos")]
 const MB: f64 = 1_048_576.0;
+#[cfg(target_os = "macos")]
 const GB: f64 = 1_073_741_824.0;
 
+#[cfg(target_os = "macos")]
 pub(crate) fn disk_writes_window_clamp(secs: u64) -> u64 {
     secs.clamp(DISK_WRITES_WINDOW_MIN_S, DISK_WRITES_WINDOW_MAX_S)
 }
@@ -40,6 +57,7 @@ pub(crate) fn disk_writes_window_clamp(secs: u64) -> u64 {
 /// The family bucket for a write meter row. Wider than the spawn-rate
 /// buckets: cargo and Obsidian are write-heavy fleets the spawn meter
 /// never counts.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn disk_writes_family(command: &str) -> &'static str {
     let program = crate::footprint_cause::basename(command.split_whitespace().next().unwrap_or(""));
     if crate::footprint_cause::FNO_BINARIES.contains(&program) {
@@ -57,6 +75,7 @@ pub(crate) fn disk_writes_family(command: &str) -> &'static str {
 
 /// One per-tick sighting of one pid. `readable: false` marks a rusage read
 /// that failed (a pid this caller cannot read), which no family may count.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) struct DiskSighting {
     pub(crate) pid: u32,
     /// `ri_proc_start_abstime`; 0 when the platform will not say.
@@ -67,12 +86,14 @@ pub(crate) struct DiskSighting {
     pub(crate) readable: bool,
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(crate) struct FamilyBytes {
     pub(crate) survivors: u64,
     pub(crate) exited: u64,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl FamilyBytes {
     fn total(&self) -> u64 {
         self.survivors + self.exited
@@ -81,6 +102,7 @@ impl FamilyBytes {
 
 /// The sum-pinned attribution: each family's survivors plus exited totals
 /// sum to `sampled_bytes_total`, and no pid is counted twice.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(crate) struct DiskWritesAggregation {
     pub(crate) families: BTreeMap<&'static str, FamilyBytes>,
@@ -92,6 +114,7 @@ pub(crate) struct DiskWritesAggregation {
 /// tests feed synthetic timelines and no syscall runs. Presence in the
 /// final tick means alive; a survivor contributes only its window delta,
 /// a departed pid banks its last cumulative reading (lifetime total).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWritesAggregation {
     let last = match ticks.last() {
         Some(t) => t,
@@ -163,33 +186,27 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
 /// `ri_diskio_byteswritten` and the reuse token for one pid, or `None` for
 /// a pid that exited, one this user cannot read, or a platform with no
 /// `proc_pid_rusage`.
+#[cfg(target_os = "macos")]
 fn read_pid_disk_writes(pid: u32) -> Option<(u64, u64)> {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: rusage_info_v4 is a plain C struct of integers, so the
-        // all-zero bit pattern is a valid value.
-        let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-        // The prototype says `rusage_info_t *`, but the kernel copies the
-        // whole struct to that address. Pass the struct itself: the address
-        // of a pointer local lets 296 bytes overwrite the saved registers.
-        // SAFETY: `info` is a live, writable RUSAGE_INFO_V4 struct, the size
-        // the flavor tells the kernel to copy.
-        let result = unsafe {
-            libc::proc_pid_rusage(
-                pid as libc::c_int,
-                libc::RUSAGE_INFO_V4,
-                (&mut info as *mut libc::rusage_info_v4).cast(),
-            )
-        };
-        (result == 0).then_some((info.ri_diskio_byteswritten, info.ri_proc_start_abstime))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = pid;
-        None
-    }
+    // SAFETY: rusage_info_v4 is a plain C struct of integers, so the
+    // all-zero bit pattern is a valid value.
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // The prototype says `rusage_info_t *`, but the kernel copies the
+    // whole struct to that address. Pass the struct itself: the address
+    // of a pointer local lets 296 bytes overwrite the saved registers.
+    // SAFETY: `info` is a live, writable RUSAGE_INFO_V4 struct, the size
+    // the flavor tells the kernel to copy.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V4,
+            (&mut info as *mut libc::rusage_info_v4).cast(),
+        )
+    };
+    (result == 0).then_some((info.ri_diskio_byteswritten, info.ri_proc_start_abstime))
 }
 
+#[cfg(target_os = "macos")]
 fn sample_tick() -> (Vec<DiskSighting>, usize) {
     let (table, unreadable) = process_table();
     let sightings = table
@@ -217,6 +234,7 @@ fn sample_tick() -> (Vec<DiskSighting>, usize) {
 /// Every vault file whose mtime sits at or after the window start, with
 /// its latest mtime and size. Only the root's read failure propagates; a
 /// subtree that cannot be read is skipped.
+#[cfg(target_os = "macos")]
 fn vault_snapshot(
     root: &Path,
     cutoff: SystemTime,
@@ -226,6 +244,7 @@ fn vault_snapshot(
     Ok(out)
 }
 
+#[cfg(target_os = "macos")]
 fn vault_walk(
     dir: &Path,
     cutoff: SystemTime,
@@ -254,6 +273,7 @@ fn vault_walk(
 
 /// The typed shape the command prints and tests assert, so no reader goes
 /// back through JSON field indexing.
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct FamilyRate {
     pub survivors: u64,
@@ -263,6 +283,7 @@ pub(crate) struct FamilyRate {
     pub gb_per_day: f64,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct VaultPath {
     pub path: String,
@@ -270,12 +291,14 @@ pub(crate) struct VaultPath {
     pub bytes: u64,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct VaultChurn {
     pub root: String,
     pub top: Vec<VaultPath>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DiskWritesReading {
     pub window_seconds: f64,
@@ -287,6 +310,7 @@ pub(crate) struct DiskWritesReading {
     pub vault: Option<VaultChurn>,
 }
 
+#[cfg(target_os = "macos")]
 impl DiskWritesReading {
     fn payload(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
@@ -359,115 +383,133 @@ pub fn disk_writes_command(json_output: bool, secs: Option<u64>, vault: Option<&
         }
         let window_s = started.elapsed().as_secs_f64().max(0.001);
         let agg = disk_writes_aggregation(&ticks);
-        let mut families: BTreeMap<String, FamilyRate> = BTreeMap::new();
-        for (name, fb) in &agg.families {
-            let total = fb.total();
-            families.insert(
-                (*name).to_string(),
-                FamilyRate {
-                    survivors: fb.survivors,
-                    exited: fb.exited,
-                    total,
-                    mb_per_min: total as f64 / window_s * 60.0 / MB,
-                    gb_per_day: total as f64 / window_s * 86_400.0 / GB,
-                },
-            );
-        }
-        let vault_churn = vault_root
-            .as_ref()
-            .filter(|_| vault_miss.is_none())
-            .map(|root| {
-                let mut top: Vec<VaultPath> = vault_hits
-                    .iter()
-                    .map(|(path, (hits, bytes))| VaultPath {
-                        path: path.display().to_string(),
-                        hits: *hits,
-                        bytes: *bytes,
-                    })
-                    .collect();
-                top.sort_by(|a, b| {
-                    b.hits
-                        .cmp(&a.hits)
-                        .then(b.bytes.cmp(&a.bytes))
-                        .then(a.path.cmp(&b.path))
-                });
-                top.truncate(VAULT_TOP_PATHS);
-                VaultChurn {
-                    root: root.display().to_string(),
-                    top,
-                }
-            });
-        let vault_skipped = vault_miss.clone().or_else(|| {
-            vault_root.is_none().then(|| {
-                "no vault root: pass --vault or set agents.footprint_vault_root".to_string()
-            })
-        });
-        let reading = DiskWritesReading {
-            window_seconds: window_s,
-            sampled_bytes_total: agg.sampled_bytes_total,
-            unreadable_pids: agg.unreadable_pids,
-            families,
-            vault_skipped,
-            vault: vault_churn,
-        };
-        if json_output {
-            println!(
-                "{}",
-                crate::footprint_cause::sorted_json(&reading.payload())
-            );
-            return 0;
-        }
-        println!(
-            "disk writes over {:.1}s: sampled {:.1} MB total (~{:.1} GB/day)",
-            reading.window_seconds,
-            reading.sampled_bytes_total as f64 / MB,
-            reading.sampled_bytes_total as f64 / window_s * 86_400.0 / GB,
-        );
-        for (name, rate) in &reading.families {
-            println!(
-                "  {name}: {:.1} MB/min (~{:.1} GB/day; survivors {:.1} MB, exited {:.1} MB)",
-                rate.mb_per_min,
-                rate.gb_per_day,
-                rate.survivors as f64 / MB,
-                rate.exited as f64 / MB,
-            );
-        }
-        println!("unreadable pids: {}", reading.unreadable_pids);
-        if reading
-            .families
-            .iter()
-            .any(|(name, rate)| name == "obsidian" && rate.mb_per_min > OBSIDIAN_ALARM_MB_PER_MIN)
-        {
-            println!(
-                "obsidian: {:.1} MB/min OVER ALARM (above {OBSIDIAN_ALARM_MB_PER_MIN}): \
-                 steady rewrites, see the vault churn section",
-                reading.families["obsidian"].mb_per_min,
-            );
-        }
-        match (&reading.vault, &reading.vault_skipped) {
-            (Some(churn), _) => {
-                println!(
-                    "vault churn (root {}): top rewritten paths by ticks:",
-                    churn.root
-                );
-                for p in &churn.top {
-                    println!(
-                        "  {} ({} ticks, {:.1} MB)",
-                        p.path,
-                        p.hits,
-                        p.bytes as f64 / MB
-                    );
-                }
-                if churn.top.is_empty() {
-                    println!("  none rewritten since window start");
-                }
-            }
-            (None, Some(reason)) => {
-                println!("vault churn skipped: {reason}");
-            }
-            (None, None) => {}
-        }
+        let reading =
+            disk_writes_reading(agg, window_s, vault_root.as_deref(), vault_hits, vault_miss);
+        disk_writes_print(&reading, json_output);
         0
+    }
+}
+
+/// Fold the sampled window into the typed reading: per-family rates, the
+/// vault churn top list, and the skip reason when the vault never walked.
+#[cfg(target_os = "macos")]
+fn disk_writes_reading(
+    agg: DiskWritesAggregation,
+    window_s: f64,
+    vault_root: Option<&Path>,
+    vault_hits: BTreeMap<PathBuf, (u64, u64)>,
+    vault_miss: Option<String>,
+) -> DiskWritesReading {
+    let mut families: BTreeMap<String, FamilyRate> = BTreeMap::new();
+    for (name, fb) in &agg.families {
+        let total = fb.total();
+        families.insert(
+            (*name).to_string(),
+            FamilyRate {
+                survivors: fb.survivors,
+                exited: fb.exited,
+                total,
+                mb_per_min: total as f64 / window_s * 60.0 / MB,
+                gb_per_day: total as f64 / window_s * 86_400.0 / GB,
+            },
+        );
+    }
+    let vault_churn = vault_root.filter(|_| vault_miss.is_none()).map(|root| {
+        let mut top: Vec<VaultPath> = vault_hits
+            .iter()
+            .map(|(path, (hits, bytes))| VaultPath {
+                path: path.display().to_string(),
+                hits: *hits,
+                bytes: *bytes,
+            })
+            .collect();
+        top.sort_by(|a, b| {
+            b.hits
+                .cmp(&a.hits)
+                .then(b.bytes.cmp(&a.bytes))
+                .then(a.path.cmp(&b.path))
+        });
+        top.truncate(VAULT_TOP_PATHS);
+        VaultChurn {
+            root: root.display().to_string(),
+            top,
+        }
+    });
+    let vault_skipped = vault_miss.clone().or_else(|| {
+        vault_root
+            .is_none()
+            .then(|| "no vault root: pass --vault or set agents.footprint_vault_root".to_string())
+    });
+    DiskWritesReading {
+        window_seconds: window_s,
+        sampled_bytes_total: agg.sampled_bytes_total,
+        unreadable_pids: agg.unreadable_pids,
+        families,
+        vault_skipped,
+        vault: vault_churn,
+    }
+}
+
+/// One JSON payload under `--json`, else the human table with the
+/// obsidian churn alarm. A naming row never changes the exit code.
+#[cfg(target_os = "macos")]
+fn disk_writes_print(reading: &DiskWritesReading, json_output: bool) {
+    if json_output {
+        println!(
+            "{}",
+            crate::footprint_cause::sorted_json(&reading.payload())
+        );
+        return;
+    }
+    println!(
+        "disk writes over {:.1}s: sampled {:.1} MB total (~{:.1} GB/day)",
+        reading.window_seconds,
+        reading.sampled_bytes_total as f64 / MB,
+        reading.sampled_bytes_total as f64 / reading.window_seconds * 86_400.0 / GB,
+    );
+    for (name, rate) in &reading.families {
+        println!(
+            "  {name}: {:.1} MB/min (~{:.1} GB/day; survivors {:.1} MB, exited {:.1} MB)",
+            rate.mb_per_min,
+            rate.gb_per_day,
+            rate.survivors as f64 / MB,
+            rate.exited as f64 / MB,
+        );
+    }
+    println!("unreadable pids: {}", reading.unreadable_pids);
+    if reading
+        .families
+        .iter()
+        .any(|(name, rate)| name == "obsidian" && rate.mb_per_min > OBSIDIAN_ALARM_MB_PER_MIN)
+    {
+        println!(
+            "obsidian: {:.1} MB/min OVER ALARM (above {OBSIDIAN_ALARM_MB_PER_MIN}): \
+             steady rewrites, see the vault churn section",
+            reading.families["obsidian"].mb_per_min,
+        );
+    }
+    match (&reading.vault, &reading.vault_skipped) {
+        (Some(churn), _) => {
+            println!(
+                "vault churn (root {}): top rewritten paths by ticks:",
+                churn.root
+            );
+            for p in &churn.top {
+                println!(
+                    "  {} ({} ticks, {:.1} MB)",
+                    p.path,
+                    p.hits,
+                    p.bytes as f64 / MB
+                );
+            }
+            if churn.top.is_empty() {
+                println!("  none rewritten since window start");
+            }
+        }
+        (None, Some(reason)) => {
+            println!("vault churn skipped: {reason}");
+        }
+        (None, None) => {}
     }
 }
 
