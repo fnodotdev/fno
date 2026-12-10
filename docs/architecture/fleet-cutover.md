@@ -72,7 +72,7 @@ The loop merges into a directory that already exists, so sessions started on the
 
 `~/.claude.json` keys each project's trust and settings on its absolute path. The first launch in each repo under `/Users/jnchoi` can ask you to trust the folder again.
 
-Transcripts under the state root, for example `evals/claude-config/projects/`, are renamed by restore itself.
+Restore renames the transcript dirs that sit under the state root itself, such as the ones the eval harness keeps.
 
 ## Not covered
 
