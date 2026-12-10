@@ -158,6 +158,24 @@
     "title": "ProviderCapBlock",
     "type": "object"
    },
+   "SignalBlock": {
+    "description": "Fleet signal table overrides (nested under 'config.signal').\n\nEvery fleet problem is one condition row, built in, and one store decides\nwhen it speaks: on open, on a changed state, and when its receipt passes.\nA row here overrides a built-in condition's receipt_s.",
+    "properties": {
+     "conditions": {
+      "additionalProperties": {
+       "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "type": "object"
+      },
+      "title": "Conditions",
+      "type": "object"
+     }
+    },
+    "title": "SignalBlock",
+    "type": "object"
+   },
    "MainRepairBlock": {
     "description": "Main-red repair settings (nested under 'config.main_repair').\n\nWhen main's CI stays red, the daemon's main-repair arm can revert the merge that broke it. Opt-in per repo: the arm runs only where auto_revert is true, and a red head that outlives revert_after_minutes and is a PR merge is a revert candidate. A malformed value reads as its default.\n\nKnobs:\n  auto_revert           - arm the auto-revert pass (default off).\n  revert_after_minutes  - minutes a red head waits before the arm reverts it (default 10).",
     "properties": {
@@ -428,6 +446,13 @@
       "title": "Max Live Per Territory",
       "type": "integer"
      },
+     "territory_caps": {
+      "additionalProperties": {
+       "type": "integer"
+      },
+      "title": "Territory Caps",
+      "type": "object"
+     },
      "provider_limits": {
       "additionalProperties": {
        "$ref": "#/$defs/ProviderBudget"
@@ -486,6 +511,27 @@
       ],
       "default": null,
       "title": "Footprint Sustained Cpu Cores"
+     },
+     "reserve_apps": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Reserve Apps",
+      "type": "array"
+     },
+     "reserve_auto": {
+      "default": true,
+      "title": "Reserve Auto",
+      "type": "boolean"
+     },
+     "capacity": {
+      "$ref": "#/$defs/AgentCapacityBlock"
+     },
+     "consult": {
+      "$ref": "#/$defs/AgentConsultBlock"
+     },
+     "remote": {
+      "$ref": "#/$defs/AgentRemoteBlock"
      }
     },
     "title": "AgentsBlock",
@@ -688,7 +734,7 @@
         "type": "null"
        }
       ],
-      "default": null,
+      "default": "x",
       "title": "Id Prefix"
      },
      "id_hex_width": {
@@ -724,7 +770,7 @@
       "title": "Epic Max Open Children"
      },
      "max_open_ideas": {
-      "default": 25,
+      "default": 400,
       "minimum": 0,
       "title": "Max Open Ideas",
       "type": "integer"
@@ -859,6 +905,23 @@
      }
     },
     "title": "BuildBlock",
+    "type": "object"
+   },
+   "ExperimentalBlock": {
+    "description": "Features still in progress (nested under 'config.experimental'). Each key is a boolean that is off until set. A feature names the release that retires its key.",
+    "properties": {
+     "pane_share": {
+      "default": false,
+      "title": "Pane Share",
+      "type": "boolean"
+     },
+     "other_machines": {
+      "default": false,
+      "title": "Other Machines",
+      "type": "boolean"
+     }
+    },
+    "title": "ExperimentalBlock",
     "type": "object"
    },
    "CiBlock": {
@@ -1031,16 +1094,16 @@
     "type": "object"
    },
    "DispatchBlock": {
-    "description": "Autonomous-dispatch profile (nested under 'config.dispatch').\n\nPer-environment overlay of the in-tree harness-capability map\n(crates/fno/src/harness_capabilities.toml): the shared `resolve_node_spawn`\nresolver reads these as the config rung between an explicit flag and the\nbuilt-in default.\nAll three are empty (\"\") = unset, so a fresh install resolves exactly as the\nbuilt-ins (harness=claude, per-harness substrate, `/target --no-merge {id}`).\n\nNo value validation here: the resolver checks harness and substrate at\nresolve time, fail-loud.\n\n`command` is a template with a single `{id}` placeholder. A node's\n`dispatch_command`/`dispatch_brief` (US3) layer on top: the resolver validates\nthe command against `allowed_commands` and carries the brief via env only, so a\ngraph field crossing into a worker prompt is a guarded trust boundary.",
+    "description": "Autonomous-dispatch profile (nested under 'config.dispatch').\n\nPer-environment overlay of the in-tree harness-capability map\n(crates/fno/src/harness_capabilities.toml): the shared `resolve_node_spawn`\nresolver reads these as the config rung between an explicit flag and the\nbuilt-in default.\nAll three are empty (\"\") = unset, so a fresh install resolves exactly as the\nbuilt-ins (harness=claude, per-harness lane, `/target --no-merge {id}`).\n\nNo value validation here: the resolver checks harness and lane at\nresolve time, fail-loud.\n\n`command` is a template with a single `{id}` placeholder. A node's\n`dispatch_command`/`dispatch_brief` (US3) layer on top: the resolver validates\nthe command against `allowed_commands` and carries the brief via env only, so a\ngraph field crossing into a worker prompt is a guarded trust boundary.",
     "properties": {
      "harness": {
       "default": "",
       "title": "Harness",
       "type": "string"
      },
-     "substrate": {
+     "as": {
       "default": "",
-      "title": "Substrate",
+      "title": "As",
       "type": "string"
      },
      "command": {
@@ -1338,9 +1401,9 @@
       "title": "Effort",
       "type": "string"
      },
-     "substrate": {
+     "as": {
       "default": "",
-      "title": "Substrate",
+      "title": "As",
       "type": "string"
      },
      "args": {
@@ -1744,9 +1807,375 @@
       ],
       "default": null,
       "title": "Wire Api"
+     },
+     "engine": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Engine"
+     },
+     "anthropic": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ModelProviderEndpoint"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Anthropic"
+     },
+     "openai": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ModelProviderEndpoint"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Openai"
+     },
+     "models": {
+      "anyOf": [
+       {
+        "type": "object",
+        "additionalProperties": {
+         "$ref": "#/$defs/ModelProviderModel"
+        }
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Models"
+     },
+     "harness": {
+      "anyOf": [
+       {
+        "type": "object",
+        "additionalProperties": {
+         "$ref": "#/$defs/ModelProviderHarness"
+        }
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Harness"
+     },
+     "limits": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ModelProviderLimits"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Limits"
+     },
+     "endpoints": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ModelProviderProbes"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Endpoints"
+     },
+     "lifecycle": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ModelProviderLifecycle"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Lifecycle"
      }
     },
     "title": "ModelProvider",
+    "type": "object"
+   },
+   "ModelProviderEndpoint": {
+    "description": "One protocol endpoint of a local inference server: the base URL for that protocol and, for openai, the wire API (responses or chat).",
+    "properties": {
+     "base_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Base Url"
+     },
+     "wire_api": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Wire Api"
+     }
+    },
+    "title": "ModelProviderEndpoint",
+    "type": "object"
+   },
+   "ModelProviderHarness": {
+    "description": "Per-harness profile for a server: permission mode, wire API and extra args for one of claude, codex, opencode.",
+    "properties": {
+     "permission_mode": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Permission Mode"
+     },
+     "wire_api": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Wire Api"
+     },
+     "args": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Args"
+     }
+    },
+    "title": "ModelProviderHarness",
+    "type": "object"
+   },
+   "ModelProviderLifecycle": {
+    "description": "How a local server is started. Doctor prints it when the server is down and never runs it.",
+    "properties": {
+     "start": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start"
+     },
+     "where": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Where"
+     },
+     "survives_restart": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Survives Restart"
+     }
+    },
+    "title": "ModelProviderLifecycle",
+    "type": "object"
+   },
+   "ModelProviderLimits": {
+    "description": "Capacity of a local server: concurrent requests it holds and the lane cap fno spends.",
+    "properties": {
+     "max_concurrent": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Max Concurrent"
+     },
+     "lanes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Lanes"
+     }
+    },
+    "title": "ModelProviderLimits",
+    "type": "object"
+   },
+   "ModelProviderModel": {
+    "description": "One model a local server holds: window, compaction point, thinking and the per-protocol served names.",
+    "properties": {
+     "context": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Context"
+     },
+     "compact_at": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Compact At"
+     },
+     "thinking": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Thinking"
+     },
+     "names": {
+      "anyOf": [
+       {
+        "type": "object",
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Names"
+     }
+    },
+    "title": "ModelProviderModel",
+    "type": "object"
+   },
+   "ModelProviderProbes": {
+    "description": "Probe paths of a local server: health, ready, status and metrics.",
+    "properties": {
+     "health": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Health"
+     },
+     "ready": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Ready"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Status"
+     },
+     "metrics": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Metrics"
+     }
+    },
+    "title": "ModelProviderProbes",
     "type": "object"
    },
    "ModelRoutingBlock": {
@@ -2043,18 +2472,6 @@
    "PathsBlock": {
     "description": "Per-resource path overrides; an omitted field derives from state_dir.",
     "properties": {
-     "ledger_json": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "default": null,
-      "title": "Ledger Json"
-     },
      "evals_history": {
       "anyOf": [
        {
@@ -2258,6 +2675,18 @@
       ],
       "default": null,
       "title": "Spaces Dir"
+     },
+     "docs_web_dir": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Docs Web Dir"
      }
     },
     "title": "PathsBlock",
@@ -2787,6 +3216,21 @@
       "default": 1.0,
       "title": "Swap Used Gb",
       "type": "number"
+     },
+     "runaway_load_per_core": {
+      "default": 4.0,
+      "title": "Runaway Load Per Core",
+      "type": "number"
+     },
+     "runaway_load_hold_seconds": {
+      "default": 600,
+      "title": "Runaway Load Hold Seconds",
+      "type": "integer"
+     },
+     "hot_escalation_seconds": {
+      "default": 1800,
+      "title": "Hot Escalation Seconds",
+      "type": "integer"
      }
     },
     "title": "ResourceMeterThresholdsBlock",
@@ -3280,9 +3724,9 @@
       "title": "Effort",
       "type": "string"
      },
-     "substrate": {
+     "as": {
       "default": "",
-      "title": "Substrate",
+      "title": "As",
       "type": "string"
      },
      "permission_mode": {
@@ -3329,9 +3773,9 @@
       "title": "Effort",
       "type": "string"
      },
-     "substrate": {
+     "as": {
       "default": "",
-      "title": "Substrate",
+      "title": "As",
       "type": "string"
      },
      "permission_mode": {
@@ -3802,7 +4246,7 @@
       "title": "On Decompose Wave0",
       "type": "boolean"
      },
-     "substrate": {
+     "as": {
       "anyOf": [
        {
         "type": "string"
@@ -3812,7 +4256,7 @@
        }
       ],
       "default": null,
-      "title": "Substrate"
+      "title": "As"
      },
      "attended": {
       "default": "offer",
@@ -4191,6 +4635,242 @@
     },
     "title": "TelemetryUsageEventsBlock",
     "type": "object"
+   },
+   "AgentCapacityBlock": {
+    "description": "Learned worker-cap tuning (nested under 'config.agents.capacity').",
+    "properties": {
+     "cut_fleet_share": {
+      "default": 0.75,
+      "title": "Cut Fleet Share",
+      "type": "number"
+     },
+     "cut_hold_seconds": {
+      "default": 600,
+      "title": "Cut Hold Seconds",
+      "type": "integer"
+     },
+     "cut_fraction": {
+      "default": 0.25,
+      "title": "Cut Fraction",
+      "type": "number"
+     },
+     "raise_fleet_share": {
+      "default": 0.35,
+      "title": "Raise Fleet Share",
+      "type": "number"
+     },
+     "raise_hold_seconds": {
+      "default": 900,
+      "title": "Raise Hold Seconds",
+      "type": "integer"
+     },
+     "floor": {
+      "default": 1,
+      "title": "Floor",
+      "type": "integer"
+     }
+    },
+    "title": "AgentCapacityBlock",
+    "type": "object"
+   },
+   "AgentConsultBlock": {
+    "description": "Worker consult line (nested under 'config.agents.consult').",
+    "properties": {
+     "lanes": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Lanes",
+      "type": "array"
+     },
+     "max_calls": {
+      "default": 2,
+      "title": "Max Calls",
+      "type": "integer"
+     },
+     "context_bytes": {
+      "default": 400000,
+      "title": "Context Bytes",
+      "type": "integer"
+     }
+    },
+    "title": "AgentConsultBlock",
+    "type": "object"
+   },
+   "AgentRemoteBlock": {
+    "description": "Remote-store settings for agents (nested under 'config.agents.remote').",
+    "properties": {
+     "pull_interval_secs": {
+      "default": 15,
+      "title": "Pull Interval Secs",
+      "type": "integer"
+     }
+    },
+    "title": "AgentRemoteBlock",
+    "type": "object"
+   },
+   "BoundsBlock": {
+    "description": "Wait bounds (nested under 'config.bounds').",
+    "properties": {
+     "merge_gh_read_secs": {
+      "default": 30,
+      "title": "Merge Gh Read Secs",
+      "type": "integer"
+     }
+    },
+    "title": "BoundsBlock",
+    "type": "object"
+   },
+   "BurnWatchBlock": {
+    "description": "Burn-watch sweep settings (nested under 'config.burn_watch').",
+    "properties": {
+     "enabled": {
+      "default": true,
+      "title": "Enabled",
+      "type": "boolean"
+     },
+     "idle_threshold_s": {
+      "default": 7200,
+      "title": "Idle Threshold S",
+      "type": "integer"
+     },
+     "spend_threshold_usd": {
+      "default": 0.01,
+      "title": "Spend Threshold Usd",
+      "type": "number"
+     },
+     "escalate_red_rounds": {
+      "default": 3,
+      "title": "Escalate Red Rounds",
+      "type": "integer"
+     },
+     "escalate_conflict_merges": {
+      "default": 2,
+      "title": "Escalate Conflict Merges",
+      "type": "integer"
+     },
+     "escalate_diff_lines": {
+      "default": 2500,
+      "title": "Escalate Diff Lines",
+      "type": "integer"
+     },
+     "escalate_hours": {
+      "default": 24,
+      "title": "Escalate Hours",
+      "type": "integer"
+     },
+     "escalate_slot_wait_minutes": {
+      "default": 60,
+      "title": "Escalate Slot Wait Minutes",
+      "type": "integer"
+     },
+     "first_edit_minutes": {
+      "default": 20,
+      "title": "First Edit Minutes",
+      "type": "integer"
+     }
+    },
+    "title": "BurnWatchBlock",
+    "type": "object"
+   },
+   "FleetBlock": {
+    "description": "Fleet identity (nested under 'config.fleet').",
+    "properties": {
+     "owner": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Owner"
+     }
+    },
+    "title": "FleetBlock",
+    "type": "object"
+   },
+   "FrictionRefusalFoldBlock": {
+    "description": "Refusal-fold settings (nested under 'config.friction.refusal_fold').",
+    "properties": {
+     "file_nodes": {
+      "default": true,
+      "title": "File Nodes",
+      "type": "boolean"
+     }
+    },
+    "title": "FrictionRefusalFoldBlock",
+    "type": "object"
+   },
+   "FrictionBlock": {
+    "description": "Friction folding (nested under 'config.friction').",
+    "properties": {
+     "refusal_fold": {
+      "$ref": "#/$defs/FrictionRefusalFoldBlock"
+     }
+    },
+    "title": "FrictionBlock",
+    "type": "object"
+   },
+   "MailHoldBlock": {
+    "description": "Mail hold timings (nested under 'config.mail.hold').",
+    "properties": {
+     "answer_minutes": {
+      "default": 10,
+      "title": "Answer Minutes",
+      "type": "integer"
+     },
+     "max_minutes": {
+      "default": 480,
+      "title": "Max Minutes",
+      "type": "integer"
+     }
+    },
+    "title": "MailHoldBlock",
+    "type": "object"
+   },
+   "MailBlock": {
+    "description": "Mail settings (nested under 'config.mail').",
+    "properties": {
+     "hold": {
+      "$ref": "#/$defs/MailHoldBlock"
+     }
+    },
+    "title": "MailBlock",
+    "type": "object"
+   },
+   "ProvidersBlock": {
+    "description": "Provider selection (nested under 'config.providers').",
+    "properties": {
+     "active": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Active"
+     }
+    },
+    "title": "ProvidersBlock",
+    "type": "object"
+   },
+   "ReclaimBlock": {
+    "description": "Reclaim-lane settings (nested under 'config.reclaim').",
+    "properties": {
+     "backups_retention_days": {
+      "default": 14,
+      "title": "Backups Retention Days",
+      "type": "integer"
+     }
+    },
+    "title": "ReclaimBlock",
+    "type": "object"
    }
   },
   "description": "Root settings model. Config fields live at the TOP level (flat).\n\nHistorically every setting nested under a ``config:`` key; the file is now\nflat (``config.toml`` with top-level blocks). ``SettingsModel`` inherits\n``ConfigBlock`` so ``settings.review`` / ``settings.project`` resolve\ndirectly. The legacy ``config:``-wrapped shape still loads via the\n``_unwrap`` before-validator (so ``SettingsModel(config={...})`` and old\nYAML both work).",
@@ -4222,6 +4902,9 @@
    },
    "build": {
     "$ref": "#/$defs/BuildBlock"
+   },
+   "experimental": {
+    "$ref": "#/$defs/ExperimentalBlock"
    },
    "paths": {
     "$ref": "#/$defs/PathsBlock"
@@ -4319,6 +5002,9 @@
    },
    "provider_cap": {
     "$ref": "#/$defs/ProviderCapBlock"
+   },
+   "signal": {
+    "$ref": "#/$defs/SignalBlock"
    },
    "main_repair": {
     "$ref": "#/$defs/MainRepairBlock"
@@ -4443,6 +5129,27 @@
    },
    "merge": {
     "$ref": "#/$defs/MergeBlock"
+   },
+   "bounds": {
+    "$ref": "#/$defs/BoundsBlock"
+   },
+   "burn_watch": {
+    "$ref": "#/$defs/BurnWatchBlock"
+   },
+   "fleet": {
+    "$ref": "#/$defs/FleetBlock"
+   },
+   "friction": {
+    "$ref": "#/$defs/FrictionBlock"
+   },
+   "mail": {
+    "$ref": "#/$defs/MailBlock"
+   },
+   "providers": {
+    "$ref": "#/$defs/ProvidersBlock"
+   },
+   "reclaim": {
+    "$ref": "#/$defs/ReclaimBlock"
    }
   },
   "title": "SettingsModel",
@@ -4527,15 +5234,26 @@
    "edit": "toggle"
   },
   {
-   "path": "paths.ledger_json",
-   "label": "Run history and cost file",
-   "type": "str (optional)",
-   "default": null,
+   "path": "experimental.pane_share",
+   "label": "Pane share (experimental)",
+   "type": "bool",
+   "default": false,
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "One JSONL row per finished session across every repo: run history and cost. Move it to keep history on another disk.",
-   "edit": "editor"
+   "doc": "Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
+   "edit": "toggle"
+  },
+  {
+   "path": "experimental.other_machines",
+   "label": "Other machines (experimental)",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Experimental: shows the other machines of your fleet in the mux sideline and reads the fleet map every 15s. Off until set. The settings > experimental toggle in the mux menu sets the same switch.",
+   "edit": "toggle"
   },
   {
    "path": "paths.evals_history",
@@ -4589,7 +5307,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default ~/.fno/cache/cargo-build). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.",
+   "doc": "Cargo build base: where cargo intermediates land, as <base>/{workspace-path-hash} via CARGO_BUILD_BUILD_DIR (default <cache home>/cargo-build: ~/Library/Caches/fno on macOS, $XDG_CACHE_HOME/fno on Linux). Each checkout hashes to its own dir, so parallel builds never share the cargo artifact lock; the checkout's target/ keeps only final binaries.",
    "edit": "editor"
   },
   {
@@ -4722,6 +5440,17 @@
    "question": "",
    "default_source": "",
    "doc": "The per-repo spaces root: graph, claims and worktrees live under it. Move it when the default disk runs short.",
+   "edit": "editor"
+  },
+  {
+   "path": "paths.docs_web_dir",
+   "label": "Docs site checkout",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The fno-web checkout the docs gate runs in. Unset, the gate looks for a sibling `fno-web` beside the repo root.",
    "edit": "editor"
   },
   {
@@ -5046,7 +5775,7 @@
    "path": "backlog.id_prefix",
    "label": "Node ID prefix",
    "type": "str (optional)",
-   "default": null,
+   "default": "x",
    "wizard": "always",
    "question": "Backlog node-ID prefix?",
    "default_source": "repo-slug",
@@ -5111,11 +5840,11 @@
    "path": "backlog.max_open_ideas",
    "label": "Max open ideas per scope",
    "type": "int",
-   "default": 25,
+   "default": 400,
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 25; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.",
+   "doc": "Most unplanned, machine-filed ideas one nearest-epic or project scope may hold (default 400; 0 is off). Operator asks are never capped. The graph store reads the global config first, then a config.toml beside the store.",
    "edit": "editor"
   },
   {
@@ -5137,7 +5866,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Render the default board page (~/.fno/cache/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.",
+   "doc": "Render the default board page (<cache home>/pages/graph.html) after graph changes (default true). Set false to stop the store keeper rewriting the page after every burst: only explicit [[backlog.render_targets]] rows render, and `fno backlog view` rebuilds the page on demand before opening. GLOBAL config file only, like render_targets.",
    "edit": "toggle"
   },
   {
@@ -5148,7 +5877,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/vault/{project}/backlog/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).",
+   "doc": "Board page template (GLOBAL config file only): the daemon renders one board for every work.workspaces project that carries nodes, expanding {project} in the template; a project with no nodes yet renders no board. A [[backlog.render_targets]] row scoped to a project overrides the template row for that project. Example: ~/.fno/render/{project}/backlog.html. See [A local HTML file](backlog-usage.md#a-local-html-file).",
    "edit": "editor"
   },
   {
@@ -6211,14 +6940,14 @@
    "edit": "editor"
   },
   {
-   "path": "agents.defaults.substrate",
-   "label": "Default substrate",
+   "path": "agents.defaults.as",
+   "label": "Default lane",
    "type": "str",
    "default": "",
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Default substrate for bare spawns (pane|thread|headless). An explicit substrate wins, empty = unset (per-provider default). Config-sourced value degrades open with a warning if incompatible with the resolved provider (e.g. thread needs the harness's journey-proven lane, claude only today).",
+   "doc": "Default lane for bare spawns, the `fno agent spawn --as` word (pane|thread|headless). Formerly `agents.defaults.substrate`; the first config load renames it in a TOML file. An explicit lane wins, empty = unset (per-provider default). Config-sourced value degrades open with a warning if incompatible with the resolved provider (e.g. thread needs the harness's journey-proven lane, claude only today).",
    "edit": "editor"
   },
   {
@@ -6262,7 +6991,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Per-harness answers under the spawn defaults, keyed by harness name: each entry may set permission_mode, effort, substrate, or an opaque args list appended behind a -- passthrough fence (the harness's own bundle, e.g. codex --profile <name>). The scalar fields on agents.defaults are the base that works for most; an entry here re-answers one harness whose flag vocabulary differs. Precedence: explicit flag > lane > profiles.<command>.harness.<h> > profiles.<command> > agents.defaults.harness.<h> > agents.defaults. provider/model/route/account are refused here (lane fields, never per-harness answers); an unknown harness name refuses at the spawn seam.",
+   "doc": "Per-harness answers under the spawn defaults, keyed by harness name: each entry may set permission_mode, effort, as, or an opaque args list appended behind a -- passthrough fence (the harness's own bundle, e.g. codex --profile <name>). The scalar fields on agents.defaults are the base that works for most; an entry here re-answers one harness whose flag vocabulary differs. Precedence: explicit flag > lane > profiles.<command>.harness.<h> > profiles.<command> > agents.defaults.harness.<h> > agents.defaults. provider/model/route/account are refused here (lane fields, never per-harness answers); an unknown harness name refuses at the spawn seam.",
    "edit": "editor"
   },
   {
@@ -6273,7 +7002,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Per-command spawn-defaults overlay keyed by the seed's leading slash-command. A profile may set scalar fields or a strict ordered lanes list: each lane is either the name of a [[routing.models]] row (harness, model, effort, route, account) or an inline table {provider,model,effort,substrate,permission_mode,route,account,pane_group,args}. Lanes are walked in declared order (the list is the rank), each lane's capacity read per its account, and the first lane that passes is the spawn's coordinate. by_difficulty optionally keys low|medium|high overlays that replace lanes and the policy fields; omitted fields inherit the base slot, and the effective difficulty comes from the dispatched node, rounding up to high. on_exhausted declares the all-lanes-skipped terminal: refuse (default; the spawn stops), degrade (the profile scalars answer), or queue (a typed capacity refusal, exit 78). on_low governs a low-capacity observation: allow, prefer_healthy (default; demote low behind healthy lanes), or skip. on_unknown governs stale, absent or unproven observations: allow (default) or skip. A lane named on the command line or FNO_SPAWN_GATE=0 degrades whatever on_exhausted says. Malformed lanes, overlays and unknown row names refuse at the spawn seam rather than billing an unintended vendor. A profile may also carry a harness table (agents.profiles.<command>.harness.<h>) whose entries re-answer permission_mode, effort, substrate or args for ONE harness; it sits between the lane rung and the profile scalars, and the same lane-field refusal applies. agents.profiles.blueprint.max_live (default 5) and agents.profiles.blueprint.max_live_per_territory (default 1) cap live blueprint threads; the spawn gate refuses past either and teaches the subagent path. agents.profiles.<command>.min_band (low, medium, high or max) sets the lowest model band a spawn of that command may run on; a spawn whose resolved model bands below it exits 2 before any worker launches.",
+   "doc": "Per-command spawn-defaults overlay keyed by the seed's leading slash-command. A profile may set scalar fields or a strict ordered lanes list: each lane is either the name of a [[routing.models]] row (harness, model, effort, route, account) or an inline table {provider,model,effort,as,permission_mode,route,account,pane_group,args}. Lanes are walked in declared order (the list is the rank), each lane's capacity read per its account, and the first lane that passes is the spawn's coordinate. by_difficulty optionally keys low|medium|high overlays that replace lanes and the policy fields; omitted fields inherit the base slot, and the effective difficulty comes from the dispatched node, rounding up to high. on_exhausted declares the all-lanes-skipped terminal: refuse (default; the spawn stops), degrade (the profile scalars answer), or queue (a typed capacity refusal, exit 78). on_low governs a low-capacity observation: allow, prefer_healthy (default; demote low behind healthy lanes), or skip. on_unknown governs stale, absent or unproven observations: allow (default) or skip. A lane named on the command line or FNO_SPAWN_GATE=0 degrades whatever on_exhausted says. Malformed lanes, overlays and unknown row names refuse at the spawn seam rather than billing an unintended vendor. A profile may also carry a harness table (agents.profiles.<command>.harness.<h>) whose entries re-answer permission_mode, effort, as or args for ONE harness; it sits between the lane rung and the profile scalars, and the same lane-field refusal applies. agents.profiles.blueprint.max_live (default 5) and agents.profiles.blueprint.max_live_per_territory (default 1) cap live blueprint threads; the spawn gate refuses past either and teaches the subagent path. agents.profiles.<command>.min_band (low, medium, high or max) sets the lowest model band a spawn of that command may run on; a spawn whose resolved model bands below it exits 2 before any worker launches.",
    "edit": "editor"
   },
   {
@@ -6519,19 +7248,30 @@
    "edit": "editor"
   },
   {
+   "path": "agents.territory_caps",
+   "label": "Per-territory worker caps",
+   "type": "dict[str, int]",
+   "default": {},
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "default",
+   "doc": "Per-territory cap override: a map of territory scope to the max live workers that scope may hold, enforced in the spawn gate beside agents.max_live_per_territory. A territory named here binds its own cap; every other territory keeps the default. Keys are the canonical territory scope strings the spawn gate computes. A value below 1 is ignored, so the default applies. Default {} (no overrides).",
+   "edit": "editor"
+  },
+  {
    "path": "agents.provider_limits",
    "label": "Per-provider limits",
    "type": "dict[str, ProviderBudget]",
    "default": {
     "zai": {
-     "lanes": 8,
+     "lanes": 2,
      "subagents": 1
     }
    },
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 8, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line.",
+   "doc": "Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 2, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line.",
    "edit": "editor"
   },
   {
@@ -6634,6 +7374,143 @@
    "edit": "editor"
   },
   {
+   "path": "agents.reserve_apps",
+   "label": "Reserve-watched apps",
+   "type": "list[str]",
+   "default": [
+    "OBS=stream",
+    "Final Cut Pro",
+    "Premiere Pro",
+    "DaVinci Resolve"
+   ],
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Apps whose running presence arms a fleet reserve hold. `Name=stream` arms the stream preset (spawns and tests held); any other entry arms edit (tests held). Setting the list replaces the built-in four.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.reserve_auto",
+   "label": "Reserve hold automatic",
+   "type": "bool",
+   "default": true,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "While true, the daemon arms the reserve hold when a listed app runs and lifts it when the app exits.",
+   "edit": "toggle"
+  },
+  {
+   "path": "agents.capacity.cut_fleet_share",
+   "label": "Cap cut: fleet CPU share",
+   "type": "float",
+   "default": 0.75,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Fleet CPU share above which a breach counts toward cutting the learned worker cap.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.capacity.cut_hold_seconds",
+   "label": "Cap cut: sustained seconds",
+   "type": "int",
+   "default": 600,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds a breach must hold before the learned cap is cut.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.capacity.cut_fraction",
+   "label": "Cap cut: fraction",
+   "type": "float",
+   "default": 0.25,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Each cut multiplies the effective cap by 1 - fraction. Must lie between 0 and 1 exclusive.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.capacity.raise_fleet_share",
+   "label": "Cap raise: fleet CPU share",
+   "type": "float",
+   "default": 0.35,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Fleet CPU share below which the machine counts as calm.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.capacity.raise_hold_seconds",
+   "label": "Cap raise: calm seconds",
+   "type": "int",
+   "default": 900,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds of calm required before the learned cap decays one step back up.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.capacity.floor",
+   "label": "Cap floor",
+   "type": "int",
+   "default": 1,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The learned cap never drops below this.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.consult.lanes",
+   "label": "Consult lanes",
+   "type": "list[str]",
+   "default": [],
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Lane names a worker may consult through `fno agent loop consult`. Empty turns the consult line off.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.consult.max_calls",
+   "label": "Consult calls per session",
+   "type": "int",
+   "default": 2,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Cap on consult calls one session may make (0 disables).",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.consult.context_bytes",
+   "label": "Consult context bytes",
+   "type": "int",
+   "default": 400000,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Bytes of the session transcript tail sent with a consult question.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.remote.pull_interval_secs",
+   "label": "Remote pull interval (s)",
+   "type": "int",
+   "default": 15,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds between remote-store pulls by the daemon's mail arm. Read from the global config only. A value of 0 or below keeps the default.",
+   "edit": "editor"
+  },
+  {
    "path": "process_admission.max_processes",
    "label": "Max fno processes",
    "type": "int",
@@ -6656,14 +7533,14 @@
    "edit": "editor"
   },
   {
-   "path": "dispatch.substrate",
-   "label": "Dispatch substrate",
+   "path": "dispatch.as",
+   "label": "Dispatch lane",
    "type": "str",
    "default": "",
    "wizard": "advanced",
    "question": "",
    "default_source": "default",
-   "doc": "Default dispatch substrate (thread|headless|pane). Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven).",
+   "doc": "Default dispatch lane, the `fno agent spawn --as` word (thread|headless|pane). Formerly `dispatch.substrate`; the first config load renames it in a TOML file. Empty = per-harness default (claude=thread, else headless; a harness's thread bit must be journey-proven).",
    "edit": "editor"
   },
   {
@@ -7003,14 +7880,14 @@
    "edit": "toggle"
   },
   {
-   "path": "think_spawn.substrate",
-   "label": "Research substrate (deprecated)",
+   "path": "think_spawn.as",
+   "label": "Research lane (deprecated)",
    "type": "str (optional)",
    "default": null,
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Deprecated compatibility fallback for existing configs; used only when dispatch.substrate is unset. Configure new routing under config.dispatch.",
+   "doc": "Deprecated compatibility fallback for existing configs; used only when dispatch.as is unset. Configure new routing under config.dispatch.",
    "edit": "editor"
   },
   {
@@ -7833,6 +8710,39 @@
    "edit": "editor"
   },
   {
+   "path": "resource_meter.thresholds.runaway_load_per_core",
+   "label": "Runaway load per core",
+   "type": "float",
+   "default": 4.0,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "One-minute load average per core above which the machine-watch arm counts a runaway.",
+   "edit": "editor"
+  },
+  {
+   "path": "resource_meter.thresholds.runaway_load_hold_seconds",
+   "label": "Runaway load hold (s)",
+   "type": "int",
+   "default": 600,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds the load must stay above runaway_load_per_core before machine-watch acts.",
+   "edit": "editor"
+  },
+  {
+   "path": "resource_meter.thresholds.hot_escalation_seconds",
+   "label": "Hot escalation (s)",
+   "type": "int",
+   "default": 1800,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds the machine must stay hot before machine-watch escalates.",
+   "edit": "editor"
+  },
+  {
    "path": "resource_meter.notifications.surfaces",
    "label": "Meter alerts go to",
    "type": "list[str]",
@@ -8403,6 +9313,17 @@
    "question": "",
    "default_source": "default",
    "doc": "Members on one lane with a fresh capped tail needed to open it (default 2). One member suffices when its 429 names a reset still ahead, or when the account's runtime-state quota lock is set.",
+   "edit": "editor"
+  },
+  {
+   "path": "signal.conditions",
+   "label": "Signal condition overrides",
+   "type": "dict[str, dict[str, int]]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Fleet signal condition overrides: {condition: {receipt_s}}. The rows are built in (help, notice-route, provider-cap); receipt_s is the seconds an unchanged open condition stays quiet before it speaks again, 0 waits for a change (defaults: help 0, notice-route 86400, provider-cap 0).",
    "edit": "editor"
   },
   {
@@ -9210,6 +10131,182 @@
    "question": "",
    "default_source": "default",
    "doc": "Seconds between fleet reads; one read serves every session on the machine (default 300).",
+   "edit": "editor"
+  },
+  {
+   "path": "bounds.merge_gh_read_secs",
+   "label": "Merge GitHub read bound (s)",
+   "type": "int",
+   "default": 30,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it.",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.enabled",
+   "label": "Burn watch",
+   "type": "bool",
+   "default": true,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Run the daemon's burn-watch sweep (idle workers that still spend).",
+   "edit": "toggle"
+  },
+  {
+   "path": "burn_watch.idle_threshold_s",
+   "label": "Burn watch idle threshold (s)",
+   "type": "int",
+   "default": 7200,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds of idleness after which a spending worker is flagged.",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.spend_threshold_usd",
+   "label": "Burn watch spend threshold (USD)",
+   "type": "float",
+   "default": 0.01,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Spend that makes an idle worker count as burning.",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.escalate_red_rounds",
+   "label": "Escalate after red rounds",
+   "type": "int",
+   "default": 3,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Red CI rounds on one PR before burn-watch escalates (0 turns the counter off).",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.escalate_conflict_merges",
+   "label": "Escalate after conflict merges",
+   "type": "int",
+   "default": 2,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Conflict merges on one PR before burn-watch escalates (0 turns the counter off).",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.escalate_diff_lines",
+   "label": "Escalate diff lines",
+   "type": "int",
+   "default": 2500,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Diff size in lines before burn-watch escalates (0 turns the counter off).",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.escalate_hours",
+   "label": "Escalate after hours",
+   "type": "int",
+   "default": 24,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Hours a node may run before burn-watch escalates (0 turns the counter off).",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.escalate_slot_wait_minutes",
+   "label": "Escalate slot wait (min)",
+   "type": "int",
+   "default": 60,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Minutes a worker may wait on a merge slot before burn-watch escalates (0 turns the counter off).",
+   "edit": "editor"
+  },
+  {
+   "path": "burn_watch.first_edit_minutes",
+   "label": "First edit deadline (min)",
+   "type": "int",
+   "default": 20,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Minutes a worker may run before its first edit before burn-watch flags it (0 turns the counter off).",
+   "edit": "editor"
+  },
+  {
+   "path": "fleet.owner",
+   "label": "Fleet owner",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The person's display name, as a nonblank token. A display name, never proof: the law door's wide-scope gate reads the certificate. Read from the global config only.",
+   "edit": "editor"
+  },
+  {
+   "path": "friction.refusal_fold.file_nodes",
+   "label": "Refusal fold files nodes",
+   "type": "bool",
+   "default": true,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.",
+   "edit": "toggle"
+  },
+  {
+   "path": "mail.hold.answer_minutes",
+   "label": "Mail hold answer window (min)",
+   "type": "int",
+   "default": 10,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Minutes a mail hold waits for an answer before it backstops. $FNO_AGENT_ANSWER_MINUTES wins. Clamped to the hold ceiling.",
+   "edit": "editor"
+  },
+  {
+   "path": "mail.hold.max_minutes",
+   "label": "Mail hold ceiling (min)",
+   "type": "int",
+   "default": 480,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Longest a mail hold may last, in minutes. Capped at one week.",
+   "edit": "editor"
+  },
+  {
+   "path": "providers.active",
+   "label": "Active provider",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The provider the autonomous route falls back to when a node names none.",
+   "edit": "editor"
+  },
+  {
+   "path": "reclaim.backups_retention_days",
+   "label": "Backup stamp retention (days)",
+   "type": "int",
+   "default": 14,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.",
    "edit": "editor"
   }
  ]

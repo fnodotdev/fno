@@ -6,6 +6,7 @@ use super::{
     LEAVE, SILENCE, TERMINAL_STATES,
 };
 use crate::backlog::worked::{self, FleetRow};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::paths::AgentsHome;
 use serde_json::{json, Map, Value};
@@ -86,7 +87,7 @@ fn graph_index() -> Result<BTreeMap<String, Value>, String> {
     let rows = crate::gc_sweep::read_graph_rows(&home)
         .ok_or_else(|| "graph unreadable (no rows answered)".to_string())?;
     let mut index = BTreeMap::new();
-    for row in rows {
+    for row in rows.iter() {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
             if !id.is_empty() {
                 index.insert(id.to_string(), row.clone());
@@ -104,7 +105,7 @@ fn production_pr_state(cwd: &str, pr_number: i64) -> Option<String> {
     if !cwd.is_empty() {
         command.current_dir(cwd);
     }
-    let out = command.output().ok()?;
+    let out = command.output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -693,7 +694,7 @@ pub(crate) fn send_machine_report(to: &str, body: &str) -> (bool, String) {
         }
     }
     command.args(["--body", body]);
-    match command.output() {
+    match command.output_bounded(LOCAL_SECS) {
         Err(exc) => (false, format!("mail send failed: {exc}")),
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();

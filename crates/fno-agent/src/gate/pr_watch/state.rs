@@ -14,6 +14,8 @@ use serde_json::{json, Map, Value};
 use crate::pr_park::Paths;
 
 const CACHE_RELPATH: &str = ".fno/branch-provenance.json";
+const SWEPT_RELPATH: &str = ".fno/stranded-swept-at";
+const CUT_STREAK_RELPATH: &str = ".fno/stranded-cut-streak";
 
 pub(crate) fn make_key(repo_slug: Option<&str>, pr: i64) -> Option<String> {
     let key = format!(
@@ -349,6 +351,60 @@ fn write_atomic(path: &Path, data: &Map<String, Value>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// When the stranded leg last finished a root's sweep, in epoch seconds; 0
+/// for a root never swept. The tick orders roots oldest-first, so a root the
+/// slice cut leads the next tick.
+pub(crate) fn stranded_swept_at(repo: &Path) -> i64 {
+    std::fs::read_to_string(repo.join(SWEPT_RELPATH))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Consecutive ticks whose slice cut this root before it finished; 0 for a
+/// root that last finished or was never cut.
+pub(crate) fn stranded_cut_streak(repo: &Path) -> u32 {
+    std::fs::read_to_string(repo.join(CUT_STREAK_RELPATH))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Count one more cut of this root and return the new streak. A status hint
+/// never breaks the tick.
+pub(crate) fn bump_stranded_cut_streak(repo: &Path) -> u32 {
+    let streak = stranded_cut_streak(repo).saturating_add(1);
+    let target = repo.join(CUT_STREAK_RELPATH);
+    let written = target
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&target, streak.to_string()));
+    if let Err(err) = written {
+        eprintln!(
+            "pr-watch: stranded cut-streak write failed for {}: {err}",
+            repo.display()
+        );
+    }
+    streak
+}
+
+/// Record a finished root sweep. A display-order hint never breaks the tick.
+pub(crate) fn mark_stranded_swept(repo: &Path, now: i64) {
+    // A finished sweep ends the root's cut streak.
+    std::fs::remove_file(repo.join(CUT_STREAK_RELPATH)).ok();
+    let target = repo.join(SWEPT_RELPATH);
+    let written = target
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&target, now.to_string()));
+    if let Err(err) = written {
+        eprintln!(
+            "pr-watch: stranded swept-at write failed for {}: {err}",
+            repo.display()
+        );
+    }
 }
 
 /// Write the non-CLEAN stranded rows when they differ from the cache. The

@@ -6,6 +6,7 @@
 //! and the `fno` porcelain - none from the daemon's own home.
 
 use super::*;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 
 // Declared here, not in daemon.rs: that file is over its line budget and
 // may only shrink. This arm block plus this declaration is the sweep's
@@ -42,6 +43,7 @@ pub(super) struct FleetArms {
     remote_control_watch: crate::remote_control_watch::Arm,
     claude_restart_watch: crate::claude_restart_watch::Arm,
     merge_close: crate::merge_close::Arm,
+    merged_not_live: crate::runtime::merged_not_live::Arm,
     symptom_recheck: crate::symptom_recheck::Arm,
     correction_fold: crate::correction_fold::Arm,
     golden_drafts: crate::evals_drafts::Arm,
@@ -169,6 +171,9 @@ impl FleetArms {
             battery_save: crate::battery_save::Arm::default(),
             build_marks: crate::build_marks::Arm::default(),
             merge_close: crate::merge_close::Arm::default(),
+            merged_not_live: crate::runtime::merged_not_live::Arm::new(
+                opts.agents_config_cwd.clone(),
+            ),
             symptom_recheck: crate::symptom_recheck::Arm::default(),
             correction_fold: crate::correction_fold::Arm::default(),
             golden_drafts: crate::evals_drafts::Arm::default(),
@@ -281,7 +286,12 @@ impl FleetArms {
                 crate::boot_revival::hold_reason,
                 {
                     let prune_cwd = ctx.opts.agents_config_cwd.clone();
-                    move || crate::gc::mux_tab_sweep(None, &prune_cwd, false, false)
+                    move || {
+                        // Screenshot residue reaps itself; the pass fails
+                        // closed and never blocks the tab sweep.
+                        let _ = crate::gc::mux_shot_pin_sweep(None, &prune_cwd, false);
+                        crate::gc::mux_tab_sweep(None, &prune_cwd, false, false)
+                    }
                 },
                 crate::gc::production_roster_sweep,
                 crate::gc::production_team_sweep,
@@ -337,7 +347,7 @@ impl FleetArms {
                         // is the same merge proof in git form: an eligible
                         // tree reads merged-or-done and clean, and the
                         // --apply pass re-judges every guard per tree.
-                        match cleanup_command(&home, root).output() {
+                        match cleanup_command(&home, root).output_bounded(LOCAL_SECS) {
                             Ok(output) => {
                                 let out = (
                                     output.status.code(),
@@ -376,7 +386,7 @@ impl FleetArms {
                         if apply {
                             cmd.arg("--apply");
                         }
-                        match cmd.output() {
+                        match cmd.output_bounded(LOCAL_SECS) {
                             Ok(output) => worktree_sweep::WorktreeSweepOutput {
                                 exit_code: output.status.code(),
                                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -426,6 +436,9 @@ impl FleetArms {
         }
         if warm.admit("merge_close") {
             crate::merge_close::maybe_tick(&self.merge_close, ctx.home.clone());
+        }
+        if warm.admit("merged_not_live") {
+            crate::runtime::merged_not_live::maybe_tick(&self.merged_not_live, ctx.home.clone());
         }
         if warm.admit("symptom_recheck") {
             crate::symptom_recheck::maybe_tick(&self.symptom_recheck, ctx.home.clone());

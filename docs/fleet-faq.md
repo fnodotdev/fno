@@ -40,7 +40,7 @@ The list shrinking is the point. A workaround that survives here for months is a
 
 ## The registry lost rows or names
 
-Restore the newest `~/.fno/agents/registry-snapshots/registry.json.*` and run `fno-agent rename --from-journal` to bring the labels back from the journal. When the newest snapshots collapsed, restore a `pre-shrink.*` pin there instead. Without the snapshots a recovery reads whatever backup is oldest on disk, which is how a month-old copy once replaced 20 live rows.
+Restore the newest `~/.fno/agents/registry-snapshots/registry.json.*` and run `fno agent registry rename --from-journal` to bring the labels back from the journal. When the newest snapshots collapsed, restore a `pre-shrink.*` pin there instead. Without the snapshots a recovery reads whatever backup is oldest on disk, which is how a month-old copy once replaced 20 live rows.
 
 ## A worker looks dead. Is it?
 
@@ -158,7 +158,7 @@ The shapes, each measured:
 
 **A missing command reads as an empty list.** `fno inbox outstanding list` does not exist. The command printed a usage error, a grep filtered it to nothing, and the shell exited 0. When 283 questions were open, the read looked like none.
 
-**A path in an error is a path from somewhere.** CI reported `ERROR collecting tests/unit/test_lead_scope.py`. That path existed nowhere in the tree. The file was at `cli/tests/unit/test_lead_scope.py`, because CI reports relative to the root it runs pytest from. The pytest tree now lives at `tests/py`, and the same rule holds. A session nearly filed the check as stale.
+**A path in an error is a path from somewhere.** CI reported `ERROR collecting tests/unit/test_lead_scope.py`. That path existed nowhere in the tree. The file sat one level down, under the old `cli/` tree, because CI reports relative to the root it runs pytest from. The pytest tree now lives at `tests/py`, and the same rule holds. A session nearly filed the check as stale.
 
 **A refusal blames the reader that worked.** `fno agent session rm` refuses with `its harness row's presence in 'claude agents --json --all' could not be confirmed (the roster read failed)`. The same command seconds later in the same shell: exit 0, 32,578 bytes on stdout, 0 on stderr, 121 rows, target row present with `state: done`. The code folds "row still present" and "roster unreadable" into one condition and reports the second. Its printed remedy asks the caller to retry once the roster is readable, which names a condition already true.
 
@@ -168,7 +168,7 @@ The shapes, each measured:
 
 **A guard that lists a wrong value as legal lets it pass.** A lead wrote this arm for one session. It is not shipped machinery, so do not go looking for the file. That arm read the commit status API and printed `main:pending` every tick. Its guard allowed `success|pending|failure|error` and made anything else UNREADABLE, so a permanently wrong value passed as a legal one. This repo publishes check-runs, not commit statuses, and the status API returns `state` pending with zero statuses forever. Measured directly it read `{"state":"pending","total":0}` while the check-runs API read 21 success and 6 skipped, none failing and none running. Zero statuses is the tell: a ref with no statuses is not pending, it is unmeasured by that API. Every caller of that endpoint found in the tree reads `.statuses[]` rather than the top-level `state`, which is the correct read. The hand-rolled arm was the only thing that got it wrong.
 
-**A killed subprocess surfaces as a traceback.** `ClaimVerdictError: fno-agent claim sweep failed with exit -9: no diagnostic`. Exit -9 is SIGKILL, and a killed process writes no stderr, which is why the message ends in `no diagnostic`. Run the sweep alone before accepting the traceback. It returned exit 0 and 5,610 bytes. The next run of the command then gave the ordinary refusal the crash had hidden.
+**A killed subprocess surfaces as a traceback.** `ClaimVerdictError: fno agent claim sweep failed with exit -9: no diagnostic`. Exit -9 is SIGKILL, and a killed process writes no stderr, which is why the message ends in `no diagnostic`. Run the sweep alone before accepting the traceback. It returned exit 0 and 5,610 bytes. The next run of the command then gave the ordinary refusal the crash had hidden.
 
 **A peer's zero is still a zero.** A control can also validate the wrong thing. A lead proposed widening a lint's scope to the code tree, calling it free that day. The stated grounds were zero hits repo-wide, with controls passing. Measured before acting, the code tree held thousands of hits across more than a thousand files. Most are synthetic test fixtures, and real ids sit among them. The change turns those files red.
 
@@ -265,7 +265,7 @@ What has no pair is the STATE. Every other side state is paired. The pairs: defe
 
 **Answer.** Several arms report the first line on stderr as the reason for an exit it did not cause. Read the code before you act on the blame.
 
-**Specimen.** `auto_continue` reported `skip=spawn-failed ... error=fno agent spawn exited 2: 1 live row(s) were minted without a provider stamp`. That sentence is a `_warn` at `cli/src/fno/agents/spawn_gate.py:577`, which is `print(msg, file=sys.stderr)` and nothing else. The function continues. Calling `provider_live_count` directly printed the warning and returned 0, 0 and 3 for claude, codex and zai, raising nothing. Second control: spawn's own usage error exits 78, not 2. Same shape twice more the same day: a normalize test error blamed a stale installed fno that was provably healthy, and the post-merge row above.
+**Specimen.** `auto_continue` reported `skip=spawn-failed ... error=fno agent spawn exited 2: 1 live row(s) were minted without a provider stamp`. That sentence was a `_warn` in the retired Python spawn gate, which was `print(msg, file=sys.stderr)` and nothing else. The function continues. Calling `provider_live_count` directly printed the warning and returned 0, 0 and 3 for claude, codex and zai, raising nothing. Second control: spawn's own usage error exits 78, not 2. Same shape twice more the same day: a normalize test error blamed a stale installed fno that was provably healthy, and the post-merge row above.
 
 *Graduates to:* Capture the failing call's own exit reason, not the last thing on stderr. A deduplicated warning is first in a fresh process, which is exactly why it keeps getting picked.
 
@@ -285,7 +285,9 @@ Do not change reap to agree with `top`. Reap holds the correct guards, and a cha
 
 **Specimen.** A queue of depth 3. The two oldest were `<task-notification> ... <summary>Monitor event: ...`, carrying that session's own monitor output. The third opened `This session is being continued from a previous conversation that ran out of context.` No person spoke in any of the three.
 
-*Graduates to:* both shapes in the synthetic-prefix list, with one test for each.
+A third shape hid the continuation line. When the summary held other people's artifact content, the harness put `<artifact-content-authored-by-others/>` and a notice line above it. A lead's stop hook then read that turn as an operator stand-down order.
+
+*Graduated:* all three shapes are in the synthetic-prefix list in `crates/fno-agent/src/runtime/provenance.rs`, and `ac8_machine_shapes_never_queue_and_are_counted` covers each.
 
 ## A check-run failed under a name that is not the rule that failed
 
@@ -363,7 +365,7 @@ Grep the name and you can still miss one. A third copy lived in `scripts/ci/chec
 
 **Answer.** The reader can omit the field. A null then means the reader did not select it, not that the row has no value. Read the same fact through a second reader before you act on it.
 
-**Specimen.** `fno agent internal registry-json` returned `provider` as null for all 26 live rows, which reads as 26 rows with no provider stamp. `fno agent session list --json` returned a provider for 42 rows and none for 7. A lead acted on the first read and named the wrong cause for a dispatch outage.
+**Specimen.** `fno agent internal registry json` returned `provider` as null for all 26 live rows, which reads as 26 rows with no provider stamp. `fno agent session list --json` returned a provider for 42 rows and none for 7. A lead acted on the first read and named the wrong cause for a dispatch outage.
 
 *Graduates to:* a projection that drops the key for any field it does not select, so a null can only ever mean no value.
 
@@ -387,7 +389,7 @@ Grep the name and you can still miss one. A third copy lived in `scripts/ci/chec
 
 **Answer.** Pass the node as a `--node` flag. The router reads the node id from `--node` or from `FNO_NODE`, and never from the payload text. An id that appears only inside the target payload is invisible to it.
 
-**Specimen.** `cli/src/fno/agents/spawn_defaults.py` derives the dispatch role from the node's `plan_path`. No node means no plan_path, so a planned node bills at the planning tier. On 2026-09-08 a spawn carrying the id only in its payload printed the note "planless target". It launched a Rust port on opus, against a standing rule that bars opus for implementation. The same spawn with the id passed as `--node` resolved the target lane and a flash model. The node had a 27.8K plan on disk throughout.
+**Specimen.** The retired Python spawn defaults derived the dispatch role from the node's `plan_path`. No node means no plan_path, so a planned node bills at the planning tier. On 2026-09-08 a spawn carrying the id only in its payload printed the note "planless target". It launched a Rust port on opus, against a standing rule that bars opus for implementation. The same spawn with the id passed as `--node` resolved the target lane and a flash model. The node had a 27.8K plan on disk throughout.
 
 *Graduates to:* the router parsing the node id out of the payload it already reads. A target command whose node the router cannot see must refuse rather than reroute.
 

@@ -53,7 +53,7 @@ The rest of this page is about the other half.
 
 ## Two layers, one of them ours
 
-**Layer 1 is fno's own data.** One key moves all of it. A project-local `<repo>/.fno/config.toml` setting `state_dir` deep-merges over the per-user global, winning that key while inheriting every other default. Every `paths.*` derives from `state_dir` (`cli/src/fno/paths.py`). The graph, the ledger, the briefs, the agent registry (`agents_registry_path`, whose fallback is `state_dir() / "agents" / "registry.json"`) and the mail bus all move together.
+**Layer 1 is fno's own data.** One key moves all of it. A project-local `<repo>/.fno/config.toml` setting `state_dir` deep-merges over the per-user global, winning that key while inheriting every other default. Every `paths.*` derives from `state_dir` (`crates/fno-agent/src/paths.rs`). The graph, the ledger, the briefs, the agent registry (`agents_registry_path`, whose fallback is `state_dir() / "agents" / "registry.json"`) and the mail bus all move together.
 
 **Layer 2 is the harness substrate.** One claude daemon namespace for the whole machine, plus codex app-servers owned by ChatGPT.app and a VS Code extension. fno never spawned those processes and cannot stop them. There is nothing for `state_dir` to move.
 
@@ -73,7 +73,7 @@ The remedy for layer 2 is provenance, not isolation. The owned-caller proof in `
 
 The discriminator is the raw primitive's own docstring. If the resolved harness or session id ends up WRITTEN to a durable record, it is a stamp and uses the owned path. Those records: a claim, a mail record, an event, an agent-state row, a registry row, a role grant, a decision record, a graph session record. A caller that only reads to display or branch keeps the precedence primitive.
 
-That rule was documented long before anything enforced it, which is how the caller set drifted from two obeying it to dozens not. `scripts/ci/check-identity-stamp-sites.sh` is the enforcement. Every remaining precedence-primitive caller is listed in a baseline with the reason it is read-only. A new one fails CI until someone makes that call and writes it down.
+That rule was documented long before anything enforced it, which is how the caller set drifted from two obeying it to dozens not.
 
 ## The measured candidate order
 
@@ -86,7 +86,7 @@ Measured, not read off the schema: `config_read_candidates` returns
 ~/.fno/settings.yaml
 ```
 
-so a project-local `config.toml` wins per key and deep-merges over the global (`cli/src/fno/config_io.py`, `_prefer_toml`).
+so a project-local `config.toml` wins per key and deep-merges over the global (`crates/fno/src/config/config_cli/mod.rs`, `prefer_toml`).
 
 `FNO_CONFIG` is the wrong lever for this, and `fno config project init` does not use it. When set, it is the ONLY candidate. It discards the operator's global defaults rather than overriding one key.
 
@@ -113,6 +113,8 @@ The layout under the root: `fno/` (the state root), `agents/`, `claims/`, and `h
 The env table is one function shared by `shell`, `env` and `status`. It sets `FNO_CONFIG`, `FNO_MUX_DIR`, `FNO_AGENT_HOME`, `FNO_CLAIMS_ROOT`, `FNO_SPACES_DIR`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `FNO_SANDBOX`, and `HOME` at the sandbox home. It unsets the identity keys `scripts/ops/mux-demo-snapshot.sh` unsets, plus `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_DIR_OVERRIDE`, and every inherited `ANTHROPIC_*` key. That last family is measured, not defensive: a parent `ANTHROPIC_AUTH_TOKEN` reads `loggedIn: true` in a scratch config dir, and an inherited `ANTHROPIC_BASE_URL` bills the parent's router. It carries `GIT_CONFIG_GLOBAL`, `GH_CONFIG_DIR`, `CARGO_HOME`, `RUSTUP_HOME`, and exports `USER` and `LOGNAME`. The carries fix git, gh, cargo, rustc and ssh. Each carried variant was measured. The keychain lookup is `-a <user>`, so `USER` must stay in the env.
 
 Two links at create make the logins work. macOS resolves the default keychain through `$HOME/Library/Keychains`: without the link, `security find-generic-password` exits 44 under the sandbox home and no login is reachable. With the link, claude reads its login and a scratch config dir still reads logged out. The item is named `Claude Code-credentials-<sha256(config dir)[..8]>`, so the sandbox login writes its own item and a moved sandbox root is logged out. Codex keeps its login in `$CODEX_HOME/auth.json` under the file pin. The Keychain container itself stays shared: a sandbox process can read any item by name, which is the same sharing the machine already has.
+
+`create <name> --recipe first-fleet` seeds `<root>/demo` with `git init` and files one node. It spawns a lead and a worker with `fno agent spawn`, then mails the worker from the lead. It prints three reads: `fno agent mail unread worker`, `fno backlog list` and `fno agent session list`. It also prints the teardown, `sandbox rm <name>`. An unknown recipe refuses before anything is created. A failed step names itself and leaves the sandbox for reading.
 
 What a sandbox cannot isolate: the Keychain container, the process table, TCP ports, the uid's launchd domain. The claude supervisor is on-demand only, so it does not survive reboot and its sessions stop about a minute after it exits. `rm` stops the sandbox supervisor by recorded pid after verifying its daemon dir hash matches the sandbox root. It never relies on `claude daemon stop --any` alone.
 

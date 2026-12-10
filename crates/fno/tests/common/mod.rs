@@ -9,7 +9,8 @@
 //!   no-frames-for-inactive assertion), `ModeSync` bytes, and `Notice`s.
 
 #![allow(dead_code)]
-
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1228,6 +1229,8 @@ impl FakeClient {
             ServerMsg::ServerStats { .. } => {}
             // (v83) Launcher progress: recorded for the launcher suites.
             ServerMsg::AgentLaunch(u) => self.launch_updates.push(u),
+            // (v135) A card's `!` run: only the client that started one hears it.
+            ServerMsg::ShellRun(_) => {}
             // Addressed reply receipts are consumed by the interactive client.
             ServerMsg::PaneInputResult(_) => {}
             // (v110) Desktop notice: the real client writes it to the user's

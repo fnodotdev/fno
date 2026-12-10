@@ -5,6 +5,7 @@
 //! working copy. The worker step routes through `fno agent spawn --once`
 //! so provider rotation and the spawn cap stay in play.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use serde_json::json;
@@ -200,7 +201,7 @@ fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", ref_name])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -262,7 +263,7 @@ fn make_disposable_worktree(
         .arg(&path)
         .arg(ref_name)
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -305,7 +306,7 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .current_dir(dir)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -365,6 +366,8 @@ fn home_dir() -> std::path::PathBuf {
 }
 
 /// Write `ref_name`'s files (or only `paths` of them) into `dest`.
+// Unbounded on purpose: the tar child reads the git archive pipe on stdin, and the bounded helper replaces stdin with null.
+#[allow(clippy::disallowed_methods)]
 pub(super) fn extract_ref(
     repo_root: &std::path::Path,
     ref_name: &str,
@@ -526,11 +529,11 @@ fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
         .args(["worktree", "remove", "--force"])
         .arg(path)
         .current_dir(repo_root)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let _ = std::process::Command::new("git")
         .args(["worktree", "prune"])
         .current_dir(repo_root)
-        .output();
+        .output_bounded(LOCAL_SECS);
 }
 
 /// Every trial worktree is a fresh cwd, so claude keeps one projects dir
@@ -613,7 +616,7 @@ fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
     let Ok(out) = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return 0;
     };
@@ -696,6 +699,20 @@ const SEALED_WORKER_ENV: [(&str, &str); 5] = [
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("RIPGREP_CONFIG_PATH", ""),
 ];
+
+/// The env var that names the spaces root, pinned per worker spawn.
+const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
+
+/// The worker's cwd is a throwaway tree, and any fno call it makes would mint
+/// a space for that path under the real spaces root. A grader's shell runs in
+/// the same tree, so it takes the same pin. Pin the root to a dir
+/// that dies when the returned guard drops, so the caller holds it for the
+/// life of the child.
+pub(super) fn pin_spaces_root(cmd: &mut std::process::Command) -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().ok()?;
+    cmd.env(SPACES_PIN_ENV, dir.path());
+    Some(dir)
+}
 
 /// The permission mode an unattended footnote evals lane runs in. The other
 /// lane doors run headless workers bypassed (the claude one-shot and opencode
@@ -800,7 +817,9 @@ fn tree_hash(workdir: &std::path::Path) -> Option<String> {
         if let Some(i) = index {
             cmd.env("GIT_INDEX_FILE", i);
         }
-        cmd.output().ok().filter(|o| o.status.success())
+        cmd.output_bounded(LOCAL_SECS)
+            .ok()
+            .filter(|o| o.status.success())
     };
     let real = git(&["rev-parse", "--git-path", "index"], None)?;
     let real = workdir.join(String::from_utf8_lossy(&real.stdout).trim());
@@ -869,6 +888,7 @@ fn default_spawn(
         };
     }
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
+    let _spaces = pin_spaces_root(&mut cmd);
     if !harness_flags.is_empty() {
         cmd.envs(SEALED_WORKER_ENV);
     }
@@ -1202,7 +1222,7 @@ fn prepare_fixture_tree(
             .arg(dir)
             .arg(sha)
             .current_dir(repo_root)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .map(|o| o.status.success())
             .unwrap_or(false);
         if !prepared {
@@ -1211,7 +1231,7 @@ fn prepare_fixture_tree(
             let _ = std::process::Command::new("git")
                 .args(["worktree", "prune"])
                 .current_dir(repo_root)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
             drop(std::fs::remove_dir_all(dir));
@@ -1220,7 +1240,7 @@ fn prepare_fixture_tree(
                 .arg(dir)
                 .arg(sha)
                 .current_dir(repo_root)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
         }
@@ -1313,6 +1333,10 @@ pub fn run_task(
     // A run that dies before a verdict is an infra failure, not a grade: it
     // reruns once, and a second death leaves the live runs to decide.
     let mut queue: std::collections::VecDeque<(u32, u32)> = (0..repeat).map(|i| (i, 0)).collect();
+    // A tree whose worker never started carries to the next attempt. Each
+    // build is ~50k create+delete events, and a broken spawn otherwise
+    // rebuilds it for every retry and repeat while fseventsd stores them.
+    let mut spare: Option<(std::path::PathBuf, String)> = None;
     while let Some((i, attempt)) = queue.pop_front() {
         let started = std::time::Instant::now();
         let started_wall = std::time::SystemTime::now()
@@ -1349,7 +1373,10 @@ pub fn run_task(
             None
         };
         let persisted = fixture.is_some();
-        if golden {
+        if let Some((dir, base)) = spare.take() {
+            grade_base = base;
+            workdir = Some(dir);
+        } else if golden {
             let overlay = overlay_rev.as_deref().or(overlay_ref);
             match sealed_base(&std::env::temp_dir(), &home_dir()).and_then(|base| {
                 make_sealed_tree(
@@ -1462,10 +1489,17 @@ pub fn run_task(
                     started_wall,
                 )
             });
-            if golden {
-                let _ = std::fs::remove_dir_all(dir);
-            } else if !persisted {
-                remove_worktree(repo_root, dir);
+            // A session that ran and exited non-zero left a transcript the
+            // next attempt's tool-budget grade would count, so it rebuilds.
+            if task.prompt.is_some()
+                && !persisted
+                && !spawned
+                && !trial_transcript_dir(dir).exists()
+                && untouched_tree(dir, &grade_base)
+            {
+                spare = Some((dir.clone(), grade_base.clone()));
+            } else {
+                drop_trial_tree(repo_root, dir, golden, persisted);
             }
             if outcome.as_ref().is_some_and(|o| o.passed) {
                 forget_trial_transcript(dir);
@@ -1588,7 +1622,46 @@ pub fn run_task(
             status,
         });
     }
+    if let Some((dir, _)) = spare {
+        drop_trial_tree(repo_root, &dir, task.golden.is_some(), false);
+    }
     results
+}
+
+fn drop_trial_tree(
+    repo_root: &std::path::Path,
+    dir: &std::path::Path,
+    golden: bool,
+    persisted: bool,
+) {
+    if golden {
+        let _ = std::fs::remove_dir_all(dir);
+    } else if !persisted {
+        remove_worktree(repo_root, dir);
+    }
+}
+
+/// True when *dir* still sits at *base* with no tracked, untracked or
+/// ignored change: the next attempt can run in it as if freshly built.
+fn untouched_tree(dir: &std::path::Path, base: &str) -> bool {
+    let head = git_in(dir, &["rev-parse", "HEAD"]);
+    let want = git_in(
+        dir,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+    );
+    let clean = git_in(
+        dir,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+            "--",
+            ".",
+            ":(exclude).fno-evals-tree",
+        ],
+    );
+    matches!((head, want, clean), (Ok(h), Ok(w), Ok(c)) if h == w && c.is_empty())
 }
 
 /// A uuid4-shaped hex id from getrandom (16 bytes, version/variant bits).

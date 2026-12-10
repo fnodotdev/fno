@@ -159,6 +159,12 @@ release_url() {
 	fi
 }
 
+# The same release asset under its pre-rename spelling: releases before the
+# binary rename shipped fno-agents-<platform>.tar.gz.
+legacy_url() {
+	printf '%s\n' "$1" | sed 's|/fno-agent-|/fno-agents-|'
+}
+
 # api_digest <platform>: the sha256 GitHub recorded for this tag's asset. A
 # release published before the .sha256 files shipped beside the archives still
 # verifies against it. Prints nothing when the read fails or the digest is null.
@@ -169,11 +175,17 @@ api_digest() {
 		_api="https://api.github.com/repos/$FNO_RELEASE_REPO/releases/tags/$FNO_TAG"
 	fi
 	fetch_to "$_api" "$_stage/release.json" || return 0
-	awk -v n="\"name\": \"fno-agent-$1.tar.gz\"" '
+	_digest=$(awk -v n="\"name\": \"fno-agent-$1.tar.gz\"" '
 		index($0, n) { hit = 1; next }
 		hit && /"browser_download_url":/ { exit }
 		hit && /"digest": "sha256:[0-9a-f]+"/ { sub(/.*"sha256:/, ""); sub(/".*/, ""); if (length($0) == 64) print; exit }
-	' "$_stage/release.json"
+	' "$_stage/release.json")
+	[ -n "$_digest" ] || _digest=$(awk -v n="\"name\": \"fno-agents-$1.tar.gz\"" '
+		index($0, n) { hit = 1; next }
+		hit && /"browser_download_url":/ { exit }
+		hit && /"digest": "sha256:[0-9a-f]+"/ { sub(/.*"sha256:/, ""); sub(/".*/, ""); if (length($0) == 64) print; exit }
+	' "$_stage/release.json")
+	printf '%s\n' "$_digest"
 }
 
 # --- install ---------------------------------------------------------------
@@ -192,12 +204,25 @@ install_tarball() {
 	case "$_src" in
 		*://*)
 			say "fetching the release binaries: $_src"
-			fetch_to "$_src" "$_tar" || { rm -rf "$_stage"; die "the release tarball fetch failed (offline, or the release does not exist yet): $_src"; }
-			if ! fetch_to "$_src.sha256" "$_tar.sha256"; then
+			_url="$_src"
+			if ! fetch_to "$_url" "$_tar"; then
+				case "$_url" in
+					*fno-agent-*) _url=$(legacy_url "$_url"); say "retrying the pre-rename asset name: $_url" ;;
+				esac
+				fetch_to "$_url" "$_tar" || { rm -rf "$_stage"; die "the release tarball fetch failed (offline, or the release does not exist yet): $_url"; }
+			fi
+			_name=${_url##*/}; _name=${_name%.tar.gz}
+			if ! fetch_to "$_url.sha256" "$_tar.sha256"; then
+				rm -f "$_tar.sha256"
+				case "$_url" in
+					*fno-agent-*) _url=$(legacy_url "$_url"); fetch_to "$_url.sha256" "$_tar.sha256" || rm -f "$_tar.sha256" ;;
+				esac
+			fi
+			if [ ! -f "$_tar.sha256" ]; then
 				_digest=$(api_digest "$2")
-				[ -n "$_digest" ] || { rm -rf "$_stage"; die "the .sha256 fetch failed and the release records no digest: $_src.sha256"; }
+				[ -n "$_digest" ] || { rm -rf "$_stage"; die "the .sha256 fetch failed and the release records no digest: $_url.sha256"; }
 				say "no .sha256 beside the release asset; verifying against the digest GitHub recorded for it."
-				printf '%s  fno-agent-%s.tar.gz\n' "$_digest" "$2" > "$_tar.sha256"
+				printf '%s  %s.tar.gz\n' "$_digest" "$_name" > "$_tar.sha256"
 			fi
 			;;
 		*)
@@ -214,6 +239,8 @@ install_tarball() {
 		die "sha256 mismatch for fno-agent-$2.tar.gz: expected ${_want:-none}, got ${_got:-none}. Nothing was installed."
 	fi
 	tar -xzf "$_tar" -C "$_stage" || { rm -rf "$_stage"; die "the tarball did not unpack."; }
+	# --adopt lands every file in the stage dir, so the archive and its sum go first.
+	rm -f "$_tar" "$_tar.sha256"
 	[ -x "$_stage/fno" ] || { rm -rf "$_stage"; die "the tarball carries no executable fno front door."; }
 	say "installing the binaries into $FNO_BIN and linking them into $FNO_LINK_DIR..."
 	_log="$_stage.adopt.log"
@@ -235,16 +262,25 @@ install_tarball() {
 # over the old one, then the channel marker reads binary.
 place_binaries() {
 	mkdir -p "$FNO_BIN" "$FNO_LINK_DIR" || return 1
-	for _b in fno fno-agent fno-agent-daemon fno-agent-worker; do
+	if [ -x "$1/fno-agent" ]; then
+		_set="fno fno-agent fno-agent-daemon fno-agent-worker"
+	else
+		_set="fno fno-agents fno-agents-daemon fno-agents-worker"
+	fi
+	for _b in $_set; do
 		[ -x "$1/$_b" ] || { say "the tarball carries no $_b."; return 1; }
 		cp "$1/$_b" "$FNO_BIN/.$_b.new" && chmod 755 "$FNO_BIN/.$_b.new" && mv -f "$FNO_BIN/.$_b.new" "$FNO_BIN/$_b" || return 1
 		ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_b.new" && mv -f "$FNO_LINK_DIR/.$_b.new" "$FNO_LINK_DIR/$_b" || return 1
 	done
-	# The old fno-agents names answer for one release.
-	for _b in fno-agent fno-agent-daemon fno-agent-worker; do
-		_old="fno-agents${_b#fno-agent}"
-		ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_old.new" && mv -f "$FNO_LINK_DIR/.$_old.new" "$FNO_LINK_DIR/$_old" || return 1
-	done
+	# The old fno-agents names answer for one release after the rename.
+	case $_set in
+		*fno-agent-*)
+			for _b in fno-agent fno-agent-daemon fno-agent-worker; do
+				_old="fno-agents${_b#fno-agent}"
+				ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_old.new" && mv -f "$FNO_LINK_DIR/.$_old.new" "$FNO_LINK_DIR/$_old" || return 1
+			done
+			;;
+	esac
 	printf 'binary\n' >"$FNO_STATE/install/channel"
 }
 
@@ -252,7 +288,9 @@ place_binaries() {
 verify_install() {
 	_out=$("$FNO_BIN/fno" version --json 2>&1) || die "INCOMPLETE install: '$FNO_BIN/fno version --json' failed: $(printf '%s' "$_out" | head -n 1)"
 	FNO_VERIFIED_VERSION=$(printf '%s' "$_out" | sed -n -E 's/.*"package"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
-	"$FNO_BIN/fno-agent" --version >/dev/null 2>&1 || die "INCOMPLETE install: '$FNO_BIN/fno-agent --version' failed."
+	"$FNO_BIN/fno-agent" --version >/dev/null 2>&1 ||
+		"$FNO_BIN/fno-agents" --version >/dev/null 2>&1 ||
+		die "INCOMPLETE install: neither '$FNO_BIN/fno-agent --version' nor '$FNO_BIN/fno-agents --version' answered."
 }
 
 # The post-install shim sweep: repair any fno* shim in the link dir that is
@@ -290,7 +328,7 @@ run_setup_once() {
 	if [ -z "$_yes" ] \
 		&& [ ! -f "$FNO_STATE/sidecar/wizard-done" ] \
 		&& ( : </dev/tty ) 2>/dev/null; then
-		say "opening the setup wizard; Ctrl-C skips it and keeps the install."
+		say "opening the setup wizard; Ctrl-X skips it and keeps the install; Ctrl-C cancels it."
 		# Quoted words, not style: shellcheck reads a bare `do` argument as
 		# the loop keyword (SC1010), so the quoted spelling keeps the gate
 		# quiet and the argv identical.

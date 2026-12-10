@@ -26,8 +26,11 @@
 //! id>` on every run, so a redirected or respawned worker - whose registry
 //! row names a stale node and whose manifest id the owned-identity
 //! collision refused to `null` - still resolves its own tree, including one
-//! the record round-trip cannot yet verify. A sibling, an outside dir, or a
-//! session no source names keeps its ask.
+//! the record round-trip cannot yet verify. An earlier source that names
+//! another tree does not stop the search, so a stale registry row whose old
+//! worktree still exists cannot shadow the claim. `fno do target start` also
+//! rebinds the row to the new node. A sibling, an outside dir, or a session
+//! no source names keeps its ask.
 //!
 //! Paths are canonicalized before the compare, so a symlink cannot point the
 //! session elsewhere.
@@ -66,10 +69,13 @@ pub fn run(_args: &[String]) -> i32 {
     let raw = super::read_stdin();
     let payload: Payload = serde_json::from_str(raw.trim()).unwrap_or_default();
     let cwd = payload_cwd(&payload);
-    let own = own_worktree(&payload.session_id, &cwd)
-        .or_else(|| claims_leg(&payload.session_id, &cwd, &payload.tool_input.path));
+    let started = std::time::Instant::now();
+    let own = resolve_own(&payload, own_worktree(&payload.session_id, &cwd), || {
+        claims_leg(&payload.session_id, &cwd, &payload.tool_input.path)
+    });
+    let expired = started.elapsed() >= RESOLVE_BUDGET;
     let own_ref = own.as_ref().map(|(p, s)| (p.as_path(), *s));
-    let Some((decision, reason)) = classify(&payload, own_ref) else {
+    let Some((decision, reason)) = classify(&payload, own_ref, expired) else {
         return super::emit_allow();
     };
     let reason = row_reason(&payload, decision, reason);
@@ -88,12 +94,17 @@ pub fn run(_args: &[String]) -> i32 {
         "deny" => {
             // No prompt is left standing, so this leg skips the blocked
             // report: the worker reads the message and can retry.
+            let message = if reason == "timeout" {
+                timeout_message(&payload)
+            } else {
+                deny_message(&payload, own_ref.map(|(p, _)| p))
+            };
             let out = json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PermissionRequest",
                     "decision": {
                         "behavior": "deny",
-                        "message": deny_message(&payload, own_ref.map(|(p, _)| p))
+                        "message": message
                     }
                 }
             });
@@ -128,6 +139,22 @@ fn own_worktree(session: &str, cwd: &Path) -> Option<(PathBuf, &'static str)> {
     registry_claim(session, cwd)
         .map(|p| (p, "own_worktree"))
         .or_else(|| manifest_claim(session, cwd).map(|p| (p, "own_manifest")))
+}
+
+/// The claim that answers this call. A registry or manifest claim that names
+/// another tree does not end the search: a redirected worker's row can still
+/// name its first node, whose worktree exists, so the claims leg runs
+/// whenever the earlier sources do not allow the target. The stale claim is
+/// kept when no claim allows, so the deny message still names a worktree.
+fn resolve_own(
+    payload: &Payload,
+    own: Option<(PathBuf, &'static str)>,
+    claims: impl FnOnce() -> Option<(PathBuf, &'static str)>,
+) -> Option<(PathBuf, &'static str)> {
+    match own {
+        Some(own) if allows(payload, &own.0) => Some(own),
+        other => claims().or(other),
+    }
 }
 
 /// The claims-store leg: the live `node:<id>` claim whose holder names this
@@ -229,14 +256,17 @@ fn manifest_claim_in(session: &str, dir: &Path, bases: &[PathBuf], repo: &Path) 
     None
 }
 
-fn claimed_node(registry: &crate::state::Registry, session: &str) -> Option<String> {
+/// True when the registry row is this session's: the one row join the hook
+/// reads and `fno do target start` rebinds.
+pub(crate) fn row_names_session(e: &crate::state::RegistryEntry, session: &str) -> bool {
+    e.harness_session_id.as_deref() == Some(session) || e.session_id.as_deref() == Some(session)
+}
+
+pub(crate) fn claimed_node(registry: &crate::state::Registry, session: &str) -> Option<String> {
     registry
         .entries
         .iter()
-        .find(|e| {
-            e.harness_session_id.as_deref() == Some(session)
-                || e.session_id.as_deref() == Some(session)
-        })
+        .find(|e| row_names_session(e, session))
         .and_then(|e| e.node.clone())
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
@@ -326,6 +356,7 @@ fn path_call(payload: &Payload) -> Option<&str> {
 fn classify(
     payload: &Payload,
     own: Option<(&Path, &'static str)>,
+    expired: bool,
 ) -> Option<(&'static str, &'static str)> {
     let raw = path_call(payload)?;
     if let Some((own, source)) = own {
@@ -333,19 +364,39 @@ fn classify(
             return Some(("allow", source));
         }
     }
-    let reason = if payload_cwd(payload).join(raw).canonicalize().is_err() {
+    let exists = payload_cwd(payload).join(raw).canonicalize().is_ok();
+    let reason = if !exists {
         "nonexistent"
+    } else if expired && own.is_none() {
+        "timeout"
     } else if own.is_none() {
         "own_unresolved"
     } else {
         "not_own"
     };
-    let decision = if reason == "nonexistent" {
+    let decision = if reason == "nonexistent" || reason == "timeout" {
         "deny"
     } else {
         "ask"
     };
     Some((decision, reason))
+}
+
+/// The deadline a claim resolution carries: the hook's registered timeout
+/// (hooks.json) must absorb one slow call whole, so the loud degrade fires
+/// only for a fire that outran it. A resolved claim always wins the allow,
+/// however slow the resolution ran.
+const RESOLVE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Why a timeout deny names: the target exists, so the deny is not the
+/// missing-path case; the worker must retry the same call, and the message
+/// says so instead of sending it hunting for a typo.
+fn timeout_message(payload: &Payload) -> String {
+    let raw = path_call(payload).unwrap_or_default();
+    format!(
+        "EnterWorktree target {raw} exists, but this session's claim did not resolve within {:?} under machine load; retry EnterWorktree",
+        RESOLVE_BUDGET
+    )
 }
 
 /// Why the deny names, so a typo'd worker retries at the right path instead

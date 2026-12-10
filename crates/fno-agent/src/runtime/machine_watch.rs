@@ -1,5 +1,6 @@
 //! The daemon's 300-second machine sample arm.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -861,7 +862,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             || {
                 let output = std::process::Command::new("ps")
                     .args(["-Ao", "pid,ppid,rss,etime,command"])
-                    .output()?;
+                    .output_bounded(LOCAL_SECS)?;
                 if !output.status.success() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Other,

@@ -357,7 +357,7 @@ pub fn seed_fence_warning(tail: &[String]) -> String {
     format!(
         "fno agent spawn: a prompt after the -- is harness argv, never a seed; \
          this release still seeds from it, and the next release refuses. \
-         The corrected form is: fno agent spawn <name> {seed}"
+         The corrected form is: fno agent spawn --name <name> {seed}"
     )
 }
 
@@ -1142,6 +1142,9 @@ pub fn native_lane(params: &Value, name: &str, route: Option<&Route>, cwd: &Path
         "provider": route.provider,
         "node": params.get("node").and_then(Value::as_str).unwrap_or(""),
         "launcher_session": session,
+        // The pool-spare worker inherits none of this process's env, so the
+        // armed carrier rides the launch record instead.
+        "no_merge": std::env::var("TARGET_NO_MERGE").is_ok_and(|v| v == "1"),
     });
     if let Some(h) = harness {
         ask["launcher_harness"] = Value::String(h);
@@ -1156,14 +1159,35 @@ pub fn native_lane(params: &Value, name: &str, route: Option<&Route>, cwd: &Path
             return Some(2);
         }
     };
-    println!("{answer}");
     let code = answer.get("exit").and_then(Value::as_i64).unwrap_or(0) as i32;
+    // The spawn CLI answers with the receipt, not the overlay runner's bare
+    // exit line: the lead reads stdout to find the worker it named. A launch
+    // that did not take keeps the exit line, the only honest answer then.
     if code == 0 {
+        println!("{}", native_receipt(name, route));
         eprintln!(
             "spawn: {name} launched on the native lane; the row lands at its SessionStart adopt"
         );
+    } else {
+        println!("{answer}");
     }
     Some(code)
+}
+
+/// The native lane's receipt. The dispatcher prints
+/// `{name, short_id, harness, model_basis | provider+model+model_basis,
+/// status}` (`claude_ask.rs:3131`); the native lane knows every key but
+/// `short_id`, because its row mints at the SessionStart adopt
+/// (`launch_exec.rs:6-8`). So the line omits `short_id` and reads
+/// `spawning`, the status `claude_ask.rs:3018` already uses for an
+/// unresolved identity.
+fn native_receipt(name: &str, route: &Route) -> String {
+    format!(
+        r#"{{"name": {}, "harness": "claude", "provider": {}, "model": {}, "model_basis": "route", "status": "spawning"}}"#,
+        crate::claude_ask::json_string_ascii(name),
+        crate::claude_ask::json_string_ascii(&route.provider),
+        crate::claude_ask::json_string_ascii(&route.model),
+    )
 }
 
 #[cfg(test)]

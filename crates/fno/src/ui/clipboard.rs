@@ -1,7 +1,8 @@
 //! Client-side clipboard delivery (brief Locked 5, US2). Copy text is extracted
 //! server-side and arrives as `ServerMsg::Copy`; this module lands it on the
 //! system clipboard via a local exec (`pbcopy`/`wl-copy`/`xclip`/`xsel`, first
-//! found), falling back to an OSC 52 escape written to the outer terminal.
+//! found), plus an OSC 52 escape written to the outer terminal every time: a
+//! terminal viewing this host from another machine gets the text only that way.
 //! Failure is reported, never silent (AC2-ERR). The one undetectable case (a
 //! terminal that silently drops OSC 52) is what `fno mux doctor` pre-flags
 //! (US6, AC6-EDGE); here the OSC 52 write is treated as best-effort success.
@@ -93,11 +94,18 @@ where
     L: FnOnce(&str) -> LocalCopy,
     F: FnOnce(&[u8]) -> std::io::Result<()>,
 {
+    let (payload, truncated) = osc52_payload(text);
     let failed_tool = match local(text) {
-        Ok(name) => return CopyOutcome::Local(name),
+        Ok(name) => {
+            // The host tool fills the mux host's pasteboard. A terminal that
+            // views this pane from another machine (a remote Rex client sets
+            // no SSH variable) only gets the text through OSC 52, so send it
+            // too; the tool already succeeded, so a write error changes nothing.
+            emit(&payload).ok();
+            return CopyOutcome::Local(name);
+        }
         Err(failed) => failed,
     };
-    let (payload, truncated) = osc52_payload(text);
     match emit(&payload) {
         Ok(()) => CopyOutcome::Osc52 {
             truncated,
@@ -254,19 +262,27 @@ mod tests {
         assert_eq!(mid, "]52;c;aGk="); // base64("hi") == "aGk="
     }
     #[test]
-    fn local_tool_success_short_circuits_osc52() {
-        // AC2-HP: a working local tool lands the copy; no OSC 52 is emitted.
-        let mut emitted = false;
+    fn local_tool_success_also_sends_osc52_for_a_remote_viewer() {
+        // A remote Rex viewer sets no SSH variable, so pbcopy succeeds on the
+        // mux host while the user's clipboard stays empty. OSC 52 still goes
+        // out, and its write error does not turn a landed copy into a failure.
+        let mut captured = Vec::new();
         let outcome = deliver_with(
             |_| Ok("pbcopy"),
             "copy me",
-            |_| {
-                emitted = true;
+            |bytes| {
+                captured.extend_from_slice(bytes);
                 Ok(())
             },
         );
         assert_eq!(outcome, CopyOutcome::Local("pbcopy"));
-        assert!(!emitted, "local success must not also emit OSC 52");
+        assert_eq!(captured, osc52_payload("copy me").0);
+        let outcome = deliver_with(
+            |_| Ok("pbcopy"),
+            "x",
+            |_| Err(std::io::Error::other("blocked")),
+        );
+        assert_eq!(outcome, CopyOutcome::Local("pbcopy"));
     }
 
     #[test]

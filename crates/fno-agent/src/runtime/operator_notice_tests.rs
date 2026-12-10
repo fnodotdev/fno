@@ -23,6 +23,38 @@ fn sent_once(counter: &mut u32) -> impl FnOnce() -> bool + '_ {
 }
 
 #[test]
+fn a_failed_send_leaves_a_measurable_event_row() {
+    let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = temp_path("fail-event");
+    write_notice_failure(&path, "lead beat missed", "dispatch refused");
+    // The emitter commits into the SQLite store the journal path names; the
+    // jsonl file itself stays empty, so the row reads back through the store.
+    let rows = crate::event_store::query_events(
+        &path,
+        &crate::event_store::EventQuery {
+            include_rejected: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    let row = rows
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(&r.line).ok())
+        .find(|l| l.pointer("/type").and_then(|v| v.as_str()) == Some("operator_notice_failed"))
+        .expect("the row names the event type");
+    assert_eq!(
+        row.pointer("/data/title").and_then(|v| v.as_str()),
+        Some("lead beat missed"),
+        "the row carries the notice title: {row}"
+    );
+    assert_eq!(
+        row.pointer("/data/error").and_then(|v| v.as_str()),
+        Some("dispatch refused"),
+        "the row carries the refusal text: {row}"
+    );
+}
+
+#[test]
 fn same_token_dedupes_and_sends_nothing() {
     let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = temp_path("dedupe");

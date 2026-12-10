@@ -81,7 +81,7 @@ expect "unknown last activity exits 1" 1 "" \
     bash "$SCRIPT" check --status-file "$UNKNOWN_AGE_FIXTURE"
 expect "float age floors to an integer and reads fresh" 0 "" \
     bash "$SCRIPT" check --status-file "$FLOAT_AGE_FIXTURE"
-expect "a failed registry read never reads fresh" 1 "unreadable" \
+expect "an empty registry read is unreadable, never present" 1 "registry unreadable: empty read" \
     bash "$SCRIPT" check --status-file "$EMPTY_FIXTURE"
 expect "a truncated registry exits 1 with jq's error kept in the verdict" 1 "registry unreadable" \
     bash "$SCRIPT" check --status-file "$TRUNCATED_FIXTURE"

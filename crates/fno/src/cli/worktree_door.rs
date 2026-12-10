@@ -4,6 +4,7 @@
 //! status/cleanup/archive exec the guarded bash script, and an unknown leaf
 //! refuses here because the Python mounts died with the family port.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -204,7 +205,7 @@ fn repo_root() -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()),
         _ => cwd,

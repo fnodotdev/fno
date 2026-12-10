@@ -20,6 +20,7 @@ pub mod set;
 pub mod unset;
 
 use super::model::{self, py_repr};
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -152,7 +153,21 @@ pub(crate) fn storage_parts(key: &str) -> Vec<String> {
     if parts.first().map(String::as_str) == Some("providers") {
         parts[0] = "accounts".to_string();
     }
+    if let Some(root) = parts.first_mut() {
+        if let Some(current) = crate::role_migration::current_spelling(root) {
+            *root = current;
+        }
+    }
     parts
+}
+
+/// A key whose root is a retired spelling still works. Each door that takes
+/// a key from the user calls this once, so the warning prints once per key
+/// and not once per internal lookup.
+pub(crate) fn warn_retired_root(key: &str) {
+    let bare = key.strip_prefix("config.").unwrap_or(key);
+    let root = bare.split('.').next().unwrap_or(bare);
+    crate::role_migration::warn_retired(root);
 }
 
 /// `_resolve_parent_block`: the model that owns the key's leaf and the
@@ -418,6 +433,46 @@ pub(crate) fn validate_block(data: &Value, block_parts: &[String], owner: &str) 
         format!("invalid value for {place}: {}", first.msg()),
         2,
     ))
+}
+
+/// Every lane list in a written key's subtree that sits below
+/// `agents.profiles` meets the check `fno agent spawn` runs on it, so the door
+/// refuses what spawn would, in spawn's words. A whole-profile or
+/// `by_difficulty` write carries lanes too, so the walk covers the subtree.
+pub(crate) fn refuse_bad_lanes(data: &Value, key: &str) -> Res<()> {
+    let parts = storage_parts(key);
+    match get_nested(data, &parts) {
+        Some(node) => refuse_bad_lanes_in(node, &parts),
+        None => Ok(()),
+    }
+}
+
+fn refuse_bad_lanes_in(node: &Value, path: &[String]) -> Res<()> {
+    match node {
+        Value::Array(lanes)
+            if path.last().is_some_and(|name| name == "lanes")
+                && path.iter().any(|part| part == "profiles") =>
+        {
+            let base = path.join(".");
+            for (index, lane) in lanes.iter().enumerate() {
+                if let Some(line) =
+                    fno_proto::slot_lane::lane_fault(&format!("{base}[{index}]"), lane)
+                {
+                    return Err(Refusal::new(line, 2));
+                }
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for (name, child) in map {
+                let mut here = path.to_vec();
+                here.push(name.clone());
+                refuse_bad_lanes_in(child, &here)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -870,7 +925,7 @@ pub(crate) fn attester_identity() -> (String, String) {
         .args(["attest", "identity", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return unproven;
     };
@@ -1059,7 +1114,7 @@ fn claim_call(op: &str, key: &str, flags: &[String]) -> Result<Value, ClaimError
     let out = Command::new(binary)
         .args(&argv)
         .stdin(Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| ClaimError::Other(format!("fno-agent claim could not run: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();

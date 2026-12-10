@@ -48,10 +48,10 @@ fn quota_tail_reads_not_blocked_for_passed_reset_or_clean_work() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcript.jsonl");
     std::fs::write(&path, quota_row(now - 2000, Some(now - 60))).unwrap();
-    assert_eq!(quota_reset_ahead(Some(&path), false, now), None);
+    assert_eq!(quota_reset_ahead(Some(&path), false, now, || None), None);
     // A 429 with no parsable reset holds one pool window from the error.
     std::fs::write(&path, quota_row(now - 30, None)).unwrap();
-    let reset = quota_reset_ahead(Some(&path), false, now).unwrap_or_else(|| {
+    let reset = quota_reset_ahead(Some(&path), false, now, || None).unwrap_or_else(|| {
         panic!(
             "a resetless 429 still holds one window; the tail reading: {:?}",
             crate::provider_cap::capped_tail(&path)
@@ -67,7 +67,39 @@ fn quota_tail_reads_not_blocked_for_passed_reset_or_clean_work() {
         ts = crate::provider_cap::epoch_to_rfc3339(now - 30),
     );
     std::fs::write(&path, work).unwrap();
-    assert_eq!(quota_reset_ahead(Some(&path), false, now), None);
+    assert_eq!(quota_reset_ahead(Some(&path), false, now, || None), None);
+}
+
+#[test]
+fn a_naive_vendor_reset_stamp_resolves_in_the_vendor_zone() {
+    // A z.ai 1308 names its reset on the vendor's UTC+8 clock with no offset.
+    let now = chrono::DateTime::parse_from_rfc3339("2026-09-15T09:00:00Z")
+        .unwrap()
+        .timestamp();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    let row = format!(
+        concat!(
+            r#"{{"timestamp":"{ts}","type":"assistant","isApiErrorMessage":true,"#,
+            r#""message":{{"content":[{{"type":"text","text":"API Error: 429 usage limit reset at 2026-09-15 18:41:02]"}}]}}}}"#,
+            "\n"
+        ),
+        ts = crate::provider_cap::epoch_to_rfc3339(now - 30),
+    );
+    std::fs::write(&path, row).unwrap();
+    let named = chrono::DateTime::parse_from_rfc3339("2026-09-15T10:41:02Z")
+        .unwrap()
+        .timestamp();
+    assert_eq!(
+        quota_reset_ahead(Some(&path), false, now, || Some("Asia/Shanghai".into())),
+        Some(named),
+        "the zone puts the named reset at 10:41:02Z"
+    );
+    assert_eq!(
+        quota_reset_ahead(Some(&path), false, now, || None),
+        Some(now - 30 + QUOTA_UNKNOWN_RESET_HOLD_S),
+        "no zone falls back to one window from the error"
+    );
 }
 
 #[test]
@@ -220,6 +252,137 @@ fn ladder_requires_reads_resets_on_items_and_recovers_unfinished_death() {
 }
 
 #[test]
+fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() {
+    let mut e = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut t = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    assert_eq!(action(&mut e, &t, 1000, true, false), Action::Nudge(1));
+    e.pending = Some(("marker".into(), 1000, 1));
+    // The accepted nudge turn writes harness rows beside the marker line,
+    // so the tail's activity advances past the episode's on the read pass.
+    t.activity = 1050;
+    t.read = true;
+    assert_eq!(
+        action(&mut e, &t, 1060, true, false),
+        Action::Wait,
+        "a read-confirmed nudge resolves its pending and waits out the window"
+    );
+    assert_eq!(
+        e.read_stage, 1,
+        "the read credit survives the delivery's own activity advance"
+    );
+    assert_eq!(e.pending, None);
+    assert_eq!(
+        action(&mut e, &t, 2850, true, false),
+        Action::Nudge(2),
+        "the next nudge is stage 2, not a stage-1 repeat"
+    );
+    // Real output after the read still opens a fresh episode.
+    t.activity = 2900;
+    assert_eq!(action(&mut e, &t, 2901, true, false), Action::Wait);
+    assert_eq!(
+        e.read_stage, 0,
+        "real work after the read resets the ladder"
+    );
+}
+
+#[test]
+fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let sid = "9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c77";
+    let mut entry = RegistryEntry::default();
+    entry.name = "t-quiet-help-once".into();
+    entry.harness = Some("claude".into());
+    entry.short_id = "9f1c2a44".into();
+    entry.harness_session_id = Some(sid.into());
+    entry.status = crate::AgentStatus::Exited;
+    entry.node = Some("x-quiet-help-once".into());
+    // The recorded worktree is gone, so restore and salvage refuse before
+    // any spawn and the handoff refuses at owner resolution: the pass can
+    // reach the help mail through no real subprocess.
+    entry.cwd = base
+        .path()
+        .join("worktree-gone")
+        .to_string_lossy()
+        .into_owned();
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(entry);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let graph = crate::gc_sweep::graph_path(&home);
+    crate::graph_store::locked_mutate(
+        &graph,
+        crate::graph_store::MutateInput {
+            entries: vec![json!({
+                "id": "x-quiet-help-once",
+                "status": "in_progress",
+                "priority": "p2",
+                "created_at": "2026-12-01T19:00:00+00:00",
+            })],
+            canonical_path: None,
+            base_version: crate::graph_store::base_version(&graph).unwrap(),
+            plan_rungs: None,
+        },
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    )
+    .unwrap();
+    // A gone transcript reads Tail::default(), whose zero activity would
+    // hold the ladder at its activity-0 guard forever; seed the episode
+    // with a past activity so the dead branch reaches Recover.
+    let quiet_dir = home.root().join("quiet-recovery");
+    std::fs::create_dir_all(&quiet_dir).unwrap();
+    let seeded = Episode {
+        activity: 86400,
+        ..Default::default()
+    };
+    std::fs::write(
+        quiet_dir.join(format!("{sid}.json")),
+        serde_json::to_vec(&seeded).unwrap(),
+    )
+    .unwrap();
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    for _ in 0..3 {
+        run(&home).unwrap();
+    }
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(
+        events.contains("quiet_worker_recovery"),
+        "the pass reached the recover arm: {events}"
+    );
+    assert_eq!(
+        events.matches("quiet_worker_error").count(),
+        1,
+        "the failed handoff errors once, then the persisted escalation holds: {events}"
+    );
+    let bytes = std::fs::read(
+        home.root()
+            .join("quiet-recovery")
+            .join(format!("{sid}.json")),
+    )
+    .unwrap();
+    let episode: Episode = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        episode.escalated,
+        "the escalation intent persists with the state save, not after the handoff"
+    );
+    assert!(episode.recovered, "the recover pass ran before the help");
+}
+
+#[test]
 fn closed_node_stops_an_idle_worker_instead_of_resuming_it() {
     let superseded = json!({"id": "x-1", "status": "in_progress", "superseded_by": "x-2"});
     assert_eq!(closed(&superseded), Some("superseded"));
@@ -318,7 +481,7 @@ fn the_vendor_stopped_word_stands_in_for_a_missing_stop_record() {
 #[test]
 fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
     let base = tempfile::tempdir().unwrap();
-    let home = AgentsHome::at(base.path().to_path_buf());
+    let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "2645b710-862f-463a-9959-fe3c21690ffc";
     let mut entry = RegistryEntry::default();
@@ -764,6 +927,7 @@ fn only_wake_owners_other_than_the_ladder_park_the_seat() {
     assert!(route_parks_the_seat("off-session"));
     assert!(route_parks_the_seat("climbed"));
     assert!(route_parks_the_seat("question-page"));
+    assert!(route_parks_the_seat("holder-self"));
     assert!(!route_parks_the_seat("ruled"));
     assert!(!route_parks_the_seat("in-session"));
     assert!(!route_parks_the_seat(""));
@@ -842,5 +1006,149 @@ fn the_newest_route_row_per_session_wins_over_journal_order() {
         newest.len(),
         3,
         "an unparsable line joins nothing, a session joins once"
+    );
+}
+
+/// One journal row in the terminal vocabulary, keyed the way the store
+/// reads them: session, kind, reason under data.
+fn terminal_row(
+    ts_ms: i64,
+    seq: i64,
+    kind: &str,
+    reason: Option<&str>,
+    sid: &str,
+) -> crate::watch_expiry::Evidence {
+    crate::watch_expiry::Evidence {
+        event_id: format!("e{ts_ms}-{seq}-{kind}"),
+        seq,
+        ts_ms,
+        kind: kind.to_string(),
+        session_id: Some(sid.to_string()),
+        data: match reason {
+            Some(reason) => json!({"reason": reason}),
+            None => json!({}),
+        },
+    }
+}
+
+#[test]
+fn a_newest_terminal_row_holds_the_ladder_by_its_reason() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let rows = vec![
+        terminal_row(1_000, 1, "loop_check", None, sid),
+        terminal_row(2_000, 1, "termination", Some("DonePRGreen"), sid),
+    ];
+    assert_eq!(
+        terminal_run(&rows, sid).as_deref(),
+        Some("DonePRGreen"),
+        "the newest terminal row names the reason the run ended"
+    );
+    assert_eq!(
+        terminal_run(&rows, "22222222-2222-2222-2222-222222222222"),
+        None,
+        "another session's terminal row holds nothing here"
+    );
+}
+
+#[test]
+fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let watching = vec![terminal_row(1_000, 1, "loop_check", None, sid)];
+    assert_eq!(
+        terminal_run(&watching, sid),
+        None,
+        "loop_check rows alone finalize nothing"
+    );
+    assert_eq!(terminal_run(&[], sid), None, "empty evidence holds nothing");
+    let mut episode = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let tail = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    let (decision, skip_reason) = terminal_hold(
+        action(&mut episode, &tail, 4000, true, false),
+        terminal_run(&watching, sid).as_deref(),
+        &mut episode.terminal_skip,
+    );
+    assert_eq!(
+        decision,
+        Action::Nudge(1),
+        "the admit arm: an un-finalized quiet worker is still nudged"
+    );
+    assert_eq!(skip_reason, None, "no skip fires without a terminal row");
+}
+
+#[test]
+fn a_newer_loop_check_row_revives_a_finalized_session() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let rows = vec![
+        terminal_row(1_000, 1, "termination", Some("DonePRGreen"), sid),
+        terminal_row(3_000, 1, "loop_check", None, sid),
+    ];
+    assert_eq!(
+        terminal_run(&rows, sid),
+        None,
+        "a loop_check row newer than the termination row means the session is running again"
+    );
+}
+
+#[test]
+fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
+    let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
+    let rows = vec![terminal_row(5_000, 1, "mission_complete", None, sid)];
+    assert_eq!(
+        terminal_run(&rows, sid).as_deref(),
+        Some("mission_complete"),
+        "a reason-less terminal row falls back to its kind"
+    );
+}
+
+#[test]
+fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
+    let mut skip = None;
+    // Pass one: the finished run's stage-1 nudge becomes a skip, emitted once.
+    let (decision, emit_now) = terminal_hold(Action::Nudge(1), Some("DonePRGreen"), &mut skip);
+    assert_eq!(decision, Action::Wait, "the nudge holds on a finished run");
+    assert_eq!(
+        emit_now.as_deref(),
+        Some("DonePRGreen"),
+        "the first pass names the reason to emit"
+    );
+    // Pass two over the same verdict is silent.
+    let (decision, emit_now) = terminal_hold(Action::Recover, Some("DonePRGreen"), &mut skip);
+    assert_eq!(decision, Action::Wait, "the resume holds too");
+    assert_eq!(
+        emit_now, None,
+        "an unchanged hold emits nothing on later passes"
+    );
+    // A revival clears the persisted reason and the ladder acts again.
+    let (decision, emit_now) = terminal_hold(Action::Nudge(1), None, &mut skip);
+    assert_eq!(decision, Action::Nudge(1), "a revived session climbs again");
+    assert_eq!(emit_now, None);
+    assert_eq!(skip, None, "the revival clears the persisted reason");
+    // A second finalization under a new reason emits again.
+    let (decision, emit_now) = terminal_hold(Action::Help, Some("NoProgress"), &mut skip);
+    assert_eq!(decision, Action::Wait);
+    assert_eq!(
+        emit_now.as_deref(),
+        Some("NoProgress"),
+        "each new terminal reason emits exactly once"
+    );
+    // Seat hygiene passes through untouched: a closed node still stops.
+    let mut stop_skip = None;
+    let (decision, emit_now) =
+        terminal_hold(Action::Stop("done"), Some("DonePRGreen"), &mut stop_skip);
+    assert_eq!(
+        decision,
+        Action::Stop("done"),
+        "freeing a finished seat is not a request against the pool"
+    );
+    assert_eq!(emit_now, None, "the pass-through names no skip");
+    assert_eq!(
+        stop_skip, None,
+        "the pass-through leaves the skip state alone"
     );
 }

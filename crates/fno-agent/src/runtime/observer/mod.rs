@@ -13,9 +13,11 @@
 mod digest;
 mod fold;
 mod isolation;
+mod sweep_lock;
 
 pub(crate) use fold::{default_read_transcript, extract_skill_runs};
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -240,34 +242,11 @@ fn frontmatter_fields(text: &str) -> Option<Map<String, Value>> {
     Some(fields)
 }
 
-/// `load_ledger_rows` (scoreboard/fold.py:130): retry once on a parse error
-/// (a mid-append race), fail loud on a second. Missing file = empty (fresh
-/// install); junk shape = empty.
-fn ledger_rows(cwd: &Path) -> Result<Vec<Value>, String> {
-    let path = crate::paths_cli::ledger_json(cwd);
-    let read = || std::fs::read_to_string(&path);
-    let parse = |raw: String| -> Result<Vec<Value>, String> {
-        let data: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("{}: parse error: {e}", path.display()))?;
-        match data.get("entries").unwrap_or(&data) {
-            Value::Array(rows) => Ok(rows.iter().filter(|r| r.is_object()).cloned().collect()),
-            _ => Ok(Vec::new()),
-        }
-    };
-    match read() {
-        Ok(raw) => match parse(raw) {
-            Ok(rows) => Ok(rows),
-            Err(first) => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                read().ok().map_or_else(
-                    || Err(format!("BrokenLedger: {first}; retry read failed")),
-                    |raw2| parse(raw2),
-                )
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+/// `load_ledger_rows` (scoreboard/fold.py:130): the machine journal's run
+/// rows. No store = empty (fresh install); a store that fails its read is a
+/// loud `Err`.
+fn run_rows(cwd: &Path) -> Result<Vec<Value>, String> {
+    crate::scoreboard::readers::load_ledger_rows(&crate::paths_cli::global_events_json(cwd))
 }
 
 /// `_read_plan_text` (cli.py:119): plan text for a blueprint corpus item -
@@ -381,6 +360,26 @@ fn run_sweep(args: &[String]) -> i32 {
         eprintln!("observer sweep: --since must be >= 1 (days)");
         return 2;
     }
+    // A lock that cannot be opened degrades to an unlocked sweep: the lock
+    // guards CPU, and losing it must not lose the eval record.
+    let _held = match crate::agents_config::machine_locks_dir()
+        .map(|dir| sweep_lock::try_take(&dir, &skill))
+    {
+        Some(Ok(sweep_lock::SweepLock::Busy(path))) => {
+            eprintln!(
+                "observer sweep: another --skill {skill} sweep is running (lock {}); \
+                 this one refuses. It folds the same machine corpus.",
+                path.display()
+            );
+            return 3;
+        }
+        Some(Ok(sweep_lock::SweepLock::Held(file))) => Some(file),
+        Some(Err(error)) => {
+            eprintln!("observer sweep: lock unavailable ({error}); sweeping unlocked");
+            None
+        }
+        None => None,
+    };
     if skill == "target" {
         return sweep_target(&cwd, since, repo, json_out);
     }
@@ -751,18 +750,18 @@ fn gh_cap() -> usize {
         .unwrap_or(10)
 }
 
-/// `_load_corpus` (cli.py:87): ledger + graph + postmortems + the delivery
+/// `_load_corpus` (cli.py:87): run rows + graph + postmortems + the delivery
 /// classify -> the pure fold. Returns `(corpus, by_id)` with `by_id` mapping
 /// graph node id -> node (PR lookup in review scoring and replay). The graph
 /// read is tolerant (any store-read fault reads as no nodes, the
-/// `read_graph_nodes` contract); the ledger read stays strict (a broken
-/// ledger is a loud `Err`, the caller's exit 1).
+/// `read_graph_nodes` contract); the run-row read stays strict (a broken
+/// store is a loud `Err`, the caller's exit 1).
 fn load_corpus(
     cwd: &Path,
     skill: &str,
     since: i64,
 ) -> Result<(Value, BTreeMap<String, Value>), String> {
-    let rows = ledger_rows(cwd)?;
+    let rows = run_rows(cwd)?;
     let nodes =
         crate::backlog::read_entries(&crate::paths_cli::graph_json(cwd)).unwrap_or_default();
     let postmortems = read_postmortems(cwd);
@@ -1075,20 +1074,11 @@ fn replay_cost_cap(cwd: &Path) -> f64 {
 }
 
 /// `_read_scratch_cost` (cli.py:1207): best-effort real spend from the
-/// throwaway worktree's isolated ledger. Unknown -> 0.0.
+/// throwaway worktree's isolated run rows. Unknown -> 0.0.
 fn read_scratch_cost(scratch: &Path) -> f64 {
-    let Ok(raw) = std::fs::read_to_string(scratch.join(".fno").join("ledger.json")) else {
-        return 0.0;
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&raw) else {
-        return 0.0;
-    };
-    let empty = Vec::new();
-    let entries = data
-        .get("entries")
-        .and_then(Value::as_array)
-        .unwrap_or(&empty);
-    let total: f64 = entries
+    // events-discipline:allow - a read of the scratch store, not a journal writer
+    let rows = crate::loopcheck::run_rows(&scratch.join(".fno").join("events.jsonl"));
+    let total: f64 = rows
         .iter()
         .filter_map(|e| e.get("cost_usd").and_then(Value::as_f64))
         .sum();
@@ -1107,7 +1097,6 @@ fn write_workdir_settings(workdir: &Path) {
             "no_ship": true,
             "state_dir": format!("{}/", fno_dir.display()),
             "paths": {
-                "ledger_json": fno_dir.join("ledger.json").display().to_string(),
                 "briefs_dir": format!("{}/", fno_dir.join("briefs").display()),
             },
         },
@@ -1334,7 +1323,7 @@ fn replay_run(
             .args(["worktree", "remove", "--force"])
             .arg(&scratch)
             .current_dir(&repo_root)
-            .output();
+            .output_bounded(LOCAL_SECS);
         let _ = crate::claims::release(&claim_key, holder, None, None);
     };
 
@@ -1343,7 +1332,7 @@ fn replay_run(
         match std::process::Command::new("git")
             .args(cmd)
             .current_dir(&repo_root)
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             Ok(out) => (
                 out.status.code().unwrap_or(1),
@@ -1682,7 +1671,7 @@ fn sweep_target(cwd: &Path, since: i64, repo: Option<String>, json_out: bool) ->
         cap: gh_cap(),
         calls: std::cell::Cell::new(0),
     };
-    let rows = match ledger_rows(cwd) {
+    let rows = match run_rows(cwd) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");

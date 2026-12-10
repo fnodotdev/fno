@@ -176,8 +176,8 @@ impl View {
         let (full, _) = self.notice.as_ref()?;
         // The open feed panel is senior: the toast right-aligns to the
         // panel's edge, so it never paints under the feed. The bell is
-        // senior too: the toast ends left of its seat, so the bell's move
-        // one column in keeps both the toast and the glyph readable. Every
+        // senior too: the toast ends left of its inset seat, so both the
+        // toast and the glyph stay readable. Every
         // caller goes through this one function, so the hit test and the
         // paint agree.
         let right = cols.saturating_sub(self.feed_panel_w() as usize);

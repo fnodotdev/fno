@@ -2,9 +2,9 @@
 
 **Load when:** the pipeline appears done and target is preparing to emit `<promise>`.
 
-The mechanical session side-effects (the ledger session-record, plan stamp/graduate, and the end-of-session handoff artifact) are NO LONGER part of this sequence. They re-home into `fno-agent finalize`, which the stop-hook shim runs on the terminal-allow boundary so they fire in EVERY mode (attended, autonomous, megawalk worker) even when the agent's context compacted before reaching pre-promise (control-plane step 6). You do not run cost calculation, ledger writes, plan stamping, or handoff generation by hand anymore.
+The mechanical session side-effects (the ledger session-record, plan stamp/graduate, and the end-of-session handoff artifact) are NO LONGER part of this sequence. They re-home into `fno agent loop finalize`, which the stop-hook shim runs on the terminal-allow boundary so they fire in EVERY mode (attended, autonomous, megawalk worker) even when the agent's context compacted before reaching pre-promise (control-plane step 6). You do not run cost calculation, ledger writes, plan stamping, or handoff generation by hand anymore.
 
-What remains here is the advisory judgment work only the agent can decide (memory pass, deferrals capture), plus the cross-project recap, the pre-promise self-check, and the promise output. None of these gate `<promise>`: completion authority is the three external reads (PR + CI + reviews) plus the budget ceiling, decided by `fno-agent loop-check`. A skipped advisory step never blocks the promise and never re-opens the loop.
+What remains here is the advisory judgment work only the agent can decide (memory pass, deferrals capture), plus the cross-project recap, the pre-promise self-check, and the promise output. None of these gate `<promise>`: completion authority is the three external reads (PR + CI + reviews) plus the budget ceiling, decided by `fno agent loop check`. A skipped advisory step never blocks the promise and never re-opens the loop.
 
 ## Cross-Project Ship Recap (recap-only, dedup against earlier sends)
 
@@ -19,10 +19,7 @@ Skip the entire step silently when:
 - `~/.fno/config.toml` has no `config.inbox.peers` block (opt-in).
 - The plan was not run through /target's PR flow (no `pr_url:` set on
   `target-state.md`).
-- This is a cross-project intermediate ship - the recap fires only on the
-  final project's ship so the message body can cite the shipped PR list,
-  not a partial one. The bare `graduate` no-op for `len(urls) <
-  expected_url_count` is the same trigger the recap reads.
+- This is a cross-project intermediate ship. The recap fires only on the final project's ship, so the message body can cite the shipped PR list, not a partial one. The `graduate` exit 3 for `len(urls) < expected_url_count` is the same trigger the recap reads.
 
 Mechanic:
 
@@ -115,7 +112,7 @@ if [[ -n "${NODE_ID:-}" && "$NODE_ID" != "null" && -n "${PR_NUMBER:-}" ]]; then
 fi
 ```
 
-The loop-check command (`fno-agent loop-check`) will verify the world independently: PR exists for HEAD + CI green + reviewed. A premature promise does not close the loop - it blocks with the failing read named, and the session continues until the world catches up or the backstop fires.
+The loop-check command (`fno agent loop check`) will verify the world independently: PR exists for HEAD + CI green + reviewed. A premature promise does not close the loop - it blocks with the failing read named, and the session continues until the world catches up or the backstop fires.
 
 **Required-bot quota early warning (advisory).** When a review gate would wait on a `config.review` required bot, a cached-quota check surfaces a coming wedge now instead of letting the gate hang silently for hours. Run it just before the promise; it is read-only, fail-open, and never gates:
 
@@ -193,7 +190,9 @@ For each candidate, construct a JSON object and call the writer:
 # `git rev-parse --show-toplevel` returns the worktree path, which slash-encodes
 # to a different ~/.claude/projects/<dir> and splits memory across two dirs. The
 # common git-dir's parent is always the main worktree, so memory lands in one place.
-_CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
+# git under 2.31 echoes --path-format=absolute back as stdout's first line;
+# the plain read joined to the dir is the safe form on every git here.
+_CANON_ROOT="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)"
 MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | LC_ALL=C tr -c '[:alnum:]' '-')/memory"
 SESSION_ID=$(grep -E '^[[:space:]]*session_id:' .fno/target-state.md 2>/dev/null \
   | head -1 | sed 's/.*session_id:[[:space:]]*//' | tr -d '"')
@@ -252,20 +251,6 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/memory/write-memory-entry.sh" \
 # exit 3 = staged (refused to overwrite - the existing entry is hand-written,
 #   or the sha256 above didn't match; the proposal landed in
 #   $MEMORY_DIR/.staged/ for a human to review, not lost); exit 1 = real error
-
-# Dual-emit ONLY for project-lesson candidates (type: project - a load-bearing
-# how-footnote-works lesson a stranger cloning the repo would need, NOT session
-# continuity). The type field is the discriminator (see "What qualifies").
-# Private memory is unreadable by codex and empty for worktree workers; the
-# corpus is the delivery channel that reaches every harness.
-if jq -e '.type == "project"' <<<"$CANDIDATE" >/dev/null 2>&1; then
-  bash "${CLAUDE_PLUGIN_ROOT}/scripts/memory/append-lesson-candidate.sh" \
-    --session-id "$SESSION_ID" \
-    --candidate "$CANDIDATE"
-  # Appends one line to ~/.fno/lesson-candidates.jsonl (home-keyed, worktree-
-  # independent). Warns + exits 0 on any failure - never blocks the memory write
-  # or <promise>. Promotion into AGENTS.md is a reviewed PR, never automatic.
-fi
 ```
 
 Use `"type": "feedback"` for corrections and surprises; `"type": "project"` for decisions, strategy, and validated architecture choices.
@@ -347,7 +332,7 @@ Output the completion promise when the pipeline is done. Choose the variant that
 <promise>MISSION COMPLETE: all tasks done, tests passing, docs generated, PR #42 merged.</promise>
 
 # outcome: held (checks not green yet; retry when green - there is no queued
-# outcome,: only fno-agent finalize arms GitHub's native queue)
+# outcome,: only fno agent loop finalize arms GitHub's native queue)
 <promise>MISSION COMPLETE: all tasks done, tests passing, docs generated, PR #42 green; merge held for checks.</promise>
 
 # outcome: failed
@@ -376,3 +361,17 @@ After outputting `<promise>...</promise>`:
 - **Do NOT use AskUserQuestion.** No "What's next?" no options, no follow-up.
 - **Ignore task notifications.** If subagents deliver results after the promise, do not respond to them.
 - The stop hook will handle session continuation. Your job is done.
+
+## Moved from SKILL.md: log metrics and completion steps
+
+### 5. Log Metrics
+
+Append feature-level metrics to the event store's run rows (`run_recorded`). Per-wave cost estimates use `scripts/metrics/cost-tracker.sh`. See [references/settings.md](settings.md).
+
+### 6. Completion (Pre-Promise Sequence)
+
+The full pre-promise sequence is mandatory. Run it in this order: calculate session cost → handoff artifact → completion summary → task registry update. Then run plan stamp → plan graduate → cross-project ship recap → promise output. See [references/pre-promise.md](pre-promise.md).
+
+**Record every decision a later session can ask about**. Decision writes refuse agent sessions, so an agent records rulings where readers already look. Three rules cover it. A ruling about this node goes on the node itself: `fno backlog note <node> "<ruling>"`. The note appends a comment to the node thread and mails it. It never replaces the node text. A ruling that kills another node's work defers that node too: `fno backlog defer <other> -K wont_do -R "<ruling, and where it was made>"`. `fno backlog undefer` prints that reason back to whoever reverses the deferral. A plan records the same ruling under `consolidation.rejected`, where `fno backlog decisions <id>` and the think inspect receipt read it back. Full contract: [decision-record.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/decision-record.md).
+
+The same reference holds the cross-project completion-gate variant (all projects must have status COMPLETE + pr_url + pr_number). It also holds the post-promise behavior contract (STOP IMMEDIATELY, no AskUserQuestion, ignore late notifications).

@@ -29,6 +29,17 @@ source "$_EVAL_SWEEP_LIB_DIR/reconcile-throttle.sh" 2>/dev/null || return 0
 # shellcheck source=scripts/lib/with-timeout.sh
 source "$_EVAL_SWEEP_LIB_DIR/with-timeout.sh" 2>/dev/null || return 0
 
+# The one shared git-common-dir reader (git-common-dir.sh): the flagged
+# rev-parse this file replaced broke on git under 2.31, which echoes the
+# flag back as stdout's first line. A missing lib degrades to
+# the fallback-to-dir answer the site below already keeps.
+if [[ -f "$_EVAL_SWEEP_LIB_DIR/git-common-dir.sh" ]]; then
+    # shellcheck source=scripts/lib/git-common-dir.sh
+    source "$_EVAL_SWEEP_LIB_DIR/git-common-dir.sh" 2>/dev/null || true
+else
+    fno_git_common_dir() { :; }
+fi
+
 # Throttle window in seconds (default 24h). Overridable for tests.
 EVAL_SWEEP_THROTTLE_SECONDS="${EVAL_SWEEP_THROTTLE_SECONDS:-86400}"
 # Hard per-stage time bound (default 300s). A wedged sweep dies at this bound.
@@ -58,7 +69,7 @@ _eval_sweep_mtime() {
 # stamp and claim. Falls back to <dir> for a non-git/detached path.
 _eval_sweep_canonical_root() {
     local dir="$1" common
-    common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || { echo "$dir"; return; }
+    common="$(fno_git_common_dir "$dir")"
     [[ -n "$common" ]] || { echo "$dir"; return; }
     dirname "$common"  # <root>/.git -> <root>
 }
@@ -171,6 +182,10 @@ eval_sweep_maybe_fire() {
     local repo_root="${1:-$PWD}"
     local canonical
     canonical="$(_eval_sweep_canonical_root "$repo_root")"
+    # An eval sandbox is a fresh repo per worker, so its stamp is always
+    # missing and its claim key always unique: every eval worker would sweep
+    # the machine corpus. The runner marks each sandbox root.
+    [[ -e "$repo_root/.fno-evals-tree" || -e "$canonical/.fno-evals-tree" ]] && return 0
     # HOME-as-repo guard: the state root is not a checkout; never stamp it.
     _reconcile_repo_space_safe "$canonical" || return 0
     # Only fire in an already-initialized project; never create .fno in a virgin dir.

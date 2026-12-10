@@ -106,3 +106,33 @@ fn team_read_scoped_graph_rows() {
         .expect("empty scope still reads the graph")
         .is_empty());
 }
+
+#[test]
+fn a_silent_lead_reads_stale_at_two_intervals_and_a_fresh_one_does_not() {
+    let interval = 3300;
+    let now = 1_000_000_000;
+    // Past two intervals: stale, with the served age.
+    let (stale, age) = stale_verdict(now, Some(now - (2 * interval + 60)), interval);
+    assert!(stale);
+    assert_eq!(age, Some(2 * interval + 60));
+    // Within two intervals: not stale, the age still serves.
+    let (stale, age) = stale_verdict(now, Some(now - interval), interval);
+    assert!(!stale);
+    assert_eq!(age, Some(interval));
+    // No beat journaled: neither stale nor aged - nothing to miss.
+    assert_eq!(stale_verdict(now, None, interval), (false, None));
+    // The table cell: a stale role reads stale, a fresh one keeps its
+    // stored status word.
+    let stopped = json!({"status": "live", "stale": true});
+    assert!(
+        fmt_row(&stopped).contains(" stale "),
+        "the STATUS cell reads stale: {}",
+        fmt_row(&stopped)
+    );
+    let fresh = json!({"status": "live", "stale": false});
+    assert!(
+        fmt_row(&fresh).contains(" live "),
+        "a fresh role keeps its status word: {}",
+        fmt_row(&fresh)
+    );
+}

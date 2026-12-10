@@ -42,6 +42,8 @@ evals/fixtures/stage-tasks/review-decorative-test/test_clamp.py	keep	harbor task
 evals/fixtures/stage-tasks/review-swallowed-error/loader.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/drive_run0.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/drive_run1.py	keep	harbor task data the eval harness runs, not fno code
+evals/harness-fit/run/export_history.py	keep	harbor task data the eval harness runs, not fno code
+evals/harness-fit/run/fno_target_agent.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/footnote_agent.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/launch.py	keep	harbor task data the eval harness runs, not fno code
 evals/harness-fit/run/loadlog.py	keep	harbor task data the eval harness runs, not fno code
@@ -129,14 +131,12 @@ tests/py/integration/test_no_hardcoded_paths.py	keep	dev-only live-contract test
 tests/py/integration/test_worktree_cargo_build_base.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/integration/test_worktree_manager.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/journeys/test_growth_studio_faucet.py	keep	dev-only live-contract test, run by the tests-py job
-tests/py/lint/test_append_lesson_candidate.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_check_parity_test_provenance.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_check_pitfalls.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_check_preamble_budget.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_codex_workflow_posture.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_command_callers.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_dsplit.py	keep	dev-only live-contract test, run by the tests-py job
-tests/py/lint/test_execution_validation_wiring.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_review_skill_freshness.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/lint/test_think_skill_size.py	keep	dev-only live-contract test, run by the tests-py job
 tests/py/prod_tripwire.py	keep	dev-only live-contract test, run by the tests-py job

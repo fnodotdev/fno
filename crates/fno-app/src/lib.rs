@@ -121,6 +121,9 @@ pub struct ShotOptions {
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
     pub update: Option<UpdateShot>,
+    /// Keys typed into the focused pane before the capture, a script
+    /// where `\n` is Enter. Needs `own_world`.
+    pub keys: Option<String>,
 }
 
 /// The --shot-update values.
@@ -324,6 +327,7 @@ pub fn run(opts: Options) -> i32 {
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,
+            keys: shot.keys,
         });
     }
     if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {

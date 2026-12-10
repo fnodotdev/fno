@@ -10,6 +10,7 @@
 //! `--classify` (occupancy_classify.rs) runs this lane first and hands the
 //! classifier only the pids it did not answer. Rows share one TSV shape so
 //! the shell bridge's row-count check stays whole.
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::process::Command;
 
 const SHELL_NAMES: &[&str] = &["zsh", "bash", "sh"];
@@ -64,7 +65,7 @@ pub(crate) fn decide(
 fn ps_field(field: &str, pid: &str) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", field, "-p", pid])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -80,7 +81,11 @@ fn ps_field(field: &str, pid: &str) -> Option<String> {
 fn has_live_child(pid: &str) -> bool {
     // Exit 1 means no children; any other failure reads as a child, fail
     // closed.
-    match Command::new("pgrep").arg("-P").arg(pid).output() {
+    match Command::new("pgrep")
+        .arg("-P")
+        .arg(pid)
+        .output_bounded(LOCAL_SECS)
+    {
         Ok(out) if out.status.success() => !String::from_utf8_lossy(&out.stdout).trim().is_empty(),
         Ok(_) => false,
         Err(_) => true,

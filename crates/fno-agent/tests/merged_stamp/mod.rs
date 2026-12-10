@@ -128,6 +128,62 @@ esac"#,
     );
 }
 
+/// The refusal arm of the stamp: with hosted CI configured, a failed checks
+/// read is no evidence of green, so the merged stamp retires the fire as
+/// DoneMergedUnsettled, never DonePRGreen.
+#[test]
+fn unreadable_checks_with_hosted_ci_retire_as_merged_unsettled() {
+    let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
+    let (tmp, manifest_path, transcript_path) = stamped_rig(
+        "x-stamp5",
+        "sess-stamp5",
+        serde_json::json!({
+            "id": "x-stamp5", "slug": "x-stamp5", "title": "n", "type": "feature",
+            "status": "done", "priority": "p1",
+            "pr_number": 42, "merge_status": "merged"
+        }),
+    );
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".github/workflows")).unwrap();
+    fs::write(cwd.join(".github/workflows/ci.yml"), "name: ci\n").unwrap();
+    let git = make_script(
+        tmp.path(),
+        "git",
+        r#"case "$*" in
+  *"@{push}"*) echo sha1111111111111111111111111111111111111111 ;;
+  *"rev-parse"*) echo sha1111111111111111111111111111111111111111 ;;
+  *"porcelain"*) exit 0 ;;
+  *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
+esac"#,
+    );
+    let mock = MockBins::failing_gh();
+    let (_, d) = fire(&[
+        "loop-check",
+        "--state",
+        manifest_path.to_str().unwrap(),
+        "--transcript",
+        transcript_path.to_str().unwrap(),
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--now",
+        "2026-06-05T00:30:00Z",
+        &format!("--gh-bin={}", mock.gh.display()),
+        &format!("--git-bin={}", git.display()),
+    ]);
+    std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
+
+    assert_eq!(d.decision, "allow", "{}", d.message);
+    assert_eq!(
+        d.termination_reason.as_deref(),
+        Some("DoneMergedUnsettled"),
+        "unreadable checks must not read as green; got {:?} ({})",
+        d.termination_reason,
+        d.message
+    );
+}
+
 /// The early allow must not outrank the shipped-work check: a local commit
 /// the push target does not have falls through to the full gate, which on a
 /// gh outage blocks exactly as before.

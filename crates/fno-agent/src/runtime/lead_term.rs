@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// A wide-margin default under an eval's measured ideal handoff point, so an
 /// undeclared lead still lands a receipt well inside a healthy window.
-pub const DEFAULT_TERM: &str = "span:96h";
+pub const DEFAULT_TERM: &str = "span:72h";
 
 /// The stale-team-doc window: past the compaction ceiling, a handoff doc
 /// older than this (six default check-in beats) reads as stale. A config

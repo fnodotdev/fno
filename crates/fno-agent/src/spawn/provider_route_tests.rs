@@ -100,3 +100,144 @@ fn anthropic_with_no_record_runs_the_native_lane() {
         ClaudeRoute::Skipped { notices } => panic!("anthropic is native: {notices:?}"),
     }
 }
+
+#[test]
+fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
+    let env_of = |block: &toml::Table, provider: &str, model: &str| match claude_route_with(
+        Some(block),
+        Path::new("/nonexistent-fno-cwd"),
+        provider,
+        model,
+        &RouteCtx::Peer(provider.to_string()),
+        &|_key: &str| Some("zk-secret".to_string()),
+    ) {
+        ClaudeRoute::Routed { env, .. } => env,
+        ClaudeRoute::Skipped { notices } => panic!("{provider} routes: {notices:?}"),
+    };
+    let window = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+    let pct = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+    let none = toml::Table::new();
+    let zai = env_of(&none, "zai", "glm-5.3-flash[1m]");
+    assert_eq!(zai.get(window).map(String::as_str), Some("200000"));
+    assert_eq!(zai.get(pct).map(String::as_str), Some("75"));
+    let other = env_of(&none, "anthropic", "claude-opus-5-5[1m]");
+    assert_eq!(other.get(window).map(String::as_str), Some("800000"));
+    assert!(!other.contains_key(pct), "{other:?}");
+    let tuned: toml::Table =
+        toml::from_str("[extra_env]\nCLAUDE_AUTOCOMPACT_PCT_OVERRIDE = \"50\"\n").unwrap();
+    let zai = env_of(&tuned, "zai", "glm-5.3-flash[1m]");
+    assert_eq!(zai.get(pct).map(String::as_str), Some("50"));
+    let lan: toml::Table = toml::from_str(
+        "[providers.studio64]\nprotocol = \"anthropic\"\n\
+         base_url = \"http://192.168.50.234:6464\"\napi_key_env = \"K\"\n\
+         [providers.hosted]\nprotocol = \"anthropic\"\n\
+         base_url = \"https://api.hosted.example/v1\"\napi_key_env = \"K\"\n",
+    )
+    .unwrap();
+    let local = env_of(&lan, "studio64", "Qwen4-35B-A3B-oQ6e-mtp");
+    assert_eq!(local.get(pct).map(String::as_str), Some("65"));
+    assert!(!env_of(&lan, "hosted", "m").contains_key(pct));
+    assert!(is_local_host("172.31.0.9") && !is_local_host("172.32.0.9"));
+    assert!(!is_local_host("10.0.0.1.evil.example"));
+}
+
+#[test]
+fn endpoint_for_reads_the_protocol_table_then_the_legacy_flat_pair() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio]\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         openai = { base_url = \"http://10.0.0.2:6464/v1\", wire_api = \"chat\" }\n\
+         [providers.legacy]\n\
+         protocol = \"openai\"\n\
+         base_url = \"http://10.0.0.3/v1\"\n",
+    )
+    .expect("block parses");
+    let both = record_from_block(&block, "studio").expect("studio resolves");
+    assert_eq!(
+        both.endpoint_for("openai"),
+        Some(Endpoint {
+            base_url: "http://10.0.0.2:6464/v1".into(),
+            wire_api: Some("chat".into()),
+        })
+    );
+    assert_eq!(
+        both.endpoint_for("anthropic").map(|e| e.base_url),
+        Some("http://10.0.0.2:6464".into())
+    );
+    let legacy = record_from_block(&block, "legacy").expect("legacy resolves");
+    assert!(legacy.endpoint_for("anthropic").is_none());
+    assert_eq!(
+        legacy.endpoint_for("openai").map(|e| e.base_url),
+        Some("http://10.0.0.3/v1".into())
+    );
+    let env = |_: &str| Some("k".to_string());
+    let ctx = RouteCtx::Role("tidy".into());
+    let route = claude_route_with(Some(&block), Path::new("."), "legacy", "m", &ctx, &env);
+    let ClaudeRoute::Skipped { notices } = route else {
+        panic!("a flat openai record must not route claude");
+    };
+    let notice = notices.first().expect("a skip notice");
+    assert!(notice.contains("which a claude worker cannot use"));
+}
+
+#[test]
+fn a_declared_model_window_sets_the_claude_compact_pair_and_thinking_off() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio64]\n\
+         anthropic = { base_url = \"http://192.168.50.234:6464\" }\n\
+         api_key_env = \"K\"\n\
+         [providers.studio64.models.\"qwen4-35b-a3b-splash\"]\n\
+         context = 262144\ncompact_at = 130000\nthinking = false\n\
+         names = { anthropic = \"qwen4-pinned\" }\n",
+    )
+    .expect("block parses");
+    let route = claude_route_with(
+        Some(&block),
+        Path::new("/nonexistent-fno-cwd"),
+        "studio64",
+        "qwen4-35b-a3b-splash",
+        &RouteCtx::Peer("studio64".into()),
+        &|_: &str| Some("k".to_string()),
+    );
+    let ClaudeRoute::Routed { env, .. } = route else {
+        panic!("a declared server routes");
+    };
+    let get = |k: &str| env.get(k).map(String::as_str);
+    assert_eq!(get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some("262144"));
+    assert_eq!(get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"), Some("50"));
+    assert_eq!(get("MAX_THINKING_TOKENS"), Some("0"));
+    assert_eq!(get("ANTHROPIC_MODEL"), Some("qwen4-pinned"));
+}
+
+#[test]
+fn a_mistyped_declaration_block_does_not_take_the_other_blocks_down() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio]\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         limits = { lanes = \"six\" }\n\
+         models = { m = { context = 262144 } }\n",
+    )
+    .expect("block parses");
+    let rec = record_from_block(&block, "studio").expect("studio resolves");
+    assert_eq!(rec.decl.limits.lanes, None);
+    assert_eq!(
+        rec.decl.models.get("m").and_then(|m| m.context),
+        Some(262144)
+    );
+}
+
+#[test]
+fn a_server_declares_the_permission_mode_its_claude_workers_run_in() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio]\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         harness = { claude = { permission_mode = \"dontAsk\" } }\n\
+         [providers.bare]\n\
+         anthropic = { base_url = \"http://10.0.0.3:6464\" }\n\
+         harness = { claude = { permission_mode = \"  \" } }\n",
+    )
+    .expect("block parses");
+    let mode = |name| record_from_block(&block, name).and_then(|r| claude_permission_mode(&r));
+    assert_eq!(mode("studio").as_deref(), Some("dontAsk"));
+    assert_eq!(mode("bare"), None);
+}

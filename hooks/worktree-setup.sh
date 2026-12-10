@@ -17,12 +17,24 @@
 #
 # Relocation is hook-only. Linking and the worktree.* config reads go through
 # scripts/lib/worktree-config.sh, the same lib `worktree-manager.sh setup`
-# (/speculate) uses, so every creation path gets one link set.
+# uses, so every creation path gets one link set.
 set -euo pipefail
 
 # Survive a caller env with no usable PATH (see worktree-write-protect.sh).
 PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+
+# The one shared git-common-dir reader (see scripts/lib/git-common-dir.sh):
+# the old inline flagged read broke on git under 2.31, which echoes the flag
+# back as stdout's first line.
+_GCD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/lib/git-common-dir.sh"
+if [[ -f "$_GCD_LIB" ]]; then
+    # shellcheck source=../scripts/lib/git-common-dir.sh
+    source "$_GCD_LIB"
+else
+    echo "worktree-setup: $_GCD_LIB missing; repo-root reads degrade to empty" >&2
+    fno_git_common_dir() { :; }
+fi
 
 # Read stdin JSON from CC (contains worktree name, branch, path context).
 # Prefer an explicit `path` field from the harness over $(pwd) - if CC ever
@@ -37,7 +49,7 @@ fi
 # Resolve the worktree policy ONCE, before any decision reads it: the create
 # deferral below and the gate further down must agree, and re-resolving would be
 # the second precedence impl the worktree rule forbids.
-_gate_repo="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's|/\.git$||')"
+_gate_repo="$(fno_git_common_dir | sed 's|/\.git$||')"
 _WT_POLICY=""
 _WT_BASE=""
 if [[ -n "$_gate_repo" ]] && command -v fno >/dev/null 2>&1; then
@@ -143,7 +155,7 @@ cd "$WORKTREE_PATH" || exit 1
 # Log what CC sent us (helps debug when hook behavior diverges from CC intent)
 echo "WorktreeCreate input: $HOOK_INPUT" >&2
 echo "WorktreeCreate resolved: path=$WORKTREE_PATH pwd=$(pwd)" >&2
-MAIN_REPO=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's/\/.git$//')
+MAIN_REPO=$(fno_git_common_dir | sed 's/\/.git$//')
 
 # If we can't find the main repo, let CC handle it
 [[ -n "$MAIN_REPO" ]] || exit 1
@@ -183,8 +195,7 @@ if [[ "$_WT_POLICY" == "external" && -n "$_WT_BASE" ]]; then
     RELOCATE_BASE="$_WT_BASE"
 fi
 
-# Worktree name (from stdin; fall back to the path basename, e.g. when the
-# /speculate skill invokes this manually with only `.path`).
+# Worktree name (from stdin; fall back to the path basename when only `.path` is given).
 NAME_FROM_INPUT=""
 if command -v jq >/dev/null 2>&1; then
     NAME_FROM_INPUT=$(printf '%s' "$HOOK_INPUT" | jq -r '.name // empty | tostring' 2>/dev/null || true)

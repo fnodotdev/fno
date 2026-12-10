@@ -261,9 +261,11 @@ fn fold_host<'a>(configured: &str, bands: &[&'a str]) -> Option<&'a str> {
 }
 
 impl RemoteHosts {
-    /// The hosts in the merged config, each waiting for its first probe.
+    /// The hosts in the per-user config, each waiting for its first probe.
+    /// `save` writes that layer alone, so reading the merged chain would copy
+    /// a project's hosts into the global list on the next add.
     pub(super) fn load() -> Self {
-        let config = crate::config_cli::merged_config(&crate::config_cli::repo_root());
+        let config = crate::config_cli::global_layer(&crate::config_cli::repo_root());
         let names = crate::config_cli::raw_get(&config, CONFIG_KEY)
             .and_then(|v| v.as_array())
             .into_iter()
@@ -728,7 +730,7 @@ async fn add_name(view: &mut View, name: String) {
     let saved = save(view).await;
     if !view.machine_tree.on {
         super::machine_tree::set_on(view, true);
-        crate::view_store::save_experimental(crate::view_store::EXPERIMENTAL_OTHER_MACHINES, true);
+        super::experimental::persist(super::experimental::Flag::OtherMachines, true);
     }
     view.set_notice(match saved {
         Ok(()) => format!("{name}: checking"),

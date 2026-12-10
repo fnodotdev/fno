@@ -35,6 +35,7 @@ pub(crate) mod completion;
 pub use crate::shell_init::shell_init;
 mod graft_slot;
 mod harness_command;
+mod layout_spec;
 
 pub(crate) mod selector;
 use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
@@ -1461,11 +1462,11 @@ fn squad_prune(args: &[OsString]) -> i32 {
     let evidence = crate::squad_cascade::fold_cascade_verdicts(member_evidence());
     let (tabs, live_cwds, answered_names, unreachable) = live_tabs();
     let scope = sweep_scope(answered_names.len(), &unreachable);
-    // `--dead-only` ALONE skips the tab fold (store-only scope), but
-    // the combined `--tabs-only --dead-only` scope runs BOTH halves - the
-    // sweep modal's "both" queues exactly that pair, and gating tabs on bare
-    // `!dead_only` made it close zero tabs while reporting both.
-    let tab_outcome = if scope.fold_tabs && !shot_pins && (!dead_only || tabs_only) {
+    // `--dead-only` ALONE skips the tab fold; the combined `--tabs-only
+    // --dead-only` scope (the sweep modal's "both") runs BOTH halves, so
+    // gating tabs on bare `!dead_only` closed zero tabs while reporting both.
+    let tab_outcome = if scope.fold_tabs && (!dead_only || tabs_only || shot_pins) {
+        let tabs = tab_prune::scoped_tabs(&tabs, shot_pins);
         prune_live_tabs_measuring_named(&tabs, include_named, dry_run, include_used_shells)
     } else {
         TabPruneOutcome {
@@ -1975,7 +1976,7 @@ fn parse_dir(s: &str, flag: &str) -> Result<Dir, String> {
 /// (explicit form of a bare integer) | `name:<s>` | a bare integer (the
 /// 1-based ordinal the UI shows as `·N`; convenience only - ordinals renumber
 /// when tabs close) | any other bare word (a tab Name).
-fn parse_tab_sel(s: &str) -> Result<TabSel, String> {
+pub(crate) fn parse_tab_sel(s: &str) -> Result<TabSel, String> {
     if let Some(n) = s.strip_prefix("id:") {
         return parse_u64(n, "--tab id:").map(TabSel::Id);
     }
@@ -2308,55 +2309,6 @@ pub fn tab(op: crate::cli_args::TabOp, args: &[OsString], env_session: Option<&s
     run_on_existing_server(session.as_deref(), env_session, json, command)
 }
 
-/// A `--template <name>` -> [`TemplateName`]. Names match the wire
-/// enum's kebab-case spelling.
-fn parse_template_name(s: &str) -> Result<crate::proto::TemplateName, String> {
-    use crate::proto::TemplateName::*;
-    match s {
-        "main-left" => Ok(MainLeft),
-        "main-top" => Ok(MainTop),
-        "row-thirds" => Ok(RowThirds),
-        "col-thirds" => Ok(ColThirds),
-        "grid-2x2" => Ok(Grid2x2),
-        other => Err(format!(
-            "unknown template {other} (main-left|main-top|row-thirds|col-thirds|grid-2x2)"
-        )),
-    }
-}
-
-/// A `--slot <spec>` -> [`SlotBinding`]. `-` is an explicit shell slot;
-/// `fno:<id>` (or a bare `<id>`) binds a session. Only `-` is a shell, so a
-/// coordinator never accidentally leaves an intended binding empty.
-fn parse_slot(s: &str) -> crate::proto::SlotBinding {
-    use crate::proto::SlotBinding;
-    if s == "-" {
-        SlotBinding::Shell
-    } else if let Some(id) = s.strip_prefix("fno:") {
-        SlotBinding::Fno(id.to_string())
-    } else {
-        SlotBinding::Fno(s.to_string())
-    }
-}
-
-/// The on-disk `.toml` spec: `template = "main-left"`,
-/// `slots = ["fno:af4dac55", "-", ...]`. Strings (not the wire enum shape) so a
-/// hand-authored file matches the `.fno` config idiom; converted to a
-/// [`LayoutSpec`] here, the same struct the `--template`/`--slot` flags build.
-#[derive(serde::Deserialize)]
-struct SpecFile {
-    template: String,
-    slots: Vec<String>,
-}
-
-fn load_spec_file(path: &str) -> Result<crate::proto::LayoutSpec, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let sf: SpecFile = toml::from_str(&raw).map_err(|e| format!("parsing {path}: {e}"))?;
-    Ok(crate::proto::LayoutSpec {
-        template: parse_template_name(&sf.template)?,
-        slots: sf.slots.iter().map(|s| parse_slot(s)).collect(),
-    })
-}
-
 /// `fno mux layout get|apply ...`.
 pub fn layout(op: crate::cli_args::LayoutOp, args: &[OsString], env_session: Option<&str>) -> i32 {
     let (common, rest) = match MuxCommon::take(args) {
@@ -2464,8 +2416,10 @@ fn layout_apply_cli(
                     .ok_or_else(|| format!("{} needs a value", rest[*i - 1]))
             };
             match rest[i].as_str() {
-                "--template" | "-t" => template = Some(parse_template_name(&val(&mut i)?)?),
-                "--slot" => slots.push(parse_slot(&val(&mut i)?)),
+                "--template" | "-t" => {
+                    template = Some(layout_spec::parse_template_name(&val(&mut i)?)?)
+                }
+                "--slot" => slots.push(layout_spec::parse_slot(&val(&mut i)?)),
                 "--spec" => spec_file = Some(val(&mut i)?),
                 "--workspace" | "--squad" | "-s" => squad = Some(val(&mut i)?),
                 "--tab" => tab = Some(parse_tab_sel(&val(&mut i)?)?),
@@ -2486,7 +2440,7 @@ fn layout_apply_cli(
                 eprintln!("fno mux layout apply: --spec cannot combine with --template/--slot");
                 return EXIT_USAGE;
             }
-            match load_spec_file(&f) {
+            match layout_spec::load_spec_file(&f) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("fno mux layout apply: {e}");
@@ -2554,7 +2508,9 @@ fn layout_graft_cli(
             };
             match rest[i].as_str() {
                 "--at" => at_raw = Some(val(&mut i)?),
-                "--template" | "-t" => template = Some(parse_template_name(&val(&mut i)?)?),
+                "--template" | "-t" => {
+                    template = Some(layout_spec::parse_template_name(&val(&mut i)?)?)
+                }
                 "--slot" => slot_bindings.push(graft_slot::parse_graft_slot(&val(&mut i)?)?),
                 "--spec" => spec_file = Some(val(&mut i)?),
                 "--workspace" | "--squad" | "-s" => squad = Some(val(&mut i)?),

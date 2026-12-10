@@ -378,6 +378,23 @@ impl AttentionItem {
     }
 }
 
+/// The defects the board would print for this `operator_question` envelope,
+/// read through the same projection, so a write door refuses exactly what
+/// the board would show as `missing:`. An envelope with no id yet (the mint
+/// stamps it after the check) projects under a placeholder.
+pub(crate) fn envelope_problems(event: &Value) -> Vec<String> {
+    let mut event = event.clone();
+    if str_field(&event, "question_id").is_none() {
+        if let Some(data) = event.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert("question_id".into(), Value::from("unminted"));
+        }
+    }
+    item_from_question_row(&event, "").map_or_else(
+        || vec!["not an operator_question envelope".to_string()],
+        |item| item.missing,
+    )
+}
+
 /// Envelope-agnostic scalar read: nested under `data` (unified rows) or
 /// top-level (retired flat rows). Same shape `needs.rs` keeps locally.
 fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {

@@ -260,7 +260,7 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
 }
 
 #[test]
-fn held_node_refusal_rides_the_page_and_dedupes_by_node_and_reason() {
+fn held_node_refusal_rides_the_notice_and_dedupes_by_node_and_reason() {
     // The result row's reason (node, reason, remedy) verbatim; a row
     // without one keeps the generic bucket text.
     let reason = "Refused: ab-d327 promised 11 ships; only 4 merged.\n  plan: internal/fno/p.md\n\n  Two legal exits:\n    ship the rest, then close; or\n    file the remainder (`fno backlog idea`) and close with\n      --force --reason \"remaining ships filed as <id>\"";
@@ -283,51 +283,6 @@ fn held_node_refusal_rides_the_page_and_dedupes_by_node_and_reason() {
     assert!(bare[0].cause.contains("promise gate"));
     assert!(bare[0].cause.contains("--force --reason"));
 
-    // The page subject flattens the refusal to one capped line, and
-    // the page body carries it as the title the intake stores. The
-    // subject is deterministic: two passes over the same warning set
-    // produce the same dedupe subject, so the intake door's own
-    // subject+node dedup holds one open question.
-    let group = OwnerGroup {
-        owner: crate::owner_ladder::Owner {
-            rung: crate::owner_ladder::Rung::NodeLead,
-            scope: Some("scope-a".to_string()),
-            holder: None,
-            session: None,
-        },
-        warnings,
-    };
-    let subject = refusal_subject(&group);
-    assert!(!subject.contains('\n'));
-    assert!(subject.contains("ab-d327"));
-    assert!(subject.contains("fno backlog idea"));
-    assert!(subject.chars().count() <= 400);
-    let again = refusal_subject(&group);
-    assert_eq!(subject, again);
-    let body = question_page_body(&group, &subject);
-    let title_line = body
-        .lines()
-        .find(|l| l.starts_with("# "))
-        .expect("page carries a title heading");
-    assert!(title_line.contains("ab-d327"));
-
-    // A set whose size grows mints a new subject even when the added
-    // warning's text is beyond the cap: the trailing count keeps
-    // sets of different sizes apart.
-    let mut grown = group.warnings.clone();
-    grown.push(Warning {
-        kind: "promise_unmet",
-        node: Some("ab-9999".to_string()),
-        cause: "last sweep held ab-9999 open on the promise gate".to_string(),
-    });
-    let grown_group = OwnerGroup {
-        owner: group.owner.clone(),
-        warnings: grown,
-    };
-    let grown_subject = refusal_subject(&grown_group);
-    assert_ne!(subject, grown_subject);
-    assert!(grown_subject.contains("(+1 more warning(s) in the page body)"));
-
     // The fingerprint folds the cause, so a changed refusal reason is
     // a new notice, never a swallowed repeat (the reviewer's P2).
     let reason_b = reason.replace("only 4 merged", "only 5 merged");
@@ -336,10 +291,10 @@ fn held_node_refusal_rides_the_page_and_dedupes_by_node_and_reason() {
     })
     .to_string();
     let warnings_b = read_reconcile(&raw_b);
-    let fingerprint_a = fingerprint_of(&group.warnings);
+    let fingerprint_a = fingerprint_of(&warnings);
     let fingerprint_b = fingerprint_of(&warnings_b);
     assert_ne!(fingerprint_a, fingerprint_b);
-    let fingerprint_again = fingerprint_of(&group.warnings);
+    let fingerprint_again = fingerprint_of(&warnings);
     assert_eq!(fingerprint_a, fingerprint_again);
 }
 
@@ -405,11 +360,16 @@ fn mail_discipline_settled_stale_and_per_warning_dedupe() {
         node: Some("n-3".to_string()),
         cause: "cause three".to_string(),
     };
-    let mut sent = BTreeMap::new();
-    sent.insert(
-        warning_fingerprint(&a),
-        serde_json::json!({"scope": "s", "ts": now}),
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = crate::signal::Store::at(store_dir.path());
+    store.record(
+        &crate::signal::condition(crate::signal::NOTICE_ROUTE, store_dir.path()),
+        &[warning_fingerprint(&a)],
+        "",
+        "s",
+        now,
     );
+    let sent = store.read();
     let repartitioned = OwnerGroup {
         owner: crate::owner_ladder::Owner {
             rung: crate::owner_ladder::Rung::User,
@@ -528,7 +488,7 @@ fn durable_receipt_records_and_reads_delivered() {
         },
         warnings: warnings.clone(),
     };
-    let unsent = unsent_of(&group, &BTreeMap::new(), now);
+    let unsent = unsent_of(&group, &crate::signal::Snapshot::default(), now);
     assert_eq!(unsent.len(), 2);
     assert!(
         mail_owner("sid-under-test", &group, &unsent, now, &mut durable_runner),
@@ -565,4 +525,24 @@ fn durable_receipt_records_and_reads_delivered() {
         changed_unsent.first().and_then(|w| w.node.as_deref()),
         Some("n-7")
     );
+}
+
+/// A sweep run inside a linked worktree writes its result under that
+/// worktree's `.fno/`. The pass must widen each root with the worktrees
+/// that hold a result file, and skip the ones that hold none.
+#[test]
+fn worktree_root_result_files_join_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let with_result = dir.path().join("wt-result");
+    let with_orphan = dir.path().join("wt-orphan");
+    let bare = dir.path().join("wt-bare");
+    for tree in [&with_result, &with_orphan, &bare] {
+        std::fs::create_dir_all(tree.join(".fno")).unwrap();
+    }
+    std::fs::write(with_result.join(".fno/.reconcile-result.json"), "{}").unwrap();
+    std::fs::write(with_orphan.join(".fno/.orphan-plans-result.json"), "{}").unwrap();
+    let listed = vec![with_result.clone(), with_orphan.clone(), bare];
+    let roots = with_worktrees(vec![root.clone()], |_| listed.clone());
+    assert_eq!(roots, vec![root, with_result, with_orphan]);
 }

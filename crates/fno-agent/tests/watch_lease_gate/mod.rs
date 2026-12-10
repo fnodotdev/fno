@@ -5,6 +5,8 @@
 //! that names a transient cause for a permanent one sends it back to arm
 //! another watcher, which is the loop these cases exist to prevent.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 
 #[test]

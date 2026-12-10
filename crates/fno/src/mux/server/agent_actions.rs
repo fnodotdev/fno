@@ -21,19 +21,7 @@ pub(super) fn mux_command(bin: impl AsRef<std::ffi::OsStr>) -> tokio::process::C
     command
 }
 
-/// One spawn-failure notice that keeps the underlying error: the resolved
-/// executable, the message (an admission refusal's reason rides the
-/// Display), the error kind, and the errno when the OS set one. The fixed
-/// "unavailable" word discarded all four, leaving a live row's tap
-/// undiagnosable.
-fn spawn_failure(what: &str, bin: &std::path::Path, e: &std::io::Error) -> String {
-    format!(
-        "{what}: spawning {} failed: {e} (kind {:?}, errno {:?})",
-        bin.display(),
-        e.kind(),
-        e.raw_os_error()
-    )
-}
+use crate::process_admission::spawn_failure;
 
 /// Why `run_resume_argv` failed. The split is load-bearing: the mux
 /// gesture fail-opens to the declared-form render ONLY on `Unavailable`; a
@@ -137,8 +125,8 @@ struct AgentCommandResult {
     stdout: String,
     stderr: String,
     timed_out: bool,
-    /// The spawn itself failed (binary missing); the stderr field holds the
-    /// fixed word so the renderer can say "unavailable", not "failed".
+    /// The spawn itself failed (binary missing, denied, admission refused);
+    /// the stderr field holds the `spawn_failure` text the renderer quotes.
     unavailable: bool,
 }
 
@@ -147,7 +135,8 @@ async fn run_agent_command(
     name: &str,
     timeout: Duration,
 ) -> AgentCommandResult {
-    let mut command = mux_command(crate::digest_overlay::fno_agent_bin());
+    let bin = crate::digest_overlay::fno_agent_bin();
+    let mut command = mux_command(&bin);
     command
         .args([command_name, name])
         .stdin(std::process::Stdio::null())
@@ -161,10 +150,10 @@ async fn run_agent_command(
             timed_out: true,
             unavailable: false,
         },
-        Ok(Err(_)) => AgentCommandResult {
+        Ok(Err(e)) => AgentCommandResult {
             ok: false,
             stdout: String::new(),
-            stderr: String::new(),
+            stderr: spawn_failure(command_name, &bin, &e),
             timed_out: false,
             unavailable: true,
         },
@@ -191,7 +180,7 @@ fn render_agent_command(command: &str, name: &str, r: &AgentCommandResult) -> St
         return format!("{command} {name}: timed out");
     }
     if r.unavailable {
-        return format!("{command} {name}: unavailable");
+        return format!("{command} {name}: {}", r.stderr.trim());
     }
     if r.ok {
         return format!("{past} {name}");
@@ -208,6 +197,102 @@ pub(super) async fn run_agent_action(command: &str, name: &str) -> String {
         name,
         &run_agent_command(command, name, Duration::from_secs(20)).await,
     )
+}
+
+/// Shell `fno agent session peek <name> -n 20` for the sideline peek overlay,
+/// bounded + fail-open: the captured lines (stdout, else stderr, else a
+/// synthesized one-liner) become the overlay body verbatim. `fno agent session peek`
+/// reads the peer's on-disk transcript, so it works on a suspended/watch-only
+/// worker without spawning anything; it is read-only (never writes what the peer
+/// reads). Every failure path yields a visible body line, never an empty result:
+/// the overlay renders whatever comes back and never closes on a fetch error
+/// (AC1-ERR, AC2-FR). `name` was resolved from the client's own `Layout`; the
+/// argv is never a shell string, so the value can only be `peek`'s positional.
+pub(super) async fn run_agent_peek(name: &str) -> Vec<String> {
+    // A transcript read crosses a subprocess (disk tail); a hung read (locked
+    // file, dead NFS) is killed at the timeout and surfaces a timeout line
+    // rather than wedging the overlay on "loading…" forever.
+    const PEEK_TIMEOUT: Duration = Duration::from_secs(5);
+    const PEEK_LINES: &str = "20";
+    let bin = fno_bin();
+    let mut command = crate::process_admission::tokio_command(&bin);
+    command
+        .args(["agents", "session", "peek", name, "-n", PEEK_LINES])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let fut = crate::process_admission::tokio_output(&mut command);
+    let body = match tokio::time::timeout(PEEK_TIMEOUT, fut).await {
+        Err(_) => format!("peek timed out ({}s)", PEEK_TIMEOUT.as_secs()),
+        Ok(Err(e)) => spawn_failure("peek", &bin, &e),
+        Ok(Ok(o)) => {
+            // Exit 13 (unknown peer) / exit 1 (no reader) print their reason to
+            // stderr; a clean read prints the transcript (or "no activity yet")
+            // to stdout. Prefer stdout when non-empty, else stderr, so an error
+            // reason is never dropped for a blank body.
+            let out = String::from_utf8_lossy(&o.stdout);
+            if out.trim().is_empty() {
+                let err = String::from_utf8_lossy(&o.stderr);
+                if err.trim().is_empty() {
+                    "no activity yet".to_string()
+                } else {
+                    err.into_owned()
+                }
+            } else {
+                out.into_owned()
+            }
+        }
+    };
+    body.lines().map(str::to_string).collect()
+}
+
+/// Shell `claude <command> <attach_id>` for an external lifecycle action:
+/// `stop` preserves the conversation, `rm` deletes the session + worktree
+/// (Domain Pitfall 2 - they are not interchangeable). Bounded + argv-safe (the
+/// id is 8-hex validated at load, never a shell string). Returns `(ok, reason)`:
+/// the caller's `complete_external` maps `ok` to stopped/removed vs failed.
+pub(super) async fn run_claude_lifecycle(
+    command: &'static str,
+    attach_id: &str,
+    config_dir: Option<std::path::PathBuf>,
+) -> (bool, Option<String>) {
+    run_claude_lifecycle_with(
+        std::path::Path::new("claude"),
+        command,
+        attach_id,
+        config_dir,
+    )
+    .await
+}
+
+async fn run_claude_lifecycle_with(
+    bin: &std::path::Path,
+    command: &'static str,
+    attach_id: &str,
+    config_dir: Option<std::path::PathBuf>,
+) -> (bool, Option<String>) {
+    const CLAUDE_TIMEOUT: Duration = Duration::from_secs(20);
+    let mut cmd = crate::process_admission::tokio_command(bin);
+    cmd.args([command, attach_id]);
+    // Route the lifecycle action at the row's own daemon: an isolated
+    // account lives in its own CLAUDE_CONFIG_DIR, so a bare `claude stop|rm`
+    // under the default dir would miss it or hit a colliding id (codex P1).
+    if let Some(dir) = config_dir {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let fut = crate::process_admission::tokio_status(&mut cmd);
+    match tokio::time::timeout(CLAUDE_TIMEOUT, fut).await {
+        Err(_) => (false, Some(format!("{command} timed out"))),
+        Ok(Err(e)) => (
+            false,
+            Some(spawn_failure(&format!("{command} {attach_id}"), bin, &e)),
+        ),
+        Ok(Ok(status)) if status.success() => (true, None),
+        Ok(Ok(_)) => (false, Some(format!("{command} failed"))),
+    }
 }
 
 /// Shell the per-harness resume door, which owns the route and any race-time
@@ -235,7 +320,7 @@ fn render_resume_notice(name: &str, result: &AgentCommandResult) -> String {
         return format!("resume {name}: timed out");
     }
     if result.unavailable {
-        return format!("resume {name}: unavailable");
+        return format!("resume {name}: {}", result.stderr.trim());
     }
     if result.ok {
         return resume_output_line(&result.stdout, true)
@@ -1219,5 +1304,50 @@ mod tests {
             "caller kind belongs to each child command, not the server"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn gesture_notice_quotes_the_spawn_error_when_the_door_is_missing() {
+        let _serial = fno_env_lock();
+        let tmp =
+            std::env::temp_dir().join(format!("fno-spawn-notice-missing-{}", std::process::id()));
+        let missing = tmp.join("no-such-fno-agent");
+        let _env = PinnedAgentEnv::set(&missing, &tmp);
+
+        let stop = run_agent_action("stop", "w1").await;
+        let resume = run_resume("w1").await;
+
+        for notice in [stop, resume] {
+            assert!(notice.contains("spawning"), "{notice}");
+            assert!(notice.contains(&missing.display().to_string()), "{notice}");
+            assert!(notice.contains("NotFound"), "{notice}");
+            assert!(!notice.ends_with("unavailable"), "{notice}");
+        }
+    }
+
+    #[tokio::test]
+    async fn peek_and_claude_lifecycle_quote_the_spawn_error() {
+        let _serial = fno_env_lock();
+        let tmp =
+            std::env::temp_dir().join(format!("fno-spawn-notice-peek-{}", std::process::id()));
+        let missing_fno = tmp.join("no-such-fno");
+        let _fno = PinnedFnoBin::set(&missing_fno);
+
+        let peek = run_agent_peek("w1").await.join("\n");
+        assert!(peek.contains(&missing_fno.display().to_string()), "{peek}");
+        assert!(peek.contains("NotFound"), "{peek}");
+        assert!(!peek.contains("fno not on server PATH"), "{peek}");
+
+        let missing_claude = tmp.join("no-such-claude");
+        let (ok, reason) =
+            run_claude_lifecycle_with(&missing_claude, "stop", "ab12cd34", None).await;
+        let reason = reason.expect("a failed spawn carries its reason");
+        assert!(!ok);
+        assert!(
+            reason.contains(&missing_claude.display().to_string()),
+            "{reason}"
+        );
+        assert!(reason.contains("NotFound"), "{reason}");
+        assert!(reason.contains("stop ab12cd34"), "{reason}");
     }
 }

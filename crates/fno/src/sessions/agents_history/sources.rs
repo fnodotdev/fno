@@ -26,7 +26,6 @@ pub(super) struct Receipt {
 pub(super) struct Paths {
     pub(super) arg: String,
     pub(super) graph: PathBuf,
-    pub(super) ledger: PathBuf,
     pub(super) events: PathBuf,
     pub(super) agents_home: PathBuf,
     pub(super) repo_slug: Option<String>,
@@ -35,7 +34,8 @@ pub(super) fn load_sources(paths: &Paths) -> Sources {
     let registry = read_rows(&registry_path(&paths.agents_home), "agents");
     let receipts = read_receipts(&paths.agents_home.join("reap-receipts"));
     let graph = store_client::rows(&paths.graph, None, Some(GRAPH_FIELDS)).map_err(String::from);
-    let ledger = read_rows(&paths.ledger, "entries");
+    // The run rows, from the store beside the global events journal.
+    let ledger = event_store::runs::query_runs(&paths.events, &Default::default());
     let events = Ok(read_events(&paths.agents_home, &paths.events));
     Sources {
         registry,

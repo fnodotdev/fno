@@ -7,7 +7,7 @@ Every arm that tells a person something owes that person a fresh item. This page
 Four mechanisms carry the rules. A row below names the one its arm uses.
 
 - **Keyed operator notices.** `operator_notice` (crates/fno-agent/src/runtime/operator_notice.rs) keys every page, and a key sends once: the verdict reads `Sent` or `Deduped`. arm_watch (arm_watch.rs:55-88), machine_watch (machine_watch.rs:955), and both slot arms (slot_cutover.rs:146-150) page through it.
-- **Fingerprint stores.** notice_route keeps `~/.fno/state/notice-route/sent.json`, fingerprint to timestamp, pruned on write (notice_route.rs:1-8). The lead-wake receipts (lead_wake.rs:1-7) gate each wake: one lapse, one wake.
+- **Fingerprint stores.** notice_route keeps its fingerprints as the `notice-route` condition in `~/.fno/agents/conditions/open.json`, fingerprint to send time, pruned on write (signal.rs). The lead-wake receipts (lead_wake.rs:1-7) gate each wake: one lapse, one wake.
 - **Cursors.** The mail drain advances per-form cursors only after confirmed delivery (crates/fno-agent/src/runtime/mail_cli/drain_self.rs:170-179). A re-ack is a no-op, and a corrupt cursor reseeds freely (mail_notify_self.rs:262-265).
 - **Live reads at send time.** A sender that reads its fact and sends in one pass needs no bookmark. The item cannot go stale between read and send. The machine adapters (event_emit.rs:231-240, note_public.rs:397-409) and the settle leg (lead_settle.rs:379-410) hold this shape.
 
@@ -45,7 +45,7 @@ One row per arm in the arms table. Column semantics: the bookmark cell names the
 | `lead_eval` | none: writes missing eval parts for ended leads | eval bank | none - live read per tick | not a report | the written part is the confirm |
 | `question_judge` | shadow verdicts on open questions | open questions and the record | verdict ledger keyed by hash (question_judge.rs:1-4) | single fact, fresh at batch | no send: verdicts stay in the ledger |
 | `attention` | selects attention rows into the status payload | attention rows | none - live read per tick | single fact, fresh at read | no send: the payload is the read |
-| `notice_route` | reconcile warnings to the owning lead | reconcile warnings | sent.json fingerprint store (notice_route.rs:1-8) | single fact, fresh at trigger | fingerprint dedup, pruned on write |
+| `notice_route` | reconcile warnings to the owning lead | reconcile warnings | `notice-route` condition in the signal store (signal.rs) | single fact, fresh at trigger | fingerprint dedup, pruned on write |
 | `otlp_export` | exports tick rows to OTLP | tick ledger | none - live read per tick | not a report | unread in this audit |
 | `eval_events` | sends eval attempts to PostHog | eval events | none - live read per tick | not a report | unread in this audit |
 | `pane_loop` | types due loop prompts into panes | armed loops | none - live read per tick | single fact, fresh at trigger | the pane send receipt |

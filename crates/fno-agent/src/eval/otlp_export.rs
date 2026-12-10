@@ -234,7 +234,37 @@ fn str_attr(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
 }
 
+/// The OTLP severity for one feed row: WARN for a stall or a refusal, ERROR
+/// for a failed update, INFO for everything else. The failed update shares
+/// its kind with the installed one; only the failed row carries a reason.
+fn severity(row: &FeedRow) -> (u8, &'static str) {
+    match row.kind.as_str() {
+        "update_finished" if row.reason.is_some() => (17, "ERROR"),
+        "worker_stalled" | "session_spawn_refused" | "composer_shell_refused" | "wrong_path" => {
+            (13, "WARN")
+        }
+        _ => (9, "INFO"),
+    }
+}
+
+/// The record body when titles stay off: the kind as one sentence
+/// (`worker_stalled` reads `Worker stalled`).
+fn kind_sentence(kind: &str) -> String {
+    let words = kind.replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn record(row: &FeedRow, log_content: bool, now_nanos: u128) -> Value {
+    let (severity_number, severity_text) = severity(row);
+    let body_text = if log_content {
+        row.title.clone()
+    } else {
+        kind_sentence(&row.kind)
+    };
     let time_nanos = crate::event_store::parse_rfc3339_ms(&row.ts)
         .map(|ms| (ms as u128) * 1_000_000)
         .map(|n| n.to_string())
@@ -284,10 +314,10 @@ fn record(row: &FeedRow, log_content: bool, now_nanos: u128) -> Value {
     json!({
         "timeUnixNano": time_nanos,
         "observedTimeUnixNano": now_nanos.to_string(),
-        "severityNumber": 9,
-        "severityText": "INFO",
+        "severityNumber": severity_number,
+        "severityText": severity_text,
         "eventName": format!("fno.{}", row.kind),
-        "body": {"stringValue": if log_content { row.title.as_str() } else { row.kind.as_str() }},
+        "body": {"stringValue": body_text},
         "attributes": attrs,
     })
 }
@@ -307,12 +337,17 @@ pub(crate) fn body(rows: &[&FeedRow], log_content: bool) -> String {
 }
 
 fn logs_doc(scope_name: &str, records: Vec<Value>) -> String {
+    let mut resource = vec![
+        str_attr("service.name", "fno"),
+        str_attr("service.version", env!("CARGO_PKG_VERSION")),
+    ];
+    let host = crate::claims::hostname();
+    if !host.is_empty() {
+        resource.push(str_attr("host.name", &host));
+    }
     let doc = json!({
         "resourceLogs": [{
-            "resource": {"attributes": [
-                str_attr("service.name", "fno"),
-                str_attr("service.version", env!("CARGO_PKG_VERSION")),
-            ]},
+            "resource": {"attributes": resource},
             "scopeLogs": [{
                 "scope": {"name": scope_name},
                 "logRecords": records,

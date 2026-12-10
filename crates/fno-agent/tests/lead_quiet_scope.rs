@@ -112,8 +112,6 @@ fn a_quiet_board_with_undelivered_scope_stops_while_waiting() {
         config.to_str().unwrap(),
         "--global-settings",
         config.to_str().unwrap(),
-        "--ledger",
-        dir.path().join("ledger.json").to_str().unwrap(),
         "--gh-bin",
         gh.to_str().unwrap(),
         "--git-bin",

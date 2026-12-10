@@ -36,10 +36,19 @@ fn a_push_hidden_in_a_script_file_is_refused() {
         "bash < build.sh",
         "sh build.sh",
         "zsh build.sh",
+        // An option's value is never the script path.
+        "bash -o pipefail build.sh",
+        "bash -euo pipefail build.sh",
+        // An interactive shell ignores -n, so the lines still run.
+        "bash -n -i build.sh",
     ] {
         let refusal = judge_with(&bash(cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
         assert!(
             refusal.contains("BLOCKED: Direct push to protected branch"),
+            "{cmd}: {refusal}"
+        );
+        assert!(
+            refusal.contains("comes from the script `build.sh`"),
             "{cmd}: {refusal}"
         );
     }
@@ -68,6 +77,8 @@ fn a_push_fed_to_a_bare_runner_by_heredoc_is_refused() {
         "bash <<'EOF'\ngit push origin main\nEOF",
         "sh <<EOF\ngit push origin main\nEOF",
         "bash -s <<'EOF'\ngit push origin main\nEOF",
+        // A bare `-` ends the options and reads stdin; it is no script path.
+        "bash - <<'EOF'\ngit push origin main\nEOF",
         "bash <<<'git push origin main'",
     ] {
         let refusal = judge_with(&bash(cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
@@ -254,6 +265,15 @@ fn an_empty_or_inert_script_allows() {
     let fake = feature(dir.path());
     let c = ctx(dir.path(), &fake);
     assert_eq!(judge_with(&bash("bash build.sh"), &c), None, "inert script");
+    // A noexec run reads the script and executes nothing, push or not.
+    std::fs::write(dir.path().join("push.sh"), "git push origin main\n").unwrap();
+    for cmd in [
+        "bash -n push.sh",
+        "bash -xn push.sh",
+        "bash -o noexec push.sh",
+    ] {
+        assert_eq!(judge_with(&bash(cmd), &c), None, "{cmd}");
+    }
 }
 
 #[test]
@@ -567,4 +587,29 @@ fn an_authorization_never_carries_a_script_run() {
         refusal.contains("cannot authorize several actions"),
         "{refusal}"
     );
+}
+
+#[test]
+fn a_missing_script_no_writer_names_does_not_refuse_a_visible_feature_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = feature(dir.path());
+    let c = ctx(dir.path(), &fake);
+    for cmd in [
+        "mkdir -p out && git push origin feature/x && bash out/s.sh",
+        "mkdir -p out && bash out/s.sh && git push origin feature/x",
+        "mkdir -p /tmp/q && sh /tmp/q/s.sh; git push -u origin feature/x",
+    ] {
+        assert_eq!(judge_with(&bash(cmd), &c), None, "{cmd}");
+    }
+    let refusal = judge_with(
+        &bash("mkdir -p out && printf 'git push origin x' > out/s.sh && bash out/s.sh"),
+        &c,
+    )
+    .unwrap();
+    assert!(refusal.contains("cannot be gated"), "{refusal}");
+    let indirect = judge_with(
+        &bash("D=out; printf 'git push origin main' > $D/s.sh; bash out/s.sh"),
+        &c,
+    );
+    assert!(indirect.is_some(), "a variable can spell the writer's path");
 }

@@ -25,6 +25,44 @@ fn an_unspawned_print_mode_run_mints_no_row() {
     assert_eq!(bare.as_object().map(|o| o.len()), Some(1));
 }
 
+#[test]
+fn a_frame_from_outside_fno_is_not_spooled() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let saved = std::env::var_os("FNO_AGENT_SELF");
+    std::env::remove_var("FNO_AGENT_SELF");
+    let (_dir, home) = temp_home("foreign-frame");
+    let frame = json!({"harness": "claude", "payload": {"session_id": "sess-foreign"}});
+    assert!(is_foreign_frame(&frame, false, &home));
+    assert!(
+        !is_foreign_frame(&frame, true, &home),
+        "a launch record is fleet work"
+    );
+    let worker = json!({
+        "harness": "claude",
+        "agent_self": "w1",
+        "payload": {"session_id": "sess-foreign"},
+    });
+    assert!(
+        !is_foreign_frame(&worker, false, &home),
+        "a spawned worker keeps its spool"
+    );
+    crate::join_marker::write_marker(home.root(), "claude", "sess-foreign", "command").unwrap();
+    assert!(
+        !is_foreign_frame(&frame, false, &home),
+        "a joined session keeps its spool"
+    );
+    let no_id = json!({"harness": "codex"});
+    assert!(
+        !is_foreign_frame(&no_id, false, &home),
+        "an id-less frame is never dropped"
+    );
+    if let Some(v) = saved {
+        std::env::set_var("FNO_AGENT_SELF", v);
+    }
+}
+
 fn temp_home(tag: &str) -> (tempfile::TempDir, AgentsHome) {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = AgentsHome::at(dir.path().join(tag));
@@ -411,6 +449,7 @@ fn a_launch_record_child_adopts_with_parent_node_and_birth() {
                 node: explicit.map(str::to_string),
                 slot: None,
                 provider: lane.map(str::to_string),
+                model: None,
                 cwd: "/repo".into(),
             },
             node_basis: None,
@@ -422,6 +461,7 @@ fn a_launch_record_child_adopts_with_parent_node_and_birth() {
             launch_short_id: None,
             child_session: Some("3228ccad-c078-4f2e-9a51-6d1f0a2b3c4d".into()),
             claimed_at_ms: Some(2_000),
+            no_merge: false,
         };
         let params = json!({
             "harness": "claude",

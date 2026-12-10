@@ -192,7 +192,7 @@ fn teamed_row_routes_a_real_drain_read_and_the_drain_answers() {
     home.seed_registry(&[row_json_teamed("opencode", "ses_lead", cwd)]);
     // A lead manifest with a scope: the board reads in-process, then the
     // drain read shells to the scripted binary. created_at is NOW: a stale
-    // stamp puts the team past its 96h default span and the term gate
+    // stamp puts the team past its 72h default span and the term gate
     // blocks before the drain read ever runs. FNO_HOME carries a seeded
     // graph store and FNO_CONFIG a workspace config: the scope read demands
     // an epic entry and a work.workspaces mapping, and neither may lean on

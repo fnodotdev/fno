@@ -655,6 +655,12 @@ pub(crate) fn process(harness: &str, event: &str, payload: &serde_json::Value) {
     if ev.session_id.is_empty() {
         return;
     }
+    // A session nobody pointed at fno has no row to report to: skip the RPC
+    // and the transition record it would leave in the runtime dir.
+    let home = crate::paths::AgentsHome::from_env();
+    if !crate::native_adopt::is_fno_session(home.root(), &ev.harness, &ev.session_id) {
+        return;
+    }
     if !should_report(&ev.session_id, &decision) {
         return;
     }

@@ -26,6 +26,7 @@
 //! so the badge degrades to liveness rather than pinning a stale state; a
 //! dead daemon's last verdict ages out via the reader-side TTL.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeMap;
 use std::process::Command;
 
@@ -249,7 +250,7 @@ pub(crate) fn mux_pane_ls(bin: &std::ffi::OsStr, session: Option<&str>) -> Optio
         cmd.arg("--server").arg(session);
     }
     cmd.arg("--json");
-    let out = cmd.output().ok()?;
+    let out = cmd.output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -285,7 +286,7 @@ pub(crate) fn mux_pane_read(
         cmd.arg("--server").arg(session);
     }
     cmd.arg("--json");
-    let out = cmd.output().ok()?;
+    let out = cmd.output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }

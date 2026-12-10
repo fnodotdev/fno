@@ -336,7 +336,7 @@ pub enum AppOp {
     /// config.review.human = ui. Works with the app closed.
     Approve(AppApproveArgs),
     /// `mux app shot --out <path> [--theme dark|light] [--mode <view>]
-    /// [--find bar|chords] [--ask rows|overflow] [--notice]`: render one offscreen
+    /// [--find bar|chords] [--ask rows|overflow] [--notice] [--bin <path>]`: render one offscreen
     /// demo frame and write a
     /// png; never opens a window on any display
     Shot(AppShotArgs),
@@ -474,6 +474,11 @@ pub struct AppShotArgs {
     /// posted mouse event before the capture
     #[arg(long, value_name = "X,Y")]
     pub tap: Option<String>,
+    /// Type this into the world's terminal pane at full width, wait for
+    /// its output to go quiet, then capture (`\n` is Enter). Pair with
+    /// `--mode terminal`
+    #[arg(long, value_name = "SCRIPT")]
+    pub keys: Option<String>,
     /// Seed an open ask-the-user question in the chat: `rows` is the short
     /// options frame, `overflow` makes the first option wrap
     #[arg(long, value_parser = ["rows", "overflow"])]
@@ -487,6 +492,10 @@ pub struct AppShotArgs {
     /// the in-tab rename field, or the scrolled-back pill
     #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled"])]
     pub ui: Option<String>,
+    /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
+    /// front door's sibling, then PATH)
+    #[arg(long, value_name = "PATH")]
+    pub bin: Option<String>,
 }
 
 /// `mux thread`'s operation set: `reseat` is the one declared operation;
@@ -963,7 +972,7 @@ pub fn pane_group_help() -> String {
 /// `render_path_help(["mux", "thread"])` reads it.
 pub fn thread_group_help() -> String {
     "\
-The addressing door onto a live thread row. An explicit placement flag creates a portal from any command, human or agent: `--portal new`, or `--portal N` when N is not open, and a `--split DIR` halves the caller's own pane unless `--from portal N|worker|current` names another cell. No flag tunes: the reach focuses the row's open portal, and with none open the door's own portal 0 opens for it. A default never creates: a bare `fno agent spawn` is a paneless thread. The key matches one live row exactly, not by the prefix or substring tiers `fno mux view` uses; zero matches, or several rows answering the same key, refuse and spawn no worker.
+The addressing door onto a live thread row. An explicit placement flag creates a portal from any command, human or agent: `--portal new`, or `--portal N` when N is not open. A `--split DIR` with an open `--portal N` halves N and opens a new portal, so N keeps showing. A `--from` or `--tab` that names another place is then refused. Any other split halves the caller's own pane unless `--from portal N|worker|current` names another cell or `--tab` names a tab, whose focused pane it halves. No flag tunes: the reach focuses the row's open portal, and with none open the door's own portal 0 opens for it. A default never creates: a bare `fno agent spawn` is a paneless thread. The key matches one live row exactly, not by the prefix or substring tiers `fno mux view` uses; zero matches, or several rows answering the same key, refuse and spawn no worker.
 
   fno mux thread w2
   fno mux thread w2 --portal new --split right --from portal 0
@@ -1820,6 +1829,15 @@ pub struct ThreadArgs {
     /// The named cell a split halves: `portal N`, a worker name, or `current`
     #[arg(long)]
     pub from: Option<String>,
+    /// Answer whether the placement would land, and change nothing
+    #[arg(long, hide = true)]
+    pub check: bool,
+    /// The folder the thread runs in, for a thread with no row here
+    #[arg(long, hide = true, value_name = "PATH")]
+    pub cwd: Option<String>,
+    /// The session that spawns the thread
+    #[arg(long, hide = true, value_name = "ID")]
+    pub parent: Option<String>,
     /// The agent name or attach id
     pub name: Option<String>,
 }

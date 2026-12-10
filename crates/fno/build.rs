@@ -97,6 +97,8 @@ fn git_crates_rev() -> Option<String> {
 }
 
 /// Run a command, returning trimmed stdout on a zero exit, else `None`.
+// Unbounded on purpose: a build script cannot reach the runtime timeout helpers, and this only runs local git.
+#[allow(clippy::disallowed_methods)]
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(cmd).args(args).output().ok()?;
     if !output.status.success() {

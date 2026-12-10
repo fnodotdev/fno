@@ -17,6 +17,15 @@
 #      both validators agree on the shape.
 #   4. CI parity test (crates/fno-agent/tests/event_validate_parity.rs) runs both validators
 #      against the corpus; both must give the same verdict on every record.
+#   5. Pick a `retention` class (see the `retention:` block near the end) or
+#      take the default; a `source` the type names must be in the envelope
+#      source enum.
+#   6. Regenerate the projections: `python3 scripts/regen-generated-copies.py`
+#      rewrites events_schema.json and its crates/fno twin from this file
+#      without a compile (`--check` compares instead); CI's generated-copies
+#      step fails on a stale projection. A type absent from this file is
+#      refused at append ("unknown event type"), and the refusal surfaces
+#      only as a row-lost line on stderr.
 #
 # Data keys are OPEN: data.required must be present, data.forbidden is
 #   refused, and an undeclared key validates for every type. Extra keys
@@ -4343,7 +4352,7 @@ event_types:
           description: "The stopped row's harness session id, when it had one."
         verb:
           type: string
-          description: "stop or rm."
+          description: "stop, rm, or session-zombie (the daemon released an orphaned or harness_error row's claims before the retire pass)."
         released:
           type: array
           description: "One {key, holder, path} per claim released."
@@ -4838,11 +4847,11 @@ event_types:
       properties:
         guard:
           type: string
-          description: "Guard name: graph-write-protect, worktree-write-protect, generated-write-guard, join-partition-write-guard, plan-location-guard, git-protection, or bg-process-guard."
+          description: "Guard name: graph-write-protect, worktree-write-protect, generated-write-guard, join-partition-write-guard, plan-location-guard, git-protection, bg-process-guard, or worktree-relocation-allow."
         decision:
           type: string
-          enum: [allow, block, nudge, override]
-          description: "One vocabulary across languages: a refusal is 'block' whether the guard's own output says block (bash) or deny (python permissionDecision). 'nudge' is an allow that carried a guard note. 'override' is a call that ran after its guard returned ask, so the person approved it."
+          enum: [allow, block, nudge, ask, override]
+          description: "One vocabulary across languages: a refusal is 'block' whether the guard's own output says block (bash) or deny (python permissionDecision). 'nudge' is an allow that carried a guard note. 'ask' is a call the guard handed to the person to approve. 'override' is a call that ran after its guard returned ask, so the person approved it."
         tool:
           type: string
           description: "Tool name from the payload; 'unknown' when the guard approved before parsing."
@@ -5101,6 +5110,69 @@ event_types:
           type: string
           description: "Optional. Session id that wrote the row, which may be a lead quoting the user."
     consumers: [operator, fno-agent needs]
+
+  - name: user_question
+    description: "A question the user posted on the board for an agent to answer (fno inbox outstanding route). The reverse of operator_question: it is never the user's to answer. Folded by question_id with user_question_routed and user_question_answered."
+    sources: [target, hook, subagent, daemon, test]
+    data:
+      required: [question_id, question]
+      properties:
+        question_id:
+          type: string
+          description: "The row id the routed and answered events share."
+        question:
+          type: string
+          description: "The question text."
+        node:
+          type: [string, "null"]
+          description: "The node the question names; the router reads its claim holder and scope lead."
+        asker:
+          type: string
+          description: "Who posted it."
+    consumers: [fno-agent route]
+
+  - name: user_question_routed
+    description: "The router's choice for a user_question and why: the live holder of the named node, else its scope lead, else unanswerable."
+    sources: [target, hook, subagent, daemon, test]
+    data:
+      required: [question_id, kind, reason]
+      properties:
+        question_id:
+          type: string
+          description: "The user_question this routes."
+        kind:
+          type: string
+          description: "node_holder, scope_lead or unanswerable."
+        answerer:
+          type: [string, "null"]
+          description: "The session asked; null when unanswerable."
+        reason:
+          type: string
+          description: "One line naming the fact the choice read."
+    consumers: [fno-agent route]
+
+  - name: user_question_answered
+    description: "The answer written back to a user_question row, with its citations (path:line or node ids). An unanswerable question is answered the same way, saying so, with no citations. Append-only; one answer per question."
+    sources: [target, hook, subagent, daemon, test]
+    data:
+      required: [question_id, answer]
+      properties:
+        question_id:
+          type: string
+          description: "The user_question this answers."
+        answer:
+          type: string
+          description: "The answer text; an unanswerable one starts with `unanswerable:`."
+        citations:
+          type: array
+          description: "path:line or node-id citations."
+        unanswerable:
+          type: boolean
+          description: "True when the answerer or the router could not answer."
+        answered_by:
+          type: [string, "null"]
+          description: "The answering session, or router."
+    consumers: [fno-agent route]
 
   - name: attention_answer
     retention: durable
@@ -5409,6 +5481,20 @@ event_types:
           type: string
           description: "Optional. The verb (or URL) that shows the durable state, e.g. `fno inbox outstanding`."
     consumers: [status_sinks, operator]
+
+  - name: operator_notice_failed
+    description: "A send on the operator-notice dispatch failed (the toast refused, the dispatch binary was missing, or the dispatch exited non-zero). The durable queue still holds the content; this row is the audit trail that one leg died, so a dead dispatch is a measurable event instead of an eprintln on a daemon nobody reads."
+    sources: [daemon]
+    data:
+      required: [title, error]
+      properties:
+        title:
+          type: string
+          description: "The headline the notice would have carried."
+        error:
+          type: string
+          description: "The refusal or exit-failure text from the failed send."
+    consumers: [operator]
 
   - name: decision_retracted
     retention: durable
@@ -5859,8 +5945,8 @@ event_types:
           description: "PR number the tag names, or null when the tag names no positive PR number (a local run carries no pr)."
         blocker:
           type: string
-          enum: [ci, review, merge_slot, merge_hold, outside_hold, local, unknown]
-          description: "The blocker being waited on, taken from the <watching> tag's reason: 'ci' (checks pending or a cancelled run awaiting its rerun), 'review' (a bot review outstanding), 'merge_slot' (waiting for a merge slot), 'merge_hold' (a recorded merge freeze), 'outside_hold' (an outside hold: an install-channel row freed by an external deploy), 'local' (a run on this machine: a test suite, a build, a review fork), or 'unknown' (any other reason; the idle verifies nothing)."
+          enum: [ci, review, merge_slot, merge_hold, outside_hold, local, quota, build, gh_read, unknown]
+          description: "The blocker being waited on, taken from the <watching> tag's reason, or set by the loop-check itself on a parked failed read: 'ci' (checks pending or a cancelled run awaiting its rerun), 'review' (a bot review outstanding), 'merge_slot' (waiting for a merge slot), 'merge_hold' (a recorded merge freeze), 'outside_hold' (an outside hold: an install-channel row freed by an external deploy), 'local' (a run on this machine: a test suite, a build, a review fork), or 'quota' (parked on a rate-limited GitHub read), 'gh_read' (parked on a failed GitHub read), 'build' (a build lease), or 'unknown' (any other reason; the idle verifies nothing)."
         task_id:
           type: [string, "null"]
           description: "Harness task identifier from the <watching> tag, or null when the tag does not name one. Missing ids remain visible and are never guessed."
@@ -6482,7 +6568,10 @@ event_types:
           description: "The headroom state of the window that triggered the cutover (exhausted, or low for a proactive dispatch.cutover_low_after_minutes cutover)."
         reason:
           type: string
-          description: "The route selector's reason for the cutover (e.g. exhausted-cutover, low-cutover)."
+          description: "The route selector's reason for the cutover (e.g. exhausted-cutover, low-cutover, lane-headroom-low)."
+        first_on_lane:
+          type: boolean
+          description: "On reason=lane-headroom-low, true when this reroute opened the condition for the lane and its reset window, false for a repeat inside the same window."
     consumers: [operator]
 
   - name: dispatch_claim_observed
@@ -9853,6 +9942,10 @@ limits:
   max_data_bytes: 65536
   data_size_encoding: compact-json-ascii-v1
 
+# Retention classes an entry's `retention:` may name: ephemeral, gate,
+# telemetry, durable (codegen/event_retention.rs rejects any other). An entry
+# with no `retention:` takes `default`. Registering a new event type is the
+# numbered list in the header, ending in scripts/regen-generated-copies.py.
 retention:
   default: durable
   minimum_ephemeral_ttl_hours: 672

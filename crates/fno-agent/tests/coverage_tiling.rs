@@ -13,6 +13,8 @@
 //! pass, and distinct attesters yield distinct verdicts. The live incident
 //! was a stale served row, not logic, and these tests keep it that way.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::loopcheck::{
     classify_coverage_tiled, compute_range_tiling, coverage_event_data_tiled,
     coverage_receipt_line, Coverage, CoverageProducer, CoverageVerdict, Freshness,

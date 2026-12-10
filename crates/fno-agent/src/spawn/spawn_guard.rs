@@ -1070,11 +1070,20 @@ pub fn resolve_provenance(
     if slug.is_none() || plan.is_none() || !crate::backlog::node_ref::has_node_id_prefix(&raw) {
         match read_node_rows(&raw) {
             Ok(rows) => {
-                let found = rows.iter().find(|r| {
-                    r.get("archived_at").filter(|v| !v.is_null()).is_none()
-                        && (r.get("id").and_then(Value::as_str) == Some(raw.as_str())
-                            || r.get("slug").and_then(Value::as_str) == Some(raw.as_str()))
-                });
+                let live = |r: &&Value| r.get("archived_at").filter(|v| !v.is_null()).is_none();
+                let found = rows
+                    .iter()
+                    .filter(live)
+                    .find(|r| {
+                        r.get("id").and_then(Value::as_str) == Some(raw.as_str())
+                            || r.get("slug").and_then(Value::as_str) == Some(raw.as_str())
+                    })
+                    .or_else(|| {
+                        let id = crate::numbers::resolve_node(&raw)?;
+                        rows.iter().filter(live).find(|r| {
+                            crate::backlog::row_facts::RowFacts::id_of(r) == Some(id.as_str())
+                        })
+                    });
                 if let Some(row) = found {
                     let field = |k: &str| {
                         row.get(k)
@@ -1084,6 +1093,9 @@ pub fn resolve_provenance(
                     };
                     if !field("id").is_empty() {
                         node = Some(field("id"));
+                        if field("id") != raw {
+                            eprintln!("node {raw} -> {}: {}", field("id"), field("title"));
+                        }
                     }
                     if slug.is_none() {
                         slug = Some(field("slug"));
@@ -1119,7 +1131,7 @@ fn read_node_rows_in(graph: &Path, node: &str) -> Result<Vec<Value>, String> {
                     ..Default::default()
                 },
                 fields: Some(
-                    ["id", "slug", "plan_path", "archived_at"]
+                    ["id", "slug", "title", "plan_path", "archived_at"]
                         .into_iter()
                         .map(str::to_string)
                         .collect(),

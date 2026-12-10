@@ -1,6 +1,5 @@
 state_dir=<FIXTURE>/state
 graph_json=<FIXTURE>/state/db/graph.json
-ledger_json=<FIXTURE>/state/db/history/ledger.json
 briefs_dir=<FIXTURE>/state/briefs
 postmortems_dir=<FIXTURE>/state/db/postmortems
 memory_dir=<FIXTURE>/state/memory

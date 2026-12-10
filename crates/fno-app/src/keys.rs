@@ -272,6 +272,29 @@ pub fn is_text(k: &Key) -> bool {
         && (k.key_char.is_some_and(|t| !t.is_empty()) || k.key == "space")
 }
 
+/// Option plus the key an alt mux prefix names, as the ESC-prefixed bytes a
+/// terminal client would send. Option on a text key composes a character
+/// before `encode` sees it, so the window asks this first; any other option
+/// chord keeps composing.
+pub fn alt_prefix_bytes(k: &Key, prefix: u8, prefix_alt: bool) -> Option<Vec<u8>> {
+    if !prefix_alt || !k.alt || k.cmd || k.ctrl {
+        return None;
+    }
+    let byte = match (k.key, k.key.as_bytes()) {
+        ("space", _) => b' ',
+        (_, [b]) => *b,
+        _ => return None,
+    };
+    // A terminal sends ESC then the shifted letter, so shift names the
+    // capital; the prefix byte must be that capital to match.
+    let byte = if k.shift {
+        byte.to_ascii_uppercase()
+    } else {
+        byte
+    };
+    (byte == prefix).then(|| vec![0x1b, byte])
+}
+
 fn named(k: &Key, modes: Modes) -> Option<Vec<u8>> {
     match k.key {
         "enter" => Some(b"\r".to_vec()),
@@ -526,6 +549,34 @@ mod tests {
         };
         assert!(is_text(&option_bang));
         assert!(!is_text(&ctrl_c) && !is_text(&key("up")));
+        // An alt prefix claims option+its key before the text route; the
+        // withhold arm: another option key, or a non-alt prefix, stays text.
+        let alt = |name| Key {
+            key: name,
+            key_char: Some("∫"),
+            alt: true,
+            ..Key::default()
+        };
+        assert_eq!(
+            alt_prefix_bytes(&alt("space"), b' ', true),
+            Some(vec![0x1b, b' '])
+        );
+        assert_eq!(
+            alt_prefix_bytes(&alt("b"), b'b', true),
+            Some(vec![0x1b, b'b'])
+        );
+        assert_eq!(alt_prefix_bytes(&alt("x"), b'b', true), None);
+        assert_eq!(alt_prefix_bytes(&alt("b"), 0x02, false), None);
+        assert_eq!(alt_prefix_bytes(&key("b"), b'b', true), None);
+        let shifted = Key {
+            shift: true,
+            ..alt("b")
+        };
+        assert_eq!(alt_prefix_bytes(&shifted, b'b', true), None);
+        assert_eq!(
+            alt_prefix_bytes(&shifted, b'B', true),
+            Some(vec![0x1b, b'B'])
+        );
         let alt_back = Key {
             key: "backspace",
             alt: true,

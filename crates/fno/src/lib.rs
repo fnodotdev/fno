@@ -13,6 +13,7 @@ pub mod app_control;
 #[cfg(feature = "app")]
 pub mod bus_read;
 pub mod chokepoint;
+pub mod claude_otel_env;
 #[cfg(feature = "app")]
 pub mod cli_args;
 pub mod debug_log;
@@ -47,6 +48,11 @@ pub mod notify_dispatch;
 pub mod pid;
 #[cfg(feature = "app")]
 pub mod proc_table;
+/// The name fno-agent's vendored twins import the bounded-spawn helpers by.
+#[cfg(feature = "app")]
+pub(crate) mod bounded_cmd {
+    pub use crate::process_admission::{OutputBounded, LOCAL_SECS};
+}
 pub mod product_boundary;
 pub mod provider_key;
 #[cfg(feature = "app")]
@@ -146,18 +152,18 @@ pub use sessions::{session_move, transcript_transfer};
 #[cfg(feature = "app")]
 pub use setup::{
     cli_hooks, gh_proxy, must_enable, setup_attention_remote, setup_autowire, setup_cmds,
-    setup_daemon_agent, setup_detect, setup_messaging, setup_profile, setup_run, setup_services,
-    state_layout, wizard, wizard_term,
+    setup_daemon_agent, setup_detect, setup_local_inference, setup_messaging, setup_profile,
+    setup_run, setup_services, state_layout, wizard, wizard_term,
 };
 #[cfg(feature = "app")]
 pub use ui::{
     agents_view, backlog_graph, backlog_view, chrome, client, clipboard, connections_view,
     context_used, cursor, decisions_overlay, decisions_table, digest_overlay, dispatch_launch,
-    feed_overlay, keybindings_file, keys, lane_colors_panel, link, messages_model, modal_select,
-    mouse, mux_rows, needs_overlay, notify, open_router, org_model, org_overlay, org_titles,
-    pane_border, popup, provider_picker, ratatui_blit, registry_label, sideline_color, splash,
-    team_census, templates, text_style, theme, theme_import, transcript_tail, tree, ui_usage,
-    view_store, wordmark,
+    feed_overlay, fno_link, keybindings_file, keys, lane_colors_panel, link, messages_model,
+    modal_select, mouse, mux_rows, needs_overlay, notify, open_router, org_model, org_overlay,
+    org_titles, pane_border, popup, provider_picker, ratatui_blit, registry_label, sideline_color,
+    splash, team_census, templates, text_style, theme, theme_import, transcript_tail, tree,
+    ui_usage, view_store, wordmark,
 };
 #[cfg(feature = "app")]
 pub(crate) use ui::{band_remap, lattice, plugins_feed, thread_viewer};
