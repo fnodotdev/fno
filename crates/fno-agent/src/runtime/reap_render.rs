@@ -24,6 +24,7 @@ pub fn render_state_files_reap(summary: &StateFilesReapSummary, json_out: bool) 
                     "agent_locks": summary.agent_locks,
                     "announce_cursor_locks": summary.announce_cursor_locks,
                     "rules_seen_locks": summary.rules_seen_locks,
+                    "eval_projects": summary.eval_projects,
                     "pr_status_cache": summary.pr_status_cache,
                     "claim_tmp": summary.claim_tmp,
                 },
@@ -62,6 +63,7 @@ pub fn render_state_files_reap(summary: &StateFilesReapSummary, json_out: bool) 
         ("agent_locks", &summary.agent_locks),
         ("announce_cursor_locks", &summary.announce_cursor_locks),
         ("rules_seen_locks", &summary.rules_seen_locks),
+        ("eval_projects", &summary.eval_projects),
         ("pr_status_cache", &summary.pr_status_cache),
         ("claim_tmp", &summary.claim_tmp),
     ] {

@@ -78,6 +78,20 @@ fn age_file(path: &std::path::Path, days: u64) {
         .unwrap();
 }
 
+/// The dir twin of [`age_file`]: a dir cannot open for writing, but its
+/// owner may backdate it through a read handle.
+fn age_dir(path: &std::path::Path, days: u64) {
+    let modified = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(days * 86_400))
+        .unwrap();
+    std::fs::File::options()
+        .read(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn expire_stale_state_keeps_and_names_entries_whose_age_cannot_be_read() {
@@ -218,6 +232,51 @@ fn expire_stale_cursor_locks_reach_aged_per_file_locks_and_both_dir_lock_ages() 
         .any(|entry| entry.path.ends_with("rules-seen/live.json.lock")
             && entry.reason.contains("held")));
     held_file.unlock().unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// The eval-projects family sweeps both sandbox roots the pin's resolver can
+/// answer: the legacy `<state>/evals/claude-config/projects` while it exists,
+/// plus the layout table's `evals` row. Aged transcript dirs go; a fresh dir
+/// stays in its window, and a bare file at the root is not this family's.
+#[test]
+fn expire_stale_eval_project_dirs_across_legacy_and_layout_roots() {
+    let (base, home) = stale_state_home("eval-projects");
+    let legacy = base.join("evals/claude-config/projects");
+    let layout = crate::state_layout::place_dir(&base, "evals")
+        .unwrap()
+        .join("claude-config/projects");
+    for dir in [&legacy, &layout] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let aged = legacy.join("old-cwd");
+    let fresh = layout.join("fresh-cwd");
+    std::fs::create_dir_all(&aged).unwrap();
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(aged.join("session.jsonl"), b"{}").unwrap();
+    age_dir(&aged, 8);
+    let stray = legacy.join("stray.json");
+    std::fs::write(&stray, b"not a transcript dir").unwrap();
+    age_file(&stray, 8);
+
+    let summary = reap_state_files(
+        &home,
+        crate::agents_config::StateReapConfig::default(),
+        true,
+    );
+
+    assert!(!aged.exists());
+    assert!(fresh.exists(), "a fresh transcript dir stays");
+    assert!(
+        stray.exists(),
+        "a bare file at the root is not this family's to touch"
+    );
+    assert!(summary
+        .eval_projects
+        .deleted_entries
+        .iter()
+        .any(|entry| entry.path == "evals/claude-config/projects/old-cwd"));
+    assert_eq!(summary.eval_projects.scanned, 2);
     std::fs::remove_dir_all(&base).ok();
 }
 
