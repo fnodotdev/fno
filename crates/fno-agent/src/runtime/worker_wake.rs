@@ -187,6 +187,9 @@ fn run_pass_with(
         &home.events_jsonl(),
         &crate::event_store::EventQuery::of_types(&[EVENT, "termination"]),
     )?;
+    let rulings = crate::decision_index::default_store_live()
+        .map(|index| index.rows)
+        .unwrap_or_default();
     let mut acted = 0;
     let mut seen = HashSet::new();
     for row in rows {
@@ -249,6 +252,15 @@ fn run_pass_with(
         let Some(node) = node_row["id"].as_str() else {
             continue;
         };
+        if let Some(reason) = crate::gc::paused_reason(
+            node,
+            crate::graph_get::entry_status(node_row),
+            node_row["project"].as_str(),
+            &rulings,
+        ) {
+            report_skip(dry_run, row, &format!("paused: {reason}"));
+            continue;
+        }
         // The notice lead comes from the recorded spawn edges only; the node
         // filer (source_session_id) is not a lead. Measured 2026-10-30: the
         // old filer fallback routed four amber-vale recovery notices to the
@@ -465,6 +477,7 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
                     "status",
                     "sessions",
                     "pr_number",
+                    "project",
                     "spawned_by_session",
                 ]
                 .map(str::to_string)

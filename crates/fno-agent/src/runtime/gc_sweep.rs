@@ -386,6 +386,9 @@ pub struct GraphRead {
     /// its key set is the id set the name and transcript routes resolve
     /// against, so no second id read exists.
     pub statuses: HashMap<String, String>,
+    /// Node id -> `project`, for the project-pause rule in
+    /// [`crate::gc::paused_reason`].
+    pub projects: HashMap<String, String>,
     /// Node id -> (merge_status, additional_prs total, additional_prs still
     /// open under the three settle rules in [`crate::additional_prs`]). The
     /// confirm step reads positive PR-state evidence from it; a missing
@@ -601,6 +604,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut closed_planning: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut plan_written: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut statuses: HashMap<String, String> = HashMap::new();
+    let mut projects: HashMap<String, String> = HashMap::new();
     let mut plan_paths: HashMap<String, String> = HashMap::new();
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
@@ -621,6 +625,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
             if !plan.is_empty() {
                 plan_paths.insert(node_id.to_string(), plan.to_string());
             }
+        }
+        if let Some(project) = entry.get("project").and_then(Value::as_str) {
+            projects.insert(node_id.to_string(), project.to_string());
         }
         merged_ref_counts.insert(
             node_id.to_string(),
@@ -734,6 +741,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         closed_planning,
         plan_written,
         statuses,
+        projects,
         pr_state,
         pr_number,
         plan_paths,
@@ -741,6 +749,34 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         do_nodes,
         pr_reads: HashMap::new(),
     })
+}
+
+/// Lowercased session ids a stop request stood down inside the evidence
+/// window, with no newer activity row from the session since: every
+/// `agent_stopped` row comes from the stop RPC, a deliberate stop by a lead
+/// or a person, and a later `loop_check` means someone resumed it. An
+/// unreadable journal stops nothing.
+pub(crate) fn lead_stopped_sessions(home: &AgentsHome) -> std::collections::HashSet<String> {
+    let evidence = crate::watch_expiry::read_evidence(home, crate::watch_expiry::millis_now())
+        .unwrap_or_default();
+    let mut newest: HashMap<String, ((i64, i64), bool)> = HashMap::new();
+    for e in evidence {
+        let Some(sid) = e.session_id else {
+            continue;
+        };
+        let key = (e.ts_ms, e.seq);
+        let slot = newest
+            .entry(sid.to_ascii_lowercase())
+            .or_insert((key, false));
+        if key >= slot.0 {
+            *slot = (key, e.kind == "agent_stopped");
+        }
+    }
+    newest
+        .into_iter()
+        .filter(|(_, (_, stopped))| *stopped)
+        .map(|(sid, _)| sid)
+        .collect()
 }
 
 /// The open-PR guard's narrow read: the session-to-node join plus the
@@ -1948,6 +1984,12 @@ pub(crate) fn run_with_release(
     // One evals-history read per pass: the terminal set joins the roster once,
     // so N eval rows cost one file read, not N.
     let finished_evals = crate::eval_reap::finished_eval_workers();
+    // One read each per pass: the live rulings the pause rule reads, and the
+    // sessions a lead stopped on purpose. An unreadable store pauses nothing.
+    let rulings = crate::decision_index::default_store_live()
+        .map(|index| index.rows)
+        .unwrap_or_default();
+    let stopped = lead_stopped_sessions(home);
     for e in &registry.entries {
         if e.role_level.is_some() {
             staged.push(None);
@@ -2134,11 +2176,27 @@ pub(crate) fn run_with_release(
                 }),
             _ => false,
         };
+        let paused = match &verdict.work {
+            WorkState::Open { node, status } => crate::gc::paused_reason(
+                node,
+                status,
+                graph.projects.get(node).map(String::as_str),
+                &rulings,
+            ),
+            _ => None,
+        }
+        .or_else(|| {
+            stopped
+                .contains(&sid.to_ascii_lowercase())
+                .then(|| "stopped by its lead".to_string())
+        });
         // K3 asks the PR, not the record: once the row is quiet past the
         // grace GitHub settles whether the PR still needs its driver. Only a
         // merged or closed answer releases; an unread PR state keeps, because
-        // the recorded PR is the positive fact.
+        // the recorded PR is the positive fact. Paused work has no driver to
+        // keep, so it asks nothing.
         let (open_pr, pr_settled) = match &verdict.work {
+            _ if paused.is_some() => (None, false),
             WorkState::Open { node, .. } => {
                 let quiet_past_grace = matches!(age, Some(a) if a > grace_secs);
                 match open_pr_verdict(
@@ -2187,6 +2245,7 @@ pub(crate) fn run_with_release(
                 .cloned(),
             open_pr,
             peer_drives_pr,
+            paused: paused.clone(),
             eval_finished: crate::eval_reap::is_finished_eval_row(
                 &e.name,
                 Some(sid),
@@ -2755,9 +2814,9 @@ pub(crate) fn run_with_release(
                 released,
                 idle_hour_past,
                 via_release: release_note.is_some(),
-                // A driving peer owns the PR, so the guard yields as it does
-                // to a settled PR.
-                pr_settled_live: pr_settled || peer_drives_pr,
+                // A driving peer owns the PR, and paused work has no driver
+                // to wait on, so the guard yields as it does to a settled PR.
+                pr_settled_live: pr_settled || peer_drives_pr || paused.is_some(),
             },
         );
     }

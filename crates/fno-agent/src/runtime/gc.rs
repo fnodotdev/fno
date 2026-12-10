@@ -84,6 +84,10 @@ pub struct GcRow {
     /// A live newer peer drives the same PR, so this row's open-PR keep does
     /// not apply.
     pub peer_drives_pr: bool,
+    /// [`paused_reason`] for the node the row works, or a lead's stop of the
+    /// session: the work is not done but nothing is left the row can do, so
+    /// the open-PR keep lifts and the done-node window applies.
+    pub paused: Option<String>,
     /// The row is an eval worker whose attempt the evals history reads
     /// terminal (`graded` or `unavailable`): finished work by definition.
     pub eval_finished: bool,
@@ -111,6 +115,44 @@ pub const PLANNING_IDLE_RETIRE_SECS: i64 = 1200;
 /// Node statuses that are NOT active work. A parked or never-started node is
 /// not evidence that a session is alive.
 pub const INACTIVE_NODE_STATUSES: [&str; 2] = ["deferred", "idea"];
+
+/// Why a node that is not done still gives its session no work it can do:
+/// the node is deferred or superseded, its newest live ruling parks it, or the
+/// newest live ruling on its project pauses the project (D3862). The one
+/// rule the reaper and every wake arm read, so a row a ruling stood down is
+/// neither kept for its PR nor woken to drive it. `None`: the work is live.
+pub fn paused_reason(
+    node: &str,
+    status: &str,
+    project: Option<&str>,
+    rulings: &[serde_json::Value],
+) -> Option<String> {
+    // An `idea` node stays live: a planner works one before it moves on.
+    if matches!(status, "deferred" | "superseded") {
+        return Some(format!("node {node} {status}"));
+    }
+    if let Some((id, _)) = crate::codex_watch::quiet::parked_by_newest_ruling_text(rulings, node) {
+        return Some(format!("node {node} parked by {id}"));
+    }
+    let project = project.filter(|p| !p.is_empty())?;
+    project_pause_ruling(rulings, project).map(|id| format!("project {project} paused by {id}"))
+}
+
+/// The newest live ruling whose subject is `project`, taken when it pauses:
+/// its text opens with "park" or "pause", or says the work "is paused". A
+/// newer ruling on the project (a restart) lifts it by being newest.
+fn project_pause_ruling<'a>(rulings: &'a [serde_json::Value], project: &str) -> Option<&'a str> {
+    fn field<'v>(r: &'v serde_json::Value, k: &str) -> &'v str {
+        r.get(k).and_then(serde_json::Value::as_str).unwrap_or("")
+    }
+    let newest = rulings
+        .iter()
+        .filter(|r| field(r, "subject") == project)
+        .max_by_key(|r| (field(r, "ts"), field(r, "decision_id")))?;
+    let text = field(newest, "decision").trim().to_lowercase();
+    (text.starts_with("park") || text.starts_with("pause") || text.contains(" is paused"))
+        .then(|| field(newest, "decision_id"))
+}
 
 /// The 2026-10-21 origin ruling (d-e3defbb7): an fno-started row retires
 /// after one idle hour.
@@ -198,7 +240,7 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
         return (GcAction::Keep, Some(KeepReason::LiveClaim { detail }));
     }
     if let Some((node, pr)) = &row.open_pr {
-        if !row.peer_drives_pr {
+        if !row.peer_drives_pr && row.paused.is_none() {
             let (node, pr) = (node.clone(), *pr);
             return (GcAction::Keep, Some(KeepReason::OpenPr { node, pr }));
         }
@@ -231,7 +273,7 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
 /// A row whose every node is done waits at most 30 minutes (law d-b01ffede).
 pub fn idle_window(row: &GcRow, grace_secs: i64) -> i64 {
     let window = origin_idle_window(row, grace_secs);
-    if matches!(row.work, WorkState::AllDone { .. }) {
+    if matches!(row.work, WorkState::AllDone { .. }) || row.paused.is_some() {
         window.min(DONE_NODE_IDLE_RETIRE_SECS)
     } else {
         window
@@ -2093,6 +2135,7 @@ mod tests {
             live_claim: None,
             open_pr: None,
             peer_drives_pr: false,
+            paused: None,
             eval_finished: false,
             exited_age_s: None,
         }
@@ -2179,6 +2222,63 @@ mod tests {
             gc_decide(&unclocked, GRACE),
             (GcAction::Keep, Some(KeepReason::NoClock))
         );
+    }
+
+    /// The 2026-12-09 heritage shape: a lead-stopped worker on a deferred
+    /// node of a paused project, still holding an open PR. Paused work lifts
+    /// the open-PR keep and takes the done-node window; a restart ruling on
+    /// the project lifts the pause.
+    #[test]
+    fn paused_work_lifts_the_open_pr_keep_and_takes_the_done_window() {
+        let ruling = |id: &str, ts: &str, text: &str| serde_json::json!({"subject": "etl", "decision_id": id, "ts": ts, "decision": text});
+        let pause = ruling(
+            "D3862",
+            "2026-12-09T22:24:25Z",
+            "ReadyRule (etl) work is paused: no dispatch, no resume, no PR nudges",
+        );
+        assert_eq!(
+            paused_reason("n-held", "in_progress", Some("etl"), &[pause.clone()]).as_deref(),
+            Some("project etl paused by D3862")
+        );
+        assert_eq!(
+            paused_reason("n-held", "deferred", None, &[]).as_deref(),
+            Some("node n-held deferred")
+        );
+        let restart = ruling("D9999", "2026-12-12T00:00:00Z", "etl work restarts");
+        assert_eq!(
+            paused_reason("n-held", "in_progress", Some("etl"), &[pause, restart]),
+            None
+        );
+        assert_eq!(
+            paused_reason("n-held", "in_progress", Some("fno"), &[]),
+            None
+        );
+
+        let paused = GcRow {
+            origin: None,
+            work: WorkState::Open {
+                node: "n-held".into(),
+                status: "deferred".into(),
+            },
+            open_pr: Some(("n-held".into(), 1071)),
+            paused: Some("node n-held deferred".into()),
+            transcript_age_s: Some(DONE_NODE_IDLE_RETIRE_SECS + 1),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&paused, GRACE), (GcAction::Retire, None));
+        let fresh = GcRow {
+            transcript_age_s: Some(DONE_NODE_IDLE_RETIRE_SECS),
+            ..paused.clone()
+        };
+        assert_eq!(gc_decide(&fresh, GRACE).0, GcAction::Keep);
+        let live = GcRow {
+            paused: None,
+            ..paused
+        };
+        assert!(matches!(
+            gc_decide(&live, GRACE).1,
+            Some(KeepReason::OpenPr { .. })
+        ));
     }
 
     #[test]
