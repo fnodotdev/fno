@@ -425,6 +425,7 @@
       "max_fleet_cpu_share": 0.5,
       "worker_qos": "utility",
       "footprint_sustained_cpu_cores": null,
+      "footprint_vault_root": null,
       "reserve_apps": [
        "OBS=stream",
        "Final Cut Pro",
