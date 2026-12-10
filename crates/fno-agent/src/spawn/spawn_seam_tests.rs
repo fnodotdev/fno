@@ -448,12 +448,20 @@ fn the_staged_settings_carries_the_sandbox_cleanup_window() {
         std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
     }
     let staged = stage_evals_claude_config().expect("staged sandbox");
-    let value: serde_json::Value = serde_json::from_slice(
+    // Typed read: the staged keys must parse as the real types, not just
+    // compare equal as JSON values.
+    #[derive(serde::Deserialize)]
+    struct StagedSettings {
+        model: String,
+        #[serde(rename = "cleanupPeriodDays")]
+        cleanup_period_days: u32,
+    }
+    let staged_settings: StagedSettings = serde_json::from_slice(
         &std::fs::read(staged.join("settings.json")).expect("staged settings"),
     )
     .expect("staged settings parse");
-    assert_eq!(value["cleanupPeriodDays"], 30);
-    assert_eq!(value["model"], "opus");
+    assert_eq!(staged_settings.cleanup_period_days, 30);
+    assert_eq!(staged_settings.model, "opus");
     match state_previous {
         Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
         None => unsafe { std::env::remove_var("FNO_STATE_DIR") },

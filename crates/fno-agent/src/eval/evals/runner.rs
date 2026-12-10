@@ -540,7 +540,7 @@ fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
 /// per trial and they pile up in its session list; the history row is the
 /// record. Best-effort: the cleanup never masks the run's verdict.
 fn forget_trial_transcript(workdir: &std::path::Path, is_claude: bool) {
-    let _ = std::fs::remove_dir_all(trial_transcript_dir(workdir, is_claude));
+    std::fs::remove_dir_all(trial_transcript_dir(workdir, is_claude)).ok();
 }
 
 /// The projects dir a trial's transcript lands in: the sandbox root for a

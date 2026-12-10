@@ -873,7 +873,7 @@ pub(crate) fn update_cursor(
 /// rename. The unlink is deliberate: unlinking after release opens the
 /// flock/unlink race where two writers hold different inodes.
 fn cursor_lock(dir: &Path) -> Option<std::fs::File> {
-    let _ = std::fs::create_dir_all(dir);
+    std::fs::create_dir_all(dir).ok();
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -888,7 +888,7 @@ fn cursor_lock(dir: &Path) -> Option<std::fs::File> {
                 // Refresh the mtime so the held lock sits inside the reap's
                 // retention window instead of cycling delete-and-recreate on
                 // a stale one (gc_sweep keeps in-window files).
-                let _ = file.set_modified(std::time::SystemTime::now());
+                file.set_modified(std::time::SystemTime::now()).ok();
                 return Some(file);
             }
             Err(std::fs::TryLockError::WouldBlock) => {
