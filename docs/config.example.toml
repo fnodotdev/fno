@@ -451,6 +451,8 @@ max_fleet_cpu_share = 0.5
 worker_qos = "utility"
 # Absolute override for the doctor footprint sustained-CPU threshold, in cores. Unset, the threshold derives from measured CPU capacity (a fraction per core) instead of an absolute constant that asked a 12-core machine's fleet to idle at 8%.
 # footprint_sustained_cpu_cores = <unset>   # optional; no default
+# Root the doctor footprint disk-write meter walks for churn. Unset, the meter reports the churn section as skipped unless --vault names a root on the command.
+# footprint_vault_root = <unset>   # optional; no default
 # Apps whose running presence arms a fleet reserve hold. `Name=stream` arms the stream preset (spawns and tests held); any other entry arms edit (tests held). Setting the list replaces the built-in four.
 reserve_apps = ["OBS=stream", "Final Cut Pro", "Premiere Pro", "DaVinci Resolve"]
 # While true, the daemon arms the reserve hold when a listed app runs and lifts it when the app exits.

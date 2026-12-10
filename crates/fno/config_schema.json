@@ -512,6 +512,18 @@
       "default": null,
       "title": "Footprint Sustained Cpu Cores"
      },
+     "footprint_vault_root": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Footprint Vault Root"
+     },
      "reserve_apps": {
       "items": {
        "type": "string"
@@ -7371,6 +7383,17 @@
    "question": "",
    "default_source": "default",
    "doc": "Absolute override for the doctor footprint sustained-CPU threshold, in cores. Unset, the threshold derives from measured CPU capacity (a fraction per core) instead of an absolute constant that asked a 12-core machine's fleet to idle at 8%.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.footprint_vault_root",
+   "label": "Footprint vault root",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "default",
+   "doc": "Root the doctor footprint disk-write meter walks for churn. Unset, the meter reports the churn section as skipped unless --vault names a root on the command.",
    "edit": "editor"
   },
   {
