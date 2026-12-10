@@ -601,6 +601,14 @@ pub fn evals_claude_config_dir() -> Option<PathBuf> {
     Some(evals.join("claude-config"))
 }
 
+/// The projects root a claude eval worker's transcripts land in: the
+/// sandbox's `projects/`. The worker's `CLAUDE_CONFIG_DIR` pin sends its
+/// state writes here, so this is the root every trial-transcript cleanup
+/// for a claude attempt must aim at. `None` when no sandbox resolves.
+pub fn evals_claude_projects_dir() -> Option<PathBuf> {
+    evals_claude_config_dir().map(|dir| dir.join("projects"))
+}
+
 /// Stage the sandbox so a pinned worker keeps its ambient context while its
 /// state writes land sandbox-side. State files (`.credentials.json` auth,
 /// `.claude.json` onboarding, `settings.json`) copy in fresh on every call,
