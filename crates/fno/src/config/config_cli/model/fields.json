@@ -1940,6 +1940,10 @@
      "default": {
       "pull_interval_secs": 15
      }
+    },
+    {
+     "name": "footprint_vault_root",
+     "default": null
     }
    ]
   },
