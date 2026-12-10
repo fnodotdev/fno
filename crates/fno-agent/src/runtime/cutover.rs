@@ -937,7 +937,7 @@ fn install_store(
     })();
     if result.is_err() {
         for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(with_suffix(&tmp, suffix));
+            std::fs::remove_file(with_suffix(&tmp, suffix)).unwrap_or_default();
         }
         for (old, aside) in moved.iter().rev() {
             let _ = std::fs::remove_file(old);

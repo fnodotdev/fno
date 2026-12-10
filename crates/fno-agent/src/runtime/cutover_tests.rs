@@ -61,7 +61,7 @@ fn save_under_one_home_restores_under_another_and_keeps_the_old_store() {
             format!("spaces/{a_slug}-code-x/events.db")
         ]
     );
-    assert_eq!(manifest.stores[0].tables["t"], 7);
+    assert_eq!(manifest.stores.first().unwrap().tables.get("t"), Some(&7));
 
     // The rsync: plain files arrive under the source slug. The target
     // already holds a store of its own.
@@ -113,7 +113,11 @@ fn save_under_one_home_restores_under_another_and_keeps_the_old_store() {
         )
         .unwrap();
     assert_eq!(hits, 3, "the fts index is rebuilt from the rewritten rows");
-    assert_eq!(table_counts(&restored).unwrap()["u"], 0, "no trigger fired");
+    assert_eq!(
+        table_counts(&restored).unwrap().get("u"),
+        Some(&0),
+        "no trigger fired"
+    );
     assert!(dst
         .join(format!("spaces/{b_slug}-code-x/claims/c.json"))
         .exists());
