@@ -470,6 +470,45 @@ impl Root {
             f32::from(metrics.font_size),
         );
         let (theme_cwd, palette, notice) = Self::theme_and_keys(light);
+        let mut root = Self::rooted(
+            session.clone(),
+            main,
+            pinned,
+            folds,
+            group_by,
+            metrics,
+            sent_size,
+            light,
+            palette,
+            notice,
+            font_want,
+            theme_cwd.clone(),
+            window,
+            cx,
+        );
+        Self::start(&mut root, &session, sent_size, prewarmed, window, cx);
+        root
+    }
+
+    /// The constructor's senses poured into Root's field list, one place
+    /// for the default row so new_with_link stays a call chain.
+    #[allow(clippy::too_many_arguments)]
+    fn rooted(
+        session: String,
+        main: MainView,
+        pinned: Option<SessionKey>,
+        folds: HashSet<String>,
+        group_by: GroupBy,
+        metrics: Metrics,
+        sent_size: (u16, u16),
+        light: bool,
+        palette: Palette,
+        notice: Option<String>,
+        font_want: (String, f32),
+        theme_cwd: PathBuf,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Root {
         let mut root = Root {
             main,
             link: None,
@@ -553,7 +592,6 @@ impl Root {
             // first read happens here.
             window_active: window.is_window_active(),
         };
-        Self::start(&mut root, &session, sent_size, prewarmed, window, cx);
         root
     }
 

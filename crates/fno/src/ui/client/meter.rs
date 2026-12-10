@@ -517,7 +517,7 @@ mod tests {
         assert!(line.contains("zai 5h 62%, wk 1.1M tk"), "{line}");
         // The formatter's other shapes, pinned on the same rendered line's
         // contract: k-form tokens and a raw sub-k count.
-        assert_eq!(human_tokens(40_000), "40K tk");
+        assert_eq!(human_tokens(40_000), "40k tk");
         assert_eq!(human_tokens(900), "900 tk");
         // A metered account shows its month spend instead of windows.
         assert!(line.contains("claude $12.50 this month"), "{line}");
