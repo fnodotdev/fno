@@ -648,6 +648,15 @@ pub fn stage_evals_claude_config() -> Option<PathBuf> {
         let Ok(bytes) = std::fs::read(&from) else {
             continue;
         };
+        // The ambient 99999 copied verbatim would disable claude's own
+        // project-dir expiry inside the sandbox. The sandbox stages its own
+        // short window; an unparseable source keeps the verbatim copy, the
+        // same degrade posture as every other stage step.
+        let bytes = if name == "settings.json" {
+            staged_settings_bytes(&bytes)
+        } else {
+            bytes
+        };
         let tmp = dir.join(format!("{name}.stage-{tag}"));
         if std::fs::write(&tmp, &bytes).is_ok() {
             std::fs::rename(&tmp, dir.join(name)).ok();
@@ -674,6 +683,29 @@ pub fn stage_evals_claude_config() -> Option<PathBuf> {
 
 /// The state files a pinned worker needs copied to run headless.
 const STAGED_STATE_FILES: [&str; 3] = [".credentials.json", ".claude.json", "settings.json"];
+
+/// The eval sandbox's own cleanup window, in days. The runner's 14-day
+/// kept-transcript window governs first on a failed attempt, so 30 outlasts
+/// it without pinning residue forever the way the ambient `99999` does.
+const EVALS_CLEANUP_PERIOD_DAYS: i64 = 30;
+
+/// `settings.json` bytes for the sandbox: the verbatim copy with
+/// `cleanupPeriodDays` set to [`EVALS_CLEANUP_PERIOD_DAYS`]. An unparseable
+/// source returns the bytes untouched, so a staged spawn never fails on a
+/// file claude tolerates as absent.
+fn staged_settings_bytes(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return bytes.to_vec();
+    };
+    obj.insert(
+        "cleanupPeriodDays".to_string(),
+        serde_json::json!(EVALS_CLEANUP_PERIOD_DAYS),
+    );
+    serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec())
+}
 
 /// How old a stage temp must read before a sweep calls it abandoned and not
 /// a write still settling (the same bound the Claude temp reaper holds).
