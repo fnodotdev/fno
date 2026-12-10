@@ -2001,7 +2001,13 @@ impl Root {
                     self.frame_count += 1;
                     newest.insert(id, frame);
                 }
-                Event::Layout(l) => {
+                Event::Layout(mut l) => {
+                    if self.shot {
+                        let pin = self.pinned.as_ref().or(self.chat.key.as_ref());
+                        if let Some(key) = pin {
+                            right_pane::demo_seat(&mut l.agents, &key.session_id);
+                        }
+                    }
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);

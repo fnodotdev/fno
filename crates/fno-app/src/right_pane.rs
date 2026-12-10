@@ -160,6 +160,32 @@ fn subject(root: &Root) -> Option<&AgentRow> {
     super::chat::focused_agent(&root.layout, root.main, chat)
 }
 
+/// The shot world's one row is its bare shell pane, which the server mints
+/// harness-less, so the panel would read "no agent in this pane". A shot
+/// seats the pinned demo session on it with fixed facts; the live app never
+/// calls this.
+pub(super) fn demo_seat(agents: &mut [AgentRow], session: &str) {
+    if agents
+        .iter()
+        .any(|a| a.harness_session_id.as_deref() == Some(session))
+    {
+        return;
+    }
+    let Some(row) = agents.first_mut() else {
+        return;
+    };
+    let base = row.cwd_base.clone().unwrap_or_else(|| "checkout".into());
+    row.harness = Some("claude".into());
+    row.harness_session_id = Some(session.to_string());
+    row.context_used_pct = Some(62);
+    row.context_tokens = Some((124_000, 200_000));
+    if row.pr.is_none() {
+        row.pr = Some(418);
+    }
+    row.subline = Some(format!("feat/session-panel · {base}"));
+    row.cwd_base = Some(base);
+}
+
 /// Totals and per-file counts from `git diff --numstat` output. A binary
 /// file's `-` counts read as zero.
 pub fn parse_numstat(text: &str) -> Diffstat {
