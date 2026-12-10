@@ -15,9 +15,12 @@
 //! manifest BEFORE it touches the target, moves each existing store aside
 //! (never deletes it), and installs the verified copies.
 //!
-//! State keys on absolute paths, so `restore` refuses a bundle whose state
-//! root or user differs from the target's. The rest of the state root is plain
-//! files; the receipt prints the one rsync line that carries them.
+//! State keys on absolute paths. A bundle saved under another home restores
+//! when its state root sits at the same place under each home: `restore`
+//! renames the path-slug entries under the root, installs each store at its
+//! remapped path, and rewrites source-home text in each store copy. Plain
+//! files keep their text, so the source home must resolve to the target home
+//! here (a symlink). The receipt prints the one rsync line that carries them.
 //!
 //! Reached as an argument of `fleet-incident` (law d-fe66560a allows no new
 //! client action): `fno agent incident cutover save|restore`.
@@ -26,6 +29,9 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +46,10 @@ const STORE_EXTS: [&str; 3] = ["db", "sqlite", "sqlite3"];
 /// Directories the store walk never enters: the rebuildable cargo cache
 /// (3 GB on the measured machine) and the bundles themselves.
 const SKIP_DIRS: [&str; 3] = ["cargo-build", "cache/cargo-build", "cutover"];
+/// The rename walk also skips the git checkouts: their names never key on a
+/// path, and they hold most of the root's files.
+const RENAME_SKIP_DIRS: [&str; 4] = ["cargo-build", "cache/cargo-build", "cutover", "worktrees"];
+const REMAP_FN: &str = "fno_cutover_remap";
 const DEFAULT_IDLE_SECS: u64 = 600;
 const IDLE_POLL: Duration = Duration::from_secs(2);
 const COPY_PAGES_PER_STEP: i32 = 256;
@@ -50,6 +60,9 @@ struct Manifest {
     version: u32,
     created_at: String,
     user: String,
+    /// `$HOME` at save. Absent in a bundle saved before the home remap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<String>,
     state_root: String,
     incident_generation: u64,
     stores: Vec<StoreEntry>,
@@ -206,7 +219,8 @@ async fn save(args: &[String]) -> i32 {
     }
 
     // 4. Snapshot.
-    let manifest = match snapshot(&root, &out, record.generation) {
+    let home_dir = std::env::var("HOME").unwrap_or_default();
+    let manifest = match snapshot(&root, &out, record.generation, Path::new(&home_dir)) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("cutover refused: {e}");
@@ -321,7 +335,7 @@ fn rel_string(rel: &Path) -> String {
 
 /// Copy every store under `root` into `out/stores/`, verify each copy against
 /// its source, and write the manifest. Any divergence refuses the whole save.
-fn snapshot(root: &Path, out: &Path, generation: u64) -> Result<Manifest, String> {
+fn snapshot(root: &Path, out: &Path, generation: u64, home: &Path) -> Result<Manifest, String> {
     let mut stores = Vec::new();
     for rel in discover_stores(root, out) {
         let dst = out.join("stores").join(&rel);
@@ -336,6 +350,7 @@ fn snapshot(root: &Path, out: &Path, generation: u64) -> Result<Manifest, String
         version: MANIFEST_VERSION,
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         user: std::env::var("USER").unwrap_or_default(),
+        home: Some(home.to_string_lossy().into_owned()),
         state_root: root.to_string_lossy().into_owned(),
         incident_generation: generation,
         stores,
@@ -396,16 +411,15 @@ fn print_save_receipt(root: &Path, out: &Path, manifest: &Manifest) {
             out.join("stores").join(&s.rel).display()
         );
     }
-    let user = &manifest.user;
     println!();
     println!("The source is read-only now: the incident stays armed and the daemon is down.");
     println!(
-        "On the target (same user {user:?}, same state root {}):",
-        root.display()
+        "On the target (state root at the same place under its home; another home remaps {}):",
+        manifest.home.as_deref().unwrap_or("?")
     );
     println!(
-        "  rsync -a --exclude '/cargo-build/' --exclude '/cache/cargo-build/' {root}/ <target>:{root}/",
-        root = root.display()
+        "  rsync -a --exclude '/cargo-build/' --exclude '/cache/cargo-build/' {}/ <target>:<target state root>/",
+        root.display()
     );
     println!("  fno agent incident cutover restore {}", out.display());
     println!("  fno agent restart");
@@ -425,14 +439,21 @@ fn restore(args: &[String]) -> i32 {
         eprintln!("cutover restore refused: a daemon is running here; stop it first (`fno agent restart` starts one after the restore)");
         return 1;
     }
-    match restore_stores(&root, bundle) {
-        Ok(rows) => {
+    let target_home = std::env::var("HOME").unwrap_or_default();
+    match restore_stores(&root, bundle, Path::new(&target_home)) {
+        Ok(done) => {
             println!(
                 "cutover: restored {} stores from {}",
-                rows.len(),
+                done.stores.len(),
                 bundle.display()
             );
-            for (rel, count) in &rows {
+            if let Some(remap) = &done.remap {
+                println!(
+                    "cutover: remapped {} -> {}: {} entries renamed under the root, {} store rows rewritten",
+                    remap.from, remap.to, done.renamed, done.rewritten
+                );
+            }
+            for (rel, count) in &done.stores {
                 println!("  {rel}: {count} rows verified");
             }
             println!("Next: `fno agent restart`, then `fno agent incident clear --reason 'cutover complete'`, then `fno mux workspace restore`.");
@@ -445,10 +466,136 @@ fn restore(args: &[String]) -> i32 {
     }
 }
 
-/// Verify the whole bundle, then install it under `root`. Returns
-/// `(rel, rows)` per installed store. Nothing on the target changes until
-/// every backup has passed.
-fn restore_stores(root: &Path, bundle: &Path) -> Result<Vec<(String, i64)>, String> {
+/// What a restore did: `(rel, rows)` per installed store at its target path,
+/// plus the home remap it applied, if any.
+#[derive(Debug)]
+struct Restored {
+    stores: Vec<(String, i64)>,
+    remap: Option<Remap>,
+    renamed: usize,
+    rewritten: usize,
+}
+
+/// The source home and the target home, as paths and as path slugs (the
+/// `/`-to-`-` form of `paths::space_slug`, which Claude's project dirs share
+/// for a plain user name).
+#[derive(Clone, Debug)]
+struct Remap {
+    from: String,
+    to: String,
+    from_slug: String,
+    to_slug: String,
+}
+
+impl Remap {
+    fn new(from: &str, to: &str) -> Remap {
+        let from = from.trim_end_matches('/').to_string();
+        let to = to.trim_end_matches('/').to_string();
+        Remap {
+            from_slug: crate::paths::space_slug(Path::new(&from)),
+            to_slug: crate::paths::space_slug(Path::new(&to)),
+            from,
+            to,
+        }
+    }
+
+    /// `s` with each source-home path and slug swapped for the target's.
+    /// A path matches only where the home ends (`/Users/a/x`, never
+    /// `/Users/ab` or `/Users/a-old`); a slug also matches before the `-`
+    /// that joins the next component. `None` when nothing matched.
+    fn text(&self, s: &str) -> Option<String> {
+        let path = replace_bounded(s, &self.from, &self.to, |c| {
+            c.is_alphanumeric() || matches!(c, '_' | '.' | '-')
+        });
+        let base = path.as_deref().unwrap_or(s);
+        let slug = replace_bounded(base, &self.from_slug, &self.to_slug, |c| {
+            c.is_alphanumeric() || matches!(c, '_' | '.')
+        });
+        slug.or(path)
+    }
+
+    /// A store's path under the root, each component remapped.
+    fn rel(&self, rel: &str) -> String {
+        rel.split('/')
+            .map(|c| self.text(c).unwrap_or_else(|| c.to_string()))
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+}
+
+/// Replace each `pat` in `s` whose next char does not `continue` the name.
+fn replace_bounded(s: &str, pat: &str, rep: &str, continues: fn(char) -> bool) -> Option<String> {
+    if pat.is_empty() || !s.contains(pat) {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    let mut changed = false;
+    while let Some(at) = rest.find(pat) {
+        let after = &rest[at + pat.len()..];
+        out.push_str(&rest[..at]);
+        if after.chars().next().is_some_and(continues) {
+            out.push_str(pat);
+        } else {
+            out.push_str(rep);
+            changed = true;
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// The remap a bundle needs on a target whose state root is `root` and whose
+/// home is `home`: `None` when the homes match. Refuses a layout the remap
+/// cannot carry, and a target where the source home does not resolve to this
+/// home: plain files under the root keep the source paths.
+fn plan_remap(manifest: &Manifest, root: &Path, home: &Path) -> Result<Option<Remap>, String> {
+    let here = root.to_string_lossy();
+    let saved_home = manifest.home.as_deref().filter(|h| !h.is_empty());
+    let Some(from) = saved_home.filter(|h| Path::new(h) != home) else {
+        if manifest.state_root != here {
+            let hint = if saved_home.is_none() {
+                "; the bundle records no home to remap from, so rerun save with this fno"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "state keys on absolute paths: the bundle's state root is {} and this machine's is {here}{hint}",
+                manifest.state_root
+            ));
+        }
+        return Ok(None);
+    };
+    let saved_root = Path::new(&manifest.state_root);
+    let same_place = saved_root == root
+        || matches!(
+            (saved_root.strip_prefix(from), root.strip_prefix(home)),
+            (Ok(a), Ok(b)) if a == b
+        );
+    if !same_place {
+        return Err(format!(
+            "state keys on absolute paths: the bundle's state root {} sits at another place under its home {from} than this machine's {here} under {}",
+            manifest.state_root,
+            home.display()
+        ));
+    }
+    let resolves = matches!(
+        (std::fs::canonicalize(from), std::fs::canonicalize(home)),
+        (Ok(a), Ok(b)) if a == b
+    );
+    if !resolves {
+        return Err(format!(
+            "plain files under the state root still name {from}, and it does not resolve to {home} here; link it first: sudo ln -s {home} {from}",
+            home = home.display()
+        ));
+    }
+    Ok(Some(Remap::new(from, &home.to_string_lossy())))
+}
+
+/// Verify the whole bundle, then install it under `root`. Nothing on the
+/// target changes until every backup has passed and the remap is planned.
+fn restore_stores(root: &Path, bundle: &Path, home: &Path) -> Result<Restored, String> {
     let body = std::fs::read_to_string(bundle.join(MANIFEST))
         .map_err(|e| format!("no readable {MANIFEST} in {}: {e}", bundle.display()))?;
     let manifest: Manifest = serde_json::from_str(&body).map_err(|e| format!("{MANIFEST}: {e}"))?;
@@ -458,20 +605,7 @@ fn restore_stores(root: &Path, bundle: &Path) -> Result<Vec<(String, i64)>, Stri
             manifest.version
         ));
     }
-    let here = root.to_string_lossy();
-    if manifest.state_root != here {
-        return Err(format!(
-            "state keys on absolute paths: the bundle's state root is {} and this machine's is {here}",
-            manifest.state_root
-        ));
-    }
-    let user = std::env::var("USER").unwrap_or_default();
-    if manifest.user != user {
-        return Err(format!(
-            "the bundle was saved by user {:?} and this is {user:?}",
-            manifest.user
-        ));
-    }
+    let remap = plan_remap(&manifest, root, home)?;
     for store in &manifest.stores {
         let rel = Path::new(&store.rel);
         if rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
@@ -494,30 +628,213 @@ fn restore_stores(root: &Path, bundle: &Path) -> Result<Vec<(String, i64)>, Stri
         }
     }
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string();
-    let mut installed: Vec<(String, i64)> = Vec::new();
+    let renamed = match &remap {
+        Some(r) => rename_slug_entries(root, r, &stamp)?,
+        None => 0,
+    };
+    let mut done = Restored {
+        stores: Vec::new(),
+        remap,
+        renamed,
+        rewritten: 0,
+    };
     for store in &manifest.stores {
-        install_store(root, bundle, store, &stamp).map_err(|e| {
-            let done: Vec<&str> = installed.iter().map(|(rel, _)| rel.as_str()).collect();
-            format!(
-                "{}: {e}. Installed before this: {}. Replaced stores stay beside them as *.pre-cutover-{stamp}",
-                store.rel,
-                if done.is_empty() { "none".to_string() } else { done.join(", ") }
-            )
-        })?;
-        installed.push((store.rel.clone(), store.rows()));
+        let rewritten = install_store(root, bundle, store, &stamp, done.remap.as_ref())
+            .map_err(|e| {
+                let installed: Vec<&str> =
+                    done.stores.iter().map(|(rel, _)| rel.as_str()).collect();
+                format!(
+                    "{}: {e}. Installed before this: {}. Replaced stores stay beside them as *.pre-cutover-{stamp}",
+                    store.rel,
+                    if installed.is_empty() { "none".to_string() } else { installed.join(", ") }
+                )
+            })?;
+        let rel = done
+            .remap
+            .as_ref()
+            .map_or_else(|| store.rel.clone(), |r| r.rel(&store.rel));
+        done.rewritten += rewritten;
+        done.stores.push((rel, store.rows()));
     }
-    Ok(installed)
+    Ok(done)
 }
 
-/// Move the old store aside, copy the verified backup in, and check it. A
-/// failure puts the old store back, so no store is ever left missing.
+/// Rename every entry under `root` whose name carries the source-home slug
+/// (`spaces/-Users-a-code-x` -> `spaces/-Users-b-code-x`): the target keys
+/// those entries on its own canonical paths. An entry already at the new
+/// name is moved aside as `<name>.pre-cutover-<stamp>`, never deleted. A
+/// symlink is renamed but never followed. Returns how many were renamed.
+fn rename_slug_entries(root: &Path, remap: &Remap, stamp: &str) -> Result<usize, String> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        remap: &Remap,
+        stamp: &str,
+        n: &mut usize,
+    ) -> Result<(), String> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Ok(());
+        };
+        let entries: Vec<_> = read.flatten().collect();
+        for entry in entries {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let mut path = entry.path();
+            if let Some(name) = remap.text(&entry.file_name().to_string_lossy()) {
+                let dest = dir.join(name);
+                if dest.symlink_metadata().is_ok() {
+                    let aside = with_suffix(&dest, &format!(".pre-cutover-{stamp}"));
+                    std::fs::rename(&dest, &aside)
+                        .map_err(|e| format!("cannot move {} aside: {e}", dest.display()))?;
+                }
+                std::fs::rename(&path, &dest)
+                    .map_err(|e| format!("cannot rename {}: {e}", path.display()))?;
+                *n += 1;
+                path = dest;
+            }
+            let skip = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .is_some_and(|relative| RENAME_SKIP_DIRS.contains(&relative));
+            if kind.is_dir() && !skip {
+                walk(root, &path, remap, stamp, n)?;
+            }
+        }
+        Ok(())
+    }
+    let mut n = 0;
+    walk(root, root, remap, stamp, &mut n)?;
+    Ok(n)
+}
+
+/// Rewrite source-home text in every ordinary table of an opened store copy.
+/// Triggers are off: this is a migration, not an app write, so no trigger
+/// may add a row. Virtual and shadow tables are skipped, and each
+/// external-content fts5 index is rebuilt from its rewritten content table.
+/// Returns how many rows changed.
+fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, String> {
+    let sql_err = |e: rusqlite::Error| e.to_string();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+        .map_err(sql_err)?;
+    let r = remap.clone();
+    conn.create_scalar_function(
+        REMAP_FN,
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |ctx| match ctx.get_raw(0) {
+            ValueRef::Text(bytes) => {
+                let s = std::str::from_utf8(bytes)
+                    .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
+                Ok(Value::Text(r.text(s).unwrap_or_else(|| s.to_string())))
+            }
+            other => Ok(Value::from(other)),
+        },
+    )
+    .map_err(sql_err)?;
+    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+    let tables = names(
+        &tx,
+        "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'",
+        &[],
+    )?;
+    let mut changed = 0;
+    for table in &tables {
+        let columns = names(
+            &tx,
+            "SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0",
+            &[table],
+        )?;
+        if columns.is_empty() {
+            continue;
+        }
+        // One statement per table, so a 2 GB store is scanned once. The
+        // function leaves a non-text value as it is.
+        let quoted: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+        let set = quoted
+            .iter()
+            .map(|c| format!("{c} = {REMAP_FN}({c})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let hit = quoted
+            .iter()
+            .map(|c| {
+                format!(
+                    "(typeof({c}) = 'text' AND (instr({c}, ?1) > 0 OR instr({c}, ?2) > 0) AND {REMAP_FN}({c}) <> {c})"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let t = quote_ident(table);
+        changed += tx
+            .execute(
+                &format!("UPDATE {t} SET {set} WHERE {hit}"),
+                [&remap.from, &remap.from_slug],
+            )
+            .map_err(|e| format!("rewrite {table}: {e}"))?;
+    }
+    if changed > 0 {
+        let fts = names(
+            &tx,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%fts5%' AND replace(replace(sql, ' ', ''), char(10), '') LIKE '%content=%' AND replace(replace(sql, ' ', ''), char(10), '') NOT LIKE '%content=''''%'",
+            &[],
+        )?;
+        for name in fts {
+            let t = quote_ident(&name);
+            tx.execute(&format!("INSERT INTO {t}({t}) VALUES('rebuild')"), [])
+                .map_err(|e| format!("rebuild {name}: {e}"))?;
+        }
+    }
+    tx.commit().map_err(sql_err)?;
+    Ok(changed)
+}
+
+/// The first column of every row `sql` returns.
+fn names(
+    conn: &Connection,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params, |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `counts` without the fts5 shadow tables: a rebuilt index holds the same
+/// rows in another number of segments.
+fn without_shadow(
+    conn: &Connection,
+    mut counts: BTreeMap<String, i64>,
+) -> Result<BTreeMap<String, i64>, String> {
+    for name in names(
+        conn,
+        "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow'",
+        &[],
+    )? {
+        counts.remove(&name);
+    }
+    Ok(counts)
+}
+
+/// Move the old store aside, copy the verified backup in (rewritten under a
+/// remap), and check it. A failure puts the old store back, so no store is
+/// ever left missing. Returns how many rows the remap rewrote.
 fn install_store(
     root: &Path,
     bundle: &Path,
     store: &StoreEntry,
     stamp: &str,
-) -> Result<(), String> {
-    let dest = root.join(&store.rel);
+    remap: Option<&Remap>,
+) -> Result<usize, String> {
+    let rel = remap.map_or_else(|| store.rel.clone(), |r| r.rel(&store.rel));
+    let dest = root.join(&rel);
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -534,17 +851,32 @@ fn install_store(
             }
         }
         std::fs::copy(bundle.join("stores").join(&store.rel), &tmp)
-            .and_then(|_| std::fs::rename(&tmp, &dest))
             .map_err(|e| format!("install failed: {e}"))?;
+        let mut rewritten = 0;
+        if let Some(r) = remap {
+            let conn = Connection::open(&tmp).map_err(|e| format!("cannot open the copy: {e}"))?;
+            rewritten = rewrite_store(&conn, r)?;
+            conn.close()
+                .map_err(|(_, e)| format!("cannot close the copy: {e}"))?;
+        }
+        std::fs::rename(&tmp, &dest).map_err(|e| format!("install failed: {e}"))?;
         let conn = Connection::open_with_flags(&dest, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("cannot reopen the installed store: {e}"))?;
-        if verify_copy(&conn)? != store.tables {
+        let got = verify_copy(&conn)?;
+        let matches = if remap.is_some() {
+            without_shadow(&conn, got)? == without_shadow(&conn, store.tables.clone())?
+        } else {
+            got == store.tables
+        };
+        if !matches {
             return Err("installed counts diverge from the manifest".to_string());
         }
-        Ok(())
+        Ok(rewritten)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(with_suffix(&tmp, suffix));
+        }
         for (old, aside) in moved.iter().rev() {
             let _ = std::fs::remove_file(old);
             let _ = std::fs::rename(aside, old);
