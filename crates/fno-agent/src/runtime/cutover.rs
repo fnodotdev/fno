@@ -537,17 +537,16 @@ impl Remap {
     }
 
     /// `s` with each source-home path and slug swapped for the target's.
-    /// A path matches only where the home ends (`/Users/a/x`, never
-    /// `/Users/ab` or `/Users/a-old`); a slug also matches before the `-`
-    /// that joins the next component. `None` when nothing matched.
+    /// A path matches only where the home ends (`/Users/a/x` and `/Users/a.`
+    /// closing a sentence, never `/Users/ab`, `/Users/a-old` or
+    /// `/Users/a.bak`); a slug also matches before the `-` that joins the
+    /// next component. `None` when nothing matched.
     fn text(&self, s: &str) -> Option<String> {
-        let path = replace_bounded(s, &self.from, &self.to, |c| {
-            c.is_alphanumeric() || matches!(c, '_' | '.' | '-')
+        let path = replace_bounded(s, &self.from, &self.to, |after| {
+            after.starts_with('-') || continues_name(after)
         });
         let base = path.as_deref().unwrap_or(s);
-        let slug = replace_bounded(base, &self.from_slug, &self.to_slug, |c| {
-            c.is_alphanumeric() || matches!(c, '_' | '.')
-        });
+        let slug = replace_bounded(base, &self.from_slug, &self.to_slug, continues_name);
         slug.or(path)
     }
 
@@ -560,8 +559,20 @@ impl Remap {
     }
 }
 
-/// Replace each `pat` in `s` whose next char does not `continue` the name.
-fn replace_bounded(s: &str, pat: &str, rep: &str, continues: fn(char) -> bool) -> Option<String> {
+/// Whether the text right after a match carries the name on: a letter, a
+/// digit, `_`, or a `.` that one of those follows.
+fn continues_name(after: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut chars = after.chars();
+    match chars.next() {
+        Some('.') => chars.next().is_some_and(word),
+        Some(c) => word(c),
+        None => false,
+    }
+}
+
+/// Replace each `pat` in `s` that the text after it does not `continue`.
+fn replace_bounded(s: &str, pat: &str, rep: &str, continues: fn(&str) -> bool) -> Option<String> {
     if pat.is_empty() || !s.contains(pat) {
         return None;
     }
@@ -571,7 +582,7 @@ fn replace_bounded(s: &str, pat: &str, rep: &str, continues: fn(char) -> bool) -
     while let Some(at) = rest.find(pat) {
         let after = &rest[at + pat.len()..];
         out.push_str(&rest[..at]);
-        if after.chars().next().is_some_and(continues) {
+        if continues(after) {
             out.push_str(pat);
         } else {
             out.push_str(rep);

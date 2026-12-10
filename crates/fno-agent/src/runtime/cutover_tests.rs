@@ -35,6 +35,8 @@ fn save_under_one_home_restores_under_another_and_keeps_the_old_store() {
         format!("{a_str}/code/x"),
         format!("{a_str}x/no"),
         format!("{a_str}/.fno/spaces/{a_slug}-code-x"),
+        format!("state lives in {a_str}."),
+        format!("{a_str}.bak"),
     ] {
         graph.execute("INSERT INTO p VALUES (?1)", [path]).unwrap();
     }
@@ -99,6 +101,8 @@ fn save_under_one_home_restores_under_another_and_keeps_the_old_store() {
             format!("{b_str}/code/x"),
             format!("{a_str}x/no"),
             format!("{b_str}/.fno/spaces/{b_slug}-code-x"),
+            format!("state lives in {b_str}."),
+            format!("{a_str}.bak"),
         ]
     );
     let hits: i64 = restored
@@ -108,7 +112,7 @@ fn save_under_one_home_restores_under_another_and_keeps_the_old_store() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(hits, 2, "the fts index is rebuilt from the rewritten rows");
+    assert_eq!(hits, 3, "the fts index is rebuilt from the rewritten rows");
     assert_eq!(table_counts(&restored).unwrap()["u"], 0, "no trigger fired");
     assert!(dst
         .join(format!("spaces/{b_slug}-code-x/claims/c.json"))
