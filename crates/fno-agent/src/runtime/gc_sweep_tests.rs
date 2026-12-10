@@ -277,6 +277,10 @@ fn expire_stale_eval_project_dirs_across_legacy_and_layout_roots() {
         .iter()
         .any(|entry| entry.path == "evals/claude-config/projects/old-cwd"));
     assert_eq!(summary.eval_projects.scanned, 2);
+    assert_eq!(
+        summary.eval_projects.bytes, 2,
+        "bytes count the transcript tree, not the dir inode size"
+    );
     std::fs::remove_dir_all(&base).ok();
 }
 

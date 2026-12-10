@@ -3710,6 +3710,30 @@ fn reap_mtime_family(
     }
 }
 
+/// A transcript dir's bytes are its tree, not the directory inode entry.
+/// The removal walks the same entries, so the sizing pass adds no extra
+/// traversal order. File types come from `file_type`, which never follows
+/// a symlink, so a symlinked dir cannot recurse.
+fn dir_tree_bytes(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            total = total.saturating_add(dir_tree_bytes(&entry.path()));
+        } else if file_type.is_file() {
+            if let Ok(metadata) = entry.metadata() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    total
+}
+
 /// The eval claude-config `projects/` roots hold one dir per trial cwd that
 /// a pinned claude eval worker wrote. An aged dir is a transcript of a run
 /// that ended; a bare file at the root is not a transcript dir, so the
@@ -3769,7 +3793,7 @@ fn reap_eval_projects_family(
         record_state_file_action(
             &path,
             display_path,
-            metadata.len(),
+            dir_tree_bytes(&path),
             age_s,
             apply,
             summary,
