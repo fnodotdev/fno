@@ -39,7 +39,7 @@ use super::link::{Event, Layout, Link};
 use super::mouse::{self, Hit};
 use super::mux_modes::{self, MenuAct, MenuKey, Step};
 use super::palette::Palette;
-use super::{find, left_pane, mods, orchestration, pane_seam, settings, sheet, tabs, ui};
+use super::{find, left_pane, mods, orchestration, pane_seam, pr_sheet, settings, sheet, tabs, ui};
 use fno::app_api::web_hq::Board;
 use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
@@ -335,6 +335,8 @@ pub struct Root {
     pub(super) picking: bool,
     /// The key sheet (cmd-/) covers the window.
     pub(super) sheet: bool,
+    /// The read-only PR sheet an alt-click on a PR row opens.
+    pub(super) pr_sheet: Option<pr_sheet::PrSheet>,
     /// The answer sheet: the one question it holds, the choice the user
     /// picked, and the typed draft. Esc and Later close; Answer submits the
     /// typed words, else the pick.
@@ -583,6 +585,7 @@ impl Root {
             pinned,
             picking: false,
             sheet: false,
+            pr_sheet: None,
             answer: None,
             question_toast: None,
             question_toast_gen: 0,
@@ -986,7 +989,7 @@ impl Root {
         }
     }
 
-    fn send(&mut self, msg: ClientMsg) {
+    pub(super) fn send(&mut self, msg: ClientMsg) {
         if let Some(link) = &self.link {
             if let Err(e) = link.send(&msg) {
                 self.closed = Some(e.to_string());
@@ -2090,7 +2093,8 @@ impl Root {
                     self.frame_count += 1;
                     newest.insert(id, frame);
                 }
-                Event::Layout(l) => {
+                Event::Layout(mut l) => {
+                    pr_sheet::demo_stamp(&mut l.agents);
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);
@@ -2437,66 +2441,6 @@ impl Root {
         cx.stop_propagation();
         self.send(msg);
         true
-    }
-
-    /// `--shot-ui`: open one overlay the way its click opens it.
-    pub(super) fn shot_ui(&mut self, ui: crate::UiShot, window: &Window, cx: &mut Context<Self>) {
-        match ui {
-            crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
-                // The row with a session id offers the full menu.
-                let name = self
-                    .layout
-                    .agents
-                    .iter()
-                    .find(|a| a.harness_session_id.is_some())
-                    .or_else(|| self.layout.agents.first())
-                    .map(|a| a.name.clone());
-                if let Some(name) = name {
-                    // The node variant binds one first, so the menu shows the
-                    // row a worker with a node gets.
-                    if ui == crate::UiShot::RowMenuNode {
-                        if let Some(a) = self.layout.agents.iter_mut().find(|a| a.name == name) {
-                            a.node = Some("node-demo".into());
-                        }
-                    }
-                    let at = gpui::point(gpui::px(150.0), gpui::px(150.0));
-                    self.agent_menu_open(&name, at, window, cx);
-                }
-            }
-            crate::UiShot::TabRename => {
-                let tab = self
-                    .layout
-                    .squads
-                    .iter()
-                    .find(|s| s.id == self.layout.active_squad)
-                    .and_then(|s| s.tabs.first())
-                    .map(|t| t.id);
-                if let Some(tab) = tab {
-                    self.rename_tab(tab, cx);
-                    // A named tab mid-edit: the field holds the name being typed.
-                    if let Some(r) = self.rename.as_mut() {
-                        r.field =
-                            crate::ui::LineField::seeded("api-server", fno::proto::MAX_TAB_NAME);
-                    }
-                }
-            }
-            // The shell prints enough lines to fill its history; the second
-            // phase scrolls the pane back through a real frame.
-            crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
-        }
-    }
-
-    /// `--shot-keys`: the script lands in the focused pane as typed.
-    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut Context<Self>) {
-        self.pane_input(crate::shot::key_bytes(script), cx);
-    }
-
-    /// `--shot-ui`, after the first phase had time to land.
-    pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
-        if ui == crate::UiShot::Scrolled {
-            let pane = self.layout.focus;
-            self.send(ClientMsg::PaneScroll { pane, delta: 30 });
-        }
     }
 
     /// prefix+PgUp: hold the keyboard for the focused pane's shared scroll.
@@ -3088,6 +3032,9 @@ impl Root {
     /// The open sheet takes every key first: esc or `q` closes it, and a
     /// cmd key closes it and runs. ⌘/ never gets here; its action toggles.
     fn chord(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
+        if let Some(eaten) = self.pr_sheet_key(key, cx) {
+            return eaten;
+        }
         if !self.sheet {
             return false;
         }
@@ -3578,7 +3525,7 @@ impl Root {
 
     /// Bytes that reached no mux arm: pane input, and the notice a typing
     /// keystroke always dismissed before, exactly as the pre-prefix path did.
-    fn pane_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub(super) fn pane_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         if self.notice.take().is_some() {
             cx.notify();
         }
@@ -4615,6 +4562,11 @@ impl Root {
             d.child(launch::render(self, window, cx))
         })
         .when(self.sheet, |d| d.child(sheet::render(self, cx)))
+        .children(
+            self.pr_sheet
+                .as_ref()
+                .map(|s| pr_sheet::render(s, self, cx)),
+        )
         .when(self.answer.is_some(), |d| d.child(answer::render(self, cx)))
         .when(self.goto.is_some(), |d| d.child(goto::render(self, cx)))
         .children(self.row_menu.as_ref().map(|m| m.view(self, cx)))
