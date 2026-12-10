@@ -161,6 +161,66 @@ fn expire_stale_locks_deletes_only_unheld_old_zero_byte_files() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+#[test]
+fn expire_stale_cursor_locks_reach_aged_per_file_locks_and_both_dir_lock_ages() {
+    let (base, home) = stale_state_home("cursor-locks");
+    let cursors = crate::state_layout::place_dir(&base, "announce-cursors").unwrap();
+    let rules = crate::state_layout::place_dir(&base, "rules-seen").unwrap();
+    std::fs::create_dir_all(&cursors).unwrap();
+    std::fs::create_dir_all(&rules).unwrap();
+    let aged_cursor = cursors.join("sess-old.json.lock");
+    let aged_rules = rules.join("doors.json.lock");
+    let fresh_dir_lock = cursors.join(".lock");
+    let aged_dir_lock = rules.join(".lock");
+    let held = rules.join("live.json.lock");
+    for path in [
+        &aged_cursor,
+        &aged_rules,
+        &fresh_dir_lock,
+        &aged_dir_lock,
+        &held,
+    ] {
+        std::fs::write(path, b"").unwrap();
+    }
+    for path in [&aged_cursor, &aged_rules, &aged_dir_lock, &held] {
+        age_file(path, 8);
+    }
+    let held_file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&held)
+        .unwrap();
+    held_file.try_lock().unwrap();
+
+    let summary = reap_state_files(
+        &home,
+        crate::agents_config::StateReapConfig::default(),
+        true,
+    );
+
+    assert!(!aged_cursor.exists());
+    assert!(!aged_rules.exists());
+    assert!(
+        !aged_dir_lock.exists(),
+        "a stale bare .lock is reaped like any other lock file"
+    );
+    assert!(fresh_dir_lock.exists(), "the in-window dir lock stays");
+    assert!(held.exists());
+    assert!(summary
+        .announce_cursor_locks
+        .deleted_entries
+        .iter()
+        .any(|entry| entry.path.ends_with("announce-cursors/sess-old.json.lock")));
+    assert!(summary
+        .rules_seen_locks
+        .kept
+        .iter()
+        .any(|entry| entry.path.ends_with("rules-seen/live.json.lock")
+            && entry.reason.contains("held")));
+    held_file.unlock().unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}
+
 // The cross-check runs even when the reverse join answers: a name
 // resolving a DIFFERENT node than sessions[] holds the row, it does not
 // retire on the join's answer alone.

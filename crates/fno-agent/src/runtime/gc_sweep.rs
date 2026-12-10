@@ -325,7 +325,7 @@ pub struct StateReapFamilySummary {
     pub would_delete_entries: Vec<StateReapEntry>,
 }
 
-/// Totals are derived only from the five named families.
+/// Totals are derived only from the seven named families.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct StateReapTotals {
     pub scanned: usize,
@@ -344,6 +344,8 @@ pub struct StateFilesReapSummary {
     pub expired_claims: StateReapFamilySummary,
     pub plan_locks: StateReapFamilySummary,
     pub agent_locks: StateReapFamilySummary,
+    pub announce_cursor_locks: StateReapFamilySummary,
+    pub rules_seen_locks: StateReapFamilySummary,
     pub pr_status_cache: StateReapFamilySummary,
     pub claim_tmp: StateReapFamilySummary,
     pub totals: StateReapTotals,
@@ -358,6 +360,8 @@ impl Default for StateFilesReapSummary {
             expired_claims: StateReapFamilySummary::default(),
             plan_locks: StateReapFamilySummary::default(),
             agent_locks: StateReapFamilySummary::default(),
+            announce_cursor_locks: StateReapFamilySummary::default(),
+            rules_seen_locks: StateReapFamilySummary::default(),
             pr_status_cache: StateReapFamilySummary::default(),
             claim_tmp: StateReapFamilySummary::default(),
             totals: StateReapTotals::default(),
@@ -3802,10 +3806,27 @@ fn reap_pr_status_rows(
     }
 }
 
+/// `<x>.lock`: the per-file lock shape every pre-existing lock family
+/// holds.
+fn is_lock_extension(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        == Some("lock")
+}
+
+/// The cursor dirs add the bare `.lock` the one-per-dir writer lock uses: a
+/// hidden file carries no extension in `Path` terms, so the extension-only
+/// shape would skip it and a stale dir lock would outlive every window.
+fn is_cursor_lock_name(name: &str) -> bool {
+    name == ".lock" || is_lock_extension(name)
+}
+
 fn reap_lock_family(
     shared_root: &std::path::Path,
     dir: &std::path::Path,
     retain_days: u64,
+    accept: &dyn Fn(&str) -> bool,
     apply: bool,
     summary: &mut StateReapFamilySummary,
     before_revalidate: &dyn Fn(&std::path::Path),
@@ -3828,7 +3849,11 @@ fn reap_lock_family(
             }
         };
         let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("lock") {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if !accept(file_name) {
             continue;
         }
         summary.scanned += 1;
@@ -3904,6 +3929,8 @@ fn state_reap_totals(summary: &StateFilesReapSummary) -> StateReapTotals {
         &summary.expired_claims,
         &summary.plan_locks,
         &summary.agent_locks,
+        &summary.announce_cursor_locks,
+        &summary.rules_seen_locks,
         &summary.pr_status_cache,
         &summary.claim_tmp,
     ];
@@ -3928,6 +3955,14 @@ struct StateReapRoots {
     agents_dir: PathBuf,
     state_root: PathBuf,
     pr_status_dir: PathBuf,
+    announce_cursors_dir: PathBuf,
+    rules_seen_dir: PathBuf,
+}
+
+/// The cursor dir the announce writers resolve through the layout table:
+/// the family names the resolver's answer, never a parent join.
+fn cursor_state_dir(state_root: &std::path::Path, name: &str) -> PathBuf {
+    crate::state_layout::place_dir(state_root, name).unwrap_or_else(|| state_root.join(name))
 }
 
 fn reap_state_files_with_roots(
@@ -3970,6 +4005,7 @@ fn reap_state_files_with_roots(
             .unwrap_or(roots.locks_dir.as_path()),
         &roots.locks_dir,
         config.locks_retain_days,
+        &is_lock_extension,
         apply,
         &mut summary.plan_locks,
         &|_| {},
@@ -3978,8 +4014,31 @@ fn reap_state_files_with_roots(
         &roots.agents_root,
         &roots.agents_dir.join("locks"),
         config.locks_retain_days,
+        &is_lock_extension,
         apply,
         &mut summary.agent_locks,
+        &|_| {},
+    );
+    // The cursor dirs hold the one dir lock each writer takes, plus every
+    // per-file `<session>.json.lock` older builds minted and nothing
+    // removed. Same retention as the machine locks; the try_lock guard is
+    // what keeps a live writer's held dir lock.
+    reap_lock_family(
+        &roots.state_root,
+        &roots.announce_cursors_dir,
+        config.locks_retain_days,
+        &is_cursor_lock_name,
+        apply,
+        &mut summary.announce_cursor_locks,
+        &|_| {},
+    );
+    reap_lock_family(
+        &roots.state_root,
+        &roots.rules_seen_dir,
+        config.locks_retain_days,
+        &is_cursor_lock_name,
+        apply,
+        &mut summary.rules_seen_locks,
         &|_| {},
     );
     reap_pr_status_rows(
@@ -4031,6 +4090,8 @@ pub fn reap_state_files(
             agents_dir: root.join("agents"),
             state_root: root.to_path_buf(),
             pr_status_dir: crate::state_layout::home_of(root, "cache/pr-status"),
+            announce_cursors_dir: cursor_state_dir(root, "announce-cursors"),
+            rules_seen_dir: cursor_state_dir(root, "rules-seen"),
         },
         config,
         apply,
@@ -4067,6 +4128,8 @@ pub fn reap_state_files_for_cwd(
             locks_dir,
             agents_root: home.root().parent().unwrap_or(home.root()).to_path_buf(),
             agents_dir: home.root().to_path_buf(),
+            announce_cursors_dir: cursor_state_dir(&state_root, "announce-cursors"),
+            rules_seen_dir: cursor_state_dir(&state_root, "rules-seen"),
             state_root,
             pr_status_dir,
         },
@@ -4088,6 +4151,8 @@ pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
             &summary.expired_claims,
             &summary.plan_locks,
             &summary.agent_locks,
+            &summary.announce_cursor_locks,
+            &summary.rules_seen_locks,
             &summary.pr_status_cache,
         ]
         .iter()
