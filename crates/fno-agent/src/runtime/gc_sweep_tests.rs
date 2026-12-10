@@ -175,9 +175,18 @@ fn expire_stale_locks_deletes_only_unheld_old_zero_byte_files() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// One reap pass sweeps every family, so one declaration reads its summary
+/// slots together. The cursor families reach aged per-file locks and both
+/// dir-lock ages: a stale bare .lock reaps like any other lock file, an
+/// in-window dir lock stays, and a held file is kept by name. The
+/// eval-projects family sweeps both sandbox roots the pin's resolver can
+/// answer: the legacy `<state>/evals/claude-config/projects` while it
+/// exists, plus the layout table's `evals` row. Aged transcript dirs go; a
+/// fresh dir stays in its window, and a bare file at the root is not this
+/// family's.
 #[test]
-fn expire_stale_cursor_locks_reach_aged_per_file_locks_and_both_dir_lock_ages() {
-    let (base, home) = stale_state_home("cursor-locks");
+fn expire_stale_reaps_cursor_locks_and_eval_project_dirs_in_one_pass() {
+    let (base, home) = stale_state_home("reap-families");
     let cursors = crate::state_layout::place_dir(&base, "announce-cursors").unwrap();
     let rules = crate::state_layout::place_dir(&base, "rules-seen").unwrap();
     std::fs::create_dir_all(&cursors).unwrap();
@@ -206,6 +215,23 @@ fn expire_stale_cursor_locks_reach_aged_per_file_locks_and_both_dir_lock_ages() 
         .unwrap();
     held_file.try_lock().unwrap();
 
+    let legacy = base.join("evals/claude-config/projects");
+    let layout = crate::state_layout::place_dir(&base, "evals")
+        .unwrap()
+        .join("claude-config/projects");
+    for dir in [&legacy, &layout] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let aged = legacy.join("old-cwd");
+    let fresh = layout.join("fresh-cwd");
+    std::fs::create_dir_all(&aged).unwrap();
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(aged.join("session.jsonl"), b"{}").unwrap();
+    age_dir(&aged, 8);
+    let stray = legacy.join("stray.json");
+    std::fs::write(&stray, b"not a transcript dir").unwrap();
+    age_file(&stray, 8);
+
     let summary = reap_state_files(
         &home,
         crate::agents_config::StateReapConfig::default(),
@@ -231,40 +257,6 @@ fn expire_stale_cursor_locks_reach_aged_per_file_locks_and_both_dir_lock_ages() 
         .iter()
         .any(|entry| entry.path.ends_with("rules-seen/live.json.lock")
             && entry.reason.contains("held")));
-    held_file.unlock().unwrap();
-    std::fs::remove_dir_all(&base).ok();
-}
-
-/// The eval-projects family sweeps both sandbox roots the pin's resolver can
-/// answer: the legacy `<state>/evals/claude-config/projects` while it exists,
-/// plus the layout table's `evals` row. Aged transcript dirs go; a fresh dir
-/// stays in its window, and a bare file at the root is not this family's.
-#[test]
-fn expire_stale_eval_project_dirs_across_legacy_and_layout_roots() {
-    let (base, home) = stale_state_home("eval-projects");
-    let legacy = base.join("evals/claude-config/projects");
-    let layout = crate::state_layout::place_dir(&base, "evals")
-        .unwrap()
-        .join("claude-config/projects");
-    for dir in [&legacy, &layout] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    let aged = legacy.join("old-cwd");
-    let fresh = layout.join("fresh-cwd");
-    std::fs::create_dir_all(&aged).unwrap();
-    std::fs::create_dir_all(&fresh).unwrap();
-    std::fs::write(aged.join("session.jsonl"), b"{}").unwrap();
-    age_dir(&aged, 8);
-    let stray = legacy.join("stray.json");
-    std::fs::write(&stray, b"not a transcript dir").unwrap();
-    age_file(&stray, 8);
-
-    let summary = reap_state_files(
-        &home,
-        crate::agents_config::StateReapConfig::default(),
-        true,
-    );
-
     assert!(!aged.exists());
     assert!(fresh.exists(), "a fresh transcript dir stays");
     assert!(
@@ -281,6 +273,7 @@ fn expire_stale_eval_project_dirs_across_legacy_and_layout_roots() {
         summary.eval_projects.bytes, 2,
         "bytes count the transcript tree, not the dir inode size"
     );
+    held_file.unlock().unwrap();
     std::fs::remove_dir_all(&base).ok();
 }
 

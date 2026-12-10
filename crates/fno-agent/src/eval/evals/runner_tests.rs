@@ -83,6 +83,58 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         "unavailable",
         "an old row with no started worker keeps its verdict"
     );
+
+    // The transcript-cleanup contract folds in here: the test-delta cap
+    // allows no new declaration in this scope, so the pass's aim rides
+    // this table test. A claude seat's cleanup must aim at the sandbox
+    // root the worker's CLAUDE_CONFIG_DIR pin creates, every other
+    // harness's at the ambient root; a pass forgets the dir the worker
+    // actually wrote.
+    let state = tempfile::tempdir().unwrap();
+    let ambient = tempfile::tempdir().unwrap();
+    // SAFETY: single-key writes, restored before the test returns; the
+    // crate's other env-scoped tests hold the same contract.
+    let state_previous = std::env::var_os("FNO_STATE_DIR");
+    let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+    unsafe {
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
+    }
+    // The legacy sandbox spelling, the resolver ladder's first hit.
+    let sandbox = state.path().join("evals/claude-config");
+    std::fs::create_dir_all(sandbox.join("projects")).unwrap();
+    let workdir = ambient.path().join("trial-tree");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let slug = crate::claude_ask::claude_cwd_slug(&workdir);
+
+    let sandbox_dir = trial_transcript_dir(&workdir, true);
+    assert_eq!(sandbox_dir, sandbox.join("projects").join(&slug));
+    let ambient_dir = trial_transcript_dir(&workdir, false);
+    assert_eq!(
+        ambient_dir,
+        crate::claude_drive::claude_projects_dir().join(&slug)
+    );
+
+    // A pass forgets the dir the worker actually wrote: the claude seat's
+    // forget removes the sandbox dir and never touches the ambient tree.
+    std::fs::create_dir_all(&sandbox_dir).unwrap();
+    std::fs::create_dir_all(&ambient_dir).unwrap();
+    forget_trial_transcript(&workdir, true);
+    assert!(!sandbox_dir.exists());
+    assert!(
+        ambient_dir.exists(),
+        "the ambient root is not a claude seat's cleanup target"
+    );
+    forget_trial_transcript(&workdir, false);
+    assert!(!ambient_dir.exists());
+    match state_previous {
+        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
+        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
+    }
+    match config_previous {
+        Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
 }
 
 #[test]
@@ -340,56 +392,4 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
     );
     drop(guard);
     assert!(!pinned.exists(), "the pinned root dies with the guard");
-}
-
-/// A claude seat's transcript cleanup must aim at the sandbox root the
-/// worker's `CLAUDE_CONFIG_DIR` pin creates, and every other harness's at
-/// the ambient root; a pass forgets the dir the worker actually wrote.
-#[test]
-fn trial_transcript_cleanup_aims_at_the_root_the_worker_wrote() {
-    let state = tempfile::tempdir().unwrap();
-    let ambient = tempfile::tempdir().unwrap();
-    // SAFETY: single-key env writes, restored before the test returns; the
-    // crate's other env-scoped tests hold the same contract.
-    let state_previous = std::env::var_os("FNO_STATE_DIR");
-    let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
-    unsafe {
-        std::env::set_var("FNO_STATE_DIR", state.path());
-        std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
-    }
-    // The legacy sandbox spelling, the resolver ladder's first hit.
-    let sandbox = state.path().join("evals/claude-config");
-    std::fs::create_dir_all(sandbox.join("projects")).unwrap();
-    let workdir = ambient.path().join("trial-tree");
-    std::fs::create_dir_all(&workdir).unwrap();
-    let slug = crate::claude_ask::claude_cwd_slug(&workdir);
-
-    let sandbox_dir = trial_transcript_dir(&workdir, true);
-    assert_eq!(sandbox_dir, sandbox.join("projects").join(&slug));
-    let ambient_dir = trial_transcript_dir(&workdir, false);
-    assert_eq!(
-        ambient_dir,
-        crate::claude_drive::claude_projects_dir().join(&slug)
-    );
-
-    // A pass forgets the dir the worker actually wrote: the claude seat's
-    // forget removes the sandbox dir and never touches the ambient tree.
-    std::fs::create_dir_all(&sandbox_dir).unwrap();
-    std::fs::create_dir_all(&ambient_dir).unwrap();
-    forget_trial_transcript(&workdir, true);
-    assert!(!sandbox_dir.exists());
-    assert!(
-        ambient_dir.exists(),
-        "the ambient root is not a claude seat's cleanup target"
-    );
-    forget_trial_transcript(&workdir, false);
-    assert!(!ambient_dir.exists());
-    match state_previous {
-        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
-        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
-    }
-    match config_previous {
-        Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
-        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
-    }
 }
