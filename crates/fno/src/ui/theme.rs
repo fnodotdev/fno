@@ -69,6 +69,10 @@ pub struct Theme {
     /// palette table ([`terminal16_slot`]). Empty for the built-ins. A user
     /// theme keeps its parent's palette slots unless the parent has none.
     pub inherit_from: &'static str,
+    /// App-only: the You chat bubble takes the ink as its fill and the
+    /// ground as its text. On in the two brand themes, off in the rest.
+    /// The mux chrome ignores it.
+    pub you_inverse: bool,
 }
 
 /// How a framed cell is colored, resolved against a [`Theme`] by [`cell_style`].
@@ -349,6 +353,7 @@ fn theme_terminal() -> Theme {
     Theme {
         name: "terminal",
         inherit_from: "",
+        you_inverse: false,
         inherit: true,
         // Indexed(3), the brand: the pane-frame outline reads this field
         // directly (cell_style never does under `inherit` - byte-identity),
@@ -378,6 +383,7 @@ pub(crate) fn theme_footnote_superscript() -> Theme {
     Theme {
         name: "footnote-superscript",
         inherit_from: "",
+        you_inverse: true,
         inherit: false,
         border: rgb(0xe8, 0xe8, 0xe8), // text (the monochrome ruling)
         title: rgb(0xe8, 0xe8, 0xe8),  // text
@@ -401,6 +407,7 @@ pub(crate) fn theme_footnote_paper() -> Theme {
     Theme {
         name: "footnote-paper",
         inherit_from: "",
+        you_inverse: true,
         inherit: false,
         border: rgb(0x14, 0x14, 0x14), // the dark twin's ground (the mirror pair)
         title: rgb(0x14, 0x14, 0x14),  // text
@@ -422,6 +429,7 @@ fn theme_catppuccin() -> Theme {
     Theme {
         name: "catppuccin",
         inherit_from: "",
+        you_inverse: false,
         inherit: false,
         border: rgb(0x89, 0xb4, 0xfa),    // blue (the theme's primary)
         title: rgb(0x89, 0xb4, 0xfa),     // blue
@@ -442,6 +450,7 @@ fn theme_tokyo_night() -> Theme {
     Theme {
         name: "tokyo-night",
         inherit_from: "",
+        you_inverse: false,
         inherit: false,
         border: rgb(0x7a, 0xa2, 0xf7),    // blue (the theme's primary)
         title: rgb(0x7a, 0xa2, 0xf7),     // blue
@@ -462,6 +471,7 @@ fn theme_gruvbox() -> Theme {
     Theme {
         name: "gruvbox",
         inherit_from: "",
+        you_inverse: false,
         inherit: false,
         border: rgb(0x8e, 0xc0, 0x7c), // aqua (the theme's signature accent)
         title: rgb(0x83, 0xa5, 0x98),  // blue
