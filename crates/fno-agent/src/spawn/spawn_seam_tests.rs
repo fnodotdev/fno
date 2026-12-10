@@ -425,3 +425,76 @@ fn staging_copies_the_ambient_auth_files_into_the_sandbox() {
         None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
     }
 }
+
+/// The ambient `cleanupPeriodDays: 99999` copied verbatim would disable
+/// claude's own project-dir expiry inside the sandbox forever; the staged
+/// copy carries the sandbox's own short window instead, and every other
+/// key round-trips untouched.
+#[test]
+fn the_staged_settings_carries_the_sandbox_cleanup_window() {
+    let state = tempfile::tempdir().expect("tempdir");
+    let ambient = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        ambient.path().join("settings.json"),
+        br#"{"model":"opus","cleanupPeriodDays":99999}"#,
+    )
+    .unwrap();
+    // SAFETY: single-key env writes, restored before the test returns; the
+    // crate's other env-scoped tests hold the same contract.
+    let state_previous = std::env::var_os("FNO_STATE_DIR");
+    let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+    unsafe {
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
+    }
+    let staged = stage_evals_claude_config().expect("staged sandbox");
+    // Typed read: the staged keys must parse as the real types, not just
+    // compare equal as JSON values.
+    #[derive(serde::Deserialize)]
+    struct StagedSettings {
+        model: String,
+        #[serde(rename = "cleanupPeriodDays")]
+        cleanup_period_days: u32,
+    }
+    let staged_settings: StagedSettings = serde_json::from_slice(
+        &std::fs::read(staged.join("settings.json")).expect("staged settings"),
+    )
+    .expect("staged settings parse");
+    assert_eq!(staged_settings.cleanup_period_days, 30);
+    assert_eq!(staged_settings.model, "opus");
+    match state_previous {
+        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
+        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
+    }
+    match config_previous {
+        Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
+}
+
+/// An ambient settings.json claude itself tolerates as absent must not fail
+/// the spawn: the stage keeps the bytes verbatim.
+#[test]
+fn an_unparseable_ambient_settings_stages_verbatim() {
+    let state = tempfile::tempdir().expect("tempdir");
+    let ambient = tempfile::tempdir().expect("tempdir");
+    std::fs::write(ambient.path().join("settings.json"), b"not json").unwrap();
+    // SAFETY: same single-key contract as the resolver test above.
+    let state_previous = std::env::var_os("FNO_STATE_DIR");
+    let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+    unsafe {
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
+    }
+    let staged = stage_evals_claude_config().expect("staged sandbox");
+    let bytes = std::fs::read(staged.join("settings.json")).expect("staged settings");
+    assert_eq!(bytes, b"not json");
+    match state_previous {
+        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
+        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
+    }
+    match config_previous {
+        Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
+}
