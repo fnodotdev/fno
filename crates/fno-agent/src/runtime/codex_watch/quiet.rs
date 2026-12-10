@@ -573,6 +573,7 @@ pub(crate) fn parked_by_newest_ruling_text<'a>(
 /// strand quiet workers. The parked resume route's revive arm reads the same
 /// predicate, so the watchdog and the resume door cannot disagree on what
 /// "parked" means.
+#[cfg(test)]
 pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
     parked_by_newest_ruling_text(rows, node).is_some()
 }
@@ -1041,10 +1042,20 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 return Ok(());
             }
             let closed = closed(row);
-            // A node whose newest ruling parks it holds any worker in the
-            // seat: the ruling, not quiet recovery, decides when the work
-            // resumes. A closed node keeps its stop-and-free-seat ritual.
-            if closed.is_none() && parked_by_newest_ruling(&rulings, node) {
+            // A park ruling on the node or a pause ruling on its project
+            // holds any worker in the seat: the ruling, not quiet recovery,
+            // decides when the work resumes. A closed node keeps its
+            // stop-and-free-seat ritual.
+            let field = |k: &str| row.get(k).and_then(Value::as_str);
+            if closed.is_none()
+                && crate::gc::paused_reason(
+                    node,
+                    field("status").unwrap_or(""),
+                    field("project"),
+                    &rulings,
+                )
+                .is_some()
+            {
                 return Ok(());
             }
             if settle_watches.iter().any(|w| {
