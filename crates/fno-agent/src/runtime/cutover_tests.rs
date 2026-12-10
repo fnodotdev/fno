@@ -83,7 +83,10 @@ fn save_under_one_home_restores_under_another_and_keeps_the_old_store() {
     assert_eq!(
         done.stores,
         [
-            ("db/graph.db".to_string(), 7),
+            (
+                "db/graph.db".to_string(),
+                manifest.stores.first().unwrap().rows()
+            ),
             (format!("spaces/{b_slug}-code-x/events.db"), 3)
         ]
     );
