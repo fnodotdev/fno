@@ -12,6 +12,12 @@ use std::path::Path;
 const SENDER: &str = "fno/quiet-recovery";
 const TAIL_BYTES: u64 = 256 * 1024;
 
+/// What a worker parked by order runs to stop these wakes: a park ruling
+/// on its node holds the seat until the date lapses (`parked_by_newest_ruling`).
+fn park_hint(node: &str) -> String {
+    format!("If parked by order: fno inbox decide {node} \"Park: <reason>\" --expiry date:<YYYY-MM-DD> --audience internal --why <reason>.")
+}
+
 /// A parked session stays shielded for one quiet interval past its watch's
 /// ring: the moment its alarm last went off. The ring is the bound itself,
 /// or an earlier wake row's stamp when the watch woke ahead of its bound.
@@ -290,8 +296,14 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
 /// tail all read `None`: the hold must never be older news than the worker.
 /// The verdict scan is the provider-cap sweep's own, so quiet recovery and
 /// the lane readout cannot disagree on what "capped" means. A naive stamp
-/// no zone resolves holds one window from the error's stamp.
-fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> {
+/// no zone resolves holds one window from the error's stamp. `zone` is read
+/// only once a capped excerpt exists, so a healthy tail never touches config.
+fn quota_reset_ahead(
+    path: Option<&Path>,
+    codex: bool,
+    now: i64,
+    zone: impl FnOnce() -> Option<String>,
+) -> Option<i64> {
     let path = path?;
     // The window-miss unknown pairs with a None excerpt, so dropping the
     // third field reads the same not-blocked answer.
@@ -301,13 +313,30 @@ fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> 
         crate::provider_cap::capped_tail(path)
     };
     let excerpt = excerpt?;
-    let reset =
-        crate::provider_cap::reset_epoch_from_excerpt(&excerpt, None, now).or_else(|| {
+    let zone = zone();
+    let reset = crate::provider_cap::reset_epoch_from_excerpt(&excerpt, zone.as_deref(), now)
+        .or_else(|| {
             ts.as_deref()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp() + QUOTA_UNKNOWN_RESET_HOLD_S)
         })?;
     (reset > now).then_some(reset)
+}
+
+/// The zone this worker's vendor writes naive reset stamps in: the same
+/// account-then-record-then-vendor chain the provider-cap snapshot walks,
+/// keyed by the lane the row's model and account name.
+fn entry_reset_zone(entry: &RegistryEntry) -> Option<String> {
+    let provider = match entry.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => crate::provider_cap::provider_from_model(model),
+        None => entry.provider.clone().unwrap_or_else(|| "unknown".into()),
+    };
+    let account = entry
+        .account_record_id
+        .as_deref()
+        .or(entry.launch_account.as_deref())
+        .unwrap_or("unknown");
+    crate::provider_cap::reset_zone_for(Path::new(&entry.cwd), &provider, account)
 }
 
 /// The newest `help_route` row per emitting session, folded from the
@@ -544,6 +573,7 @@ pub(crate) fn parked_by_newest_ruling_text<'a>(
 /// strand quiet workers. The parked resume route's revive arm reads the same
 /// predicate, so the watchdog and the resume door cannot disagree on what
 /// "parked" means.
+#[cfg(test)]
 pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
     parked_by_newest_ruling_text(rows, node).is_some()
 }
@@ -551,12 +581,17 @@ pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
 /// The route kinds whose wake owner is not the quiet ladder: a `timer`
 /// wait is the help-router sweep's to fire, and an off-session delivery,
 /// its ladder climbs, and a user-page filing all wait on a person. A
+/// `holder-self` row is a holder reporting its own node held: nothing is
+/// mailed, and the hold's owner or the worker's own watcher wakes it. A
 /// `ruled` row names a settled escalation and an `in-session` row names a
 /// session the stop hook is still driving. An unknown kind holds nothing:
 /// a missed park re-wakes a parked worker, while a wrong park strands a
 /// worker whose only waker now refuses.
 fn route_parks_the_seat(route: &str) -> bool {
-    matches!(route, "timer" | "off-session" | "climbed" | "question-page")
+    matches!(
+        route,
+        "timer" | "off-session" | "climbed" | "question-page" | "holder-self"
+    )
 }
 
 fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) -> Action {
@@ -1003,14 +1038,24 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             else {
                 return Ok(());
             };
-            if row.get("status").and_then(Value::as_str) == Some("deferred") {
+            let field = |k: &str| row.get(k).and_then(Value::as_str);
+            if field("status") == Some("deferred") {
                 return Ok(());
             }
             let closed = closed(row);
-            // A node whose newest ruling parks it holds any worker in the
-            // seat: the ruling, not quiet recovery, decides when the work
-            // resumes. A closed node keeps its stop-and-free-seat ritual.
-            if closed.is_none() && parked_by_newest_ruling(&rulings, node) {
+            // A park ruling on the node or a pause ruling on its project
+            // holds any worker in the seat: the ruling, not quiet recovery,
+            // decides when the work resumes. A closed node keeps its
+            // stop-and-free-seat ritual.
+            if closed.is_none()
+                && crate::gc::paused_reason(
+                    node,
+                    field("status").unwrap_or(""),
+                    field("project"),
+                    &rulings,
+                )
+                .is_some()
+            {
                 return Ok(());
             }
             if settle_watches.iter().any(|w| {
@@ -1162,7 +1207,12 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // lane reading carries the block instead.
             let quota_reading =
                 if matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help) {
-                    quota_reset_ahead(path.as_deref(), entry.harness_kind() == Harness::Codex, now)
+                    quota_reset_ahead(
+                        path.as_deref(),
+                        entry.harness_kind() == Harness::Codex,
+                        now,
+                        || entry_reset_zone(entry),
+                    )
                 } else {
                     None
                 };
@@ -1196,10 +1246,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                         if tail.failed {
                             format!("control: previous turn failed on {node}. Continue the assigned work or emit <help>. [{marker}]")
                         } else {
-                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. [{marker}]")
+                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. {} [{marker}]", park_hint(node))
                         }
                     } else {
-                        format!("control: quiet 30 min on {node}. Continue or emit <help>. Exact harness resume: {} [{marker}]", receipt.resume)
+                        format!("control: quiet 30 min on {node}. Continue or emit <help>. {} Exact harness resume: {} [{marker}]", park_hint(node), receipt.resume)
                     };
                     // A transport ack is only handed. The next transcript read
                     // confirms read before this attempt can advance the ladder.

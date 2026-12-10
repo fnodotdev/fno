@@ -372,14 +372,14 @@ fn check_agent_profiles(settings: &Settings) -> Vec<String> {
                 .unwrap_or_default()
             };
             let provider = pick("provider");
-            let substrate = pick("substrate");
-            if !provider.is_empty()
-                && !substrate.is_empty()
-                && !substrate_compatible(&substrate, &provider)
-            {
+            let lane = match pick("as") {
+                word if word.is_empty() => pick("substrate"),
+                word => word,
+            };
+            if !provider.is_empty() && !lane.is_empty() && !substrate_compatible(&lane, &provider) {
                 problems.push(format!(
-                    "{path}.substrate = {} is incompatible with resolved provider {}",
-                    super::py_repr_str(&substrate),
+                    "{path}.as = {} is incompatible with resolved provider {}",
+                    super::py_repr_str(&lane),
                     super::py_repr_str(&provider)
                 ));
             }
@@ -740,10 +740,9 @@ pub fn run_doctor(out: &mut String) -> i32 {
         super::worktree_space_dir(&settings).to_string_lossy()
     );
 
-    let accessors: [(&str, PathBuf); 8] = [
+    let accessors: [(&str, PathBuf); 7] = [
         ("state_dir", super::state_dir(&settings)),
         ("graph_json", super::graph_json(&settings)),
-        ("ledger_json", super::ledger_json(&settings)),
         (
             "briefs_dir",
             super::state_child(&settings, "briefs_dir", "briefs"),

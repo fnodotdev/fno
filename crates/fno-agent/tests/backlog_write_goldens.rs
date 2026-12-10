@@ -12,6 +12,8 @@
 //! `/Users`|`/home` path reads `<PATH>`, ISO timestamps read `<TS>`, and the
 //! case's minted node id reads `<MINTED>` (add/idea mint one node per case).
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::event_store::{query_events, EventQuery};
 use fno_agent::graph_store::seed_rows_with_slugs;
 use regex::Regex;

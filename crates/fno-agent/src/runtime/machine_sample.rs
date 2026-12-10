@@ -4,6 +4,8 @@
 //! sample and its journal readout.  Pure parsers live here so Linux and macOS
 //! can share the same tests.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -264,6 +266,15 @@ pub struct MachineSample {
     pub live_rows: Option<u64>,
     pub leads: Option<u64>,
     pub workers: Option<u64>,
+    /// Live mux pane count: the newest `mux_pane_counters` event per session,
+    /// summed. None when the journal holds no such event, because an idle mux
+    /// emits nothing and "no event" is not "zero panes".
+    #[serde(default)]
+    pub pane_count: Option<u64>,
+    /// Bytes of the largest open (live-session) transcript, so a TUI crash
+    /// leaves a transcript-load trace. None when no live row is statable.
+    #[serde(default)]
+    pub largest_transcript_bytes: Option<u64>,
     pub verdict: Option<String>,
     pub busy_band: Option<f64>,
     pub load_band_per_core: Option<f64>,
@@ -349,6 +360,8 @@ pub fn read(
         live_rows: None,
         leads: None,
         workers: None,
+        pane_count: None,
+        largest_transcript_bytes: None,
         verdict: None,
         busy_band: None,
         load_band_per_core: None,
@@ -386,9 +399,12 @@ pub fn read(
     sample.workers = Some(working_count(&worker_rows, &|row| {
         session_age_s(&live, row)
     }));
+    sample.pane_count = pane_count_from_journal(&crate::daemon::global_events_path(home));
+    let transcript_rows: Vec<&crate::state::RegistryEntry> = live.iter().collect();
+    sample.largest_transcript_bytes = largest_transcript_bytes(&transcript_rows);
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = std::process::Command::new("vm_stat").output() {
+        if let Ok(out) = std::process::Command::new("vm_stat").output_bounded(LOCAL_SECS) {
             if let Some((occupied, stored, used)) =
                 parse_vm_stat_memory(&String::from_utf8_lossy(&out.stdout))
             {
@@ -399,7 +415,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "vm.swapusage"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Some((total, used)) =
                 crate::spawn_gate::parse_swapusage_mb(&String::from_utf8_lossy(&out.stdout))
@@ -410,7 +426,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "hw.memsize"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(bytes) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
                 sample.total_mem_gb = Some(bytes / 1024.0 / 1024.0 / 1024.0);
@@ -418,7 +434,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "kern.memorystatus_vm_pressure_level"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(level) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
                 sample.memory_pressure_level = Some(level);
@@ -574,6 +590,68 @@ fn newest_tail_text(journal: &Path) -> Option<String> {
     }
 }
 
+/// The live pane count the newest `mux_pane_counters` event per session
+/// reports, summed across sessions. The mux server emits one every 30 s
+/// (`PANE_STATS_CADENCE` in the server); `None` when the journal holds no
+/// such event, because an idle mux emits nothing and "no event" is not "zero
+/// panes".
+pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
+    if let Some(text) = newest_tail_text(journal) {
+        if let Some(count) = pane_count_from_text(&text) {
+            return Some(count);
+        }
+    }
+    pane_count_from_text(&std::fs::read_to_string(journal).ok()?)
+}
+
+/// One `mux_pane_counters` journal row, parsed at the boundary (R1): the
+/// reader takes typed fields, never a string-key read on a `Value`.
+#[derive(Deserialize)]
+struct PaneCountersEvent {
+    #[serde(rename = "type")]
+    kind: String,
+    data: PaneCountersData,
+}
+
+#[derive(Deserialize)]
+struct PaneCountersData {
+    session: String,
+    panes: Vec<Value>,
+}
+
+fn pane_count_from_text(text: &str) -> Option<u64> {
+    let mut per_session: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for line in text.lines().rev() {
+        let Ok(event) = serde_json::from_str::<PaneCountersEvent>(line) else {
+            continue;
+        };
+        if event.kind != "mux_pane_counters" {
+            continue;
+        }
+        // Reverse scan: the first hit per session is its newest event, so an
+        // older event for the same session must not overwrite it.
+        per_session
+            .entry(event.data.session)
+            .or_insert(event.data.panes.len() as u64);
+    }
+    (!per_session.is_empty()).then(|| per_session.values().sum())
+}
+
+/// Bytes of the largest open transcript among the live rows: the session
+/// transcript the harness reported at SessionStart, else its sandbox copy.
+/// `None` when no live row names a statable transcript.
+pub(crate) fn largest_transcript_bytes(rows: &[&crate::state::RegistryEntry]) -> Option<u64> {
+    rows.iter()
+        .filter_map(|row| {
+            let path = row
+                .transcript_path
+                .as_deref()
+                .or(row.sandbox_transcript.as_deref())?;
+            std::fs::metadata(path).ok().map(|meta| meta.len())
+        })
+        .max()
+}
+
 fn display(value: Option<&Value>, digits: usize) -> String {
     match value {
         Some(Value::Number(number)) => number
@@ -640,7 +718,7 @@ pub fn no_row_footer() -> String {
     #[cfg(target_os = "macos")]
     let mem = std::process::Command::new("sysctl")
         .args(["-n", "hw.memsize"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .and_then(|out| {
             String::from_utf8_lossy(&out.stdout)

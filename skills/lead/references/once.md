@@ -74,7 +74,7 @@ fno agent spawn --name lead-<epic> "<brief>" --effort high --model <your frontie
   --promote <epic> --substrate pane --workspace <epic>
 ```
 
-`--as pane` is explicit here rather than assumed. `thread` is the built-in default, and `config.agents.defaults.substrate` replaces it. On a thread this `--workspace` opens a portal in that workspace, and the lead has no pane of its own.
+`--as pane` is explicit here rather than assumed. `thread` is the built-in default, and `config.agents.defaults.as` replaces it. On a thread this `--workspace` opens a portal in that workspace, and the lead has no pane of its own.
 
 What `pane` buys here is the ORG, not the role.
 
@@ -575,5 +575,7 @@ One hop from [On titling](../SKILL.md#on-titling).
 ## StepDown, the succession steps
 
 One hop from [StepDown](../SKILL.md#stepdown). The verify step launches `fno agent internal evals intel --windows --session <predecessor session> --write --read` for every harness.
+
+Session crons do not transfer. The predecessor lists its `CronList` jobs in the handoff brief before `--hand-off`. The successor re-arms the ones it wants. Once `--hand-off` succeeds, the predecessor deletes its own (`CronDelete`) without waiting for a reply. See [StepDown](../SKILL.md#stepdown).
 
 The successor reads the predecessor's SOUL pick with `fno agent hq chart style list` (or from the handoff brief) and can pick again. Lessons from a term go into the canon doc at the retro, never into a SOUL. The SOUL is the style the role plays. The canon is what the territory learned.

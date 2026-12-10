@@ -215,6 +215,9 @@ pub enum MailState {
     Refused(String),
 }
 
+/// A menu action runs a local `fno-agent` state command; past this it is killed
+/// and the toast reads "did not start".
+const AGENT_TOOL_SECS: u64 = 30;
 /// How long a notice stays in the corner.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a question arrival toast stays top-right.
@@ -266,6 +269,9 @@ pub struct Root {
     /// A shot window paints the durable surface only: server notices are a
     /// transient corner toast that would photobomb a still frame.
     pub(super) shot: bool,
+    /// Frames applied so far: a shot that typed keys waits for it to hold
+    /// still before the capture.
+    pub(super) frame_count: u64,
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
@@ -482,6 +488,7 @@ impl Root {
             notice_failed: false,
             notice_gen: 0,
             shot: false,
+            frame_count: 0,
             shot_empty_chat: false,
             closed: None,
             offer: None,
@@ -1732,8 +1739,9 @@ impl Root {
     }
 
     /// One clipboard paste: text routes by view; a clipboard image with no
-    /// text attaches to the chat draft, and the send re-puts it and types
-    /// the harness's image-paste keystroke (submit_chat).
+    /// text attaches to the chat draft (an empty pane refuses with a notice),
+    /// and the send re-puts it and types the harness's image-paste keystroke
+    /// (submit_chat).
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         let Some(text) = item.as_ref().and_then(|i| i.text()) else {
@@ -1744,6 +1752,17 @@ impl Root {
                         _ => None,
                     })
                 }) {
+                    // The start view's composer is the launch draft, which
+                    // carries no image: say so rather than hide it in the
+                    // chat draft no pane shows.
+                    if crate::start::visible(self) {
+                        self.say(
+                            "open a session to paste an image: the start view takes text only"
+                                .into(),
+                            cx,
+                        );
+                        return;
+                    }
                     self.chat.draft.attach(Attachment {
                         format: image.format,
                         bytes: image.bytes.into(),
@@ -1967,6 +1986,7 @@ impl Root {
         for event in batch {
             match event {
                 Event::Frame(id, frame) => {
+                    self.frame_count += 1;
                     newest.insert(id, frame);
                 }
                 Event::Layout(mut l) => {
@@ -2393,6 +2413,11 @@ impl Root {
         }
     }
 
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.pane_input(crate::shot::key_bytes(script), cx);
+    }
+
     /// `--shot-ui`, after the first phase had time to land.
     pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
         if ui == crate::UiShot::Scrolled {
@@ -2550,13 +2575,9 @@ impl Root {
             let out = cx
                 .background_executor()
                 .spawn(async move {
-                    std::process::Command::new(bin)
-                        .args(&argv)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn()
-                        .and_then(|child| child.wait_with_output())
+                    let mut cmd = std::process::Command::new(bin);
+                    cmd.args(&argv);
+                    fno::sessions::process_admission::output_bounded(&mut cmd, AGENT_TOOL_SECS)
                 })
                 .await;
             let text = match out {
@@ -3391,6 +3412,15 @@ impl Root {
         if self.main == MainView::Mods && mods::key(self, &key, cx) {
             cx.stop_propagation();
             return;
+        }
+        if self.main == MainView::Terminal {
+            if let Some(bytes) =
+                keys::alt_prefix_bytes(&key, fno::ui::keys::prefix(), fno::ui::keys::prefix_alt())
+            {
+                cx.stop_propagation();
+                self.mux_key(bytes, window, cx);
+                return;
+            }
         }
         // The board takes no typing, and text keys reach the pane through the
         // input handler, which composes dead keys and IME drafts first.
@@ -4778,6 +4808,9 @@ pub(super) fn root_for_shot(
     });
     root.update(cx, |root, _| {
         root.shot = true;
+        // The warmed driver attach carried a stub grid, not this window's:
+        // an unequal size makes the first render send the real Resize.
+        root.sent_size = (0, 0);
         root.toast_on_first_read = true;
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {

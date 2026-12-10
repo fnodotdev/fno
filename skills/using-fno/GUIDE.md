@@ -16,14 +16,14 @@ Workflow commands (orchestration, reasoning-required) invoke plugin-qualified pe
 | `fix` | Repair. Routes: `fix` (default), `investigate`. |
 | `vision` | Draft and propose a VISION.md for a repo that has none. Grills at most 5 thin parts, ships a PR the user merges. |
 
-Everything else stays invocable by full name: `blueprint`, `execute` (`execute waves` for orchestration), `ship` (`ship pr` = `pr`, `ship doc`), `setup`, `triage`, `agent`, `mail`, `law`, `ship-docs`, `audit`, `speculate`. The session skill list enumerates them; this set is the entry point, not an access boundary.
+Everything else stays invocable by full name: `blueprint`, `execute` (`execute waves` for orchestration), `ship` (`ship pr` = `pr`, `ship doc`), `setup`, `triage`, `agent`, `mail`, `law`, `ship-docs`. The session skill list enumerates them; this set is the entry point, not an access boundary.
 
 CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. Use for exact state transitions, not orchestration.
 
 | Command family | What it owns |
 |-------------|--------------|
 | `fno doctor event emit\|audit` | events.jsonl writes + audit. |
-| `fno doctor intel` | The provenance fold: who typed, per session. `/fno:intel` is the report skill. |
+| `fno doctor intel` | The provenance fold: who typed, per session. |
 | `fno backlog ...` | graph store mutations: intake, update, done, defer, supersede, find, get. `note` APPENDS a comment to the node thread (older comments stay, read with `note comment <id> --list`). |
 | `fno do pr status <n>` | Merge-readiness verdict: `ready` + `optional_reviews_unresolved` + `review_activity`, plus the `merge_authority` and `merge_execution` projections (the recorded dispatch grant, claim liveness, and whether a live watcher would execute it). A review RUNNING now blocks `ready` (`review_in_flight`, `worktree_dirty`): coverage only knows what verdicts EXIST, and CI green reliably arrives before the review of that same head finishes. |
 | `fno do pr merge\|verify\|rebase\|heal` | PR ops with canonical guards. `heal` applies the mechanical fix for a red check; dry run unless `--apply`. [pr-heal](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pr-heal.md) |

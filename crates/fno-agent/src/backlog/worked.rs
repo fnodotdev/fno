@@ -451,10 +451,10 @@ fn raw_row_sid(r: &Value) -> Option<String> {
 
 fn ledger_nodes_map() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let path = crate::paths_cli::ledger_json(
+    let journal = crate::paths_cli::global_events_json(
         &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     );
-    for e in crate::loopcheck::ledger_file_rows(&path) {
+    for e in crate::loopcheck::run_rows(&journal) {
         let Some(node) = e
             .get("graph_node_id")
             .and_then(Value::as_str)

@@ -56,14 +56,18 @@ impl Health {
         events
     }
     pub(super) fn record(&mut self) {
-        for event in self.poll(Instant::now()) {
+        let now = Instant::now();
+        for event in self.poll(now) {
             crate::mux_log::client(
                 if event == "attach-no-paint" {
                     "error"
                 } else {
                     "warn"
                 },
-                event,
+                &format!(
+                    "{event} after_ms={}",
+                    now.duration_since(self.attached).as_millis()
+                ),
             );
         }
     }

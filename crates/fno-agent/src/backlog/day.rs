@@ -107,7 +107,7 @@ fn latest_boundary(rows: &[Value]) -> Option<&Value> {
 }
 
 fn question_items(raw: &str) -> Vec<Value> {
-    crate::needs::fold(raw, "", 0, crate::needs::DEFAULT_FIRES_FLOOR)
+    crate::needs::fold(raw, &[], 0, crate::needs::DEFAULT_FIRES_FLOOR)
         .into_iter()
         .filter(|item| item.kind == "operator_question")
         .map(|item| {

@@ -1,4 +1,6 @@
 //! Preserve client panics while the alternate screen owns the terminal.
+#[allow(unused_imports)]
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Once,
@@ -54,7 +56,7 @@ mod tests {
             .args(["--exact", NAME, "--nocapture"])
             .env("FNO_MUX_PANIC_PROBE", dir.path().join("observed.log"))
             .env("FNO_MUX_DIR", dir.path())
-            .output()
+            .output_bounded(LOCAL_SECS)
             .unwrap();
         assert!(output.status.success());
         let path = dir.path().join("observed.log");

@@ -45,7 +45,7 @@ You: Shift+Tab -> Plan Mode -> ExitPlanMode(plan) -> APPROVE
 | Session-start wipe | `hooks/helpers/init-target-state.sh` | Removes a stale sidecar on fresh init (session-mismatch or past-TTL), mirroring `.target-cancelled`. |
 | Backfill scaffolding | `skills/target/scripts/backfill-plan.sh` | `skeleton` / `check-sections` / `render-diff` — the deterministic parts. |
 | Detection + consume | `skills/target/scripts/detect-pending-plan.sh` | `detect` / `body` / `consume` — precedence, body extraction, atomic consume. |
-| Orchestration | `skills/target/SKILL.md` §3f-pm | The LLM-facing flow, including the one new reasoning step (synthesizing the 5 BDD ACs). |
+| Orchestration | `skills/target/references/usage-detail.md` §3f-pm | The LLM-facing flow, including the one new reasoning step (synthesizing the 5 BDD ACs). |
 | Contract | `skills/target/references/plan-mode-backfill.md` | Sidecar schema + backfill contract. |
 
 ## The sidecar `.fno/.pending-plan.md`

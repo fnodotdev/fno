@@ -28,6 +28,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The queue-load parser doctor and the spawn lane walk share.
+pub mod server_load;
+
+/// The inline slot-lane vocabulary and the one check spawn and `config set` share.
+pub mod slot_lane;
+
 /// The UI surface a pack declares: mods, layouts, and (over
 /// `pack_ui_schema_version`) the declared-view blocks a host draws. Its
 /// published schema is `schema/pack-ui.schema.json`; the types stay under
@@ -458,11 +464,12 @@ fn default_true() -> bool {
 /// `AgentLaunchRequest.open_as` (serde default), the pre-birth placement
 /// check and the composer's typed placement. `ClientMsg::ShellRun` and
 /// `ServerMsg::ShellRun` carry the composer's one-shot run; floor stays 58.
-/// v137: `AgentRow.pr_status` (serde default), the serve's bounded pr-status
-/// sweep projection; floor stays 58.
-/// v138: `PrStatusFact` adds `review_rounds` and `title` (serde default), the
-/// review rounds spent and the PR's title, both optional and absent on rows
-/// whose door read printed none; floor stays 58.
+/// v137: `SlotBinding::ShellAt`, a shell slot with an explicit cwd and an
+/// optional command typed on a hand-run apply; floor stays 58.
+/// v138: `AgentRow.pr_status` (serde default), the serve's bounded pr-status
+/// sweep projection, whose `PrStatusFact` carries `review_rounds` and `title`
+/// (serde default), both absent on rows whose door read printed none; floor
+/// stays 58.
 pub const PROTO_VERSION: u32 = 138;
 
 /// The first server that answers a thread placement check and reads a typed
@@ -1073,6 +1080,15 @@ pub enum SlotBinding {
     Fno(String),
     /// An intentional empty shell slot.
     Shell,
+    /// A shell slot that names where it starts and what a hand-run apply
+    /// types into it. Both fields are explicit operator input: nothing
+    /// captures a live foreground command, and a restore never types `cmd`.
+    ShellAt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cmd: Option<String>,
+    },
 }
 
 /// One slot's outcome in a [`ServerMsg::LayoutApplied`] receipt (v42).
@@ -1728,6 +1744,23 @@ impl AgentRow {
         (self.attach_id.clone())
             .or_else(|| self.harness_session_id.clone())
             .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// The identity a client keys per-row state on (manual order, team
+    /// bands): `<key>@<host>` for a remote row, else the harness session id,
+    /// else the pane id, else the name. The name is the rendered label only;
+    /// two rows can share it.
+    pub fn row_id(&self) -> String {
+        if let Some(remote) = &self.remote {
+            return format!("{}@{}", remote.key, remote.host);
+        }
+        if let Some(sid) = self.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
+            return sid.to_owned();
+        }
+        match self.pane_id {
+            Some(pane) => format!("pane:{pane}"),
+            None => self.name.clone(),
+        }
     }
 }
 
@@ -4263,5 +4296,18 @@ binding = { mod = "fno-panels/review-ledger" }
         let got: GraftSlotResult = serde_json::from_str(old).unwrap();
         assert_eq!(got.reason, None);
         assert!(!serde_json::to_string(&got).unwrap().contains("reason"));
+    }
+
+    #[test]
+    fn shell_at_is_additive_to_the_stored_shell_string() {
+        let old: SlotBinding = serde_json::from_str("\"shell\"").unwrap();
+        assert_eq!(old, SlotBinding::Shell);
+        let at = SlotBinding::ShellAt {
+            cwd: Some("/w".into()),
+            cmd: None,
+        };
+        let json = serde_json::to_string(&at).unwrap();
+        assert_eq!(json, r#"{"shell_at":{"cwd":"/w"}}"#);
+        assert_eq!(serde_json::from_str::<SlotBinding>(&json).unwrap(), at);
     }
 }

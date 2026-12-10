@@ -12,6 +12,7 @@
 //! cells are cohort aggregates only, the same projection `qualify_aggregate`
 //! keeps (a held-out claim is evidence, not a transcript).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -78,7 +79,7 @@ pub(crate) fn run_climb(args: &ClimbArgs) -> i32 {
 fn git_toplevel() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

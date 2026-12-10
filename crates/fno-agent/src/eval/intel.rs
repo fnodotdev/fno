@@ -13,7 +13,7 @@
 //! provenance ([`crate::provenance`]), joined to its operator turns, tool
 //! calls, commits, node, and PR; every bus row addressed to the session is
 //! judged for delivery, reply, and the 80-word contract. No model: the
-//! narrative judgment runs in the invoking session (`/fno:intel`), never
+//! narrative judgment runs in the invoking session, never
 //! here. Default scope is this project including its worktrees; `--project`
 //! names others, `--all-projects` reads the machine.
 
@@ -217,9 +217,9 @@ struct Totals {
 /// it directly against tempdirs; `run_intel` resolves from the environment.
 pub(crate) struct FoldCtx {
     pub(crate) bus: BusIndex,
-    /// session id -> (group, node, pr): ledger.json entries (their
-    /// `sessions[]` arrays, keyed per member id) and the worktree
-    /// manifests fill only ids the ledger missed.
+    /// session id -> (group, node, pr): the run rows (their `sessions[]`
+    /// arrays, keyed per member id) and the worktree manifests fill only
+    /// ids the run rows missed.
     pub(crate) join: HashMap<String, (Vec<String>, Option<String>, Option<u64>)>,
     /// Raw events.jsonl rows, for the loop_check commit derivation.
     pub(crate) events: Vec<Value>,
@@ -274,44 +274,37 @@ impl FoldCtx {
     }
 }
 
-/// session id -> (group, node, pr), from ledger.json entries (their
+/// session id -> (group, node, pr), from the state journal's run rows (their
 /// `sessions[]` arrays, keyed per member id) and the worktree manifests
 /// (`<fno>/spaces/*/worktrees/*/target-state.md`, whose `harness_session_id`
-/// maps to the `input` node). The manifest fills only ids the ledger missed.
+/// maps to the `input` node). The manifest fills only ids the run rows missed.
 fn session_join(
     fno_dir: &Path,
     spaces: &Path,
 ) -> HashMap<String, (Vec<String>, Option<String>, Option<u64>)> {
     let mut join = HashMap::new();
-    let ledger = crate::state_layout::place(fno_dir, "ledger.json");
-    if let Ok(raw) = std::fs::read_to_string(&ledger) {
-        if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
-            if let Some(entries) = doc.get("entries").and_then(|v| v.as_array()) {
-                for entry in entries {
-                    let node = entry
-                        .get("graph_node_id")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                    let pr = entry.get("pr_number").and_then(|v| v.as_u64());
-                    let group: Vec<String> = entry
-                        .get("sessions")
-                        .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|s| s.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    for sid in &group {
-                        join.entry(sid.clone())
-                            .or_insert((group.clone(), node.clone(), pr));
-                    }
-                    if let Some(sid) = entry.get("session_id").and_then(|v| v.as_str()) {
-                        join.entry(sid.to_string())
-                            .or_insert((group.clone(), node.clone(), pr));
-                    }
-                }
-            }
+    for entry in &crate::loopcheck::run_rows(&fno_dir.join("events.jsonl")) {
+        let node = entry
+            .get("graph_node_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let pr = entry.get("pr_number").and_then(|v| v.as_u64());
+        let group: Vec<String> = entry
+            .get("sessions")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sid in &group {
+            join.entry(sid.clone())
+                .or_insert((group.clone(), node.clone(), pr));
+        }
+        if let Some(sid) = entry.get("session_id").and_then(|v| v.as_str()) {
+            join.entry(sid.to_string())
+                .or_insert((group.clone(), node.clone(), pr));
         }
     }
     let Ok(spaces_read) = std::fs::read_dir(spaces) else {
@@ -1373,7 +1366,7 @@ fn default_roots(cwd: &Path, fno_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The env-resolved fold `run_intel` prints: the selected sources from the
-/// harness list and project roots, bus/ledger/events/manifests from the fno
+/// harness list and project roots, bus/run rows/events/manifests from the fno
 /// dir.
 fn fold_all(
     days: u64,

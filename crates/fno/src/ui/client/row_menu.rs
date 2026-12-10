@@ -1724,6 +1724,7 @@ pub(super) async fn row_menu_keys(
             ModalKey::ShiftArrow(dir) => {
                 run_shift_arrow(view, dir, sock_w).await?;
             }
+            ModalKey::BackTab => {}
             ModalKey::PageUp => {
                 if let Some(m) = view.row_menu.as_mut() {
                     m.popup.scroll_by(-(trows as isize - 2).max(1));

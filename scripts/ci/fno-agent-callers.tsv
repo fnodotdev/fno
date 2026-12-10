@@ -91,7 +91,6 @@ scripts/lib/events.sh	1
 scripts/lib/phase-handoff.sh	1
 scripts/lib/worktree-lifecycle.sh	1
 scripts/lint/events-discipline.sh	1
-scripts/memory/append-lesson-candidate.sh	1
 scripts/ops/install-journey.sh	3
 scripts/ops/mux-demo-snapshot.sh	1
 scripts/probes/phone-notice-noise-probe.sh	3
@@ -117,7 +116,7 @@ skills/target/evals/golden-review-before-pr.yaml	1
 skills/target/scripts/context-probe.sh	1
 skills/target/scripts/handoff.sh	3
 skills/target/scripts/lib/events.sh	1
-tests/ci/clippy-baseline.txt	8
+tests/ci/clippy-baseline.txt	5
 tests/ci/test_preflight.sh	1
 tests/ci/test_smoke_modes.sh	1
 tests/codex-shared-daemon-version-journey.sh	1

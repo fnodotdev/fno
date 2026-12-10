@@ -21,9 +21,13 @@ fn s<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
 
 /// A row that may join a group: it has an id, no plan and no owner. A row
 /// with a plan needs a re-plan to fold, and a contained row already rides an
-/// owner.
+/// owner. An epic never joins: `contain` refuses an epic owner, and an epic
+/// anchoring a group would print that refused command.
 fn joinable(row: &Value) -> bool {
-    s(row, "id").is_some() && s(row, "plan_path").is_none() && s(row, "contained_in").is_none()
+    s(row, "id").is_some()
+        && s(row, "type") != Some("epic")
+        && s(row, "plan_path").is_none()
+        && s(row, "contained_in").is_none()
 }
 
 /// Groups around an anchor: the highest-priority unassigned row anchors, and

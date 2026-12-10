@@ -117,6 +117,28 @@ fn claude_auto_mode_setup_requires_explicit_approval() {
 }
 
 #[test]
+fn backlog_prefix_proposes_the_global_default_and_never_overrides() {
+    // A machine default: global layer, the built-in `x` (never `fn`, the
+    // footnote harness's prefix). Writing into the repo around the cwd once
+    // overrode a user's prefix and landed in ~/.claude, which is a git repo.
+    let step = STEPS.iter().find(|s| s.id == "backlog-prefix").unwrap();
+    assert_eq!(step.layer, Layer::Global);
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("global.toml");
+    let project = dir.path().join("project.toml");
+    let mut skips = Vec::new();
+    let p = propose_backlog_prefix(&global, &project, &mut skips).unwrap();
+    assert_eq!((p.value.as_str(), p.scope), ("x", "global"));
+    // A prefix in either file is the user's choice: no proposal.
+    for (path, other) in [(&global, &project), (&project, &global)] {
+        std::fs::write(path, "[backlog]\nid_prefix = \"x-\"\n").unwrap();
+        let _ = std::fs::remove_file(other);
+        assert!(propose_backlog_prefix(&global, &project, &mut skips).is_none());
+    }
+    assert!(skips.iter().all(|s| s.contains("never overwrites")));
+}
+
+#[test]
 fn step_selection_offers_both_layers_and_filters() {
     // The table is askable: unique ids, real question text, both layers
     // always offered (the plan forbids a choose-one).
@@ -518,4 +540,61 @@ fn the_wiring_timeout_row_builds_with_its_rerun_fix() {
         "the wiring_timeout fix names the rerun: {}",
         r.fix
     );
+}
+
+#[test]
+fn the_permission_rules_step_reports_each_outcome_and_only_writes_what_it_is_given() {
+    use crate::must_enable::{shipped, Harness};
+    let list = shipped();
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("settings.json");
+    let codex = dir.path().join("rules/fno.rules");
+    let targets = vec![
+        (Harness::Claude, claude.clone()),
+        (Harness::Codex, codex.clone()),
+    ];
+
+    // First run writes both and asks for the codex restart.
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert_eq!(rep.paths.len(), 2);
+    assert!(rep.restart_needed);
+    assert!(rep.done.iter().any(|d| d.contains("restart codex")));
+    assert!(rep.needs_human.is_empty());
+
+    // A second run changes no byte and reports both present.
+    let before = (
+        std::fs::read(&claude).unwrap(),
+        std::fs::read(&codex).unwrap(),
+    );
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert_eq!(rep.skipped.len(), 2);
+    assert!(rep.skipped.iter().all(|s| s.contains("already present")));
+    assert!(!rep.restart_needed && rep.paths.is_empty());
+    assert_eq!(
+        before,
+        (
+            std::fs::read(&claude).unwrap(),
+            std::fs::read(&codex).unwrap()
+        )
+    );
+
+    // An edited rule file stays; a malformed Claude file is a needs_human row.
+    std::fs::write(&codex, "# mine\n").unwrap();
+    std::fs::write(&claude, r#"{"permissions":1}"#).unwrap();
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert!(rep.skipped.iter().any(|s| s.contains("your edit stays")));
+    assert_eq!(rep.needs_human.len(), 1);
+    assert!(rep.rows.iter().all(|r| r.code == "config_set_refused"));
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), "# mine\n");
+
+    // No harness home found: nothing written, one skip line.
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &[]);
+    assert!(rep
+        .skipped
+        .iter()
+        .any(|s| s.contains("no Claude Code, codex or opencode config home")));
 }

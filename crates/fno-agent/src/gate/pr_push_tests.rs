@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use crate::write_exec_stub as write_exec;
 use std::process::Command;
@@ -389,4 +391,67 @@ fn open_prs_gh(dir: &std::path::Path, heads: &[&str]) -> PathBuf {
         "gh",
         &format!("#!/bin/sh\necho '[{}]'\n", rows.join(",")),
     )
+}
+
+#[test]
+fn a_fold_merge_names_the_test_files_it_brought_in() {
+    let log = "\u{1e}abc1234\n\ncrates/a/src/lib.rs\ncrates/a/src/decide_door_tests.rs\ntests/smoke/x.sh\n\u{1e}def5678\n\ncrates/a/src/lib.rs\n";
+    assert_eq!(
+        fold_test_files(log),
+        vec![(
+            "abc1234".to_string(),
+            vec![
+                "crates/a/src/decide_door_tests.rs".to_string(),
+                "tests/smoke/x.sh".to_string()
+            ]
+        )]
+    );
+}
+
+#[test]
+fn an_inline_tests_module_over_a_main_path_include_names_the_missing_fns() {
+    let main = "fn a() {}\n#[cfg(test)]\n#[path = \"a_tests.rs\"]\nmod tests;\n";
+    let inline = "fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn old() {}\n    #[test]\n    fn added() {}\n}\n";
+    assert_eq!(main_tests_include(main).as_deref(), Some("a_tests.rs"));
+    assert_eq!(main_tests_include(inline), None);
+    assert!(has_inline_tests(inline) && !has_inline_tests(main));
+    let main_tests = test_fn_names("#[test]\nfn old() {}\n");
+    let missing: Vec<_> = test_fn_names(inline)
+        .difference(&main_tests)
+        .cloned()
+        .collect();
+    assert_eq!(missing, vec!["added".to_string()]);
+}
+
+/// A doc gate that outlives its bound is a slow machine, not a red: the push
+/// skips it and CI runs the script. A gate that exits non-zero inside the
+/// bound still refuses.
+#[test]
+fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    let root = d.display();
+    let git = write_exec(
+        d,
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in diff) echo docs/a.md;; rev-parse) echo {root};; esac\n"
+        ),
+    );
+    let ci = d.join("scripts").join("ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    write_exec(&ci, "check-skill-decision-ids.sh", "#!/bin/sh\nsleep 5\n");
+    write_exec(&ci, "check-no-internal-refs.sh", "#!/bin/sh\nexit 0\n");
+    let git = git.to_string_lossy().into_owned();
+
+    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_millis(500)).unwrap();
+    assert!(ok, "a timeout is no verdict: {report}");
+
+    write_exec(
+        &ci,
+        "check-skill-decision-ids.sh",
+        "#!/bin/sh\necho 'docs/a.md:1:x'\nexit 1\n",
+    );
+    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_secs(20)).unwrap();
+    assert!(!ok && report.contains("docs/a.md:1"), "{report}");
 }

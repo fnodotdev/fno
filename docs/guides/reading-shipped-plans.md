@@ -1,7 +1,6 @@
 # Reading Shipped Plans
 
-This guide is for developers browsing the plans folder or Obsidian vault who
-want to answer "did this ship?" without opening ledger.json or running git log.
+This guide is for developers who browse the plans folder or an Obsidian vault. It answers "did this ship?" without the event store or git log.
 
 Since the plan completion stamp landed, every plan that ships through target
 stamps its own frontmatter with shipping metadata. The plan file is the
@@ -31,7 +30,7 @@ session_ids: [abc123def456]
 | `status: done` | All PRs created and all expected URLs stamped |
 | `shipped_at` | First ship timestamp (UTC ISO 8601). Not updated on re-stamps. |
 | `urls: [...]` | Direct links to the PR(s). Multiple URLs for cross-project plans. |
-| `session_ids: [...]` | Claude session IDs that contributed stamps. Useful for correlating with ledger.json. |
+| `session_ids: [...]` | Claude session IDs that contributed stamps. Useful for correlating with the run rows. |
 
 If the frontmatter has no `status` field (or `status: draft`/`status: ready`),
 the plan has not shipped yet.
@@ -46,9 +45,7 @@ Before the plan completion stamp landed, the stop hook dumped session-state file
 (`HANDOFF.md`, `SUMMARY.md`, `STATE.md`, `target-state.md`) into a
 `.completed/` folder next to the plan. That pattern is removed.
 
-Session-state files are now transient. They are NOT archived. The plan
-frontmatter stamp, `COMPLETION.md`, `ledger.json`, and git history are the
-durable record.
+Session-state files are now transient. They are NOT archived. The plan frontmatter stamp, `COMPLETION.md`, the event store's run rows, and git history are the durable record.
 
 If you find a `.completed/` folder next to a plan, it is from a run that
 predates the plan completion stamp. You can ignore it or remove it - nothing reads it anymore.

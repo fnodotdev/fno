@@ -6,6 +6,7 @@
 //! supersedes, an empty set closes.
 
 use crate::backlog::worked::FleetRow;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::paths::AgentsHome;
 use crate::watchdog::sweep::{now_epoch_s, payload_verdicts, run_sweep};
 use crate::watchdog::unfinished::dedupe_key;
@@ -166,7 +167,7 @@ pub(crate) fn reconcile_friction(pairs: &[Pair]) -> Result<(String, String), Str
 fn escalated_holds() -> Option<Vec<Value>> {
     let out = std::process::Command::new(crate::scrape::fno_bin())
         .args(["agents", "reap", "--dry-run", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

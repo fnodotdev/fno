@@ -284,6 +284,53 @@ fn opencode_grant_env(harness: &str, cwd: &std::path::Path) -> Vec<(String, Stri
     }
 }
 
+/// The model a pane's passthrough names: the last `-m X`, `--model X` or
+/// `--model=X`, the one opencode's own flag parse keeps.
+fn passthrough_model(tokens: &[String]) -> Option<&str> {
+    let mut found = None;
+    let mut it = tokens.iter();
+    while let Some(tok) = it.next() {
+        if tok == "-m" || tok == "--model" {
+            found = it.next().map(String::as_str);
+        } else if let Some(v) = tok.strip_prefix("--model=") {
+            found = Some(v);
+        }
+    }
+    found
+}
+
+/// The provider entry a pane model on a declared local server needs: the
+/// same `OPENCODE_CONFIG_CONTENT` plus key env the headless one-shot hands
+/// opencode, so the pane and the one-shot read one declaration. Empty for
+/// the default model and for any provider opencode ships. A provider that is
+/// neither a declared server nor one opencode knows refuses before the pane
+/// opens, where the TUI would die on "Model not found".
+fn opencode_local_env(
+    harness: &str,
+    cwd: &std::path::Path,
+    passthrough: &[String],
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, PaneRefusal> {
+    if harness.as_harness() != Harness::Opencode {
+        return Ok(Vec::new());
+    }
+    let Some(model) = passthrough_model(passthrough) else {
+        return Ok(Vec::new());
+    };
+    crate::opencode_local::resolve(
+        cwd,
+        model,
+        crate::opencode_local::native_provider_ids().as_ref(),
+        env_get,
+    )
+    .map(|local| local.map(|l| l.env).unwrap_or_default())
+    .map_err(|e| PaneRefusal {
+        line: e.to_string(),
+        exit_code: EXIT_REFUSAL,
+        after_pane: None,
+    })
+}
+
 /// The plan for one spawn: the wrapped argv, the pinned session id and the
 /// post-readiness seed policy. `pub(crate)` for the row-8 golden-parity
 /// tests, which replay the committed captures through the same entry the
@@ -319,6 +366,9 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
         _ => unreachable!("no pane arm for {h}", h = arm.harness),
     };
     let typed = types_seed(arm.harness);
+    let local_env = opencode_local_env(arm.harness, &ctx.cwd, &ctx.passthrough, &|k| {
+        std::env::var(k).ok()
+    })?;
     let wrapped = {
         let seed_prov = seed_provenance_env(&seed);
         let qos_argv = qos_wrap_for(ctx, argv);
@@ -330,6 +380,14 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
             .chain(crate::accounts::launch::pane_stamp())
             .chain(footnote_graph_env(arm.harness, &ctx.cwd))
             .chain(opencode_grant_env(arm.harness, &ctx.cwd))
+            .chain(local_env)
+            .chain(
+                (arm.harness == "opencode")
+                    .then(|| crate::opencode_ask::BLANK_SLATE_ENV)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (k.to_string(), v.to_string())),
+            )
             .collect();
         mesh_env_wrapper(
             &ctx.worker_name,
@@ -576,3 +634,7 @@ fn query_opencode_sessions(cwd: &std::path::Path, since_ms: i64) -> Option<Strin
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "opencode_local_env_tests.rs"]
+mod opencode_local_env_tests;

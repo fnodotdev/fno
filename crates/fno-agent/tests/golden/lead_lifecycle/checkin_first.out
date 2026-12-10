@@ -1,4 +1,4 @@
-Gavin-fixture, Lead of fixture lead (epic-y)
+gavin-fixture, Lead of fixture lead (epic-y)
 machine: unmeasured
 telemetry: 0 API rows in the last hour, 0 live Claude workers, 0 uncovered, 2 unknown (missing); check the receiver and restart an uninstrumented supervisor after its hosted sessions finish
 READER FAILED user_notes: no canon handoff doc for scope epic-y

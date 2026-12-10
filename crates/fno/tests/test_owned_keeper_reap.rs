@@ -7,6 +7,8 @@
 //! file guard that keeps spawn sites honest, and the positive control
 //! proving the env flows harness -> server -> keeper.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::{worker_bin, Scratch};
 

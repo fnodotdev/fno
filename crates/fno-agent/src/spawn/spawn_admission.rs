@@ -1146,6 +1146,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
     }
     let out = &normalized.argv;
     let out_tail = &out[1..];
+    stderr.extend(super::agent_skills_warn::warning(out_tail, cwd));
 
     // 4. The compose: gather + compose in-process, apply the answer exactly
     //    where the deleted transport applied it.

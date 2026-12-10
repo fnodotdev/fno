@@ -3,6 +3,11 @@
 
 use crate::pid::Pid;
 
+/// The budget for a read that crosses the network: fetch, push, ls-remote, gh.
+pub(crate) const NET_SECS: u64 = 120;
+/// The budget for a probe of local state.
+pub(crate) const LOCAL_SECS: u64 = 30;
+
 /// The most a child's pipe may contribute to memory. Past it the reader
 /// drains to EOF without keeping, so a runaway child can never grow this
 /// process; the overflow is named on stderr once and the truncated output
@@ -48,12 +53,49 @@ pub(crate) fn output_with_timeout_result(
     mut cmd: std::process::Command,
     secs: u64,
 ) -> std::io::Result<std::process::Output> {
-    use std::os::unix::process::CommandExt;
+    run_bounded(&mut cmd, secs)
+}
+
+/// The method form for a builder chain: `Command::new(..).args(..)` yields a
+/// `&mut Command`, which the by-value function above cannot take.
+/// `.output_bounded(secs)` replaces `.output()` at the call site and nothing
+/// else changes.
+pub(crate) trait OutputBounded {
+    fn output_bounded(&mut self, secs: u64) -> std::io::Result<std::process::Output>;
+    /// Same bound with no gh-budget consult. Only the quota-lock probe needs it.
+    fn output_bounded_unadmitted(&mut self, secs: u64) -> std::io::Result<std::process::Output>;
+}
+
+impl OutputBounded for std::process::Command {
+    fn output_bounded(&mut self, secs: u64) -> std::io::Result<std::process::Output> {
+        run_bounded(self, secs)
+    }
+
+    fn output_bounded_unadmitted(&mut self, secs: u64) -> std::io::Result<std::process::Output> {
+        run_unadmitted(self, secs)
+    }
+}
+
+fn run_bounded(
+    cmd: &mut std::process::Command,
+    secs: u64,
+) -> std::io::Result<std::process::Output> {
     // The fleet budget admits before the spawn: a gh Command refused here
     // leaves no child, and the caller reads the ledger line as exit 75.
-    if let Some(line) = crate::gh_budget::admit_command(&cmd) {
+    if let Some(line) = crate::gh_budget::admit_command(cmd) {
         return Ok(crate::gh_budget::refused_output(line));
     }
+    run_unadmitted(cmd, secs)
+}
+
+/// The bounded read with no admission consult: for the one probe that runs
+/// under the quota lock, where admission would refuse the read that
+/// diagnoses a held budget.
+fn run_unadmitted(
+    cmd: &mut std::process::Command,
+    secs: u64,
+) -> std::io::Result<std::process::Output> {
+    use std::os::unix::process::CommandExt;
     let mut child = cmd
         .process_group(0)
         .stdin(std::process::Stdio::null())

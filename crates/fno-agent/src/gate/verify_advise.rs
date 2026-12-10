@@ -1,13 +1,13 @@
 //! Ship-gate verifier advisory: judge the shipped diff against the plan's
-//! acceptance criteria and record a `verifier_verdict` event plus a ledger
-//! stamp. The event is canonical; the ledger row is a denormalized
-//! convenience. Advisory-only: a spawn failure, timeout, or parse miss
+//! acceptance criteria and record a `verifier_verdict` event. The run row
+//! carries the same verdict, set when finalize builds it. Advisory-only: a
+//! spawn failure, timeout, or parse miss
 //! records verdict `error` (a doc ship or an AC-free plan records
 //! `not_applicable`), and no failure on this path wedges the loop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::events::now_rfc3339 as now_rfc3339_utc;
 
@@ -197,88 +197,6 @@ fn recorded_verdict(session_id: &str, events_path: &Path) -> Option<String> {
     verdict
 }
 
-/// Denormalize the verdict onto this session's ledger rows (the same
-/// `/tmp` flock the cost writer holds). Best-effort: every failure prints
-/// and returns false; the event is canonical. Dropping the lock file
-/// releases the flock on every return path.
-fn stamp_ledger(session_id: &str, verdict: &str, ledger_path: &Path) -> bool {
-    if session_id.is_empty() || !ledger_path.exists() {
-        return false;
-    }
-    use std::os::fd::AsRawFd;
-    let lock_file = match fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(crate::ledger_axes::LOCK_PATH)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("verify_advise: ledger stamp failed: {e}");
-            return false;
-        }
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            break;
-        }
-        if Instant::now() >= deadline {
-            eprintln!("verify_advise: ledger lock busy; skipping stamp (event is canonical)");
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let text = match fs::read_to_string(ledger_path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("verify_advise: ledger stamp failed: {e}");
-            return false;
-        }
-    };
-    let mut doc: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    let has_entries = doc.get("entries").is_some_and(|v| v.is_array());
-    let entries: &mut Vec<serde_json::Value> = if has_entries {
-        doc.get_mut("entries")
-            .and_then(|v| v.as_array_mut())
-            .unwrap()
-    } else {
-        match doc.as_array_mut() {
-            Some(a) => a,
-            None => return false,
-        }
-    };
-    let mut hit = false;
-    for entry in entries.iter_mut() {
-        let Some(obj) = entry.as_object_mut() else {
-            continue;
-        };
-        let matches = obj.get("fno_id").and_then(|v| v.as_str()) == Some(session_id)
-            || obj.get("session_id").and_then(|v| v.as_str()) == Some(session_id);
-        if matches {
-            obj.insert(
-                "verifier_verdict".to_string(),
-                serde_json::Value::String(verdict.to_string()),
-            );
-            hit = true;
-        }
-    }
-    if !hit {
-        return false;
-    }
-    match crate::ledger_axes::write_ledger(ledger_path, &doc) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("verify_advise: ledger stamp failed: {e}");
-            false
-        }
-    }
-}
-
 /// The spawn seam finalize passes its own verifier through.
 pub(crate) type Spawn<'a> = &'a dyn Fn(&str, &Path, &str) -> Result<(i32, String, String), String>;
 
@@ -354,12 +272,12 @@ pub(crate) struct AdviseArgs {
     pub(crate) cwd: PathBuf,
     pub(crate) project_events: PathBuf,
     pub(crate) global_events: PathBuf,
-    pub(crate) ledger: PathBuf,
 }
 
 /// Record the advisory verdict: reuse a verdict already in the project log,
 /// otherwise spawn the verifier once; mirror the event to every log still
-/// missing it; stamp the ledger best-effort. Never fails the caller.
+/// missing it. Never fails the caller; the run row carries the verdict at
+/// build time.
 pub(crate) fn run(args: &AdviseArgs, spawn: Spawn<'_>) -> String {
     let prior = recorded_verdict(&args.session_id, &args.project_events);
     let verdict = match prior {
@@ -413,7 +331,6 @@ pub(crate) fn run(args: &AdviseArgs, spawn: Spawn<'_>) -> String {
             }
         }
     }
-    let _ = stamp_ledger(&args.session_id, &verdict, &args.ledger);
     eprintln!("verify_advise: verdict={verdict}");
     verdict
 }

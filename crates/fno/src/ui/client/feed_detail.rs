@@ -598,7 +598,7 @@ pub(crate) fn plan_node(item: &FeedItem) -> Option<&str> {
 }
 
 /// Deliver one value to the clipboard and say what happened: local tool
-/// first, OSC 52 to the outer terminal as fallback. The display clips a
+/// first, then OSC 52 to the outer terminal for a remote viewer. The display clips a
 /// long value; the copy never does. Shared by the feed modal and the
 /// backlog detail's y/Y.
 pub(crate) fn copy_value(view: &mut View, value: String) {

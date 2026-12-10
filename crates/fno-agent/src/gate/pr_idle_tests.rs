@@ -237,22 +237,27 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
 fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
     let row = |number: u64, draft: bool, body: Option<&str>| json!({"number": number, "draft": draft, "body": body});
     let listing = |body: &str| {
-        open_prs(vec![
-            row(7, false, Some("A plain change.")),
-            row(8, false, Some(body)),
-            row(
-                9,
-                false,
-                Some("Docs only. Do not merge this PR before that code merges."),
-            ),
-            row(10, true, Some("A draft.")),
-            row(
-                11,
-                false,
-                Some("A merge hold in the plan frontmatter blocks dispatch."),
-            ),
-            row(12, false, None),
-        ])
+        open_prs(
+            vec![
+                row(7, false, Some("A plain change.")),
+                row(8, false, Some(body)),
+                row(
+                    9,
+                    false,
+                    Some("Docs only. Do not merge this PR before that code merges."),
+                ),
+                row(10, true, Some("A draft.")),
+                row(
+                    11,
+                    false,
+                    Some("A merge hold in the plan frontmatter blocks dispatch."),
+                ),
+                row(12, false, None),
+            ],
+            "o/docs",
+            &mut |_, _| false,
+            &mut |_, _| false,
+        )
     };
     let held_body = "## Merge hold\n\nThe merge waits for the release tag.";
     let skipped: HashSet<u64> = [7, 11, 12].into();
@@ -282,6 +287,89 @@ fn body_hold_drops_the_clock(home: &AgentsHome, t0: i64) {
         t0 + RERAISE_AFTER_MS,
         "the clock starts from zero"
     );
+    paired_code_pr_holds_the_docs_pr();
+}
+
+/// A docs PR whose body names an open code PR in another repo leaves the
+/// open set, and returns once that code PR merges or closes. The code PR's
+/// own `Docs:` line, a same-repo `#n` and a PR in the same repo name no
+/// pair.
+fn paired_code_pr_holds_the_docs_pr() {
+    let body = "Docs for o/code#543 and https://github.com/o/other/pull/9.\nDocs: o/docs#3\nSee #4 and docs#5.";
+    assert_eq!(
+        paired_code_refs(body, "o/docs"),
+        vec![("o/code".to_string(), 543), ("o/other".to_string(), 9)]
+    );
+    assert_eq!(
+        paired_code_refs("Pairs with `code#7`.", "O/docs"),
+        vec![("o/code".to_string(), 7)]
+    );
+    assert!(paired_code_refs("Docs: o/docs#3", "o/code").is_empty());
+    let pulls = || {
+        vec![
+            json!({"number": 1, "draft": false, "body": "Pairs with o/code#543"}),
+            json!({"number": 2, "draft": false, "body": "Docs: o/docs#1"}),
+        ]
+    };
+    let mut asked = Vec::new();
+    let waiting = open_prs(
+        pulls(),
+        "o/docs",
+        &mut |slug, n| {
+            asked.push((slug.to_string(), n));
+            true
+        },
+        &mut |_, _| panic!("a body with a PR ref asks no branch"),
+    );
+    assert_eq!(waiting, HashSet::from([2]));
+    assert_eq!(asked, vec![("o/code".to_string(), 543)]);
+    let merged = open_prs(pulls(), "o/docs", &mut |_, _| false, &mut |_, _| false);
+    assert_eq!(merged, HashSet::from([1, 2]));
+    branch_only_body_pairs_by_branch();
+}
+
+/// A body that names only the code repo's branch, the shape a docs PR in the
+/// docs repo used.
+/// The branch pairs through one read, the PR leaves the open set while the
+/// code PR stands, and returns once it merges or never opened. A branch
+/// without a repo, a non-`feature/` token and the own repo pair nothing.
+fn branch_only_body_pairs_by_branch() {
+    let body = "Documents the table from fnodotdev/fno branch feature/x-259c-fleet-signal-week: help repeats.";
+    assert_eq!(
+        paired_code_branches(body, "footnote-sh/fno-web"),
+        vec![(
+            "fnodotdev/fno".to_string(),
+            "feature/x-259c-fleet-signal-week".to_string()
+        )]
+    );
+    assert!(paired_code_branches("branch feature/x-1", "o/docs").is_empty());
+    assert!(
+        paired_code_branches("Edits docs/page.mdx for feature/x-1", "o/docs").is_empty(),
+        "a file path is not a repo"
+    );
+    assert!(paired_code_branches("o/code branch main", "o/docs").is_empty());
+    assert!(paired_code_branches("o/docs branch feature/x-1", "o/docs").is_empty());
+    assert!(paired_code_branches("Docs: o/code feature/x-1", "o/docs").is_empty());
+    let pulls = || vec![json!({"number": 1, "draft": false, "body": body})];
+    let mut asked = Vec::new();
+    let open = open_prs(
+        pulls(),
+        "footnote-sh/fno-web",
+        &mut |_, _| panic!("no PR ref"),
+        &mut |slug, branch| {
+            asked.push((slug.to_string(), branch.to_string()));
+            true
+        },
+    );
+    assert!(open.is_empty(), "an open code PR holds the docs PR");
+    assert_eq!(asked.len(), 1, "one read per unpaired docs PR");
+    let freed = open_prs(
+        pulls(),
+        "footnote-sh/fno-web",
+        &mut |_, _| true,
+        &mut |_, _| false,
+    );
+    assert_eq!(freed, HashSet::from([1]));
 }
 
 /// The comment sight end to end, three phases. Phase one: a live order

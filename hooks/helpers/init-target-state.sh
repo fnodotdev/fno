@@ -261,6 +261,8 @@ detect_provider() {
     echo "opencode"
   elif [[ "${PI_SESSION_ID:-}" == *[![:space:]]* ]]; then
     echo "pi"
+  elif [[ "${ANTIGRAVITY_CONVERSATION_ID:-}" == *[![:space:]]* ]]; then
+    echo "agy"
   elif [[ -n "${CODEX_PLUGIN_ROOT:-}" ]]; then
     echo "codex"
   elif [[ -n "${GEMINI_PROJECT_DIR:-}" ]]; then
@@ -1896,6 +1898,9 @@ EOF
           _fresh_ple="$(printf '%s' "$_fresh_json" | sed -n 's/.*"plan":{"verdict":"[^"]*","since":"[^"]*","evidence":"\([^"]*\)".*/\1/p')"
           echo "target: plan: ${_fresh_plv} since ${_fresh_pls:-unknown} - ${_fresh_ple}" >&2
         fi
+        # Main commits since the node was filed that read like its work.
+        # Advisory: a likely fix is worth a minute before a build.
+        fno backlog freshness "$_NODE_ID" --matches 2>/dev/null | sed -n 's/^main-match: /target: main may already hold a fix: /p' >&2 || true
         if [[ "$_fresh_json" == *'"stale":true'* ]]; then
           _stale_n="$(printf '%s' "$_fresh_json" | sed -n 's/.*"newer_notes":\([0-9]*\).*/\1/p')"
           _stale_ts="$(printf '%s' "$_fresh_json" | sed -n 's/.*"newest_note_at":"\([^"]*\)".*/\1/p')"

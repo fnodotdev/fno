@@ -63,6 +63,7 @@ fn ruling_hold_terminates_awaiting_merge_unreviewed() {
 
     let mock = MockBins::ci_red();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let (_code, d) = fire(&[
         "loop-check",
         "--state",
@@ -77,6 +78,7 @@ fn ruling_hold_terminates_awaiting_merge_unreviewed() {
         &format!("--git-bin={}", mock.git.display()),
     ]);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(d.decision, "allow", "ruling must terminate: {}", d.message);
     assert_eq!(d.termination_reason.as_deref(), Some("DoneAwaitingMerge"));
@@ -114,6 +116,7 @@ fn invalid_ruling_hold_falls_through_to_the_ordinary_block() {
 
     let mock = MockBins::ci_red();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let (_code, d) = fire(&[
         "loop-check",
         "--state",
@@ -128,6 +131,7 @@ fn invalid_ruling_hold_falls_through_to_the_ordinary_block() {
         &format!("--git-bin={}", mock.git.display()),
     ]);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(d.decision, "block");
     assert!(d.termination_reason.is_none());
@@ -135,8 +139,8 @@ fn invalid_ruling_hold_falls_through_to_the_ordinary_block() {
 
 /// The fidelity gate is native since the port, so its refusing state is
 /// built, not stubbed: one planned row inside the 180-day window with no
-/// termination reason is an unjoined deliverable, and the config pins the
-/// ledger read at this cwd so the gate sees exactly that row.
+/// termination reason is an unjoined deliverable, recorded in the store
+/// under the state root the caller pins so the gate sees exactly that row.
 fn delegated_fixture(
     session: &str,
     node_id: &str,
@@ -152,21 +156,24 @@ fn delegated_fixture(
     let plan_path = write_hold_plan(fno_home.path(), hold_frontmatter);
     write_graph_with_hold_node(fno_home.path(), node_id, &plan_path);
 
-    let cfg_path = cwd.join(".fno/config.toml");
-    let mut cfg = fs::read_to_string(&cfg_path).unwrap();
-    cfg.push_str(&format!(
-        "\n[paths]\nledger_json = \"{}\"\n",
-        cwd.join("ledger.json").display()
-    ));
-    fs::write(&cfg_path, cfg).unwrap();
     let completed = (chrono::Local::now() - chrono::Duration::days(1)).to_rfc3339();
-    let ledger = serde_json::json!({"entries": [{
-        "type": "plan",
-        "plan_path": plan_path,
-        "session_id": session,
-        "completed": completed,
-    }]});
-    fs::write(cwd.join("ledger.json"), ledger.to_string()).unwrap();
+    let run = serde_json::json!({
+        "ts": "2026-06-05T00:00:00Z",
+        "type": "run_recorded",
+        "source": "target",
+        "data": {"run": {
+            "type": "plan",
+            "plan_path": plan_path,
+            "session_id": session,
+            "completed": completed,
+        }},
+    });
+    fno_agent::event_store::append_envelope(
+        &fno_home.path().join("events.jsonl"),
+        &run.to_string(),
+        None,
+    )
+    .expect("seed run row");
 
     let manifest = format!(
         "---\nsession_id: {session}\ncreated_at: 2026-06-05T00:00:00Z\nattended: true\nplan_path: {plan}\n---\ngraph_node_id: {node_id}\n{extra}",
@@ -208,8 +215,10 @@ fn a_self_merging_run_still_blocks_on_the_refusing_fidelity_gate() {
     let mock = MockBins::green();
     let _lock = env_lock();
     std::env::set_var("FNO_HOME", fno_home.path());
+    std::env::set_var("FNO_STATE_DIR", fno_home.path());
     let d = fire_green(&cwd, &manifest_path, &mock);
     std::env::remove_var("FNO_HOME");
+    std::env::remove_var("FNO_STATE_DIR");
 
     assert_eq!(
         d.decision, "block",

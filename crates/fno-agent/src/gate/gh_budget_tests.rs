@@ -58,6 +58,22 @@ fn a_held_flock_names_itself_instead_of_queueing() {
     );
 }
 
+/// A flock held through a leaked descriptor outlives its holder. The lock
+/// file names a pid that is gone, so the next taker unlinks it and locks a
+/// fresh inode instead of degrading until a hand `rm`.
+#[test]
+fn a_lock_stamped_by_a_dead_pid_is_stolen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pr-status.lock");
+    let _leaked = FileLock::try_acquire(&path).expect("the first caller takes the lock");
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead_pid = child.id();
+    child.wait().unwrap();
+    std::fs::write(&path, dead_pid.to_string()).unwrap();
+    let taken = FileLock::try_acquire_with(&path, 2, 1);
+    assert!(taken.is_ok(), "a dead holder's lock is stolen: {taken:?}");
+}
+
 #[test]
 fn backoff_holds_this_token_with_one_half_open_probe() {
     // AC2-EDGE: a refusal at t=0 opens a 60s window; a second
@@ -652,6 +668,19 @@ fn a_rate_limit_payload_stamps_the_core_bucket_and_engages_the_gate() {
     assert!(!is_anonymous_core(&payload), "limit 5000 is authed");
     assert!(!is_anonymous_core(&json!({"resources": {}})));
 
+    // A tokenless failure is named; a token-bearing failure passes untouched.
+    let keyless = "HTTP 403: API rate limit exceeded for 1.2.3.4. (But here's the good news: Authenticated requests get a higher rate limit.)";
+    let named = name_anonymous_failure(keyless);
+    assert!(named.starts_with("gh auth: no GitHub token"), "{named}");
+    assert!(named.ends_with(keyless), "original text stays: {named}");
+    assert!(name_anonymous_failure("HTTP 401: Requires authentication").starts_with("gh auth:"));
+    let authed = "HTTP 403: API rate limit exceeded for user ID 1";
+    assert_eq!(name_anonymous_failure(authed), authed);
+    assert_eq!(
+        name_anonymous_failure("HTTP 401: Bad credentials"),
+        "HTTP 401: Bad credentials"
+    );
+
     // The full entry under the real ledger: disarmed (the unit-test
     // default) it writes nothing anywhere; armed over a staged state
     // dir it stamps the ledger, and the gate holds the next core read.
@@ -988,4 +1017,14 @@ fn every_gh_spawn_sits_behind_the_budget_seam() {
              transport, or add an allowlist entry with a reason",
         violations.join("\n")
     );
+}
+
+#[test]
+fn the_gh_door_kills_a_stalled_child_at_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let stub = crate::write_exec_stub(dir.path(), "gh-stall", "#!/bin/bash\nsleep 30\n");
+    let started = std::time::Instant::now();
+    let out = output_within(std::process::Command::new(&stub), 1).expect("stub must spawn");
+    assert!(!out.status.success(), "a killed child must read failed");
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }

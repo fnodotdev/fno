@@ -995,7 +995,7 @@ pub(crate) fn consume_merge_cleanup_requests(
 
     // One doneness read per pass, not per request, and ONE journal read per
     // pass partitioned in memory: N repo roots cost one fold, not N. The
-    // ledger the receipts enrich from is read on the same terms. A pass
+    // run rows the receipts enrich from are read on the same terms. A pass
     // with no request reads neither: the graph read is the pass's cost.
     let mut pending = pending_merge_cleanup_requests_all(home);
     let (node_states, ledger) = if pending.is_empty() {
@@ -1003,7 +1003,7 @@ pub(crate) fn consume_merge_cleanup_requests(
     } else {
         (
             crate::gc_sweep::read_graph_node_states(home),
-            crate::gc_sweep::ledger_rows(&crate::gc_sweep::default_ledger_path()),
+            crate::gc_sweep::sweep_run_rows(),
         )
     };
     // The merge ends each node's ship rows at the instant the merge

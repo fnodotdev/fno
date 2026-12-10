@@ -115,7 +115,7 @@ In CI, the `channel (fno-sh-fresh)` row is the standing verdict: green means the
 
 A stale serve is not always a stale Worker. When the Worker cannot reach the source, it fails closed to the last good copy in KV. A broken source fetch then serves stale bytes with a 200. When the stored copy answered, `curl -sI https://fno.sh | grep -i x-fno-script-source` names `last-good`. The Worker's `fno_sh_served` PostHog events carry the same fact as `source: last-good`. Either tell means the source, the release asset or GitHub, needs a look before any redeploy.
 
-The stable job opens two PRs with `GITHUB_TOKEN`. The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. When it is off, both steps print a warning with a compare link and the job continues.
+The stable job opens two PRs with `GITHUB_TOKEN`. The repository setting "Allow GitHub Actions to create and approve pull requests" must be on. When it is off, the branch is pushed and the step fails red with a compare link. The tap and the version sync still run. Open the PR from that link. Until it merges, main pins the previous release and a fresh install gets the previous plugin.
 
 ### Rehearsal (fork, `dry_run`)
 
@@ -132,6 +132,8 @@ Dispatch `release.yml` on your fork with `dry_run=true` for any channel. The reh
 - [x] brew channel: the own tap repo is created, with `Formula/fno.rb` built from `scripts/install/homebrew/fno.rb`. The tap serves 0.3.1 for macOS. Each stable promotion re-bumps `url` and `sha256`. The 0.4.0 bump lands with that promotion's tap step. Move the tap by GitHub repo transfer + redirect. Never delete it. Deleting the old repo breaks that redirect, and every installed user resolves through it.
 
 Version lockstep is no longer hand-maintained. `scripts/release/sync-version.sh` is the single propagation point. Its `--check` is the drift guard. If any surface lags the release version, the check fails.
+
+A stable tag points at the rc commit its proof ran against, so the tagged tree cannot carry its own version. The plugin manifests in a tag read the previous release's number, and `plugin list` shows that number until the next release. The pin PR and the version-sync PR move main afterwards. Stamping the tag itself needs a stamp commit on the rc sha, which gives up the rc-equals-stable sha identity.
 
 The one exception is `buddy`: it versions on its own (0.0.1 today). Its marketplace entry tracks `main`, not the release tag. A buddy release is a PR that bumps `plugins/buddy/.claude-plugin/plugin.json`, never an fno stable promotion.
 

@@ -16,6 +16,7 @@
 //! the question filter reads false. pi keeps a file: its raw rows feed the
 //! readings and the assistant side, then each row renders for the classifier.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::correction_detect::{detect_agent, detect_user, scrub_quote, ScrubCounts, RULE_VERSION};
 use crate::correction_readings::{HarnessReadings, Reading};
 use crate::gh_budget::{lock_path, FileLock};
@@ -248,7 +249,7 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     };
     match std::process::Command::new("git")
         .args(["-C", cwd, "rev-parse", "HEAD"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => Reading::with_basis(
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -879,8 +880,10 @@ fn scan_tool_results(
 }
 
 /// The corrector's readings on an agent row. A served reading from the
-/// `<fno_mail>` tag when it names them, else from the bus sender's registry
-/// row; otherwise unmeasured. Coverage on current mail is partial by measure.
+/// `<fno_mail>` tag when it names them, else from the sender's session: its
+/// registry row, then its transcript. The sender is the bus join's session,
+/// else the one the delivered header's `fmail-` id names in the chats store.
+/// Otherwise unmeasured.
 fn corrector_facts(text: &str, sender: Option<&str>, ts: &str) -> Value {
     let attr = |name: &str| -> Option<String> {
         let (_, tag) = text.split_once("<fno_mail")?;
@@ -888,16 +891,62 @@ fn corrector_facts(text: &str, sender: Option<&str>, ts: &str) -> Value {
         let (_, tail) = tag.split_once(&format!("{name}=\""))?;
         tail.split_once('"').map(|(v, _)| v.to_string())
     };
-    let reading = |value: Option<String>, what: &str| match value {
-        Some(v) => Reading::with_basis(v, Some(ts.to_string()), "mail_tag"),
-        None => Reading::unmeasured(&format!("the mail tag names no {what}")),
+    let session = sender
+        .map(str::to_string)
+        .or_else(|| header_fmail_id(text).and_then(|id| crate::chats::message_from_session(&id)));
+    let (joined_model, joined_harness) = session.as_deref().map_or((None, None), sender_readings);
+    let reading = |value: Option<String>, joined: Option<(String, &'static str)>, what: &str| match (
+        value, joined,
+    ) {
+        (Some(v), _) => Reading::with_basis(v, Some(ts.to_string()), "mail_tag"),
+        (None, Some((v, basis))) => Reading::with_basis(v, Some(ts.to_string()), basis),
+        (None, None) => Reading::unmeasured(&format!("the mail tag names no {what}")),
     };
     json!({
-        "corrected_by_session": sender,
-        "corrected_by_model": reading(attr("model"), "model").to_json(),
-        "corrected_by_harness": reading(attr("harness"), "harness").to_json(),
+        "corrected_by_session": session,
+        "corrected_by_model": reading(attr("model"), joined_model, "model").to_json(),
+        "corrected_by_harness": reading(attr("harness"), joined_harness, "harness").to_json(),
         "verified": false,
     })
+}
+
+/// The `fmail-` plus 12 hex id in a delivered header: the first line only, so
+/// an id the body quotes never names the sender.
+fn header_fmail_id(text: &str) -> Option<String> {
+    let header = text.trim_start().lines().next()?;
+    let at = header.find("fmail-")?;
+    let hex: String = header[at + 6..].chars().take(12).collect();
+    (hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("fmail-{hex}"))
+}
+
+type Joined = Option<(String, &'static str)>;
+
+/// A sender session's model and harness: the registry row's reading, else the
+/// model its own transcript last answered as. Each carries its basis.
+fn sender_readings(session: &str) -> (Joined, Joined) {
+    let row = crate::state::try_load_registry(&crate::paths::AgentsHome::shared_registry_json())
+        .ok()
+        .flatten()
+        .and_then(|reg| {
+            reg.entries.into_iter().find(|e| {
+                e.harness_session_id.as_deref() == Some(session)
+                    || e.session_id.as_deref() == Some(session)
+            })
+        });
+    let harness = row.as_ref().and_then(|e| e.harness.clone());
+    let model = row
+        .as_ref()
+        .and_then(|e| e.model.clone())
+        .map(|m| (m, "registry"))
+        .or_else(|| {
+            let seen = crate::backlog::session_cli::observe_model(harness.as_deref()?, session);
+            if seen.pointer("/kind").and_then(Value::as_str) != Some("observed") {
+                return None;
+            }
+            let model = seen.pointer("/model").and_then(Value::as_str)?;
+            Some((model.to_string(), "transcript"))
+        });
+    (model, harness.map(|h| (h, "registry")))
 }
 
 /// One user-shaped row: classify, then close the assistant turn on a boundary.

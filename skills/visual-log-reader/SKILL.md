@@ -45,7 +45,7 @@ Wake off the :00 and :30 marks, where the fleet's other crons fire: the minute m
 4. Read the PR head: `fno do pr info <pr> --repo <repo>`. A head that differs from the row's head gets ack `stale` with detail `the PR is now at <head 10>`. Record nothing.
 5. Record the tap:
    - Approve: run the decide command below. It writes the same record a chat approval makes. The merge gate reads a role row at the PR's node. The rationale must say the user tapped Approve on the Visual Log. The text must name the head.
-   - Change: record nothing in the decision store. The look stays unapproved, so the gate keeps holding.
+   - Change or Reject: record nothing in the decision store. The look stays unapproved, so the gate keeps holding.
 
    ```bash
    fno inbox decide <node> "visual approval PR <pr> at <head>: approved" --authority role \
@@ -53,10 +53,10 @@ Wake off the :00 and :30 marks, where the fleet's other crons fire: the minute m
    ```
 
    A refused decide gets ack `refused`. Its detail is the refusal's first line.
-6. Tell the worker and the lead with `fno backlog note <node> "Visual Log: <Approve|Change> at PR <pr> head <head 10>. <note>"`. The note mails the node's live holder and the epic's lead. When it exits 3 (no live holder), mail the PR author's lead by name. Keep the note text verbatim. A lead reads every Change note back with `fno backlog find --notes "Visual Log: Change"` before a look ruling.
+6. Tell the worker and the lead with `fno backlog note <node> "Visual Log: <Approve|Change|Reject> at PR <pr> head <head 10>. <note>"`. The note mails the node's live holder and the epic's lead. When it exits 3 (no live holder), mail the PR author's lead by name. Keep the note text verbatim. A lead reads every Change note back with `fno backlog find --notes "Visual Log: Change"` before a look ruling.
 7. Write the ack: `db_write` a merge on `acks/<viewer id>` that sets `rows.<key>` to `{state: "recorded", detail: "", at: <now ISO>}`.
 
-A beat with no new tap and no new board verdict writes nothing and mails nobody.
+A beat with no new tap, no new board verdict and no missed entry note writes nothing and mails nobody.
 
 ## The board leg
 
@@ -67,10 +67,19 @@ A lead's review board stores one row per verdict at `verdicts/<entry id>`: `{at,
 3. A board with no `config/approvers` doc takes its owner as the approver (`db_whoami` on the board names the owner). A row from any other viewer gets `reader_ack` state `refused`.
 4. Check the head as in tap step 4. A board row has no `repo` field, so take the repo from the row's node (`fno backlog get <node>`). A moved head gets `reader_ack` state `stale`, and no note.
 5. Run `fno backlog find --notes "Board verdict:"`. If a note already names the same PR, head and slug, skip the note. A board the reader can read but not write then never mails twice.
-6. Note it: `fno backlog note <node> "Board verdict: <Approve|Change> at PR <pr> head <head 10> on <slug>. <note>"`. The note mails the node's live holder and the epic's lead. Record no decision. The lead's own beat read of the board stays the backstop.
+6. Note it: `fno backlog note <node> "Board verdict: <Approve|Change|Reject> at PR <pr> head <head 10> on <slug>. <note>"`. The note mails the node's live holder and the epic's lead. Record no decision. The lead's own beat read of the board stays the backstop.
 7. Write `reader_ack` as `{state, detail, at: <now ISO>}` onto `verdicts/<entry id>` with a merge `db_write`. The state is `recorded` after the note, or the `refused` or `stale` state from step 3 or 4.
 
 A board that refuses the read gets one line in the beat report: `Review board unreadable: <slug> (<first line of the error>)`. The escalation runs once per slug. First run `fno backlog find --notes "Board unreadable:"`. When no note names this slug, post `fno backlog note <epic> "Board unreadable: <slug> at <UTC date> - <first line of the error>. Repair: the page owner re-shares or re-creates the board so the reader's account reads it, then posts a fresh Review board: note."` on the epic whose note registered the slug. The note mails the epic's lead and holder, and the next beat adds nothing while the slug stays refused. Still write no verdict and no ack: an unreadable board records nothing. A new slug re-arms the escalation.
+
+## The entries leg
+
+The merge gate cannot read a page. It reads a `Visual Log entry:` note on the PR's node. The lead posts that note with each new entry. Each beat, after the board leg, backstop a missed note:
+
+1. Read the top of each page's `LOG` array with `read_artifact` and a small `limit`. Newest entries come first.
+2. Take each entry whose PR is still open (`fno do pr info <pr> --repo <repo>`).
+3. Run `fno backlog find --notes "Visual Log entry:"`. Skip an entry whose node already carries a note that names its PR and head.
+4. Post the missing note with `fno backlog note <node>`. Its text is `Visual Log entry: PR <pr> head <head> on <page slug> by the lead of <epic>`. The node's `parent` (`fno backlog get <node>`) is the epic. A node with no parent takes `by the project lead`.
 
 ## Where the data lives
 

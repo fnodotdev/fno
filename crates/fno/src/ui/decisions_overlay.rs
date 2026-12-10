@@ -280,8 +280,8 @@ pub fn parse(stdout: &[u8]) -> Result<Vec<DecisionRow>, String> {
 /// Read every decision through the one CLI reader; the `Err` text names the
 /// failure.
 pub fn load() -> Result<Vec<DecisionRow>, String> {
-    let output = std::process::Command::new(crate::server::fno_bin())
-        .args([
+    let output = crate::process_admission::output_bounded(
+        crate::process_admission::std_command(crate::server::fno_bin()).args([
             "backlog",
             "decisions",
             "--state",
@@ -289,10 +289,10 @@ pub fn load() -> Result<Vec<DecisionRow>, String> {
             "--limit",
             "0",
             "--json",
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot spawn fno: {e}"))?;
+        ]),
+        30,
+    )
+    .map_err(|e| format!("cannot spawn fno: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "fno backlog decisions exited {}",

@@ -6,6 +6,7 @@
 use crate::accounts::binding::{self, BindingRequest, SlotProbe, MISMATCH, PRINCIPAL_TTL_S};
 use crate::accounts::records::{self, Record};
 use crate::accounts::staging;
+use crate::bounded_cmd::OutputBounded;
 use crate::harness::{AsHarness, Harness};
 use crate::provider_route::{ClaudeRoute, RouteCtx};
 use std::collections::BTreeMap;
@@ -22,7 +23,7 @@ pub struct Sources<'a> {
 fn system_secret(item: &str) -> Option<String> {
     let out = std::process::Command::new("security")
         .args(["find-generic-password", "-w", "-s", item])
-        .output()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .ok()?;
     out.status
         .success()

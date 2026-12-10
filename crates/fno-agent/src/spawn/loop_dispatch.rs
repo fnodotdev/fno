@@ -19,6 +19,7 @@
 //! driver whitelist and binary availability before any dispatch, so a missing
 //! binary fails loudly at startup rather than inside iteration N.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::loop_runtime::{DispatchCtx, Dispatcher, LoopError, Session, Unit};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -87,7 +88,7 @@ pub fn preflight(
             .arg(probe_script)
             .arg("_")
             .arg(lib_str)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .map_err(|e| LoopError::Config(format!("driver_invoke probe bash failed: {e}")))?;
         if !probe.status.success() {
             return Err(LoopError::Config(format!(
@@ -114,7 +115,7 @@ pub fn driver_default_max(lib: &Path) -> Result<u64, LoopError> {
     let out = Command::new("bash")
         .arg("-c")
         .arg(&script)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| LoopError::Dispatch(format!("bash shellout for driver_default_max: {e}")))?;
     let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
     raw.parse::<u64>().map_err(|_| {

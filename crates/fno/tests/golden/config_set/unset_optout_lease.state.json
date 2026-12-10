@@ -1,5 +1,7 @@
 {
  "agents_calls": [
+  "attest identity --json",
+  "attest identity --json",
   "claim release config-optout:review.self_review_required --holder sess-fixture --with-claim --json"
  ],
  "claims": [],

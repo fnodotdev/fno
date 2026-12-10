@@ -336,7 +336,7 @@ pub enum AppOp {
     /// config.review.human = ui. Works with the app closed.
     Approve(AppApproveArgs),
     /// `mux app shot --out <path> [--theme dark|light] [--mode <view>]
-    /// [--find bar|chords] [--ask rows|overflow] [--notice]`: render one offscreen
+    /// [--find bar|chords] [--ask rows|overflow] [--notice] [--bin <path>]`: render one offscreen
     /// demo frame and write a
     /// png; never opens a window on any display
     Shot(AppShotArgs),
@@ -474,6 +474,11 @@ pub struct AppShotArgs {
     /// posted mouse event before the capture
     #[arg(long, value_name = "X,Y")]
     pub tap: Option<String>,
+    /// Type this into the world's terminal pane at full width, wait for
+    /// its output to go quiet, then capture (`\n` is Enter). Pair with
+    /// `--mode terminal`
+    #[arg(long, value_name = "SCRIPT")]
+    pub keys: Option<String>,
     /// Seed an open ask-the-user question in the chat: `rows` is the short
     /// options frame, `overflow` makes the first option wrap
     #[arg(long, value_parser = ["rows", "overflow"])]
@@ -488,6 +493,10 @@ pub struct AppShotArgs {
     /// read-only PR sheet
     #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
     pub ui: Option<String>,
+    /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
+    /// front door's sibling, then PATH)
+    #[arg(long, value_name = "PATH")]
+    pub bin: Option<String>,
 }
 
 /// `mux thread`'s operation set: `reseat` is the one declared operation;

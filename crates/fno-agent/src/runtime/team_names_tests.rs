@@ -14,7 +14,7 @@ fn the_checkin_naming_and_theme_flows() {
         )
         .unwrap();
         let live = live_names(&registry_path(tmp.path())).unwrap();
-        assert_eq!(live.get("x-aaaa").map(String::as_str), Some("Gus"));
+        assert_eq!(live.get("x-aaaa").map(String::as_str), Some("gus"));
         // A redraw over a named holder refuses and draws nothing.
         let err = apply_team_naming(
             &store_path(tmp.path()),
@@ -26,9 +26,9 @@ fn the_checkin_naming_and_theme_flows() {
             "x-aaaa",
         )
         .unwrap_err();
-        assert!(err.contains("already named Gus"), "{err}");
+        assert!(err.contains("already named gus"), "{err}");
         let live = live_names(&registry_path(tmp.path())).unwrap();
-        assert_eq!(live.get("x-aaaa").map(String::as_str), Some("Gus"));
+        assert_eq!(live.get("x-aaaa").map(String::as_str), Some("gus"));
     }
     // A reboot stamps `status: exited` on a lead the sweep then measures
     // alive. The fresh word decides both ways; a stale one falls back;
@@ -331,7 +331,7 @@ fn the_checkin_naming_and_theme_flows() {
         .unwrap();
         let renamed = rename_team(&store, &registry, "sess-v", "esther", true, false).unwrap();
         let (from, to) = renamed.expect("the binder reclaims its own name");
-        assert_eq!(to, "Esther", "{from} -> {to}");
+        assert_eq!(to, "esther", "{from} -> {to}");
         let refused = rename_team(&store, &registry, "sess-w", "esther", true, false).unwrap_err();
         // After the binder's reclaim the name is LIVE again over x-aaaa,
         // so a different holder hits the live-holder refusal, not the
@@ -569,12 +569,12 @@ fn the_checkin_naming_and_theme_flows() {
             None
         );
         let err = carry_holder_name(&store, "sess-b", 2, "x-bbbb", "kestrel").unwrap_err();
-        assert!(err.contains("Kestrel"), "{err}");
+        assert!(err.contains("kestrel"), "{err}");
         // A fresh role with a people-shaped row name names the team from
         // the row; a hex-shaped name and a sessionless carry stay unnamed.
         assert_eq!(
             carry_holder_name(&store, "sess-d", 1, "x-dddd", "harriet").unwrap(),
-            Some("Harriet".to_string())
+            Some("harriet".to_string())
         );
         let dump = snapshot(&store).unwrap();
         assert_eq!(dump["teams"]["x-dddd"]["name"], json!("harriet"));
@@ -605,7 +605,7 @@ fn the_checkin_naming_and_theme_flows() {
         std::fs::remove_file(&store).unwrap();
         assert_eq!(
             name_team(&store, &registry, "fno", "hazel").unwrap(),
-            "Hazel"
+            "hazel"
         );
         // A different session still cannot take the retired name.
         write_registry(
@@ -632,7 +632,7 @@ fn the_checkin_naming_and_theme_flows() {
         assert!(err.contains("retired"), "{err}");
         assert_eq!(
             carry_holder_name(&store, "sess-g", 2, "x-aaaa", "briar").unwrap(),
-            Some("Briar".to_string())
+            Some("briar".to_string())
         );
         crate::name_ledger::route_to_primary(None);
     }
@@ -766,10 +766,10 @@ fn a_missing_or_malformed_store_leaves_the_display_on_the_registry() {
     let tmp = tempfile::TempDir::new().unwrap();
     write_registry(tmp.path(), json!([team_row("lead-a", "fno", 1, "sess-a")]));
     let names = live_names(&registry_path(tmp.path())).unwrap();
-    assert_eq!(names.get("fno").map(String::as_str), Some("Lead-a"));
+    assert_eq!(names.get("fno").map(String::as_str), Some("lead-a"));
     std::fs::write(store_path(tmp.path()), "{not json").unwrap();
     let names = live_names(&registry_path(tmp.path())).unwrap();
-    assert_eq!(names.get("fno").map(String::as_str), Some("Lead-a"));
+    assert_eq!(names.get("fno").map(String::as_str), Some("lead-a"));
     // The store read itself still refuses: the naming ceremony and the
     // bookkeeping keep the fail-closed contract.
     assert!(read(&store_path(tmp.path())).is_err());
@@ -797,7 +797,7 @@ fn one_name_per_session_registry_wins() {
         )
         .unwrap();
         let names = live_names(&registry_path(tmp.path())).unwrap();
-        assert_eq!(names.get("x-aaaa").map(String::as_str), Some("Aubin"));
+        assert_eq!(names.get("x-aaaa").map(String::as_str), Some("aubin"));
     }
 
     fn a_redraw_on_a_named_team_refuses_without_burning_a_draw() {

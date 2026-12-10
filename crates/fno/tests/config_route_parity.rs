@@ -2,6 +2,8 @@
 //! parity-oracle: fno.route_cli
 //! Front render and init bytes complement the agents-door replay.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
@@ -13,8 +15,15 @@ fn route_front_replays_table_and_init_goldens() {
     ))
     .unwrap();
     let front = PathBuf::from(env!("CARGO_BIN_EXE_fno"));
+    // CI builds fno-agent in its own crate and names the worker, not the
+    // agent, so the agent is the worker's sibling there.
     let agents = std::env::var_os("FNO_AGENT_BIN")
         .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("FNO_AGENT_WORKER")
+                .map(|w| PathBuf::from(w).with_file_name("fno-agent"))
+                .filter(|p| p.is_file())
+        })
         .unwrap_or_else(|| front.with_file_name("fno-agent"));
     assert!(
         agents.is_file(),

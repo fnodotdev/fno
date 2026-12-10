@@ -23,6 +23,7 @@ pub(super) async fn serve(
     // Attached-client count for the periodic readers: Core owns the
     // sender; each reader holds a receiver as its work gate + 0->1 wakeup.
     let (client_count_tx, client_count_rx) = watch::channel(0usize);
+    crate::squad_store::scope_to_server(&session_name);
     let persisted_pane_floor = crate::squad_store::load().next_pane_id;
     let initial_agents = read_guard_agents().await;
     let next_pane_id = pane_id_floor(

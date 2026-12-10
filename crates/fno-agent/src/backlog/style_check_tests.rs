@@ -91,6 +91,11 @@ fn wording_rule_fires_bare_and_spares_a_quoted_mention() {
         wording("the \"verb\" wording names the word, so it passes.\n"), // verb-wording: allow (test input)
         0
     );
+    // A single-quoted key is spared, as the CI gate spares it.
+    assert_eq!(
+        wording("the 'verb' key names the word, so it passes.\n"), // verb-wording: allow (test input)
+        0
+    );
     // The rule rides every surface, not just mail.
     assert!(
         check("run the verb from the menu.\n", "pr-body", None) // verb-wording: allow (test input)

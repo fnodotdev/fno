@@ -31,8 +31,8 @@
 #
 # Locked decisions honored:
 #   4. provider = explicit -> DISPATCH_PROVIDER_RESOLVER -> claude
-#   8. the message is one unit; the SKILL builds `fno agent spawn <name> "<msg>"`
-#      with name POSITIONAL.
+#   8. the message is one unit; the SKILL builds `fno agent spawn --name <name> "<msg>"`
+#      with the message as the one positional.
 
 set -uo pipefail
 
@@ -59,7 +59,7 @@ EFFORT_SET=0       # 1 = explicit --effort was passed, including an empty value.
 # (--no-merge). Resolved to 0/1 before any read, so `allow_merge=` never emits "".
 ALLOW_MERGE=""
 YES=0              # 1 = -y/--yes: skip the confirm (consumed by the SKILL policy)
-MODE="exec"        # exec | interactive  (-i routes codex/gemini -> host)
+MODE="exec"        # exec | interactive  (-i routes codex/gemini -> spawn --as pane)
 SUBSTRATE=""       # ""|pane|thread|headless. The retired `bg` spelling
                    # refuses. Empty = the default `pane` (owned-PTY).
 YOLO=0             # 1 = full-auto (codex/gemini bypass); sandboxed default
@@ -726,7 +726,7 @@ fi
 
 # --yolo is the full-auto / no-gates bypass. codex/gemini have a literal --yolo
 # (codex --dangerously-bypass-approvals-and-sandbox / gemini --yolo inside `fno
-# agents spawn`/`host`), so YOLO stays 1 for them. claude has NO --yolo flag; its
+# agents spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
 # "full auto, no gates" equivalent is --permission-mode bypassPermissions (:
 # default|acceptEdits|plan|bypassPermissions). Map it there rather than dropping
 # it, so a yolo'd claude thread worker actually runs gate-free instead of stalling on

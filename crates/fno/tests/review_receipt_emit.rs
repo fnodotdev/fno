@@ -88,11 +88,21 @@ impl Rig {
         ])
     }
 
+    /// Rows the emit door committed. The journal path names the store; a
+    /// journal outside the state root keeps its store beside it.
     fn rows(&self) -> usize {
-        std::fs::read_to_string(&self.journal)
-            .unwrap_or_default()
-            .lines()
-            .count()
+        let store = fno::event_store::store_path(&self.journal);
+        let Ok(conn) = rusqlite::Connection::open_with_flags(
+            &store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) else {
+            return 0;
+        };
+        conn.query_row("SELECT count(*) FROM events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|n| n as usize)
+        .unwrap_or(0)
     }
 }
 
@@ -105,8 +115,9 @@ fn rig() -> Rig {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let repo = root.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(root.join("journal")).unwrap();
     let rig = Rig {
-        journal: root.join("events.jsonl"),
+        journal: root.join("journal").join("events.jsonl"),
         repo,
         root,
         _tmp: tmp,

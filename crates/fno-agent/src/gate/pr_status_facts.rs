@@ -23,8 +23,18 @@ use std::path::{Path, PathBuf};
 /// wrapped gh whose stderr carries machine-local noise (config warnings)
 /// would corrupt a combined string.
 pub(crate) trait GhProbe {
-    fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String>;
+    fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply;
+
+    /// Independent reads answered together. The default runs them in order;
+    /// the real transport overlaps them, because a cold status read is a
+    /// chain of one-second spawns and the chain, not any one call, is the
+    /// cost. Answers keep the order of `calls`.
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        calls.iter().map(|args| self.run_gh(cwd, args)).collect()
+    }
 }
+
+pub(crate) type GhReply = Result<(bool, String, String), String>;
 
 pub(crate) struct RealGhProbe;
 
@@ -129,7 +139,7 @@ buckets refused",
         Ok((ok, stdout, stderr))
     }
 
-    fn run(cwd: &Path, args: &[String], admit: bool) -> Result<(bool, String, String), String> {
+    fn run(cwd: &Path, args: &[String], admit: bool) -> GhReply {
         let spawn_failed = std::cell::Cell::new(false);
         let spawn = |spawn_args: &[&str]| {
             Self::bounded_gh(spawn_args, cwd, admit).inspect_err(|_| spawn_failed.set(true))
@@ -151,13 +161,32 @@ buckets refused",
 }
 
 impl GhProbe for RealGhProbe {
-    fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
+    fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply {
         Self::run(cwd, args, true)
+    }
+
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        if calls.len() < 2 {
+            return calls.iter().map(|args| self.run_gh(cwd, args)).collect();
+        }
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = calls
+                .iter()
+                .map(|args| scope.spawn(move || Self::run(cwd, args, true)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("a batched gh read panicked".to_string()))
+                })
+                .collect()
+        })
     }
 }
 
 impl GhProbe for JudgedGhProbe {
-    fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
+    fn run_gh(&self, cwd: &Path, args: &[String]) -> GhReply {
         RealGhProbe::run(cwd, args, false)
     }
 }
@@ -239,7 +268,7 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     let hold_word = match payload.get("hold_probe_word").and_then(Value::as_str) {
         Some(word) => word.to_string(),
         None => {
-            let mut flow = crate::merge_command::hold_check_flow(pr as i64, &cwd);
+            let mut flow = crate::merge_command::hold_check_flow(pr as i64, &cwd, false);
             let mut stderr = String::new();
             for (err, line) in std::mem::take(&mut flow.lines) {
                 if err {
@@ -254,7 +283,8 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
 
     // Every live merge-slot row in this repo's space: a take or a move rekeys
     // the status fact used by every queued PR.
-    if let Ok(records) = crate::claim_store::list_repo_space("merge-slot:", false) {
+    let slot_prefix = crate::authorized_merge::slot_prefix(&cwd);
+    if let Ok(records) = crate::claim_store::list_repo_space(&slot_prefix, false) {
         material.push_str(&serde_json::to_string(&records).unwrap_or_default());
     }
     material.push('|');
@@ -892,7 +922,13 @@ fn zero_job_runs_op<P: GhProbe>(probes: &P, payload: &Value) -> Value {
     else {
         return json!({"error": "status-zero-job-runs needs a non-empty sha"});
     };
-    match zero_job_scan(probes, &cwd, slug, sha, check_runs) {
+    match zero_job_scan(
+        probes,
+        &cwd,
+        slug,
+        probes.run_gh(&cwd, &runs_listing_args(slug, sha)),
+        check_runs,
+    ) {
         Err(err) => json!({"error": err}),
         Ok(scan) => json!({
             "rows": scan.rows,
@@ -912,27 +948,25 @@ pub(crate) struct ZeroJobScan {
     pub check_runs: Vec<Value>,
 }
 
+/// The args of the runs listing read, so a caller can batch it.
+pub(crate) fn runs_listing_args(slug: &str, sha: &str) -> Vec<String> {
+    vec![
+        "api".to_string(),
+        format!("repos/{slug}/actions/runs?head_sha={sha}&per_page=100"),
+        "--paginate".to_string(),
+        "--slurp".to_string(),
+    ]
+}
+
+/// The zero-job scan over a runs listing the caller already read.
 pub(crate) fn zero_job_scan<P: GhProbe>(
     probes: &P,
     cwd: &Path,
     slug: &str,
-    sha: &str,
+    listing_read: GhReply,
     check_runs: &[Value],
 ) -> Result<ZeroJobScan, String> {
-    // The op owns the runs listing: paginated, because a busy head carries
-    // more runs than one page and a zero-job failure past page 1 must still
-    // read red. No caller passes a pre-read page - one listing, one reader.
-    let path = format!("repos/{slug}/actions/runs?head_sha={sha}&per_page=100");
-    let runs: Vec<Value> = probes
-        .run_gh(
-            cwd,
-            &[
-                "api".to_string(),
-                path,
-                "--paginate".to_string(),
-                "--slurp".to_string(),
-            ],
-        )
+    let runs: Vec<Value> = listing_read
         .and_then(|(ok, stdout, _stderr)| {
             if ok {
                 Ok(stdout)
@@ -1214,14 +1248,50 @@ pub(crate) fn failure_cause(payload: &Value) -> Value {
         }
         return finished(Some(format!("FAILED {nodeid}")), "pytest");
     }
-    // Fallback: the earliest error-shaped line, then the block tail.
+    // A fan-in gate runs no tests: its body echoes each needed job's result
+    // (`tests-py=failure smoke-rest=success`). Name the failed dependency so
+    // the reader goes to that job's log, not to the gate's own teardown.
+    if let Some(cause) = fan_in_cause(&block) {
+        return finished(Some(cause), "needs");
+    }
+    // Fallback: the earliest error-shaped line, then the last line that is
+    // not runner housekeeping. No line beats a wrong one.
     let patterns = error_patterns();
     for row in &block {
         if patterns.iter().any(|p| p.is_match(row)) {
             return finished(Some(row.to_string()), "error_line");
         }
     }
-    finished(block.last().cloned(), "tail")
+    finished(
+        block
+            .iter()
+            .rev()
+            .find(|row| !runner_housekeeping(row))
+            .cloned(),
+        "tail",
+    )
+}
+
+/// The `name=result` echo a fan-in gate prints: the needs that did not pass.
+fn fan_in_cause(block: &[String]) -> Option<String> {
+    let echo = Regex::new(r"^(?:[A-Za-z0-9_-]+=[a-z_]+\s*)+$").expect("static regex");
+    let row = block.iter().rev().find(|row| echo.is_match(row))?;
+    let failed: Vec<&str> = row
+        .split_whitespace()
+        .filter(|pair| pair.ends_with("=failure") || pair.ends_with("=cancelled"))
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "gate job runs no tests; upstream failed: {} (read that job's log)",
+        failed.join(", ")
+    ))
+}
+
+/// Lines the Actions runner prints around a step, never a step's own output.
+fn runner_housekeeping(row: &str) -> bool {
+    row.starts_with("Cleaning up ") || row.starts_with("Post job cleanup")
 }
 
 fn cargo_cause(block_text: &str) -> Option<String> {

@@ -15,6 +15,7 @@
 //! interval (the gate reads the upper bound, never headroom), and an
 //! unreadable instrument refuses with `cpu_instrument`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -355,6 +356,29 @@ pub(crate) struct UnparsedSample {
     pub masked: String,
 }
 
+/// A direct fno process no live roster row owns: what the unexplained count
+/// is made of. Named so a leak verdict says which pids to look at.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct DirectRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub elapsed_s: u64,
+    pub cpu_pct: f64,
+    pub command: String,
+}
+
+impl DirectRow {
+    fn of(row: &ProcRow) -> Self {
+        DirectRow {
+            pid: row.pid,
+            ppid: row.ppid,
+            elapsed_s: row.elapsed_s,
+            cpu_pct: row.cpu_pct,
+            command: row.command.clone(),
+        }
+    }
+}
+
 /// One snapshot split into sustained and startup-cost buckets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Footprint {
@@ -363,6 +387,8 @@ pub(crate) struct Footprint {
     pub fleet_cpu_cores: f64,
     pub descendant_process_count: u64,
     pub direct_process_count: u64,
+    /// Counted direct rows outside the roster's roots, oldest first.
+    pub non_roster_direct: Vec<DirectRow>,
     pub transient_call_count: u64,
     pub process_count: u64,
     pub measured_cpu_cores: f64,
@@ -518,12 +544,16 @@ pub(crate) fn parse_footprint(
         } else if row.elapsed_s < sustained_floor_seconds {
             out.direct_process_count += 1;
             out.transient_call_count += 1;
+            out.non_roster_direct.push(DirectRow::of(row));
         } else {
             out.direct_process_count += 1;
             out.sustained_cpu_cores += row.cpu_pct / 100.0;
             sustained.push((row.cpu_pct, row.command.clone()));
+            out.non_roster_direct.push(DirectRow::of(row));
         }
     }
+    out.non_roster_direct
+        .sort_by(|a, b| b.elapsed_s.cmp(&a.elapsed_s).then(a.pid.cmp(&b.pid)));
     sustained.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -844,7 +874,10 @@ pub(crate) fn bg_socket_pid_map(deadline: Option<Instant>) -> BTreeMap<String, u
     socks.sort();
     let mut argv: Vec<String> = vec!["-F".into(), "pfn".into(), "--".into()];
     argv.extend(socks.iter().map(|p| p.display().to_string()));
-    let Ok(out) = std::process::Command::new("lsof").args(&argv).output() else {
+    let Ok(out) = std::process::Command::new("lsof")
+        .args(&argv)
+        .output_bounded(LOCAL_SECS)
+    else {
         return BTreeMap::new();
     };
     pid_map_from_lsof(&String::from_utf8_lossy(&out.stdout))
@@ -927,7 +960,10 @@ fn codex_rollout_pid_map(
         argv.push("-p".into());
         argv.push(pid.clone());
     }
-    let Ok(run) = std::process::Command::new("lsof").args(&argv).output() else {
+    let Ok(run) = std::process::Command::new("lsof")
+        .args(&argv)
+        .output_bounded(LOCAL_SECS)
+    else {
         return out;
     };
     let mut pid: Option<u32> = None;
@@ -996,7 +1032,7 @@ fn mux_pane_alive(session: &str, pane_id: u64) -> Option<bool> {
     }
     let out = std::process::Command::new(&fno)
         .args(["mux", "pane", "ls", "--session", session, "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
     let present = rows
@@ -1718,6 +1754,12 @@ pub(crate) fn cause_payload(
         "direct_process_count".into(),
         json!(footprint.direct_process_count),
     );
+    if !cause_only {
+        p.insert(
+            "non_roster_direct_processes".into(),
+            json!(footprint.non_roster_direct),
+        );
+    }
     p.insert(
         "memory".into(),
         footprint.memory.clone().unwrap_or(Value::Null),
@@ -1970,7 +2012,7 @@ pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
 pub(crate) fn fseventsd_via_ps() -> Option<FseventsdRow> {
     let out = std::process::Command::new("ps")
         .args(["-axo", "pid=,rss=,comm="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     fseventsd_row_from_ps(&String::from_utf8_lossy(&out.stdout))
 }
@@ -2085,6 +2127,18 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
             "unexplained processes: unknown ({} direct, roster unavailable)",
             fp.direct_process_count
         ),
+    }
+    if threshold.is_some_and(|t| fp.direct_process_count > t) {
+        println!(
+            "direct processes outside the roster's roots ({}; the unexplained count is drawn from these):",
+            fp.non_roster_direct.len()
+        );
+        for row in &fp.non_roster_direct {
+            println!(
+                "  pid {} ppid {} elapsed {}s cpu {:.1}%: {}",
+                row.pid, row.ppid, row.elapsed_s, row.cpu_pct, row.command
+            );
+        }
     }
     println!(
         "transient calls: {}",

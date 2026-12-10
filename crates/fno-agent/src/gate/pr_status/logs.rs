@@ -3,6 +3,7 @@
 //! cache, so logs, heal and status spend one read per job.
 
 use super::cache::CountingProbe;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::org_board::prs::classify_check;
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::Value;
@@ -35,7 +36,7 @@ fn gh_failure_reason(stderr: &str) -> String {
 fn repo_root(cwd: &Path) -> PathBuf {
     std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
@@ -245,7 +246,7 @@ pub(crate) fn resolve_current_pr<P: GhProbe>(
     let branch = std::process::Command::new("git")
         .args(["branch", "--show-current"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -294,7 +295,8 @@ pub(crate) fn run_logs_door(payload: &Value) -> (i32, String, String) {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cwd = Path::new(cwd_str);
-    let Some(slug) = super::cache::git_slug(cwd) else {
+    let Some(slug) = super::cache::payload_repo(payload).or_else(|| super::cache::git_slug(cwd))
+    else {
         return (
             4,
             String::new(),

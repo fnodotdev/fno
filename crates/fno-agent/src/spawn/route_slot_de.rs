@@ -100,6 +100,8 @@ pub(crate) struct SlotPayload {
     pub(crate) vendor_counts: Option<Value>,
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) vendor_count_errors: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) server_states: Option<Value>,
     #[serde(default, deserialize_with = "opt_vec_string")]
     pub(crate) argv: Option<Vec<String>>,
 }

@@ -72,6 +72,7 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
     assert!(append_blocked_event(
         &project,
         &global,
+        tmp.path(),
         "run-a",
         Some("x-aaaa"),
         Some("codex"),
@@ -79,6 +80,7 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
         "turn-1",
         None,
     )
+    .row()
     .is_some());
     let rows: Vec<serde_json::Value> = crate::events::committed_journal_text(&project)
         .lines()
@@ -104,6 +106,7 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
     assert!(append_blocked_event(
         &project,
         &global,
+        tmp.path(),
         "run-a",
         Some("x-aaaa"),
         Some("codex"),
@@ -111,6 +114,7 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
         "turn-1",
         None,
     )
+    .row()
     .is_none());
     assert_eq!(
         crate::events::committed_journal_text(&project)
@@ -122,6 +126,7 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
     assert!(append_blocked_event(
         &project,
         &global,
+        tmp.path(),
         "run-a",
         Some("x-aaaa"),
         Some("codex"),
@@ -129,6 +134,7 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
         "turn-2",
         None,
     )
+    .row()
     .is_some());
     assert_eq!(
         crate::events::committed_journal_text(&project)
@@ -151,10 +157,19 @@ fn emit_help_distress_blocked_appends_envelope_and_dedups() {
         kind: DistressKind::Help,
         class: HelpClass::Unclassified,
     };
-    assert!(
-        append_blocked_event(&project, &global, "run-a", None, None, &d2, "turn-1", None,)
-            .is_some()
-    );
+    assert!(append_blocked_event(
+        &project,
+        &global,
+        tmp.path(),
+        "run-a",
+        None,
+        None,
+        &d2,
+        "turn-1",
+        None,
+    )
+    .row()
+    .is_some());
     let rows: Vec<serde_json::Value> = crate::events::committed_journal_text(&project)
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -343,7 +358,12 @@ fn wait_class_help_skips_the_parent_push_and_question_still_pushes() {
     let global = tmp.path().join("global.jsonl");
     let emit = |class: HelpClass, turn: &str| {
         let d = HelpDistress {
-            reason: "stop-gate read failed".to_string(),
+            // The waits climb on a fresh reason each turn; the question
+            // keeps the bare one the push assertion reads.
+            reason: match class {
+                HelpClass::Wait => format!("stop-gate read failed at {turn}"),
+                _ => "stop-gate read failed".to_string(),
+            },
             evidence: None,
             kind: DistressKind::Help,
             class,
@@ -407,7 +427,14 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
     // Two stop fires on the same turn with reworded reasons write one
     // row; a later turn with the same reason writes none; a later turn
     // with a new reason writes rung 1.
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
+    let _agents = crate::claims::EnvVarGuard::set(
+        "FNO_AGENT_HOME",
+        tmp.path().join("agents").to_str().unwrap(),
+    );
     let project = tmp.path().join("events.jsonl");
     let global = tmp.path().join("global.jsonl");
     let mk = |reason: &str| HelpDistress {
@@ -419,6 +446,7 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
     assert!(append_blocked_event(
         &project,
         &global,
+        tmp.path(),
         "run-a",
         None,
         None,
@@ -426,10 +454,12 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
         "turn-1",
         None,
     )
+    .row()
     .is_some());
     assert!(append_blocked_event(
         &project,
         &global,
+        tmp.path(),
         "run-a",
         None,
         None,
@@ -437,11 +467,13 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
         "turn-1",
         None,
     )
+    .row()
     .is_none());
     assert!(
         append_blocked_event(
             &project,
             &global,
+            tmp.path(),
             "run-a",
             None,
             None,
@@ -449,12 +481,14 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
             "turn-2",
             None,
         )
+        .row()
         .is_none(),
         "a later turn restating the same reason is one event"
     );
     assert!(append_blocked_event(
         &project,
         &global,
+        tmp.path(),
         "run-a",
         None,
         None,
@@ -462,6 +496,7 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
         "turn-3",
         None,
     )
+    .row()
     .is_some());
     let rows: Vec<serde_json::Value> = crate::events::committed_journal_text(&project)
         .lines()
@@ -473,6 +508,7 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
         append_blocked_event(
             &project,
             &global,
+            tmp.path(),
             "run-a",
             None,
             None,
@@ -480,6 +516,7 @@ fn a_second_turn_with_the_same_class_climbs_the_rung() {
             "turn-4",
             None,
         )
+        .row()
         .is_some(),
         "a block that recurs after a different one is a new event"
     );
@@ -507,7 +544,9 @@ fn a_help_filed_under_either_session_id_is_one_event() {
     let harness_session = "harness-two-ids";
     let emit = |run: &str, turn: &str| {
         let d = HelpDistress {
-            reason: "ci pending".to_string(),
+            // A fresh reason per turn: a restated one is the help
+            // condition's quiet repeat, not a climb.
+            reason: format!("ci pending at {turn}"),
             evidence: None,
             kind: DistressKind::Help,
             class: HelpClass::Wait,
@@ -582,4 +621,89 @@ fn every_help_class_routes_within_the_watcher_cap() {
             }
         }
     }
+}
+
+/// The 1541-row shape: two sessions on one node restate one wait reason on every
+/// turn. The first files a row; every later restatement, from either
+/// session, writes none and re-arms the timer at the longest backoff. A new
+/// reason speaks again.
+#[test]
+fn a_restated_wait_on_one_node_is_one_notice_across_sessions() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let _spaces = crate::claims::EnvVarGuard::set(
+        "FNO_SPACES_DIR",
+        tmp.path().join("spaces").to_str().unwrap(),
+    );
+    let _agents = crate::claims::EnvVarGuard::set(
+        "FNO_AGENT_HOME",
+        tmp.path().join("agents").to_str().unwrap(),
+    );
+    let project = tmp.path().join("events.jsonl");
+    let global = tmp.path().join("global.jsonl");
+    let emit = |session: &str, turn: &str, reason: &str| {
+        let d = HelpDistress {
+            reason: reason.to_string(),
+            evidence: None,
+            kind: DistressKind::Help,
+            class: HelpClass::Wait,
+        };
+        emit_help_distress_blocked(
+            &project,
+            &global,
+            tmp.path(),
+            session,
+            Some("x-bbbb"),
+            None,
+            &d,
+            turn,
+            Some(session),
+        )
+    };
+    assert_eq!(emit("s1", "t1", "pr_hold is operator-only"), Some(0));
+    for turn in ["t2", "t3", "t4"] {
+        assert_eq!(emit("s1", turn, "pr_hold is operator-only"), None);
+    }
+    assert_eq!(
+        emit("s2", "u1", "pr_hold is operator-only"),
+        None,
+        "a second session on the node shares the key"
+    );
+    assert_eq!(emit("s1", "t5", "hold lifted, CI red"), Some(1));
+    let blocked = crate::events::committed_journal_text(&project)
+        .lines()
+        .filter(|l| l.contains("\"type\":\"blocked\""))
+        .count();
+    assert_eq!(blocked, 2, "one notice per reason on the key");
+    let longest_timers =
+        crate::events::committed_journal_text(&crate::paths::events_path(tmp.path()))
+            .lines()
+            .filter(|l| l.contains("\"type\":\"help_route\"") && l.contains("\"backoff_secs\":900"))
+            .count();
+    assert_eq!(
+        longest_timers, 4,
+        "each quiet repeat keeps the session's re-check armed"
+    );
+    // A climbing class still escalates on a restated reason: rungs 0 and 1
+    // block in-session, rung 2 is the first lead step, and only rung 3 is
+    // the repeat.
+    let settled: Vec<bool> = (0..4)
+        .map(|rung| crate::help_router::settled(HelpClass::Stuck, rung))
+        .collect();
+    assert_eq!(settled, [false, false, false, true]);
+    assert!(!crate::help_router::settled(HelpClass::Budget, 1));
+}
+
+#[test]
+fn reworded_help_on_a_ruled_question_is_a_repeat() {
+    let prior = vec!["blocked on q-97549e5a, user-held".to_string()];
+    assert!(repeats_ruled_question(
+        &prior,
+        "still blocked: q-97549e5a open"
+    ));
+    assert!(!repeats_ruled_question(&prior, "blocked on q-0badf00d"));
+    assert!(!repeats_ruled_question(&prior, "blocked, no question id"));
+    assert_eq!(question_id("seq-1 then q-ab12"), Some("q-ab12"));
 }

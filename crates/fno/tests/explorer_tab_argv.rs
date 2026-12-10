@@ -8,7 +8,8 @@
 //! lookup at the stub without a cross-test env race.
 
 #![cfg(unix)]
-
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
