@@ -64,10 +64,12 @@ impl Compositor {
         frame: &Frame,
         placed: Option<Placement>,
     ) -> std::io::Result<()> {
-        let full = match &self.last {
-            Some(prev) => prev.rows != frame.rows || prev.cols != frame.cols,
-            None => true,
-        };
+        let editor_returned = super::editor::take_repaint();
+        let full = editor_returned
+            || match &self.last {
+                Some(prev) => prev.rows != frame.rows || prev.cols != frame.cols,
+                None => true,
+            };
         let placed = placed.filter(|p| holes_intact(frame, p.rect));
         let skip = placed.as_ref().map(|p| p.rect);
         let fresh = placed

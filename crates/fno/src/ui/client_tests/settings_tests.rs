@@ -305,7 +305,7 @@ async fn config_tab_lists_the_schema_and_filters() {
         .count();
     // One row per schema leaf, except the eighteen `paths.*` leaves fold
     // into one Paths group row.
-    assert_eq!(entries, 395);
+    assert_eq!(entries, 431);
     // The fold: one Paths row carries the count and the override state in
     // its dim column, and the path roots no longer crowd the top level.
     assert!(
@@ -334,9 +334,9 @@ async fn config_tab_lists_the_schema_and_filters() {
         "the folded group closes the list"
     );
     assert!(
-        !rows.iter().any(
-            |r| matches!(r, PopupRow::Entry { label, .. } if label == "Run history and cost file")
-        ),
+        !rows
+            .iter()
+            .any(|r| matches!(r, PopupRow::Entry { label, .. } if label == "Node briefs folder")),
         "the folded path roots stay inside the group"
     );
     let mut keys = Keys::new();

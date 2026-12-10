@@ -492,6 +492,8 @@ const FOREIGN_SESSION_MARKERS = [
   "CODEX_COMPANION_TRANSCRIPT_PATH",
   "PI_SESSION_ID",
   "PI_SESSION_FILE",
+  "ANTIGRAVITY_CONVERSATION_ID",
+  "ANTIGRAVITY_AGENT",
 ]
 
 /** Resolve the plugin root the hooks.json lives under: env hints first,

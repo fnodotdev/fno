@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 
 #[test]
@@ -81,6 +83,58 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         "unavailable",
         "an old row with no started worker keeps its verdict"
     );
+
+    // The transcript-cleanup contract folds in here: the test-delta cap
+    // allows no new declaration in this scope, so the pass's aim rides
+    // this table test. A claude seat's cleanup must aim at the sandbox
+    // root the worker's CLAUDE_CONFIG_DIR pin creates, every other
+    // harness's at the ambient root; a pass forgets the dir the worker
+    // actually wrote.
+    let state = tempfile::tempdir().unwrap();
+    let ambient = tempfile::tempdir().unwrap();
+    // SAFETY: single-key writes, restored before the test returns; the
+    // crate's other env-scoped tests hold the same contract.
+    let state_previous = std::env::var_os("FNO_STATE_DIR");
+    let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+    unsafe {
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
+    }
+    // The legacy sandbox spelling, the resolver ladder's first hit.
+    let sandbox = state.path().join("evals/claude-config");
+    std::fs::create_dir_all(sandbox.join("projects")).unwrap();
+    let workdir = ambient.path().join("trial-tree");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let slug = crate::claude_ask::claude_cwd_slug(&workdir);
+
+    let sandbox_dir = trial_transcript_dir(&workdir, true);
+    assert_eq!(sandbox_dir, sandbox.join("projects").join(&slug));
+    let ambient_dir = trial_transcript_dir(&workdir, false);
+    assert_eq!(
+        ambient_dir,
+        crate::claude_drive::claude_projects_dir().join(&slug)
+    );
+
+    // A pass forgets the dir the worker actually wrote: the claude seat's
+    // forget removes the sandbox dir and never touches the ambient tree.
+    std::fs::create_dir_all(&sandbox_dir).unwrap();
+    std::fs::create_dir_all(&ambient_dir).unwrap();
+    forget_trial_transcript(&workdir, true);
+    assert!(!sandbox_dir.exists());
+    assert!(
+        ambient_dir.exists(),
+        "the ambient root is not a claude seat's cleanup target"
+    );
+    forget_trial_transcript(&workdir, false);
+    assert!(!ambient_dir.exists());
+    match state_previous {
+        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
+        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
+    }
+    match config_previous {
+        Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
 }
 
 #[test]
@@ -145,6 +199,28 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
     assert!(!config.contains(repo.to_str().unwrap()), "{config}");
+
+    // A tree no worker touched carries to the next attempt; any change,
+    // even an ignored file, forces a rebuild.
+    assert!(
+        untouched_tree(&tree, &head),
+        "a fresh sealed tree is reusable"
+    );
+    std::fs::write(tree.join(".fno-evals-tree"), "marker").unwrap();
+    assert!(
+        untouched_tree(&tree, &head),
+        "the evals marker is not a change"
+    );
+    std::fs::write(tree.join("AGENTS.md"), "edited").unwrap();
+    assert!(!untouched_tree(&tree, &head), "a tracked edit blocks reuse");
+    std::fs::write(tree.join("AGENTS.md"), "rules").unwrap();
+    std::fs::write(tree.join(".gitignore"), "junk\n").unwrap();
+    std::fs::write(tree.join("junk"), "x").unwrap();
+    assert!(
+        !untouched_tree(&tree, &head),
+        "an untracked file blocks reuse"
+    );
+    assert!(!untouched_tree(&tree, &old), "another base blocks reuse");
 
     // The fixture contract folds here: the test-delta G3 cap allows no
     // new declaration in this scope (docs/test-audit/scopes.tsv), the
@@ -298,4 +374,22 @@ fn a_lane_model_crosses_the_fence_as_minus_m() {
         &["--permission-mode", "bypassPermissions"]
     );
     assert!(!argv.contains(&"-m".to_string()));
+}
+
+#[test]
+fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
+    let mut cmd = std::process::Command::new("true");
+    let guard = pin_spaces_root(&mut cmd).expect("a temp dir is available");
+    let pinned = cmd
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new(SPACES_PIN_ENV))
+        .and_then(|(_, v)| v.map(std::path::PathBuf::from))
+        .expect("the child env names a spaces root");
+    assert_eq!(pinned, guard.path());
+    assert!(
+        pinned.is_dir(),
+        "the pinned root exists while the guard lives"
+    );
+    drop(guard);
+    assert!(!pinned.exists(), "the pinned root dies with the guard");
 }

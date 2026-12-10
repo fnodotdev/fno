@@ -63,6 +63,20 @@ fn system_http(config: &str) -> Result<(u16, String), ()> {
     crate::claude_vault::curl_raw(config).map_err(|_| ())
 }
 
+/// The routed env of a lane row the report synthesized: it has no account
+/// record for `launch_env` to find, so its own route resolves it.
+fn lane_env(cwd: &Path, records: &[Record], id: &str) -> Option<BTreeMap<String, String>> {
+    let route = records.iter().find(|r| r.id == id)?.route.as_deref()?;
+    let (provider, model) = crate::spawn_route::parse_target(route)?;
+    let ctx = crate::provider_route::RouteCtx::Peer(provider.clone());
+    match crate::provider_route::claude_route(cwd, &provider, &model, &ctx, &|k| {
+        std::env::var(k).ok()
+    }) {
+        crate::provider_route::ClaudeRoute::Routed { env, .. } => Some(env),
+        crate::provider_route::ClaudeRoute::Skipped { .. } => None,
+    }
+}
+
 /// Run `f` with the live probe context: the Keychain, the profile and usage
 /// endpoints over curl, and the launch env.
 pub fn with_system<T>(
@@ -80,6 +94,7 @@ pub fn with_system<T>(
             &crate::accounts::env::Sources::system(),
         )
         .ok()
+        .or_else(|| lane_env(cwd, records, id))
     };
     let codex_home = std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())

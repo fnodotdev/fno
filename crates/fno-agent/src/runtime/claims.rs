@@ -1,6 +1,8 @@
 //! Native claim types, liveness evidence and public table-backed operations.
 //! `claim_store` owns persistence. Legacy file decoding is migration-only.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -408,7 +410,7 @@ pub(crate) fn hostname() -> String {
 fn platform_machine_id() -> String {
     let out = match std::process::Command::new("/usr/sbin/ioreg")
         .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
         Err(_) => return String::new(),
@@ -757,6 +759,15 @@ pub(crate) fn read_claim_file(path: &Path) -> Result<ClaimRecord, ReadError> {
 // ---------------------------------------------------------------------------
 // Audit events (Branch-A envelope, exact parity with fno.claims.events)
 // ---------------------------------------------------------------------------
+
+/// A claim taken by the single-flight latch (key `flight:*`, reason
+/// `single-flight`). Its acquire/release pair journals nothing: the latch's
+/// own `single_flight_gate` row already says what the trip did, no reader of
+/// the claim lifecycle kinds keys on a `flight:` claim, and the lockfile
+/// stays the authority the watchdog reads.
+pub(crate) fn is_flight_latch(record: &ClaimRecord) -> bool {
+    record.reason.as_deref() == Some("single-flight") && record.key.starts_with("flight:")
+}
 
 /// Best-effort audit append to `<events_dir>/.fno/events.jsonl` using the
 /// SAME envelope the Python emitter writes: `{ts, type, source: "fno-loop",
@@ -1200,6 +1211,8 @@ pub(crate) const AMBIENT_IDENTITY_NAMES: &[&str] = &[
     "GEMINI_SESSION_ID",
     "OPENCODE_SESSION_ID",
     "PI_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
     "CLAUDE_SESSION_ID",
     "CLAUDECODE",
     "CLAUDECODE_SESSION_ID",
@@ -1242,6 +1255,8 @@ pub(crate) const AMBIENT_IDENTITY_FAMILIES: &[(&str, &str)] = &[
     ("GEMINI_SESSION_ID", "gemini"),
     ("OPENCODE_SESSION_ID", "opencode"),
     ("PI_SESSION_ID", "pi"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+    ("ANTIGRAVITY_AGENT", "agy"),
     ("CLAUDE_SESSION_ID", "claude"),
     ("CLAUDECODE", "claude"),
     ("CLAUDECODE_SESSION_ID", "claude"),
@@ -2122,6 +2137,15 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[test]
+    fn agy_conversation_marker_resolves_to_agy() {
+        let get = |k: &str| (k == "ANTIGRAVITY_CONVERSATION_ID").then(|| "conv-1".to_string());
+        assert_eq!(
+            resolve_identity_from(get),
+            (Some("conv-1".into()), Some("agy".into()))
+        );
+    }
+
     mod support;
 
     use support::*;
@@ -2429,6 +2453,21 @@ mod tests {
         assert_eq!(events[0]["data"]["holder"], "pty:me");
         assert_eq!(events[0]["data"]["reason"], "testing");
         assert_eq!(events[0]["data"]["expires_at"], Value::Null);
+    }
+
+    #[test]
+    fn flight_latch_claim_journals_neither_acquire_nor_release() {
+        let td = TempDir::new().unwrap();
+        let mut o = opts_in(&td);
+        o.reason = Some("single-flight".into());
+        assert!(matches!(
+            acquire("flight:abc", "single-flight:1:0", o),
+            AcquireOutcome::Acquired(_)
+        ));
+        assert_eq!(read_claim(&td, "flight:abc").holder, "single-flight:1:0");
+        let root = Some(td.path());
+        assert!(release("flight:abc", "single-flight:1:0", root, root).is_ok());
+        assert!(read_events(&td).is_empty());
     }
 
     #[test]

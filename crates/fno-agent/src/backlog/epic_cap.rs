@@ -157,6 +157,13 @@ pub fn enforce(pre: &[Value], post: &[Value], cap: Option<usize>) -> Result<(), 
 /// more. An epic's own status is ignored, as `enforce` ignores it.
 pub fn epic_load(rows: &[Value], ids: &BTreeSet<String>, cap: Option<usize>) -> Vec<Value> {
     let by_id = crate::graph_store::index_by_id(rows);
+    // One pass over the rows, not one per epic: the daemon's org fold runs
+    // this over the whole graph every tick.
+    let mut open_children: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for parent in rows.iter().filter(|r| row_is_open(r)).filter_map(parent_of) {
+        *open_children.entry(parent).or_default() += 1;
+    }
     let mut load: Vec<(String, usize)> = ids
         .iter()
         .filter(|id| {
@@ -165,7 +172,10 @@ pub fn epic_load(rows: &[Value], ids: &BTreeSet<String>, cap: Option<usize>) -> 
                 .map(|r| r.get("type").and_then(Value::as_str) == Some("epic"))
                 .unwrap_or(false)
         })
-        .map(|id| (id.clone(), open_child_count(rows, id)))
+        .map(|id| {
+            let open = open_children.get(id.as_str()).copied().unwrap_or(0);
+            (id.clone(), open)
+        })
         .filter(|(_, n)| *n > 0)
         .collect();
     load.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

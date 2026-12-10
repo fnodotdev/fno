@@ -19,6 +19,8 @@
 //!   vt::Pane --composite--> Frame --broadcast--> bridge --WS/JSON--> browser
 
 use crate::pid::{Pid, SignalResult};
+#[allow(unused_imports)]
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -1587,17 +1589,36 @@ async fn backlog_node(
     ) {
         return reply;
     }
-    node_response(&inputs, id)
+    node_response(&inputs, id, &scope)
 }
 
 /// The pure half of `/backlog/node.json`: 503 on a failed source read, 404
-/// when the read holds no such node, 200 with the body otherwise.
-fn node_response(inputs: &backlog_model::Inputs, id: &str) -> Response {
+/// when the read holds no such node, 200 with the body otherwise. A scoped
+/// viewer's link lists keep only nodes their invites cover. The view is built
+/// from the full inputs first, so the blocked flag still reads every row.
+fn node_response(inputs: &backlog_model::Inputs, id: &str, scope: &ReadScope) -> Response {
     if let Some(err) = &inputs.rows_error {
         return plain_status(StatusCode::SERVICE_UNAVAILABLE, err);
     }
     match backlog_model::node(inputs, id) {
-        Some(view) => json_response(&view),
+        Some(mut view) => {
+            if scope.is_scoped() {
+                let covered = |l: &backlog_model::Link| {
+                    scope.covers(&crate::web_answer::chain_of(&inputs.rows, Some(&l.id)))
+                };
+                for links in [
+                    &mut view.children,
+                    &mut view.contained,
+                    &mut view.blocked_by,
+                    &mut view.blocks,
+                    &mut view.related,
+                    &mut view.parent,
+                ] {
+                    links.retain(covered);
+                }
+            }
+            json_response(&view)
+        }
         None => plain_status(StatusCode::NOT_FOUND, &format!("no node {id}")),
     }
 }
@@ -3027,7 +3048,9 @@ console.log("evictedRowCount: 18 cases ok");
         );
         let path = std::env::temp_dir().join(format!("fno-evicted-{}.mjs", std::process::id()));
         std::fs::write(&path, src).expect("temp dir writable");
-        let out = std::process::Command::new("node").arg(&path).output();
+        let out = std::process::Command::new("node")
+            .arg(&path)
+            .output_bounded(LOCAL_SECS);
         let _ = std::fs::remove_file(&path);
         match out {
             Err(e) => {
@@ -3138,7 +3161,9 @@ console.log("framePacer: 12 cases ok");
         );
         let path = std::env::temp_dir().join(format!("fno-pacer-{}.mjs", std::process::id()));
         std::fs::write(&path, src).expect("temp dir writable");
-        let out = std::process::Command::new("node").arg(&path).output();
+        let out = std::process::Command::new("node")
+            .arg(&path)
+            .output_bounded(LOCAL_SECS);
         let _ = std::fs::remove_file(&path);
         match out {
             Err(e) => {
@@ -3404,7 +3429,9 @@ console.log("backlog page helpers: 25 cases ok");
         let path =
             std::env::temp_dir().join(format!("fno-backlog-helpers-{}.mjs", std::process::id()));
         std::fs::write(&path, src).expect("temp dir writable");
-        let out = std::process::Command::new("node").arg(&path).output();
+        let out = std::process::Command::new("node")
+            .arg(&path)
+            .output_bounded(LOCAL_SECS);
         let _ = std::fs::remove_file(&path);
         match out {
             Err(e) => {
@@ -4253,6 +4280,46 @@ console.log("backlog page helpers: 25 cases ok");
         assert!(
             reply.contains("\"x-oth\""),
             "the star invite reads whole: {reply}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn scoped_node_links_drop_nodes_outside_the_invite() {
+        let list = vec![
+            invite("ann@example.com", "x-b1"),
+            invite("pat@example.com", "*"),
+        ];
+        let mut st = answer_state(true, Some(list));
+        seed_model(
+            &mut st,
+            vec![
+                serde_json::json!({"id": "x-b1", "status": "ready", "type": "epic"}),
+                serde_json::json!({"id": "x-kid", "status": "ready", "parent": "x-b1",
+                    "blocked_by": ["x-oth"], "related": ["x-b1", "x-oth"]}),
+                serde_json::json!({"id": "x-oth", "status": "ready", "title": "outside secret"}),
+            ],
+        )
+        .await;
+        let (addr, server) = serve_state(st).await;
+        let get = |addr: std::net::SocketAddr, login: &str| {
+            let head = format!(
+                "GET /backlog/node.json?t=right&id=x-kid HTTP/1.1\r\nHost: machine.tail1.ts.net\r\nTailscale-User-Login: {login}\r\nConnection: close\r\n\r\n"
+            );
+            async move { raw_request(addr, &head, b"").await }
+        };
+        let reply = get(addr, "ann@example.com").await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(
+            reply.contains("\"x-b1\""),
+            "an in-scope link stays: {reply}"
+        );
+        assert!(!reply.contains("x-oth"), "{reply}");
+        assert!(!reply.contains("outside secret"), "{reply}");
+        let reply = get(addr, "pat@example.com").await;
+        assert!(
+            reply.contains("outside secret"),
+            "the star reads whole: {reply}"
         );
         server.abort();
     }

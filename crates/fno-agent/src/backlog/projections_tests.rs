@@ -245,3 +245,33 @@ fn project_local_backlog_value_reads_only_project_layers() {
     );
     assert_eq!(none, None, "no project file, no value");
 }
+
+#[test]
+fn public_roadmap_html_carries_titles_and_no_id_slug_or_pr_number() {
+    let entries = vec![
+        json!({"id": "x-1a2b", "slug": "ship-the-thing", "title": "Ship <the> thing", "status": "ready",
+               "priority": "p1", "project": "fno", "pr_number": 77,
+               "pr_url": "https://github.com/o/r/pull/77"}),
+        json!({"id": "x-3c4d", "slug": "ref-leak", "title": "Fix x-9f3e after #12", "status": "ready",
+               "project": "fno"}),
+        json!({"id": "x-5e6f", "slug": "quiet", "title": "Private", "status": "ready",
+               "project": "fno", "public": false}),
+    ];
+    let html = render_public_roadmap_html(&entries, "fno");
+    assert!(
+        html.contains("<li>Ship &lt;the&gt; thing <small>p1</small></li>"),
+        "{html}"
+    );
+    for leaked in [
+        "x-1a2b",
+        "ship-the-thing",
+        "77",
+        "pull",
+        "href",
+        "x-9f3e",
+        "#12",
+        "Private",
+    ] {
+        assert!(!html.contains(leaked), "{leaked} leaked: {html}");
+    }
+}

@@ -33,9 +33,15 @@
      }
     },
     {
+     "name": "experimental",
+     "default": {
+      "pane_share": false,
+      "other_machines": false
+     }
+    },
+    {
      "name": "paths",
      "default": {
-      "ledger_json": null,
       "evals_history": null,
       "briefs_dir": null,
       "postmortems_dir": null,
@@ -52,7 +58,8 @@
       "chats": null,
       "observer_reports_dir": null,
       "operator_lane": null,
-      "spaces_dir": null
+      "spaces_dir": null,
+      "docs_web_dir": null
      }
     },
     {
@@ -119,12 +126,12 @@
        "validity_days": 60,
        "validity_batch_size": 25
       },
-      "id_prefix": null,
+      "id_prefix": "x",
       "id_hex_width": 8,
       "id_mode": "hex",
       "staleness_days": 21,
       "epic_max_open_children": null,
-      "max_open_ideas": 25,
+      "max_open_ideas": 400,
       "render_targets": [],
       "render_default": true,
       "page_reload_s": 60
@@ -340,6 +347,12 @@
      }
     },
     {
+     "name": "signal",
+     "default": {
+      "conditions": {}
+     }
+    },
+    {
      "name": "agents",
      "default": {
       "single_flight_ttl_seconds": 60,
@@ -353,7 +366,7 @@
        "provider": "",
        "model": "",
        "effort": "",
-       "substrate": "",
+       "as": "",
        "permission_mode": "",
        "route": "",
        "account": "",
@@ -396,9 +409,10 @@
       },
       "max_live": 3,
       "max_live_per_territory": 4,
+      "territory_caps": {},
       "provider_limits": {
        "zai": {
-        "lanes": 8,
+        "lanes": 2,
         "subagents": 1
        }
       },
@@ -410,7 +424,31 @@
       "max_load_per_cpu": 8.0,
       "max_fleet_cpu_share": 0.5,
       "worker_qos": "utility",
-      "footprint_sustained_cpu_cores": null
+      "footprint_sustained_cpu_cores": null,
+      "footprint_vault_root": null,
+      "reserve_apps": [
+       "OBS=stream",
+       "Final Cut Pro",
+       "Premiere Pro",
+       "DaVinci Resolve"
+      ],
+      "reserve_auto": true,
+      "capacity": {
+       "cut_fleet_share": 0.75,
+       "cut_hold_seconds": 600,
+       "cut_fraction": 0.25,
+       "raise_fleet_share": 0.35,
+       "raise_hold_seconds": 900,
+       "floor": 1
+      },
+      "consult": {
+       "lanes": [],
+       "max_calls": 2,
+       "context_bytes": 400000
+      },
+      "remote": {
+       "pull_interval_secs": 15
+      }
      }
     },
     {
@@ -423,7 +461,7 @@
      "name": "dispatch",
      "default": {
       "harness": "",
-      "substrate": "",
+      "as": "",
       "command": "",
       "command_registry": {},
       "allowed_commands": [
@@ -488,7 +526,7 @@
       "on_work_start": false,
       "daily_cap": 20,
       "on_decompose_wave0": false,
-      "substrate": null,
+      "as": null,
       "attended": "offer"
      }
     },
@@ -639,7 +677,10 @@
       "refresh_seconds": 5,
       "thresholds": {
        "cpu_busy_fraction": 0.9,
-       "swap_used_gb": 1.0
+       "swap_used_gb": 1.0,
+       "runaway_load_per_core": 4.0,
+       "runaway_load_hold_seconds": 600,
+       "hot_escalation_seconds": 1800
       },
       "notifications": {
        "surfaces": [
@@ -835,6 +876,61 @@
       "auto_revert": false,
       "revert_after_minutes": 10
      }
+    },
+    {
+     "name": "bounds",
+     "default": {
+      "merge_gh_read_secs": 30
+     }
+    },
+    {
+     "name": "burn_watch",
+     "default": {
+      "enabled": true,
+      "idle_threshold_s": 7200,
+      "spend_threshold_usd": 0.01,
+      "escalate_red_rounds": 3,
+      "escalate_conflict_merges": 2,
+      "escalate_diff_lines": 2500,
+      "escalate_hours": 24,
+      "escalate_slot_wait_minutes": 60,
+      "first_edit_minutes": 20
+     }
+    },
+    {
+     "name": "fleet",
+     "default": {
+      "owner": null
+     }
+    },
+    {
+     "name": "friction",
+     "default": {
+      "refusal_fold": {
+       "file_nodes": true
+      }
+     }
+    },
+    {
+     "name": "mail",
+     "default": {
+      "hold": {
+       "answer_minutes": 10,
+       "max_minutes": 480
+      }
+     }
+    },
+    {
+     "name": "providers",
+     "default": {
+      "active": null
+     }
+    },
+    {
+     "name": "reclaim",
+     "default": {
+      "backups_retention_days": 14
+     }
     }
    ]
   },
@@ -860,13 +956,22 @@
     }
    ]
   },
-  "PathsBlock": {
+  "ExperimentalBlock": {
    "extra": "ignore",
    "fields": [
     {
-     "name": "ledger_json",
-     "default": null
+     "name": "pane_share",
+     "default": false
     },
+    {
+     "name": "other_machines",
+     "default": false
+    }
+   ]
+  },
+  "PathsBlock": {
+   "extra": "ignore",
+   "fields": [
     {
      "name": "evals_history",
      "default": null
@@ -933,6 +1038,10 @@
     },
     {
      "name": "spaces_dir",
+     "default": null
+    },
+    {
+     "name": "docs_web_dir",
      "default": null
     }
    ]
@@ -1082,7 +1191,7 @@
     },
     {
      "name": "id_prefix",
-     "default": null
+     "default": "x"
     },
     {
      "name": "id_hex_width",
@@ -1102,7 +1211,7 @@
     },
     {
      "name": "max_open_ideas",
-     "default": 25
+     "default": 400
     },
     {
      "name": "render_targets",
@@ -1509,6 +1618,15 @@
     }
    ]
   },
+  "SignalBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "conditions",
+     "default": {}
+    }
+   ]
+  },
   "ContextBlock": {
    "extra": "ignore",
    "fields": [
@@ -1636,7 +1754,7 @@
       "provider": "",
       "model": "",
       "effort": "",
-      "substrate": "",
+      "as": "",
       "permission_mode": "",
       "route": "",
       "account": "",
@@ -1738,10 +1856,14 @@
      "default": 4
     },
     {
+     "name": "territory_caps",
+     "default": {}
+    },
+    {
      "name": "provider_limits",
      "default": {
       "zai": {
-       "lanes": 8,
+       "lanes": 2,
        "subagents": 1
       }
      }
@@ -1781,6 +1903,48 @@
     {
      "name": "footprint_sustained_cpu_cores",
      "default": null
+    },
+    {
+     "name": "reserve_apps",
+     "default": [
+      "OBS=stream",
+      "Final Cut Pro",
+      "Premiere Pro",
+      "DaVinci Resolve"
+     ]
+    },
+    {
+     "name": "reserve_auto",
+     "default": true
+    },
+    {
+     "name": "capacity",
+     "default": {
+      "cut_fleet_share": 0.75,
+      "cut_hold_seconds": 600,
+      "cut_fraction": 0.25,
+      "raise_fleet_share": 0.35,
+      "raise_hold_seconds": 900,
+      "floor": 1
+     }
+    },
+    {
+     "name": "consult",
+     "default": {
+      "lanes": [],
+      "max_calls": 2,
+      "context_bytes": 400000
+     }
+    },
+    {
+     "name": "remote",
+     "default": {
+      "pull_interval_secs": 15
+     }
+    },
+    {
+     "name": "footprint_vault_root",
+     "default": null
     }
    ]
   },
@@ -1801,7 +1965,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -1973,7 +2137,7 @@
      "default": false
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": null
     },
     {
@@ -2309,7 +2473,10 @@
      "name": "thresholds",
      "default": {
       "cpu_busy_fraction": 0.9,
-      "swap_used_gb": 1.0
+      "swap_used_gb": 1.0,
+      "runaway_load_per_core": 4.0,
+      "runaway_load_hold_seconds": 600,
+      "hot_escalation_seconds": 1800
      }
     },
     {
@@ -2941,7 +3108,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -2978,7 +3145,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -3249,6 +3416,18 @@
     {
      "name": "swap_used_gb",
      "default": 1.0
+    },
+    {
+     "name": "runaway_load_per_core",
+     "default": 4.0
+    },
+    {
+     "name": "runaway_load_hold_seconds",
+     "default": 600
+    },
+    {
+     "name": "hot_escalation_seconds",
+     "default": 1800
     }
    ]
   },
@@ -3311,6 +3490,140 @@
     },
     {
      "name": "wire_api",
+     "default": null
+    },
+    {
+     "name": "engine",
+     "default": null
+    },
+    {
+     "name": "anthropic",
+     "default": null
+    },
+    {
+     "name": "openai",
+     "default": null
+    },
+    {
+     "name": "models",
+     "default": null
+    },
+    {
+     "name": "harness",
+     "default": null
+    },
+    {
+     "name": "limits",
+     "default": null
+    },
+    {
+     "name": "endpoints",
+     "default": null
+    },
+    {
+     "name": "lifecycle",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderEndpoint": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "base_url",
+     "default": null
+    },
+    {
+     "name": "wire_api",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderHarness": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "permission_mode",
+     "default": null
+    },
+    {
+     "name": "wire_api",
+     "default": null
+    },
+    {
+     "name": "args",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderLifecycle": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "start",
+     "default": null
+    },
+    {
+     "name": "where",
+     "default": null
+    },
+    {
+     "name": "survives_restart",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderLimits": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "max_concurrent",
+     "default": null
+    },
+    {
+     "name": "lanes",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderModel": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "context",
+     "default": null
+    },
+    {
+     "name": "compact_at",
+     "default": null
+    },
+    {
+     "name": "thinking",
+     "default": null
+    },
+    {
+     "name": "names",
+     "default": null
+    }
+   ]
+  },
+  "ModelProviderProbes": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "health",
+     "default": null
+    },
+    {
+     "name": "ready",
+     "default": null
+    },
+    {
+     "name": "status",
+     "default": null
+    },
+    {
+     "name": "metrics",
      "default": null
     }
    ]
@@ -3395,7 +3708,7 @@
      "default": ""
     },
     {
-     "name": "substrate",
+     "name": "as",
      "default": ""
     },
     {
@@ -3573,6 +3886,183 @@
      "default": 10
     }
    ]
+  },
+  "AgentCapacityBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "cut_fleet_share",
+     "default": 0.75
+    },
+    {
+     "name": "cut_hold_seconds",
+     "default": 600
+    },
+    {
+     "name": "cut_fraction",
+     "default": 0.25
+    },
+    {
+     "name": "raise_fleet_share",
+     "default": 0.35
+    },
+    {
+     "name": "raise_hold_seconds",
+     "default": 900
+    },
+    {
+     "name": "floor",
+     "default": 1
+    }
+   ]
+  },
+  "AgentConsultBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "lanes",
+     "default": []
+    },
+    {
+     "name": "max_calls",
+     "default": 2
+    },
+    {
+     "name": "context_bytes",
+     "default": 400000
+    }
+   ]
+  },
+  "AgentRemoteBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "pull_interval_secs",
+     "default": 15
+    }
+   ]
+  },
+  "BoundsBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "merge_gh_read_secs",
+     "default": 30
+    }
+   ]
+  },
+  "BurnWatchBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "enabled",
+     "default": true
+    },
+    {
+     "name": "idle_threshold_s",
+     "default": 7200
+    },
+    {
+     "name": "spend_threshold_usd",
+     "default": 0.01
+    },
+    {
+     "name": "escalate_red_rounds",
+     "default": 3
+    },
+    {
+     "name": "escalate_conflict_merges",
+     "default": 2
+    },
+    {
+     "name": "escalate_diff_lines",
+     "default": 2500
+    },
+    {
+     "name": "escalate_hours",
+     "default": 24
+    },
+    {
+     "name": "escalate_slot_wait_minutes",
+     "default": 60
+    },
+    {
+     "name": "first_edit_minutes",
+     "default": 20
+    }
+   ]
+  },
+  "FleetBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "owner",
+     "default": null
+    }
+   ]
+  },
+  "FrictionRefusalFoldBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "file_nodes",
+     "default": true
+    }
+   ]
+  },
+  "FrictionBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "refusal_fold",
+     "default": {
+      "file_nodes": true
+     }
+    }
+   ]
+  },
+  "MailHoldBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "answer_minutes",
+     "default": 10
+    },
+    {
+     "name": "max_minutes",
+     "default": 480
+    }
+   ]
+  },
+  "MailBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "hold",
+     "default": {
+      "answer_minutes": 10,
+      "max_minutes": 480
+     }
+    }
+   ]
+  },
+  "ProvidersBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "active",
+     "default": null
+    }
+   ]
+  },
+  "ReclaimBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "backups_retention_days",
+     "default": 14
+    }
+   ]
   }
  },
  "field_meta": [
@@ -3583,7 +4073,6 @@
   "plans_filename",
   "repo_aliases",
   "branch.prefix",
-  "paths.ledger_json",
   "paths.evals_history",
   "paths.briefs_dir",
   "paths.postmortems_dir",
@@ -3643,6 +4132,40 @@
   "batch.max_loc",
   "build.agent_freeze",
   "build.sccache",
+  "experimental.pane_share",
+  "experimental.other_machines",
+  "paths.docs_web_dir",
+  "agents.reserve_apps",
+  "agents.reserve_auto",
+  "agents.capacity.cut_fleet_share",
+  "agents.capacity.cut_hold_seconds",
+  "agents.capacity.cut_fraction",
+  "agents.capacity.raise_fleet_share",
+  "agents.capacity.raise_hold_seconds",
+  "agents.capacity.floor",
+  "agents.consult.lanes",
+  "agents.consult.max_calls",
+  "agents.consult.context_bytes",
+  "agents.remote.pull_interval_secs",
+  "resource_meter.thresholds.runaway_load_per_core",
+  "resource_meter.thresholds.runaway_load_hold_seconds",
+  "resource_meter.thresholds.hot_escalation_seconds",
+  "bounds.merge_gh_read_secs",
+  "burn_watch.enabled",
+  "burn_watch.idle_threshold_s",
+  "burn_watch.spend_threshold_usd",
+  "burn_watch.escalate_red_rounds",
+  "burn_watch.escalate_conflict_merges",
+  "burn_watch.escalate_diff_lines",
+  "burn_watch.escalate_hours",
+  "burn_watch.escalate_slot_wait_minutes",
+  "burn_watch.first_edit_minutes",
+  "fleet.owner",
+  "friction.refusal_fold.file_nodes",
+  "mail.hold.answer_minutes",
+  "mail.hold.max_minutes",
+  "providers.active",
+  "reclaim.backups_retention_days",
   "post_merge.parking_lot_path",
   "post_merge.maintainer_marker",
   "post_merge.enabled",
@@ -3731,7 +4254,7 @@
   "agents.defaults.provider",
   "agents.defaults.model",
   "agents.defaults.effort",
-  "agents.defaults.substrate",
+  "agents.defaults.as",
   "agents.defaults.permission_mode",
   "agents.defaults.route",
   "agents.defaults.account",
@@ -3754,6 +4277,7 @@
   "agents.orphan_reap_after_seconds",
   "agents.max_live",
   "agents.max_live_per_territory",
+  "agents.territory_caps",
   "process_admission.max_processes",
   "agents.provider_limits",
   "agents.min_free_gb",
@@ -3769,7 +4293,7 @@
   "agents.codex.headless_yolo",
   "agents.gemini.headless_yolo",
   "dispatch.harness",
-  "dispatch.substrate",
+  "dispatch.as",
   "dispatch.command",
   "dispatch.allowed_commands",
   "dispatch.command_registry",
@@ -3789,7 +4313,7 @@
   "think_spawn.daily_cap",
   "think_spawn.attended",
   "think_spawn.on_decompose_wave0",
-  "think_spawn.substrate",
+  "think_spawn.as",
   "active_backlog.enabled",
   "active_backlog.interval",
   "active_backlog.failure_limit",
@@ -3977,6 +4501,7 @@
   "provider_cap.min_wait_minutes",
   "provider_cap.canary_survive_minutes",
   "provider_cap.quorum",
+  "signal.conditions",
   "main_repair.auto_revert",
   "main_repair.revert_after_minutes",
   "debug"

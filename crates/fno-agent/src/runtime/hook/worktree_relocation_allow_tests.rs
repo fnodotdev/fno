@@ -53,34 +53,56 @@ fn allows_only_the_workers_own_claimed_worktree() {
     let declined = call(&repo, &outside.to_string_lossy());
     let gone = call(&repo, &base.join("gone").to_string_lossy());
     assert_eq!(
-        classify(&inside, Some((wt.as_path(), "own_worktree"))),
+        classify(&inside, Some((wt.as_path(), "own_worktree")), false),
         Some(("allow", "own_worktree"))
     );
     // The manifest source answers allow with its own tag, so a later
     // reader tells which claim source resolved.
     assert_eq!(
-        classify(&inside, Some((wt.as_path(), "own_manifest"))),
+        classify(&inside, Some((wt.as_path(), "own_manifest")), false),
         Some(("allow", "own_manifest"))
     );
     assert_eq!(
-        classify(&inside, Some((wt.as_path(), "own_claim"))),
+        classify(&inside, Some((wt.as_path(), "own_claim")), false),
         Some(("allow", "own_claim"))
     );
     assert_eq!(
-        classify(&declined, Some((wt.as_path(), "own_manifest"))),
+        classify(&declined, Some((wt.as_path(), "own_manifest")), false),
         Some(("ask", "not_own"))
     );
-    assert_eq!(classify(&declined, None), Some(("ask", "own_unresolved")));
     assert_eq!(
-        classify(&gone, Some((wt.as_path(), "own_worktree"))),
+        classify(&declined, None, false),
+        Some(("ask", "own_unresolved"))
+    );
+    assert_eq!(
+        classify(&gone, Some((wt.as_path(), "own_worktree")), false),
         Some(("deny", "nonexistent"))
     );
-    assert_eq!(classify(&gone, None), Some(("deny", "nonexistent")));
-    assert_eq!(classify(&other, Some((wt.as_path(), "own_worktree"))), None);
+    assert_eq!(classify(&gone, None, false), Some(("deny", "nonexistent")));
     assert_eq!(
-        classify(&create, Some((wt.as_path(), "own_worktree"))),
+        classify(&other, Some((wt.as_path(), "own_worktree")), false),
         None
     );
+    assert_eq!(
+        classify(&create, Some((wt.as_path(), "own_worktree")), false),
+        None
+    );
+
+    // The deadline arm: an existing target whose claim never resolved
+    // denies loudly with the retry message instead of parking a prompt
+    // nobody can answer. A resolved claim wins the allow however late;
+    // a missing target still reads nonexistent, not timeout.
+    assert_eq!(classify(&declined, None, true), Some(("deny", "timeout")));
+    assert_eq!(
+        classify(&declined, Some((wt.as_path(), "own_manifest")), true),
+        Some(("ask", "not_own")),
+        "a resolved-but-mismatched claim stays ask: the session knows the target is not its own"
+    );
+    assert_eq!(classify(&gone, None, true), Some(("deny", "nonexistent")));
+    let message = timeout_message(&declined);
+    assert!(message.contains("exists"));
+    assert!(message.contains("retry EnterWorktree"));
+    assert!(!message.contains("does not exist"));
 }
 
 #[test]
@@ -388,4 +410,28 @@ fn the_live_claim_admits_the_entered_tree_for_its_holder() {
         claims_leg_in("s-claim", &repo, &outside.to_string_lossy(), Some(&root)),
         None
     );
+}
+
+#[test]
+fn a_stale_registry_claim_falls_through_to_the_claims_leg() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("worktrees/repo/x-first");
+    let second = tmp.path().join("worktrees/repo/x-second");
+    for dir in [&first, &second] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let enter = call(tmp.path(), &second.to_string_lossy());
+    // The row still names the first node, whose tree exists: the claims
+    // leg answers for the entered tree.
+    let stale = Some((first.clone(), "own_worktree"));
+    let own = resolve_own(&enter, stale.clone(), || {
+        Some((second.clone(), "own_claim"))
+    });
+    assert_eq!(own, Some((second.clone(), "own_claim")));
+    // No claim names the entered tree: the stale claim stays for the deny.
+    assert_eq!(resolve_own(&enter, stale.clone(), || None), stale);
+    // A claim that allows never consults the claims store.
+    let back = call(tmp.path(), &first.to_string_lossy());
+    let kept = resolve_own(&back, stale.clone(), || panic!("claims leg ran"));
+    assert_eq!(kept, stale);
 }

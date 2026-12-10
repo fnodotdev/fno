@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::process_admission::output_with_timeout;
+
 /// The step rows the chat skill asks through `--list --json` and the
 /// terminal asks one by one. `act` steps may write config through
 /// `fno config set`; `report` steps only ever print a command; `human`
@@ -108,6 +110,10 @@ const CODES: &[(&str, &str)] = &[
         "read the wiring line above, fix it, rerun `fno config setup run`",
     ),
     ("wiring_manual", "finish the named integration by hand"),
+    (
+        "wiring_timeout",
+        "read the folded wiring lines above, then rerun `fno config setup run`",
+    ),
     (
         "config_set_refused",
         "run the `fno config set` line named in the message by hand",
@@ -361,6 +367,13 @@ pub const STEPS: &[Step] = &[
         effect: "review later with `fno config accounts`; login needs a browser, so setup only names the command",
     },
     Step {
+        id: "local-inference",
+        layer: Layer::Global,
+        kind: Kind::Approve,
+        question: "Declare a local inference server (LM Studio, Ollama, vLLM, llama.cpp, MLX)?",
+        effect: "probes --base-url (or each default local port), then writes one model_routing.providers.<name> record with the protocols it answers, its first model's window and a lane cap; writes nothing when no server answers",
+    },
+    Step {
         id: "guardrails",
         layer: Layer::Global,
         kind: Kind::Act,
@@ -406,8 +419,15 @@ pub const STEPS: &[Step] = &[
         id: "render-path",
         layer: Layer::Global,
         kind: Kind::Approve,
-        question: "Render one backlog board per project into the Obsidian vault?",
-        effect: "writes backlog.render_path = ~/<vault>/{project}/backlog/backlog.html when the vault is on and the key is unset",
+        question: "Render one backlog board per project under ~/.fno/render?",
+        effect: "writes backlog.render_path = ~/.fno/render/{project}/backlog.html when the vault is on and the key is unset",
+    },
+    Step {
+        id: "backlog-prefix",
+        layer: Layer::Global,
+        kind: Kind::Act,
+        question: "Mint backlog node IDs as x-<4 hex> on this machine?",
+        effect: "writes backlog.id_prefix = x and backlog.id_hex_width = 4 together into the global config when no config file sets a prefix",
     },
     Step {
         id: "review-merge",
@@ -478,13 +498,6 @@ pub const STEPS: &[Step] = &[
         kind: Kind::Approve,
         question: "Queue this repo's merged PRs through a merge queue?",
         effect: "writes the gate workflow fno's own queue dispatches when the repo runs it, and names the ruleset command that turns GitHub's queue on where auto or provider=github picks it",
-    },
-    Step {
-        id: "backlog-prefix",
-        layer: Layer::Project,
-        kind: Kind::Act,
-        question: "Mint backlog node IDs as fn-<4 hex> for this repo?",
-        effect: "writes backlog.id_prefix = fn and backlog.id_hex_width = 4 together when no prefix is configured",
     },
     Step {
         id: "cargo-toolchain",
@@ -589,6 +602,23 @@ pub fn parse_opts(tail: &[OsString]) -> Result<Opts, String> {
                 o.only = v.split(',').map(|s| s.trim().to_string()).collect();
             }
             "--check" => o.check = true,
+            "--base-url" | "--name" | "--lanes" => {
+                i += 1;
+                let v = tail
+                    .get(i)
+                    .and_then(|a| a.to_str())
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag {
+                    "--base-url" => o.base_url = Some(v.to_string()),
+                    "--name" => o.name = Some(v.to_string()),
+                    _ => {
+                        o.lanes = Some(
+                            v.parse()
+                                .map_err(|_| format!("--lanes needs a whole number, got {v}"))?,
+                        )
+                    }
+                }
+            }
             _ => return Err(format!("unknown flag {flag}; {USAGE}")),
         }
         i += 1;
@@ -660,10 +690,13 @@ pub struct Opts {
     export: bool,
     out: Option<String>,
     join: Option<String>,
+    base_url: Option<String>,
+    name: Option<String>,
+    lanes: Option<u64>,
 }
 
 /// The argv tail `parse_opts` accepts, repeated for refusals.
-const USAGE: &str = "usage: fno config setup run [--help] [--yes] [--once] [--scope global|project|both] [--only <id,...>] [--list] [--json] [--dry-run] [--check] [--scan-repos] [--scan-dirs <dir,...>] [--export] [--out <file>] [--join <file or ->]";
+const USAGE: &str = "usage: fno config setup run [--help] [--yes] [--once] [--scope global|project|both] [--only <id,...>] [--list] [--json] [--dry-run] [--check] [--scan-repos] [--scan-dirs <dir,...>] [--export] [--out <file>] [--join <file or ->] [--base-url <url>] [--name <id>] [--lanes <n>]";
 
 /// Every non-usage refusal exit: the same code the Python CLI uses for a
 /// bad flag or value.
@@ -742,14 +775,18 @@ fn config_set_split(
     }
     let keys = pairs.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(" ");
     let mut cmd = std::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let out = cmd
-        .spawn()
-        .and_then(|c| c.wait_with_output())
+    if let Some(rest) = argv.get(1..) {
+        cmd.args(rest);
+    }
+    let bounded = output_with_timeout(&mut cmd, CONFIG_SET_TIMEOUT_SECS)
         .map_err(|e| (format!("fno config set {keys}: {e}"), false))?;
+    if bounded.timed_out {
+        return Err((
+            format!("`fno config set {keys}` timed out after {CONFIG_SET_TIMEOUT_SECS}s"),
+            true,
+        ));
+    }
+    let out = bounded.output;
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err((
@@ -766,6 +803,23 @@ fn config_set_split(
         Ok(crate::model_catalog::state_dir().join("config.toml"))
     }
 }
+
+/// The most the whole auto-wire child may run. Each subprocess it spawns is
+/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), and the
+/// fullest PATH shape makes 15 such calls, so 40 minutes covers the worst
+/// legal run; a longer one is a wedge that outlived its own bound, and the
+/// parent stops the child's whole group and keeps the finished lines
+/// (one real pair ran 2h53m this way).
+const AUTO_WIRE_TIMEOUT_SECS: u64 = 2400;
+/// A local config write through the sibling binary; generous for a file
+/// edit, so a stuck sibling still cannot park the step.
+const CONFIG_SET_TIMEOUT_SECS: u64 = 60;
+/// `gh auth status` reaches the network; a wedged probe dies inside 30s
+/// and the step stays a needs-human row.
+const GH_PROBE_TIMEOUT_SECS: u64 = 30;
+/// A version probe against a local toolchain; bound it so a stuck shim
+/// cannot park the contributor step.
+const TOOL_PROBE_TIMEOUT_SECS: u64 = 30;
 
 /// Fold one auto-wire outcome line into the report. The command's lines are
 /// stable human text pinned by its own tests: `Label: installed`,
@@ -799,20 +853,20 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
 /// The gh login probe: authenticated is skipped, otherwise the step is the
 /// report's one needs-human row, because login opens a browser.
 fn step_gh_auth(rep: &mut Report) {
-    let out = std::process::Command::new("gh")
-        .arg("auth")
-        .arg("status")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.arg("auth").arg("status");
+    let read = output_with_timeout(&mut cmd, GH_PROBE_TIMEOUT_SECS);
+    match read {
+        Ok(b) if !b.timed_out && b.output.status.success() => {
             rep.skipped
                 .push("gh-auth: gh is already authenticated".into());
         }
-        Ok(o) => {
-            let detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        Ok(b) => {
+            let detail = if b.timed_out {
+                format!("timed out after {GH_PROBE_TIMEOUT_SECS}s")
+            } else {
+                String::from_utf8_lossy(&b.output.stderr).trim().to_string()
+            };
             let message = format!(
                 "gh-auth: run `gh auth login` - login opens a browser; without it fno stays local-only (no PR, no review, no merge){}",
                 if detail.is_empty() { String::new() } else { format!(" ({detail})") }
@@ -1095,6 +1149,75 @@ fn step_guardrails(exe: &Path, rep: &mut Report) {
     }
 }
 
+/// The local-inference step: one record for the server `--base-url` names
+/// (or the first default local port that answers), written in one `config
+/// set` so it lands whole or not at all.
+fn step_local_inference(exe: &Path, opts: &Opts, rep: &mut Report) {
+    use crate::setup_local_inference::{plan, Outcome, Wanted};
+    let wanted = Wanted {
+        base_url: opts.base_url.as_deref(),
+        name: opts.name.as_deref(),
+        lanes: opts.lanes,
+    };
+    let prober = crate::config::config_doctor::local_inference::curl_probe;
+    let declared = match plan(&wanted, &prober) {
+        Outcome::Declared(d) => d,
+        Outcome::Silent(message) => {
+            rep.skipped.push(message);
+            return;
+        }
+        Outcome::Refused(message) => {
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+            return;
+        }
+    };
+    let lanes_key = format!("model_routing.providers.{}.limits.lanes", declared.name);
+    let keep_lanes = opts.lanes.is_none() && {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["config", "get", "model_routing", "-J"]);
+        output_with_timeout(&mut cmd, CONFIG_SET_TIMEOUT_SECS)
+            .ok()
+            .filter(|b| b.output.status.success())
+            .and_then(|b| {
+                crate::setup_local_inference::existing_lanes(
+                    &String::from_utf8_lossy(&b.output.stdout),
+                    &declared.name,
+                )
+            })
+            .is_some()
+    };
+    let pairs: Vec<(&str, &str)> = declared
+        .pairs
+        .iter()
+        .filter(|(k, _)| !(keep_lanes && *k == lanes_key))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    match config_set(exe, &pairs, false) {
+        Ok(path) => {
+            rep.done.push(format!(
+                "local-inference: declared model_routing.providers.{} ({} keys)",
+                declared.name,
+                pairs.len()
+            ));
+            rep.paths.push(path.display().to_string());
+            rep.skipped.extend(
+                declared
+                    .notes
+                    .iter()
+                    .map(|n| format!("local-inference: {n}")),
+            );
+        }
+        Err(e) => {
+            let message = format!("local-inference: {e}");
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+        }
+    }
+}
+
 /// The merge-queue step. The queue is opt-in (`merge_queue.enabled = true`);
 /// with it on, the step writes the gate workflow fno's own queue dispatches
 /// and names the ruleset command that turns GitHub's queue on where auto or
@@ -1172,14 +1295,25 @@ jobs:
     .to_string()
 }
 
-/// The proposal half of the backlog-prefix step: the fixed scheme (the
-/// ruling: prefix `fn`, 4 hex digits, every repo) when no config file sets
-/// the key yet, else `None` with the skip reason pushed. A configured
-/// prefix is the project's own choice; setup never overwrites one.
-fn propose_backlog_prefix(root: &Path, skips: &mut Vec<String>) -> Option<Proposal> {
-    let global = crate::model_catalog::state_dir().join("config.toml");
-    let project = root.join(".fno").join("config.toml");
-    if crate::config_defaults::key_set(Some(&global), Some(&project), "backlog.id_prefix") {
+/// The global and project config files the backlog-prefix step reads.
+fn backlog_prefix_files(root: &Path) -> (PathBuf, PathBuf) {
+    (
+        crate::model_catalog::state_dir().join("config.toml"),
+        root.join(".fno").join("config.toml"),
+    )
+}
+
+/// The proposal half of the backlog-prefix step: the machine default (the
+/// built-in prefix `x`, 4 hex digits) when no config file sets the key yet,
+/// else `None` with the skip reason pushed. A configured prefix is the
+/// user's own choice; setup never overwrites one. `fn` is never proposed:
+/// it is the footnote harness's prefix.
+fn propose_backlog_prefix(
+    global: &Path,
+    project: &Path,
+    skips: &mut Vec<String>,
+) -> Option<Proposal> {
+    if crate::config_defaults::key_set(Some(global), Some(project), "backlog.id_prefix") {
         skips.push(
             "backlog-prefix: backlog.id_prefix is configured; setup never overwrites it".into(),
         );
@@ -1188,9 +1322,10 @@ fn propose_backlog_prefix(root: &Path, skips: &mut Vec<String>) -> Option<Propos
     Some(Proposal {
         id: "backlog-prefix",
         key: "backlog.id_prefix".into(),
-        value: "fn".into(),
-        scope: "project",
-        reason: "the fixed scheme: nodes mint as fn-<4 hex>; the width rides the same write".into(),
+        value: "x".into(),
+        scope: "global",
+        reason: "the machine default: nodes mint as x-<4 hex>; the width rides the same write"
+            .into(),
         source: "default",
     })
 }
@@ -1206,54 +1341,50 @@ fn backlog_table_exists(path: &Path) -> bool {
     }
 }
 
-/// The backlog-prefix step: the pair written so it is never half set, one
-/// `config set` call per layer, each carrying both keys as `key=value`
-/// tokens. Project-scoped always; the global file too when it has no
-/// `[backlog]` table, so a session in a fresh worktree (its project file
-/// is untracked and absent there) still mints the scheme. A configured
-/// prefix in either file is the project's own choice; setup never
-/// overwrites it.
+/// The backlog-prefix step: the pair written in one `config set` call so it
+/// is never half set, into the global file only. Never the project file:
+/// that is the repo around the working directory, which may be any git
+/// repo (a plugin install runs from wherever the session sits), and a
+/// sandboxed `HOME` reads an empty global, so a project write there lands
+/// in a real repo. A global file that already has a `[backlog]` table is
+/// left alone, so the pair never overwrites a width the user set.
 fn step_backlog_prefix(exe: &Path, root: &Path, rep: &mut Report) {
+    let (global, project) = backlog_prefix_files(root);
     let mut skips = Vec::new();
-    let Some(p) = propose_backlog_prefix(root, &mut skips) else {
+    let Some(p) = propose_backlog_prefix(&global, &project, &mut skips) else {
         rep.skipped.extend(skips);
         return;
     };
+    if backlog_table_exists(&global) {
+        rep.skipped.push(format!(
+            "backlog-prefix: {} has a [backlog] table; setup never half-sets it",
+            global.display()
+        ));
+        return;
+    }
     let pairs = [
         ("backlog.id_prefix", p.value.as_str()),
         ("backlog.id_hex_width", "4"),
     ];
-    let global = crate::model_catalog::state_dir().join("config.toml");
-    let mut targets: Vec<(bool, &str)> = vec![(true, "project")];
-    if !backlog_table_exists(&global) {
-        targets.push((false, "global"));
-    }
-    let mut paths = Vec::new();
-    let mut errors = Vec::new();
-    for (local, label) in targets {
-        match config_set(exe, &pairs, local) {
-            Ok(path) => paths.push(path),
-            Err(e) => errors.push(format!("{label}: {e}")),
+    match config_set(exe, &pairs, false) {
+        Ok(path) => {
+            rep.done.push(format!(
+                "backlog-prefix: backlog.id_prefix = {}, backlog.id_hex_width = 4",
+                p.value
+            ));
+            rep.paths.push(path.display().to_string());
         }
-    }
-    if !paths.is_empty() {
-        rep.done.push(format!(
-            "backlog-prefix: backlog.id_prefix = {}, backlog.id_hex_width = 4",
-            p.value
-        ));
-        rep.paths
-            .extend(paths.into_iter().map(|p| p.display().to_string()));
-    }
-    for e in errors {
-        let message = format!("backlog-prefix: {e}");
-        rep.rows
-            .push(row("needs_human", "config_set_refused", message.clone()));
-        rep.needs_human.push(message);
+        Err(e) => {
+            let message = format!("backlog-prefix: global: {e}");
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+        }
     }
 }
 
 /// The obsidian-driven `backlog.render_path` proposal: global scope, the
-/// vault-templated board path, refused shapes the writer already rejects.
+/// state-root board path, refused shapes the writer already rejects.
 fn propose_render_path(skips: &mut Vec<String>) -> Option<Proposal> {
     let doc = global_render_path_config();
     let enabled = doc
@@ -1276,12 +1407,7 @@ fn propose_render_path(skips: &mut Vec<String>) -> Option<Proposal> {
         skips.push("render-path: backlog.render_path is set; setup never overwrites it".into());
         return None;
     }
-    let vault = doc
-        .as_ref()
-        .and_then(|d| d.obsidian.as_ref())
-        .and_then(|o| o.vault.as_deref())
-        .filter(|s| !s.is_empty())?;
-    Some(render_path_proposal(vault))
+    Some(render_path_proposal())
 }
 
 /// The global config deserialized once at its boundary, down to the two
@@ -1295,7 +1421,6 @@ struct RenderPathGlobalConfig {
 #[derive(serde::Deserialize)]
 struct RenderPathObsidian {
     enabled: Option<bool>,
-    vault: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1309,19 +1434,15 @@ fn global_render_path_config() -> Option<RenderPathGlobalConfig> {
     toml::from_str(&text).ok()
 }
 
-fn render_path_proposal(vault: &str) -> Proposal {
-    let root = vault.strip_suffix('/').unwrap_or(vault);
-    let rooted = if root.starts_with('~') || root.starts_with('/') {
-        root.to_string()
-    } else {
-        format!("~/{root}")
-    };
+/// The board is rewritten on every backlog change (tens of MB per render), so
+/// it lives under the state root, never in a synced vault.
+fn render_path_proposal() -> Proposal {
     Proposal {
         id: "render-path".into(),
         key: "backlog.render_path".into(),
-        value: format!("{rooted}/{{project}}/backlog/backlog.html"),
+        value: "~/.fno/render/{project}/backlog.html".into(),
         scope: "global".into(),
-        reason: "one board per workspace project, rendered by the daemon into the vault".into(),
+        reason: "one board per workspace project, rendered by the daemon under ~/.fno, off the synced vault".into(),
         source: "default",
     }
 }
@@ -1764,14 +1885,26 @@ fn step_machine_tools(rep: &mut Report) {
 /// fno's must-enable rules, written into each harness whose config home
 /// exists. The approve gate means this runs only on an explicit --only.
 fn step_permission_rules(rep: &mut Report) {
-    use crate::must_enable::{install, shipped, target, Harness, Outcome};
-    let list = shipped();
+    use crate::must_enable::{shipped, target, Harness};
+    let targets: Vec<_> = [Harness::Claude, Harness::Codex, Harness::Opencode]
+        .into_iter()
+        .filter_map(|h| target(h).map(|p| (h, p)))
+        .collect();
+    apply_permission_rules(rep, &shipped(), &targets);
+}
+
+fn apply_permission_rules(
+    rep: &mut Report,
+    list: &crate::must_enable::List,
+    targets: &[(crate::must_enable::Harness, PathBuf)],
+) {
+    use crate::must_enable::{install, Harness, Outcome};
     let mut found = false;
-    for h in [Harness::Claude, Harness::Codex, Harness::Opencode] {
-        let Some(path) = target(h) else { continue };
+    for (h, path) in targets {
+        let h = *h;
         found = true;
         let name = h.name();
-        match install(h, &list, &path) {
+        match install(h, list, path) {
             Outcome::Wrote => {
                 rep.done.push(format!(
                     "permission-rules: wrote {name} rules to {}",
@@ -2096,7 +2229,8 @@ fn compute_proposals(
                 }
             }
             "backlog-prefix" => {
-                if let Some(p) = propose_backlog_prefix(root, skips) {
+                let (global, project) = backlog_prefix_files(root);
+                if let Some(p) = propose_backlog_prefix(&global, &project, skips) {
                     proposed.push(p);
                 }
             }
@@ -2619,6 +2753,14 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         .map(PathBuf::from)
         .unwrap_or_default();
     let mut tailscale = crate::setup_attention_remote::CmdTailscale;
+    // The report's `done` lines travel as JSON to an agent host, and redaction is by key name, so only a person at the prompt gets a link that carries the token.
+    let bridge_token = if prompting {
+        crate::web_core::live_bridge(crate::proto::DEFAULT_SESSION)
+            .ok()
+            .map(|b| b.token)
+    } else {
+        None
+    };
     let out = crate::setup_attention_remote::step(
         rows,
         invites,
@@ -2627,6 +2769,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         &set_invites,
         &mut tailscale,
         &home,
+        bridge_token.as_deref(),
     );
     rep.done.extend(out.done);
     rep.skipped.extend(out.skipped);
@@ -3150,14 +3293,24 @@ pub fn run(tail: &[OsString]) -> i32 {
         }
         match (step.layer, step.id) {
             (Layer::Global, "harness-wiring") => {
-                let out = std::process::Command::new(&exe)
-                    .args(["config", "setup", "auto-wire"])
-                    .stdin(std::process::Stdio::null())
-                    .output();
-                match out {
-                    Ok(o) => {
-                        for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args(["config", "setup", "auto-wire"]);
+                match output_with_timeout(&mut cmd, AUTO_WIRE_TIMEOUT_SECS) {
+                    Ok(bounded) => {
+                        // The lines the child printed before the deadline are
+                        // finished outcome lines, so they fold like any other.
+                        for line in String::from_utf8_lossy(&bounded.output.stdout).lines() {
                             fold_wire_line(line, &mut rep);
+                        }
+                        if bounded.timed_out {
+                            let message = format!(
+                                "harness-wiring: auto-wire ran past {}m and was stopped; \
+                                 its finished lines are folded into this report",
+                                AUTO_WIRE_TIMEOUT_SECS / 60,
+                            );
+                            rep.rows
+                                .push(row("needs_human", "wiring_timeout", message.clone()));
+                            rep.needs_human.push(message);
                         }
                     }
                     Err(e) => rep.needs_human.push(format!(
@@ -3176,12 +3329,14 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Global, "accounts") => rep
                 .skipped
                 .push("accounts: review with `fno config accounts`; login needs a browser".into()),
+            (Layer::Global, "local-inference") => step_local_inference(&exe, &opts, &mut rep),
             (Layer::Global, "guardrails") => step_guardrails(&exe, &mut rep),
             (Layer::Global, "pr-watcher") => step_pr_watcher(&exe, &mut rep, &mut loaded),
             (Layer::Global, "auto-heal") => step_auto_heal(&exe, &mut rep),
             (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded),
             (Layer::Global, "projects") => step_projects(&exe, &root, &mut rep),
             (Layer::Global, "render-path") => step_render_path(&exe, &mut rep),
+            (Layer::Global, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Global, "review-merge") => step_review_merge(&mut rep),
             (Layer::Global, "messaging") => step_messaging(&exe, prompting, None, &mut rep),
             (Layer::Global, "attention-remote") => step_attention_remote(&exe, prompting, &mut rep),
@@ -3202,14 +3357,14 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Project, "review-bots") => rep.skipped.push(
                 "review-bots: review.github_apps left empty (no bot reviews requested)".into(),
             ),
-            (Layer::Project, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Project, "merge-queue") => step_merge_queue(&exe, &root, &mut rep),
             (Layer::Contributor, "cargo-toolchain") => {
-                let v = std::process::Command::new("cargo")
-                    .arg("--version")
-                    .output()
+                let mut cmd = std::process::Command::new("cargo");
+                cmd.arg("--version");
+                let v = output_with_timeout(&mut cmd, TOOL_PROBE_TIMEOUT_SECS)
                     .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+                    .filter(|b| !b.timed_out)
+                    .map(|b| String::from_utf8_lossy(&b.output.stdout).trim().to_string());
                 rep.skipped.push(format!(
                     "cargo-toolchain: {}",
                     v.unwrap_or_else(

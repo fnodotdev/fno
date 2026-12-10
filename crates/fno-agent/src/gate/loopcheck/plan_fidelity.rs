@@ -2,7 +2,7 @@
 //!
 //! Ported from `cli/src/fno/plan/fidelity.py` (deleted in the same change,
 //! port protocol steps 2-4). The gate assembly reads its inputs in process:
-//! the tolerant ledger read, the graph rows, the plan's frontmatter, the
+//! the tolerant run-row read, the graph rows, the plan's frontmatter, the
 //! carveout ledger, the plan-fidelity join (one fold, two readers:
 //! `scoreboard::plan_join`), and the PR body leg through the one body
 //! parser (`scripts/ci/check-oos-tracked.sh`, still bash). The old shell hop
@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::backlog::api::{self as backlog_api, Store as GraphStore};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::merge_gates::breadcrumb;
 use crate::plan_doc::codec as fm_codec;
 use serde_json::json;
@@ -131,7 +132,7 @@ pub(crate) struct GateInputs<'a> {
     /// The gated checkout: the slug read, the carveout root and the resolve
     /// base all key on it.
     pub cwd: &'a Path,
-    pub ledger_path: &'a Path,
+    pub runs_journal: &'a Path,
     pub graph_path: &'a Path,
     pub since_days: i64,
     pub now: chrono::DateTime<chrono::Local>,
@@ -145,7 +146,7 @@ pub(crate) struct GateInputs<'a> {
 /// `paths._remote_url_to_slug`: the LAST `/`-or-`:` segment of the remote
 /// url, one trailing `.git` stripped. Not the owner/repo pair the merge
 /// gate's pr_url matcher builds - the gate's scoping slug is the bare repo
-/// name, and the ledger's `project` column carries the same shape.
+/// name, and the run rows' `project` field carries the same shape.
 pub(crate) fn remote_url_to_slug(url: &str) -> Option<String> {
     let url = url.trim().trim_end_matches('/');
     if url.is_empty() {
@@ -199,8 +200,8 @@ fn resolve_loose(path: &Path, base: &Path) -> PathBuf {
 }
 
 pub(crate) fn compute_plan_fidelity(plan_path: &str, cwd: &Path, since_days: i64) -> Value {
-    // Read-only: the ledger is global, so an undeclared test process answers
-    // the passthrough (the same fence `ledger_plan_path` carries) instead of
+    // Read-only: the run store is global, so an undeclared test process answers
+    // the passthrough (the same fence `run_plan_path` carries) instead of
     // reading the operator's real history.
     if cfg!(test) && !crate::paths::test_root_declared() {
         return json!({
@@ -214,13 +215,13 @@ pub(crate) fn compute_plan_fidelity(plan_path: &str, cwd: &Path, since_days: i64
             "unjoined": [],
         });
     }
-    let ledger = crate::paths_cli::ledger_json(cwd);
+    let runs_journal = crate::paths_cli::global_events_json(cwd);
     let graph = crate::org_board::scope::graph_json_path(cwd);
     let read_body = |pr: u64| read_pr_body_rest(pr, cwd);
     compute_plan_fidelity_from(&GateInputs {
         plan_path,
         cwd,
-        ledger_path: &ledger,
+        runs_journal: &runs_journal,
         graph_path: &graph,
         since_days,
         now: chrono::Local::now(),
@@ -243,10 +244,10 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
         ));
     }
 
-    // The tolerant ledger read (the one owner, `scoreboard::readers`); a
-    // broken ledger is no planned rows, not a crash.
+    // The tolerant run-row read (the one owner, `scoreboard::readers`); a
+    // broken store is no planned rows, not a crash.
     let rows: Vec<Value> =
-        crate::scoreboard::readers::load_ledger_rows(inputs.ledger_path).unwrap_or_default();
+        crate::scoreboard::readers::load_ledger_rows(inputs.runs_journal).unwrap_or_default();
     let graph_nodes: Vec<Value> = graph_rows(inputs.graph_path).unwrap_or_default();
 
     let origin = git_origin_url(inputs.cwd).unwrap_or_default();
@@ -266,7 +267,7 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
         .collect();
 
     // Scope rows to this plan BEFORE the fold: it joins per plan, so an
-    // unscoped global ledger measures someone else's deliverables.
+    // unscoped global run store measures someone else's deliverables.
     let filtered: Vec<Value> = rows
         .into_iter()
         .filter(|row| {
@@ -469,7 +470,7 @@ fn git_origin_url(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

@@ -4,6 +4,8 @@
 //! parity replay carries only the empty-window shape, so these two pin the
 //! arithmetic and the filter against the real binary.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::Path;
 use std::process::Command;
 

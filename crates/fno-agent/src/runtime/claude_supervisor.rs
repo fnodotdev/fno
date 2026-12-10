@@ -110,6 +110,7 @@ const SUPERVISOR_WIDE_FNO_KEYS: &[&str] = &[
     "FNO_RELEASE_REPO",
     "FNO_ROUTE_SETTINGS_DIR",
     "FNO_RUNTIME_STATE_PATH",
+    "FNO_SOURCE_REPO_URL",
     "FNO_SPACES_DIR",
     "FNO_SPAWN_GATE",
     "FNO_SCCACHE",
@@ -181,12 +182,13 @@ fn route_carriers_to_strip(
     if !is_claude || !daemon_hosted {
         return Vec::new();
     }
-    // CLAUDE_CODE_AUTO_COMPACT_WINDOW: the route injects it for every [1m]
-    // model even when extra_env does not name it.
+    // The compact window and trigger: the route injects the window for every
+    // [1m] model and both for zai, even when extra_env does not name them.
     let mut keys: Vec<String> = [
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
         crate::codex_route::ROUTE_PROVIDER_ENV,
     ]
     .into_iter()
@@ -308,32 +310,15 @@ pub(crate) fn otel_env(
     {
         return Vec::new();
     }
-    // Only a bound receiver writes the record. With no record, 4318 may
-    // belong to another collector, which would get unredacted tool detail.
-    if !port_file.is_file() {
-        return Vec::new();
-    }
-    let port = match crate::otel_ingest::receiver_port(port_file) {
-        Ok(port) => port,
+    // Only a bound receiver writes the record.
+    match super::claude_otel_env::published_port(port_file) {
+        Ok(Some(port)) => super::claude_otel_env::receiver_env(port),
+        Ok(None) => Vec::new(),
         Err(error) => {
             eprintln!("fno OTEL supervisor: {error}");
-            return Vec::new();
+            Vec::new()
         }
-    };
-    vec![
-        ("CLAUDE_CODE_ENABLE_TELEMETRY".into(), "1".into()),
-        ("OTEL_LOGS_EXPORTER".into(), "otlp".into()),
-        ("OTEL_METRICS_EXPORTER".into(), "none".into()),
-        (
-            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL".into(),
-            "http/json".into(),
-        ),
-        (
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT".into(),
-            format!("http://127.0.0.1:{port}/v1/logs"),
-        ),
-        ("OTEL_LOG_TOOL_DETAILS".into(), "1".into()),
-    ]
+    }
 }
 
 fn supervisor_running(config_dir: Option<&Path>) -> bool {

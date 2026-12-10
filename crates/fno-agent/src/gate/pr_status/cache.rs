@@ -8,7 +8,9 @@
 //! FNO_PR_STATUS_SETTLED_TTL, FNO_PR_STATUS_CACHE_DIR.
 
 use super::compose::{serve_notes, verdict_line};
+use super::runs_fingerprint::RunsFingerprint;
 use super::RestReason;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::GhProbe;
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -42,7 +44,9 @@ pub(crate) fn ttl() -> u64 {
 /// (2026-11-03: `do pr` at 60 percent of live requests, most rows
 /// re-reading settled heads every 60 s). A settled RED row is exactly the
 /// state an operator pokes with a check re-run on the same head, so it
-/// keeps the short TTL.
+/// keeps the short TTL. One head change misses no key: a body edit re-fires
+/// the guards at H itself, so a plateau serve re-checks the row's runs
+/// fingerprint (one conditional listing read) and busts on a newer run.
 const SETTLED_TTL_S: u64 = 600;
 
 fn settled_ttl() -> u64 {
@@ -233,6 +237,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
+/// The repo the operand named (a URL or `owner/repo#n`, or `--repo`).
+pub(crate) fn payload_repo(payload: &Value) -> Option<String> {
+    payload["repo"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+}
+
 fn status_read(payload: &Value) -> (i32, String, String) {
     let cwd_str = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
     let cwd = Path::new(cwd_str);
@@ -253,9 +265,16 @@ fn status_read(payload: &Value) -> (i32, String, String) {
     // read: the repo the node's rows record for THIS pr, so a cross-repo
     // additional_prs row pins its own repo and a number no row names keeps
     // the ambient origin.
-    let session_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
-    let (mut code, mut out, mut stderr_lines, calls) =
-        cached_status_in(cwd_str, pr, refresh, None, false, session_repo.as_deref());
+    let session_repo = payload_repo(payload)
+        .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
+    let deadline_s = payload["deadline_s"].as_u64().unwrap_or(0);
+    let (mut code, mut out, mut stderr_lines, calls) = bounded_status(
+        cwd_str,
+        pr,
+        refresh,
+        session_repo,
+        std::time::Duration::from_secs(deadline_s),
+    );
     // The pinned read: `--expect-head SHA` (or `HEAD`, the checkout's own
     // sha, read free from git) refuses any answer about another head
     // (exit 6) instead of settling the question against whatever commit the
@@ -318,6 +337,93 @@ fn status_read(payload: &Value) -> (i32, String, String) {
     (code, stdout, stderr)
 }
 
+/// The status command's bounded read. A cold read is ~30 sequential gh
+/// subprocesses and runs past a minute under fleet load, so past `deadline`
+/// (zero means unbounded: the in-process merge gate and the warmer) the caller
+/// gets the newest row degraded to `status_slow`, and a detached copy of this
+/// command finishes the read into the cache for the next ask.
+fn bounded_status(
+    cwd_str: &str,
+    pr: u64,
+    refresh: bool,
+    session_repo: Option<String>,
+    deadline: std::time::Duration,
+) -> (i32, Value, Vec<String>, usize) {
+    if deadline.is_zero() {
+        return cached_status_in(cwd_str, pr, refresh, None, false, session_repo.as_deref());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let owned_cwd = cwd_str.to_string();
+    let repo = session_repo.clone();
+    std::thread::spawn(move || {
+        let answer = cached_status_in(&owned_cwd, pr, refresh, None, false, repo.as_deref());
+        // The receiver is gone once the deadline passed; nobody reads this.
+        tx.send(answer).ok();
+    });
+    if let Ok(answer) = rx.recv_timeout(deadline) {
+        return answer;
+    }
+    let cwd = Path::new(cwd_str);
+    let slug = session_repo.or_else(|| git_slug(cwd)).unwrap_or_default();
+    let slug_key = slug.replace('/', "--");
+    let dir = cache_dir(cwd).unwrap_or_default();
+    let warming = start_warmer(&dir, &slug_key, cwd, pr);
+    let reason = format!(
+        "the live read passed {}s; {}",
+        deadline.as_secs(),
+        if warming {
+            "a background read is filling the cache, ask again in about a minute"
+        } else {
+            "a background read is already filling the cache"
+        }
+    );
+    let (code, stdout, stderr) = unknown_serve(&dir, "", &slug_key, pr, "status_slow", &reason);
+    let out = serde_json::from_str::<Value>(stdout.trim()).unwrap_or_else(|_| json!({}));
+    (code, out, stderr.lines().map(str::to_string).collect(), 0)
+}
+
+/// Spawn the detached unbounded copy of this status read, at most one per
+/// PR per two minutes (a marker file's mtime is the guard). True when this
+/// call started it.
+fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
+    use std::os::unix::process::CommandExt as _;
+    const WARM_WINDOW_S: u64 = 120;
+    if dir.as_os_str().is_empty() {
+        return false;
+    }
+    let marker = dir.join(format!("{slug_key}-{pr}.warm"));
+    let fresh = std::fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < WARM_WINDOW_S);
+    if fresh {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if std::fs::write(&marker, b"").is_err() {
+        return false;
+    }
+    std::process::Command::new(exe)
+        .args([
+            "do",
+            "pr",
+            "status",
+            &pr.to_string(),
+            "--refresh",
+            "--no-deadline",
+        ])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .is_ok()
+}
+
 /// `cached_status_in`: the coalescing chokepoint. Head-keyed rows, one live
 /// read per TTL under the per-key flock, and the fail-closed stale serve
 /// when the head read itself refuses on a class no route can answer (a
@@ -371,16 +477,28 @@ pub(crate) fn cached_status_in(
     // which no row carries.
     let require_head =
         head_read.map(|block| block.get("head_sha").and_then(Value::as_str).unwrap_or(""));
+    // The validation probe exists before the pre-network serve so a
+    // settled-plateau serve can spend its one conditional fingerprint check
+    // and the spend note still reports the real count.
+    let probe = fresh_probe();
     if !refresh {
-        if let Some(answer) = fresh_serve(cwd, &dir, &slug_key, &pr.to_string(), now, require_head)
-        {
-            return into_answer(answer, 0);
+        if let Some(answer) = fresh_serve(
+            &probe,
+            cwd,
+            &dir,
+            &slug,
+            &slug_key,
+            &pr.to_string(),
+            now,
+            require_head,
+        ) {
+            return into_answer(answer, probe.calls.load(Ordering::SeqCst));
         }
         if let Some(answer) = follow
-            .then(|| follower_serve(&dir, &slug, &slug_key, pr, require_head))
+            .then(|| follower_serve(&probe, cwd, &dir, &slug, &slug_key, pr, require_head))
             .flatten()
         {
-            return into_answer(answer, 0);
+            return into_answer(answer, probe.calls.load(Ordering::SeqCst));
         }
     }
     // The fleet-hold pre-check serve is GONE: a rate-limited read now answers
@@ -395,7 +513,6 @@ pub(crate) fn cached_status_in(
     // class, not a rate limit); the loud live read otherwise. A complete
     // caller block is the same read fetched seconds earlier; the reuse
     // keeps the tick at one head call instead of two.
-    let probe = fresh_probe();
     let head = match head_read {
         Some(block) if require_head.is_some_and(|sha| !sha.is_empty()) => Ok(block.clone()),
         _ => read_head(&probe, cwd, &slug, pr),
@@ -455,7 +572,9 @@ pub(crate) fn cached_status_in(
     );
     if !refresh {
         if let Some(row) = read_row(&dir, &key) {
-            if now - num(&row, "ts") < row_ttl(&row, true) {
+            if now - num(&row, "ts") < row_ttl(&row, true)
+                && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
+            {
                 if let Some(answer) = serve(&row, false) {
                     return into_answer(answer, probe.calls.load(Ordering::SeqCst));
                 }
@@ -464,7 +583,7 @@ pub(crate) fn cached_status_in(
     }
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
-    let _lock = match miss_lock(&dir, &key, &slug_key, pr, None) {
+    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
         Ok(lock) => lock,
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
@@ -473,7 +592,9 @@ pub(crate) fn cached_status_in(
         .filter(|v| v.is_object());
     if !refresh {
         if let Some(row) = read_row(&dir, &key) {
-            if now_secs() - num(&row, "ts") < row_ttl(&row, true) {
+            if now_secs() - num(&row, "ts") < row_ttl(&row, true)
+                && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
+            {
                 if let Some(answer) = serve(&row, false) {
                     return into_answer(answer, probe.calls.load(Ordering::SeqCst));
                 }
@@ -493,20 +614,27 @@ pub(crate) fn cached_status_in(
 }
 
 /// The per-key miss lock, or the answer to give when it stays held past its
-/// retry bound. `tries` is None for the real bound.
+/// retry bound. `tries` is None for the real bound. A busy lock under
+/// `refresh` yields no lock rather than a wait row: the flag bought one live
+/// read, so the caller runs its own.
 fn miss_lock(
     dir: &Path,
     key: &str,
     slug_key: &str,
     pr: u64,
+    refresh: bool,
     tries: Option<u32>,
-) -> Result<crate::gh_budget::FileLock, (i32, String, String)> {
+) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
-    locked.map_err(|why| contended_serve(dir, key, slug_key, pr, &why))
+    match locked {
+        Ok(lock) => Ok(Some(lock)),
+        Err(_) if refresh => Ok(None),
+        Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
+    }
 }
 
 /// The miss lock stayed held past its retry bound. The answer is a wait, never
@@ -520,6 +648,18 @@ fn contended_serve(
     why: &str,
 ) -> (i32, String, String) {
     let reason = format!("the status cache lock is busy ({why}); this is no verdict, read again");
+    unknown_serve(dir, key, slug_key, pr, "status_lock_busy", &reason)
+}
+
+/// An answer that is a wait, never a verdict, named by `blocker`.
+fn unknown_serve(
+    dir: &Path,
+    key: &str,
+    slug_key: &str,
+    pr: u64,
+    blocker: &str,
+    reason: &str,
+) -> (i32, String, String) {
     let served = read_row(dir, key)
         .or_else(|| newest_row(dir, slug_key, &pr.to_string()))
         .and_then(|row| serve(&row, true));
@@ -533,7 +673,9 @@ fn contended_serve(
             String::new(),
         ),
     };
-    out["ready_blockers"] = json!(["status_lock_busy"]);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("ready_blockers".into(), json!([blocker]));
+    }
     out["stale_reason"] = json!(reason);
     let stdout = format!("{}\n", serde_json::to_string(&out).unwrap_or_default());
     let stderr = format!("{stderr}\nnote: {reason}").trim_start().to_string();
@@ -543,7 +685,9 @@ fn contended_serve(
 /// A peer host holds the poller lease and shared a row young enough to
 /// serve: answer with zero gh calls, and keep the row locally under its key
 /// so this host's other processes read it from disk.
-fn follower_serve(
+fn follower_serve<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
     dir: &Path,
     slug: &str,
     slug_key: &str,
@@ -553,6 +697,10 @@ fn follower_serve(
     let (key, mut row) = crate::gh_poller::follow(dir, slug, pr)?;
     without_publisher_gates(&mut row);
     if key.contains(['/', '\\']) || !serve_head_ok(&row, require_head) {
+        return None;
+    }
+    let pinned = require_head.is_some();
+    if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
         return None;
     }
     let answer = serve(&row, false)?;
@@ -631,7 +779,7 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let url = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
@@ -686,12 +834,71 @@ fn architecture_fresh(cwd: &Path, pr: &str, row: &Value) -> bool {
     saved == crate::merge_architect::cache_material(cwd, repo, pr, head)
 }
 
+/// Whether this serve rides the settled-green plateau: a pinned caller
+/// answering a settled green row from the long TTL. The only serve a
+/// same-head re-fire can turn into a false settle; pending and unpinned
+/// serves keep the one-TTL-late freshness contract and stay zero-network.
+fn plateau_serve(row: &Value, pinned: bool) -> bool {
+    row_ttl(row, pinned) == settled_ttl() as f64
+}
+
+/// Whether a pinned settled-green row may still serve: its recorded runs
+/// fingerprint must still be the head's newest run. A row that records no
+/// fingerprint (minted before this field, or a PR with no Actions runs)
+/// serves as before; the field self-heals on the next live read. A
+/// fingerprinted row whose validation read fails or names no runs busts:
+/// a serve that cannot check must never answer settled.
+fn settled_row_current<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, row: &Value) -> bool {
+    let Some(recorded) = row
+        .pointer("/output/runs_fingerprint")
+        .and_then(RunsFingerprint::from_json)
+    else {
+        return true;
+    };
+    let head = row_head(row).unwrap_or("");
+    if head.is_empty() {
+        return true;
+    }
+    match live_fingerprint(probe, cwd, slug, head) {
+        Some(live) => recorded.matches(&live),
+        None => false,
+    }
+}
+
+/// The head's live runs fingerprint, from the same listing the zero-job
+/// scan and the cancel probe read. The read rides the probe, so the real
+/// transport answers through the etag door: an unchanged listing replays a
+/// 304 and spends no core quota. None when the read fails or carries no
+/// runs, which busts the serve instead of vouching for it.
+fn live_fingerprint<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
+    slug: &str,
+    head: &str,
+) -> Option<RunsFingerprint> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{slug}/actions/runs?head_sha={head}&per_page=100"),
+    ];
+    let (ok, stdout, _stderr) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&stdout).ok()?;
+    super::runs_fingerprint::from_runs(&parsed)
+}
+
 /// The pre-network serve, head-guarded: the newest (slug, pr) row answers
-/// only inside the TTL and only when no head is required or the row was
-/// minted for that head.
-fn fresh_serve(
+/// only inside the TTL, only when no head is required or the row was
+/// minted for that head, and - on the settled-green plateau - only while
+/// the head's newest run is the one the row recorded (the PR 799 fix: a
+/// body edit re-fires the guards at the same head, and a row minted before
+/// the re-fire must not replay its green over the pending re-run).
+fn fresh_serve<P: GhProbe>(
+    probe: &P,
     cwd: &Path,
     dir: &Path,
+    slug: &str,
     slug_key: &str,
     pr: &str,
     now: f64,
@@ -706,6 +913,9 @@ fn fresh_serve(
         return None;
     }
     if !architecture_fresh(cwd, pr, &row) {
+        return None;
+    }
+    if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
         return None;
     }
     serve(&row, false)
@@ -729,51 +939,61 @@ pub(crate) fn head_read_in(cwd: &Path, pr: u64, repo: Option<&str>) -> (Option<V
     (block, probe.calls.load(Ordering::SeqCst))
 }
 
-/// The wait's zero-network tick: the newest (slug, pr) row answers only
-/// inside the TTL and only when minted for `require_head`, so the head
-/// guard that protects the status command serves the wait too - fed a sha the
-/// caller read from local git at no cost instead of from GitHub. None sends
-/// the caller down the network path. `repo` pins the row key the same way.
+/// The wait's cache tick: the newest (slug, pr) row answers only inside the
+/// TTL and only when minted for `require_head`, so the head guard that
+/// protects the status command serves the wait too - fed a sha the caller
+/// read from local git at no cost instead of from GitHub. A settled-plateau
+/// serve spends one conditional fingerprint check (an unchanged runs listing
+/// replays a 304); every other serve stays zero-network. None sends the
+/// caller down the network path. `repo` pins the row key the same way.
 pub(crate) fn fresh_tick(
     cwd: &Path,
     pr: u64,
     require_head: Option<&str>,
     repo: Option<&str>,
-) -> Option<(i32, Value, Vec<String>)> {
+) -> Option<(i32, Value, Vec<String>, usize)> {
     let slug = repo
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| git_slug(cwd))?;
     let dir = cache_dir(cwd)?;
     let slug_key = slug.replace('/', "--");
+    let probe = fresh_probe();
     let answer = fresh_serve(
+        &probe,
         cwd,
         &dir,
+        &slug,
         &slug_key,
         &pr.to_string(),
         now_secs(),
         require_head,
     )?;
-    let (code, payload, lines, _) = into_answer(answer, 0);
-    Some((code, payload, lines))
+    let (code, payload, lines, calls) = into_answer(answer, probe.calls.load(Ordering::SeqCst));
+    Some((code, payload, lines, calls))
 }
 
 /// The light read that mints the key: the PR's head sha and state, one call.
 /// The full pulls payload rides along so the live read never re-fetches the
 /// same PR seconds later (one `pulls/{n}` read per status, not two).
 fn read_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Result<Value, RestReason> {
-    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
-    let (ok, stdout, stderr) = probe.run_gh(cwd, &args).map_err(|e| RestReason {
-        text: e,
-        rate_limit_class: String::new(),
-    })?;
-    if !ok {
-        return Err(super::rest_reason(probe, cwd, &stderr));
-    }
-    let pulls: Value = serde_json::from_str(&stdout).map_err(|e| RestReason {
-        text: format!("unparseable PR read: {e}"),
-        rate_limit_class: String::new(),
-    })?;
+    let pulls: Value = match crate::pr_worktree::take_stashed_pulls(pr, slug) {
+        Some(pulls) => pulls,
+        None => {
+            let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+            let (ok, stdout, stderr) = probe.run_gh(cwd, &args).map_err(|e| RestReason {
+                text: e,
+                rate_limit_class: String::new(),
+            })?;
+            if !ok {
+                return Err(super::rest_reason(probe, cwd, &stderr));
+            }
+            serde_json::from_str(&stdout).map_err(|e| RestReason {
+                text: format!("unparseable PR read: {e}"),
+                rate_limit_class: String::new(),
+            })?
+        }
+    };
     let head_sha = pulls
         .pointer("/head/sha")
         .and_then(Value::as_str)

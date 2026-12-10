@@ -210,70 +210,6 @@ fn build_entry_status_resolution_ports_the_python_chain() {
     assert_eq!(entry["raw_status"], "WEIRD");
 }
 
-fn seed_ledger(path: &Path, entries: Value) {
-    std::fs::write(path, serde_json::to_string_pretty(&entries).unwrap() + "\n").unwrap();
-}
-
-fn read_ledger(path: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-#[test]
-fn append_dedup_skips_a_second_write() {
-    let dir = TempDir::new().unwrap();
-    let ledger = dir.path().join("ledger.json");
-    seed_ledger(
-        &ledger,
-        json!({"entries": [{"fno_id": "t1", "termination_reason": "Budget"}]}),
-    );
-    let entry = json!({"fno_id": "t1", "termination_reason": "Budget", "cost_usd": 5.0});
-    append_to_tasks_json(&ledger, &entry).unwrap();
-    let doc = read_ledger(&ledger);
-    let entries = doc["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0]["termination_reason"], "Budget");
-    // The skip must not have layered the new row's fields onto the old one.
-    assert!(entries[0].get("cost_usd").is_none());
-}
-
-#[test]
-fn append_promotes_a_delivered_terminal_and_collapses_backstop() {
-    let dir = TempDir::new().unwrap();
-    let ledger = dir.path().join("ledger.json");
-    seed_ledger(
-        &ledger,
-        json!({"entries": [
-            {"fno_id": "t1"},
-            {"backstop": true, "graph_node_id": "ab-node"}
-        ]}),
-    );
-    let entry = json!({
-        "fno_id": "t1",
-        "graph_node_id": "ab-node",
-        "termination_reason": "DonePRGreen",
-        "sessions": ["u2"],
-    });
-    append_to_tasks_json(&ledger, &entry).unwrap();
-    let doc = read_ledger(&ledger);
-    let entries = doc["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1, "backstop row collapsed: {doc}");
-    assert_eq!(entries[0]["fno_id"], "t1");
-    assert_eq!(entries[0]["termination_reason"], "DonePRGreen");
-    assert_eq!(entries[0]["sessions"], json!(["u2"]));
-}
-
-#[test]
-fn append_corrupt_ledger_backed_up_and_reset() {
-    let dir = TempDir::new().unwrap();
-    let ledger = dir.path().join("ledger.json");
-    std::fs::write(&ledger, "not json").unwrap();
-    let entry = json!({"fno_id": "t3"});
-    append_to_tasks_json(&ledger, &entry).unwrap();
-    assert!(dir.path().join("ledger.json.bak").exists(), "backup made");
-    let doc = read_ledger(&ledger);
-    assert_eq!(doc["entries"].as_array().unwrap().len(), 1);
-}
-
 #[test]
 fn sum_plan_points_sums_sorted_md_files() {
     let dir = TempDir::new().unwrap();
@@ -356,31 +292,6 @@ fn mirror_origin_stamps_the_mirror_slug_never_the_canonical_name() {
         crate::backlog::pr_link::resolve_current_repo_slug(repo.path().to_str()),
         Some("fnodotdev/fno-workshop".to_string())
     );
-}
-
-#[test]
-fn started_row_lands_and_terminal_supersedes_it() {
-    let dir = TempDir::new().unwrap();
-    let ledger = dir.path().join("ledger.json");
-    // The started row lands.
-    let _ = append_to_tasks_json(&ledger, &json!({"fno_id": "t1", "status": "started"}));
-    let doc = read_ledger(&ledger);
-    assert_eq!(doc["entries"].as_array().unwrap().len(), 1);
-    let first = j_field(&doc, "entries").as_array().and_then(|a| a.first());
-    assert_eq!(first.and_then(|e| j_str(e, "status")), Some("started"));
-    // A re-init is idempotent: the second started row skips.
-    let _ = append_to_tasks_json(&ledger, &json!({"fno_id": "t1", "status": "started"}));
-    let doc = read_ledger(&ledger);
-    assert_eq!(doc["entries"].as_array().unwrap().len(), 1);
-    // The terminal row supersedes the started row: one row, terminal wins.
-    let _ = append_to_tasks_json(
-        &ledger,
-        &json!({"fno_id": "t1", "status": "done", "termination_reason": "Budget"}),
-    );
-    let doc = read_ledger(&ledger);
-    assert_eq!(doc["entries"].as_array().unwrap().len(), 1);
-    let first = j_field(&doc, "entries").as_array().and_then(|a| a.first());
-    assert_eq!(first.and_then(|e| j_str(e, "status")), Some("done"));
 }
 
 #[test]

@@ -9,20 +9,15 @@ corrections, validated approaches, and project facts rather than rediscovering
 the same lessons. The goal is compounding: each shipped PR leaves the system
 slightly smarter than it was before.
 
-## Two-checkpoint memory pass
+## Pre-promise memory pass
 
-Memory is written at two points in the target lifecycle. Both checkpoints use the
+Memory is written at one point in the target lifecycle. The checkpoint uses the
 main-thread LLM (full session context), in contrast to the deprecated Haiku
 subprocess which only saw a 50-line tail of structured signals. This matters:
 the main thread knows why a decision was made; the subprocess only saw that
 something happened.
 
-| Checkpoint | Trigger | Script |
-|---|---|---|
-| Pre-promise | target skill body, before `<promise>` emission | built into `skills/target/references/pre-promise.md` |
-| Post-merge | `pr-merge.sh` success sentinel `.fno/.memory-pass-pending` | `scripts/memory/post-merge-pass.sh` |
-
-Both checkpoints call `scripts/memory/write-memory-entry.sh` as their writer.
+The pass calls `scripts/memory/write-memory-entry.sh` as its writer.
 The file format and dedup semantics are unchanged from the deprecated distill path.
 
 ## Pre-promise pass
@@ -40,35 +35,6 @@ For each memory-worthy candidate, the pass calls `write-memory-entry.sh`. The
 `--session-id` is taken from the current target session. The pass runs in the
 same context window as the rest of the session, so no subprocess is spawned and
 no extra LLM call cost is incurred beyond normal session cost.
-
-## Post-merge pass
-
-`pr-merge.sh` writes the sentinel file `.fno/.memory-pass-pending` for
-both successful merge outcomes (`merged`: PR was merged immediately) and
-queued outcomes (`queued`: PR is set to auto-merge after required checks
-pass). The queued path is the dominant target auto-merge case, and reviewer
-signal often arrives between queue-time and the actual server-side merge,
-so the sentinel must survive until the merge actually lands.
-
-The sentinel is consumed in one of two ways:
-
-1. **`/fno:ship pr check`** polls for external review. On a merged PR it runs `post-merge-pass.sh` before returning control to target.
-2. **Stop hook fallback** - the COMPLETE branch in `hooks/target-stop-hook.sh` checks for `.fno/.memory-pass-pending` and runs `post-merge-pass.sh` if present. This catches the case where `pr-merge.sh` wrote the sentinel but `/fno:ship pr check` had already exited.
-
-`post-merge-pass.sh` queries the PR's state and `mergedAt` first:
-
-- **`MERGED`**: discovery runs (late comments, late reviews, ungraduated
-  done-with-concerns artifacts) and emits a JSON blob to stdout. The caller
-  decides what is memory-worthy and calls `write-memory-entry.sh`.
-- **`OPEN`**: the merge has not landed yet (queued auto-merge). The script
-  exits 0 silently and the sentinel is **preserved** so the next invocation
-  can retry once the merge lands.
-- **`CLOSED`** (without merge): the script removes the sentinel and exits 0.
-  Nothing to capture.
-
-The sentinel is also preserved when `gh` API calls fail mid-stream (exit
-code 2) so transient outages do not silently drop signal. The sentinel is
-removed only when discovery actually succeeds and the JSON output is emitted.
 
 ## Why we deprecated Haiku distillation
 
@@ -104,7 +70,6 @@ for historical context on the Haiku distillation deprecation only.
 There is nothing to call directly. The memory pass is automatic:
 
 - If you are running `/target`, the pre-promise pass runs in the skill body.
-- If `pr-merge.sh` is in your pipeline, the post-merge pass runs via the sentinel.
 
 If you have an external script that called `distill-session.sh`, it will now get
 a deprecation message on stderr and exit 0. Remove the call; there is no
@@ -144,7 +109,7 @@ Two problems compound here. The trigger for what gets evaluated was biased towar
 
 **Read-before-write.** `write-memory-entry.sh` refuses to mutate an existing memory file unless the caller passes `--source-sha256` matching that file's CURRENT on-disk content. This proves the write is grounded in a read this turn, not a hallucinated memory of what the file says. New-file writes are unaffected, since there is nothing to hallucinate about. A dedup hit is unaffected too, since no mutation happens.
 
-**Provenance tag.** Every autonomously-written entry already carried `auto_generated: true` in its frontmatter. The writer now enforces the other half: it refuses an update to an existing entry that is NOT `auto_generated: true`. That means a human wrote or edited it directly. This writer has no caller that is a human editing their own memory by hand. Every call is an autonomous pass, pre-promise or post-merge, so the refusal is unconditional, never gated on an attended/unattended flag. The same defect shows up elsewhere. `groom`'s stale-ideas leg re-deferred a backlog node hours after a human undeferred it. It reads `created_at` age with no notion that a human had just touched it. A provenance check on the write path is the general shape of that fix. The specific `maintain` fix is tracked separately.
+**Provenance tag.** Every autonomously-written entry already carried `auto_generated: true` in its frontmatter. The writer now enforces the other half: it refuses an update to an existing entry that is NOT `auto_generated: true`. That means a human wrote or edited it directly. This writer has no caller that is a human editing their own memory by hand. Every call is the autonomous pre-promise pass, so the refusal is unconditional, never gated on an attended/unattended flag. The same defect shows up elsewhere. `groom`'s stale-ideas leg re-deferred a backlog node hours after a human undeferred it. It reads `created_at` age with no notion that a human had just touched it. A provenance check on the write path is the general shape of that fix. The specific `maintain` fix is tracked separately.
 
 **Stage as a third gate outcome.** Neither guard above hard-blocks. Both refuse the LIVE write and instead write the proposed content to `{memory-dir}/.staged/{filename}.md` (exit 3), for a human to review and apply by hand. `allow` (exit 0/2) and `block` (exit 1, a real error) were the only two outcomes before. `stage` is the third, for a write attempted with no human in the loop to confirm it on the spot.
 
@@ -158,7 +123,7 @@ Both sides record use through the same sidecar. When a pass revises an existing 
 
 ## Completion eval (a separate autonomous writer)
 
-`crates/fno-agent/src/gate/finalize.rs::write_postmortem` is a second, older autonomous writer, unrelated to `write-memory-entry.sh` above. It writes one structured artifact per `fno-agent finalize` call to `~/.fno/postmortems/`. `crates/fno-agent/src/eval/retro/postmortem.rs` and `classify.py` consume that artifact into a backlog node or an inbox item: the eval loop's corpus.
+`crates/fno-agent/src/gate/finalize.rs::write_postmortem` is a second, older autonomous writer, unrelated to `write-memory-entry.sh` above. It writes one structured artifact per `fno agent loop finalize` call to `~/.fno/postmortems/`. `crates/fno-agent/src/eval/retro/postmortem.rs` and `classify.py` consume that artifact into a backlog node or an inbox item: the eval loop's corpus.
 
 Two retirement rules close the pipeline, because landed artifacts had no exit and piled up. `classify_postmortem` consumes every success terminal (`DonePRGreen` and every other `Done*` reason) instead of filing it. A clean session's eval is a receipt. The wedge regex must never see these gists. The pasted assistant prose matches it constantly. That is how 35 of 62 landed receipts were `DonePRGreen`. And the daily archive sweep (`retire_stale_postmortems` in `graph/archive.py`) closes a landed receipt still sitting as an open `idea` after 30 days untouched. It marks it `retired: stale-postmortem-receipt`. The sweep's normal age gate removes it from the working graph like any terminal row. Rows a human or the ack flow acted on (queued, claimed, deferred) are never touched.
 

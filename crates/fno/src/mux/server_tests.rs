@@ -2937,11 +2937,9 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git runs");
+    let mut c = std::process::Command::new("git");
+    c.args(args).current_dir(dir);
+    let out = crate::process_admission::output_bounded(&mut c, 30).expect("git runs");
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
@@ -2961,12 +2959,9 @@ fn scratch_repo(tag: &str) -> std::path::PathBuf {
 /// shipped script's own behavior is what gets asserted (a pager would block
 /// on a pipe and hide it).
 fn run_diff_script(dir: &std::path::Path) -> String {
-    let out = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(diff_script("cat"))
-        .current_dir(dir)
-        .output()
-        .expect("script runs");
+    let mut c = std::process::Command::new("sh");
+    c.arg("-c").arg(diff_script("cat")).current_dir(dir);
+    let out = crate::process_admission::output_bounded(&mut c, 30).expect("script runs");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 #[test]

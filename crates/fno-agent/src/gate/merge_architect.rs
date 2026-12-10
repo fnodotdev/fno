@@ -161,13 +161,8 @@ pub(crate) fn cache_material(cwd: &Path, repo: &str, pr: u64, head: &str) -> Str
         Err(e) => format!("{:?}", e.kind()),
     };
     let subject = crate::merge_grant::head_grant_subject(repo, pr as i64, head);
-    let grants = crate::decision_index::default_store_live().map(|index| {
-        index
-            .rows
-            .into_iter()
-            .filter(|row| row.get("subject").and_then(Value::as_str) == Some(subject.as_str()))
-            .collect::<Vec<_>>()
-    });
+    let grants =
+        crate::decision_index::default_store_live_for_subject(&subject).map(|index| index.rows);
     format!("{}|{plan}|{record}|{grants:?}", enabled(cwd))
 }
 

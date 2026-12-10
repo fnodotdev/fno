@@ -1,4 +1,4 @@
-//! The keeper-thread spawn arm: `spawn <name> -H <keeper harness> --substrate
+//! The keeper-thread spawn arm: `spawn --name <name> -H <keeper harness> --substrate
 //! thread` for the harnesses whose `[harness.<h>.keeper]` row exists (pi,
 //! cursor-agent, grok, agy).
 //!
@@ -421,6 +421,8 @@ pub(crate) fn dispatch_with(
             ));
         }
     };
+    let rendered_seed = crate::provider::render_command_seed(message, harness);
+    let seed = (!rendered_seed.trim().is_empty()).then(|| rendered_seed.clone());
     let mut entry = build_keeper_thread_entry(
         name,
         harness,
@@ -430,6 +432,7 @@ pub(crate) fn dispatch_with(
         child_pid,
         &sock,
         &keeper_log,
+        seed,
     );
     entry.status = crate::AgentStatus::Live;
     // Re-check the name UNDER the registry write: the per-agent flock
@@ -474,7 +477,7 @@ pub(crate) fn dispatch_with(
     // paint, and holding the name that long would queue every other
     // same-name operation behind it.
     drop(_lock);
-    let rendered = crate::provider::render_command_seed(message, harness);
+    let rendered = &rendered_seed;
     if !rendered.trim().is_empty() {
         let ready_marker: &[u8] = if arm.ready_marker.is_empty() {
             DEFAULT_READY_MARKER.as_bytes()
@@ -490,7 +493,7 @@ pub(crate) fn dispatch_with(
                     .unwrap_or(b"\r"),
             )
         });
-        if let Err(e) = seed_submit(&sock, &rendered, ready_marker, modal, name) {
+        if let Err(e) = seed_submit(&sock, &rendered_seed, ready_marker, modal, name) {
             return refused(e);
         }
     }
@@ -547,6 +550,7 @@ fn build_keeper_thread_entry(
     child_pid: Option<u32>,
     sock: &Path,
     keeper_log: &Path,
+    seed: Option<String>,
 ) -> RegistryEntry {
     let cwd_s = cwd.to_string_lossy().into_owned();
     RegistryEntry {
@@ -563,6 +567,10 @@ fn build_keeper_thread_entry(
         project_root: cwd_s,
         origin: Some("spawn".into()),
         spawn_trigger: None,
+        // The seed this lane renders and pastes is the machine's own
+        // turn; recording it lets the attended guard exempt it, so the
+        // worker's first prompt never holds the row as a person.
+        spawn_payload: seed,
         host_mode: Some(crate::state::HOST_MODE_INTERACTIVE.into()),
         status: crate::AgentStatus::Live,
         last_message_at: Some(crate::daemon::now_rfc3339_like()),

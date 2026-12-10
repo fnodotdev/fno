@@ -8,6 +8,7 @@ use crate::authorized_merge::{
     node_carries_tag, pr_bound_entry, Blocker, PrFacts, ProbeOutcome, Probes, MAIN_REPAIR_TAG,
 };
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::loopcheck::coverage_gate::{refusal_line, GateState};
 use crate::visual_screen;
 use serde_json::Value;
@@ -135,6 +136,13 @@ impl GateReads for ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
+        // The merge command's visual and docs gates read decisions through
+        // here. A spawned CLI re-read the whole store cold each time, 60 to
+        // 76 s under fleet load; the in-process cache answers once per store
+        // version, as it does for the decide pass.
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
+        }
         let refs: Vec<_> = args.iter().map(String::as_str).collect();
         crate::authorized_merge::RealProbes::fno_env(
             cwd,
@@ -241,7 +249,7 @@ fn stub_manifest_path(root: &Path, node_id: &str) -> PathBuf {
 /// The node-side half of the stub-manifest gate, pure over graph entries: the
 /// `dep=contract` node this PR closes, or None. PR numbers are per-repo and
 /// the graph store is global, so a ref whose pr_url names another repo never
-/// answers (the shared-number specimen the ledger leg fixed); a ref with no
+/// answers (the shared-number specimen the run-row leg fixed); a ref with no
 /// url, or one naming this checkout's remote, does. The graph read degrades
 /// to None (the default hard merge path), exactly as the Python `dep` did.
 pub(crate) fn contract_node_for_pr(entries: &[Value], pr: u64, slug: &str) -> Option<String> {
@@ -377,6 +385,12 @@ fn is_documentation_path(path: &str) -> bool {
     crate::loopcheck::is_documentation_path(path)
 }
 
+/// Whether the plan-fidelity gate will read the PR's changed files: only a
+/// PR whose run row names a plan reaches `pr_payload_is_code`.
+pub(crate) fn plan_fidelity_reads_files(cwd: &Path, pr: u64) -> bool {
+    run_plan_path(cwd, pr).is_some_and(|plan| !plan.trim().is_empty())
+}
+
 /// Mechanical plan-fidelity evidence for the merge warning list. An
 /// explicit shortfall is reported; unreadable probes add no invented finding.
 pub(crate) fn plan_fidelity_blocker<P: GateReads>(
@@ -384,7 +398,7 @@ pub(crate) fn plan_fidelity_blocker<P: GateReads>(
     cwd: &Path,
     pr: u64,
 ) -> Option<Blocker> {
-    let plan_path = ledger_plan_path(cwd, pr)?;
+    let plan_path = run_plan_path(cwd, pr)?;
     let plan_path = plan_path.trim();
     if plan_path.is_empty() {
         return None;
@@ -409,12 +423,6 @@ pub(crate) fn plan_fidelity_blocker<P: GateReads>(
     }
 }
 
-/// The plan_path bound to this PR's delivery row in the ledger, or None.
-/// PR numbers are per-repo and the ledger is global, so when several rows
-/// match, the one whose pr_url names this checkout's remote wins; a row
-/// with no pr_url answers next. A row whose pr_url names another repo never
-/// answers (the fnh/fno-web PR 70 specimen: another repo's plan refused a
-/// merge here). A missing or broken ledger is None: no signal, no gate.
 /// Whether a pr_url names this checkout's remote. GitHub spells the pair as
 /// the path segment before `/pull/`, so the match is segment-tight: a
 /// prefix-sibling repo (`org/fno` vs `org/fno-web`) never contains-matches.
@@ -423,7 +431,7 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 }
 
 /// The `owner/name` slug this checkout's origin names, empty when
-/// unresolvable. One shell so the ledger leg and the graph leg of the
+/// unresolvable. One shell so the run-row leg and the graph leg of the
 /// merge-gate scoping cannot disagree about which remote answered.
 fn origin_slug(cwd: &Path) -> String {
     use std::process::Command;
@@ -431,7 +439,7 @@ fn origin_slug(cwd: &Path) -> String {
     let origin = Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
@@ -442,15 +450,20 @@ fn origin_slug(cwd: &Path) -> String {
     repo_slug_from_origin(&origin).unwrap_or_default()
 }
 
-fn ledger_plan_path(cwd: &Path, pr: u64) -> Option<String> {
-    // Read-only: the ledger is global (the Python writer appends to the
-    // same file), so an undeclared test process answers None, the same
-    // no-signal shape as a missing ledger, instead of reading the
-    // operator's history.
+/// The plan_path bound to this PR's run row in the event store, or None.
+/// PR numbers are per-repo and the run store is global, so when several rows
+/// match, the one whose pr_url names this checkout's remote wins; a row
+/// with no pr_url answers next. A row whose pr_url names another repo never
+/// answers (the fnh/fno-web PR 70 specimen: another repo's plan refused a
+/// merge here). A missing or broken store is None: no signal, no gate.
+fn run_plan_path(cwd: &Path, pr: u64) -> Option<String> {
+    // Read-only: the run store is global, so an undeclared test process
+    // answers None, the same no-signal shape as an empty store, instead of
+    // reading the operator's history.
     if cfg!(test) && !crate::paths::test_root_declared() {
         return None;
     }
-    let rows = crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd));
+    let rows = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     if rows.is_empty() {
         return None;
     }
@@ -487,13 +500,7 @@ fn ledger_plan_path(cwd: &Path, pr: u64) -> Option<String> {
 /// file). A read miss answers false, which skips the gate (fail-open: the
 /// fidelity guard never wedges a merge because gh hiccuped).
 fn pr_payload_is_code<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> bool {
-    let args = vec![
-        "pr".to_string(),
-        "view".to_string(),
-        pr.to_string(),
-        "--json".to_string(),
-        "files".to_string(),
-    ];
+    let args = crate::gate::gh_files_cache::pr_view_args(pr, "files");
     let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
         return false;
     };
@@ -819,6 +826,147 @@ pub(crate) fn visual_holds_merge(code: &str) -> bool {
     matches!(code, "visual_declined" | "visual_look_pending")
 }
 
+/// The note a lead posts on the PR's node when it adds a Visual Log entry:
+/// `Visual Log entry: PR <pr> head <sha> on <page> by <lead>`. The page sits
+/// on claude.ai, out of the gate's reach, so this note is the local record
+/// that the user was asked to look.
+const ENTRY_NOTE: &str = "Visual Log entry:";
+
+/// The reader's notes for an Approve tap on a page or a board.
+const ENTRY_APPROVALS: [&str; 2] = ["Visual Log: Approve", "Board verdict: Approve"];
+
+/// A Visual Log entry for the PR that the user has not approved.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OpenEntry {
+    pub(crate) page: String,
+    pub(crate) head: String,
+    pub(crate) lead: String,
+    pub(crate) at: String,
+}
+
+/// The word after `key` in a note, without trailing punctuation.
+fn note_word<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut words = text.split_whitespace();
+    words.find(|w| *w == key)?;
+    words
+        .next()
+        .map(|w| w.trim_end_matches(['.', ',', ';', ')']))
+        .filter(|w| !w.is_empty())
+}
+
+/// The open Visual Log entries for this PR among a node's notes. Only the
+/// newest entry on each page counts: a push adds a new entry and keeps the
+/// old one, whose taps then read Stale. An Approve note at the entry's head,
+/// written at or after the entry, closes it. A Change or Reject tap records
+/// no approval, so the entry stays open.
+pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
+    #[derive(serde::Deserialize, Default)]
+    struct Note {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        ts: String,
+        #[serde(default)]
+        source_session_id: String,
+    }
+    let notes: Vec<Note> = notes
+        .iter()
+        .map(|n| <Note as serde::Deserialize>::deserialize(n).unwrap_or_default())
+        .collect();
+    let mut newest: std::collections::BTreeMap<String, OpenEntry> = Default::default();
+    for note in &notes {
+        let Some(rest) = note.text.strip_prefix(ENTRY_NOTE) else {
+            continue;
+        };
+        let is_sha = |h: &&str| h.len() >= 7 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        let Some(head) = note_word(rest, "head").filter(is_sha) else {
+            continue;
+        };
+        if !page_names_pr(rest, pr) {
+            continue;
+        }
+        let page = note_word(rest, "on").unwrap_or("its page").to_string();
+        // The lead may be several words: the reader names "the lead of <epic>".
+        let lead = rest
+            .rsplit_once(" by ")
+            .map(|(_, lead)| lead.trim().trim_end_matches('.'))
+            .filter(|lead| !lead.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let session = match note.source_session_id.as_str() {
+                    "" => "unknown",
+                    id => id,
+                };
+                format!(
+                    "the lead that posted it (session {})",
+                    session.get(..8).unwrap_or(session)
+                )
+            });
+        let at = note.ts.clone();
+        if newest.get(&page).is_some_and(|e| e.at > at) {
+            continue;
+        }
+        let entry = OpenEntry {
+            page: page.clone(),
+            head: head.to_string(),
+            lead,
+            at,
+        };
+        newest.insert(page, entry);
+    }
+    newest
+        .into_values()
+        .filter(|entry| {
+            !notes.iter().any(|note| {
+                ENTRY_APPROVALS.iter().any(|p| note.text.starts_with(p))
+                    && page_names_pr(&note.text, pr)
+                    && note.ts >= entry.at
+                    && note_word(&note.text, "head").is_some_and(|h| {
+                        sha_names_head(h, &entry.head) || sha_names_head(&entry.head, h)
+                    })
+            })
+        })
+        .collect()
+}
+
+/// The hold for an open Visual Log entry on a paint PR: the user was asked to
+/// look on a lead's page and has not tapped Approve. The refusal names each
+/// open entry and the lead to ask.
+fn open_entry_hold(node: Option<&Value>, pr: u64, touched: &[&str]) -> Option<Blocker> {
+    #[derive(serde::Deserialize)]
+    struct Noted {
+        #[serde(default)]
+        progress_notes: Vec<Value>,
+    }
+    let noted = <Noted as serde::Deserialize>::deserialize(node?).ok()?;
+    let open = open_entries(&noted.progress_notes, pr);
+    if open.is_empty() {
+        return None;
+    }
+    let entries = open
+        .iter()
+        .map(|e| {
+            format!(
+                "the entry for head {} on page {} (posted {}) reads open; ask {} for the user's look",
+                e.head.get(..10).unwrap_or(&e.head),
+                e.page,
+                e.at,
+                e.lead
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Blocker::held(
+        "visual_look_pending",
+        format!(
+            "PR {pr} touches the paint surface ({}); Visual Log: {entries}. The merge holds \
+             until the user taps Approve on that entry. A Change tap keeps it open: fix, push, \
+             and post a new entry at the new head",
+            touched.join(", ")
+        ),
+    ))
+}
+
 /// Visual evidence for this head. Missing looks warn; an explicit user
 /// decline holds only its named head, and an open look ask holds until the
 /// user answers it. Paint paths select optional evidence, never erase an
@@ -877,9 +1025,14 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
             None,
         );
     };
+    // A doc file renders text, never UI: a paint hit on one carries no
+    // look, so the docs-tree paint list does not drag every docs-only
+    // PR into the Visual Log queue. The docs gate satisfies itself on
+    // the same files (crate::docs_gate::is_doc_file); a non-doc paint
+    // file still produces the evidence.
     let touched: Vec<&str> = files
         .iter()
-        .filter(|f| path_matches_paint(f, &paint_paths))
+        .filter(|f| path_matches_paint(f, &paint_paths) && !crate::docs_gate::is_doc_file(f))
         .map(String::as_str)
         .collect();
     if touched.is_empty() {
@@ -913,6 +1066,11 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
         || law_chat_clears_pr(probes, cwd, pr, head);
     if exact_head_clear {
         return (None, None);
+    }
+    // An open Visual Log entry is a look the user was asked for at a named
+    // head: no carried approval from an earlier head answers it.
+    if let Some(hold) = open_entry_hold(entry.as_ref(), pr, &touched) {
+        return (Some(hold), None);
     }
     let mut declined_by = None;
     let mut carry_ask = None;
@@ -2070,7 +2228,7 @@ pub(crate) fn law_chat_clears_pr<P: GateReads>(
 
 /// The `owner/name` pair a remote url names, normalized across the ssh
 /// (`git@host:owner/repo.git`), https (`https://host/owner/repo.git`), and
-/// trailing-slash spellings, so the ledger scoping test reads the same
+/// trailing-slash spellings, so the run-row scoping test reads the same
 /// repository whatever form the checkout's origin takes.
 pub(crate) fn repo_slug_from_origin(url: &str) -> Option<String> {
     let trimmed = url.trim().trim_end_matches('/');

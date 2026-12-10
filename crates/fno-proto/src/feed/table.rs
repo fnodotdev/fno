@@ -231,8 +231,10 @@ impl TableView {
 
 /// One display slot: a group header or a row as its STORAGE index into the
 /// items (oldest first). The one list paint, hit test, hover and keys walk,
-/// so a header never opens a detail.
+/// so a header never opens a detail. On the pipe a row is a bare number, since
+/// the list is one slot per held row and a tagged form tripled the answer.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
 pub enum Slot {
     Header {
         key: String,
@@ -405,6 +407,44 @@ pub fn ts_key_of(ts: &str) -> (u8, i64) {
     match chrono::DateTime::parse_from_rfc3339(ts) {
         Ok(t) => (1, t.timestamp_millis()),
         Err(_) => (0, 0),
+    }
+}
+
+/// A whole-word label of at most 6 columns for a kind, so the narrow
+/// panel's 6-wide kind column never cuts a word. A kind with no entry
+/// returns itself and ellipsizes as before. Only the column paints it:
+/// the detail pane, filter and group-by keep the full name.
+pub fn short_kind(kind: &str) -> &str {
+    match kind {
+        "question_asked" => "ask",
+        "question_closed" => "answer",
+        "decision_recorded" => "decide",
+        "sendmessage_fallback" => "msg",
+        "mail_to_user" => "notify",
+        "node_created" => "new",
+        "node_started" => "start",
+        "node_ended" => "end",
+        "node_shipped" => "ship",
+        "pr_merged" => "merge",
+        "session_spawned" => "spawn",
+        "session_spawn_refused" => "refuse",
+        "session_reaped" => "reap",
+        "agent_corrected" | "agent_corrected_agent" | "agent_corrected_machine" => "amend",
+        "wrong_path" => "wrong",
+        "worker_stalled" => "stall",
+        "help_emitted" => "help",
+        "team_granted" => "grant",
+        "team_vacated" => "vacate",
+        "pane_closed" => "pane",
+        "server_stopped" => "stop",
+        "composer_shell_ran" => "shell",
+        "composer_shell_refused" => "denied",
+        "day_boundary" => "day",
+        "daemon_restarted" => "daemon",
+        "update_started" => "update",
+        "update_finished" => "fresh",
+        "main_ci_changed" => "ci",
+        _ => kind,
     }
 }
 

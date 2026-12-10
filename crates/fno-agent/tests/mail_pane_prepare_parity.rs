@@ -517,3 +517,39 @@ fn pane_prepare_matches_python_goldens() {
         );
     }
 }
+
+/// The control lane's own 60-word window charges a pane send: a second
+/// 46-word control body to the same pane in one home overruns it, and the
+/// refusal exits with no bytes for the mux to type. An ordinary body of the
+/// same size is never charged.
+#[test]
+fn a_pane_send_charges_the_control_budget_and_refuses_the_overrun() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_registry(root, "claude");
+    let fno_bin = stub_fno_bin(root, &Receipt::Plain);
+    let control = format!("control: {}", words(45));
+    let send = |body: &str| run_client(root, BASE_ARGS, body.as_bytes(), Some(&fno_bin));
+
+    let first = send(&control);
+    assert_eq!(first.exit, 0, "{}", first.stderr);
+    assert!(
+        first.stderr.contains("control lane: reserved"),
+        "{}",
+        first.stderr
+    );
+
+    let second = send(&control);
+    assert_eq!(second.exit, 1, "{}", second.stderr);
+    assert!(
+        second
+            .stderr
+            .contains("pane send refused: control word budget"),
+        "{}",
+        second.stderr
+    );
+    assert!(second.stdout.is_empty(), "{}", second.stdout);
+
+    let ordinary = send("an ordinary note, sent twice.\n");
+    assert_eq!(ordinary.exit, 0, "{}", ordinary.stderr);
+}

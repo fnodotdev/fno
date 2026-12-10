@@ -69,6 +69,53 @@ fn a_handover_row_joins_by_name_and_own_session() {
 }
 
 #[test]
+fn an_unresolved_bg_row_joins_by_job_id_prefix_of_own_session() {
+    let sid = "1caf1b3a-5844-4d0c-a10b-31884314b621";
+    let spawning = RegistryEntry {
+        name: "t-w".into(),
+        short_id: "1caf1b3a".into(),
+        ..Default::default()
+    };
+    assert!(handover_row_is_ours(&[spawning.clone()], "t-w", Some(sid)));
+    // The label still has to answer to the worker's name.
+    assert!(!handover_row_is_ours(
+        &[spawning.clone()],
+        "other",
+        Some(sid)
+    ));
+    // Another session's job id is no proof.
+    assert!(!handover_row_is_ours(
+        &[spawning],
+        "t-w",
+        Some("9fcfd332-0000-0000-0000-000000000000")
+    ));
+    // A resolved id that differs refuses even when the job id would match.
+    let resolved_elsewhere = RegistryEntry {
+        name: "t-w".into(),
+        short_id: "1caf1b3a".into(),
+        harness_session_id: Some("ffffffff-0000-0000-0000-000000000000".into()),
+        ..Default::default()
+    };
+    assert!(!handover_row_is_ours(
+        &[resolved_elsewhere],
+        "t-w",
+        Some(sid)
+    ));
+    // A short or empty job id proves nothing.
+    let short = RegistryEntry {
+        name: "t-w".into(),
+        short_id: "1caf".into(),
+        ..Default::default()
+    };
+    assert!(!handover_row_is_ours(&[short], "t-w", Some(sid)));
+    let empty = RegistryEntry {
+        name: "t-w".into(),
+        ..Default::default()
+    };
+    assert!(!handover_row_is_ours(&[empty], "t-w", Some(sid)));
+}
+
+#[test]
 fn parent_check_reads_the_graph_row_parent_field() {
     let row = json!({"id": "x-child1", "parent": "x-parent0"});
     assert!(row_names_requester_as_child("x-parent0", Some(&row)));
@@ -101,4 +148,35 @@ fn child_rebind_swaps_node_lines_and_keeps_everything_else() {
         "the parent plan binding must drop: {out}"
     );
     assert!(!out.contains("x-parent0"), "{out}");
+}
+
+#[test]
+fn a_redirected_session_row_rebinds_to_the_started_node() {
+    let mine = RegistryEntry {
+        name: "t-w".into(),
+        harness_session_id: Some("sid-1".into()),
+        node: Some("x-first".into()),
+        ..Default::default()
+    };
+    let other = RegistryEntry {
+        name: "lead-x".into(),
+        harness_session_id: Some("sid-2".into()),
+        node: Some("x-lead".into()),
+        ..Default::default()
+    };
+    let mut reg = crate::state::Registry {
+        entries: vec![mine, other],
+        ..Default::default()
+    };
+    let claimed = |reg: &crate::state::Registry, sid: &str| {
+        crate::hook::worktree_relocation_allow::claimed_node(reg, sid)
+    };
+    assert!(rebind_row(&mut reg, "sid-1", "x-second"));
+    // The hook's own read now names the new node, and only this row moved.
+    assert_eq!(claimed(&reg, "sid-1").as_deref(), Some("x-second"));
+    assert_eq!(claimed(&reg, "sid-2").as_deref(), Some("x-lead"));
+    assert_eq!(reg.entries.first().and_then(|e| e.node_basis.clone()), None);
+    // A re-run is a no-op, and a session with no row writes nothing.
+    assert!(!rebind_row(&mut reg, "sid-1", "x-second"));
+    assert!(!rebind_row(&mut reg, "sid-absent", "x-second"));
 }

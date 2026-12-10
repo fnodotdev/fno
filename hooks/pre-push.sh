@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fno hook: pre-push - pre push
-# pre-push gate: protected-branch refusal (destination-only) and the
-# generated-copy drift check (see the drift gate below).
+# pre-push gate: protected-branch refusal (destination-only), the
+# generated-copy drift check (see the drift gate below), and the rustc read
+# of added crate:: paths and bare serde defaults.
 #
 # Git feeds this hook one stdin line per ref being written:
 #   <local_ref> <local_sha> <remote_ref> <remote_sha>
@@ -18,6 +19,7 @@ PROTECTED=("main" "master" "develop" "dev")
 ZEROS="0000000000000000000000000000000000000000"
 drift_base=""
 drift_head=""
+rs_base=""
 
 refuse() {
     # $1 = destination ref as git named it, $2 = protected branch it writes
@@ -51,6 +53,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             drift_base="$remote_sha"
         fi
         drift_head="$local_sha"
+        # The rustc read below wants the remote tip itself, or nothing for a
+        # new branch (its script then falls back to the origin/main merge base).
+        rs_base=""
+        [ "$remote_sha" = "$ZEROS" ] || rs_base="$remote_sha"
     fi
 done
 
@@ -87,6 +93,20 @@ if [ -f generated-artifacts.tsv ] && [ -f scripts/regen-generated-copies.py ]; t
             echo "Regenerate with the printed command, commit, and push again." >&2
             exit 1
         fi
+    fi
+fi
+
+# rustc reads a session with no local compile pays for in CI: a crate::<name>
+# path the crate root never declares, and a bare #[serde(default)] on a type
+# with no Default. The script judges only lines this push adds. Exit 1 is a
+# finding; exit 2 (an unreadable base, such as a force-push over a commit this
+# clone never fetched) skips, so the gate never blocks on its own blind spot.
+if [ -n "$drift_head" ] && [ -f scripts/ci/check-crate-root-and-serde-default.sh ]; then
+    bash scripts/ci/check-crate-root-and-serde-default.sh "$rs_base" "$drift_head"
+    if [ $? -eq 1 ]; then
+        echo "PUSH BLOCKED: rustc would refuse a line this push adds." >&2
+        echo "Fix the lines above and push again." >&2
+        exit 1
     fi
 fi
 

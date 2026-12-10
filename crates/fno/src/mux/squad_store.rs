@@ -426,16 +426,55 @@ pub struct SnapshotBatch {
 /// the mux's resolved state root (`squads.json`), so a pinned `FNO_CONFIG`
 /// isolates the squad store with the sockets and view prefs - a demo server
 /// must not read or prune the operator's real squads. Machine-global in the
-/// unpinned case because a squad spans repos.
+/// unpinned case because a squad spans repos. A server started under a
+/// non-default name keeps its own `squads.<name>.json`, so a hand-built named
+/// server never restores, rewrites, or prunes the real squads.
 pub fn squads_path() -> PathBuf {
     #[cfg(test)]
     return TEST_PATH.with(|c| c.borrow().path());
     #[cfg(not(test))]
-    if let Some(v) = std::env::var_os("FNO_AGENT_HOME") {
-        return PathBuf::from(v).join("squads.json");
+    {
+        let file = squads_file_name(SERVER_SCOPE.get().map(String::as_str));
+        if let Some(v) = std::env::var_os("FNO_AGENT_HOME") {
+            return PathBuf::from(v).join(file);
+        }
+        crate::proto::mux_sidecar_path(&file)
     }
+}
+
+#[cfg(not(test))]
+static SERVER_SCOPE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Called once by the mux server at startup with its session name. The
+/// default session keeps the machine-global `squads.json`.
+pub fn scope_to_server(session_name: &str) {
     #[cfg(not(test))]
-    return crate::proto::mux_sidecar_path("squads.json");
+    if session_name != crate::proto::DEFAULT_SESSION {
+        SERVER_SCOPE.get_or_init(|| session_name.to_string());
+    }
+    #[cfg(test)]
+    let _ = session_name;
+}
+
+/// `squads.json` for the default server; `squads.<slug>.json` for a named one,
+/// the name reduced to the worker-name charset so it never carries a separator.
+fn squads_file_name(scope: Option<&str>) -> String {
+    match scope {
+        None => "squads.json".to_string(),
+        Some(name) => {
+            let slug: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            format!("squads.{slug}.json")
+        }
+    }
 }
 
 /// A jobId is exactly 8 ascii-hex digits (the `claude attach` gate). File

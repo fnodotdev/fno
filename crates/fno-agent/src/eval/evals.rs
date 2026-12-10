@@ -6,6 +6,7 @@
 //! (the port protocol in docs/architecture/dual-implementation-inventory.md).
 //! Python owns transport only.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::json;
 
 pub mod bank;
@@ -636,7 +637,7 @@ fn cohort_gate(
         .args(["--known-ids", &known])
         .args(["--repo"])
         .arg(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) => o,
         Err(e) => {
@@ -699,7 +700,7 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
     let main_root = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| {
@@ -721,7 +722,7 @@ fn attempt_door(flags: &[String], tail: &[String]) -> (i32, serde_json::Value) {
         .arg("evals-attempt")
         .args(flags)
         .args(tail)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let ok_json = |stdout: &str| -> Option<serde_json::Value> {
         stdout
             .trim()

@@ -90,6 +90,9 @@ pub enum Action {
     OpenAddMenu(u64),
     /// Cycle the Workspaces section's grouping: workspaces, state, machine.
     CycleGrouping,
+    /// A Machines row's click: group sessions by machine so that host's
+    /// sessions are the ones in view.
+    FocusMachine(String),
     /// Close the open context menu without acting.
     CloseWorkspaceMenu,
     /// Select a workspace, then open a shell tab in it.
@@ -156,6 +159,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::NewWorkspace => "new_workspace",
         Action::ToggleWorkspace(_) => "toggle_workspace",
         Action::ToggleElsewhere => "toggle_elsewhere",
+        Action::FocusMachine(_) => "focus_machine",
         Action::OpenWorkspaceMenu(_) => "open_workspace_menu",
         Action::OpenAddMenu(_) => "open_add_menu",
         Action::CycleGrouping => "cycle_grouping",
@@ -215,6 +219,9 @@ pub enum MailState {
     Refused(String),
 }
 
+/// A menu action runs a local `fno-agent` state command; past this it is killed
+/// and the toast reads "did not start".
+const AGENT_TOOL_SECS: u64 = 30;
 /// How long a notice stays in the corner.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a question arrival toast stays top-right.
@@ -266,6 +273,9 @@ pub struct Root {
     /// A shot window paints the durable surface only: server notices are a
     /// transient corner toast that would photobomb a still frame.
     pub(super) shot: bool,
+    /// Frames applied so far: a shot that typed keys waits for it to hold
+    /// still before the capture.
+    pub(super) frame_count: u64,
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
@@ -367,6 +377,9 @@ pub struct Root {
     pub(super) launch: launch::Panel,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
+    /// The remote-hosts probe states the door filled: the configured name
+    /// to its newest HostState. Lives on the Root so it survives the panel.
+    host_states: HashMap<String, fno::app_api::client::remote_hosts::HostState>,
     /// The font face and size the terminal metrics should carry: the
     /// launch values, then a Settings write. Render moves the real
     /// `metrics` onto it, where the text system can measure.
@@ -422,7 +435,7 @@ fn wire_window(root: &mut Root, window: &mut Window, cx: &mut Context<Root>) {
 }
 
 fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, left_w: f32) -> (u16, u16) {
-    let height = viewport.height - px(ui::TITLE_H);
+    let height = viewport.height - px(ui::TITLE_H) - px(super::statusbar::BAR_H);
     let width = viewport.width - px(left_w);
     let rows = ((height / cell.height).floor() - 1.0).max(1.0);
     let cols = ((width / cell.width).floor() - 1.0).max(1.0);
@@ -497,6 +510,8 @@ impl Root {
     /// The shot path's constructor: `prewarmed` hands a link already
     /// connected and drained to the world's first layout, so the one
     /// frame gpui paints synchronously at open carries the world's data.
+    // One struct literal; shorter means regrouping Root's fields.
+    #[allow(clippy::too_many_lines)]
     fn new_with_link(
         session: String,
         main: MainView,
@@ -530,6 +545,7 @@ impl Root {
             notice_failed: false,
             notice_gen: 0,
             shot: false,
+            frame_count: 0,
             shot_empty_chat: false,
             closed: None,
             offer: None,
@@ -584,6 +600,7 @@ impl Root {
             peek: None,
             launch: launch::Panel::default(),
             settings: None,
+            host_states: HashMap::new(),
             font_want: prelude.font_want,
             preedit: None,
             _reader: None,
@@ -782,8 +799,35 @@ impl Root {
         }));
     }
 
+    /// The usage poll: the provider windows the status bar shows, read once
+    /// a minute off the UI thread.
+    fn start_usage_poll(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            let usage = cx
+                .background_executor()
+                .spawn(async { super::statusbar::read_usage() })
+                .await;
+            let live = this
+                .update(cx, |_, cx| {
+                    if let Some(usage) = usage {
+                        super::statusbar::set_usage(usage);
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+            if !live {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+        })
+        .detach();
+    }
+
     /// The board poll: fleet, questions and seats arrive here.
     fn start_board_poll(&mut self, cx: &mut Context<Self>) {
+        Self::start_usage_poll(cx);
         match Poller::start() {
             Ok((poller, mut rx)) => {
                 self.poller = Some(poller);
@@ -1230,6 +1274,7 @@ impl Root {
             Action::NewWorkspace
             | Action::ToggleWorkspace(_)
             | Action::ToggleElsewhere
+            | Action::FocusMachine(_)
             | Action::OpenWorkspaceMenu(_)
             | Action::OpenAddMenu(_)
             | Action::CycleGrouping
@@ -1320,6 +1365,10 @@ impl Root {
                 if !self.folds.remove(&key) {
                     self.folds.insert(key);
                 }
+                record_ui_state(self, cx);
+            }
+            Action::FocusMachine(_) => {
+                self.group_by = GroupBy::Machine;
                 record_ui_state(self, cx);
             }
             Action::OpenWorkspaceMenu(id) => {
@@ -1790,8 +1839,9 @@ impl Root {
     }
 
     /// One clipboard paste: text routes by view; a clipboard image with no
-    /// text attaches to the chat draft, and the send re-puts it and types
-    /// the harness's image-paste keystroke (submit_chat).
+    /// text attaches to the chat draft (an empty pane refuses with a notice),
+    /// and the send re-puts it and types the harness's image-paste keystroke
+    /// (submit_chat).
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         let Some(text) = item.as_ref().and_then(|i| i.text()) else {
@@ -1802,6 +1852,17 @@ impl Root {
                         _ => None,
                     })
                 }) {
+                    // The start view's composer is the launch draft, which
+                    // carries no image: say so rather than hide it in the
+                    // chat draft no pane shows.
+                    if crate::start::visible(self) {
+                        self.say(
+                            "open a session to paste an image: the start view takes text only"
+                                .into(),
+                            cx,
+                        );
+                        return;
+                    }
                     self.chat.draft.attach(Attachment {
                         format: image.format,
                         bytes: image.bytes.into(),
@@ -1892,6 +1953,7 @@ impl Root {
                     }
                 }
                 self.board = *board;
+                self.follow_fleet();
                 // A question the read no longer lists needs no answer state;
                 // a refusal stays so the row keeps its reason.
                 let open: Vec<&str> = self
@@ -2025,6 +2087,7 @@ impl Root {
         for event in batch {
             match event {
                 Event::Frame(id, frame) => {
+                    self.frame_count += 1;
                     newest.insert(id, frame);
                 }
                 Event::Layout(l) => {
@@ -2423,6 +2486,11 @@ impl Root {
         }
     }
 
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.pane_input(crate::shot::key_bytes(script), cx);
+    }
+
     /// `--shot-ui`, after the first phase had time to land.
     pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
         if ui == crate::UiShot::Scrolled {
@@ -2579,13 +2647,9 @@ impl Root {
             let out = cx
                 .background_executor()
                 .spawn(async move {
-                    std::process::Command::new(bin)
-                        .args(&argv)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn()
-                        .and_then(|child| child.wait_with_output())
+                    let mut cmd = std::process::Command::new(bin);
+                    cmd.args(&argv);
+                    fno::sessions::process_admission::output_bounded(&mut cmd, AGENT_TOOL_SECS)
                 })
                 .await;
             let text = match out {
@@ -3123,9 +3187,21 @@ impl Root {
             .fleet()
             .map(|f| f.machines.clone())
             .unwrap_or_default();
-        let rows = settings::build_rows(config.as_ref(), &self.theme_cwd, &machines, &fonts);
+        let mut rows = settings::build_rows(
+            config.as_ref(),
+            &self.theme_cwd,
+            &machines,
+            &fonts,
+            &self.host_states,
+        );
+        if !self.board.read_yet() {
+            settings::lead_with_reading(&mut rows);
+        }
+        self.kick_host_probes(cx);
         self.settings = Some(settings::SettingsState {
             query: ui::LineField::new(64),
+            add_host: None,
+            add_refusal: None,
             selected: 0,
             page: None,
             note: None,
@@ -3140,6 +3216,117 @@ impl Root {
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         cx.notify();
+    }
+
+    /// Fire one bounded ssh probe per configured host that has no state
+    /// yet (fire-once per panel open, like the TUI's `started` flag), on
+    /// detached background tasks; each result repaints the Machines rows.
+    fn kick_host_probes(&mut self, cx: &mut Context<Self>) {
+        let config = crate::global_config_raw();
+        let mut names: Vec<String> = settings::configured_hosts(config.as_ref())
+            .into_iter()
+            .filter(|n| !self.host_states.contains_key(n))
+            .collect();
+        names.sort();
+        names.dedup();
+        for name in names {
+            self.host_states.insert(
+                name.clone(),
+                fno::app_api::client::remote_hosts::HostState::Checking,
+            );
+            self.spawn_probe(name, cx);
+        }
+    }
+
+    /// The Machines Add field's submit: the door's verdict (parse + dedup)
+    /// decides. A refusal keeps the field open with the typed text and
+    /// paints inline. A valid host lands the row as checking at once, then
+    /// the write and the probe resolve it.
+    fn submit_add_host(&mut self, text: String, cx: &mut Context<Self>) {
+        let fleet_hosts: Vec<String> = self
+            .board
+            .fleet()
+            .map(|f| f.machines.iter().map(|m| m.host.clone()).collect())
+            .unwrap_or_default();
+        let configured = settings::configured_hosts(crate::global_config_raw().as_ref());
+        let fleet_refs: Vec<&str> = fleet_hosts.iter().map(String::as_str).collect();
+        match settings::add_host_verdict(&text, &configured, &fleet_refs) {
+            Err(refusal) => {
+                if let Some(st) = self.settings.as_mut() {
+                    st.add_host = Some(ui::LineField::seeded(&text, 256));
+                    st.add_refusal = Some(refusal.0);
+                }
+                cx.notify();
+            }
+            Ok(name) => {
+                // Optimistic row: checking now; the write and the probe
+                // resolve it.
+                self.host_states.insert(
+                    name.clone(),
+                    fno::app_api::client::remote_hosts::HostState::Checking,
+                );
+                let mut list = configured.clone();
+                list.push(name.clone());
+                let json = serde_json::to_string(&list).unwrap_or_else(|_| format!("[\"{name}\"]"));
+                let name2 = name.clone();
+                cx.spawn(async move |this, cx| {
+                    let out = cx
+                        .background_executor()
+                        .spawn(async move {
+                            settings::bounded_write(true, "mux.remote_hosts", Some(&json))
+                        })
+                        .await;
+                    this.update(cx, |root, cx| {
+                        if let Err(settings::Refusal(msg)) = out {
+                            root.say(
+                                format!("{name2}: added this session; save failed: {msg}"),
+                                cx,
+                            );
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                self.spawn_probe(name, cx);
+                self.rebuild_settings_rows(None);
+                cx.notify();
+            }
+        }
+    }
+
+    /// One bounded ssh probe on a detached background task; its result
+    /// repaints the Machines rows. The --probe precedent: a short-lived
+    /// current-thread runtime per bounded run, so GPUI never rides a tokio
+    /// reactor.
+    fn spawn_probe(&mut self, name: String, cx: &mut Context<Self>) {
+        let host = name.clone();
+        cx.spawn(async move |this, cx| {
+            let probe_host = host.clone();
+            let state = cx
+                .background_executor()
+                .spawn(async move {
+                    // A runtime that cannot start is the probe's failure,
+                    // not a panic: the row reads it, like a dead ssh hop.
+                    match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => {
+                            rt.block_on(fno::app_api::client::remote_hosts::probe(&probe_host))
+                        }
+                        Err(e) => fno::app_api::client::remote_hosts::HostState::Unreachable(
+                            format!("ssh did not start: {e}"),
+                        ),
+                    }
+                })
+                .await;
+            this.update(cx, |root, _cx| {
+                root.host_states.insert(host, state);
+                root.rebuild_settings_rows(None);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// One resolved settings write: spawn the bounded CLI door on a
@@ -3175,10 +3362,36 @@ impl Root {
             .fleet()
             .map(|f| f.machines.clone())
             .unwrap_or_default();
+        let read = self.board.read_yet();
         if let Some(st) = self.settings.as_mut() {
             let config = crate::global_config_raw();
             st.note = note;
-            st.rows = settings::build_rows(config.as_ref(), &self.theme_cwd, &machines, &st.fonts);
+            st.rows = settings::build_rows(
+                config.as_ref(),
+                &self.theme_cwd,
+                &machines,
+                &st.fonts,
+                &self.host_states,
+            );
+            if !read {
+                settings::lead_with_reading(&mut st.rows);
+            }
+        }
+    }
+
+    /// A board read landed: an open panel repaints its Machines section
+    /// from the new fleet, so a host going stale shows while the panel
+    /// stays open.
+    fn follow_fleet(&mut self) {
+        let machines = self
+            .board
+            .fleet()
+            .map(|f| f.machines.clone())
+            .unwrap_or_default();
+        let read = self.board.read_yet();
+        if let Some(st) = self.settings.as_mut() {
+            let config = crate::global_config_raw();
+            settings::refresh_machines(st, &machines, config.as_ref(), &self.host_states, read);
         }
     }
 
@@ -3396,6 +3609,15 @@ impl Root {
             cx.stop_propagation();
             return;
         }
+        if self.main == MainView::Terminal {
+            if let Some(bytes) =
+                keys::alt_prefix_bytes(&key, fno::ui::keys::prefix(), fno::ui::keys::prefix_alt())
+            {
+                cx.stop_propagation();
+                self.mux_key(bytes, window, cx);
+                return;
+            }
+        }
         // The board takes no typing, and text keys reach the pane through the
         // input handler, which composes dead keys and IME drafts first.
         if self.main != MainView::Terminal || keys::is_text(&key) {
@@ -3437,6 +3659,7 @@ impl Root {
             Some(settings::Event::Unset { id }) => {
                 self.spawn_settings_write(false, id, String::new(), cx)
             }
+            Some(settings::Event::AddHost(text)) => self.submit_add_host(text, cx),
             None => {}
         }
         true
@@ -4473,36 +4696,7 @@ impl Render for Root {
         let strip = tabs::render(self, cx)
             .font_family(ui::MONO)
             .text_size(px(ui::BODY));
-        // A closed link and a failed notice use the error color; a notice
-        // is muted and expires. Neither takes a row: the toast floats over the corner.
-        // In chat mode a closed stream's bar already carries the exit
-        // reason, so the corner toast would repeat it - unless a sheet
-        // covers that bar, where the toast is the only visible signal.
-        let bar_shows_reason =
-            self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
-        let (status, status_color) = match (&self.closed, &self.notice) {
-            (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
-            (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
-            (_, n) if self.notice_failed => (n.clone(), self.palette.error),
-            (_, n) => (n.clone(), self.palette.muted),
-        };
-        let toast = status.map(|text| {
-            div()
-                .absolute()
-                .right(px(12.0))
-                // Stacked above the chat status row (the empty-state line sits
-                // in the bottom 40px); a corner pin cut that line off.
-                .bottom(px(44.0))
-                .max_w(px(520.0))
-                .px_3()
-                .py_1()
-                .rounded(px(4.0))
-                .bg(rgb(self.palette.raised))
-                .text_color(rgb(status_color))
-                .font_family(ui::MONO)
-                .text_size(px(ui::BODY))
-                .child(text)
-        });
+        let toast = self.corner_toast();
         let qtoast = self.question_toast_card(cx);
         let utoast = self.update_card_view(cx);
         let page = div()
@@ -4520,30 +4714,72 @@ impl Render for Root {
             .relative()
             .size_full()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(rgb(self.palette.bg))
             .text_color(rgb(self.palette.fg))
             .font_family(self.metrics.font.family.clone())
             .text_size(self.metrics.font_size)
-            .child(self.left_with_seam(window, cx))
+            .child(strip)
             .child(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .child(strip)
-                    .child(main)
-                    .children(toast)
-                    .children(qtoast)
-                    .children(utoast),
-            );
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.left_with_seam(window, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(main)
+                            .children(toast)
+                            .children(qtoast)
+                            .children(utoast),
+                    ),
+            )
+            .child(super::statusbar::render(self));
         self.overlays(page, window, cx)
     }
 }
 
 impl Root {
+    /// The corner toast for a closed link or a notice, if either is set.
+    fn corner_toast(&self) -> Option<gpui::Div> {
+        // A closed link and a failed notice use the error color; a notice
+        // is muted and expires. Neither takes a row: the toast floats over the corner.
+        // In chat mode a closed stream's bar already carries the exit
+        // reason, so the corner toast would repeat it - unless a sheet
+        // covers that bar, where the toast is the only visible signal.
+        let bar_shows_reason =
+            self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
+        let (status, status_color) = match (&self.closed, &self.notice) {
+            (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
+            (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
+            (_, n) if self.notice_failed => (n.clone(), self.palette.error),
+            (_, n) => (n.clone(), self.palette.muted),
+        };
+        status.map(|text| {
+            div()
+                .absolute()
+                .right(px(12.0))
+                // Stacked above the chat status row (the empty-state line sits
+                // in the bottom 40px); a corner pin cut that line off.
+                .bottom(px(44.0))
+                .max_w(px(520.0))
+                .px_3()
+                .py_1()
+                .rounded(px(4.0))
+                .bg(rgb(self.palette.raised))
+                .text_color(rgb(status_color))
+                .font_family(ui::MONO)
+                .text_size(px(ui::BODY))
+                .child(text)
+        })
+    }
+
     /// The overlays over the window, in draw order: the launch composer,
     /// the key sheet, the go-to palette, the Settings panel.
     fn overlays(
@@ -4817,6 +5053,43 @@ pub fn run(
     });
 }
 
+/// The --shot-settings script on a built root: the panel opens through
+/// its real path, then the script drives it; the refusal shot submits
+/// through the same door a typed Enter reaches.
+fn apply_settings_shot(
+    root: &gpui::Entity<Root>,
+    shot: crate::SettingsShot,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let fonts = settings::mono_fonts(window);
+    // The demo world pins its theme in a project file; the panel's
+    // rows read the global file alone, so the Theme row stays editable.
+    root.update(cx, |root, cx| {
+        root.theme_cwd = PathBuf::from("/");
+        // A shot never reaches ssh: each configured host answers no
+        // route, so the failed row reads the same on every run.
+        for name in settings::configured_hosts(crate::global_config_raw().as_ref()) {
+            let why = format!("could not reach {name}: no route");
+            root.host_states.insert(
+                name,
+                fno::app_api::client::remote_hosts::HostState::Unreachable(why),
+            );
+        }
+        root.open_settings_with(fonts, cx)
+    });
+    root.update(cx, |root, _| {
+        if let Some(st) = root.settings.as_mut() {
+            settings::apply_shot(st, shot);
+        }
+    });
+    if shot == crate::SettingsShot::AddRefused {
+        root.update(cx, |root, cx| {
+            root.submit_add_host(settings::SHOT_ADD_DUPLICATE.to_string(), cx)
+        });
+    }
+}
+
 /// The shot path's root builder: the same metrics run() derives, with
 /// the caller's warmed link adopted so the one frame the window paints
 /// synchronously at open carries the world's data. The link was already
@@ -4874,6 +5147,9 @@ pub(super) fn root_for_shot(
     });
     root.update(cx, |root, _| {
         root.shot = true;
+        // The warmed driver attach carried a stub grid, not this window's:
+        // an unequal size makes the first render send the real Resize.
+        root.sent_size = (0, 0);
         root.toast_on_first_read = true;
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {
@@ -4919,18 +5195,7 @@ pub(super) fn root_for_shot(
         });
     }
     if let Some(shot) = settings {
-        let fonts = settings::mono_fonts(window);
-        // The demo world pins its theme in a project file; the panel's
-        // rows read the global file alone, so the Theme row stays editable.
-        root.update(cx, |root, cx| {
-            root.theme_cwd = PathBuf::from("/");
-            root.open_settings_with(fonts, cx)
-        });
-        root.update(cx, |root, _| {
-            if let Some(st) = root.settings.as_mut() {
-                settings::apply_shot(st, shot);
-            }
-        });
+        apply_settings_shot(&root, shot, window, cx);
     }
     // The shot window never activates, and the board poll pauses while
     // the window is inactive; the shot needs every feed settled before

@@ -489,10 +489,12 @@ fn an_agent_authority_ruling_retires_no_parallel_ask() {
 
 /// A decide run carrying a full session triple pins the session
 /// provenance on the row: the full session id, harness, transcript
-/// path, and the user turn the row answers (the last real user turn
+/// path, and the turn pointer the row answers (the last real user turn
 /// the transcript held when the row landed). The seeded identity drives
 /// the capture deterministically; the write fold stamps the row's data
-/// map directly, so the pin exercises no door or store machinery.
+/// map directly, so the pin exercises no door or store machinery. The
+/// quote follows the user lanes; the agent row here keeps the pointer
+/// without the quote.
 #[test]
 fn a_seeded_session_records_the_session_provenance() {
     let _env_lock = crate::claims::test_env_lock()
@@ -533,11 +535,85 @@ fn a_seeded_session_records_the_session_provenance() {
     let stored = sp["transcript"].as_str().expect("transcript path stored");
     assert!(stored.ends_with(&format!("{session}.jsonl")), "{stored}");
     assert_eq!(sp["turn_id"], json!("u-ruling"));
+    // The agent lane keeps the pointer and drops the quote: the newest
+    // user turn is usually unrelated to an agent's own ruling.
+    assert!(
+        sp.as_object()
+            .is_none_or(|m| !m.contains_key("turn_excerpt")),
+        "an agent row quotes no user turn: {sp}"
+    );
+    assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
+}
+
+/// The quote follows the user lanes: an operator row quotes the turn,
+/// a role row keeps the pointer without the quote.
+#[test]
+fn the_session_provenance_quote_follows_the_user_lane() {
+    let _env_lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // A claude store the transcript resolver scans, planted in a temp
+    // dir so the test never reads the real one.
+    let config = tempfile::tempdir().expect("tempdir");
+    let projects = config.path().join("projects").join("-repo");
+    std::fs::create_dir_all(&projects).expect("mkdir");
+    let session = "4d2c3d68-7d5c-4c1e-9a51-2f8e0a9b1c3d";
+    std::fs::write(
+        projects.join(format!("{session}.jsonl")),
+        concat!(
+            r#"{"type":"user","uuid":"u-early","timestamp":"2026-11-20T10:00:00.000Z","message":{"role":"user","content":"earlier ask"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a-1","timestamp":"2026-11-20T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u-ruling","timestamp":"2026-11-20T10:01:00.000Z","message":{"role":"user","content":"the docs gate reads the #NNN form"}}"#,
+            "\n",
+        ),
+    )
+    .expect("writes");
+    let _config =
+        crate::claims::EnvVarGuard::set("CLAUDE_CONFIG_DIR", config.path().to_str().unwrap());
+    let mut operator_data = json!({
+        "decision_id": "d-prov0001",
+        "subject": "x-provnode",
+        "decided_by": "4d2c3d68",
+        "authority_source": "operator",
+    });
+    apply_session_provenance(
+        &mut operator_data,
+        DecideIdentity::Seeded(session, "claude"),
+    );
+    let sp = operator_data
+        .pointer("/session_provenance")
+        .expect("the row carries session provenance");
+    assert_eq!(sp["session_id"], json!(session));
+    assert_eq!(sp["harness"], json!("claude"));
+    let stored = sp["transcript"].as_str().expect("transcript path stored");
+    assert!(stored.ends_with(&format!("{session}.jsonl")), "{stored}");
+    assert_eq!(sp["turn_id"], json!("u-ruling"));
     assert_eq!(
         sp["turn_excerpt"],
         json!("the docs gate reads the #NNN form")
     );
     assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
+    // The role lane keeps the pointer and drops the quote: the newest
+    // user turn is usually unrelated to a lead's own ruling.
+    let mut role_data = json!({
+        "decision_id": "d-prov0002",
+        "subject": "x-provnode",
+        "decided_by": "4d2c3d68",
+        "authority_source": "role",
+    });
+    apply_session_provenance(&mut role_data, DecideIdentity::Seeded(session, "claude"));
+    let sp = role_data
+        .pointer("/session_provenance")
+        .expect("the row carries session provenance");
+    assert_eq!(sp["turn_id"], json!("u-ruling"));
+    assert_eq!(sp["turn_ts"], json!("2026-11-20T10:01:00.000Z"));
+    assert!(
+        sp.as_object()
+            .is_none_or(|m| !m.contains_key("turn_excerpt")),
+        "a role row quotes no user turn: {sp}"
+    );
 }
 
 /// An injected identity (the test seam, and any caller with no session)
@@ -566,4 +642,228 @@ fn an_injected_identity_records_no_session_provenance() {
         row.pointer("/session_provenance").is_none(),
         "an injected identity pins no session: {row}"
     );
+}
+
+// -------------------------------------------------------------------
+// The decide door: the pr-hold text gate and the reach stamp
+// (subjects, the --reach flag, the receipt line).
+// -------------------------------------------------------------------
+
+#[test]
+fn the_hold_text_gate_admits_only_the_phrase_and_a_release() {
+    // Admit arm: the phrase, with or without a rationale.
+    for text in [
+        "do not merge this pull request",
+        "do not merge this pull request: docs gate first",
+        "do not merge this pull request. The docs gate reads the #NNN form.",
+    ] {
+        assert!(
+            hold_text_gate("pr-hold:o/r#8", text).is_none(),
+            "the phrase records: {text}"
+        );
+    }
+    // Admit arm: the release forms the effects path acts on.
+    for text in [
+        "release",
+        "release: docs gate green",
+        "release with two rounds",
+    ] {
+        assert!(
+            hold_text_gate("pr-hold:o/r#8", text).is_none(),
+            "a release records: {text}"
+        );
+    }
+    // Pass-through arm: subjects outside the hold door gate nothing.
+    assert!(hold_text_gate("release:fno-version", "anything goes").is_none());
+    // Subject and release wording tables, folded from the gate crate:
+    // the door admits exactly the subjects the effects path parses and
+    // the releases it acts on.
+    assert!(crate::pr_admission::is_hold_subject("pr-hold:o/r#8"));
+    assert!(crate::pr_admission::is_hold_subject("  pr-hold:o/r#8"));
+    assert!(!crate::pr_admission::is_hold_subject("pr-hold"));
+    assert!(!crate::pr_admission::is_hold_subject("pr-hold:o/r"));
+    assert!(!crate::pr_admission::is_hold_subject(
+        "pr-hold:o/r#not-a-number"
+    ));
+    assert!(!crate::pr_admission::is_hold_subject("pr-hold:#8"));
+    assert!(!crate::pr_admission::is_hold_subject("merge-freeze:o/r#8"));
+    assert!(crate::pr_admission::is_release_text("release"));
+    assert!(crate::pr_admission::is_release_text(" release "));
+    assert!(crate::pr_admission::is_release_text(
+        "release: the docs gate reads the #NNN form"
+    ));
+    assert!(crate::pr_admission::is_release_text(
+        "release with two clean review rounds"
+    ));
+    assert!(!crate::pr_admission::is_release_text("released"));
+    assert!(!crate::pr_admission::is_release_text(
+        "do not merge this pull request"
+    ));
+    assert!(!crate::pr_admission::is_release_text("keep it held"));
+    // Refuse arm: near spellings and prose, each naming the phrase.
+    for text in [
+        "do not merge this docs pull request",
+        "hold",
+        "keep it held",
+        "released",
+    ] {
+        let refusal = hold_text_gate("pr-hold:o/r#8", text).expect("a dead hold wording refuses");
+        assert!(
+            refusal.contains("do not merge this pull request"),
+            "the refusal names the phrase: {refusal}"
+        );
+        assert!(refusal.contains("Nothing was recorded"), "{refusal}");
+    }
+}
+
+#[test]
+fn a_pr_hold_ruling_refuses_text_that_is_neither_the_phrase_nor_a_release() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    let code = decide_door_write(
+        decide_argv(&[
+            "pr-hold:fixture/repo#1",
+            "do not merge this docs pull request",
+            "--authority",
+            "agent",
+            "--why",
+            "hold gate fixture",
+        ]),
+        DecideIdentity::Forced(Some("cl-hold1")),
+    );
+    assert_eq!(code, 3);
+    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    assert_eq!(after, before, "nothing recorded on a refused hold text");
+}
+
+#[test]
+fn the_reach_stamp_pins_door_subjects_and_follows_the_flag_or_the_derivation() {
+    // A hold binds by repo and number, whatever the recorder's cwd.
+    assert_eq!(
+        decide_reach("pr-hold:o/r#8", None, Some("project:fno".to_string())),
+        Some("global".to_string())
+    );
+    // An explicit flag never un-pins a door subject.
+    assert_eq!(
+        decide_reach("merge-freeze:o/r#8@abc", Some("project:x"), None),
+        Some("global".to_string())
+    );
+    // Fleet subjects bind every project; the stamp makes the reader's
+    // default explicit.
+    assert_eq!(
+        decide_reach("model-tier", None, None),
+        Some("global".to_string())
+    );
+    // Elsewhere the flag wins over derivation, and a project that
+    // resolves nowhere stamps nothing.
+    assert_eq!(
+        decide_reach(
+            "release:fno",
+            Some("project:fnh"),
+            Some("project:fno".to_string())
+        ),
+        Some("project:fnh".to_string())
+    );
+    assert_eq!(
+        decide_reach("release:fno", None, Some("project:fnh".to_string())),
+        Some("project:fnh".to_string())
+    );
+    assert_eq!(decide_reach("release:fno", None, None), None);
+}
+
+#[test]
+fn a_reach_flag_stamps_the_row_the_caller_names() {
+    // The flag validates at parse: a non-reach refuses before any write.
+    let argv: Vec<String> = ["--reach", "banana"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(parse_decide_door(&argv).is_err());
+    let argv: Vec<String> = ["--reach", "project:fnh"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let door = parse_decide_door(&argv).expect("a reach value parses");
+    assert_eq!(door.reach.as_deref(), Some("project:fnh"));
+    // The stamped row states its reach in the recorded receipt.
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let code = decide_door_write(
+        decide_argv(&[
+            "reach-topic",
+            "The ruling text",
+            "--authority",
+            "agent",
+            "--why",
+            "reach fixture",
+            "--reach",
+            "project:fnh",
+        ]),
+        DecideIdentity::Forced(Some("cl-reach1")),
+    );
+    assert_eq!(code, 0);
+    let (rows, _) = all_decision_rows().expect("reads");
+    let row = rows
+        .iter()
+        .find(|r| decision_row_str(r, "subject") == "reach-topic")
+        .expect("the row landed");
+    assert_eq!(crate::decision_index::row_scope(row), "project:fnh");
+    // The receipt line, on the recorded row and on both lanes.
+    let line = reach_receipt_line(row);
+    assert!(line.contains("reach project:fnh"), "{line}");
+    assert!(
+        line.contains("session rules do not load this row"),
+        "{line}"
+    );
+    let role_row = json!({"authority_source": "role", "reach": "project:fno"});
+    let line = reach_receipt_line(&role_row);
+    assert!(line.contains("reach project:fno"), "{line}");
+    assert!(line.contains("agent lane"), "{line}");
+    let operator_row = json!({"authority_source": "operator", "reach": "global"});
+    let line = reach_receipt_line(&operator_row);
+    assert!(line.contains("reach global"), "{line}");
+    assert!(line.contains("session rules load this row"), "{line}");
+    assert!(!line.contains("do not load"), "{line}");
+    // An unstamped row says so with the cause, and never prints the
+    // fallback as a reach decide stamped.
+    let unstamped = json!({"authority_source": "role", "subject": "some-topic"});
+    let line = reach_receipt_line(&unstamped);
+    assert!(
+        line.contains("no reach stamped because no project resolved here"),
+        "{line}"
+    );
+    assert!(
+        line.contains("readers treat this row as project:fno"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_wide_reach_without_a_user_certificate_refuses() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let code = decide_door_write(
+        decide_argv(&[
+            "reach-wide",
+            "The ruling text",
+            "--authority",
+            "agent",
+            "--why",
+            "wide reach fixture",
+            "--reach",
+            "global",
+        ]),
+        DecideIdentity::Forced(Some("cl-reach2")),
+    );
+    assert_eq!(code, 3);
+    let read = all_decision_rows();
+    if let Ok((rows, _)) = &read {
+        assert!(
+            !rows
+                .iter()
+                .any(|r| decision_row_str(r, "subject") == "reach-wide"),
+            "nothing recorded on a refused wide reach"
+        );
+    }
 }

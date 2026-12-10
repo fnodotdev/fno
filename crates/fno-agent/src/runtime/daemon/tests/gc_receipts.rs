@@ -1,6 +1,8 @@
 //! The retirement sweep, reap-receipt gate and plan_reconcile test
 //! families. Shared helpers (`tmp_home`, `ask_row`, `rentry`, `civil`, ...)
 //! stay in the parent tests module and resolve through the glob.
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use crate::daemon::claude_stop::{no_transport_row_gone, stop_claude_pid_confirmed};
 
@@ -107,6 +109,7 @@ pub(super) fn graph_read(
         closed_planning: std::collections::HashMap::new(),
         plan_written: std::collections::HashMap::new(),
         statuses,
+        projects: std::collections::HashMap::new(),
         pr_state,
         pr_number: std::collections::HashMap::default(),
         plan_paths: std::collections::HashMap::default(),

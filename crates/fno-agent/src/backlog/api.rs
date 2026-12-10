@@ -1567,14 +1567,22 @@ pub fn findings(
     Ok(out)
 }
 
+/// A PR url as stored: a repo that moved (fno-web changed org and the old
+/// name 404s with no redirect) is written under its current slug, so no
+/// caller has to remember the rename.
+fn canonical_stored_pr_url(url: &str) -> String {
+    crate::backlog::pr_link::canonical_pr_url(url, &crate::backlog::pr_link::repo_alias_map(None))
+}
+
 pub fn pull_request_attach(
     store: &Store,
     id: &str,
     input: PullRequestInput,
 ) -> Result<Payload<Node>, ApiError> {
+    let url = input.url.as_deref().map(canonical_stored_pr_url);
     let pr = PullRequest {
         number: Some(input.number),
-        url: input.url,
+        url,
         merge_status: None,
         note: input.note,
         extras: serde_json::Map::new(),
@@ -1626,6 +1634,8 @@ pub fn pull_request_record(
     note: Option<&str>,
     merge_status: Option<&str>,
 ) -> Result<Payload<Node>, ApiError> {
+    let url = url.map(canonical_stored_pr_url);
+    let url = url.as_deref();
     let mut updated: Option<Node> = None;
     let ok = mutate(store, "pull_request_record", |rows| {
         for row in rows.iter_mut() {

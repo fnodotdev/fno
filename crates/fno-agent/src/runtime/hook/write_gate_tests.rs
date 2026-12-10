@@ -94,6 +94,22 @@ fn a_write_under_a_missing_state_root_folder_warns_and_proceeds() {
 }
 
 #[test]
+fn a_new_file_in_the_home_root_refuses_and_an_existing_one_stays_writable() {
+    let home =
+        physicalize(&std::env::temp_dir().join(format!("fno-home-root-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("code")).unwrap();
+    std::fs::write(home.join(".zshrc"), b"\n").unwrap();
+    let r = home_root_refusal_in(&home, &home.join("probe.sh"), "")
+        .expect("a new top-level file must refuse");
+    assert!(r.contains("job dir"), "refusal text: {r}");
+    assert!(home_root_refusal_in(&home, &home.join(".zshrc"), "").is_none());
+    assert!(home_root_refusal_in(&home, &home.join("code/x.sh"), "").is_none());
+    assert!(home_root_refusal_in(&home, &home.join(".claude.json.tmp.1"), "").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn an_fd_dup_and_a_quoted_heredoc_body_are_not_writes() {
     let dir = std::env::temp_dir().join(format!("fno-write-gate-dup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -202,11 +218,132 @@ fn sqlite3_open_of_a_missing_state_root_entry_warns_and_proceeds() {
 }
 
 #[test]
+fn an_env_prefix_does_not_change_what_the_regen_runs() {
+    // A compiled binary renders from the data baked into its own build, so
+    // the guard has to tell the difference from a regen that runs a repo
+    // script. The env prefix names a variable, not a program.
+    assert!(regen_needs_build(
+        "FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml"
+    ));
+    assert!(regen_needs_build(
+        "HELP_ROUTING_BLESS=1 cargo test -p fno-agent help_router"
+    ));
+    assert!(regen_needs_build("fno config schema --markdown --write"));
+    assert!(regen_needs_build(
+        "crates/fno-agent/target/debug/fno-agent harness-matrix --write"
+    ));
+    assert!(!regen_needs_build("python3 scripts/sync-codex-agents.py"));
+    assert!(!regen_needs_build(
+        "bash scripts/ci/regen-config-schema-goldens.sh"
+    ));
+}
+
+#[test]
+fn a_compiled_binary_regen_names_the_build_it_needs() {
+    let root = repo_root();
+    let judge = generated_judge(&root);
+    // The config guide renders from the schema compiled into the front door,
+    // so an installed fno writes the previous revision's bytes over it.
+    for cmd in [
+        "python3 -c \"open('docs/configuration-guide.md','w').write('x')\"",
+        "python3 -c \"open('docs/config.example.toml','w').write('x')\"",
+    ] {
+        match judge(cmd) {
+            Sec::Block(reason) => {
+                assert!(reason.contains("compiled binary"), "{cmd}: {reason}");
+                assert!(reason.contains("previous revision"), "{cmd}: {reason}");
+            }
+            _ => panic!("must refuse: {cmd}"),
+        }
+    }
+    // A worker barred from cargo is told the CI job that writes the page.
+    for (cmd, workflow) in [
+        (
+            "python3 -c \"open('docs/architecture/help-routing.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('docs/loops.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('docs/harnesses/capability-matrix.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('docs/configuration-guide.md','w').write('x')\"",
+            "docs-regen",
+        ),
+        (
+            "python3 -c \"open('crates/fno-proto/schema/ts/x.ts','w').write('x')\"",
+            "wire-regen",
+        ),
+    ] {
+        match judge(cmd) {
+            Sec::Block(reason) => {
+                assert!(
+                    reason.contains(&format!("the {workflow} workflow")),
+                    "{cmd}: {reason}"
+                )
+            }
+            _ => panic!("must refuse: {cmd}"),
+        }
+    }
+    // A repo-script regen needs no build, so the note stays off it.
+    let script = "python3 -c \"open('docs/reference/otel-schema.md','w').write('x')\"";
+    match judge(script) {
+        Sec::Block(reason) => assert!(!reason.contains("compiled binary"), "{reason}"),
+        _ => panic!("must refuse: {script}"),
+    }
+    // The plain-copy twins keep their build-free helper and take no note.
+    let twin = "python3 -c \"open('crates/fno/src/glob.rs','w').write('x')\"";
+    match judge(twin) {
+        Sec::Block(reason) => {
+            assert!(reason.contains("Without a build"), "{reason}");
+            assert!(!reason.contains("compiled binary"), "{reason}");
+        }
+        _ => panic!("must refuse: {twin}"),
+    }
+}
+
+#[test]
 fn only_the_whole_regen_command_passes_the_generated_guard() {
     let regen = "cargo run --bin x -- table > docs/loops.md";
     assert!(runs_the_regen(&format!(" {regen}\n"), regen));
     assert!(!runs_the_regen(&format!("{regen}; rm -rf docs"), regen));
     assert!(!runs_the_regen("echo hand edit > docs/loops.md", regen));
+}
+
+#[test]
+fn script_regen_that_runs_fno_carries_the_build_note() {
+    let dir = synthetic_repo();
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/uses-fno.sh"),
+        "#!/usr/bin/env bash\n# fno is in a comment\ncapture a 0 fno config schema\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/plain.sh"),
+        "#!/usr/bin/env bash\nsed -e s/a/b/ in\n",
+    )
+    .unwrap();
+    let root = dir.to_string_lossy().into_owned();
+    assert!(script_regen_runs_fno(&root, "bash scripts/uses-fno.sh"));
+    assert!(!script_regen_runs_fno(&root, "bash scripts/plain.sh"));
+    assert!(!script_regen_runs_fno(&root, "bash scripts/missing.sh"));
+    assert!(!script_regen_runs_fno(&root, "make gen"));
+    let rows = vec![(
+        "docs/g.txt".to_string(),
+        "docs/g".to_string(),
+        "src".to_string(),
+        "bash scripts/uses-fno.sh".to_string(),
+    )];
+    let reason = manifest_row_reason(&root, "docs/g.txt", "echo x", Some(&rows))
+        .flatten()
+        .expect("a hand edit refuses");
+    assert!(reason.contains("`fno` on PATH"), "{reason}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -374,4 +511,71 @@ fn invoked_script_contents_join_the_scan_and_chained_regens_refuse() {
         real("bash scripts/generate-skill-bundles.sh"),
         Sec::Allow
     ));
+}
+
+fn bash_payload(command: &str) -> Payload {
+    Payload {
+        raw: command.to_string(),
+        tool: "Bash".to_string(),
+        file_path: String::new(),
+        command: command.to_string(),
+        cwd: String::new(),
+        session_id: String::new(),
+        fp_norm: String::new(),
+        cmd_norm: norm(&command.replace("\\\n", " ").replace('\n', " ; ")),
+    }
+}
+
+#[test]
+fn interpreter_writes_to_state_and_config_files_are_seen_and_reads_pass() {
+    let cwd = Path::new("/");
+    for cmd in [
+        "python3 -c \"open('/Users/x/.fno/graph.db','w').write('x')\"",
+        "node -e \"require('fs').writeFileSync('/Users/x/.fno/graph.json','x')\"",
+        "python3 - <<'EOF'\nopen('/Users/x/.fno/spaces/s/worktrees/w/target-state.md','w').write('x')\nEOF",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Block(_)),
+            "must refuse: {cmd}"
+        );
+    }
+    let cfg = "python3 -c \"open('/Users/x/.fno/config.toml','w').write('x')\"";
+    assert!(matches!(
+        graph_section(&bash_payload(cfg), cwd),
+        Sec::Warn(_)
+    ));
+    for cmd in [
+        "python3 -c \"print(open('/Users/x/.fno/graph.db').read())\"",
+        "rg \"open('/Users/x/.fno/graph.db', 'w')\" scripts/x.py",
+        "echo /Users/x/.fno/graph.db",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Allow),
+            "must allow: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn a_copy_never_pairs_with_a_protected_path_in_another_clause() {
+    let cwd = Path::new("/");
+    for cmd in [
+        "cp plan.md plan.bak\nsqlite3 -readonly ~/.fno/graph.db .tables",
+        "cp plan.md plan.bak; cat ~/.fno/graph.db",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Allow),
+            "must allow: {cmd}"
+        );
+    }
+    for cmd in [
+        "cp plan.md ~/.fno/graph.db",
+        "cp -f a \\\n ~/.fno/graph.db",
+        "echo hi; cp plan.md ~/.fno/graph.db",
+    ] {
+        assert!(
+            matches!(graph_section(&bash_payload(cmd), cwd), Sec::Block(_)),
+            "must refuse: {cmd}"
+        );
+    }
 }

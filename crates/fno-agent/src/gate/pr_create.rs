@@ -3,7 +3,8 @@
 //! hour: the graph was down, so no claim or fold check could see the others.
 //! This command reads open PRs from the GitHub REST API (no graph read: the
 //! outage is exactly when the guard must work) and refuses when an open PR
-//! touches the same changed files with an overlapping subject. The refusal
+//! touches the same changed files with an overlapping subject, or the same
+//! Rust test-module file whatever its subject. The refusal
 //! names the PR, its branch and its author; an explicit `--not-duplicate <n>`
 //! passes it. On pass it execs `gh pr create --title --body-file`.
 //! `--check-only` runs the scan and the gates without creating (exit 0 clean,
@@ -41,7 +42,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Open-PR pages read before the scan gives up expanding (a warning names the
 /// bound); 100 rows per page.
 const MAX_PAGES: usize = 3;
-const USAGE: &str = "usage: fno do pr create --title <t> --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only --title <t> [--base <branch>]";
+const USAGE: &str = "usage: fno do pr create [--title <t>] --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only [--title <t>] [--base <branch>]";
 
 #[derive(Debug)]
 struct Args {
@@ -113,7 +114,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
     if a.title.is_empty() {
-        return Err(format!("--title is required\n{USAGE}"));
+        a.title = git(&a.cwd, &["log", "-1", "--format=%s", &a.head]).unwrap_or_default();
+    }
+    if a.title.is_empty() {
+        return Err(format!(
+            "--title is required (no HEAD commit subject to default from)\n{USAGE}"
+        ));
     }
     if !a.check_only && a.body_file.is_empty() {
         return Err(format!("--body-file is required\n{USAGE}"));
@@ -243,8 +249,20 @@ fn open_prs(slug: &str, gh: Gh) -> Result<Vec<OpenPr>, String> {
     Ok(rows)
 }
 
+/// A Rust test-module file: a `tests.rs` or `*_tests.rs` sibling, or any file
+/// under a `tests/` directory. Two cut PRs rarely share a subject, yet each
+/// edits the same module, so a shared one collides whatever the titles say.
+fn is_rust_test_path(path: &str) -> bool {
+    path.ends_with(".rs")
+        && (path.ends_with("/tests.rs")
+            || path.ends_with("_tests.rs")
+            || path.starts_with("tests/")
+            || path.contains("/tests/"))
+}
+
 /// The first open PR that shares changed files with an overlapping subject,
-/// or None when the create may proceed.
+/// or shares a Rust test-module file whatever its subject. None lets the
+/// create go on.
 fn find_duplicate(
     title: &str,
     my_files: &[String],
@@ -254,11 +272,13 @@ fn find_duplicate(
     slug: &str,
     cwd: &Path,
 ) -> Result<Option<(OpenPr, Vec<String>)>, String> {
+    let owns_test_file = my_files.iter().any(|f| is_rust_test_path(f));
     for pr in open_prs(slug, gh)? {
         if pr.branch == branch || not_duplicates.contains(&pr.number) {
             continue;
         }
-        if !subjects_overlap(title, &pr.title) {
+        let same_subject = subjects_overlap(title, &pr.title);
+        if !same_subject && !owns_test_file {
             continue;
         }
         let probe = GhProbeAdapter { gh };
@@ -266,7 +286,7 @@ fn find_duplicate(
             crate::pr_status::lists::pr_file_paths(&probe, cwd, slug, pr.number as u64)?;
         let shared: Vec<String> = my_files
             .iter()
-            .filter(|f| their_files.contains(f))
+            .filter(|f| their_files.contains(f) && (same_subject || is_rust_test_path(f)))
             .cloned()
             .collect();
         if !shared.is_empty() {
@@ -371,7 +391,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
                 String::new()
             };
             format!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
                 pr.number, pr.number, pr.title, pr.branch
             )
         }
@@ -476,10 +496,6 @@ fn open_unknowns(plan: &str) -> Vec<String> {
     open
 }
 
-/// The unknowns gate: target settles every unknown the blueprint listed
-/// before the PR opens. Returns `Some(6)` naming each open line. No manifest,
-/// no bound plan, or an unreadable plan file passes: the gate refuses on
-/// evidence only.
 /// The Serves gate: a node that names its goal owes the PR body an answer.
 /// The body carries a `Serves:` section with one met-or-not-met line per
 /// part of the node's why; a line marked not met names the follow-up node
@@ -494,20 +510,12 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
         .filter(|w| !w.is_empty())?;
     let scope = crate::backlog::question_intake::str_field(&row, "audience").unwrap_or("");
     let body = std::fs::read_to_string(&a.body_file).ok()?;
-    if !body.contains("Serves:") {
+    let Some(serves) = serves_section(&body) else {
         eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a Serves: section; a part marked not met names the follow-up node (fno backlog carveout add)"
+            "pr-create: REFUSED: the node carries a why, so the body owes a Serves section answering each part of it met or not met\n  why: {why}\n  pass: add a `Serves:` line or a `## Serves` heading; a part marked not met names the follow-up node (fno backlog carveout add)"
         );
         return Some(6);
-    }
-    let serves = body
-        .split("Serves:")
-        .nth(1)
-        .unwrap_or_default()
-        .lines()
-        .take(6)
-        .collect::<Vec<_>>()
-        .join("\n");
+    };
     if serves.contains("not met") && !serves_has_follow_up(&serves) {
         eprintln!(
             "pr-create: REFUSED: a Serves line is marked not met and names no follow-up node\n  file one first: fno backlog carveout add"
@@ -521,6 +529,22 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     }
     let _ = why;
     None
+}
+
+/// The text a body gives its Serves answer: up to six lines after a `Serves:`
+/// marker, or after a markdown heading whose text is `Serves`.
+fn serves_section(body: &str) -> Option<String> {
+    if let Some(rest) = body.split("Serves:").nth(1) {
+        return Some(rest.lines().take(6).collect::<Vec<_>>().join("\n"));
+    }
+    let mut lines = body.lines();
+    lines.find(|l| {
+        l.starts_with('#')
+            && l.trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case("Serves")
+    })?;
+    Some(lines.take(6).collect::<Vec<_>>().join("\n"))
 }
 
 /// A not-met line counts only when it names a filed follow-up: a node id,
@@ -638,6 +662,29 @@ fn deferral_gate_refusal(body: &str) -> Option<i32> {
     eprintln!("  the merge closes every node in Fixes, so the deferred part closes unbuilt.");
     eprintln!("  ship the node whole and state any budget overrun in the body, or file the rest as its own node and Fix only what this PR finishes.");
     Some(9)
+}
+
+/// The first label in `labels` that rule 13 refuses, or None. The tree-wide
+/// CI gate reads only tracked files, so a title or a commit subject that says
+/// "verb" passes it; this is the same rule on the text GitHub keeps.
+fn wording_refusal(labels: &[(&str, String)]) -> Option<(String, String)> {
+    labels.iter().find_map(|(kind, text)| {
+        let v = crate::backlog::style_check::wording_violations(text);
+        v.first().map(|v| (kind.to_string(), v.detail.clone()))
+    })
+}
+
+fn wording_gate_refusal(title: &str, subjects: &str) -> Option<i32> {
+    let mut labels: Vec<(&str, String)> = vec![("the PR title", title.to_string())];
+    labels.extend(
+        subjects
+            .lines()
+            .map(|s| ("a commit subject", s.to_string())),
+    );
+    let (kind, detail) = wording_refusal(&labels)?;
+    eprintln!("pr-create: REFUSED: {kind} breaks rule 13: {detail}");
+    eprintln!("  reword it (commit subjects: git rebase to reword), then run pr create again.");
+    Some(10)
 }
 
 /// How long a merged sibling PR still refuses a new one for its epic.
@@ -863,6 +910,86 @@ fn open_blocker_notices(entries: &[Value], body: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// One notice per open node (top 3) that reads like this PR's title and
+/// changed paths but that neither the Fixes line nor a `Not fixed: <id>
+/// <why>` line names. A fix that lands under another node's PR leaves the
+/// sibling open; the test to apply is outcome, not wording: does this PR
+/// deliver what that node set out to do.
+fn related_open_notices(
+    entries: &[Value],
+    title: &str,
+    files: &[String],
+    body: &str,
+    own: Option<&str>,
+) -> Vec<String> {
+    // File stems of the first six paths: the whole list would dilute the
+    // token overlap on a large PR until nothing scored.
+    let stems: Vec<&str> = files
+        .iter()
+        .take(6)
+        .filter_map(|f| Path::new(f).file_stem().and_then(|s| s.to_str()))
+        .collect();
+    let incoming = json!({ "title": title, "details": stems.join(" ") });
+    let mut named = crate::org_board::pr_closure::parse(body);
+    // A `Not fixed:` line is prose after the id, so the closure grammar
+    // (which rejects a line with a non-id token) cannot read it: take the
+    // first token as the id.
+    for line in body.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Not fixed:") {
+            let first = rest.split_whitespace().next().unwrap_or("");
+            named.push(
+                first
+                    .trim_matches(|c: char| c == ',' || c == '.')
+                    .to_string(),
+            );
+        }
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct Row {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        title: String,
+    }
+    let rows: std::collections::HashMap<String, Row> = entries
+        .iter()
+        .filter_map(|e| serde_json::from_value::<Row>(e.clone()).ok())
+        .map(|r| (r.id.clone(), r))
+        .collect();
+    crate::backlog::relatedness::similar_nodes(&incoming, entries, usize::MAX, None)
+        .into_iter()
+        .filter(|(id, _, _)| {
+            let status = rows.get(id).map_or("", |r| r.status.as_str());
+            !named.contains(id)
+                && own != Some(id.as_str())
+                && !matches!(status, "" | "done" | "superseded" | "deferred")
+        })
+        .take(3)
+        .map(|(id, score, _)| {
+            let title = rows.get(&id).map_or("", |r| r.title.as_str());
+            format!(
+                "pr-create: notice: open node {id} ({score:.2}) reads like this PR: \"{title}\"\n  if this PR delivers what {id} set out to do, add {id} to Fixes with one line on how; otherwise write `Not fixed: {id} <why>`"
+            )
+        })
+        .collect()
+}
+
+fn related_gate(title: &str, files: &[String], body: &str, branch: &str) {
+    match crate::graph_store::read_rows_strict(&crate::backlog::settings::graph_path()) {
+        Ok(entries) => {
+            let own = crate::eval::correction_fold::node_from_branch(branch);
+            for notice in related_open_notices(&entries, title, files, body, own.as_deref()) {
+                eprintln!("{notice}");
+            }
+        }
+        Err(e) => {
+            eprintln!("pr-create: warning: related-node check skipped, the graph read failed: {e}")
+        }
+    }
 }
 
 fn blocker_gate(body: &str) {
@@ -1122,7 +1249,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 String::new()
             };
             eprintln!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)",
                 pr.number
             );
             eprintln!("  PR:     #{} {}", pr.number, pr.title);
@@ -1155,6 +1282,14 @@ fn run(a: &Args, gh: Gh) -> i32 {
             if let Some(code) = serves_gate_refusal(&a) {
                 return code;
             }
+            let subjects = git(
+                &a.cwd,
+                &["log", "--format=%s", &format!("{base}..{}", a.head)],
+            )
+            .unwrap_or_default();
+            if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
+                return code;
+            }
             let body = std::fs::read_to_string(&a.body_file).unwrap_or_default();
             if let Some(code) = deferral_gate_refusal(&body) {
                 return code;
@@ -1163,6 +1298,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 eprintln!("{notice}");
             }
             blocker_gate(&body);
+            related_gate(&a.title, &my_files, &body, &branch);
             contained_gate(&a.cwd, &body, &a.base, &branch, &a.head);
             if !a.body_file.is_empty() {
                 let touched = crate::docs_gate::surface_files(&my_files, &a.cwd);

@@ -32,9 +32,8 @@ fn a_save_stages_a_publishable_copy_under_the_checkout() {
     let t = std::env::temp_dir().join(format!("shot-save-stage-{}", std::process::id()));
     let vault = t.join("vault");
     let checkout = t.join("checkout");
-    for d in [&vault, &checkout] {
-        std::fs::create_dir_all(d).unwrap();
-    }
+    // The vault mux dir is deliberately absent: the save creates it.
+    std::fs::create_dir_all(&checkout).unwrap();
     let src = checkout.join("chat-after-dark.png");
     std::fs::write(&src, b"png-bytes").unwrap();
     let png = src.to_string_lossy().into_owned();

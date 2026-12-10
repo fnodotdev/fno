@@ -4,6 +4,7 @@
 //! root, forwards, prints the greppable verdict line, and passes the exit
 //! code through.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::path::PathBuf;
 
 fn script_for(command: &str) -> Option<&'static str> {
@@ -30,7 +31,7 @@ pub(crate) fn resolve_repo_root() -> PathBuf {
     if let Ok(out) = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.code() == Some(0) {
             let top = String::from_utf8_lossy(&out.stdout).trim().to_string();

@@ -77,7 +77,9 @@ demo_world_init() { # demo_world_init <lesson-tag>
   git init -q -b main
   printf '# demo checkout\n\nA throwaway repo the recordings run against.\n' >README.md
   git add README.md
-  git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
+  git config user.name demo
+  git config user.email demo@example.invalid
+  git -c commit.gpgsign=false \
     commit -q -m "demo checkout"
   # A remote that stays on disk: a bare repo inside the world. A URL here
   # must never name a network host - a git-level read (a worktree archive's

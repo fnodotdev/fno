@@ -485,6 +485,7 @@ pub fn trusted(
             to_host: r.host.clone(),
             payload: r.body.clone(),
             subject: r.subject.clone(),
+            in_reply_to: String::new(),
             created_at: r.created_at,
             status: "delivered".into(),
             pubkey: r.pubkey.clone(),

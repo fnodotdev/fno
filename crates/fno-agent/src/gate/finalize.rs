@@ -52,6 +52,7 @@
 //! the Python->Rust byte-parity trap), so the shim keeps its Rust-only
 //! dependency surface (Domain Pitfall).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::finalize_run_summary;
 use crate::loopcheck::{emit_to_both, now_rfc3339_utc, TerminationReason};
 use crate::run_outcome::classify_legacy;
@@ -616,7 +617,6 @@ pub fn run_finalize(args: &[String]) -> i32 {
                 cwd: cwd.clone(),
                 project_events: project_events.clone(),
                 global_events: global_events.clone(),
-                ledger: crate::paths_cli::ledger_json(&cwd),
             },
             &crate::verify_advise::spawn_verifier,
         );
@@ -1766,7 +1766,7 @@ pub(crate) fn pr_info(cwd: &Path, number: Option<u64>) -> Option<Value> {
     if let Some(number) = number {
         command.arg(number.to_string());
     }
-    let out = command.current_dir(cwd).output().ok()?;
+    let out = command.current_dir(cwd).output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -2026,7 +2026,7 @@ fn coverage_satisfied_in_latest_event(cwd: &Path) -> bool {
     let head = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -2380,7 +2380,7 @@ pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -2485,7 +2485,7 @@ fn git_with_temp_index(cwd: &Path, index: &Path, args: &[&str]) -> Option<String
         .args(args)
         .current_dir(cwd)
         .env("GIT_INDEX_FILE", index)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -2686,7 +2686,7 @@ fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
     let out = match Command::new(crate::scrape::fno_bin())
         .current_dir(cwd)
         .args(["inbox", "outstanding", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o,
         _ => return false, // unreadable -> fail toward filing, never toward silence
@@ -2703,18 +2703,27 @@ fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
 }
 
 fn file_outstanding_question(cwd: &Path, question: &str, node: Option<&str>) -> bool {
+    // The door files only a complete card: the pin carries why it blocks and
+    // what nobody checked, or the rescue is refused and the question is lost.
+    let page = format!(
+        "{question}\n\n## Blocked because\nthe asking session went quiet before an answer \
+         reached it\n\n## Not thought through\nwhether the question still holds once its \
+         session resumes\n"
+    );
     let mut cmd = Command::new(crate::scrape::fno_bin());
     cmd.current_dir(cwd).args([
         "inbox",
         "outstanding",
         "ask",
-        question,
+        &page,
         // A rescued question records as a pin: the asker is gone, so the
         // page carries the action, not a question (the ask port refuses a
         // question with no context). Wording never says the session ended:
         // a session has no terminal state.
         "--ask",
         "the asker went quiet on this question; resume its session or re-dispatch its node, then clear this with done",
+        "--why",
+        "a quiet session's open question must survive its session",
     ]);
     if let Some(n) = node {
         cmd.args(["--node", n]);

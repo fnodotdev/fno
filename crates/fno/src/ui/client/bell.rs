@@ -394,15 +394,19 @@ pub(crate) fn button_label(view: &View) -> String {
     label
 }
 
-/// The bell's seat: the far right of the mux top bar (terminal row 0), one
-/// column in from the edge, so its last cell sits beside the pane border's
-/// top-right corner instead of on it. Shows whether or not the sideline is
-/// open. Full-terminal columns; a transient notice paints under it, never
-/// over.
+/// Columns kept clear right of the bell: a host terminal (an iPad app's `...`
+/// button, rounded corner chrome) can cover the last few cells of row 0 and
+/// clip the count.
+const BELL_RIGHT_INSET: usize = 5;
+
+/// The bell's seat: the far right of the mux top bar (terminal row 0), inset
+/// [`BELL_RIGHT_INSET`] columns from the edge so host corner chrome never
+/// covers it. Shows whether or not the sideline is open. Full-terminal
+/// columns; a transient notice paints under it, never over.
 pub(crate) fn button_range(view: &View) -> std::ops::Range<usize> {
     let width = unicode_width::UnicodeWidthStr::width(button_label(view).as_str());
     let cols = view.term.1 as usize;
-    cols.saturating_sub(width + 1)..cols.saturating_sub(1)
+    cols.saturating_sub(width + BELL_RIGHT_INSET)..cols.saturating_sub(BELL_RIGHT_INSET)
 }
 
 pub(super) fn button_at(view: &View, row: u16, col: u16) -> bool {
@@ -441,7 +445,17 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &Tx) {
     let generation = panel.generation;
     let tx = tx.clone();
     tokio::spawn(async move {
-        let mut result = crate::messages_model::gather().await;
+        // The Messages board's read, when it landed within the bell's own
+        // 30s window, answers: the bell wants only the announcements.
+        let mut result =
+            match crate::messages_model::cached_within(std::time::Duration::from_secs(30)) {
+                Some(shared) => Ok(serde_json::json!({
+                    "announcements": shared.pointer("/announcements").cloned().unwrap_or_default(),
+                })),
+                None => crate::messages_model::gather().await.inspect(|v| {
+                    crate::messages_model::remember(&std::sync::Arc::new(v.clone()));
+                }),
+            };
         if let Ok(Value::Object(map)) = &mut result {
             let facts = tokio::task::spawn_blocking(crate::decisions_overlay::bell_facts)
                 .await
@@ -1241,13 +1255,24 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 } else {
                     (crate::theme::dim_fg(&view.theme), false)
                 };
+                let room = (cols - GUTTER).saturating_sub(span.start);
+                if room == 0 {
+                    continue;
+                }
                 paint(
                     cells,
                     cols,
                     r,
                     span.start,
-                    span.len(),
-                    &format!("{} {}", tab.label(), counts[i]),
+                    room.min(span.len()),
+                    &crate::chrome::fit_ellipsis(
+                        &format!(
+                            "{} {}",
+                            tab.label(),
+                            counts.get(i).map_or("", String::as_str)
+                        ),
+                        room,
+                    ),
                     fg,
                     bold,
                 );
@@ -1257,7 +1282,7 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
             // here: the hint's place, until the next key clears it (the
             // question page's rule).
             let footer = match view.notice.as_ref() {
-                Some((text, _)) => crate::chrome::fit_ellipsis(text, width.saturating_sub(4)),
+                Some((text, _)) => text.clone(),
                 None if view.bell.tab == Tab::Questions && !view.bell.marks.is_empty() => format!(
                     "{} marked · c clear marked · space mark · Esc close",
                     view.bell.marks.len()
@@ -1269,8 +1294,8 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 cols,
                 r,
                 x0 + 2,
-                width.saturating_sub(2),
-                &footer,
+                width.saturating_sub(2 + GUTTER),
+                &fit(&footer, width),
                 Color::Default,
                 false,
             );
@@ -1309,8 +1334,8 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 cols,
                 r,
                 x0 + 2,
-                width.saturating_sub(2),
-                &label,
+                width.saturating_sub(2 + GUTTER),
+                &fit(&label, width),
                 color,
                 bold,
             );
@@ -1408,8 +1433,8 @@ pub(crate) fn paint_column(
             cols,
             r,
             x0 + 2,
-            w.saturating_sub(2),
-            &label,
+            w.saturating_sub(2 + GUTTER),
+            &fit(&label, w),
             color,
             bold,
         );
@@ -1425,6 +1450,16 @@ pub(crate) fn paint_column(
         }
     }
 }
+/// Columns kept clear on the panel's right edge: text ends in an ellipsis
+/// before it touches the border.
+const GUTTER: usize = 2;
+
+/// `text` fitted to the panel's text columns (`width` less the left
+/// inset and the right gutter), ending in an ellipsis when it overflows.
+fn fit(text: &str, width: usize) -> String {
+    crate::chrome::fit_ellipsis(text, width.saturating_sub(2 + GUTTER))
+}
+
 fn paint(
     cells: &mut [Cell],
     cols: usize,
@@ -1522,6 +1557,32 @@ mod tests {
             "expires": expires,
             "system": system,
         })
+    }
+
+    #[test]
+    fn long_rows_and_the_strip_end_in_an_ellipsis_before_the_right_gutter() {
+        let mut v = view_with_announcements(vec![ann(
+            "2026-01-01T00:00:00Z",
+            &"overflowing announcement text ".repeat(8),
+            false,
+            "",
+        )]);
+        v.bell.open = true;
+        v.bell.tab = Tab::Announcements;
+        let (rows_n, cols) = (24usize, 100usize);
+        let mut cells = vec![Cell::default(); rows_n * cols];
+        draw(&v, &mut cells, rows_n, cols);
+        let at = |r: usize, c: usize| cells.get(r * cols + c).map_or('?', |cell| cell.c);
+        for r in 0..rows_n - 1 {
+            for c in cols - GUTTER..cols {
+                assert_eq!(at(r, c), ' ', "row {r} col {c} touches the edge");
+            }
+        }
+        let row: String = (0..cols).map(|c| at(1, c)).collect();
+        assert!(
+            row.trim_end().ends_with('\u{2026}'),
+            "row ends in an ellipsis: {row:?}"
+        );
     }
 
     fn announcement_texts(view: &View) -> Vec<String> {

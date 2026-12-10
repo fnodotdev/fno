@@ -30,6 +30,11 @@ pub mod client {
     pub mod org_seats {
         pub use crate::client::org_seats::{read_fleet, Fleet, Lead, Machine};
     }
+    pub mod remote_hosts {
+        pub use crate::client::remote_hosts::door::{
+            fold_host, host_identity, parse_host, probe, state_word, HostState,
+        };
+    }
     pub mod node_detail {
         pub mod backlog_md {
             pub use crate::client::node_detail::backlog_md::md_lines;
@@ -43,6 +48,12 @@ pub mod proto {
 
 pub mod mail_door {
     pub use crate::serve::mail_door::{send, MailVerdict, FROM};
+}
+
+pub mod fno_link {
+    pub use crate::ui::fno_link::{
+        format_board, format_scheme, parse, parse_board, FnoLink, Launch, NodeLink, Refusal,
+    };
 }
 
 pub mod splash {

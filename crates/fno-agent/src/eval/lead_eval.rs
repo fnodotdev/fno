@@ -1,5 +1,6 @@
 //! Windowed mechanical eval of a Claude lead's lead transcript.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use crate::paths::AgentsHome;
 use crate::provenance::BusIndex;
@@ -1771,7 +1772,7 @@ fn run_arm(
             root.to_string_lossy().as_ref(),
         ])
         .stdin(std::process::Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
         match result {
             Ok(output) if output.status.success() => wrote += 1,
             Ok(output) => {

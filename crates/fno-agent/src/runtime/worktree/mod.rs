@@ -41,6 +41,7 @@ pub fn client_dispatch(args: &[String]) -> Option<i32> {
     Some(code)
 }
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 
 /// Python's non-strict `Path.resolve()`: canonicalize the longest existing
@@ -98,7 +99,7 @@ pub(crate) fn git_out(dir: &Path, args: &[&str]) -> Option<std::process::Output>
     std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
 }
 

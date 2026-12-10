@@ -18,6 +18,7 @@ pub mod diff_budget;
 pub mod edit_integrity;
 pub mod front;
 pub mod gate;
+pub mod git_identity_guard;
 pub mod git_protection;
 pub mod join_partition_guard;
 pub mod lead_guard;

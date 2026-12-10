@@ -8,7 +8,7 @@ This is a different thing from the environment preflight (`fno do target` Step 3
 
 ### `fno doctor test smoke` - the step registry
 
-One ordered list of the cli-ci smoke job's test and lint steps is code-owned in `crates/fno-agent/src/gate/test_smoke_registry.rs` (`STRUCTURAL_STEPS`) plus auto-discovered owned shell harnesses. The workflow calls `fno-agent test-run doctor smoke` from eight full-gate matrix legs: four `smoke-pytest` legs and four `smoke-rest` legs. A third job named `smoke` aggregates both matrices into the required check. `fno doctor test smoke` is the same runner locally, so there is no second list to drift. Environment provisioning (checkout, Python/uv setup, the Rust toolchain install, the cargo cache, the system PyYAML install) stays in the workflow yaml. Those are CI-runner concerns, and that divergence is deliberate. Everything a test needs at run time (the `fno-agent` debug build) lives in the runner.
+One ordered list of the cli-ci smoke job's test and lint steps is code-owned in `crates/fno-agent/src/gate/test_smoke_registry.rs` (`STRUCTURAL_STEPS`) plus auto-discovered owned shell harnesses. The workflow calls `fno agent audit test-run doctor smoke` from eight full-gate matrix legs: four `smoke-pytest` legs and four `smoke-rest` legs. A third job named `smoke` aggregates both matrices into the required check. `fno doctor test smoke` is the same runner locally, so there is no second list to drift. Environment provisioning (checkout, Python/uv setup, the Rust toolchain install, the cargo cache, the system PyYAML install) stays in the workflow yaml. Those are CI-runner concerns, and that divergence is deliberate. Everything a test needs at run time (the `fno-agent` debug build) lives in the runner.
 
 Coverage boundary: the `smoke-pytest` and `smoke-rest` matrices are the full-gate shards on main and pull requests. `changed-smoke` has `if: github.event_name == 'pull_request'`, so it is skipped on main and its changed-subset selector never supplies main-branch coverage.
 
@@ -76,7 +76,7 @@ The `smoke` aggregator is the required check. It asserts that every matrix lane 
 
 ### `scripts/ci/preflight.sh` - the hermetic runner
 
-One command runs before pushing on an opted-in project (`preflight.required = true`) or for a worker that chose the rehearsal. It validates the invoking checkout's **committed HEAD** inside a persistent, hermetic preflight worktree. It then runs the changed packet, `fno-agent test-run doctor smoke --keep-going`, and the rust-ci legs. Those legs are pinned `cargo +1.94.1 fmt --check`, then `cargo test --lib --bins` and `cargo test --test '*' -- --test-threads=1` for both crates, and advisory `cargo audit`.
+One command runs before pushing on an opted-in project (`preflight.required = true`) or for a worker that chose the rehearsal. It validates the invoking checkout's **committed HEAD** inside a persistent, hermetic preflight worktree. It then runs the changed packet, `fno agent audit test-run doctor smoke --keep-going`, and the rust-ci legs. Those legs are pinned `cargo +1.94.1 fmt --check`, then `cargo test --lib --bins` and `cargo test --test '*' -- --test-threads=1` for both crates, and advisory `cargo audit`.
 
 The changed packet goes first and stops the whole run on its own failure, so a
 broken nearest-neighbour test costs seconds rather than a full suite. It is
@@ -145,6 +145,7 @@ Preflight runs before a push only at the policy's request. The single decision p
 On a stock config the pre-push obligation is the focused checks below, each taking seconds. There is deliberately no wrapper script for them. A new mandatory local runner rebuilds the gate this contract removes, one rung smaller.
 
 - `cargo fmt --check` for rust changes. `fno do pr push` runs it for you on each of `crates/fno-agent` and `crates/fno` that the push touches, with the CI-pinned rustfmt. A red check exits 1 with nothing pushed, and the receipt reads `preflight=fmt`.
+- The two shipped-text guards for a docs change. When the push diff touches `docs/`, `fno do pr push` runs `scripts/ci/check-skill-decision-ids.sh` and `scripts/ci/check-no-internal-refs.sh`. A red guard exits 1 with nothing pushed and names the file and the line it found. The receipt reads `preflight=docs`.
 - `bash scripts/ci/check-file-budget.sh` for source changes. It is the CI gate itself, so its number cannot disagree with CI. It prints a line for each over-budget file you touched and refuses a new `.py` file outside the allowed homes. Run it after the commit that grows code, not at ship. A cut is cheap before review and expensive after a red check. It counts commits only, and it names any uncommitted change it did not count.
 - The generated-copy drift check, `python3 scripts/regen-generated-copies.py --check`. It rebuilds the copy walk in memory, one row at a time, and writes nothing. A drifted row names its source and regen command. The repo's pre-push hook runs it, so a drift refuses the push before CI sees it.
 - No local build or test joins the set (decision D3323). CI builds and tests the PR head. A worker builds locally only to reproduce a bug or take mux shots.

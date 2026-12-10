@@ -218,6 +218,9 @@ pub struct SendTail {
     pub from_name: Option<String>,
     pub from_self: bool,
     pub raw: bool,
+    /// `--reply-to <bus id>`: the mail this send answers. The store row
+    /// carries it; the ssh fallback gets it back in its words.
+    pub reply_to: Option<String>,
     pub rest: Vec<String>,
 }
 
@@ -235,6 +238,13 @@ pub fn parse_send_tail(args: &[String]) -> Result<SendTail, String> {
             }
             "--from-self" => tail.from_self = true,
             "--raw" => tail.raw = true,
+            "--reply-to" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => tail.reply_to = Some(v.clone()),
+                    None => return Err("--reply-to needs a value".to_string()),
+                }
+            }
             other => tail.rest.push(other.to_string()),
         }
         i += 1;
@@ -322,8 +332,18 @@ pub fn fno_binary() -> OsString {
 /// the receiver's own command answers, so lane selection, holds and receipts
 /// stay the local path's. `from` is the bus row's sender identity, stamped
 /// with `--from-name` so the envelope carries the real sender, not the
-/// delivering machine.
-pub fn local_send_argv(name: &str, payload: &str, raw: bool, from: &str) -> Vec<OsString> {
+/// delivering machine. `bus_id` is the row's id, kept as the local msg id so
+/// a reply names a parent both machines hold; `in_reply_to` is the bus id the
+/// row answers. Either is skipped when empty, and a `bus_id` that is not a
+/// minted bus id is skipped too, so an odd id never fails the local send.
+pub fn local_send_argv(
+    name: &str,
+    payload: &str,
+    raw: bool,
+    from: &str,
+    bus_id: &str,
+    in_reply_to: &str,
+) -> Vec<OsString> {
     let mut argv = vec![fno_binary()];
     argv.push(OsString::from("agents"));
     argv.push(OsString::from("mail"));
@@ -334,6 +354,14 @@ pub fn local_send_argv(name: &str, payload: &str, raw: bool, from: &str) -> Vec<
     }
     argv.push(OsString::from("--from-name"));
     argv.push(OsString::from(from));
+    if mail_bus::is_msg_id(bus_id) {
+        argv.push(OsString::from("--bus-id"));
+        argv.push(OsString::from(bus_id));
+    }
+    if !in_reply_to.is_empty() {
+        argv.push(OsString::from("--reply-to"));
+        argv.push(OsString::from(in_reply_to));
+    }
     argv.push(OsString::from(payload));
     argv
 }
@@ -425,9 +453,13 @@ fn cmd_send(args: &[String]) -> i32 {
                     return 2;
                 }
             };
+            let mut relay_rest = tail.rest.clone();
+            if let Some(parent) = &tail.reply_to {
+                relay_rest.extend(["--reply-to".to_string(), parent.clone()]);
+            }
             let relay_words = relay_words_with_sender(
                 &name,
-                &tail.rest,
+                &relay_rest,
                 &from_name,
                 &crate::identity::person_token(),
                 &local_host,
@@ -456,6 +488,7 @@ fn cmd_send(args: &[String]) -> i32 {
                         &host,
                         &payload,
                         subject.map(String::as_str),
+                        tail.reply_to.as_deref(),
                     );
                 }
             }
@@ -484,13 +517,14 @@ the message directly after the target; none was found"
                 }
             };
             if tail.rest.len() > 1 {
-                // A store row carries the payload, the raw bit, and the
-                // sender identity - nothing else. Refuse rather than drop:
+                // A store row carries the payload, the raw bit, the parent
+                // id of a reply, and the sender identity - nothing else.
+                // Refuse rather than drop:
                 // the other flags (--subject, --harness, --origin) belong to
                 // the local and fallback lanes.
                 eprintln!(
                     "fno agent mail send: a cross-host store send carries only \
---from-name/--from-self/--raw and the message; found extra words after it: {:?}",
+--from-name/--from-self/--raw/--reply-to and the message; found extra words after it: {:?}",
                     &tail.rest[1..]
                 );
                 return 2;
@@ -534,6 +568,7 @@ mail --stdin",
                 &payload,
                 tail.raw,
                 None,
+                tail.reply_to.as_deref(),
             )
         }
     }
@@ -560,16 +595,39 @@ fn send_via_store(
     payload: &str,
     raw: bool,
     subject: Option<&str>,
+    in_reply_to: Option<&str>,
 ) -> i32 {
+    let queue = |error: &str| {
+        queue_and_report(
+            msg_id,
+            from_id,
+            from_host,
+            name,
+            host,
+            payload,
+            raw,
+            in_reply_to,
+            error,
+        )
+    };
     if let Err(e) = mail_bus::ensure_schema(&remote) {
         if store_remote::is_unreachable(&e) {
-            return queue_and_report(msg_id, from_id, from_host, name, host, payload, raw, &e);
+            return queue(&e);
         }
         eprintln!("fno agent mail send: bus schema: {e}");
         return 1;
     }
     match mail_bus::insert(
-        &remote, msg_id, from_id, from_host, name, host, payload, raw, subject,
+        &remote,
+        msg_id,
+        from_id,
+        from_host,
+        name,
+        host,
+        payload,
+        raw,
+        subject,
+        in_reply_to,
     ) {
         Ok(outcome) => {
             let dup = if outcome.duplicated {
@@ -579,13 +637,21 @@ fn send_via_store(
             };
             println!("{msg_id} {dup} (store seq={}, host {host})", outcome.seq);
             if !outcome.duplicated {
-                mirror_sent_row(msg_id, sender_name(from_id), name, host, payload, subject);
+                mirror_sent_row(
+                    msg_id,
+                    sender_name(from_id),
+                    name,
+                    host,
+                    payload,
+                    subject,
+                    in_reply_to,
+                );
             }
             0
         }
         Err(e) => {
             if store_remote::is_unreachable(&e) {
-                return queue_and_report(msg_id, from_id, from_host, name, host, payload, raw, &e);
+                return queue(&e);
             }
             eprintln!("fno agent mail send: {e}");
             1
@@ -611,6 +677,7 @@ pub(crate) fn mirror_sent_row(
     host: &str,
     payload: &str,
     subject: Option<&str>,
+    in_reply_to: Option<&str>,
 ) {
     let mut row = serde_json::json!({
         "v": 1,
@@ -625,6 +692,10 @@ pub(crate) fn mirror_sent_row(
     });
     if let Some(s) = subject.filter(|s| !s.is_empty()) {
         row["subject"] = serde_json::json!(s);
+    }
+    if let (Some(parent), Some(obj)) = (in_reply_to.filter(|p| !p.is_empty()), row.as_object_mut())
+    {
+        obj.insert("in_reply_to".into(), serde_json::json!(parent));
     }
     let live = crate::mail_paths::live_bus_log();
     let chats_dir = crate::chats::chats_dir();
@@ -647,6 +718,7 @@ fn queue_and_report(
     host: &str,
     payload: &str,
     raw: bool,
+    in_reply_to: Option<&str>,
     error: &str,
 ) -> i32 {
     let line = serde_json::json!({
@@ -657,6 +729,7 @@ fn queue_and_report(
         "to_host": host,
         "payload": payload,
         "raw": raw,
+        "in_reply_to": in_reply_to.unwrap_or_default(),
     });
     let home = crate::paths::AgentsHome::from_env();
     let path = outbox_path(home.root());
@@ -668,7 +741,15 @@ fn queue_and_report(
         .and_then(|mut f| writeln!(f, "{line}"));
     match write {
         Ok(()) => {
-            mirror_sent_row(msg_id, sender_name(from_id), name, host, payload, None);
+            mirror_sent_row(
+                msg_id,
+                sender_name(from_id),
+                name,
+                host,
+                payload,
+                None,
+                in_reply_to,
+            );
             println!("{msg_id} queued (local, store unreachable)");
             0
         }
@@ -823,6 +904,8 @@ pub(crate) fn reply_cross_host(
                 format!("{name}@{host}"),
                 "--from-name".to_string(),
                 label,
+                "--reply-to".to_string(),
+                answered_id.to_string(),
                 body.to_string(),
             ]))
         }

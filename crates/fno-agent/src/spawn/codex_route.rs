@@ -14,8 +14,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::agents_config::config_table_merged;
-
 /// The env stamp a routed lane writes so a worker can name its own model
 /// provider. Twin of Python's `ROUTE_PROVIDER_ENV` (`model_routing.py`).
 pub const ROUTE_PROVIDER_ENV: &str = "FNO_ROUTE_PROVIDER";
@@ -35,6 +33,9 @@ pub struct CodexRoute {
     pub key_env: String,
     pub config_args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// The endpoint host is on this machine or its LAN, so the worker starts
+    /// without ChatGPT apps (their tool list overflows a local window).
+    pub local: bool,
 }
 
 impl CodexRoute {
@@ -148,7 +149,7 @@ pub fn resolve_codex_route(
             "provider name {provider:?} is not a safe codex provider id"
         )));
     }
-    let record = config_table_merged(cwd, &["model_routing", "providers", provider]);
+    let record = crate::provider_route::provider_record(cwd, provider);
     let reach = crate::provider_route::reach_endpoint(provider, "openai");
     // A record of any protocol is the consent to bill the vendor; a builtin
     // reach vendor needs none.
@@ -164,62 +165,60 @@ pub fn resolve_codex_route(
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
-    // A provider without a protocol belongs to the claude lane (the claude
-    // default) - unless the reach table states its openai endpoint, which
-    // also serves a record written for the claude lane.
-    let protocol = text(record.as_ref(), "protocol")
-        .unwrap_or_else(|| "anthropic".to_string())
-        .to_lowercase();
+    // A provider that serves no openai endpoint belongs to the claude lane
+    // - unless the reach table states its openai endpoint, which also
+    // serves a record written for the claude lane.
+    let declared = record.as_ref().and_then(|r| r.endpoint_for("openai"));
     let endpoint = reach.map(|(ep, _)| ep);
-    // The key belongs to the vendor, not the protocol: any record's key
-    // fields win.
-    let key_record = record.as_ref();
-    let record = record.as_ref().filter(|_| protocol == "openai");
-    if record.is_none() && endpoint.is_none() {
+    if declared.is_none() && endpoint.is_none() {
+        let protocol = record.as_ref().map_or("anthropic", |r| r.protocol.as_str());
         return Err(CodexRouteError::Unrouted(format!(
             "provider {provider:?} declares protocol {protocol:?}, which belongs to the claude lane"
         )));
     }
-    // The openai record wins per field; the reach endpoint fills the gaps.
-    let field = |rec_name: &str, reach_name: &str| {
-        text(record, rec_name).or_else(|| text(endpoint, reach_name))
-    };
-    let base_url = field("base_url", "base_url").unwrap_or_default();
+    // The declared endpoint wins per field; the reach endpoint fills the gaps.
+    let base_url = declared
+        .as_ref()
+        .map(|e| e.base_url.clone())
+        .or_else(|| text(endpoint, "base_url"))
+        .unwrap_or_default();
     if base_url.is_empty() {
         return Err(CodexRouteError::Refused(format!(
             "provider {provider:?} has no base_url"
         )));
     }
-    let key_field = |rec_name: &str, reach_name: &str| {
-        text(key_record, rec_name).or_else(|| text(endpoint, reach_name))
-    };
-    let key_env =
-        key_field("api_key_env", "key_env").unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
-    let key_file = key_field("api_key_file", "key_file");
+    // The key belongs to the vendor, not the protocol: any record's key
+    // fields win.
+    let key_env = record
+        .as_ref()
+        .and_then(|r| r.api_key_env.clone())
+        .or_else(|| text(endpoint, "key_env"))
+        .unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
+    let key_file = record
+        .as_ref()
+        .and_then(|r| r.api_key_file.clone())
+        .or_else(|| text(endpoint, "key_file"));
     let key = crate::provider_key::resolve_key(&key_env, key_file.as_deref()).ok_or_else(|| {
         CodexRouteError::Refused(format!(
             "provider {provider:?} has no API key under {key_env:?} (env or api_key_file)"
         ))
     })?;
-    let wire_api = field("wire_api", "wire_api").unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
-    // Every embedded value becomes a TOML literal string (single-quoted, no
-    // escapes); a single quote or a control char would break the literal or
-    // survive into the argv. Controlled config values we won't try to escape.
-    for value in [
-        ("base_url", base_url.as_str()),
-        ("env_key", key_env.as_str()),
-        ("wire_api", wire_api.as_str()),
-        ("provider", provider),
-        ("model", model),
-    ] {
-        if value.1.contains('\'') || value.1.chars().any(|c| c.is_control()) {
-            return Err(CodexRouteError::Refused(format!(
-                "provider {provider:?} has a {:?} value that cannot be embedded in TOML",
-                value.0
-            )));
-        }
-    }
-    let config_args = vec![
+    let wire_api = declared
+        .and_then(|e| e.wire_api)
+        .or_else(|| text(endpoint, "wire_api"))
+        .unwrap_or_else(|| DEFAULT_WIRE_API.to_string());
+    let (wire_model, trailing) = declared_tokens(record.as_ref(), model);
+    check_literals(
+        provider,
+        [
+            ("base_url", base_url.as_str()),
+            ("env_key", key_env.as_str()),
+            ("wire_api", wire_api.as_str()),
+            ("provider", provider),
+            ("model", wire_model.as_str()),
+        ],
+    )?;
+    let mut config_args = vec![
         "-c".to_string(),
         format!(
             "model_providers.{provider}={{ name = '{provider}', base_url = '{base_url}', env_key = '{key_env}', wire_api = '{wire_api}' }}"
@@ -227,8 +226,11 @@ pub fn resolve_codex_route(
         "-c".to_string(),
         format!("model_provider='{provider}'"),
         "-c".to_string(),
-        format!("model='{model}'"),
+        format!("model='{wire_model}'"),
     ];
+    config_args.extend(trailing);
+    let local =
+        crate::provider_route::is_local_host(&crate::provider_route::base_url_host(&base_url));
     let env = vec![
         (key_env.clone(), key),
         (ROUTE_PROVIDER_ENV.to_string(), provider.to_string()),
@@ -239,7 +241,50 @@ pub fn resolve_codex_route(
         key_env,
         config_args,
         env,
+        local,
     })
+}
+
+/// Every value embedded in a TOML literal string (single-quoted, no
+/// escapes): a single quote or a control char would break the literal or
+/// survive into the argv. Controlled config values we won't try to escape.
+fn check_literals(provider: &str, values: [(&str, &str); 5]) -> Result<(), CodexRouteError> {
+    for (name, value) in values {
+        if value.contains('\'') || value.chars().any(|c| c.is_control()) {
+            return Err(CodexRouteError::Refused(format!(
+                "provider {provider:?} has a {name:?} value that cannot be embedded in TOML"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The server's own declaration for one model: the name the openai protocol
+/// knows it by, then the trailing `-c` tokens for its real window, its
+/// compaction point and the operator's extra codex args for the server.
+fn declared_tokens(
+    record: Option<&crate::provider_route::ProviderRecord>,
+    model: &str,
+) -> (String, Vec<String>) {
+    let declared = record.and_then(|r| r.decl.models.get(model));
+    let wire_model = declared
+        .and_then(|d| d.names.openai.as_deref())
+        .unwrap_or(model)
+        .to_string();
+    let mut tokens = Vec::new();
+    if let Some(context) = declared.and_then(|d| d.context) {
+        tokens.extend(["-c".to_string(), format!("model_context_window={context}")]);
+    }
+    if let Some(at) = declared.and_then(|d| d.compact_at) {
+        tokens.extend([
+            "-c".to_string(),
+            format!("model_auto_compact_token_limit={at}"),
+        ]);
+    }
+    if let Some(r) = record {
+        tokens.extend(r.decl.harness.codex.args.iter().cloned());
+    }
+    (wire_model, tokens)
 }
 
 /// Insert the route tokens right after `argv[0]` (the codex binary), so the

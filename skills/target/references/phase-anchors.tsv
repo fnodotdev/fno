@@ -1,0 +1,29 @@
+# phase<TAB>must|never<TAB>literal. A phase named every reads SKILL.md only; the rest read SKILL.md plus the references the Phase loads table names. rare reads the Rare branches table.
+start	must	HARD-GATE (location)
+start	must	run-checks.sh
+start	must	--skip-preflight
+start	must	validate-plan.sh
+start	must	ph_write
+start	must	EnterWorktree
+start	must	--no-merge
+start	never	Skip for single-file
+start	never	Quick-plan exception
+start	never	conductor/workspaces
+investigate	must	Investigate before code
+investigate	must	boundary-reconcile: STALE
+build	must	Atomic Commit Discipline
+validate	must	check-file-budget.sh
+validate	must	fno doctor lint style
+docs	must	fno do docs surface
+review	must	/fno:review <size> --comment
+ship	must	--expect-head HEAD
+ship	must	auto_merge_approved
+ship	must	merge_slot
+ship	must	Drain reviews before promising
+every	must	Never name `timeout`
+every	must	fno do pr wait <N> --until settled
+every	must	fno do pr wait <N> --until review
+every	must	<watching reason=
+every	must	<promise>MISSION COMPLETE
+every	must	WRITE-ONCE
+every	must	Workers ask the lead

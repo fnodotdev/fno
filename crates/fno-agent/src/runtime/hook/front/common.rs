@@ -179,9 +179,14 @@ pub(crate) fn fno_bin() -> Option<PathBuf> {
     candidates.into_iter().find(|p| is_executable(p))
 }
 
-/// This binary: the legs that once started `fno-agent <command>` start it.
+/// The fno-agent a leg starts for a read with no library core:
+/// `FNO_AGENT_BIN` first, the binary hook-front.sh also tries first, then
+/// this binary.
 pub(crate) fn fno_agent_bin() -> Option<PathBuf> {
-    std::env::current_exe().ok()
+    std::env::var_os("FNO_AGENT_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
 }
 
 pub(crate) fn is_executable(path: &Path) -> bool {

@@ -18,6 +18,7 @@
 //! `setup_services.rs` (fno cannot depend on this crate); the parity unit
 //! tests in both crates pin the same vectors and fail if either drifts.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -236,7 +237,7 @@ pub fn live_children_warning(target: &str) -> Option<String> {
     let pid = job_pid(&String::from_utf8_lossy(&print))?;
     let out = std::process::Command::new("pgrep")
         .args(["-lP", &pid.to_string()])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let kids = String::from_utf8_lossy(&out.stdout)
         .trim()

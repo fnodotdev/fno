@@ -2,8 +2,8 @@
 //! ab-f8e5f214): the terminal-only side-effect writer.
 //!
 //! These drive the REAL built binary against a hermetic temp env. The
-//! cost/ledger legs are native now, so the ledger row is read from a temp
-//! `paths.ledger_json` instead of stubbed `fno/cost/*` modules, and
+//! cost/ledger legs are native now, so the run row is read from the event
+//! store instead of stubbed `fno/cost/*` modules, and
 //! `gh`/`fno`/`git` are shimmed on PATH where an assertion needs them:
 //!
 //! - ALWAYS branch: ledger session-record fires on every terminal reason.
@@ -12,6 +12,8 @@
 //! - legacy failures remain non-fatal; generic failures return nonzero to retry.
 //! - archived/missing manifest: legacy no-op, generic retry.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -36,27 +38,17 @@ struct Env {
     outstanding_store: PathBuf,
     pr_info: PathBuf,
     spaces: PathBuf,
-    ledger: PathBuf,
 }
 
 /// Build a hermetic env: stubs on PATH, a temp manifest, and the native
-/// ledger write pointed at a temp `paths.ledger_json` via the project config.
+/// project journal redirected into the temp spaces dir.
 fn setup(session_id: &str) -> Env {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().to_path_buf();
     let cwd = root.join("proj");
     // An empty PYTHONPATH root keeps any Python child off the real package.
-    // The native ledger write resolves through paths_cli's config chain, so
-    // the fixture pins `paths.ledger_json` to a temp file: the real
-    // ~/.fno/ledger.json is never touched by a test fire.
     let pypath = root.join("pypath");
-    let ledger = root.join("ledger.json");
     fs::create_dir_all(cwd.join(".fno")).unwrap();
-    fs::write(
-        cwd.join(".fno/config.toml"),
-        format!("[paths]\nledger_json = \"{}\"\n", ledger.display()),
-    )
-    .unwrap();
     let handoffs = root.join("handoffs");
     let postmortems = root.join("postmortems");
     fs::create_dir_all(&pypath).unwrap();
@@ -184,7 +176,6 @@ fn setup(session_id: &str) -> Env {
         outstanding_store: root.join("outstanding-store.json"),
         pr_info,
         spaces: root.join("spaces"),
-        ledger,
     }
 }
 
@@ -289,14 +280,18 @@ fn run_finalize_with_transcript(
 fn calls(env: &Env) -> String {
     fs::read_to_string(&env.calls_log).unwrap_or_default()
 }
-/// The ledger rows the native write committed, read from the temp
-/// `paths.ledger_json` the fixture pins.
+/// The run rows the finalize wrote, folded from the project journal's event
+/// store under the temp spaces dir.
 fn ledger_rows(env: &Env) -> Vec<serde_json::Value> {
-    let text = fs::read_to_string(&env.ledger).unwrap_or_default();
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|d| d.get("entries").and_then(|e| e.as_array().cloned()))
-        .unwrap_or_default()
+    let mut rows = Vec::new();
+    for space in fs::read_dir(&env.spaces).into_iter().flatten().flatten() {
+        let journal = space.path().join("events.jsonl");
+        rows.extend(
+            fno_agent::event_store::runs::query_runs(&journal, &Default::default())
+                .unwrap_or_default(),
+        );
+    }
+    rows
 }
 /// The committed rows as one text blob: events the binary writes land only in
 /// the store, so content assertions on them read here, never the journal.
@@ -717,8 +712,7 @@ fn write_covered_event(env: &Env) {
 
 /// Write a `config.auto_merge` block into the temp project. `run_finalize_shimmed`
 /// pins `$FNO_CONFIG` here, so this is the sole config the child reads. The
-/// fixture config already carries the `[paths]` ledger pin; APPEND so the
-/// native ledger write stays hermetic in these tests too.
+/// fixture config may not exist yet; APPEND to whatever is there.
 fn write_auto_merge_config(env: &Env, body: &str) {
     let mut cfg = fs::read_to_string(env.cwd.join(".fno/config.toml")).unwrap_or_default();
     cfg.push_str(body);

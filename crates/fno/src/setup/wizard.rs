@@ -1198,7 +1198,7 @@ const REVIEW_BOT_LOGIN: &str = "chatgpt-codex-connector";
 
 /// The skills the target loop can reach mid-run; mirrors the toolbag table
 /// in skills/target/references/toolbag.md.
-const LOOP_SKILL_OPTIONS: [&str; 19] = [
+const LOOP_SKILL_OPTIONS: [&str; 16] = [
     "fix",
     "tdd",
     "test-audit",
@@ -1210,10 +1210,7 @@ const LOOP_SKILL_OPTIONS: [&str; 19] = [
     "review",
     "ship",
     "ship-docs",
-    "speculate",
     "triage",
-    "audit",
-    "intel",
     "law",
     "harness-commands",
     "setup",
@@ -1221,14 +1218,10 @@ const LOOP_SKILL_OPTIONS: [&str; 19] = [
 ];
 
 /// The shipped skills a person can name as favorites; mirrors the `skills/`
-/// directory of the plugin this binary ships in. One shipped skill is left
-/// out: its name is the one string the tree's wording guard refuses outside
-/// its own allowlist.
-const FAVORITE_SKILL_OPTIONS: [&str; 29] = [
+/// directory of the plugin this binary ships in.
+const FAVORITE_SKILL_OPTIONS: [&str; 25] = [
     "agent",
-    "audit",
     "blueprint",
-    "cache-keepalive",
     "design-critic",
     "dnd",
     "execute",
@@ -1237,7 +1230,6 @@ const FAVORITE_SKILL_OPTIONS: [&str; 29] = [
     "groom",
     "growth-launch",
     "harness-commands",
-    "intel",
     "law",
     "lead",
     "mail",
@@ -1246,7 +1238,6 @@ const FAVORITE_SKILL_OPTIONS: [&str; 29] = [
     "setup",
     "ship",
     "ship-docs",
-    "speculate",
     "target",
     "tdd",
     "test-audit",

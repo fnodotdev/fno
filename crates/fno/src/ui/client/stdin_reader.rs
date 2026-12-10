@@ -29,6 +29,24 @@ pub(super) fn spawn(tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
             let mut stdin = std::io::stdin().lock();
             let mut buf = [0u8; 4096];
             loop {
+                if super::editor::EDITOR_OWNS_TTY.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                }
+                // Wait for input without consuming it, so an editor that
+                // starts meanwhile finds its keys still queued.
+                let mut fd = libc::pollfd {
+                    fd: 0,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd, count 1.
+                if unsafe { libc::poll(&mut fd, 1, 50) } <= 0 {
+                    continue;
+                }
+                if super::editor::EDITOR_OWNS_TTY.load(std::sync::atomic::Ordering::Acquire) {
+                    continue;
+                }
                 match stdin.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {

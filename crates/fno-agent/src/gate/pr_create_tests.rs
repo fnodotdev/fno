@@ -100,6 +100,49 @@ fn a_second_branch_editing_one_file_refuses_and_names_the_first() {
     assert_eq!(shared, vec!["crates/fno-agent/src/backlog/entities.rs"]);
 }
 
+fn two_cuts_of_one_test_module_collide_whatever_their_subjects() {
+    let gh = |path: &str| {
+        if path.contains("/pulls?state=open") {
+            Ok(json_array(vec![pr_json(
+                3560,
+                "test(spawn): cut the gate tests",
+                "cut-spawn-gate",
+                "bllshttng",
+            )]))
+        } else if path.contains("/pulls/3560/files") {
+            Ok(json_array(vec![
+                file_json("crates/fno-agent/src/spawn_gate/tests.rs"),
+                file_json("crates/fno-agent/src/spawn_gate.rs"),
+            ]))
+        } else {
+            Err(format!("unexpected gh read: {path}"))
+        }
+    };
+    let scan = |mine: &[&str]| {
+        let mine: Vec<String> = mine.iter().map(|f| f.to_string()).collect();
+        find_duplicate(
+            "test(authorized-merge): prune merge tests",
+            &mine,
+            "cut-merge",
+            &[],
+            &gh,
+            "o/r",
+            Path::new("."),
+        )
+        .unwrap()
+    };
+    let (pr, shared) = scan(&["crates/fno-agent/src/spawn_gate/tests.rs"]).expect("collides");
+    assert_eq!(pr.number, 3560);
+    assert_eq!(shared, vec!["crates/fno-agent/src/spawn_gate/tests.rs"]);
+    // Disjoint test files pass; a shared non-test file with another subject passes.
+    assert!(scan(&["crates/fno-agent/src/merge/tests.rs"]).is_none());
+    assert!(scan(&[
+        "crates/fno-agent/src/merge/tests.rs",
+        "crates/fno-agent/src/spawn_gate.rs"
+    ])
+    .is_none());
+}
+
 /// One declaration under the G3 net-zero cap; every row below
 /// still runs, byte-identical (the house fold pattern).
 #[test]
@@ -108,6 +151,7 @@ fn all_contracts_in_one_declaration() {
     a_post_gate_plan_owes_premises_and_an_older_one_does_not();
     a_body_that_closes_a_node_and_defers_part_of_it_refuses();
     a_second_branch_editing_one_file_refuses_and_names_the_first();
+    two_cuts_of_one_test_module_collide_whatever_their_subjects();
     a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2();
     the_scoped_scope_refusal_fires_before_the_pr_opens();
 }
@@ -220,6 +264,10 @@ fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
     .unwrap();
     assert_eq!(a.base, "release/9");
     assert_eq!(a.not_duplicates, vec![7, 8]);
+    // No --title: the HEAD commit subject stands in.
+    let cwd = dir.path().to_str().unwrap();
+    let defaulted = parse_args(&args(&["--body-file", "b", "--cwd", cwd])).unwrap();
+    assert_eq!(defaulted.title, "change");
     assert_eq!(crate::pr_body_check::base_ref("release/9"), "release/9");
     assert_eq!(crate::pr_body_check::base_ref("main"), "origin/main");
     // The owners gate shares this file's exit-code contract, so its
@@ -368,4 +416,52 @@ fn the_scoped_scope_refusal_fires_before_the_pr_opens() {
     std::fs::remove_file(dir.path().join("docs/test-audit/scopes.tsv")).unwrap();
     assert_eq!(scoped_delta_refusal(&a), None);
     assert_eq!(run(&a, &clean), 0);
+}
+
+#[test]
+fn a_title_or_commit_subject_with_the_retired_word_refuses() {
+    // verb-wording: allow (the fixture spells the refused word)
+    assert_eq!(
+        wording_gate_refusal("fix: the lead read verbs answer", "feat: add it\n"), // verb-wording: allow
+        Some(10)
+    );
+    assert_eq!(
+        wording_gate_refusal("fix: add it", "feat: first\nfix: a verb here\n"), // verb-wording: allow
+        Some(10)
+    );
+    assert_eq!(
+        wording_gate_refusal("fix: print it verbatim", "feat: verbose output\n"),
+        None
+    );
+}
+
+#[test]
+fn a_pr_reading_like_an_open_node_names_it_unless_fixes_or_not_fixed_does() {
+    let title = "reconcile closes stale nodes after merge fixes land";
+    let row = |id: &str, status: &str| json!({"id": id, "title": title, "slug": id, "details": "", "status": status});
+    let rows = vec![
+        row("x-0001", "ready"),
+        row("x-0002", "done"),
+        row("x-0003", "ready"),
+    ];
+    let files = vec!["crates/fno-agent/src/backlog/reconcile_cli.rs".to_string()];
+    let ids = |body: &str, own: Option<&str>| -> Vec<String> {
+        related_open_notices(&rows, title, &files, body, own)
+            .iter()
+            .map(|n| n.split_whitespace().nth(4).unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(ids("", None), vec!["x-0001", "x-0003"]);
+    assert_eq!(ids("Fixes x-0001\n", None), vec!["x-0003"]);
+    assert!(ids("Not fixed: x-0003 other outcome\n", Some("x-0001")).is_empty());
+}
+
+#[test]
+fn the_serves_section_reads_a_line_or_a_heading() {
+    let line = serves_section("Fixes x-1\n\nServes:\n- a: met").unwrap();
+    assert!(line.contains("- a: met"));
+    let heading = serves_section("Intro\n\n## Serves\n- a: met\n").unwrap();
+    assert!(heading.contains("- a: met"));
+    assert!(serves_section("## Servesome\n- a: met").is_none());
+    assert!(serves_section("no answer here").is_none());
 }

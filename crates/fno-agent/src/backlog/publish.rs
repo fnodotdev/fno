@@ -14,6 +14,7 @@
 //! binary that predates the projection, so an old install can never render
 //! the private graph onto a public path.
 
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -244,22 +245,17 @@ fn render_public(project: &str, requests: Option<&Value>) -> Result<Staged, Stri
         "targets": [{"path": page.display().to_string(), "scope": project}],
         "public": public_obj,
     });
-    let mut child = Command::new(crate::scrape::fno_bin())
-        .args(["backlog", "publish", "--local-snapshot"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("cannot run the fno binary: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| "board-render took no stdin".to_string())?
-        .write_all(request.to_string().as_bytes())
-        .map_err(|e| format!("the board-render request failed to write: {e}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("board-render did not finish: {e}"))?;
+    let mut render = Command::new(crate::scrape::fno_bin());
+    render.args(["backlog", "publish", "--local-snapshot"]);
+    let output = crate::bounded_cmd::output_with_timeout_stdin(
+        render,
+        crate::bounded_cmd::NET_SECS,
+        &request.to_string(),
+    )
+    .map_err(|e| format!("board-render did not run or finish: {e}"))?;
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
     let exit = output.status.code().unwrap_or(1);
     let cards = check_receipt(&String::from_utf8_lossy(&output.stdout), exit)?;
     Ok(Staged { dir: stage, cards })
@@ -475,6 +471,8 @@ fn git_in(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, Str
                 .ok_or_else(|| "git took no stdin".to_string())?
                 .write_all(text.as_bytes())
                 .map_err(|e| format!("git stdin: {e}"))?;
+            // unbounded wait is safe: local plumbing (mktree, hash-object) that
+            // exits once the text it was fed hits EOF
             let out = child
                 .wait_with_output()
                 .map_err(|e| format!("git did not finish: {e}"))?;
@@ -483,7 +481,7 @@ fn git_in(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, Str
         None => {
             cmd.stdin(Stdio::null());
             let out = cmd
-                .output()
+                .output_bounded(crate::bounded_cmd::NET_SECS)
                 .map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))?;
             finish_git(args, out)
         }

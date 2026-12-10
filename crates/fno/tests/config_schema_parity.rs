@@ -13,6 +13,8 @@
 //! The repo root in a `--check` receipt folds to `<ROOT>`. Every other byte
 //! compares as captured.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use base64::Engine as _;
 use std::os::unix::fs::PermissionsExt;
@@ -754,4 +756,28 @@ fn a_held_app_channel_routes_the_placement_away_and_an_open_one_does_not() {
     );
     std::env::remove_var("FNO_STATE_DIR");
     std::env::remove_var("FNO_GH_BUDGET_TEST_ARMED");
+}
+
+#[test]
+fn a_resolve_budget_caps_each_call_and_refuses_one_past_the_deadline() {
+    assert_eq!(
+        ResolveBudget::max_time(),
+        Some(MINT_TIMEOUT_SECS),
+        "no resolve in flight keeps the per-call bound"
+    );
+    {
+        let _budget = ResolveBudget::start(RESOLVE_BUDGET_SECS);
+        let t = ResolveBudget::max_time().unwrap();
+        assert!(
+            (1..=RESOLVE_BUDGET_SECS).contains(&t),
+            "capped to the budget: {t}"
+        );
+    }
+    assert_eq!(ResolveBudget::max_time(), Some(MINT_TIMEOUT_SECS));
+    let _spent = ResolveBudget::start(0);
+    assert_eq!(
+        ResolveBudget::max_time(),
+        None,
+        "past the deadline no call spawns"
+    );
 }

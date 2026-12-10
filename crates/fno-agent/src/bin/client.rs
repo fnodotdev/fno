@@ -55,15 +55,12 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "detect",
     "digest",
     "distress-scan",
-    "drive",
     "drive-authority",
     "evals-macro",
     "evidence-gate",
     "finalize",
     "fleet-incident",
-    "grid",
     "help",
-    "host",
     "judge",
     "kill-check",
     "lead-checkin",
@@ -92,7 +89,6 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "honesty-sweep",
     "prove-it-verdicts",
     "test-run",
-    "promote",
     "publish-review",
     "reap",
     "roster-reap",
@@ -152,6 +148,14 @@ fn main() {
         let path = fno_agent::state_layout::home_of(AgentsHome::from_env().root(), "logs")
             .join("debug.log");
         fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
+    }
+    if let Some(body) = args
+        .first()
+        .filter(|_| matches!(args.get(1).map(String::as_str), Some("--help" | "-h")))
+        .and_then(|command| fno_agent::usage::machine_door_help(command))
+    {
+        println!("{body}");
+        fno_agent::usage_events::exit_cli(0);
     }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
@@ -452,10 +456,12 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
     // payload reaches the spawned command instead of being captured here.
     // A leaf that rides `status` as its first argument parses its own
     // `--help`; the status usage line would answer for the wrong command.
-    let status_leaf = command == "status"
+    // `compaction outstanding` likewise answers its own `--help`, per leaf.
+    let status_leaf = (command == "status"
         && args
             .get(1)
-            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str()));
+            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
+        || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
     if !status_leaf && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
@@ -575,8 +581,7 @@ async fn run_daemon_command(
         }
     }
 
-    // Intercept `spawn` only: `host` and `promote` also map to agent.spawn
-    // and fall through to the daemon RPC unchanged.
+    // Intercept `spawn` only; every other method falls through to the daemon RPC.
     let mut lease = SpawnLease::default();
     if method == "agent.spawn" && command == "spawn" {
         fno_agent::spawn::watcher_probe::probe_client_spawn(&params);
@@ -1201,6 +1206,14 @@ fn hold_daemon_spawn_gate(
     }
     drop(lease.roster_scope.take());
     gate_result.map_err(|refusal| {
+        // The caller holds this refusal, so the first-turn watch owes it no
+        // "stuck at gate" notice for the same launch.
+        fno_agent::spawn_watch::settle_gate_refusal(
+            home,
+            fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+            agent_name,
+            &refusal,
+        );
         if let Some(receipt) = &refusal.receipt {
             println!("{receipt}");
         }
@@ -1901,6 +1914,12 @@ fn run_spawn_gate(
     }) {
         Ok(g) => Ok(g),
         Err(refusal) => {
+            fno_agent::spawn_watch::settle_gate_refusal(
+                home,
+                fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+                name,
+                &refusal,
+            );
             // One line by default; the receipt rides --json.
             if params.get("json_out").and_then(Value::as_bool) == Some(true) {
                 if let Some(receipt) = &refusal.receipt {
@@ -2138,7 +2157,10 @@ fn launch_claude_thread(
         timeout,
         route_env,
         None,
-        None,
+        fno_agent::claude_ask::route_default_permission_mode(
+            claude_flags.passthrough,
+            route.and_then(|r| r.permission_mode.as_deref()),
+        ),
         route.and_then(|r| r.effort.as_deref()),
         claude_flags,
         surface_cwd,
@@ -2259,6 +2281,7 @@ fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
         cwd,
         timeout,
         harness_args,
+        route,
         route_env,
         claude_flags,
         output_format,
@@ -2280,7 +2303,10 @@ fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
                 false,
                 timeout,
                 None,
-                None,
+                fno_agent::claude_ask::route_default_permission_mode(
+                    claude_flags.passthrough,
+                    route.and_then(|r| r.permission_mode.as_deref()),
+                ),
                 None,
                 output_format,
                 claude_flags,
@@ -2448,33 +2474,6 @@ fn unresolvable_ask_exit(params: &Value, name: &str) -> i32 {
     };
     eprintln!("{}", msg);
     2
-}
-
-/// One-line pointers for the commands retired at G4: the grid, the
-/// WebSocket drive surface, and the interactive daemon PTY hosting behind
-/// `host`/`promote` moved to the mux. Returns `None` for a live command. Callers
-/// print the pointer and exit non-zero so a script never reads a retired command
-/// as a silent success (AC5-EDGE).
-fn retired_command_pointer(command: &str) -> Option<&'static str> {
-    match command {
-        "grid" => Some(
-            "fno agent grid was retired at G4: agent panes now live in the mux. \
-             Open `fno mux`, or script panes with `fno mux pane ls|read|run|send|wait|kill`.",
-        ),
-        "drive" => Some(
-            "fno agent drive was retired at G4: drive an agent pane in the mux. \
-             Use `fno mux pane send <pane> --raw ...` for keystrokes (without --raw the payload is wrapped in an <fno_mail> envelope), or open `fno mux` and type into the pane.",
-        ),
-        "host" => Some(
-            "fno agent host was retired at G4: open `fno mux` (the spawn command \
-             launches in the mux itself; the lane template owns the placement).",
-        ),
-        "promote" => Some(
-            "fno agent promote is now fno agent hq promote <session> --scope <scope>; \
-             the old pane command was retired at G4 (a spawn lands in the mux by default).",
-        ),
-        _ => None,
-    }
 }
 
 /// Dispatch `fno-agent status`: probe an already-running daemon and print its

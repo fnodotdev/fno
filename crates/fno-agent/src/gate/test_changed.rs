@@ -7,6 +7,7 @@
 /// failure record and receipt in their own namespace, and typed exit codes
 /// that let a caller distinguish "passed" from "nothing mapped" from "no
 /// trustworthy diff".
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -30,7 +31,7 @@ fn git(root: &Path, args: &[&str]) -> (i32, String) {
         .arg("-C")
         .arg(root)
         .args(args)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Err(e) => (127, e.to_string()),
         Ok(o) => {

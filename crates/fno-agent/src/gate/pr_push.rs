@@ -1224,6 +1224,7 @@ pub(crate) fn default_stamps_dir() -> PathBuf {
 enum PreflightMode {
     Full,
     Fmt,
+    Docs,
     Skipped,
     Absent,
 }
@@ -1233,6 +1234,7 @@ impl PreflightMode {
         match self {
             PreflightMode::Full => "full",
             PreflightMode::Fmt => "fmt",
+            PreflightMode::Docs => "docs",
             PreflightMode::Skipped => "skipped",
             PreflightMode::Absent => "absent",
         }
@@ -1264,29 +1266,45 @@ fn fmt_crates(changed: &str) -> Vec<&'static str> {
 /// would otherwise cost a full CI round. A missing pinned toolchain skips
 /// with a note, never a false red.
 fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
-    let read = |args: &[&str]| {
-        run_labeled("pr-push-fmt", git_bin, args, cwd, READ_TIMEOUT)
-            .ok()
-            .filter(|(ok, _, _)| *ok)
-            .map(|(_, out, _)| out)
+    let read = |args: &[&str]| match run_labeled("pr-push-fmt", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok((true, out, _)) => Some(out),
+        Ok((false, _, err)) => {
+            eprintln!(
+                "pr-push: fmt check skipped: git {} failed: {}",
+                args.join(" "),
+                err.trim()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "pr-push: fmt check skipped: git {} unreadable: {e}",
+                args.join(" ")
+            );
+            None
+        }
     };
     let crates = fmt_crates(&read(&["diff", "--name-only", "origin/main...HEAD"])?);
     if crates.is_empty() {
         return None;
     }
     let root = PathBuf::from(read(&["rev-parse", "--show-toplevel"])?.trim());
-    let installed = run_labeled(
+    match run_labeled(
         "pr-push-fmt",
         "rustup",
         &["toolchain", "list"],
         cwd,
         READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.contains(PINNED_FMT))
-    .unwrap_or(false);
-    if !installed {
-        eprintln!("pr-push: pinned rustfmt {PINNED_FMT} not installed; fmt check skipped");
-        return None;
+    ) {
+        Ok((_, out, _)) if out.contains(PINNED_FMT) => {}
+        Ok(_) => {
+            eprintln!("pr-push: pinned rustfmt {PINNED_FMT} not installed; fmt check skipped");
+            return None;
+        }
+        Err(e) => {
+            eprintln!("pr-push: fmt check skipped: rustup toolchain list unreadable: {e}");
+            return None;
+        }
     }
     // `rustup run`, not `cargo +pin`: the PATH cargo is not always rustup's
     // proxy (a non-rustup cargo refuses `+pin`, and the gate reads that
@@ -1306,6 +1324,98 @@ fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> 
         }
     }
     Some((PreflightMode::Fmt, true, String::new()))
+}
+
+/// The shipped-text guards a CI leg runs and the push door used to leave to
+/// it. Both scan tracked text and both already print `file:line:content`, so
+/// their output is the refusal.
+const DOC_GATES: [&str; 2] = ["check-skill-decision-ids.sh", "check-no-internal-refs.sh"];
+/// The scans carry their own bound. `check-no-internal-refs.sh` measured 47s
+/// wall on this repo and 183s on a contended machine. A bound hit says the
+/// machine was slow, not that the scan was red, so it skips and CI runs the
+/// same script.
+const DOC_GATE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The doc gates a push owes when its diff touches `docs/`. A red here would
+/// otherwise cost a full CI round. `None` when the diff touches no doc, so a
+/// code-only push spends nothing here. A script that is not present skips with
+/// a note, never a false red.
+fn docs_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
+    docs_gate_bounded(git_bin, cwd, DOC_GATE_TIMEOUT)
+}
+
+fn docs_gate_bounded(
+    git_bin: &str,
+    cwd: &Path,
+    doc_gate_timeout: Duration,
+) -> Option<(PreflightMode, bool, String)> {
+    let read = |args: &[&str]| match run_labeled("pr-push-docs", git_bin, args, cwd, READ_TIMEOUT) {
+        Ok((true, out, _)) => Some(out),
+        Ok((false, _, err)) => {
+            eprintln!(
+                "pr-push: doc gates skipped: git {} failed: {}",
+                args.join(" "),
+                err.trim()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "pr-push: doc gates skipped: git {} unreadable: {e}",
+                args.join(" ")
+            );
+            None
+        }
+    };
+    let changed = read(&["diff", "--name-only", "origin/main...HEAD"])?;
+    if !changed.lines().any(|l| l.starts_with("docs/")) {
+        return None;
+    }
+    let root = PathBuf::from(read(&["rev-parse", "--show-toplevel"])?.trim());
+    let mut ok = true;
+    let mut report = String::new();
+    for gate in DOC_GATES {
+        let path = root.join("scripts").join("ci").join(gate);
+        if !path.is_file() {
+            eprintln!(
+                "pr-push: doc gate skipped: {} is not present",
+                path.display()
+            );
+            continue;
+        }
+        let script = path.to_string_lossy().into_owned();
+        match crate::loopcheck::bounded_read(
+            script.as_ref(),
+            &[],
+            &root,
+            "pr-push-docs",
+            doc_gate_timeout,
+        ) {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                ok = false;
+                report.push_str(&format!(
+                    "{gate}:\n{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr_tail)
+                ));
+            }
+            Err(e) => {
+                if let Some(bound) = e.timeout_bound() {
+                    eprintln!(
+                        "pr-push: doc gate skipped: {gate} timed out after {}s on a slow machine; CI runs it",
+                        bound.as_secs()
+                    );
+                } else {
+                    ok = false;
+                    let diag = crate::loopcheck::bounded_read_diagnostic("pr-push-docs", &e)
+                        .replacen("loop-check: ", "", 1);
+                    report.push_str(&format!("{gate}: spawn failed: {diag}\n"));
+                }
+            }
+        }
+    }
+    Some((PreflightMode::Docs, ok, report))
 }
 
 /// `<repo root>/scripts/ci/preflight.sh`, present and executable. The root
@@ -1429,6 +1539,66 @@ fn commit_citation_failures(log: &str) -> Vec<String> {
         }
     }
     failures
+}
+
+/// Test files each merge commit touched, from `git log --merges -m --first-parent --name-only --format=%x1e%h`: the diff of a merge against its first parent is what the fold brought in. A clean textual merge can still break a test contract, so these are the files CI must run green before the fold counts as done. The shared `is_test_path` misses the `*_tests.rs` files the crates use, so that suffix joins it here.
+fn fold_test_files(log: &str) -> Vec<(String, Vec<String>)> {
+    let is_test = |p: &str| {
+        crate::gate::test_delta::is_test_path(p)
+            || p.rsplit('/')
+                .next()
+                .is_some_and(|n| n.ends_with("_tests.rs"))
+    };
+    log.split('\u{1e}')
+        .filter_map(|record| {
+            let mut lines = record.lines().map(str::trim).filter(|l| !l.is_empty());
+            let sha = lines.next()?.to_string();
+            let files: Vec<String> = lines.filter(|p| is_test(p)).map(str::to_string).collect();
+            (!files.is_empty()).then_some((sha, files))
+        })
+        .collect()
+}
+
+/// The file a `#[path = "..."] mod tests;` include in `main_src` names, or `None` when main holds no such include.
+fn main_tests_include(main_src: &str) -> Option<String> {
+    let mut path: Option<String> = None;
+    for line in main_src.lines().map(str::trim) {
+        if line.starts_with("mod tests;") {
+            if let Some(p) = path {
+                return Some(p);
+            }
+        }
+        path = line
+            .strip_prefix("#[path")
+            .and_then(|r| r.split('"').nth(1))
+            .map(str::to_string);
+    }
+    None
+}
+
+/// True when `head_src` carries an inline `mod tests {` body.
+fn has_inline_tests(head_src: &str) -> bool {
+    head_src.lines().map(str::trim).any(|l| {
+        l.strip_prefix("mod tests")
+            .is_some_and(|rest| rest.trim_start().starts_with('{'))
+    })
+}
+
+/// Names of the `#[test]` fns in `src`: the first `fn` after each `#[test]` line.
+fn test_fn_names(src: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut armed = false;
+    for line in src.lines().map(str::trim) {
+        if line == "#[test]" {
+            armed = true;
+        } else if armed {
+            if let Some(rest) = line.strip_prefix("fn ") {
+                names.insert(rest.split('(').next().unwrap_or("").trim().to_string());
+                armed = false;
+            }
+        }
+    }
+    names
 }
 
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
@@ -1669,6 +1839,105 @@ pub fn run_push(argv: &[String]) -> i32 {
         return 3;
     }
 
+    // (5b2) Fold guard. A fold merge in the pushed range that brought in test
+    // files is named here: no local cargo test runs (D3323), so the fold is
+    // not done until CI runs those files green. A read failure says so and
+    // goes on, since the notice gates nothing.
+    match run_labeled(
+        "pr-push",
+        &git,
+        &[
+            "log",
+            "--merges",
+            "-m",
+            "--first-parent",
+            "--name-only",
+            "--format=%x1e%h",
+            "origin/main..HEAD",
+        ],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => {
+            for (sha, files) in fold_test_files(&out) {
+                eprintln!(
+                    "pr-push: fold merge {sha} touched test files: {}. A clean textual merge can still break a contract these assert. The fold is not done until CI runs them green: `fno do pr wait <pr> --until settled --expect-head HEAD`.",
+                    files.join(", ")
+                );
+            }
+        }
+        _ => eprintln!("pr-push: the fold test-file read failed; no fold notice this push"),
+    }
+
+    // (5b3) A fold that put an inline `mod tests {` back over a file whose
+    // tests main already moved to a `#[path]` include. Refused: the fold keeps
+    // main's include and ports only the test fns main lacks. A read failure
+    // says so and goes on, since the git reads here only feed this check.
+    match run_labeled(
+        "pr-push",
+        &git,
+        &[
+            "diff",
+            "--name-only",
+            "--diff-filter=M",
+            "origin/main",
+            "HEAD",
+            "--",
+            "*.rs",
+        ],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => {
+            let show = |rev: &str, path: &str| match run_labeled(
+                "pr-push",
+                &git,
+                &["show", &format!("{rev}:{path}")],
+                &cwd,
+                READ_TIMEOUT,
+            ) {
+                Ok((true, body, _)) => Some(body),
+                _ => None,
+            };
+            let mut refused = false;
+            for path in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let (Some(main_src), Some(head_src)) =
+                    (show("origin/main", path), show("HEAD", path))
+                else {
+                    continue;
+                };
+                let Some(include) = main_tests_include(&main_src) else {
+                    continue;
+                };
+                if !has_inline_tests(&head_src) {
+                    continue;
+                }
+                let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+                let main_tests = show("origin/main", &dir.join(&include).to_string_lossy())
+                    .map(|t| test_fn_names(&t))
+                    .unwrap_or_default();
+                let missing: Vec<String> = test_fn_names(&head_src)
+                    .difference(&main_tests)
+                    .cloned()
+                    .collect();
+                let delta = if missing.is_empty() {
+                    "main's file already has every inline test fn: drop the inline module"
+                        .to_string()
+                } else {
+                    format!("port only these fns main lacks: {}", missing.join(", "))
+                };
+                eprintln!(
+                    "pr-push: refusing: {path} has an inline `mod tests {{` but origin/main moved its tests to {include}. Keep main's `#[path]` include; {delta}."
+                );
+                refused = true;
+            }
+            if refused {
+                return 3;
+            }
+        }
+        _ => eprintln!("pr-push: the inline-tests read failed; no inline-tests check this push"),
+    }
+
     // (5c) The configured test cap, the same gate the guards workflow runs in
     // CI with its own `--max-net 0`. The cap is `[test] max_net_new` in
     // .fno/config.toml; unset means no cap, so a repo that never opted in
@@ -1899,7 +2168,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
 
     // (8) Preflight.
-    let (mode, preflight_ok) = if a.preflight {
+    let (mut mode, mut preflight_ok) = if a.preflight {
         match resolve_preflight_runner(&git, &cwd) {
             Some(runner) => {
                 let runner_str = runner.to_string_lossy().into_owned();
@@ -1944,15 +2213,29 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
             None => (PreflightMode::Absent, true),
         }
-    } else if let Some((mode, ok, report)) = fmt_gate(&git, &cwd) {
+    } else if let Some((m, ok, report)) = fmt_gate(&git, &cwd) {
         if !ok {
             eprintln!("pr-push: cargo fmt --check is red; nothing pushed");
             eprint!("{report}");
         }
-        (mode, ok)
+        (m, ok)
     } else {
         (PreflightMode::Skipped, true)
     };
+    // The doc gates are a push obligation on any diff that touches `docs/`,
+    // the full rehearsal or not. `preflight.sh` runs no shipped-text guard, so
+    // gating only the focused path would leave an opted-in push one CI round
+    // short.
+    if let Some((m, ok, report)) = docs_gate(&git, &cwd) {
+        if !ok {
+            eprintln!("pr-push: the doc gates are red; nothing pushed");
+            eprint!("{report}");
+        }
+        if !matches!(mode, PreflightMode::Full) {
+            mode = m;
+        }
+        preflight_ok = preflight_ok && ok;
+    }
     if !preflight_ok {
         return 1;
     }
