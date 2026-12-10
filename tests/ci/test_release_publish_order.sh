@@ -160,6 +160,49 @@ fi
 grep -q "status 500 Internal Server Error" "$work/o3"
 check "the original failure text reaches the run log" $?
 
+# ------------- AC5: a dependent's pin must match the sub-crate's manifest
+# A loose or stale pin would publish fno against an older registry copy of
+# the sub-crate. The stable leg refuses before any upload.
+cp "$sb/crates/fno/Cargo.toml" "$work/fno-good.toml"
+printf '[package]\nname = "fno"\nversion = "0.0.18"\nfno-mail = { path = "../fno-mail", version = "0.0.1" }\nfno-proto = { path = "../fno-proto", version = "0.0" }\n' > "$sb/crates/fno/Cargo.toml"
+: > "$calls"
+run_publish "$work/o4" "$work/e4"
+rc=$?
+check_rc "a pin that differs from the sub-crate's manifest fails the stable leg" "$rc" "1"
+grep -q "fno pins fno-proto 0.0 but crates/fno-proto reads 0.0.1" "$work/o4" "$work/e4"
+check "the refusal names the dependent, the pin and the manifest version" $?
+[ ! -s "$calls" ]
+check "no crate reaches cargo when a pin mismatches" $?
+cp "$work/fno-good.toml" "$sb/crates/fno/Cargo.toml"
+
+# ------------ AC6: pending-subcrates.sh names each unpublished sub-crate
+# The rc resolve step reads this list to mark a required patch release.
+cp scripts/release/pending-subcrates.sh "$sb/scripts/release/"
+run_pending() { # run_pending <outfile>; PROBE_404 names the unpublished crates
+  env PATH="$sb/fakebin:$PATH" CRATES_UA=test-agent \
+    bash "$sb/scripts/release/pending-subcrates.sh" >"$1" 2>/dev/null
+}
+cat > "$sb/fakebin/curl" <<'EOF'
+#!/usr/bin/env bash
+url="${*: -1}"
+crate_ver="${url##*/crates/}"
+crate="${crate_ver%%/*}"
+case " ${PROBE_404:-} " in
+  *" $crate "*) echo 404; exit 0 ;;
+esac
+echo 200
+EOF
+PROBE_404="fno-proto" run_pending "$work/p1"
+check_rc "the probe exits 0 with a pending sub-crate" "$?" "0"
+[ "$(cat "$work/p1")" = "fno-proto 0.0.1" ]
+check "only the unpublished sub-crate is listed, with its manifest version" $?
+PROBE_404="fno-mail fno-proto fno-agent fno" run_pending "$work/p2"
+[ "$(tr '\n' ' ' < "$work/p2")" = "fno-mail 0.0.1 fno-proto 0.0.1 " ]
+check "fno-agent and fno never mark a required patch release" $?
+PROBE_404="" run_pending "$work/p3"
+[ ! -s "$work/p3" ]
+check "every sub-crate published reads as an empty list" $?
+
 if [ "$fails" -eq 0 ]; then
   echo "test_release_publish_order: ALL PASS"
 fi
