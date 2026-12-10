@@ -100,6 +100,7 @@ jobs:
       version: ${{ steps.math.outputs.version }}
       tag: ${{ steps.math.outputs.tag }}
       skip: ${{ steps.skip.outputs.skip }}
+      required: ${{ steps.required.outputs.required }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -308,6 +309,23 @@ jobs:
             fi
           fi
 
+      - name: Required patch release - a sub-crate version crates.io lacks (rc only)
+        # A sub-crate bump on main publishes nowhere until a stable click,
+        # so the day's candidate that carries one is marked required. The
+        # daily cadence is unchanged: this only marks the candidate.
+        id: required
+        if: steps.pick.outputs.channel == 'rc'
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+          CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
+        run: |
+          set -euo pipefail
+          list="$(bash scripts/release/pending-subcrates.sh "$SHA" | paste -sd, - | sed 's/,/, /g')"
+          if [ -n "$list" ]; then
+            echo "required patch release: ${list} not on crates.io"
+          fi
+          echo "required=${list}" >> "$GITHUB_OUTPUT"
+
       - name: Compute version and tag
         id: math
         env:
@@ -478,6 +496,7 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
       TAG: ${{ needs.resolve.outputs.tag }}
       SHA: ${{ needs.resolve.outputs.sha }}
+      REQUIRED: ${{ needs.resolve.outputs.required }}
       DRY_RUN: ${{ inputs.dry_run || false }}
     steps:
       - name: Checkout
@@ -550,7 +569,12 @@ jobs:
             start_tag="$(git tag -l 'v[0-9]*' | grep -Ev 'rc|dev' | sort -V | tail -1 || true)"
             extra=""
             [ -n "$start_tag" ] && extra="--notes-start-tag ${start_tag}"
-            if [ "$CHANNEL" = "rc" ]; then
+            if [ "$CHANNEL" = "rc" ] && [ -n "$REQUIRED" ]; then
+              # gh appends the generated notes after the provided ones.
+              gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra \
+                --title "${TAG} (required patch release: ${REQUIRED})" \
+                --notes "Required patch release: ${REQUIRED} on main is not on crates.io. The stable click publishes it first, then fno-agent and fno at matching pins." dist/*
+            elif [ "$CHANNEL" = "rc" ]; then
               gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
             else
               gh release create "$TAG" --latest --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
@@ -742,7 +766,8 @@ jobs:
     # each: the daily click reminder opens once a candidate has waited a
     # day on the approval (and closes itself once a click lands), and the
     # stable reminder opens once a published candidate has waited 3+ days
-    # on the promotion click, naming the approval door and the
+    # (1+ for a required patch release: a sub-crate version crates.io
+    # lacks) on the promotion click, naming the approval door and the
     # notes-drafting command.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
@@ -819,11 +844,17 @@ jobs:
             echo "${rc_tag} is already promoted; no stable reminder"
             exit 0
           fi
-          if [ "$age_days" -lt 3 ]; then
-            echo "${rc_tag} is ${age_days}d old; the stable reminder opens at 3 days"
+          # A candidate that carries a sub-crate version crates.io lacks is a
+          # required patch release: its reminder opens after 1 day, not 3.
+          required="$(bash scripts/release/pending-subcrates.sh "$rc_sha" | paste -sd, - | sed 's/,/, /g')"
+          wait_days=3
+          [ -n "$required" ] && wait_days=1
+          if [ "$age_days" -lt "$wait_days" ]; then
+            echo "${rc_tag} is ${age_days}d old; the stable reminder opens at ${wait_days} days"
             exit 0
           fi
           title="stable promotion waiting: v${version} (${rc_tag} cut ${cut_day})"
+          [ -n "$required" ] && title="${title} - required patch release: ${required}"
           if ! open="$(gh issue list --state open --search "in:title \"stable promotion waiting: v${version}\"" --json number --jq '.[0].number // empty')"; then
             echo "::error::the stable-reminder issue list failed (see the gh error above); the reminder cannot be checked" >&2
             exit 1
@@ -837,4 +868,7 @@ jobs:
             "1. Actions -> release -> Run workflow -> channel: stable (the release environment approval is the gate; nothing auto-clicks it)." \
             "2. Trim the draft first if you have not: python3 scripts/release/draft-release-notes.py ${rc_tag} writes internal/fno/releases/${version}.md, then \`gh release edit ${rc_tag} --notes-file <file>\`." \
             "Daily candidates keep coming either way; an unpromoted candidate does not block the next one.")"
+          if [ -n "$required" ]; then
+            body="$(printf '%s\n%s\n' "Required: ${required} on this candidate is not on crates.io. The stable click publishes it first, then fno-agent and fno at matching pins." "$body")"
+          fi
           gh issue create --title "$title" --body "$body"

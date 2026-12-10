@@ -35,6 +35,11 @@ on:
       - scripts/tests/stress-rust-e2e-concurrency.sh
       - tests/no-python-qualification.sh
       - .github/workflows/rust-ci.yml
+      # The release-version-math job's tests read these.
+      - scripts/release/**
+      - tests/ci/test_release_*.sh
+      - tests/ci/test_draft_release_notes.sh
+      - .github/workflows/release.yml
 
 permissions:
   contents: read
@@ -605,6 +610,12 @@ jobs:
 
       - name: Run the release notes drafter table test
         run: bash tests/ci/test_draft_release_notes.sh
+
+      - name: Run the crates.io publish order and pin test
+        run: bash tests/ci/test_release_publish_order.sh
+
+      - name: Run the leaf-publish door test
+        run: bash tests/ci/test_release_leaf_door.sh
 
   no-python:
     name: no Python on the user path (strace)
