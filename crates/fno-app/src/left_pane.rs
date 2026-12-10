@@ -211,10 +211,22 @@ fn pr_identity_cell(
     }
     let rest_w = chars.saturating_sub(marks_w);
     inner.child(ui::text(
-        ui::cut(identity.unwrap_or_default(), rest_w),
+        identity_fit(identity.unwrap_or_default(), rest_w),
         ui::Role::Fact,
         p,
     ))
+}
+
+/// The `#N · node` text in `w` chars: whole when it fits, else the `#N`
+/// head alone, so a narrow column never ends on a dangling `·…`.
+fn identity_fit(identity: &str, w: usize) -> String {
+    if identity.chars().count() <= w {
+        return identity.to_string();
+    }
+    match identity.split_once(" · ") {
+        Some((head, _)) if head.chars().count() <= w => head.to_string(),
+        _ => ui::cut(identity, w),
+    }
 }
 
 /// The identity slot's index in [`slots`]: the last column.
@@ -1679,6 +1691,9 @@ mod tests {
         assert_eq!(marks.first(), Some(&("…".to_string(), p.faint)));
         let unknown = PrStatusFact::default();
         assert!(pr_status_marks(&unknown, &p).is_empty());
+        // A column too narrow for `#N · node` keeps the number, never `·…`.
+        assert_eq!(identity_fit("#24 · x-aaaa", 12), "#24 · x-aaaa");
+        assert_eq!(identity_fit("#24 · x-aaaa", 6), "#24");
     }
 
     fn agent(name: &str, pane: u64, badge: Option<AgentBadge>, squad: u64) -> AgentRow {
