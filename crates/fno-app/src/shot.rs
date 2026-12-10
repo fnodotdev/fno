@@ -845,6 +845,76 @@ unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
     Some((num as u32, scale, occl, w))
 }
 
+/// The `--shot-ui` and `--shot-keys` drivers: each opens or types what a
+/// real click or key would, so the capture paints the live code path.
+impl crate::window::Root {
+    /// `--shot-ui`: open one overlay the way its click opens it.
+    pub(super) fn shot_ui(
+        &mut self,
+        ui: crate::UiShot,
+        window: &gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        match ui {
+            crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
+                // The row with a session id offers the full menu.
+                let name = self
+                    .layout
+                    .agents
+                    .iter()
+                    .find(|a| a.harness_session_id.is_some())
+                    .or_else(|| self.layout.agents.first())
+                    .map(|a| a.name.clone());
+                if let Some(name) = name {
+                    // The node variant binds one first, so the menu shows the
+                    // row a worker with a node gets.
+                    if ui == crate::UiShot::RowMenuNode {
+                        if let Some(a) = self.layout.agents.iter_mut().find(|a| a.name == name) {
+                            a.node = Some("node-demo".into());
+                        }
+                    }
+                    let at = gpui::point(gpui::px(150.0), gpui::px(150.0));
+                    self.agent_menu_open(&name, at, window, cx);
+                }
+            }
+            crate::UiShot::TabRename => {
+                let tab = self
+                    .layout
+                    .squads
+                    .iter()
+                    .find(|s| s.id == self.layout.active_squad)
+                    .and_then(|s| s.tabs.first())
+                    .map(|t| t.id);
+                if let Some(tab) = tab {
+                    self.rename_tab(tab, cx);
+                    // A named tab mid-edit: the field holds the name being typed.
+                    if let Some(r) = self.rename.as_mut() {
+                        r.field =
+                            crate::ui::LineField::seeded("api-server", fno::proto::MAX_TAB_NAME);
+                    }
+                }
+            }
+            // The shell prints enough lines to fill its history; the second
+            // phase scrolls the pane back through a real frame.
+            crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
+            crate::UiShot::PrSheet => self.open_demo_pr_sheet(cx),
+        }
+    }
+
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut gpui::Context<Self>) {
+        self.pane_input(key_bytes(script), cx);
+    }
+
+    /// `--shot-ui`, after the first phase had time to land.
+    pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
+        if ui == crate::UiShot::Scrolled {
+            let pane = self.layout.focus;
+            self.send(fno::proto::ClientMsg::PaneScroll { pane, delta: 30 });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

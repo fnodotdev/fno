@@ -335,8 +335,7 @@ pub struct Root {
     pub(super) picking: bool,
     /// The key sheet (cmd-/) covers the window.
     pub(super) sheet: bool,
-    /// The read-only PR sheet: one agent row's PR facts. Alt-click on a row
-    /// with a PR opens it; esc, q or a click outside closes.
+    /// The read-only PR sheet an alt-click on a PR row opens.
     pub(super) pr_sheet: Option<pr_sheet::PrSheet>,
     /// The answer sheet: the one question it holds, the choice the user
     /// picked, and the typed draft. Esc and Later close; Answer submits the
@@ -990,7 +989,7 @@ impl Root {
         }
     }
 
-    fn send(&mut self, msg: ClientMsg) {
+    pub(super) fn send(&mut self, msg: ClientMsg) {
         if let Some(link) = &self.link {
             if let Err(e) = link.send(&msg) {
                 self.closed = Some(e.to_string());
@@ -2444,93 +2443,6 @@ impl Root {
         true
     }
 
-    /// `--shot-ui`: open one overlay the way its click opens it.
-    pub(super) fn shot_ui(&mut self, ui: crate::UiShot, window: &Window, cx: &mut Context<Self>) {
-        match ui {
-            crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
-                // The row with a session id offers the full menu.
-                let name = self
-                    .layout
-                    .agents
-                    .iter()
-                    .find(|a| a.harness_session_id.is_some())
-                    .or_else(|| self.layout.agents.first())
-                    .map(|a| a.name.clone());
-                if let Some(name) = name {
-                    // The node variant binds one first, so the menu shows the
-                    // row a worker with a node gets.
-                    if ui == crate::UiShot::RowMenuNode {
-                        if let Some(a) = self.layout.agents.iter_mut().find(|a| a.name == name) {
-                            a.node = Some("node-demo".into());
-                        }
-                    }
-                    let at = gpui::point(gpui::px(150.0), gpui::px(150.0));
-                    self.agent_menu_open(&name, at, window, cx);
-                }
-            }
-            crate::UiShot::TabRename => {
-                let tab = self
-                    .layout
-                    .squads
-                    .iter()
-                    .find(|s| s.id == self.layout.active_squad)
-                    .and_then(|s| s.tabs.first())
-                    .map(|t| t.id);
-                if let Some(tab) = tab {
-                    self.rename_tab(tab, cx);
-                    // A named tab mid-edit: the field holds the name being typed.
-                    if let Some(r) = self.rename.as_mut() {
-                        r.field =
-                            crate::ui::LineField::seeded("api-server", fno::proto::MAX_TAB_NAME);
-                    }
-                }
-            }
-            // The shell prints enough lines to fill its history; the second
-            // phase scrolls the pane back through a real frame.
-            crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
-            // The sheet rides the row's own PR number, URL and fact, the
-            // same data an alt-click would carry off the demo-stamped row.
-            // The PR-carrying row wins over the top-row token stamp, so
-            // the sheet shows a real number and URL.
-            crate::UiShot::PrSheet => {
-                let with_url = self.layout.agents.iter().find(|a| {
-                    a.pr_status.is_some() && a.bindings.iter().any(|b| b.pr_url.is_some())
-                });
-                let pick =
-                    with_url.or_else(|| self.layout.agents.iter().find(|a| a.pr_status.is_some()));
-                if let Some(a) = pick {
-                    let url = a
-                        .bindings
-                        .iter()
-                        .rev()
-                        .find(|b| b.pr.is_some())
-                        .and_then(|b| b.pr_url.clone());
-                    self.pr_sheet = Some(pr_sheet::PrSheet {
-                        pr: a.pr.unwrap_or(0),
-                        slug: pr_sheet::slug_from_url(url.as_deref()),
-                        url,
-                        fact: a.pr_status.clone().unwrap_or_default(),
-                        agent: a.name.clone(),
-                    });
-                    cx.notify();
-                }
-            }
-        }
-    }
-
-    /// `--shot-keys`: the script lands in the focused pane as typed.
-    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut Context<Self>) {
-        self.pane_input(crate::shot::key_bytes(script), cx);
-    }
-
-    /// `--shot-ui`, after the first phase had time to land.
-    pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
-        if ui == crate::UiShot::Scrolled {
-            let pane = self.layout.focus;
-            self.send(ClientMsg::PaneScroll { pane, delta: 30 });
-        }
-    }
-
     /// prefix+PgUp: hold the keyboard for the focused pane's shared scroll.
     fn scroll_open(&mut self, cx: &mut Context<Self>) {
         self.scroll_mode = Some(self.layout.focus);
@@ -3120,25 +3032,8 @@ impl Root {
     /// The open sheet takes every key first: esc or `q` closes it, and a
     /// cmd key closes it and runs. ⌘/ never gets here; its action toggles.
     fn chord(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
-        // The PR sheet takes the keys the same way the key sheet does:
-        // esc or q closes, a cmd key closes and runs, and `o` opens the PR
-        // behind the same gate the server's OpenLink events pass.
-        if let Some(sheet) = self.pr_sheet.as_ref() {
-            if key.cmd || matches!(key.key, "escape" | "q") {
-                self.pr_sheet = None;
-                cx.notify();
-                // A cmd key closes and runs, like the key sheet's own arm:
-                // esc and q are consumed, cmd falls through to its action.
-                return !key.cmd;
-            } else if key.key == "o" {
-                if let Some(url) = sheet.url.as_deref() {
-                    if fno::link::is_openable(url) {
-                        cx.open_url(url);
-                    }
-                }
-                return true;
-            }
-            return true;
+        if let Some(eaten) = self.pr_sheet_key(key, cx) {
+            return eaten;
         }
         if !self.sheet {
             return false;
@@ -3178,11 +3073,6 @@ impl Root {
 
     pub(super) fn close_sheet(&mut self, cx: &mut Context<Self>) {
         self.sheet = false;
-        cx.notify();
-    }
-
-    pub(super) fn close_pr_sheet(&mut self, cx: &mut Context<Self>) {
-        self.pr_sheet = None;
         cx.notify();
     }
 
@@ -3635,7 +3525,7 @@ impl Root {
 
     /// Bytes that reached no mux arm: pane input, and the notice a typing
     /// keystroke always dismissed before, exactly as the pre-prefix path did.
-    fn pane_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub(super) fn pane_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         if self.notice.take().is_some() {
             cx.notify();
         }
@@ -4672,13 +4562,11 @@ impl Root {
             d.child(launch::render(self, window, cx))
         })
         .when(self.sheet, |d| d.child(sheet::render(self, cx)))
-        .when(self.pr_sheet.is_some(), |d| {
-            d.children(
-                self.pr_sheet
-                    .as_ref()
-                    .map(|s| pr_sheet::render(s, self, cx)),
-            )
-        })
+        .children(
+            self.pr_sheet
+                .as_ref()
+                .map(|s| pr_sheet::render(s, self, cx)),
+        )
         .when(self.answer.is_some(), |d| d.child(answer::render(self, cx)))
         .when(self.goto.is_some(), |d| d.child(goto::render(self, cx)))
         .children(self.row_menu.as_ref().map(|m| m.view(self, cx)))

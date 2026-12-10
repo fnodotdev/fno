@@ -8,6 +8,7 @@
 use fno_proto::{PrFailingCheck, PrStatusFact};
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, FontWeight};
 
+use super::keys::Key;
 use super::ui::{self, Role};
 use super::window::Root;
 
@@ -319,4 +320,57 @@ pub(super) fn render(sheet: &PrSheet, root: &Root, cx: &mut Context<Root>) -> Di
             cx.listener(|root, _, _, cx| root.close_pr_sheet(cx)),
         )
         .child(panel)
+}
+
+impl Root {
+    /// `--shot-ui pr-sheet`: the sheet rides the row's own PR number, URL
+    /// and fact, the same data an alt-click carries off the demo-stamped
+    /// row. A row with a URL wins, so the sheet shows a real number and URL.
+    pub(super) fn open_demo_pr_sheet(&mut self, cx: &mut Context<Self>) {
+        let with_url = self
+            .layout
+            .agents
+            .iter()
+            .find(|a| a.pr_status.is_some() && a.bindings.iter().any(|b| b.pr_url.is_some()));
+        let pick = with_url.or_else(|| self.layout.agents.iter().find(|a| a.pr_status.is_some()));
+        if let Some(a) = pick {
+            let url = a
+                .bindings
+                .iter()
+                .rev()
+                .find(|b| b.pr.is_some())
+                .and_then(|b| b.pr_url.clone());
+            self.pr_sheet = Some(PrSheet {
+                pr: a.pr.unwrap_or(0),
+                slug: slug_from_url(url.as_deref()),
+                url,
+                fact: a.pr_status.clone().unwrap_or_default(),
+                agent: a.name.clone(),
+            });
+            cx.notify();
+        }
+    }
+
+    /// The open PR sheet takes keys first, the way the key sheet does: esc
+    /// or q closes, a cmd key closes and runs, and `o` opens the PR behind
+    /// the gate the server's OpenLink events pass. `None`: no sheet is open.
+    pub(super) fn pr_sheet_key(&mut self, key: &Key, cx: &mut Context<Self>) -> Option<bool> {
+        let url = self.pr_sheet.as_ref()?.url.clone();
+        if key.cmd || matches!(key.key, "escape" | "q") {
+            self.close_pr_sheet(cx);
+            // esc and q are consumed; a cmd key falls through to its action.
+            return Some(!key.cmd);
+        }
+        if key.key == "o" {
+            if let Some(url) = url.filter(|u| fno::link::is_openable(u)) {
+                cx.open_url(&url);
+            }
+        }
+        Some(true)
+    }
+
+    pub(super) fn close_pr_sheet(&mut self, cx: &mut Context<Self>) {
+        self.pr_sheet = None;
+        cx.notify();
+    }
 }
