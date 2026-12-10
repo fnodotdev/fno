@@ -190,6 +190,9 @@ crate="${crate_ver%%/*}"
 case " ${PROBE_404:-} " in
   *" $crate "*) echo 404; exit 0 ;;
 esac
+case " ${PROBE_DOWN:-} " in
+  *" $crate "*) printf 000; exit 6 ;;
+esac
 echo 200
 EOF
 PROBE_404="fno-proto" run_pending "$work/p1"
@@ -202,6 +205,10 @@ check "fno-agent and fno never mark a required patch release" $?
 PROBE_404="" run_pending "$work/p3"
 [ ! -s "$work/p3" ]
 check "every sub-crate published reads as an empty list" $?
+PROBE_DOWN="fno-mail" run_pending "$work/p4"
+check_rc "a curl transport failure does not fail the probe" "$?" "0"
+[ "$(cat "$work/p4")" = "fno-mail 0.0.1" ]
+check "an unanswered probe counts the sub-crate as unpublished" $?
 
 if [ "$fails" -eq 0 ]; then
   echo "test_release_publish_order: ALL PASS"

@@ -33,7 +33,9 @@ for name in fno-mail fno-proto; do
     echo "pending-subcrates: cannot read the version of crates/${name}/Cargo.toml" >&2
     exit 1
   fi
-  code="$(curl -s -o /dev/null -w '%{http_code}' -A "$ua" "https://crates.io/api/v1/crates/${name}/${ver}")"
+  # A transport failure (DNS, timeout) exits curl non-zero with code 000;
+  # under set -e it would fail the resolve job and block the candidate.
+  code="$(curl -s -o /dev/null -w '%{http_code}' -A "$ua" "https://crates.io/api/v1/crates/${name}/${ver}" || true)"
   case "$code" in
     200) ;;
     404) echo "${name} ${ver}" ;;
