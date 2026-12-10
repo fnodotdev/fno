@@ -40,3 +40,38 @@ name = "harness-fit-footnote"
 harness = "footnote"
 model = "zai/glm-5.3-flash"
 band = "medium"
+
+# Qwen comparison lanes (README Amendment 18). One harness, claude, so the arms
+# differ only by model and server. The two Qwen hosts stay separate arms.
+
+[[routing.models]]
+name = "qwen-cmp-sonnet"
+harness = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+band = "medium"
+
+[[routing.models]]
+name = "qwen-cmp-glm"
+harness = "claude"
+model = "glm-5.3-flash[1m]"
+route = "zai/glm-5.3-flash[1m]"
+effort = "high"
+account = "zai"
+band = "medium"
+
+[[routing.models]]
+name = "qwen-cmp-studio64"
+harness = "claude"
+model = "qwen4-35b-a3b-splash"
+route = "studio64/qwen4-35b-a3b-splash"
+effort = "high"
+band = "medium"
+
+[[routing.models]]
+name = "qwen-cmp-babyspark"
+harness = "claude"
+model = "qwen4-35b-a3b-infernix"
+route = "babyspark/qwen4-35b-a3b-infernix"
+effort = "high"
+band = "medium"
