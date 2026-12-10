@@ -285,6 +285,18 @@
           "default": null,
           "title": "Footprint Sustained Cpu Cores"
         },
+        "footprint_vault_root": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Footprint Vault Root"
+        },
         "gemini": {
           "$ref": "#/$defs/AgentProviderBlock"
         },

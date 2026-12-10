@@ -14,7 +14,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(target_os = "macos")]
+use std::time::Instant;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -433,8 +435,8 @@ pub fn disk_writes_command(json_output: bool, secs: Option<u64>, vault: Option<&
         println!("unreadable pids: {}", reading.unreadable_pids);
         if reading
             .families
-            .get("obsidian")
-            .is_some_and(|rate| rate.mb_per_min > OBSIDIAN_ALARM_MB_PER_MIN)
+            .iter()
+            .any(|(name, rate)| name == "obsidian" && rate.mb_per_min > OBSIDIAN_ALARM_MB_PER_MIN)
         {
             println!(
                 "obsidian: {:.1} MB/min OVER ALARM (above {OBSIDIAN_ALARM_MB_PER_MIN}): \
