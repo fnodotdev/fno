@@ -1038,7 +1038,8 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             else {
                 return Ok(());
             };
-            if row.get("status").and_then(Value::as_str) == Some("deferred") {
+            let field = |k: &str| row.get(k).and_then(Value::as_str);
+            if field("status") == Some("deferred") {
                 return Ok(());
             }
             let closed = closed(row);
@@ -1046,7 +1047,6 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // holds any worker in the seat: the ruling, not quiet recovery,
             // decides when the work resumes. A closed node keeps its
             // stop-and-free-seat ritual.
-            let field = |k: &str| row.get(k).and_then(Value::as_str);
             if closed.is_none()
                 && crate::gc::paused_reason(
                     node,
