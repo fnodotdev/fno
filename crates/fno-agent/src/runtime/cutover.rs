@@ -476,6 +476,43 @@ struct Restored {
     rewritten: usize,
 }
 
+/// The ways the home remap refuses or fails.
+#[derive(Debug, thiserror::Error)]
+enum RemapError {
+    #[error("state keys on absolute paths: the bundle's state root is {saved} and this machine's is {here}{hint}")]
+    ForeignRoot {
+        saved: String,
+        here: String,
+        hint: &'static str,
+    },
+    #[error("state keys on absolute paths: the bundle's state root {saved} sits at another place under its home {from} than this machine's {here} under {home}")]
+    OtherPlace {
+        saved: String,
+        from: String,
+        here: String,
+        home: String,
+    },
+    #[error("plain files under the state root still name {from}, and it does not resolve to {home} here; link it first: sudo ln -s {home} {from}")]
+    Unresolved { from: String, home: String },
+    #[error("cannot move {} to {}: {source}", .from.display(), .to.display())]
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{context}: {source}")]
+    Sql {
+        context: String,
+        source: rusqlite::Error,
+    },
+}
+
+/// A `map_err` adapter that names what the SQL step was doing.
+fn sql(context: impl Into<String>) -> impl FnOnce(rusqlite::Error) -> RemapError {
+    let context = context.into();
+    move |source| RemapError::Sql { context, source }
+}
+
 /// The source home and the target home, as paths and as path slugs (the
 /// `/`-to-`-` form of `paths::space_slug`, which Claude's project dirs share
 /// for a plain user name).
@@ -550,8 +587,8 @@ fn replace_bounded(s: &str, pat: &str, rep: &str, continues: fn(char) -> bool) -
 /// home is `home`: `None` when the homes match. Refuses a layout the remap
 /// cannot carry, and a target where the source home does not resolve to this
 /// home: plain files under the root keep the source paths.
-fn plan_remap(manifest: &Manifest, root: &Path, home: &Path) -> Result<Option<Remap>, String> {
-    let here = root.to_string_lossy();
+fn plan_remap(manifest: &Manifest, root: &Path, home: &Path) -> Result<Option<Remap>, RemapError> {
+    let here = root.to_string_lossy().into_owned();
     let saved_home = manifest.home.as_deref().filter(|h| !h.is_empty());
     let Some(from) = saved_home.filter(|h| Path::new(h) != home) else {
         if manifest.state_root != here {
@@ -560,10 +597,11 @@ fn plan_remap(manifest: &Manifest, root: &Path, home: &Path) -> Result<Option<Re
             } else {
                 ""
             };
-            return Err(format!(
-                "state keys on absolute paths: the bundle's state root is {} and this machine's is {here}{hint}",
-                manifest.state_root
-            ));
+            return Err(RemapError::ForeignRoot {
+                saved: manifest.state_root.clone(),
+                here,
+                hint,
+            });
         }
         return Ok(None);
     };
@@ -574,21 +612,22 @@ fn plan_remap(manifest: &Manifest, root: &Path, home: &Path) -> Result<Option<Re
             (Ok(a), Ok(b)) if a == b
         );
     if !same_place {
-        return Err(format!(
-            "state keys on absolute paths: the bundle's state root {} sits at another place under its home {from} than this machine's {here} under {}",
-            manifest.state_root,
-            home.display()
-        ));
+        return Err(RemapError::OtherPlace {
+            saved: manifest.state_root.clone(),
+            from: from.to_string(),
+            here,
+            home: home.to_string_lossy().into_owned(),
+        });
     }
     let resolves = matches!(
         (std::fs::canonicalize(from), std::fs::canonicalize(home)),
         (Ok(a), Ok(b)) if a == b
     );
     if !resolves {
-        return Err(format!(
-            "plain files under the state root still name {from}, and it does not resolve to {home} here; link it first: sudo ln -s {home} {from}",
-            home = home.display()
-        ));
+        return Err(RemapError::Unresolved {
+            from: from.to_string(),
+            home: home.to_string_lossy().into_owned(),
+        });
     }
     Ok(Some(Remap::new(from, &home.to_string_lossy())))
 }
@@ -605,7 +644,7 @@ fn restore_stores(root: &Path, bundle: &Path, home: &Path) -> Result<Restored, S
             manifest.version
         ));
     }
-    let remap = plan_remap(&manifest, root, home)?;
+    let remap = plan_remap(&manifest, root, home).map_err(|e| e.to_string())?;
     for store in &manifest.stores {
         let rel = Path::new(&store.rel);
         if rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
@@ -629,7 +668,7 @@ fn restore_stores(root: &Path, bundle: &Path, home: &Path) -> Result<Restored, S
     }
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string();
     let renamed = match &remap {
-        Some(r) => rename_slug_entries(root, r, &stamp)?,
+        Some(r) => rename_slug_entries(root, r, &stamp).map_err(|e| e.to_string())?,
         None => 0,
     };
     let mut done = Restored {
@@ -664,14 +703,14 @@ fn restore_stores(root: &Path, bundle: &Path, home: &Path) -> Result<Restored, S
 /// those entries on its own canonical paths. An entry already at the new
 /// name is moved aside as `<name>.pre-cutover-<stamp>`, never deleted. A
 /// symlink is renamed but never followed. Returns how many were renamed.
-fn rename_slug_entries(root: &Path, remap: &Remap, stamp: &str) -> Result<usize, String> {
+fn rename_slug_entries(root: &Path, remap: &Remap, stamp: &str) -> Result<usize, RemapError> {
     fn walk(
         root: &Path,
         dir: &Path,
         remap: &Remap,
         stamp: &str,
         n: &mut usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), RemapError> {
         let Ok(read) = std::fs::read_dir(dir) else {
             return Ok(());
         };
@@ -685,11 +724,17 @@ fn rename_slug_entries(root: &Path, remap: &Remap, stamp: &str) -> Result<usize,
                 let dest = dir.join(name);
                 if dest.symlink_metadata().is_ok() {
                     let aside = with_suffix(&dest, &format!(".pre-cutover-{stamp}"));
-                    std::fs::rename(&dest, &aside)
-                        .map_err(|e| format!("cannot move {} aside: {e}", dest.display()))?;
+                    std::fs::rename(&dest, &aside).map_err(|source| RemapError::Rename {
+                        from: dest.clone(),
+                        to: aside.clone(),
+                        source,
+                    })?;
                 }
-                std::fs::rename(&path, &dest)
-                    .map_err(|e| format!("cannot rename {}: {e}", path.display()))?;
+                std::fs::rename(&path, &dest).map_err(|source| RemapError::Rename {
+                    from: path.clone(),
+                    to: dest.clone(),
+                    source,
+                })?;
                 *n += 1;
                 path = dest;
             }
@@ -714,10 +759,9 @@ fn rename_slug_entries(root: &Path, remap: &Remap, stamp: &str) -> Result<usize,
 /// may add a row. Virtual and shadow tables are skipped, and each
 /// external-content fts5 index is rebuilt from its rewritten content table.
 /// Returns how many rows changed.
-fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, String> {
-    let sql_err = |e: rusqlite::Error| e.to_string();
+fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, RemapError> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
-        .map_err(sql_err)?;
+        .map_err(sql("disable triggers"))?;
     let r = remap.clone();
     conn.create_scalar_function(
         REMAP_FN,
@@ -732,8 +776,10 @@ fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, String> {
             other => Ok(Value::from(other)),
         },
     )
-    .map_err(sql_err)?;
-    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+    .map_err(sql("register the remap function"))?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(sql("begin the rewrite"))?;
     let tables = names(
         &tx,
         "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'",
@@ -772,7 +818,7 @@ fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, String> {
                 &format!("UPDATE {t} SET {set} WHERE {hit}"),
                 [&remap.from, &remap.from_slug],
             )
-            .map_err(|e| format!("rewrite {table}: {e}"))?;
+            .map_err(sql(format!("rewrite {table}")))?;
     }
     if changed > 0 {
         let fts = names(
@@ -783,24 +829,25 @@ fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, String> {
         for name in fts {
             let t = quote_ident(&name);
             tx.execute(&format!("INSERT INTO {t}({t}) VALUES('rebuild')"), [])
-                .map_err(|e| format!("rebuild {name}: {e}"))?;
+                .map_err(sql(format!("rebuild {name}")))?;
         }
     }
-    tx.commit().map_err(sql_err)?;
+    tx.commit().map_err(sql("commit the rewrite"))?;
     Ok(changed)
 }
 
-/// The first column of every row `sql` returns.
+/// The first column of every row `query` returns.
 fn names(
     conn: &Connection,
-    sql: &str,
+    query: &str,
     params: &[&dyn rusqlite::ToSql],
-) -> Result<Vec<String>, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+) -> Result<Vec<String>, RemapError> {
+    let mut stmt = conn.prepare(query).map_err(sql("read the schema"))?;
     let rows = stmt
         .query_map(params, |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+        .map_err(sql("read the schema"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("read the schema"))
 }
 
 fn quote_ident(name: &str) -> String {
@@ -812,7 +859,7 @@ fn quote_ident(name: &str) -> String {
 fn without_shadow(
     conn: &Connection,
     mut counts: BTreeMap<String, i64>,
-) -> Result<BTreeMap<String, i64>, String> {
+) -> Result<BTreeMap<String, i64>, RemapError> {
     for name in names(
         conn,
         "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow'",
@@ -855,7 +902,7 @@ fn install_store(
         let mut rewritten = 0;
         if let Some(r) = remap {
             let conn = Connection::open(&tmp).map_err(|e| format!("cannot open the copy: {e}"))?;
-            rewritten = rewrite_store(&conn, r)?;
+            rewritten = rewrite_store(&conn, r).map_err(|e| e.to_string())?;
             conn.close()
                 .map_err(|(_, e)| format!("cannot close the copy: {e}"))?;
         }
@@ -864,7 +911,8 @@ fn install_store(
             .map_err(|e| format!("cannot reopen the installed store: {e}"))?;
         let got = verify_copy(&conn)?;
         let matches = if remap.is_some() {
-            without_shadow(&conn, got)? == without_shadow(&conn, store.tables.clone())?
+            let shadowless = |counts| without_shadow(&conn, counts).map_err(|e| e.to_string());
+            shadowless(got)? == shadowless(store.tables.clone())?
         } else {
             got == store.tables
         };
