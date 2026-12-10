@@ -30,12 +30,20 @@ pub(super) fn demo_enabled() -> bool {
 /// carries a PR takes it; when no row carries a PR, one live-looking agent
 /// row gains an invented PR with the fact, so the shot shows the row
 /// tokens and the sheet without a world that has PR rows. The live app
-/// never calls this.
+/// never reaches the body: the gate is off outside the shot entry.
 pub(super) fn demo_stamp(agents: &mut [fno_proto::AgentRow]) {
     if !demo_enabled() {
         return;
     }
     let fact = demo_fact();
+    // The shot world's one row is its bare shell pane, which the server
+    // mints harness-less and the left pane drops; seat a harness on it so
+    // the row tokens have an agent row to paint on.
+    if !agents.iter().any(|row| row.harness.is_some()) {
+        if let Some(row) = agents.first_mut() {
+            row.harness = Some("claude".into());
+        }
+    }
     // Every agent row takes the tokens, so the board frame shows the look
     // wherever the world's roster is long: the display order is the
     // server's, and one picked row can sit below the fold. Rows without a
