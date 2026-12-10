@@ -36,7 +36,10 @@
     "glm-5.3-flash[1m]": {"input_per_m": 0.15, "output_per_m": 0.5, "cache_read_per_m": 0.03, "cache_write_per_m": 0.15},
     "GLM-5.3-Flash": {"input_per_m": 0.15, "output_per_m": 0.5, "cache_read_per_m": 0.03, "cache_write_per_m": 0.15},
     "zai/glm-5.3-flash": {"input_per_m": 0.15, "output_per_m": 0.5, "cache_read_per_m": 0.03, "cache_write_per_m": 0.15},
-    "zai-coding-plan/glm-5.3-flash": {"input_per_m": 0.15, "output_per_m": 0.5, "cache_read_per_m": 0.03, "cache_write_per_m": 0.15}
+    "zai-coding-plan/glm-5.3-flash": {"input_per_m": 0.15, "output_per_m": 0.5, "cache_read_per_m": 0.03, "cache_write_per_m": 0.15},
+    "claude-sonnet-5-5": {"input_per_m": 2, "output_per_m": 10, "cache_read_per_m": 0.1, "cache_write_per_m": 2.5},
+    "qwen4-35b-a3b-splash": {"input_per_m": 0, "output_per_m": 0, "cache_read_per_m": 0, "cache_write_per_m": 0},
+    "qwen4-35b-a3b-infernix": {"input_per_m": 0, "output_per_m": 0, "cache_read_per_m": 0, "cache_write_per_m": 0}
   },
   "prices_note": "GLM-5.3-Flash list price from the z.ai pricing page, read 2026-09-29: input 0.15, cached input 0.03, output 0.50 USD per 1M tokens. z.ai lists no cache-write charge and bills written tokens as input, so cache write is 0.15. The report prices by the exact model string, so every string an arm can report carries the same rates. An unlisted string reads unmeasured. claude-opus-5-5 rates from the models.dev catalog cache, read 2026-11-01.",
   "amendment_1": {
@@ -200,5 +203,35 @@
     "ceiling_usd": null,
     "ceiling_basis": "D3717: no spend ceiling; the z.ai GLM account is a coding plan, not API-billed",
     "rate_limit": "the shared coding plan's rate limit is the binding cost: a 1302 trial is excluded under Amendment 13 and retried once under Amendment 12"
+  },
+  "amendment_18": {
+    "declared_at": "2026-12-10T09:30:00Z",
+    "scope": "the Qwen comparison: four claude-harness lanes, paired by task, before any Qwen attempt; no earlier row changes",
+    "lanes": {
+      "qwen-cmp-sonnet": "claude-sonnet-5-5",
+      "qwen-cmp-glm": "zai/glm-5.3-flash[1m]",
+      "qwen-cmp-studio64": "studio64/qwen4-35b-a3b-splash",
+      "qwen-cmp-babyspark": "babyspark/qwen4-35b-a3b-infernix"
+    },
+    "effort": "high",
+    "hosts_pooled": false,
+    "tasks": {
+      "feature": ["replay-x-5baf", "replay-x-861c", "replay-x-f188"],
+      "target": ["capability-stage-target-commit-guard", "capability-stage-target-fold-order", "capability-stage-target-mail-sender", "capability-stage-target-rebuild-scope"],
+      "review": ["capability-stage-review-swallowed-error", "capability-stage-review-decorative-test", "capability-stage-review-argv-split"]
+    },
+    "review_draw": "random.Random(58) shuffle of the four stage-review ids; the last, capability-stage-review-commit-url-leak, sits out",
+    "repeats": 3,
+    "arm_order": {
+      "1": ["studio64", "glm", "babyspark", "sonnet"],
+      "2": ["sonnet", "studio64", "glm", "babyspark"],
+      "3": ["sonnet", "babyspark", "glm", "studio64"]
+    },
+    "smoke_task": "capability-stage-target-commit-guard",
+    "ceiling_usd": 60.0,
+    "ceiling_scope": "the sonnet arm only; z.ai is a coding plan (D3717) and the Qwen hosts are owned machines priced at zero",
+    "noninferiority_points": -15.0,
+    "min_graded_attempts": 20,
+    "deliverable": "results/qwen-decision.md"
   }
 }
