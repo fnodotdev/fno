@@ -78,6 +78,20 @@ fn age_file(path: &std::path::Path, days: u64) {
         .unwrap();
 }
 
+/// The dir twin of [`age_file`]: a dir cannot open for writing, but its
+/// owner may backdate it through a read handle.
+fn age_dir(path: &std::path::Path, days: u64) {
+    let modified = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(days * 86_400))
+        .unwrap();
+    std::fs::File::options()
+        .read(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn expire_stale_state_keeps_and_names_entries_whose_age_cannot_be_read() {
@@ -157,6 +171,108 @@ fn expire_stale_locks_deletes_only_unheld_old_zero_byte_files() {
         .iter()
         .any(|entry| entry.path == "cache/pr-status/nonzero.lock"
             && entry.reason.contains("nonzero")));
+    held_file.unlock().unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// One reap pass sweeps every family, so one declaration reads its summary
+/// slots together. The cursor families reach aged per-file locks and both
+/// dir-lock ages: a stale bare .lock reaps like any other lock file, an
+/// in-window dir lock stays, and a held file is kept by name. The
+/// eval-projects family sweeps both sandbox roots the pin's resolver can
+/// answer: the legacy `<state>/evals/claude-config/projects` while it
+/// exists, plus the layout table's `evals` row. Aged transcript dirs go; a
+/// fresh dir stays in its window, and a bare file at the root is not this
+/// family's.
+#[test]
+fn expire_stale_reaps_cursor_locks_and_eval_project_dirs_in_one_pass() {
+    let (base, home) = stale_state_home("reap-families");
+    let cursors = crate::state_layout::place_dir(&base, "announce-cursors").unwrap();
+    let rules = crate::state_layout::place_dir(&base, "rules-seen").unwrap();
+    std::fs::create_dir_all(&cursors).unwrap();
+    std::fs::create_dir_all(&rules).unwrap();
+    let aged_cursor = cursors.join("sess-old.json.lock");
+    let aged_rules = rules.join("doors.json.lock");
+    let fresh_dir_lock = cursors.join(".lock");
+    let aged_dir_lock = rules.join(".lock");
+    let held = rules.join("live.json.lock");
+    for path in [
+        &aged_cursor,
+        &aged_rules,
+        &fresh_dir_lock,
+        &aged_dir_lock,
+        &held,
+    ] {
+        std::fs::write(path, b"").unwrap();
+    }
+    for path in [&aged_cursor, &aged_rules, &aged_dir_lock, &held] {
+        age_file(path, 8);
+    }
+    let held_file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&held)
+        .unwrap();
+    held_file.try_lock().unwrap();
+
+    let legacy = base.join("evals/claude-config/projects");
+    let layout = crate::state_layout::place_dir(&base, "evals")
+        .unwrap()
+        .join("claude-config/projects");
+    for dir in [&legacy, &layout] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let aged = legacy.join("old-cwd");
+    let fresh = layout.join("fresh-cwd");
+    std::fs::create_dir_all(&aged).unwrap();
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(aged.join("session.jsonl"), b"{}").unwrap();
+    age_dir(&aged, 8);
+    let stray = legacy.join("stray.json");
+    std::fs::write(&stray, b"not a transcript dir").unwrap();
+    age_file(&stray, 8);
+
+    let summary = reap_state_files(
+        &home,
+        crate::agents_config::StateReapConfig::default(),
+        true,
+    );
+
+    assert!(!aged_cursor.exists());
+    assert!(!aged_rules.exists());
+    assert!(
+        !aged_dir_lock.exists(),
+        "a stale bare .lock is reaped like any other lock file"
+    );
+    assert!(fresh_dir_lock.exists(), "the in-window dir lock stays");
+    assert!(held.exists());
+    assert!(summary
+        .announce_cursor_locks
+        .deleted_entries
+        .iter()
+        .any(|entry| entry.path.ends_with("announce-cursors/sess-old.json.lock")));
+    assert!(summary
+        .rules_seen_locks
+        .kept
+        .iter()
+        .any(|entry| entry.path.ends_with("rules-seen/live.json.lock")
+            && entry.reason.contains("held")));
+    assert!(!aged.exists());
+    assert!(fresh.exists(), "a fresh transcript dir stays");
+    assert!(
+        stray.exists(),
+        "a bare file at the root is not this family's to touch"
+    );
+    assert!(summary
+        .eval_projects
+        .deleted_entries
+        .iter()
+        .any(|entry| entry.path == "evals/claude-config/projects/old-cwd"));
+    assert_eq!(summary.eval_projects.scanned, 2);
+    assert_eq!(
+        summary.eval_projects.bytes, 2,
+        "bytes count the transcript tree, not the dir inode size"
+    );
     held_file.unlock().unwrap();
     std::fs::remove_dir_all(&base).ok();
 }

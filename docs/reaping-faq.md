@@ -95,7 +95,7 @@ These five move or remove state around sessions. None stops or removes a session
 
 - Claim reclaim: lazy, on a competing `acquire`. The old lockfile moves to `.expired/` (`claims.rs` `acquire`, `claims.rs` `classify`). No daemon arm reclaims claims.
 - The nudge ladder: keeps the row and sends input instead (`pr_nudge.rs` `run_ladder`). It fires on the daemon arm only. The manual dry run prints its plan as `would nudge {id} ({action})` and takes no effect.
-- The state-file sweep: removes expired claims, stale plan locks, agent locks, the pr-status cache, and claim tmp files (`gc.rs` `state_file_sweep`). No row is touched.
+- The state-file sweep removes expendable files and dirs (`gc.rs` `state_file_sweep`). It covers the lock families (plan, agent, and cursor), the pr-status cache, and claim tmp files. It also reaps aged eval projects dirs. No row is touched.
 - The liveness sweep: bands the machine and writes status. It removes nothing (`daemon.rs` `liveness_sweep`).
 - The daily janitor runs `cargo_build_dirs` and `codex_cache_quarantines`. The daemon also runs `cargo_build_dirs` alone every hour (`maybe_run_cargo_hourly`). A busy fleet can fill the build base in less than a day. It removes cargo artifacts and stale Codex backups under `<codex home>/footnote`, never sessions (`reclaim.rs` `maybe_run_daily`, `reclaim.rs` `cargo_build_dirs_lane`).
 
