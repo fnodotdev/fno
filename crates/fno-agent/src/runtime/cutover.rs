@@ -784,7 +784,10 @@ fn rewrite_store(conn: &Connection, remap: &Remap) -> Result<usize, RemapError> 
                     .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
                 Ok(Value::Text(r.text(s).unwrap_or_else(|| s.to_string())))
             }
-            other => Ok(Value::from(other)),
+            ValueRef::Null => Ok(Value::Null),
+            ValueRef::Integer(i) => Ok(Value::Integer(i)),
+            ValueRef::Real(f) => Ok(Value::Real(f)),
+            ValueRef::Blob(b) => Ok(Value::Blob(b.to_vec())),
         },
     )
     .map_err(sql("register the remap function"))?;
