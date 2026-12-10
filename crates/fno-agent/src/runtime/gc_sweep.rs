@@ -4061,6 +4061,7 @@ fn reap_state_files_with_roots(
         &roots.state_root,
         &roots.pr_status_dir,
         config.locks_retain_days,
+        &is_lock_extension,
         apply,
         &mut summary.pr_status_cache,
         &|_| {},
