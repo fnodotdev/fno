@@ -843,14 +843,14 @@ fn save_cursor(state_root: &Path, dir: &str, session_id: &str, seen: &HashSet<St
 /// proceeding unlocked (the bound merge_hold's PlanLock uses).
 const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Serialized read-modify-write of one cursor file. The flock on
-/// `<cursor>.lock` spans load through save: without it two overlapping
-/// reads of one session (async PostToolUse runs collide) both load the same
-/// set and one save drops the other's insert, so a deduped rule, door span
-/// or announcement fires again later. The closure mutates the loaded set
-/// and returns true when anything changed; true saves. A wait past the
-/// timeout proceeds unlocked: the file stays consistent and the worst case
-/// is the duplicate reminder this lock exists to prevent, never a hung hook.
+/// Serialized read-modify-write of one cursor file. The flock on the cursor
+/// dir's `.lock` spans load through save: without it two overlapping reads
+/// of one session (async PostToolUse runs collide) both load the same set
+/// and one save drops the other's insert, so a deduped rule, door span or
+/// announcement fires again later. The closure mutates the loaded set and
+/// returns true when anything changed; true saves. A wait past the timeout
+/// proceeds unlocked: the file stays consistent and the worst case is the
+/// duplicate reminder this lock exists to prevent, never a hung hook.
 pub(crate) fn update_cursor(
     state_root: &Path,
     dir: &str,
@@ -858,7 +858,7 @@ pub(crate) fn update_cursor(
     f: impl FnOnce(&mut HashSet<String>) -> bool,
 ) {
     let path = cursor_path(state_root, dir, session_id);
-    let _lock = cursor_lock(&path);
+    let _lock = path.parent().and_then(cursor_lock);
     let mut seen = load_cursor(state_root, dir, session_id);
     if f(&mut seen) {
         save_cursor(state_root, dir, session_id, &seen);
@@ -866,23 +866,31 @@ pub(crate) fn update_cursor(
 }
 
 /// The held flock lives as long as the returned file; `None` proceeds
-/// unlocked (open failure, lock error, or the timeout above).
-fn cursor_lock(path: &Path) -> Option<std::fs::File> {
-    let lock_path = PathBuf::from(format!("{}.lock", path.display()));
-    if let Some(parent) = lock_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+/// unlocked (open failure, lock error, or the timeout above). The lock is
+/// one `.lock` per cursor dir, never per session file: per-file locks
+/// accumulated 9k+ entries that nothing removed. `.lock` cannot collide
+/// with a cursor name (slugs fold `/` to `_`) or `save_cursor`'s tmp
+/// rename. The unlink is deliberate: unlinking after release opens the
+/// flock/unlink race where two writers hold different inodes.
+fn cursor_lock(dir: &Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(dir);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(&lock_path)
+        .open(dir.join(".lock"))
         .ok()?;
     let deadline = std::time::Instant::now() + CURSOR_LOCK_TIMEOUT;
     loop {
         match file.try_lock() {
-            Ok(()) => return Some(file),
+            Ok(()) => {
+                // Refresh the mtime so the held lock sits inside the reap's
+                // retention window instead of cycling delete-and-recreate on
+                // a stale one (gc_sweep keeps in-window files).
+                let _ = file.set_modified(std::time::SystemTime::now());
+                return Some(file);
+            }
             Err(std::fs::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
                     return None;
