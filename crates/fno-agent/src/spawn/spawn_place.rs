@@ -33,6 +33,7 @@ pub const THREAD_STRIP: &[&str] = &[
     "-x",
     "--from",
     "--workspace",
+    "--squad",
     "-s",
 ];
 

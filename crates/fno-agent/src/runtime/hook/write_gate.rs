@@ -14,6 +14,7 @@
 //! wins and later sections record nothing, exactly as when the harness denied
 //! the call before their siblings launched.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -329,7 +330,8 @@ pub fn run(_args: &[String]) -> i32 {
                     .and_then(Value::as_str)
                     .unwrap_or(""),
             )
-            .replace('\n', " "),
+            .replace("\\\n", " ")
+            .replace('\n', " ; "),
         ),
     };
 
@@ -446,7 +448,11 @@ fn graph_state_arms(p: &Payload, cwd: &Path) -> Sec {
     match p.tool.as_str() {
         "Edit" | "Write" => graph_edit_write(p, cwd),
         "Bash" => {
-            if bash_targets_protected(&p.cmd_norm) {
+            if bash_targets_protected(&p.cmd_norm)
+                || idiom_targets(&p.command)
+                    .iter()
+                    .any(|t| is_protected_state_path(t))
+            {
                 Sec::Block(format!("{MANIFEST_REASON}{BASH_BLOCK_SUFFIX}"))
             } else {
                 Sec::Allow
@@ -480,13 +486,50 @@ fn config_toml_write(p: &Payload) -> bool {
     }
     match p.tool.as_str() {
         "Edit" | "Write" => is_config(&p.file_path),
-        "Bash" => bash_writes(
-            &p.cmd_norm,
-            r"[^[:space:];|&<>]*\.fno/config\.toml",
-            r"\.fno/config\.toml",
-        ),
+        "Bash" => {
+            bash_writes(
+                &p.cmd_norm,
+                r"[^[:space:];|&<>]*\.fno/config\.toml",
+                r"\.fno/config\.toml",
+            ) || idiom_targets(&p.command).iter().any(|t| is_config(t))
+        }
         _ => false,
     }
+}
+
+/// Interpreter write-call targets of one Bash command, paths as written. The
+/// shell-operator arms never see `open(p, 'w')` or `writeFileSync(p, ..)`.
+fn idiom_targets(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    bash_idiom_targets(cmd, false, &mut out);
+    out
+}
+
+fn is_protected_state_path(t: &str) -> bool {
+    static PROTECTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)$|/spaces/.*target-state\.md$",
+        )
+        .expect("fixed pattern")
+    });
+    PROTECTED.is_match(&norm(t))
+}
+
+/// The config section's judgement of an interpreter write call: the same
+/// home-root refusal and state-root note the shell families reach.
+fn config_idiom_arm(cmd: &str, payload_cwd: &str, roots: &[Root], state: &Root, sid: &str) -> Sec {
+    for t in idiom_targets(cmd) {
+        let Some(abs) = abs_of(&t, payload_cwd) else {
+            continue;
+        };
+        if let Some(reason) = home_root_refusal(&abs, sid) {
+            return Sec::Block(reason);
+        }
+        if let Some(note) = clutter_note(&abs, roots, state, sid) {
+            return Sec::Warn(note);
+        }
+    }
+    Sec::Allow
 }
 
 fn graph_edit_write(p: &Payload, cwd: &Path) -> Sec {
@@ -575,8 +618,8 @@ fn bash_writes(cmd: &str, path: &str, clause_path: &str) -> bool {
         format!(r#"{lead}sponge[[:space:]]+{pp}"#),
         // cp / mv / install / truncate with the protected path as the (last)
         // argument; dd of=path.
-        format!(r#"{lead}(cp|mv|install|truncate)[[:space:]].*[[:space:]]{pp}"#),
-        format!(r#"{lead}dd[[:space:]].*of={pp}"#),
+        format!(r#"{lead}(cp|mv|install|truncate)[[:space:]][^;|&]*[[:space:]]{pp}"#),
+        format!(r#"{lead}dd[[:space:]][^;|&]*of={pp}"#),
     ];
     // In-place editors bind the editor to the protected path WITHIN its own
     // command clause: `echo see .fno/graph.json; sed -i x notes.md` mentions
@@ -827,6 +870,37 @@ fn clutter_note(abs: &Path, roots: &[Root], state: &Root, session_id: &str) -> O
     state_root_note(abs, state, session_id)
 }
 
+/// A refusal when ABS would CREATE a new top-level entry directly in the home
+/// root. Agents left probe scripts, logs and backups there. An existing entry
+/// stays writable: editing a person's own dotfile is lawful.
+fn home_root_refusal(abs: &Path, session_id: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty())?;
+    home_root_refusal_in(
+        &physicalize(Path::new(home.trim_end_matches('/'))),
+        abs,
+        session_id,
+    )
+}
+
+fn home_root_refusal_in(home: &Path, abs: &Path, session_id: &str) -> Option<String> {
+    if abs.parent() != Some(home) || abs.exists() {
+        return None;
+    }
+    if abs.file_name().is_some_and(|n| {
+        // The config dir and the state root carry their own notes.
+        let n = n.to_string_lossy();
+        keeplisted(&n) || n == ".claude" || n == ".fno"
+    }) {
+        return None;
+    }
+    let jd = jobdir_for(&ambient_cfg(), session_id);
+    Some(format!(
+        "{} would create a new file directly in the home root ({}). Scratch belongs in this session's job dir: {jd}.",
+        abs.display(),
+        home.display()
+    ))
+}
+
 /// The state-root half of `clutter_note`, so the mkdir family can take the
 /// state-root scoping without the config-dir branch (the mkdir ruling keeps
 /// mkdir lawful in the Claude config dir). A write whose FIRST segment under
@@ -881,6 +955,9 @@ fn config_section(p: &Payload, _cwd: &Path) -> Sec {
             let Some(abs) = abs_of(&p.file_path, &p.cwd) else {
                 return Sec::Allow;
             };
+            if let Some(reason) = home_root_refusal(&abs, sd) {
+                return Sec::Block(reason);
+            }
             match clutter_note(&abs, &roots, &state, sd) {
                 Some(note) => Sec::Warn(note),
                 None => Sec::Allow,
@@ -890,7 +967,10 @@ fn config_section(p: &Payload, _cwd: &Path) -> Sec {
             if p.command.is_empty() {
                 return Sec::Allow;
             }
-            config_bash_arm(&p.cmd_norm, &p.cwd, &roots, &state, sd)
+            match config_bash_arm(&p.cmd_norm, &p.cwd, &roots, &state, sd) {
+                Sec::Allow => config_idiom_arm(&p.command, &p.cwd, &roots, &state, sd),
+                other => other,
+            }
         }
         _ => Sec::Allow,
     }
@@ -957,25 +1037,25 @@ fn config_bash_arm(
     // cp / mv / install / truncate with the path as the (last) argument.
     families.push((
         regex::Regex::new(&format!(
-            r"{lead}(cp|mv|install|truncate)[[:space:]].*[[:space:]]{pp}"
+            r"{lead}(cp|mv|install|truncate)[[:space:]][^;|&]*[[:space:]]{pp}"
         ))
         .unwrap(),
         3,
     ));
     families.push((
         regex::Regex::new(&format!(
-            r"{lead}(cp|mv|install|truncate)[[:space:]].*[[:space:]]{rpp}"
+            r"{lead}(cp|mv|install|truncate)[[:space:]][^;|&]*[[:space:]]{rpp}"
         ))
         .unwrap(),
         3,
     ));
     // dd of=.
     families.push((
-        regex::Regex::new(&format!(r"{lead}dd[[:space:]].*of={pp}")).unwrap(),
+        regex::Regex::new(&format!(r"{lead}dd[[:space:]][^;|&]*of={pp}")).unwrap(),
         2,
     ));
     families.push((
-        regex::Regex::new(&format!(r"{lead}dd[[:space:]].*of={rpp}")).unwrap(),
+        regex::Regex::new(&format!(r"{lead}dd[[:space:]][^;|&]*of={rpp}")).unwrap(),
         2,
     ));
     // In-place editors, clause-bounded.
@@ -998,6 +1078,9 @@ fn config_bash_arm(
         for caps in re.captures_iter(cmd) {
             let token = caps.get(*grp).map(|m| m.as_str()).unwrap_or("");
             if let Some(abs) = abs_of(token, payload_cwd) {
+                if let Some(reason) = home_root_refusal(&abs, session_id) {
+                    return Sec::Block(reason);
+                }
                 if let Some(note) = clutter_note(&abs, roots, state, session_id) {
                     return Sec::Warn(note);
                 }
@@ -1527,6 +1610,23 @@ fn runs_the_regen(command: &str, regen: &str) -> bool {
     command.trim() == regen.trim()
 }
 
+/// A regen that runs a repo script reproduces its copy from the source on
+/// disk. Any other regen runs a compiled binary, and that binary renders from
+/// the data baked into it at build time. An installed one therefore holds an
+/// older revision's table, and running it writes those bytes over the copy the
+/// worker just edited. A leading `ENV=value` names a variable, not a program,
+/// so it does not change what runs.
+fn regen_needs_build(regen: &str) -> bool {
+    const SCRIPT_RUNNERS: [&str; 4] = ["python3", "python", "bash", "sh"];
+    for word in regen.split_whitespace() {
+        if word.contains('=') {
+            continue;
+        }
+        return !SCRIPT_RUNNERS.contains(&word);
+    }
+    false
+}
+
 fn trace_gen(msg: &str) {
     if std::env::var_os("FNO_GUARD_TRACE").is_some() {
         eprintln!("write-gate: generated {msg}");
@@ -1585,7 +1685,7 @@ fn generated_target(
     // The manifest arm can outright allow: the row's whole regen command
     // passed. Encode the three outcomes rather than fold them into the
     // bundle arm.
-    match manifest_row_reason(&rel, command, repo.tsv_rows.as_deref()) {
+    match manifest_row_reason(&root, &rel, command, repo.tsv_rows.as_deref()) {
         Some(verdict) => return verdict,
         None => {}
     }
@@ -1637,6 +1737,7 @@ fn installed_copy_reason(abs_str: &str) -> Option<String> {
 /// keep judging. Some(None): the row's whole regen passed, allow outright.
 /// Some(Some(reason)): refuse with the reason.
 fn manifest_row_reason(
+    root: &str,
     rel: &str,
     command: &str,
     rows: Option<&[(String, String, String, String)]>,
@@ -1663,11 +1764,63 @@ fn manifest_row_reason(
                 && regen.contains("cargo build --manifest-path crates/fno-agent")
             {
                 message.push_str(" Without a build: python3 scripts/regen-generated-copies.py.");
+            } else if regen_needs_build(regen) {
+                // The rest run a compiled binary. Its table is baked in at
+                // build time, so the installed copy renders the revision it
+                // was built from and overwrites the edit with stale bytes.
+                message.push_str(" This regen runs a compiled binary, which renders from the data baked into its own build: an installed one writes the previous revision's bytes over this file. Build this head, then run the regen from that build.");
+            }
+            if let Some(workflow) = ci_regen_workflow(regen) {
+                message.push_str(&format!(
+                    " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow rebuilds that head and commits this file to the PR branch."
+                ));
+            }
+            if script_regen_runs_fno(root, regen) {
+                message.push_str(
+                    " That script renders with the `fno` on PATH. Build it from this checkout first (cargo build --manifest-path crates/fno/Cargo.toml) and put target/debug on PATH, or a lagging install writes the wrong bytes.",
+                );
             }
             return Some(Some(message));
         }
     }
     None
+}
+
+/// The CI workflow that regenerates a compiled-binary row on the PR branch, so
+/// a worker barred from cargo still lands the page. docs-regen.yml owns the
+/// doc rows, wire-regen.yml the TypeScript bindings.
+fn ci_regen_workflow(regen: &str) -> Option<&'static str> {
+    const DOCS: [&str; 4] = [
+        "HELP_ROUTING_BLESS",
+        "harness-matrix --write",
+        "loops table",
+        "fno config schema",
+    ];
+    if DOCS.iter().any(|needle| regen.contains(needle)) {
+        Some("docs-regen")
+    } else if regen.contains("gen-ts") {
+        Some("wire-regen")
+    } else {
+        None
+    }
+}
+
+/// A `bash <script>` regen reads as a plain script, yet its body may run
+/// `fno`, so the installed binary decides what it writes. Read the script
+/// only on the refusal path, where the cost is already paid.
+fn script_regen_runs_fno(root: &str, regen: &str) -> bool {
+    let Some(script) = regen.trim().strip_prefix("bash ").map(str::trim) else {
+        return false;
+    };
+    if script.is_empty() || script.contains(char::is_whitespace) {
+        return false;
+    }
+    std::fs::read_to_string(Path::new(root).join(script)).is_ok_and(|body| {
+        body.lines()
+            .map(str::trim_start)
+            .filter(|l| !l.starts_with('#'))
+            .any(|l| l.split_whitespace().any(|tok| tok == "fno"))
+    })
 }
 
 /// One judged target against the cached bundle rows: a bundled copy keeps
@@ -1701,7 +1854,7 @@ fn load_bundle_rows(root: &str) -> Vec<String> {
             .arg(&parser)
             .arg("skill-bundles.yaml")
             .current_dir(root);
-        let out = c.output().ok()?;
+        let out = c.output_bounded(LOCAL_SECS).ok()?;
         if out.status.success() {
             Some(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {

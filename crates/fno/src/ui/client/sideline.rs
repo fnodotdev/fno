@@ -1858,8 +1858,8 @@ impl View {
                 .iter()
                 .filter(|x| {
                     !std::ptr::eq(*x, *agent)
-                        && super::agent_group::team_lead_name(self, x).as_deref()
-                            == Some(agent.name.as_str())
+                        && super::agent_group::team_lead(self, x)
+                            .is_some_and(|lead| lead.row_id() == agent.row_id())
                 })
                 .map(|x| agent_lattice_state(x));
             let rollup = section_rollup(members);

@@ -68,6 +68,17 @@ fn spawn_relay_plans_its_shapes() {
     assert!(!plan.same_host);
     assert!(plan.words.contains(&"q".to_string()));
     assert!(!plan.words.iter().any(|w| w.contains('@')));
+    // A thread's placement never rides the direct hop. A pane's does.
+    let placed = |tail: &[&str]| {
+        let tail: Vec<String> = tail.iter().map(|w| w.to_string()).collect();
+        thread_placement_flag(&tail).map(str::to_string)
+    };
+    assert_eq!(
+        placed(&["--name", "q@b", "--tab=1"]).as_deref(),
+        Some("--tab")
+    );
+    assert_eq!(placed(&["--tab", "1", "--as", "pane"]), None);
+    assert_eq!(placed(&["hi", "--", "--tab", "1"]), None);
     // Each refusal shape: no @ name, a double @, empty host, bare @,
     // missing value.
     assert!(spawn_plan(&["hi".to_string()], "x").is_err());

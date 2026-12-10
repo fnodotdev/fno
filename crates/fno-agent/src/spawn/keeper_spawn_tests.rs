@@ -440,3 +440,38 @@ impl FakeKeeper {
         }
     }
 }
+
+#[test]
+fn the_keeper_thread_row_records_the_seed_it_renders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("s.sock");
+    let log = tmp.path().join("k.log");
+    let seeded = build_keeper_thread_entry(
+        "t-seed",
+        "claude",
+        tmp.path(),
+        "sid-1",
+        42,
+        None,
+        &sock,
+        &log,
+        Some("/fno:target x-4f5b - verify-footnotes".into()),
+    );
+    assert_eq!(
+        seeded.spawn_payload.as_deref(),
+        Some("/fno:target x-4f5b - verify-footnotes"),
+        "the row keeps what the lane pasted, so the attended guard can exempt it"
+    );
+    let bare = build_keeper_thread_entry(
+        "t-bare",
+        "claude",
+        tmp.path(),
+        "sid-2",
+        42,
+        None,
+        &sock,
+        &log,
+        None,
+    );
+    assert_eq!(bare.spawn_payload, None);
+}

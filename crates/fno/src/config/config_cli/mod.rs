@@ -21,6 +21,7 @@ pub mod model;
 pub mod plugin_install;
 pub mod write;
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -120,7 +121,7 @@ pub fn repo_root() -> PathBuf {
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -138,7 +139,7 @@ pub fn canonical_repo_root(worktree: &Path) -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(worktree)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -654,6 +655,24 @@ pub fn merged_config(repo_root: &Path) -> Value {
         }
     }
     raw
+}
+
+/// The per-user layer alone: what `fno config set` without `--local` writes
+/// and reads back. A `FNO_CONFIG` pin is the only layer on both sides, so it
+/// answers with the merged read.
+pub fn global_layer(repo_root: &Path) -> Value {
+    if pinned() {
+        return merged_config(repo_root);
+    }
+    prefer_toml(vec![global_settings_path()])
+        .iter()
+        .filter(|path| path.is_file())
+        .find_map(|path| {
+            let mut raw = parse_config_file(path)?;
+            alias_legacy_keys(&mut raw);
+            Some(unwrap_config_dict(&raw))
+        })
+        .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
 /// `resolve_source`: which file decided a dotted key, replaying the loader's

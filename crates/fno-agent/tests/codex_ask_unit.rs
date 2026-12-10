@@ -5,6 +5,8 @@
 //! tests/codex_ask_dispatch.rs; the real-signal boundary in
 //! tests/codex_ask_sigint.rs.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::codex_ask::{
     build_argv_create, build_argv_resume, parse_jsonl_line, sandbox_flag, CodexAskError, JsonlEvent,
 };

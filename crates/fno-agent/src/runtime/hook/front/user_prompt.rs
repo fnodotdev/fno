@@ -631,10 +631,10 @@ fn offer_reminder(
     }
 }
 
-/// `fno <args>` from `dir` under `secs`. A missing dir fails the spawn,
-/// which reads like any other transient miss.
-fn fno_run(fno: &Path, args: &[&str], dir: &Path, secs: u64) -> Option<Output> {
-    let mut cmd = Command::new(fno);
+/// `fno-agent <args>` from `dir` under `secs`. A missing dir fails the
+/// spawn, which reads like any other transient miss.
+fn agent_run(agent: &Path, args: &[&str], dir: &Path, secs: u64) -> Option<Output> {
+    let mut cmd = Command::new(agent);
     cmd.args(args).current_dir(dir);
     super::bounded(cmd, None, secs)
 }
@@ -770,9 +770,9 @@ fn scan_past_cursor(dir: &Path, events: &Path) -> Option<(CursorLock, Scan)> {
 
 /// The "Also on deck" line: a ready node in the offered node's domain, else
 /// the next node, named only when its title reads.
-fn on_deck(fno: &Path, repo: &Path, budget: u64, node_id: &str, domain: &str) -> String {
+fn on_deck(agent: &Path, repo: &Path, budget: u64, node_id: &str, domain: &str) -> String {
     let run = |args: &[&str]| {
-        fno_run(fno, args, repo, budget)
+        agent_run(agent, args, repo, budget)
             .map(|o| stdout_text(&o))
             .unwrap_or_default()
     };
@@ -843,13 +843,13 @@ fn born_with_why_offer(_args: &[String]) -> i32 {
         0
     };
 
-    let fno = super::fno_bin();
+    let agent = super::fno_agent_bin();
     let mut node_json = String::new();
-    if let Some(fno) = &fno {
+    if let Some(agent) = &agent {
         // rc 1 alone is an authoritative not-found. A timeout, an unreadable
         // graph (rc 3), a usage error or a vanished worktree degrade to
         // surfacing: the cursor already advanced past this offer.
-        let got = fno_run(fno, &["backlog", "get", node_id], &repo, budget);
+        let got = agent_run(agent, &["backlog", "get", node_id], &repo, budget);
         if let Some(out) = &got {
             node_json = stdout_text(out);
             match out.status.code() {
@@ -871,9 +871,9 @@ fn born_with_why_offer(_args: &[String]) -> i32 {
         } else {
             format!(" Why: {why}.")
         };
-        let ondeck_line = fno
+        let ondeck_line = agent
             .as_deref()
-            .map(|fno| on_deck(fno, &repo, budget, node_id, &domain))
+            .map(|agent| on_deck(agent, &repo, budget, node_id, &domain))
             .unwrap_or_default();
         reminder = offer_reminder(
             node_id,

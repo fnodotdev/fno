@@ -169,6 +169,12 @@ pub(crate) fn plan_wakes<'a>(
     out
 }
 
+/// The subject prefix of the retired stopped-lead board row. The second
+/// missed beat's operator notice is the user's signal; a stopped lead is a
+/// notice, never a question, so any row still open under this prefix is
+/// residue the pass withdraws.
+const STALE_PREFIX: &str = "lead-wake-stale:";
+
 fn mins(secs: i64) -> i64 {
     secs / 60
 }
@@ -423,6 +429,54 @@ fn emit_receipt(
     }
 }
 
+/// Withdraw a stopped-lead board row. A raw append of the closed event,
+/// not the clear door: the daemon is the row's asker, and the
+/// asker-withdraws-its-own rule is the door's own authority - there is no
+/// human answer to record and no lead rung to wake.
+fn clear_stale_escalation(home: &AgentsHome, qid: &str, scope: &str) -> String {
+    let mut data = serde_json::Map::new();
+    data.insert("question_id".into(), serde_json::json!(qid));
+    data.insert(
+        "reason".into(),
+        serde_json::json!(format!(
+            "a stopped lead ({scope}) is an operator notice, not a question"
+        )),
+    );
+    crate::identity::stamp_person(&mut data);
+    let envelope = serde_json::json!({
+        "ts": iso_stamp(now_epoch()),
+        "type": "operator_question_closed",
+        "source": "daemon",
+        "data": data,
+    });
+    let index = crate::provider_cap::questions_path(home);
+    match crate::question_intake::append_question_event(&envelope, &home.events_jsonl(), &index) {
+        Ok(()) => format!("cleared the {} stop escalation", scope),
+        Err((_, line)) => format!("the {} escalation clear failed: {line}", scope),
+    }
+}
+
+fn iso_stamp(epoch: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
+/// Withdraw every open retired stopped-lead board row, one note each.
+fn withdraw_stale_rows(home: &AgentsHome) -> Vec<String> {
+    let index = crate::provider_cap::questions_path(home);
+    match crate::outstanding::read_open_questions(&index) {
+        Ok(open) => open
+            .iter()
+            .filter_map(|row| {
+                let scope = row.subject.as_deref()?.strip_prefix(STALE_PREFIX)?;
+                Some(clear_stale_escalation(home, &row.id, scope))
+            })
+            .collect(),
+        Err(error) => vec![format!("stale-row sweep unreadable: {error}")],
+    }
+}
+
 /// One pass: read the live teams, fold each lead's last beat and wake
 /// receipt, wake what is past the line, and report the outcome.
 pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, String> {
@@ -440,7 +494,12 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             .is_none_or(|session| !retired.contains_key(session))
     });
     if teams.is_empty() {
+        let swept = withdraw_stale_rows(home);
         let mut detail = "no live lead teams".to_string();
+        for line in &swept {
+            detail.push_str("; ");
+            detail.push_str(line);
+        }
         for line in crate::retired_lead::split_rows(rows, &retired).1 {
             detail.push_str("; ");
             detail.push_str(&line);
@@ -584,6 +643,12 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             }
         }
     }
+    let swept = withdraw_stale_rows(home);
+    let reconciled = !swept.is_empty();
+    notes.extend(swept);
+    if reconciled {
+        skip_reason = None;
+    }
     // The refill-respawn leg: which lead that left its board is woken this
     // beat. One writer of the `lead_wake` row now carries both the
     // overdue-beat wake and the refill respawn.
@@ -636,9 +701,9 @@ fn journal_root(
 
 /// The journals for one team's beat lookup: the shared pair, the holder
 /// row's project journal, and the workspace journal the scope names. The
-/// check-in emitter journals where its caller points it - the Python lead
-/// CLI passes `--emit-path <space>/events.jsonl` - so the shared pair
-/// stopped seeing the rows (2026-09-17). The registry row is keyed on the
+/// check-in emitter journals where its caller points it (`cli/lead_route.rs`
+/// through the client doors), so the shared pair stopped seeing the rows
+/// (2026-09-17). The registry row is keyed on the
 /// holder session id, never the mutable row name (law d-e952ed19). The
 /// holder row's cwd is what the session registered from, so a resume from
 /// a stranger dir folds a journal nobody writes beats to; the workspace
@@ -649,7 +714,7 @@ fn journal_root(
 /// degrades. An unreadable registry degrades to the shared pair and says
 /// so on stderr: the receipt's `beat_journal` records the same fact, but
 /// the daemon log is where a broken registry gets noticed.
-fn team_beat_journals(
+pub(crate) fn team_beat_journals(
     home: &AgentsHome,
     registry_path: &Path,
     team: &Team,

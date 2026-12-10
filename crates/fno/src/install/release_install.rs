@@ -19,6 +19,8 @@ use crate::update_prebuilt::{self, BINARIES};
 const FRONT_DOOR: &str = BINARIES[3];
 /// The uv tool's package name: its venv is `<uv tool dir>/fno`.
 const UV_TOOL: &str = "fno";
+const LOCAL_PROBE_SECS: u64 = 30;
+const TOOL_SECS: u64 = 120;
 
 /// Where the running `fno` came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,10 +303,9 @@ pub(crate) fn relink(links: &[(String, PathBuf)], bin: &Path) -> Result<(), Stri
 /// The release number is fno's; fno-agent carries its own and moves only
 /// when it changes.
 fn unpacked_version(unpacked: &Path) -> Result<String, String> {
-    let out = crate::process_admission::std_command(unpacked.join(FRONT_DOOR))
-        .args(["version", "--json"])
-        .stdin(Stdio::null())
-        .output()
+    let mut probe = crate::process_admission::std_command(unpacked.join(FRONT_DOOR));
+    probe.args(["version", "--json"]);
+    let out = crate::process_admission::output_bounded(&mut probe, LOCAL_PROBE_SECS)
         .map_err(|e| format!("the downloaded fno did not run: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("the downloaded fno version --json is not JSON: {e}"))?;
@@ -372,11 +373,11 @@ fn adopt_unpacked(
     crate::doctor_update::retire_installed_rev_marker();
     // Auxiliary: a failed refresh costs its FAILED line, never the move -
     // stranding the uv tool over it would undo the swap's progress.
-    let refresh = crate::process_admission::std_command(bin.join("fno-agent"))
+    let mut refresh_cmd = crate::process_admission::std_command(bin.join("fno-agent"));
+    refresh_cmd
         .args(["pr-watch", "refresh", "--caller", "update", "--fno-binary"])
-        .arg(bin.join(FRONT_DOOR))
-        .stdin(Stdio::null())
-        .output();
+        .arg(bin.join(FRONT_DOOR));
+    let refresh = crate::process_admission::output_bounded(&mut refresh_cmd, TOOL_SECS);
     if let Ok(o) = &refresh {
         if !o.status.success() {
             failed(
@@ -410,11 +411,9 @@ fn live_processes_under(root: &Path) -> Vec<String> {
     if needle.is_empty() {
         return Vec::new();
     }
-    let Ok(out) = crate::process_admission::std_command("ps")
-        .args(["-axo", "pid=,args="])
-        .stdin(Stdio::null())
-        .output()
-    else {
+    let mut ps = crate::process_admission::std_command("ps");
+    ps.args(["-axo", "pid=,args="]);
+    let Ok(out) = crate::process_admission::output_bounded(&mut ps, LOCAL_PROBE_SECS) else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout)
@@ -446,10 +445,9 @@ fn retire_uv_tool(tool_root: &Path, bin: &Path) -> Result<String, String> {
     }
     let uv = crate::bootstrap::find_uv().ok_or("uv is not on PATH")?;
     let links = receipt_links(&text);
-    let out = crate::process_admission::std_command(uv)
-        .args(["tool", "uninstall", "fno"])
-        .stdin(Stdio::null())
-        .output()
+    let mut uninstall = crate::process_admission::std_command(uv);
+    uninstall.args(["tool", "uninstall", "fno"]);
+    let out = crate::process_admission::output_bounded(&mut uninstall, TOOL_SECS)
         .map_err(|e| format!("uv tool uninstall fno: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -464,11 +462,9 @@ fn retire_uv_tool(tool_root: &Path, bin: &Path) -> Result<String, String> {
 /// The uv tool root on a binary install, when the move kept one.
 fn kept_tool_root() -> Option<PathBuf> {
     let uv = crate::bootstrap::find_uv()?;
-    let out = crate::process_admission::std_command(uv)
-        .args(["tool", "dir"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let mut dir_cmd = crate::process_admission::std_command(uv);
+    dir_cmd.args(["tool", "dir"]);
+    let out = crate::process_admission::output_bounded(&mut dir_cmd, LOCAL_PROBE_SECS).ok()?;
     let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join(UV_TOOL);
     (out.status.success() && dir.join("uv-receipt.toml").is_file()).then_some(dir)
 }

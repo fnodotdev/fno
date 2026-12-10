@@ -10,6 +10,7 @@
 //! first merge of a split closes nothing. `--force --reason` is the
 //! operator override.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ fn carveout_ledger_root(cwd: Option<&str>) -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         let text = String::from_utf8_lossy(&out.stdout);
         for block in text.split("\n\n") {
@@ -658,6 +659,8 @@ where
     Q: Fn(i64, Option<&str>, Option<&str>) -> Result<(String, Option<String>), PrReadError>,
 {
     let mut unmerged: Vec<i64> = Vec::new();
+    let mut closed: Vec<i64> = Vec::new();
+    let mut any_merged = false;
     let mut failure: Option<PrReadError> = None;
     let mut repo: Option<String> = None;
     for (pr_number, pr_url) in refs {
@@ -685,12 +688,19 @@ where
                     "malformed",
                 ));
             }
-            Ok((state, _url)) => {
-                if state != "MERGED" {
-                    unmerged.push(*pr_number);
-                }
-            }
+            Ok((state, _url)) => match state.as_str() {
+                "MERGED" => any_merged = true,
+                "CLOSED" => closed.push(*pr_number),
+                _ => unmerged.push(*pr_number),
+            },
         }
+    }
+    // A PR closed unmerged is superseded once a sibling merged (a stack
+    // collapsed into one PR closes the rest). With nothing merged it still
+    // holds: the split is not delivered.
+    if !any_merged {
+        unmerged.extend(closed);
+        unmerged.sort_unstable();
     }
     (unmerged, failure)
 }

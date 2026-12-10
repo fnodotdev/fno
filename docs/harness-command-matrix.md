@@ -100,7 +100,7 @@ Permission responses are rule-gated. Without explicit authorization, a matched p
 
 `loop_participation` answers one question the rest of the table cannot: can the fno target loop CLOSE on this harness?
 
-`hooks/target-stop-hook.sh` shims `fno-agent loop-check`, which decides stop or allow from external truth. No lifecycle boundary means no `loop-check` invocation, which means no loop, however well the harness spawns, resumes, and receives mail. A harness that takes a looping dispatch it cannot close gives you a worker with nothing to stop it. Nothing reports that.
+`hooks/target-stop-hook.sh` shims `fno agent loop check`, which decides stop or allow from external truth. No lifecycle boundary means no `loop-check` invocation, which means no loop, however well the harness spawns, resumes, and receives mail. A harness that takes a looping dispatch it cannot close gives you a worker with nothing to stop it. Nothing reports that.
 
 | Member | What it commits the caller to |
 |---|---|
@@ -262,10 +262,20 @@ Three refusals stay distinct, because "your pane is gone", "nobody is watching",
 | Running, but no non-passive client attached | 19 | `no attached client to move` |
 | No reachable mux session | 1 | `cannot reach session <name>` |
 
-There is deliberately no URL scheme for this.
-`link.rs` `OPENABLE_SCHEMES` guards untrusted pane-sourced bytes.
-Widening it to carry a deep link is a separate risk decision with its own blast radius.
-The command reaches the same destination with none of that exposure.
+A node link has two forms: `fno://node/<id>` and the board link `<board base>/backlog?node=<id>`. Both take `launch=target|blueprint` and `machine=<fleet name>`. The rules:
+
+- A link only navigates or prefills. The parser has no "started" result.
+- A link never carries a token, cwd, prompt, harness, model, account or permission mode.
+- The parser refuses userinfo, a port, a fragment, an empty key, a repeated key and an unknown key.
+- It also refuses a percent escape, a space, a control character and any link over 256 bytes.
+- `fno-remote://` stays the pairing offer, and the parser refuses it.
+- `link.rs` `OPENABLE_SCHEMES` stays at http and https.
+- A pane click on a valid `fno://` link routes inside the mux and never reaches the OS opener.
+- A plain link opens node detail. A launch link opens the composer unsent and keeps a draft you hold.
+- A link that names another machine opens detail only.
+- The web board reads `launch=` the same way. It opens the confirm after the node loads and posts nothing.
+- A copied board link has no token. A browser with no token shows no backlog and says "Open the board from fno".
+- The desktop handler arrives with its own change. Until then the OS registers no `fno://` handler, so the board link is the fallback.
 
 ## Why the asymmetries exist
 

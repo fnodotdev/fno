@@ -1131,6 +1131,8 @@ pub(crate) fn maybe_sweep(
         // C16: re-arm release timers for holds whose clock lapsed with no
         // live timer, so a stale bus-only flag cannot outlive its clock.
         crate::mail_hold::tidy_lapsed_holds(&home, chrono::Utc::now());
+        // A rename a busy row could not take lands at the row's next quiet.
+        crate::rename::retry_pending_title_pushes(&home);
     });
 }
 

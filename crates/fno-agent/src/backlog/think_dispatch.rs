@@ -608,16 +608,19 @@ fn substrate_lane_flags(substrate: &str) -> Vec<String> {
     }
 }
 
-/// The deprecated `think_spawn.substrate` alias, consulted only when the
-/// shared `dispatch.substrate` is unset.
+/// The deprecated `think_spawn.as` alias, consulted only when the shared
+/// `dispatch.as` is unset. A YAML file keeps the pre-rename
+/// `think_spawn.substrate` key, so it is the fallback.
 fn legacy_substrate(node_cwd: Option<&str>) -> Option<String> {
     let cwd = node_cwd
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())?;
-    crate::agents_config::config_lookup(&cwd, &["think_spawn", "substrate"])
-        .and_then(|v| v.as_str().map(str::to_string))
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    ["as", "substrate"].into_iter().find_map(|key| {
+        crate::agents_config::config_lookup(&cwd, &["think_spawn", key])
+            .and_then(|v| v.as_str().map(str::to_string))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
 }
 
 /// Launch the fire-and-forget worker through the shared dispatch resolver

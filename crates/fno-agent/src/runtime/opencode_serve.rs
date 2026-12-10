@@ -857,6 +857,7 @@ fn dispatch_opencode_serve_inner(
                 crate::claude_adopt::opencode_model_vendor(model_value)
                     .unwrap_or_else(|| "opencode".to_string()),
             ),
+            model: None,
             cwd: cwd.to_string_lossy().into_owned(),
         },
         lineage.session.as_deref().unwrap_or(""),

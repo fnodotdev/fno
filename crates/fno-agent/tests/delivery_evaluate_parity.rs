@@ -11,6 +11,8 @@
 //! frozen goldens byte for byte. The fixture directory folds to `<FIXTURE>`
 //! in both directions, matching the shared assert_golden helper's convention.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::fs;
 use std::process::Command;

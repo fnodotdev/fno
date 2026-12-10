@@ -2677,6 +2677,30 @@ pub fn merge_rows(reg_rows: Vec<RegistryAgent>, roster: &[RosterWorker]) -> Vec<
     // Upgrade in place, then dedup the roster against the (borrowed) registry
     // ids - no per-tick String clones of the short ids (gemini review).
     let mut out = reg_rows;
+    // A claude row that lost (or never got) its short id still answers to its
+    // name in the roster: adopt that worker's job id, so the row reaches Drive
+    // and the roster worker is not synthesized again beside it. A row that
+    // knows its session must agree with the worker's id.
+    for r in &mut out {
+        if r.attach_id.is_some()
+            || r.harness.as_deref().map(Harness::parse) != Some(Harness::Claude)
+        {
+            continue;
+        }
+        let known = r
+            .harness_session_id
+            .as_deref()
+            .or(r.claude_session_uuid.as_deref())
+            .map(|id| roster_join_key(id).to_string());
+        if let Some(w) = roster.iter().find(|w| {
+            w.name == r.name
+                && known
+                    .as_deref()
+                    .is_none_or(|k| k == roster_join_key(&w.short_id))
+        }) {
+            r.attach_id = Some(w.short_id.clone());
+        }
+    }
     for r in &mut out {
         let Some(id) = r.attach_id.as_deref() else {
             continue;

@@ -3,6 +3,7 @@
 //! grade. A draft exists only after a gold solve (the fix itself) passes three
 //! times in a sealed tree, so no task enters the bank on a grader nobody ran.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         .current_dir(repo)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())

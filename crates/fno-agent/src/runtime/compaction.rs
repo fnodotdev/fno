@@ -195,6 +195,25 @@ pub fn compaction_state(
     }
 }
 
+/// [`compaction_state`]'s `possibly_compacting()` without its stampless
+/// whole-transcript scan: with no stamp the answer is NotCompacting whatever
+/// the newest boundary is, and the daemon's capped-lane probe asks this of
+/// every live claude worker each tick.
+pub fn possibly_compacting(
+    home: &AgentsHome,
+    harness: &str,
+    session_id: &str,
+    transcript: Option<&Path>,
+    now_epoch: i64,
+) -> bool {
+    if harness.as_harness() == Harness::Claude
+        && matches!(read_stamp(&mark_path(home, session_id)), Ok(None))
+    {
+        return false;
+    }
+    compaction_state(home, harness, session_id, transcript, now_epoch).possibly_compacting()
+}
+
 fn past_ceiling_or_compacting(stamp: &CompactionStamp, now_epoch: i64) -> CompactionState {
     if now_epoch - stamp.since_epoch > COMPACTING_CEILING_SECS {
         CompactionState::Unknown {

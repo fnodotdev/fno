@@ -9,6 +9,8 @@ import fnoPlugin, {
   createTaskResultTool,
   isActivated,
   setupV2,
+  declaredRestrictions,
+  restrictionRefusal,
 } from "../plugins/fno.ts"
 
 // Run plugin init with the activation gate forced, restoring the prior
@@ -549,4 +551,83 @@ test("both arms work side by side: server keeps its tools, setup keeps its hook 
     expect(calls.length).toBe(1)
     cleanup!()
   })
+})
+
+// ---------------------------------------------------------------------------
+// Restriction gate: a restricted fno agent never runs without a permission
+// record. The installer translates; the plugin refuses closed when the
+// translation is missing.
+// ---------------------------------------------------------------------------
+
+function agentsRepo(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "fno-restrict-"))
+  mkdirSync(join(dir, "agents"), { recursive: true })
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, "agents", name), text)
+  return dir
+}
+
+const READ_ONLY = '---\nname: verifier\ntools: ["Read", "Grep"]\n---\nbody\n'
+const DENYLIST = '---\nname: archer\ndisallowedTools: ["Task"]\n---\nbody\n'
+const PLAIN = '---\nname: free\ndescription: no restriction\n---\nbody\n'
+
+test("declaredRestrictions names the agents whose markdown declares tools or disallowedTools", () => {
+  const dir = agentsRepo({ "verifier.md": READ_ONLY, "archer.md": DENYLIST, "free.md": PLAIN })
+  const d = declaredRestrictions(dir)
+  expect(d.get("fno:verifier")).toBe("tools")
+  expect(d.get("fno:archer")).toBe("disallowedTools")
+  expect(d.has("fno:free")).toBe(false)
+  expect(declaredRestrictions(join(dir, "missing")).size).toBe(0)
+})
+
+test("restrictionRefusal passes a record, refuses an unregistered or unrecorded agent by name", () => {
+  const declared = new Map([["fno:verifier", "tools"]])
+  const recorded = new Map<string, unknown>([["fno:verifier", { permission: { "*": "deny" } }]])
+  expect(restrictionRefusal("fno:verifier", declared, recorded)).toBeUndefined()
+  expect(restrictionRefusal("explore", declared, new Map())).toBeUndefined()
+  const bare = restrictionRefusal("fno:verifier", declared, new Map([["fno:verifier", { prompt: "x" }]]))
+  expect(bare).toContain("refused")
+  expect(bare).toContain("fno:verifier")
+  expect(bare).toContain("tools")
+  expect(restrictionRefusal("fno:verifier", declared, new Map())).toContain("not registered")
+  const v2 = new Map<string, unknown>([["fno:verifier", { permissions: [{ action: "*", effect: "deny" }] }]])
+  expect(restrictionRefusal("fno:verifier", declared, v2)).toBeUndefined()
+})
+
+test("task refuses a restricted agent with no permission record, on both resolution paths", async () => {
+  const declared = new Map([["fno:verifier", "tools"]])
+  const merged = new Map<string, unknown>([["fno:verifier", { prompt: "x" }]])
+  let created = 0
+  const client = mockClient({ create: async () => (created++, { data: { id: "ses_child" } }) })
+  const t = createTaskTool({
+    ...baseDeps(client),
+    knownAgents: () => new Set(["fno:verifier"]),
+    restrictionRefusal: (a: string) => restrictionRefusal(a, declared, merged),
+  } as any)
+  const byType = await t.execute({ prompt: "x", subagent_type: "fno:verifier" } as any, ctx)
+  const byCategory = await t.execute({ prompt: "x", category: "review" } as any, ctx)
+  for (const out of [byType, byCategory]) expect(out).toContain("refused: agent \"fno:verifier\"")
+  expect(created).toBe(0)
+})
+
+test("task admits a restricted agent that carries its permission record", async () => {
+  const declared = new Map([["fno:verifier", "tools"]])
+  const merged = new Map<string, unknown>([["fno:verifier", { permission: { "*": "deny" } }]])
+  const t = createTaskTool({
+    ...baseDeps(mockClient()),
+    knownAgents: () => new Set(["fno:verifier"]),
+    restrictionRefusal: (a: string) => restrictionRefusal(a, declared, merged),
+  } as any)
+  const out = await t.execute({ prompt: "x", category: "review" } as any, ctx)
+  expect(JSON.parse(out as string).state).toBe("completed")
+})
+
+test("plugin wiring reads agents/*.md and the merged config: an unrecorded agent is refused", async () => {
+  const dir = agentsRepo({ "verifier.md": READ_ONLY })
+  const hooks: any = await initPlugin({ client: mockClient(), directory: dir }, true)
+  await hooks.config({ agent: { "fno:verifier": { prompt: "x" } } })
+  const out = await hooks.tool.task.execute({ prompt: "x", category: "review" }, ctx)
+  expect(out).toContain("refused: agent \"fno:verifier\"")
+  await hooks.config({ agent: { "fno:verifier": { permission: { "*": "deny", read: "allow" } } } })
+  const ok = await hooks.tool.task.execute({ prompt: "x", category: "review" }, ctx)
+  expect(JSON.parse(ok as string).state).toBe("completed")
 })

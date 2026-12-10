@@ -33,6 +33,9 @@ const MERGE_SLOT_TTL_MS: i64 = 60 * 60 * 1000;
 /// The receipt text derives its minute count from here, so a retuned TTL
 /// never leaves the wording stale.
 const MERGE_SLOT_TTL_MINUTES: i64 = MERGE_SLOT_TTL_MS / 60_000;
+/// The marker the three slot-machinery holds carry in their reason so
+/// `Outcome::keeps_slot` can spare the lease they exist to keep.
+const SLOT_HOLD_MARKER: &str = "holds the merge slot";
 
 /// What the caller wants to happen once the decision clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +266,19 @@ impl Outcome {
         };
         *warnings = evidence;
         self
+    }
+
+    /// True when the hold is one of the slot-machinery waits whose whole
+    /// point is the lease: the PR waits out its own rebased CI while
+    /// others queue behind it. The three walk sites' reasons carry the
+    /// marker below; every other Err outcome of the walk frees a
+    /// self-held lease at once, and the test pins the marker
+    /// into the walk's literals by running each hold.
+    fn keeps_slot(&self) -> bool {
+        matches!(
+            self,
+            Outcome::Held { reason, .. } if reason.contains(SLOT_HOLD_MARKER)
+        )
     }
 
     pub fn to_json(&self) -> Value {
@@ -570,11 +586,6 @@ pub trait Probes {
     fn evals_gate_expected(&self, _cwd: &Path, _facts: &PrFacts) -> bool {
         false
     }
-    /// The journal match reads the head being merged from facts, never cwd
-    /// HEAD: a lead merging from the canonical checkout is not checked out
-    /// at the PR head, so a cwd match there can never clear. The match also
-    /// scopes to this PR: the space journal aggregates every PR's rows.
-    fn covered_head(&self, cwd: &Path, pr: u64, pr_head: &str) -> Option<String>;
     fn auto_merge_enabled(&self, cwd: &Path) -> bool;
     fn posture_floor_block(&self, cwd: &Path) -> Option<String>;
     fn strategy(&self, cwd: &Path) -> String;
@@ -684,16 +695,10 @@ pub struct Authorized {
 
 /// An explicit caller pin wins. Missing coverage never removes the pin
 /// supplied by fresh PR facts. An explicitly empty pin remains unreadable.
-fn resolved_covered_head<P: Probes>(
-    probes: &P,
-    cwd: &Path,
-    request: &Request,
-    facts: &PrFacts,
-) -> Option<String> {
+fn resolved_covered_head(request: &Request, facts: &PrFacts) -> Option<String> {
     request
         .covered_head
         .clone()
-        .or_else(|| probes.covered_head(cwd, facts.number, &facts.head_sha))
         .or_else(|| Some(facts.head_sha.clone()))
         .filter(|sha| !sha.is_empty())
 }
@@ -711,8 +716,40 @@ fn decide_observed<P: Probes>(
     observed_head: &mut Option<String>,
 ) -> Result<Authorized, Outcome> {
     let mut warnings = Vec::new();
-    decide_with_warnings(probes, request, observed_head, &mut warnings)
-        .map_err(|outcome| outcome.with_warnings(warnings))
+    decide_with_warnings(probes, request, observed_head, &mut warnings).map_err(|outcome| {
+        // A merge attempt that ends without merging frees the
+        // slot it took in an earlier attempt, instead of starving the
+        // queue until the TTL. The three slot-machinery holds keep the
+        // lease on purpose (`keeps_slot`), an Arm keeps its lease until
+        // the merge lands, and only a Merge-effect attempt that ends
+        // here frees one. A faulted facts or holder read keeps the
+        // slot: fail-open, for the same reason the eviction read is.
+        if !outcome.keeps_slot() {
+            release_self_slot_on_err(probes, request);
+        }
+        outcome.with_warnings(warnings)
+    })
+}
+
+/// The holder-matched release behind `decide_observed`'s Err arm. The
+/// facts re-read names the slot's base_ref; a held merge has already
+/// paid many reads, so one more on this cold path is noise.
+fn release_self_slot_on_err<P: Probes>(probes: &P, request: &Request) {
+    if request.effect != Effect::Merge {
+        return;
+    }
+    let Some(pr) = request.pr else {
+        return;
+    };
+    let cwd = request.cwd.as_path();
+    let Ok(facts) = probes.pr_facts(cwd, request.pr) else {
+        return;
+    };
+    if let Ok(Some(holder)) = probes.slot_holder(cwd, &facts.base_ref) {
+        if holder == pr {
+            probes.release_slot(cwd, &facts.base_ref, pr);
+        }
+    }
 }
 
 fn decide_with_warnings<P: Probes>(
@@ -830,7 +867,7 @@ fn decide_with_warnings<P: Probes>(
     }
 
     // A fresh head always pins the effect, independently of review evidence.
-    let Some(head) = resolved_covered_head(probes, cwd, request, &facts) else {
+    let Some(head) = resolved_covered_head(request, &facts) else {
         return Err(Outcome::Unknown {
             reason: format!(
                 "no usable head pin for PR {}; refusing an unpinned {}",
@@ -915,8 +952,9 @@ fn decide_with_warnings<P: Probes>(
     // A user-surface PR with no `Docs:` line holds the merge door through
     // the warning process_warnings already computed, so a decline that
     // surfaces late keeps outranking it and an unreadable changed-file
-    // list (docs_surface_unknown) never holds. Preview never reaches this
-    // arm: `fno do pr status` stays a read receipt.
+    // list (docs_surface_unknown) never holds. Preview folds the same
+    // hold as a blocker (the parity arm in preview_walk), so
+    // `fno do pr status` never reads ready for a PR the merge door holds.
     if request.effect == Effect::Merge {
         if let Some(docs) = warnings.iter().find(|w| w.code == "docs_line_missing") {
             return Err(Outcome::Held {
@@ -1238,6 +1276,28 @@ impl PreviewVerdict {
 /// a self-held slot whose one retest is already spent, reads none,
 /// mirroring the merge the effect path takes on the same settle.
 pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -> PreviewVerdict {
+    preview_walk_with(probes, request, facts, None)
+}
+
+/// The lineage and merge-result reads, run by a caller that started them
+/// beside the walk. Both take the cwd and the facts alone, so they never wait
+/// on a gh read.
+pub(crate) struct GitReads {
+    pub lineage: ProbeOutcome,
+    pub merge_result: ProbeOutcome,
+}
+
+/// A caller's handle on the git lane: called once, at the walk's step (6).
+pub(crate) type GitLane<'a> = Box<dyn FnOnce() -> GitReads + 'a>;
+
+/// `preview_walk` with the git lane supplied. None runs both reads inline,
+/// in decide's order.
+pub(crate) fn preview_walk_with<P: Probes>(
+    probes: &P,
+    request: &Request,
+    facts: &PrFacts,
+    git_lane: Option<GitLane<'_>>,
+) -> PreviewVerdict {
     let cwd = request.cwd.as_path();
     let mut blockers: Vec<Blocker> = Vec::new();
     let mut entries: Option<Vec<Value>> = None;
@@ -1312,8 +1372,12 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
         Some(Some(reason)) => ProbeOutcome::Refused(reason.clone()),
         None => probes.dispatch_hold(cwd, facts),
     };
-    if let Some(reason) = dispatch_hold_outcome.fail_closed() {
-        blockers.push(Blocker::held("dispatch_hold", reason));
+    match dispatch_hold_outcome {
+        ProbeOutcome::Refused(reason) => blockers.push(Blocker::held("dispatch_hold", reason)),
+        ProbeOutcome::Inconclusive(reason) => {
+            blockers.push(Blocker::unknown("dispatch_hold_unreadable", reason))
+        }
+        ProbeOutcome::Clear => {}
     }
     if let Some(reason) = probes.pr_hold(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("pr_hold", reason));
@@ -1329,7 +1393,7 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
     }
 
     // (5) the pin.
-    if let Some(head) = resolved_covered_head(probes, cwd, request, facts) {
+    if let Some(head) = resolved_covered_head(request, facts) {
         if head != facts.head_sha {
             blockers.push(Blocker::unknown(
                 "head_moved",
@@ -1350,13 +1414,22 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
     }
 
     // (6) lineage + merge result, in decide's order.
-    if let Some(reason) = probes.base_lineage(cwd, &facts).fail_open() {
+    let (lineage_read, merge_result_read) = match git_lane {
+        Some(lane) => {
+            let reads = lane();
+            (reads.lineage, reads.merge_result)
+        }
+        None => (
+            probes.base_lineage(cwd, facts),
+            probes.merge_result(cwd, facts),
+        ),
+    };
+    if let Some(reason) = lineage_read.fail_open() {
         blockers.push(Blocker::refused(
             "stacked_base",
             format!("stale base: {reason}"),
         ));
     }
-    let merge_result_read = probes.merge_result(cwd, &facts);
     // Mirrors decide's own proof below, before fail_open consumes the read.
     let merge_proven = merge_result_read == ProbeOutcome::Clear;
     if let Some(reason) = merge_result_read.fail_open() {
@@ -1385,6 +1458,13 @@ pub fn preview_walk<P: Probes>(probes: &P, request: &Request, facts: &PrFacts) -
     let (mut warnings, visual_hold) = process_warnings(probes, request, facts, checks);
     if let Some(blocker) = visual_hold {
         blockers.push(blocker);
+    }
+    // Preview parity with the merge door: the docs hold is not
+    // a read receipt. The warning stays so the receipt still renders it;
+    // the blocker is what `fno do pr status` ready reads, and it names
+    // the same gate the merge door holds on at the docs arm below.
+    if let Some(docs) = warnings.iter().find(|w| w.code == "docs_line_missing") {
+        blockers.push(Blocker::held("docs_line_missing", docs.detail.clone()));
     }
 
     // (7b) the ported gates, always in preview (the effect path runs them
@@ -1733,9 +1813,18 @@ fn main_authority_refusal<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) ->
 }
 
 fn authority_hold<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) -> Option<Outcome> {
-    probes
-        .dispatch_hold(cwd, facts)
-        .fail_closed()
+    // A crashed dispatch-hold probe is unreadable, not a declared hold: it
+    // answers Unknown, the class the preview walk gives dispatch_hold_unreadable.
+    let dispatch_hold = match probes.dispatch_hold(cwd, facts) {
+        ProbeOutcome::Inconclusive(reason) => {
+            return Some(Outcome::Unknown {
+                reason,
+                warnings: Vec::new(),
+            })
+        }
+        other => other.fail_closed(),
+    };
+    dispatch_hold
         .or_else(|| probes.pr_hold(cwd, facts).fail_closed())
         .or_else(|| probes.blocked_by(cwd, facts).fail_closed())
         .or_else(|| probes.merge_freeze(cwd, facts).fail_closed())
@@ -2329,15 +2418,8 @@ impl RealProbes {
         // read in process: six spawns per decide pass became zero, and the
         // decide+effect double pass answers from the same cache. Non-hooks
         // argv and an unreadable-store line keep the spawn path.
-        if let Some(answer) = crate::backlog::decisions_cache::payload(args) {
-            return Ok(match answer {
-                crate::backlog::decisions_cache::Answer::Bytes(bytes) => {
-                    (Some(0), bytes, Vec::new())
-                }
-                crate::backlog::decisions_cache::Answer::Unreadable(reason) => {
-                    (Some(1), Vec::new(), format!("{reason}\n").into_bytes())
-                }
-            });
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
         }
         Self::fno_env(
             cwd,
@@ -2600,9 +2682,10 @@ refusing to assume no review is running"
 
     fn take_slot(&self, cwd: &Path, base_ref: &str, pr: u64) -> Result<(), String> {
         let _step = step_timer::step("take_slot");
-        // `merge-slot:` is repo-local, so rootless claim operations share the
-        // current repo space with every worktree.
-        let key = slot_key(base_ref);
+        // The slot is repo-local, so the rootless key names this repo's
+        // space and every worktree of the repo mints the same one.
+        let key = slot_key(cwd, base_ref);
+        let legacy_key = legacy_slot_key(base_ref);
         let holder = slot_holder_key(pr);
         let (state, record) = claims::status(&key, None);
         let primary_holder = slot_holder_from_record(&key, state, record)?;
@@ -2612,7 +2695,7 @@ refusing to assume no review is running"
                 primary_holder.unwrap()
             ));
         }
-        let legacy_holder = legacy_slot_holder(cwd, &key)?;
+        let legacy_holder = legacy_slot_holder(cwd, &legacy_key)?;
         if legacy_holder.is_some_and(|existing| existing != pr) {
             return Err(format!(
                 "merge slot already held by pr:{}",
@@ -2631,21 +2714,23 @@ refusing to assume no review is running"
         };
         match crate::claims::acquire(&key, &holder, opts) {
             crate::claims::AcquireOutcome::Acquired(_) if primary_holder.is_some() => Ok(()),
-            crate::claims::AcquireOutcome::Acquired(_) => match legacy_slot_holder(cwd, &key) {
-                Ok(None) => Ok(()),
-                Ok(Some(existing)) => {
-                    let _ = crate::claims::release(&key, &holder, None, None);
-                    if existing == pr {
-                        Ok(())
-                    } else {
-                        Err(format!("merge slot already held by pr:{existing}"))
+            crate::claims::AcquireOutcome::Acquired(_) => {
+                match legacy_slot_holder(cwd, &legacy_key) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(existing)) => {
+                        let _ = crate::claims::release(&key, &holder, None, None);
+                        if existing == pr {
+                            Ok(())
+                        } else {
+                            Err(format!("merge slot already held by pr:{existing}"))
+                        }
+                    }
+                    Err(error) => {
+                        let _ = crate::claims::release(&key, &holder, None, None);
+                        Err(error)
                     }
                 }
-                Err(error) => {
-                    let _ = crate::claims::release(&key, &holder, None, None);
-                    Err(error)
-                }
-            },
+            }
             crate::claims::AcquireOutcome::HeldByOther { holder, .. } => {
                 Err(format!("merge slot already held by {holder}"))
             }
@@ -2655,10 +2740,11 @@ refusing to assume no review is running"
 
     fn release_slot(&self, cwd: &Path, base_ref: &str, pr: u64) {
         let _step = step_timer::step("release_slot");
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let _ = crate::claims::release(&key, &holder, None, None);
         if let Some(root) = canonical_repo_root(cwd) {
+            let key = legacy_slot_key(base_ref);
             let _ = crate::claims::release(&key, &holder, Some(&root), None);
         }
     }
@@ -2679,7 +2765,7 @@ refusing to assume no review is running"
                 r.holder == holder && r.metadata.get("retested") == Some(&json!(true))
             })
         }
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let (_, record) = crate::claims::status(&key, None);
         if retested(record, &holder) {
@@ -2687,7 +2773,7 @@ refusing to assume no review is running"
         }
         match canonical_repo_root(cwd) {
             Some(root) => {
-                let (_, legacy) = crate::claims::status(&key, Some(&root));
+                let (_, legacy) = crate::claims::status(&legacy_slot_key(base_ref), Some(&root));
                 retested(legacy, &holder)
             }
             None => false,
@@ -2696,7 +2782,7 @@ refusing to assume no review is running"
 
     fn mark_slot_retested(&self, cwd: &Path, base_ref: &str, pr: u64) {
         let _step = step_timer::step("mark_slot_retested");
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let mut metadata = serde_json::Map::new();
         metadata.insert("retested".to_string(), json!(true));
@@ -2704,6 +2790,7 @@ refusing to assume no review is running"
         // and costs one open, so covering the legacy window is unconditional.
         let _ = crate::claims::mark_metadata(&key, &holder, &metadata, None);
         if let Some(root) = canonical_repo_root(cwd) {
+            let key = legacy_slot_key(base_ref);
             let _ = crate::claims::mark_metadata(&key, &holder, &metadata, Some(&root));
         }
     }
@@ -2776,11 +2863,6 @@ refusing to assume no review is running"
         crate::claims::list_in(std::slice::from_ref(&dir), Some("lane-slot:"), false)
             .map(|records| records.len())
             .unwrap_or(0)
-    }
-
-    fn covered_head(&self, cwd: &Path, pr: u64, pr_head: &str) -> Option<String> {
-        let _step = step_timer::step("covered_head");
-        covered_head_from_event(cwd, pr, pr_head)
     }
 
     fn auto_merge_enabled(&self, cwd: &Path) -> bool {
@@ -3063,10 +3145,24 @@ fn retest_on_current_base<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) ->
     }
 }
 
-/// The merge-slot claim key for a base branch. It is repo-local, so rootless
-/// claim operations resolve the shared space directory for every worktree.
-fn slot_key(base_ref: &str) -> String {
-    format!("merge-slot:{base_ref}")
+pub(crate) const MERGE_SLOT_PREFIX: &str = "merge-slot:";
+
+/// The merge-slot claim key for a base branch. It is repo-local: every repo
+/// has a `main`, and claims share one store, so the key carries the repo's
+/// space slug and every worktree of one repo mints the same key.
+pub(crate) fn slot_key(cwd: &Path, base_ref: &str) -> String {
+    crate::claims_root::scoped_key_in(MERGE_SLOT_PREFIX, base_ref, cwd)
+}
+
+/// The prefix of every merge-slot key in the repo `cwd` belongs to.
+pub(crate) fn slot_prefix(cwd: &Path) -> String {
+    slot_key(cwd, "")
+}
+
+/// The key a slot held in the repo-root store (the migration window) carries:
+/// that store is per repo already, so it never took the slug.
+fn legacy_slot_key(base_ref: &str) -> String {
+    format!("{MERGE_SLOT_PREFIX}{base_ref}")
 }
 
 fn slot_holder_key(pr: u64) -> String {
@@ -3084,11 +3180,11 @@ pub(crate) fn parse_slot_holder(holder: &str) -> Option<u64> {
 /// read uses the repo-space lockfile; a pre-move lockfile at the canonical root
 /// remains a migration fallback until its lease ends.
 fn slot_holder_read(cwd: &Path, base_ref: &str) -> Result<Option<u64>, String> {
-    let key = slot_key(base_ref);
+    let key = slot_key(cwd, base_ref);
     let (state, record) = claims::status(&key, None);
     match slot_holder_from_record(&key, state, record)? {
         Some(holder) => Ok(Some(holder)),
-        None => legacy_slot_holder(cwd, &key),
+        None => legacy_slot_holder(cwd, &legacy_slot_key(base_ref)),
     }
 }
 
@@ -3351,22 +3447,39 @@ fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// union answers every question the full read answered for this PR; the
 /// rest of the store never enters the decision.
 fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
-    let mut projection = crate::graph_store::read_rows_where(
-        graph_path,
-        &crate::backlog::RowQuery {
-            fields: Some(
-                ["id", "cwd", "project", "tags", "status"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
-            ),
-            ..Default::default()
-        },
-    )
-    .ok()?;
+    let mut entries = node_projection(graph_path)?.as_ref().clone();
     let mut carriers = bound_node_rows(graph_path, facts)?;
-    projection.append(&mut carriers);
-    Some(projection)
+    entries.append(&mut carriers);
+    Some(entries)
+}
+
+/// The light projection is the same for every PR in a pass, so the daemon
+/// reads it once per graph change (the shared snapshot) instead of once per
+/// open PR and probe.
+fn node_projection(graph_path: &Path) -> Option<std::sync::Arc<Vec<Value>>> {
+    static PROJECTION: crate::gc_sweep::graph_snapshot::Snapshot<std::sync::Arc<Vec<Value>>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
+    PROJECTION
+        .get_or_read(
+            crate::gc_sweep::graph_snapshot::token(graph_path, &[]),
+            || {
+                crate::graph_store::read_rows_where(
+                    graph_path,
+                    &crate::backlog::RowQuery {
+                        fields: Some(
+                            ["id", "cwd", "project", "tags", "status"]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .map(std::sync::Arc::new)
+                .map_err(|_| ())
+            },
+        )
+        .ok()
 }
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
@@ -3684,68 +3797,6 @@ pub fn ci_base_verdict(
             "ci_base_unreadable: PR is {behind_by} behind its base and the file overlap is unreadable"
         )),
     }
-}
-
-/// The head sha from the latest covered `review_coverage` event that matches
-/// the PR's head, or None. The match reads the head being merged from facts,
-/// never cwd HEAD: a lead merging from the canonical checkout is not checked
-/// out at the PR head, so a cwd match there can never clear.
-pub fn covered_head_from_event(cwd: &Path, pr: u64, pr_head: &str) -> Option<String> {
-    if pr_head.is_empty() {
-        return None;
-    }
-    let path = crate::paths::events_path(cwd);
-    let content = crate::event_store::journal_text(&path, &["review_coverage"]);
-    covered_head_from_text(&content, pr, pr_head)
-}
-
-/// The journal-text half of [`covered_head_from_event`], split so the match
-/// is testable without a pinned space root. The match scopes to one PR: the
-/// space journal aggregates every PR's rows, so an unscoped head match could
-/// pin one PR's merge on another PR's coverage. An empty `pr_head` never
-/// reaches here: the effect chain refuses an unpinned merge.
-fn covered_head_from_text(content: &str, pr: u64, pr_head: &str) -> Option<String> {
-    let mut latest: Option<String> = None;
-    for line in content.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        // The query filter above already restricts the text to this event
-        // type, but the family-fallback degrade can surface foreign lines,
-        // so the type guard rides the loop.
-        if val.get("type").and_then(Value::as_str) != Some("review_coverage") {
-            continue;
-        }
-        if val.pointer("/data/pr").and_then(Value::as_i64) != Some(pr as i64) {
-            continue;
-        }
-        if val.pointer("/data/coverage").and_then(Value::as_str) != Some("covered") {
-            continue;
-        }
-        // a row stamped with a min_reviewers shortfall never clears
-        // the merge gate even though its verdict reads covered - the floor
-        // tightened the gate, not the count.
-        if val.pointer("/data/min_reviewers_shortfall").is_some() {
-            continue;
-        }
-        if val
-            .pointer("/data/reviewed_count")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            <= 0
-        {
-            continue;
-        }
-        let ev_head = val
-            .pointer("/data/head_sha")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if ev_head != pr_head {
-            continue;
-        }
-        latest = Some(ev_head.to_string());
-    }
-    latest
 }
 
 // ---------------------------------------------------------------------------

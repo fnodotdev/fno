@@ -191,6 +191,14 @@ impl SortValue {
     }
 }
 
+/// A done row's mark is its status, so it never rides the freshness spawn: on
+/// a graph that is mostly done rows the batch overran its budget and every
+/// row printed unmarked after the wait.
+fn done_mark(card: &crate::backlog_model::Card) -> Option<(String, String)> {
+    (card.status == Some(crate::node_row::Status::Done))
+        .then(|| ("shipped".to_string(), "node status done".to_string()))
+}
+
 /// The premise marks for the shown rows, read from the freshness command's
 /// batch arm. Fail-open: any spawn, timeout or parse failure returns None
 /// and the list answers exactly as before. Node ids are `<prefix>-<hex>`,
@@ -378,9 +386,16 @@ pub fn run(tail: &[String]) -> i32 {
     // freshness command's batch arm in one shell-out, and a failure leaves
     // every row unmarked. --count returns above; it shows no rows.
     if !hits.is_empty() {
-        let ids: Vec<&str> = hits.iter().map(|h| h.card.id.as_str()).collect();
+        for h in hits.iter_mut() {
+            h.stale = done_mark(&h.card);
+        }
+        let ids: Vec<&str> = hits
+            .iter()
+            .filter(|h| h.stale.is_none())
+            .map(|h| h.card.id.as_str())
+            .collect();
         if let Some(marks) = stale_marks(&ids) {
-            for h in hits.iter_mut() {
+            for h in hits.iter_mut().filter(|h| h.stale.is_none()) {
                 if let Some((v, e)) = marks.get(h.card.id.as_str()) {
                     h.stale = Some((v.clone(), e.clone()));
                 }
@@ -548,6 +563,18 @@ mod tests {
         let tsv_un_row = unmarked.tsv_row();
         let tsv_un: Vec<&str> = tsv_un_row.split('\t').collect();
         assert_eq!(tsv_un.get(7), Some(&"-"));
+    }
+
+    #[test]
+    fn a_done_row_is_marked_shipped_without_the_freshness_spawn() {
+        let mut card = clone_card();
+        card.status = Some(crate::node_row::Status::Done);
+        assert_eq!(
+            done_mark(&card),
+            Some(("shipped".to_string(), "node status done".to_string()))
+        );
+        card.status = Some(crate::node_row::Status::Ready);
+        assert_eq!(done_mark(&card), None);
     }
 
     #[test]

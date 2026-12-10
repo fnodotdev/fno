@@ -52,7 +52,7 @@ chmod +x "$T/bin/fno"
 cp "$REPO_ROOT/tests/helpers/fno-agent-state-path-stub.sh" "$T/bin/fno-agent"
 chmod +x "$T/bin/fno-agent"
 # HOME is sandboxed: finalize's ledger step runs the real native register leg,
-# which writes ~/.fno/ledger.json. Without this the suite appends fixture rows
+# which writes the event store's run rows. Without this the suite appends fixture rows
 # to the developer's own ledger, and then DEDUPES against it -- so a rerun takes
 # a different branch than the first run and the suite stops being reproducible.
 export PATH="$T/bin:$PATH" CAPTURE="$T/capture.txt" HOME="$T/home"

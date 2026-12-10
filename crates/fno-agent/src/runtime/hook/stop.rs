@@ -10,6 +10,7 @@
 //! from the abandoned WIP `stop_gate.rs` (its registry scan replaced by the one
 //! matcher, `lead_state::find_by_session`).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -1606,7 +1607,7 @@ fn git_delivery_prefix(repo_root: &Path) -> PathBuf {
         .arg("-C")
         .arg(repo_root)
         .args(["rev-parse", "--git-path", "fno-delivery-finalize-pending-"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

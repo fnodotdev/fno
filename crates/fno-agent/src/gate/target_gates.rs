@@ -23,6 +23,7 @@
 //! - `target-handoff-prepare`: the archived-manifest handoff op, receipts 0 /
 //!   10 restored / 12 unrestored.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -739,7 +740,7 @@ fn resolve_model_run(args: &[String]) -> i32 {
     if let Some(harness) = &harness {
         cmd.arg("--harness").arg(harness);
     }
-    let out = match cmd.output() {
+    let out = match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => out,
         Err(_) => return REFUSED,
     };
@@ -953,7 +954,7 @@ fn handoff_prepare_run(args: &[String]) -> i32 {
         .arg(&holder)
         .arg("--json")
         .arg("--with-claim")
-        .output();
+        .output_bounded(LOCAL_SECS);
     let released = match release {
         Ok(out) if out.status.success() => std::str::from_utf8(&out.stdout)
             .ok()
@@ -1067,7 +1068,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1081,6 +1082,9 @@ struct SelfReviewCtx {
     hold_branch: String,
     base_branch: String,
     payload: String,
+    /// The head the review targets: the local HEAD on the branch form and the
+    /// checkout's own PR form, the PR's own head for a foreign pair.
+    effective_head: String,
 }
 
 impl SelfReviewCtx {
@@ -1090,6 +1094,25 @@ impl SelfReviewCtx {
         } else {
             Some(self.branch.as_str())
         }
+    }
+}
+
+/// True when the session node pins `pr` in a repo other than this checkout's
+/// own: a foreign docs pair. The head-equality guard compares this checkout's
+/// HEAD against the PR head, and a foreign repo's commit can never share it -
+/// the same invariant that sinks docs twins from the gate's PR-target
+/// selection. Both slugs compare through the rename aliases, so a renamed
+/// repo still reads as its own. An unpinnable side relaxes nothing.
+fn foreign_pair(
+    pinned: Option<&str>,
+    ambient: Option<&str>,
+    aliases: &BTreeMap<String, String>,
+) -> bool {
+    match (pinned, ambient) {
+        (Some(pinned), Some(ambient)) => {
+            !crate::backlog::pr_link::same_repo_slug(pinned, ambient, aliases)
+        }
+        _ => false,
     }
 }
 
@@ -1145,6 +1168,7 @@ fn request_self_review_steps(
     if matches!(pr_number, Some(n) if n <= 0) {
         return Err("PR number must be positive".to_string());
     }
+    ctx.effective_head = head_sha.to_string();
     let (branch, hold_branch, base_branch) = match pr_number {
         None => request_self_review_local_branch(cwd)?,
         Some(pr) => {
@@ -1155,16 +1179,23 @@ fn request_self_review_steps(
     ctx.branch = branch.clone();
     ctx.base_branch = base_branch.clone();
     ctx.hold_branch = hold_branch.clone();
+    let effective_head = ctx.effective_head.as_str();
     let (harness, session_id) = request_self_review_identity()?;
-    let payload =
-        request_self_review_invocation(cwd, &harness, pr_number, &branch, head_sha, &base_branch)?;
+    let payload = request_self_review_invocation(
+        cwd,
+        &harness,
+        pr_number,
+        &branch,
+        effective_head,
+        &base_branch,
+    )?;
     ctx.payload = payload.clone();
     let mut receipt = request_self_review_send(&harness, &session_id, &payload);
-    request_self_review_hold(cwd, head_sha, &session_id, &receipt, &hold_branch);
+    request_self_review_hold(cwd, effective_head, &session_id, &receipt, &hold_branch);
     let fields = serde_json::json!({
         "pr": pr_number,
         "branch": ctx.branch_or_none(),
-        "head_sha": head_sha,
+        "head_sha": effective_head,
         "base_branch": base_branch,
         "payload": payload,
     });
@@ -1209,10 +1240,12 @@ fn request_self_review_pr_form(
     head_sha: &str,
     ctx: &mut SelfReviewCtx,
 ) -> Result<(String, String), String> {
+    let pinned = crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.max(0) as u64);
+    let pinned_slug = pinned.as_deref();
     let payload = serde_json::json!({
         "op": "status-pr-info",
         "cwd": cwd.to_string_lossy(),
-        "repo": crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.max(0) as u64),
+        "repo": pinned_slug,
         "pr": pr,
     });
     let info = door_json("authorized-merge", &[], &payload);
@@ -1250,7 +1283,19 @@ fn request_self_review_pr_form(
     if pr_head.is_empty() {
         return Err("PR has no headRefOid".to_string());
     }
-    if !head_sha.eq_ignore_ascii_case(&pr_head) {
+    // The stale-HEAD guard holds only for this checkout's own PR: a foreign
+    // docs pair's head lives in another repo's commit graph and can never
+    // equal the local HEAD - the invariant that sinks docs twins from the
+    // PR-target selection. The hold keys on the PR's own resolved head
+    // either way; the cross-repo emit join filters on that head, not on the
+    // caller's.
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
+    if !foreign_pair(
+        pinned_slug,
+        crate::backlog::pr_link::resolve_current_repo_slug(cwd.to_str()).as_deref(),
+        &aliases,
+    ) && !head_sha.eq_ignore_ascii_case(&pr_head)
+    {
         return Err(format!(
             "local HEAD {head_sha} does not match PR head {pr_head}; refusing review"
         ));
@@ -1258,6 +1303,7 @@ fn request_self_review_pr_form(
     if base_ref.is_empty() {
         return Err("PR baseRefName is unresolved; refusing review".to_string());
     }
+    ctx.effective_head = pr_head.clone();
     Ok((head_ref, base_ref))
 }
 
@@ -1333,7 +1379,7 @@ fn request_self_review_send(harness: &str, session_id: &str, payload: &str) -> s
         .arg("--raw")
         .arg("--self-ok")
         .arg("--review-request")
-        .output();
+        .output_bounded(LOCAL_SECS);
     let out = match out {
         Ok(out) => out,
         Err(_) => {
@@ -1474,3 +1520,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "target_gates_tests.rs"]
+mod tests;

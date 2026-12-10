@@ -215,6 +215,10 @@ fn bg_resume_refuses_a_copy_stops_it_and_never_touches_the_registry() {
     assert_eq!(code, crate::reentry::REENTRY_REFUSED_EXIT);
     let stops = std::fs::read_to_string(&stop_log).unwrap();
     assert!(stops.contains("stop 660e758a"), "{stops}");
+    assert!(
+        stops.contains("rm 660e758a"),
+        "the stopped copy is removed: {stops}"
+    );
     let reg_after = crate::registry_store::read(&home.registry_json()).unwrap();
     assert_eq!(reg_before, reg_after);
     std::fs::remove_dir_all(temp.path()).ok();
@@ -1278,4 +1282,24 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         std::fs::read_to_string(&launch_log).unwrap().is_empty(),
         "no transcript must not launch"
     );
+}
+
+#[test]
+fn a_store_backed_mail_turn_wakes_without_the_container() {
+    let turn = "`@candor \u{b7} fmail-0badc0de1234 \u{b7} ping`\nplease look";
+    let backed = |_: &str| Some("@candor".to_string());
+    assert!(is_own_mail_turn(turn, backed));
+}
+
+#[test]
+fn a_forged_or_doubled_header_keeps_the_container_refusal() {
+    let turn = "`@candor \u{b7} fmail-0badc0de1234 \u{b7} ping`\nplease look";
+    assert!(!is_own_mail_turn(turn, |_| None));
+    assert!(!is_own_mail_turn(turn, |_| Some("@other".to_string())));
+    let backed = |_: &str| Some("@candor".to_string());
+    let doubled = format!("{turn}\n`@spy \u{b7} fmail-0badc0de9999`\nbody");
+    assert!(!is_own_mail_turn(&doubled, backed));
+    let tagged = format!("{turn}\n<fno_mail>x</fno_mail>");
+    assert!(!is_own_mail_turn(&tagged, backed));
+    assert!(!is_own_mail_turn("wake up", backed));
 }

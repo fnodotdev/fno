@@ -1090,6 +1090,7 @@ pub(crate) struct View {
     /// The harness catalog read (`fno agent harnesses`), last outcome
     /// wins; `None` until the first launcher open kicks the probe.
     launcher_catalog: Option<agent_launcher::CatalogOutcome>,
+    last_portal: Option<u8>,
     /// A catalog probe is wanted/in flight (the update-probe discipline).
     catalog_want: bool,
     catalog_inflight: bool,
@@ -1547,9 +1548,7 @@ impl View {
             launch_screen: view_store::LaunchScreen::parse(
                 crate::config_defaults::lookup_key(view_store::LaunchScreen::KEY).as_deref(),
             ),
-            experimental_pane_share: view_store::load_experimental(
-                view_store::EXPERIMENTAL_PANE_SHARE,
-            ),
+            experimental_pane_share: experimental::load(experimental::Flag::PaneShare),
             share: None,
             share_tx: None,
             settings_tab: SettingsTab::General,
@@ -1617,6 +1616,7 @@ impl View {
             launcher_esc: Default::default(),
             launch_attempt: None,
             launcher_catalog: None,
+            last_portal: None,
             // Prefetch at attach: the whole session serves the first list.
             catalog_want: true,
             catalog_inflight: false,
@@ -3056,11 +3056,9 @@ impl View {
     /// operator's. Mirrors the cursor logic in [`View::clamp_sideline_scroll`],
     /// keyed on the focus row instead of the selector.
     fn reveal_focus_row(&mut self) {
-        // A live selector owns the scroll: `clamp_sideline_scroll` already keeps
-        // the actionable cursor on-screen, and stealing that to reveal a focus
-        // band (which a background focus-follows-mouse can move independently of
-        // the cursor) would leave Enter/lifecycle keys acting on a scrolled-off
-        // row. The selector-visibility invariant wins.
+        // A live selector owns the scroll: revealing a focus band (which a
+        // background focus-follows-mouse can move on its own) would leave the
+        // Enter/lifecycle keys on a scrolled-off row. The selector wins.
         if self.selector.is_some() {
             return;
         }
@@ -3773,7 +3771,7 @@ async fn attach_and_run(
                     }
                     // Frames for pane ids unknown to the current Layout are
                     // ignored (Concurrency: flush-then-re-emit ordering).
-                    let known = view.layout.panes.iter().any(|(id, _)| *id == pane_id);
+                    let known = agent_launcher::shell_box::take_frame(&mut view, pane_id, &frame) || view.layout.panes.iter().any(|(id, _)| *id == pane_id);
                     if known {
                         // (hover affordance) A new frame invalidates the
                         // accepted span and restarts the probe's quiet period
@@ -3877,8 +3875,8 @@ async fn attach_and_run(
                     }
                 }
                 Ok(ServerMsg::Info { .. }) => {} // pre-Attach-only answer; stray here
-                // v4 control-command replies belong to one-shot `fno mux pane`
-                // connections, never an attached client's stream: ignore.
+                Ok(ServerMsg::ShellRun(update)) => { agent_launcher::shell_box::apply(&mut view, update); if let Err(e) = compositor.draw(&view.compose()) { break Err(format!("draw: {e}")); } }
+                // v4 one-shot `fno mux pane` replies, never an attached client's: ignore.
                 Ok(ServerMsg::PaneList { .. }
                     | ServerMsg::PaneText { .. }
                     | ServerMsg::PaneSpawned { .. }
@@ -3902,8 +3900,8 @@ async fn attach_and_run(
                 Ok(ServerMsg::DesktopNotice { title, body }) => crate::notify::deliver(&title, &body, raw_out),
                 Ok(ServerMsg::Copy { text }) => {
                     // Land the server-extracted selection on the clipboard: local
-                    // exec first, OSC 52 to the outer terminal as fallback
-                    // (Locked 5). The exec chain can hang (xclip on a slow X11
+                    // exec first, then OSC 52 to the outer terminal for a remote
+                    // viewer (Locked 5). The exec chain can hang (xclip on a slow X11
                     // link), so delivery runs on a blocking thread and reports its
                     // outcome back over `copy_tx` - NOT awaited here, so the select
                     // loop keeps draining stdin/frames meanwhile. The status flash
@@ -3922,7 +3920,7 @@ async fn attach_and_run(
                     if let Some(routed) =
                         crate::client::open_link::start(&url, link_tx.clone())
                     {
-                        crate::client::open_link::finish(routed, &mut view);
+                        crate::client::open_link::finish(routed, &mut view, &mut sock_w).await;
                         if let Err(e) = compositor.draw(&view.compose()) {
                             break Err(format!("draw: {e}"));
                         }

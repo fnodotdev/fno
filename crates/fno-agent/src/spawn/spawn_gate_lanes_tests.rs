@@ -334,6 +334,7 @@ fn a_pending_dispatch_record_holds_the_lane() {
         node: None,
         slot: None,
         provider: provider.map(str::to_string),
+        model: None,
         cwd: "/tmp".into(),
     };
     crate::launch_record::write_record(
@@ -834,7 +835,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
             ),
             (
                 "[agents.provider_limits.zai]\nsubagents = 2\n",
-                expected(&[("zai", Some(8))]),
+                expected(&[("zai", Some(2))]),
             ),
             (
                 "[agents.provider_limits.openai]\nsubagents = 1\n",
@@ -842,7 +843,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n",
-                expected(&[("openai", Some(3))]),
+                expected(&[("zai", Some(2))]),
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n[agents.provider_limits]\nzai = 2\n",
@@ -857,7 +858,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
                 "[agents.provider_limits.zai]\nlanes = 0\n[agents.provider_limits.anthropic]\nlanes = 0\n",
                 expected(&[("zai", Some(0)), ("anthropic", Some(0))]),
             ),
-            ("[agents]\nmax_live = 2\n", expected(&[("zai", Some(8))])),
+            ("[agents]\nmax_live = 2\n", expected(&[("zai", Some(2))])),
         ];
     for (config, caps) in cases {
         std::fs::write(&config_path, config).unwrap();
@@ -875,7 +876,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
         std::fs::write(&config_path, malformed).unwrap();
         assert_eq!(
             provider_lane_caps(&dir),
-            expected(&[("zai", Some(8))]),
+            expected(&[("zai", Some(2))]),
             "malformed config: {malformed}"
         );
     }
@@ -1010,4 +1011,124 @@ fn login_lane_rows() {
         check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
     );
     assert!(warnings.is_empty());
+}
+
+/// The meter arm: a window at or past the threshold refuses with the
+/// window named, a lower one and a spent reset read clear, and a provider
+/// with no quota endpoint is never read.
+#[test]
+fn meter_rows() {
+    use crate::accounts::state::{Snapshot, Window};
+    let now = 1_000_000.0f64;
+    let snap = |windows: Vec<(&str, f64, Option<f64>)>| Snapshot {
+        windows: windows
+            .into_iter()
+            .map(|(label, used_pct, resets_at)| Window {
+                label: label.to_string(),
+                used_pct,
+                resets_at,
+            })
+            .collect(),
+        probed_at: now,
+        source: "quota-endpoint".to_string(),
+        partial: false,
+        confidence: "exact".to_string(),
+    };
+    let low = snap(vec![
+        ("5h", 40.0, Some(now + 600.0)),
+        ("weekly", 93.0, Some(now + 86_400.0)),
+    ]);
+    assert_eq!(
+        meter_binding_window(&low, now, 90.0).map(|w| w.label.as_str()),
+        Some("weekly")
+    );
+    let spent = snap(vec![("weekly", 99.0, Some(now - 1.0))]);
+    assert!(meter_binding_window(&spent, now, 90.0).is_none());
+    let open = snap(vec![("weekly", 95.0, None)]);
+    assert!(meter_binding_window(&open, now, 90.0).is_some());
+    let fine = snap(vec![("weekly", 87.0, Some(now + 600.0))]);
+    assert!(meter_binding_window(&fine, now, 90.0).is_none());
+
+    let _guard = claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("fno-lanes-meter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("provider-runtime-state.json");
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let usage = |used_pct: f64, probed_at: f64| {
+        format!(
+            r#"{{"usage":{{"zai":{{"windows":[{{"label":"weekly","used_pct":{used_pct},"resets_at":{}}}],"probed_at":{probed_at},"source":"quota-endpoint","confidence":"exact"}}}}}}"#,
+            wall + 3600.0
+        )
+    };
+    std::env::set_var("FNO_RUNTIME_STATE_PATH", &state);
+
+    let mut warnings = Vec::new();
+    std::fs::write(&state, usage(93.0, wall)).unwrap();
+    let err = check_lane_meter(&dir, "zai", wall, &mut warnings).unwrap_err();
+    assert_eq!(err.exit_code, crate::spawn_gate::EXIT_PROVIDER_CAP);
+    let receipt = err.receipt.as_ref().unwrap();
+    assert_eq!(receipt["reason"], "provider_meter_low");
+    assert_eq!(receipt["window"], "weekly");
+
+    // A provider with no quota endpoint is never read.
+    warnings.clear();
+    assert!(check_lane_meter(&dir, "anthropic", wall, &mut warnings).is_ok());
+    assert!(warnings.is_empty());
+
+    // Headroom reads clear.
+    std::fs::write(&state, usage(87.0, wall)).unwrap();
+    assert!(check_lane_meter(&dir, "zai", wall, &mut warnings).is_ok());
+
+    // A stale reading is not trusted and no refresh answers: unread, not refused.
+    std::fs::write(&state, usage(99.0, wall - 3600.0)).unwrap();
+    assert!(check_lane_meter(&dir, "zai", wall, &mut warnings).is_ok());
+    assert!(warnings.iter().any(|w| w.contains("meter unread")));
+
+    std::env::remove_var("FNO_RUNTIME_STATE_PATH");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The built-in zai width is the daily token budget over one lane's burn.
+#[test]
+fn zai_default_width_fits_the_daily_budget() {
+    assert!(ZAI_DEFAULT_LANES as u64 * ZAI_LANE_TOKENS_PER_DAY <= ZAI_DAILY_TOKEN_BUDGET);
+    assert_eq!(ZAI_DEFAULT_LANES, 2);
+}
+
+#[test]
+fn a_server_lane_limit_caps_it_unless_an_explicit_row_names_it() {
+    let _g = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("fno-server-lane-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".fno")).unwrap();
+    let config_path = dir.join(".fno/config.toml");
+    let prior_config = std::env::var_os("FNO_CONFIG");
+    std::env::set_var("FNO_CONFIG", &config_path);
+    let server = "[model_routing.providers.studio64]\n\
+                  openai = { base_url = \"http://10.0.0.2:6464/v1\" }\n\
+                  limits = { lanes = 6 }\n";
+    std::fs::write(&config_path, server).unwrap();
+    assert_eq!(
+        provider_lanes_cap(&dir, "studio64"),
+        Some(6),
+        "no provider_limits row: the declared lanes cap it"
+    );
+    std::fs::write(
+        &config_path,
+        format!("{server}[agents.provider_limits.studio64]\nlanes = 2\n"),
+    )
+    .unwrap();
+    assert_eq!(provider_lanes_cap(&dir, "studio64"), Some(2));
+    match prior_config {
+        Some(v) => std::env::set_var("FNO_CONFIG", v),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

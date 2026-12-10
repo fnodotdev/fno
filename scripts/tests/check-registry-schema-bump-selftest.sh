@@ -12,6 +12,8 @@
 #    2. field added with a bump                          -> exit 0
 #    3. field added without a bump (the fac80578be shape) -> exit 1, both versions
 #    4. two branches each bump to the same N+1, different fields -> exit 1
+#    5. base tip has no fields key yet                    -> exit 0
+#    6. stale branch, main bumped after the fork          -> exit 1, merge main
 #
 # Usage: bash scripts/tests/check-registry-schema-bump-selftest.sh
 # Exit 0 = all assertions passed.
@@ -141,8 +143,25 @@ else
     fail "introducing-PR case: rc=$rc out=$out"
 fi
 
+# --- case 6: stale branch that never touched the toml ------------------------
+# Main moved to v37 after the fork. The head still reads v36 with the old
+# field set: the error must say merge main, and must not tell the worker to
+# bump. Case 3 holds the other arm: a head with its own new field keeps the
+# bump sentence.
+read -r dir sha <<< "$(make_repo 36 "$FIELDS_BASE" 36 "$FIELDS_BASE" 37 "$FIELDS_PLUS")"
+out="$(run_guard "$dir" "$sha")"; rc=$?
+if [[ $rc -eq 1 ]] && [[ "$out" == *"merge origin/main"* ]] \
+    && [[ "$out" != *"bump version in"* ]]; then
+    pass "stale branch exits 1 and names merge main, not a bump"
+else
+    fail "stale-branch case: rc=$rc out=$out"
+fi
+if [[ "$out" == *"Removed at head:"* ]]; then
+    fail "stale branch must not report main's field as removed at head"
+fi
+
 if [[ $failures -eq 0 ]]; then
-    echo "check-registry-schema-bump-selftest: all 5 cases pass"
+    echo "check-registry-schema-bump-selftest: all 6 cases pass"
     exit 0
 fi
 echo "check-registry-schema-bump-selftest: $failures failure(s)" >&2

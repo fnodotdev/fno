@@ -39,6 +39,19 @@ fn parses_block_list() {
 }
 
 #[test]
+fn a_block_scalar_list_item_yields_its_body_not_the_indicator() {
+    let doc = fm("done_probes:\n  - |\n    echo a\n    echo b\n  - >-\n    echo c\n    d\n  - 'echo ok'\nstatus: ready");
+    assert_eq!(
+        probes_of(&doc),
+        vec![
+            "echo a\necho b".to_string(),
+            "echo c d".to_string(),
+            "echo ok".to_string()
+        ]
+    );
+}
+
+#[test]
 fn parses_inline_list_keeping_commas_inside_commands() {
     let doc = fm(r#"done_probes: ["gh api x --jq '.a,.b'", "echo ok"]"#);
     assert_eq!(

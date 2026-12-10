@@ -60,6 +60,7 @@ The table lists every distinct configured command variant. A command used by bot
 | `worktree-write-protect.sh` | Claude and Codex PreToolUse (`Edit|Write`) | Refuses edits outside the session's permitted worktree. |
 | `write-gate.sh` | Claude and Codex PreToolUse (`Edit|Write|Bash`) | One gate for the three write surfaces: refuses direct writes to the graph store, protected Claude configuration edits, and writes to generated copies (naming their source). Policy in `crates/fno-agent/src/runtime/hook/write_gate.rs`; the shell file only resolves the binary. |
 | `join-partition-write-guard.sh` | Claude PreToolUse (`Edit|Write`) | Refuses writes to a partition owned by another join participant. |
+| `artifact-review-page-guard.sh` | Claude PreToolUse (`Artifact`) | Refuses a publish of a review page that writes verdict rows but lacks Approve, Reject or a notes textarea. |
 | `plan-location-guard.sh` | Claude and Codex PreToolUse (`Write`) / (`Edit|Write`) | Refuses plan writes outside the configured plans directory. |
 | `lead-delegation-guard.sh` | Claude PreToolUse (`Edit|Write|NotebookEdit|Bash`) | Refuses a titled lead's direct implementation writes. |
 | `pretooluse-bash-dispatch.sh` | Claude and Codex PreToolUse (`Bash` / `^Bash$`) | Runs Git protection, deployed-binary copy protection, background-process protection, pipe-result protection, recursive-grep protection, and raw-test protection in their previous order. Background-process and recursive-grep protection run in process; Git protection starts its Python guard only when the command text can name `git` or `gh`. |
@@ -92,7 +93,7 @@ The table lists every distinct configured command variant. A command used by bot
 | `capture-plan-mode.sh` | Claude PostToolUse (`ExitPlanMode`) | Saves the approved native plan-mode artifact. |
 | `target-subagent-guard.sh` | Claude and Codex SubagentStart and SubagentStop | Checks the target's subagent lifecycle contract. |
 | `codex-review-findings.sh` | Codex Stop | Surfaces unaddressed Codex review findings. |
-| `save-session.sh` | Claude and Codex PreCompact; Claude SessionEnd | Hands the transcript save to a detached `fno-agent hook save-session` child and exits at once. |
+| `save-session.sh` | Claude and Codex PreCompact; Claude SessionEnd | Hands the transcript save to a detached `fno agent internal harness hook save-session` child and exits at once. |
 | `precompact-canon-doc.sh` | Claude PreCompact; Codex PreCompact with `FNO_PLATFORM=codex` | Writes the canonical context handoff before compaction. |
 | `worktree-setup.sh` | Claude WorktreeCreate | Creates and prepares a managed worktree. |
 | `worktree-remove.sh` | Claude WorktreeRemove | Removes a managed worktree using its lifecycle contract. |
@@ -162,6 +163,7 @@ The capability table's `hooks.<job>` rows, one cell per declared state (`support
 | agy | supported | impossible (no compaction event; role lands at session start) | supported |
 | footnote | supported | impossible (in-process compaction fires no hook event) | supported (native: the harness writes fno's own records) |
 | gemini | missing | missing | missing |
-| cursor-agent | missing | missing | missing (adapter ships as hooks/cursor-session-report.sh, registered by the cli-hooks cursor arm; unproven until a live fire) |
+| cursor-agent | impossible (no pretool or reinject hook file) | impossible (no pretool or reinject hook file) | supported (`stop` -> done via hooks/cursor-session-state-stop.sh, registered by the cli-hooks cursor arm; unproven until a live fire) |
 | grok | missing | missing | missing (adapter ships as hooks/grok-session-report.sh, registered by the cli-hooks grok arm; unproven until a live fire) |
 | zcode | missing | missing | missing (adapter ships via the shared plugin Stop shim hooks/session-state.sh; unproven until a live fire) |
+| muse | impossible (no pretool or reinject hook file) | impossible (no pretool or reinject hook file) | supported (`stop` -> done via hooks/muse-session-state-stop.sh, declared in the muse plugin bundle by `fno config plugin install muse`; payload measured on 1.4.28, hook env scrubbed so only a row bound to the session id is found) |

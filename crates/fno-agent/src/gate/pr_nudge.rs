@@ -19,6 +19,8 @@
 //! merge" nudge, because the hold forbids exactly that.
 
 use crate::backlog::row_facts::RowFacts;
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use crate::gc_sweep::OpenPrRow;
 use crate::harness::{AsHarness, Harness};
@@ -161,8 +163,8 @@ pub fn decide(input: &NudgeInput) -> (NudgeAction, LadderState) {
     }
     // 3. Pause: a merge order, the owner's pr-hold, a fleet loop halt, an
     // open operator question, or the merge authority's own refusal holds
-    // the row. So does a user gate: the run already ended (Done* in the
-    // ledger) or the PR reads draft, and the PR sits settled green and
+    // the row. So does a user gate: the run already ended (Done* in its
+    // run row) or the PR reads draft, and the PR sits settled green and
     // open, which leaves a person's verdict as the only gate left. Driving
     // either shape repeats an order the worker cannot act on. The pause
     // names itself at most once per hour. A settled red never parks: the
@@ -239,7 +241,7 @@ pub struct NudgeInput {
     /// Every blocker on the merge decision is an authority code (no CI or
     /// review blocker rides along). Implies `merge_refused`.
     pub merge_authority_only: bool,
-    /// The node's newest ledger run terminated with a Done* reason: the
+    /// The node's newest recorded run terminated with a Done* reason: the
     /// loop itself concluded, so a green PR owes the worker no drive order.
     pub run_terminated: bool,
     /// The status payload read the PR as a draft: the lead's hold lives in
@@ -307,9 +309,9 @@ fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
 /// then drop the state files of sessions that no longer carry one.
 pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow], grace_secs: i64) {
     let now = crate::daemon::now_epoch_secs();
-    let graph = crate::gc_sweep::read_graph_rows(home);
+    let reads = SweepReads::read(home);
     for row in rows {
-        let held = merge_hold_in(home, row, graph.as_deref());
+        let held = merge_hold_in(home, row, &reads);
         let state = load_state(home, &row.session_id);
         apply(
             home,
@@ -325,36 +327,102 @@ pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow],
     cleanup_state_files(home, rows);
 }
 
-/// Every hold that forbids the merge this ladder would drive, over graph
-/// rows the caller read once for the whole sweep (`None`: unreadable).
-fn merge_hold_in(home: &AgentsHome, row: &OpenPrRow, graph: Option<&[Value]>) -> bool {
-    merge_order_hold(home, &row.node)
-        || authorized_merge_hold(home, row)
+/// What every row of one sweep reads: the live decision index and the graph
+/// rows keyed by id. Read once per sweep, never once per open-PR row.
+struct SweepReads {
+    /// `None`: neither decision leg is readable.
+    decisions: Option<crate::decision_index::Index>,
+    /// `None`: the graph is unreadable, so every row reads held.
+    graph_by_id: Option<std::collections::BTreeMap<String, Value>>,
+    /// Sessions a lead stopped with no activity since.
+    stopped: std::collections::HashSet<String>,
+}
+
+impl SweepReads {
+    fn read(home: &AgentsHome) -> Self {
+        let graph = crate::gc_sweep::read_graph_rows(home);
+        Self {
+            decisions: live_decisions(home, graph.as_ref().map(|rows| rows.as_slice())),
+            graph_by_id: graph.as_ref().map(|rows| rows_by_id(rows)),
+            stopped: crate::gc_sweep::lead_stopped_sessions(home),
+        }
+    }
+}
+
+/// Every hold that forbids the merge this ladder would drive, over the reads
+/// the caller took once for the whole sweep.
+fn merge_hold_in(home: &AgentsHome, row: &OpenPrRow, reads: &SweepReads) -> bool {
+    merge_order_hold(home, reads.decisions.as_ref(), &row.node)
+        || authorized_merge_hold(reads.decisions.as_ref(), row)
         || merge_freeze_hold(home, row)
-        || node_dispatch_hold_rows(&row.node, graph)
+        || node_dispatch_hold_by_id(&row.node, reads.graph_by_id.as_ref())
+        || paused_work_hold(row, reads)
         || question_hold(row)
 }
 
+/// The reaper's own liveness rule ([`crate::gc::paused_reason`]): a node
+/// parked, superseded or under a park ruling, a project a live ruling
+/// pauses, or a session its lead stopped leaves nothing to drive.
+fn paused_work_hold(row: &OpenPrRow, reads: &SweepReads) -> bool {
+    if reads.stopped.contains(&row.session_id.to_ascii_lowercase()) {
+        return true;
+    }
+    let rulings = reads
+        .decisions
+        .as_ref()
+        .map_or(&[][..], |i| i.rows.as_slice());
+    paused_node(&row.node, reads.graph_by_id.as_ref(), rulings)
+}
+
+fn paused_node(
+    node: &str,
+    by_id: Option<&std::collections::BTreeMap<String, Value>>,
+    rulings: &[Value],
+) -> bool {
+    by_id
+        .and_then(|by_id| by_id.get(node))
+        .is_some_and(|entry| {
+            let field = |k: &str| entry.get(k).and_then(Value::as_str);
+            crate::gc::paused_reason(
+                node,
+                field("status").unwrap_or(""),
+                field("project"),
+                rulings,
+            )
+            .is_some()
+        })
+}
+
 fn nudge_pause_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
-    let graph = crate::gc_sweep::read_graph_rows(home);
-    merge_hold_in(home, row, graph.as_deref()) || loop_pause_hold(home, row)
+    merge_hold_in(home, row, &SweepReads::read(home)) || loop_pause_hold(home, row)
 }
 
 /// The node's `dispatch_hold` (plan frontmatter, or the node row when there
 /// is no plan), walked up its ancestors as the merge gate walks it. An
 /// invalid hold also pauses: the gate refuses that merge too. So does an
 /// unreadable graph, which the gate's probe never reads as unheld.
+#[cfg(test)]
 fn node_dispatch_hold_rows(node: &str, entries: Option<&[Value]>) -> bool {
-    let Some(entries) = entries else {
-        return true;
-    };
-    let by_id: std::collections::BTreeMap<String, Value> = entries
+    node_dispatch_hold_by_id(node, entries.map(rows_by_id).as_ref())
+}
+
+fn rows_by_id(entries: &[Value]) -> std::collections::BTreeMap<String, Value> {
+    entries
         .iter()
         .filter_map(|e| RowFacts::id_of(e).map(|id| (id.to_string(), e.clone())))
-        .collect();
+        .collect()
+}
+
+fn node_dispatch_hold_by_id(
+    node: &str,
+    by_id: Option<&std::collections::BTreeMap<String, Value>>,
+) -> bool {
+    let Some(by_id) = by_id else {
+        return true;
+    };
     by_id
         .get(node)
-        .is_some_and(|entry| crate::backlog_ready::hold_verdict_receipt(entry, &by_id).is_some())
+        .is_some_and(|entry| crate::backlog_ready::hold_verdict_receipt(entry, by_id).is_some())
 }
 
 fn loop_pause_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
@@ -456,7 +524,9 @@ pub fn apply(
         NudgeAction::Escalate => {
             let key = task_key(row);
             let marker = format!("pr-nudge: {key}");
-            let text = if state.authority_escalated {
+            let text = if let Some(why) = outside_pr_reason(&status) {
+                outside_pr_escalation_text(&marker, &row, &why)
+            } else if state.authority_escalated {
                 authority_escalation_text(&marker, &row)
             } else {
                 escalation_text(&marker, &row.session_id, state.undelivered)
@@ -691,6 +761,45 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
     )
 }
 
+/// The merge gate's own words for an outside-author refusal, when the status
+/// receipt carries one. A merge grant cannot clear it, so the ask names the
+/// refusal instead of offering the grant ruling.
+fn outside_pr_reason(status: &Option<Result<Value, i32>>) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Blocker {
+        code: String,
+        detail: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        blockers: Vec<Blocker>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        merge_decision: Decision,
+    }
+    let payload = status.as_ref()?.as_ref().ok()?;
+    let receipt = Receipt::deserialize(payload).ok()?;
+    receipt
+        .merge_decision
+        .blockers
+        .into_iter()
+        .find(|b| b.code == "outside_pr")
+        .map(|b| {
+            b.detail
+                .unwrap_or_else(|| "the PR author is outside the repo".to_string())
+        })
+}
+
+fn outside_pr_escalation_text(marker: &str, row: &OpenPrRow, why: &str) -> String {
+    let pr = row.pr.map(|n| n.to_string()).unwrap_or_default();
+    format!(
+        "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
+         gate refuses it: {why}. Nudges cannot clear that, so none will be sent.",
+        sid = row.session_id,
+    )
+}
+
 /// The operator-ask text. Nudges that never landed are named as such, so
 /// "3 nudges drew no activity" cannot stand in for nudges the session never
 /// saw.
@@ -780,8 +889,8 @@ fn park_tail(status: &Result<Value, i32>) -> Option<crate::pr_status::de::Status
     serde_json::from_value(payload.clone()).ok()
 }
 
-/// The newest ledger run for `node` terminated with a Done* reason. Newest
-/// wins because the ledger is append-ordered history: an entry without a
+/// The newest run row for `node` terminated with a Done* reason. Newest
+/// wins because run rows read in commit order: a row without a
 /// termination_reason is an in-flight run, and it unparks the row. A
 /// Done* termination is the loop's own conclusion, so after it a green PR
 /// owes this worker no drive order. No file read settles the park alone;
@@ -790,17 +899,17 @@ fn newest_run_terminal_rows(rows: &[Value], node: &str) -> bool {
     rows.iter()
         .rev()
         .find_map(|row| {
-            let run: LedgerRunTail = serde_json::from_value(row.clone()).ok()?;
+            let run: RunTail = serde_json::from_value(row.clone()).ok()?;
             (run.graph_node_id.as_deref() == Some(node)).then_some(run)
         })
         .and_then(|run| run.termination_reason)
         .is_some_and(|reason| reason.starts_with("Done"))
 }
 
-/// One ledger entry's fields the park reads, parsed once at the boundary
+/// One run row's fields the park reads, parsed once at the boundary
 /// (docs/rust-style.md R1).
 #[derive(Deserialize)]
-struct LedgerRunTail {
+struct RunTail {
     #[serde(default)]
     graph_node_id: Option<String>,
     #[serde(default)]
@@ -808,27 +917,32 @@ struct LedgerRunTail {
 }
 
 /// The file-reading half of [`newest_run_terminal_rows`]. The same
-/// test-root guard the merge gate's `ledger_plan_path` carries: the ledger
+/// test-root guard the merge gate's `run_plan_path` carries: the run store
 /// is global history, so an undeclared test process answers false instead
 /// of reading the operator's runs.
 fn newest_run_terminal(cwd: &std::path::Path, node: &str) -> bool {
     if cfg!(test) && !crate::paths::test_root_declared() {
         return false;
     }
-    let rows = crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd));
+    let rows = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     newest_run_terminal_rows(&rows, node)
 }
 
 /// The merge-authority hold, read from the receipt the status read already
-/// carried: the authority fold's own codes name a run or posture that
-/// forbids the merge, so driving it repeats a refusal. A CI verdict word is
+/// carried: the authority fold's own codes name a run, posture or author
+/// that forbids the merge, so driving it repeats a refusal. A CI verdict word is
 /// also a refused blocker but the worker owns the next push, so only the
 /// authority codes hold. Returns `(refused, authority_only)`: `refused` when
 /// any blocker is an authority code, `authority_only` when every blocker is
 /// one. An unread status or a stripped follower row (no merge_decision key)
 /// reads `(false, false)`: fail toward today's behavior.
 fn authority_refusal(status: &Result<Value, i32>) -> (bool, bool) {
-    const AUTHORITY_CODES: [&str; 3] = ["per_run_no_merge", "auto_merge_disabled", "posture_floor"];
+    const AUTHORITY_CODES: [&str; 4] = [
+        "per_run_no_merge",
+        "auto_merge_disabled",
+        "posture_floor",
+        "outside_pr",
+    ];
     let Ok(payload) = status else {
         return (false, false);
     };
@@ -991,7 +1105,14 @@ fn clean_label(label: &str) -> String {
 /// The live decision store this home's node sits under: the graph
 /// decisions merged with the journal's rows, retired/superseded rows
 /// already dropped. `None` when neither leg is readable.
-fn live_decisions(home: &AgentsHome) -> Option<crate::decision_index::Index> {
+/// `graph_rows`, when the sweep already holds them, answer the expiry pass
+/// in memory instead of a by-id re-read of every node a decision names.
+fn live_decisions(
+    home: &AgentsHome,
+    graph_rows: Option<&[Value]>,
+) -> Option<crate::decision_index::Index> {
+    #[cfg(test)]
+    DECISION_READS.with(|n| n.set(n.get() + 1));
     // The state dir is where the decisions journal, its store and the graph
     // live; the read merges the graph decisions with the journal's rows.
     let state_dir = home
@@ -999,20 +1120,30 @@ fn live_decisions(home: &AgentsHome) -> Option<crate::decision_index::Index> {
         .parent()
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(".fno"));
-    crate::decision_index::read_store_live(
-        &crate::state_layout::graph_anchor(&state_dir),
-        &state_dir.join("decisions.jsonl"),
-    )
-    .ok()
+    let graph = crate::state_layout::graph_anchor(&state_dir);
+    let jsonl = state_dir.join("decisions.jsonl");
+    match graph_rows {
+        Some(rows) => crate::decision_index::read_store_live_with(&graph, &jsonl, rows),
+        None => crate::decision_index::read_store_live(&graph, &jsonl).ok(),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DECISION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The merge-order pause (the only allowed one): a live decision with the
 /// subject `merge-order:<node>:after:<lead>` names this node, and the lead
 /// node is not done yet. A retracted or superseded decision does not count
 /// (`derive_live` retires both).
-fn merge_order_hold(home: &AgentsHome, node: &str) -> bool {
+fn merge_order_hold(
+    home: &AgentsHome,
+    index: Option<&crate::decision_index::Index>,
+    node: &str,
+) -> bool {
     let subject_prefix = format!("merge-order:{node}:after:");
-    let Some(index) = live_decisions(home) else {
+    let Some(index) = index else {
         return false;
     };
     let mut newest: Option<(String, String, String)> = None; // (ts, decision_id, lead)
@@ -1100,14 +1231,14 @@ fn question_hold_in(row: &OpenPrRow, journals: &[std::path::PathBuf]) -> bool {
     .is_empty()
 }
 
-fn authorized_merge_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
+fn authorized_merge_hold(index: Option<&crate::decision_index::Index>, row: &OpenPrRow) -> bool {
     let Some(pr) = row.pr else {
         return false;
     };
     let Some(slug) = crate::backlog::pr_link::resolve_current_repo_slug(Some(&row.cwd)) else {
         return false;
     };
-    let Some(index) = live_decisions(home) else {
+    let Some(index) = index else {
         return false;
     };
     let subject = crate::pr_admission::hold_subject(&slug, pr);
@@ -1268,11 +1399,11 @@ pub fn plan_with(
     runner: Runner,
 ) -> Vec<(String, String)> {
     let now = crate::daemon::now_epoch_secs();
-    let graph = crate::gc_sweep::read_graph_rows(home);
+    let reads = SweepReads::read(home);
     rows.iter()
         .map(|row| {
             let state = load_state(home, &row.session_id);
-            let merge_order = merge_hold_in(home, row, graph.as_deref());
+            let merge_order = merge_hold_in(home, row, &reads);
             let loop_paused = loop_pause_hold(home, row);
             let action = decide_with_read(
                 row,
@@ -1323,7 +1454,7 @@ mod tests {
     /// A lead's `hold-set` writes `dispatch_hold`, on the node row when the
     /// node has no plan. The nudge must read it: a held node got "drive it to
     /// merge" retries the merge gate would refuse. The same predicate family
-    /// holds the user-gate park (the ledger's newest Done* run, the draft
+    /// holds the user-gate park (the newest Done* run row, the draft
     /// bit, the settled-green shape, and the red head that never parks), so
     /// the pause arm's rows all pin here rather than as separate
     /// declarations: the G3 net cap is 0.
@@ -1367,6 +1498,24 @@ mod tests {
             };
             assert_eq!(decide(&mixed).0, NudgeAction::Pause);
         }
+        {
+            // An outside-PR refusal holds like any authority code; a CI
+            // blocker riding along keeps the plain pause.
+            let status =
+                |blockers: Value| Ok(serde_json::json!({"merge_decision": {"blockers": blockers}}));
+            let outside = serde_json::json!([{"code": "outside_pr"}]);
+            assert_eq!(authority_refusal(&status(outside.clone())), (true, true));
+            let mut both = outside.as_array().unwrap().clone();
+            both.push(serde_json::json!({"code": "ci_red"}));
+            assert_eq!(authority_refusal(&status(both.into())), (true, false));
+            let named = Some(status(serde_json::json!([
+                {"code": "outside_pr", "detail": "author is CONTRIBUTOR"}
+            ])));
+            assert_eq!(
+                outside_pr_reason(&named).as_deref(),
+                Some("author is CONTRIBUTOR")
+            );
+        }
         let hold = serde_json::json!({
             "reason": "main cli-ci red", "release_when": "main green",
             "review_on": "2099-01-01", "set_by": "lead"
@@ -1384,6 +1533,32 @@ mod tests {
             node_dispatch_hold_rows("x-free", None),
             "an unreadable graph never reads as unheld"
         );
+
+        // The heritage specimen: a deferred node, or a live project pause,
+        // sends the ladder nothing.
+        let by_id = rows_by_id(&[
+            serde_json::json!({"id": "n-held", "status": "deferred", "project": "etl"}),
+            serde_json::json!({"id": "x-etl", "status": "in_review", "project": "etl"}),
+            serde_json::json!({"id": "x-fno", "status": "in_review", "project": "fno"}),
+        ]);
+        let pause = vec![serde_json::json!({
+            "subject": "etl", "decision_id": "D3862", "ts": "2026-12-09T22:24:25Z",
+            "decision": "ReadyRule (etl) work is paused: no dispatch, no resume, no PR nudges"
+        })];
+        assert!(paused_node("n-held", Some(&by_id), &[]));
+        assert!(!paused_node("x-etl", Some(&by_id), &[]));
+        assert!(paused_node("x-etl", Some(&by_id), &pause));
+        assert!(!paused_node("x-fno", Some(&by_id), &pause));
+
+        // One sweep reads the decision index once, however many rows it holds.
+        let sweep_dir = tempfile::tempdir().unwrap();
+        let sweep_home = AgentsHome::at(sweep_dir.path().join("agents"));
+        DECISION_READS.with(|n| n.set(0));
+        let reads = SweepReads::read(&sweep_home);
+        for _ in 0..15 {
+            let _ = merge_order_hold(&sweep_home, reads.decisions.as_ref(), "x-a");
+        }
+        assert_eq!(DECISION_READS.with(|n| n.get()), 1);
 
         // The terminal-run lookup: newest entry per node wins.
         let done = serde_json::json!({
@@ -1640,7 +1815,7 @@ mod tests {
                 .arg("-C")
                 .arg(cwd)
                 .args(args)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .expect("git runs");
             assert!(
                 out.status.success(),

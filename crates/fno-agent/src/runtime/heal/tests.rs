@@ -64,35 +64,26 @@ fn classify_rows() {
         other => panic!("expected Auto, got {other:?}"),
     }
 
-    // The shape ruff actually prints: code first, location beneath.
-    let log = strip_timestamps(concat!(
-        "2026-09-03T07:15:29.7310174Z F821 Undefined name `Callable`\n",
-        "2026-09-03T07:15:29.7310931Z    --> src/fno/lead/board.py:886:21\n",
-        "2026-09-03T07:15:29.7322711Z Found 1 error.\n",
-    ));
-    let f = classify(&ctx("Python static correctness (495 sources)", &log), false);
-    assert_eq!(f.signature, "ruff-lint");
-    match f.remedy {
-        Remedy::Auto { run, verify } => {
-            assert_eq!(run.len(), 1, "one command, the gate's own: {run:?}");
-            assert_eq!(run[0].cwd, "cli");
-            assert!(run[0].argv.contains(&"--fix".to_string()), "{run:?}");
-            // The gate reads src/ only and runs no formatter; a remedy
-            // that reached wider would rewrite files nothing checks.
-            assert!(!run[0].argv.iter().any(|a| a == "tests"), "{run:?}");
-            assert!(!run[0].argv.iter().any(|a| a == "format"), "{run:?}");
-            assert_eq!(verify[0].argv.last().unwrap(), "src/");
-        }
-        other => panic!("expected Auto, got {other:?}"),
-    }
-
-    let log = "src/fno/x.py:12: error: Incompatible return value type";
+    // The Python lint and type gates are gone with `cli/src`: their logs
+    // match no signature, so they read as `unknown` instead of naming a
+    // remedy over a deleted tree.
+    let log = "F821 Undefined name `Callable`\n   --> src/fno/lead/board.py:886:21\nsrc/fno/x.py:12: error: Incompatible return value type";
     let f = classify(&ctx("Python static correctness", log), false);
-    assert_eq!(f.signature, "mypy");
+    assert_eq!(f.signature, "unknown");
+}
+
+/// The remedy list is closed: no row runs a Python tool, and none names the
+/// deleted `cli/src` tree.
+#[test]
+fn playbook_names_no_python_tool_remedy() {
+    let book = playbook();
+    for dead in ["ruff", "mypy", "cli/src", "uv run ruff"] {
+        assert!(!book.contains(dead), "{dead} in playbook:\n{book}");
+    }
+    let names: Vec<&str> = SIGNATURES.iter().map(|s| s.name).collect();
     assert!(
-        matches!(&f.remedy, Remedy::Escalate { repro } if repro.contains("mypy")),
-        "{:?}",
-        f.remedy
+        !names.contains(&"ruff-lint") && !names.contains(&"mypy"),
+        "{names:?}"
     );
 }
 
@@ -796,6 +787,45 @@ fn abort_fold_leaves_a_conflicted_worktree_as_found() {
     assert_eq!(abort_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT), None);
     assert_eq!(git(&["status", "--porcelain"], &wt), "", "clean again");
     assert_eq!(git(&["rev-parse", "HEAD"], &wt), head, "HEAD unmoved");
+    // The other arm's undo: a clean tree has no merge, so it stays quiet.
+    assert_eq!(
+        undo_unfinished_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT),
+        None
+    );
+    // A push killed mid-fold leaves the same conflict behind; the undo clears it.
+    let again = git_run(
+        &[id, ["merge", "--no-edit", "main"].as_slice()].concat(),
+        &wt,
+    )
+    .unwrap();
+    assert!(!again.status.success(), "the refold must conflict again");
+    assert_eq!(git(&["status", "--porcelain"], &wt), "UU f.txt\n");
+    assert_eq!(
+        undo_unfinished_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT),
+        None
+    );
+    assert_eq!(
+        git(&["status", "--porcelain"], &wt),
+        "",
+        "the undo leaves it clean"
+    );
     // The other arm: with no merge in progress git refuses, and the helper says so.
     assert!(abort_fold(&bin, &wt, crate::pr_push::READ_TIMEOUT).is_some());
+}
+
+#[test]
+fn a_heal_task_files_against_the_node_the_pr_binds_not_the_branch_name() {
+    let url = "https://github.com/o/r/pull/77";
+    let entries = vec![
+        serde_json::json!({"id": "x-aaaa"}),
+        serde_json::json!({"id": "x-bbbb", "pr_number": 77, "pr_url": url}),
+    ];
+    assert_eq!(
+        bound_node(77, "fix/x-aaaa-thing", url, "", &entries).as_deref(),
+        Some("x-bbbb")
+    );
+    assert_eq!(
+        bound_node(77, "fix/x-bbbb-thing", url, "", &entries).as_deref(),
+        Some("x-bbbb")
+    );
 }

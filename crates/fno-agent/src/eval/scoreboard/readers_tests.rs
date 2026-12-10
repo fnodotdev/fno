@@ -54,7 +54,7 @@ fn a_corrupt_store_reads_empty_and_the_touch_feed_reaches_the_scoreboard() {
         .collect();
     assert!(bak.is_empty(), "read-only reader left a backup file");
 
-    let ledger = dir.join("ledger.json");
+    let journal = dir.join("events.jsonl");
     let row = serde_json::json!({
         "ts": "2026-12-01T12:00:00Z",
         "type": "human_touch",
@@ -71,7 +71,7 @@ fn a_corrupt_store_reads_empty_and_the_touch_feed_reaches_the_scoreboard() {
         "FNO_AGENT_HOME",
         dir.join("agents-home").to_str().expect("utf-8 temp path"),
     );
-    let paths = events_paths(&ledger);
+    let paths = events_paths(&journal);
 
     assert!(
         paths.contains(&agents_live),
@@ -115,7 +115,7 @@ fn a_corrupt_store_reads_empty_and_the_touch_feed_reaches_the_scoreboard() {
 
     std::fs::remove_file(&agents_live).unwrap();
     std::fs::remove_file(&agents_ephemeral).unwrap();
-    let paths = events_paths(&ledger);
+    let paths = events_paths(&journal);
     assert!(
         !paths.iter().any(|p| p.starts_with(dir.join("agents-home"))),
         "a missing agents home joins no fold: {paths:?}"

@@ -595,6 +595,8 @@ pub(crate) struct BeatData {
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) posture_drifted: Option<bool>,
     #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) change_appended_to: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
     pub(crate) harness: Option<String>,
     #[serde(default)]
     pub(crate) self_hold: Option<Value>,

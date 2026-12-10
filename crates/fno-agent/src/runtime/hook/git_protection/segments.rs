@@ -427,6 +427,26 @@ pub(super) fn is_dash_c(tok: &str) -> bool {
     tok.starts_with('-') && !tok.starts_with("--") && tok[1..].contains('c')
 }
 
+/// A shell runner option token, counted as the tokens it spans. `-o name`,
+/// `-O shopt` and their `+` forms take the next token as a value, also
+/// inside a cluster (`-euo pipefail`); so do `--rcfile` and `--init-file`.
+/// A bare `-` (read the script from stdin) spans one token. None when `tok`
+/// is not an option. Read as a bare flag, an option value would pass for
+/// the script path.
+pub(super) fn runner_option_width(tok: &str) -> Option<usize> {
+    if tok == "--rcfile" || tok == "--init-file" {
+        return Some(2);
+    }
+    if tok == "-" || tok.starts_with("--") {
+        return Some(1);
+    }
+    let flags = tok.strip_prefix('-').or_else(|| tok.strip_prefix('+'))?;
+    if flags.is_empty() {
+        return None;
+    }
+    Some(1 + flags.chars().filter(|c| matches!(c, 'o' | 'O')).count())
+}
+
 pub(super) fn effective_argv(seg: &[String]) -> Vec<String> {
     effective_argv_and_assignments(seg).0
 }
@@ -457,8 +477,11 @@ pub(super) fn effective_argv_and_assignments(seg: &[String]) -> (Vec<String>, Ve
         }
         if SHELL_RUNNERS.contains(&base.as_str()) {
             let mut j = i + 1;
-            while j < n && seg[j].starts_with('-') && !is_dash_c(&seg[j]) {
-                j += 1;
+            while let Some(tok) = seg.get(j).filter(|t| !is_dash_c(t)) {
+                let Some(width) = runner_option_width(tok) else {
+                    break;
+                };
+                j += width;
             }
             if j < n && is_dash_c(&seg[j]) && j + 1 < n {
                 i = j + 1;

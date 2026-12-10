@@ -214,6 +214,18 @@ pub(crate) fn start_command(command: &str, id: &str, labelled: bool) -> String {
     }
 }
 
+/// A row with no project string: the key is null, blank or absent. The spawn
+/// the pick prints resolves its cwd from the project, so such a node refuses
+/// or prints nothing until the project is set. A feed that omits a null key
+/// reads the same as one that prints it.
+fn projectless(row: &Value) -> bool {
+    crate::lead_checkin::s_str(row, "project").is_none_or(|s| s.trim().is_empty())
+}
+
+fn no_project_reason(id: &str) -> String {
+    format!("no project: run `fno backlog update {id} project=<name>` first")
+}
+
 /// True when the row is open work no state parks: an offerable status, no
 /// lock and no archive stamp. The offer walk and the scope-root routing read
 /// the same three fields.
@@ -321,6 +333,9 @@ pub(crate) fn adjacent_offers(
             || other_owned.contains_key(id)
             || own.contains(id)
         {
+            continue;
+        }
+        if projectless(row) {
             continue;
         }
         // The table decides the command. Only an idea takes a target.
@@ -445,6 +460,10 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": id, "reason": format!("owned by team {owner}")}));
             continue;
         }
+        if projectless(row) {
+            skips.push(json!({"id": id, "reason": no_project_reason(&id)}));
+            continue;
+        }
         match crate::backlog_ready::effective_command_with_floor(row, floor) {
             Ok((command, _)) if command.as_deref() == Some("/blueprint") => candidates.push(id),
             Ok((command, _)) if command.as_deref() == Some("/target") => target_ready.push(id),
@@ -458,6 +477,8 @@ pub(crate) fn r_blueprint(
         .collect();
     let mut idle: Vec<Value> = Vec::new();
     let mut idea_routed = 0;
+    let skips_before_roots = skips.len();
+    let mut idle_beyond_cap = 0usize;
     // The scope's own roots sit above every queue, so an open planless root
     // with no child reaches no list of its own. It routes after the idea
     // children, the board's children-before-epics order. A root the idea rows
@@ -491,10 +512,20 @@ pub(crate) fn r_blueprint(
         {
             if idle.len() < IDEA_LINES {
                 idle.push(json!({"id": id, "owner": owner}));
+            } else {
+                idle_beyond_cap += 1;
             }
             continue;
         }
+        if projectless(row) {
+            skips.push(json!({"id": id, "reason": no_project_reason(id)}));
+            continue;
+        }
         if idea_routed >= IDEA_LINES {
+            skips.push(json!({
+                "id": id,
+                "reason": format!("beyond the {IDEA_LINES} idea lines a beat routes")
+            }));
             continue;
         }
         match crate::backlog_ready::effective_command_with_floor(row, floor) {
@@ -509,6 +540,14 @@ pub(crate) fn r_blueprint(
             Ok((_, note)) => skips.push(json!({"id": id, "reason": note})),
             Err(refusal) => skips.push(json!({"id": id, "reason": refusal})),
         }
+    }
+    if idle_beyond_cap > 0 {
+        skips.push(json!({
+            "id": null,
+            "reason": format!(
+                "{idle_beyond_cap} more contained idea children beyond the {IDEA_LINES} idle lines"
+            )
+        }));
     }
     // Leadless epics with dispatchable children seat a sub-lead instead of
     // printing their rows as this lead's work: one seat-lead line replaces
@@ -563,6 +602,10 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": null, "reason": "row carries no id"}));
             continue;
         };
+        if projectless(row) {
+            skips.push(json!({"id": id, "reason": no_project_reason(id)}));
+            continue;
+        }
         match other_owned.get(id) {
             Some(owner) => {
                 skips.push(json!({"id": id, "reason": format!("owned by team {owner}")}))
@@ -611,7 +654,15 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": id, "reason": format!("at ceiling {running} of {ceiling}")}))
         }),
     };
-    if rows.is_empty() && running == 0 && candidates.is_empty() && target_ready.is_empty() {
+    // A root or idea child that skipped already names why it did not start, as
+    // an unplanned-queue row does; the empty-scope line would say it twice.
+    let root_skipped = skips.len() > skips_before_roots;
+    if rows.is_empty()
+        && running == 0
+        && candidates.is_empty()
+        && target_ready.is_empty()
+        && !root_skipped
+    {
         let reason = match idea_children {
             Ok(n) if *n > 0 => {
                 let ids: Vec<&str> = idle

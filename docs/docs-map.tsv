@@ -64,7 +64,6 @@ docs/architecture/fno-agent-drive.md	contribute	contributor	keep	-	0	design note
 docs/architecture/fno-agent-followup.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-gemini-ask-rust.md	contribute	contributor	merge	architecture/fno-agent-ask-auto-route.md	0	one command's port history over four pages
 docs/architecture/fno-agent-gemini-commands.md	contribute	contributor	keep	-	0	design note for contributors
-docs/architecture/fno-agent-interactive-drive.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-lifecycle.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-list-logs.md	contribute	contributor	keep	-	0	design note for contributors
 docs/architecture/fno-agent-mcp-channel.md	contribute	contributor	keep	-	0	design note for contributors
@@ -272,3 +271,4 @@ docs/vision.md	discover	concept	keep	-	0	what fno is, who it serves, its pillars
 docs/workflows.md	daily-driver	entry	keep	-	0	Stage 4 entry: daily commands plus execution-modes.md and utilities.md
 docs/rust-style.md	contribute	contributor	keep	-	2	the Rust rules the value-reads gate cites
 docs/guides/external-tracker.md	daily-driver	guide	keep	-	0	bring GitHub Issues or Linear as the backlog; the guide the quickstart links
+docs/architecture/builtin-overlap-audit.md	contribute	contributor	keep	-	0	audit of review, CI-fix and merge surfaces against Claude Code built-ins

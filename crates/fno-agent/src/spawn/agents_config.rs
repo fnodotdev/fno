@@ -224,7 +224,7 @@ pub(crate) fn guard_preset(cwd: &Path) -> &'static str {
 
 /// Whether one gatable guard runs under the project's preset. Names are the
 /// guard ids the hooks know: backlog-impostor, test-run, bin-install,
-/// recursive-grep, broad-kill, bg-process, git-protection. The
+/// recursive-grep, broad-kill, bg-process, git-identity, git-protection. The
 /// state-integrity guards (graph write protection and friends) never gate here.
 pub(crate) fn guard_enabled(cwd: &Path, guard: &str) -> bool {
     preset_runs(guard_preset(cwd), guard)
@@ -537,10 +537,26 @@ pub fn default_diff_budget(cwd: &Path) -> u32 {
 /// one.
 pub const DEFAULT_MERGE_GH_READ_SECS: u64 = 30;
 
-/// Resolve `bounds.merge_gh_read_secs` with the shared precedence: env
-/// override, config, default. 0 reads as unset (a zero bound would refuse
-/// every read).
+static MERGE_GH_READ_FLAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Record one merge flow's `--gh-read-secs`. 0 clears it, so a later flow in
+/// the same process never inherits it.
+pub fn set_merge_gh_read_flag(secs: u64) {
+    MERGE_GH_READ_FLAG.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn merge_gh_read_flag() -> u64 {
+    MERGE_GH_READ_FLAG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Resolve `bounds.merge_gh_read_secs` with the shared precedence: the
+/// `--gh-read-secs` flag, env override, config, default. 0 reads as unset (a
+/// zero bound would refuse every read).
 pub fn merge_gh_read_secs(cwd: &Path) -> u64 {
+    let flag = merge_gh_read_flag();
+    if flag > 0 {
+        return flag;
+    }
     if let Some(v) = non_empty_env("FNO_MERGE_GH_READ_SECS")
         .and_then(|s| s.to_str().and_then(|s| s.trim().parse::<u64>().ok()))
         .filter(|v| *v > 0)
@@ -1060,6 +1076,18 @@ pub fn territory_max_live(cwd: &Path) -> u32 {
         Some(v) if v >= 1 => v,
         _ => DEFAULT_MAX_LIVE_PER_TERRITORY,
     }
+}
+
+/// Resolve `agents.territory_caps.<scope>`: a per-territory cap override that
+/// sits beside the `agents.max_live_per_territory` default. `Some(v)` when the
+/// scope is in the map with a value >= 1; `None` when the map is absent, the
+/// scope is not in it, or the value coerces below 1, so the caller falls back
+/// to the default. A `0` or negative entry never walls a territory off.
+pub fn territory_cap_override(cwd: &Path, scope: &str) -> Option<u32> {
+    config_lookup(cwd, &["agents", "territory_caps", scope])
+        .and_then(|v| v.as_integer())
+        .and_then(|i| u32::try_from(i).ok())
+        .filter(|v| *v >= 1)
 }
 
 /// Blueprint thread cap defaults (operator law): no more than five
@@ -1755,6 +1783,15 @@ pub fn pr_watch_enabled(cwd: &Path) -> bool {
             .and_then(|v| v.as_bool())
     })
     .unwrap_or(false)
+}
+
+/// `[pr_watch] interval_seconds` (default 600): the launchd watcher's cadence. A missing, zero or non-integer value reads the default.
+pub fn pr_watch_interval_s(cwd: &Path) -> u64 {
+    config_lookup(cwd, &["pr_watch", "interval_seconds"])
+        .and_then(|v| v.as_integer())
+        .and_then(|v| u64::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(600)
 }
 
 /// `[auto_heal] enabled` (default false): whether the CI healer drive loop is armed.

@@ -86,6 +86,57 @@ fn auto_wire_pure_contracts_hold() {
     );
     std::fs::remove_dir_all(&home).ok();
 
+    // The gemini and opencode legs install from the tree the Claude leg left:
+    // the registry row names it, a row whose path is gone reads absent, and
+    // the skills-dir drop answers when the registry holds nothing.
+    let tree_home = std::env::temp_dir().join(format!("fno-autowire-tree-{}", std::process::id()));
+    let cached = tree_home.join(".claude/plugins/cache/fno/fno/0.0.18");
+    std::fs::create_dir_all(cached.join(".claude-plugin")).unwrap();
+    std::fs::write(cached.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    assert_eq!(claude_tree(&tree_home), None);
+    let registry = tree_home.join(".claude/plugins/installed_plugins.json");
+    let rows = |path: &std::path::Path| {
+        format!(
+            r#"{{"plugins": {{"x@y": [{{"installPath": "/elsewhere"}}], "fno@fno": [{{"installPath": "/gone"}}, {{"installPath": "{}"}}]}}}}"#,
+            path.display()
+        )
+    };
+    std::fs::write(&registry, rows(&cached)).unwrap();
+    assert_eq!(claude_tree(&tree_home), Some(cached.clone()));
+    std::fs::write(&registry, rows(std::path::Path::new("/gone"))).unwrap();
+    assert_eq!(claude_tree(&tree_home), None);
+    let drop = tree_home.join(".claude/skills").join(SKILLS_DROP);
+    std::fs::create_dir_all(drop.join(".claude-plugin")).unwrap();
+    std::fs::write(drop.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    assert_eq!(claude_tree(&tree_home), Some(drop));
+    // With a tree, gemini installs by --path and opencode gets the plugin-root
+    // hint; without one, gemini keeps the URL and opencode takes no hint.
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
+    let record = |argv: &[&str]| {
+        seen.borrow_mut().push(argv.join(" "));
+        Err("recorded".to_string())
+    };
+    let tree = std::path::Path::new("/t");
+    std::fs::create_dir_all(&tree_home).unwrap();
+    std::fs::write(tree_home.join("gemini-extension.json"), "{}").unwrap();
+    gemini_wire(Some(tree_home.as_path()), &record);
+    gemini_wire(Some(tree), &record);
+    opencode_wire(std::path::Path::new("fno-agent"), Some(tree), &record);
+    opencode_wire(std::path::Path::new("fno-agent"), None, &record);
+    let seen = seen.into_inner();
+    let at = |i: usize, f: &dyn Fn(&str) -> bool| seen.get(i).is_some_and(|row| f(row));
+    assert!(at(1, &|r| r.ends_with(&format!(
+        "--path \"$1\" sh {}",
+        tree_home.display()
+    ))));
+    assert!(at(3, &|r| r.ends_with("https://github.com/fnodotdev/fno")));
+    assert!(at(5, &|r| r.starts_with(
+        "env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install --json opencode"
+    )));
+    assert!(at(7, &|r| r
+        .starts_with("fno-agent plugin-install --json opencode")));
+    std::fs::remove_dir_all(&tree_home).ok();
+
     // The footnote receipt line names the link; a failed install stays failed.
     let linked =
         |_: &[&str]| Ok("plugin install footnote: linked L -> S; local checkout C\n".into());
@@ -127,5 +178,44 @@ fn auto_wire_pure_contracts_hold() {
     assert_eq!(
         parse_opencode_receipt(r#"{"status": "failed"}"#),
         Outcome::Failed("0 file(s) (footnote ?) -> ?".into())
+    );
+
+    // A CLI-only install (the release tarball ships binaries only) carries
+    // no plugin tree: the pi wire materializes the embedded copy into the
+    // install assets, and a tree copy still wins when one exists.
+    let pi_root = std::env::temp_dir().join(format!("fno-autowire-pi-{}", std::process::id()));
+    let asset = pi_root.join("install/assets/pi/footnote.ts");
+    let treeless = std::path::Path::new("/nonexistent/fno-pi-tree/footnote.ts");
+    assert_eq!(pi_extension_src_at(treeless, &asset), Some(asset.clone()));
+    assert_eq!(
+        std::fs::read(&asset).unwrap(),
+        PI_EXTENSION_EMBEDDED.as_bytes()
+    );
+    // A stale asset copy refreshes to the shipped bytes.
+    std::fs::write(&asset, "// stale\n").unwrap();
+    assert_eq!(pi_extension_src_at(treeless, &asset), Some(asset.clone()));
+    assert_eq!(
+        std::fs::read(&asset).unwrap(),
+        PI_EXTENSION_EMBEDDED.as_bytes()
+    );
+    // An unwritable asset home keeps the failure honest rather than guessing.
+    std::fs::write(pi_root.join("file"), "x").unwrap();
+    assert_eq!(
+        pi_extension_src_at(treeless, &pi_root.join("file").join("footnote.ts")),
+        None
+    );
+    std::fs::remove_dir_all(&pi_root).ok();
+    // The plugin tree keeps precedence over the materialized copy.
+    let tree = pi_root.join("tree").join("footnote.ts");
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    std::fs::write(&tree, "// tree\n").unwrap();
+    assert_eq!(pi_extension_src_at(&tree, &asset), Some(tree.clone()));
+    std::fs::remove_dir_all(&pi_root).ok();
+
+    // The vendored copy stays byte-identical to the repo asset; the repo
+    // file is the one edit source (the state-root TSV pattern).
+    assert_eq!(
+        PI_EXTENSION_EMBEDDED,
+        include_str!("../../../../cli/src/fno/setup/assets/pi/footnote.ts")
     );
 }

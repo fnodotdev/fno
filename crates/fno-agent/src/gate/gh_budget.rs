@@ -34,6 +34,7 @@
 //! one JSON object on stdout. All three ops exit 0; the refusal is carried
 //! in the payload, never in the exit code, because `command_call` raises on a
 //! nonzero exit.
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
@@ -387,27 +388,81 @@ impl FileLock {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let handle = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        for try_no in 1..=max_tries {
-            let locked = unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if locked == 0 {
-                return Ok(FileLock { handle });
-            }
-            if try_no == max_tries {
+        let mut stolen = false;
+        loop {
+            let handle = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(path)
+                .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+            for try_no in 1..=max_tries {
+                // SAFETY: the fd is owned by `handle`, which outlives the call.
+                let locked =
+                    unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if locked == 0 {
+                    stamp_holder(&handle);
+                    return Ok(FileLock { handle });
+                }
+                if try_no < max_tries {
+                    std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                    continue;
+                }
+                // A flock dies with its holder, so a lock that stays held
+                // past the bound while its stamped pid is gone is a leaked
+                // descriptor in some other process. Unlinking opens a fresh
+                // inode no leaked descriptor shares (what a hand `rm` did).
+                if !stolen && holder_is_dead(&handle, path) {
+                    stolen = true;
+                    std::fs::remove_file(path).ok();
+                    break;
+                }
                 return Err(format!(
                     "cannot flock {path} after {try_no} tries (locked elsewhere; \
                      the holder may be stalled): {locked}",
                     path = path.display(),
                 ));
             }
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
         }
-        unreachable!("the loop returns on every arm")
     }
+}
+
+/// Record this process as the holder, so a later taker can tell a dead
+/// holder from a live one.
+fn stamp_holder(handle: &std::fs::File) {
+    use std::io::Write;
+    handle.set_len(0).ok();
+    (&*handle)
+        .write_all(std::process::id().to_string().as_bytes())
+        .ok();
+}
+
+/// The stamped holder pid is gone, and `handle` is still the file `path`
+/// names (a racing stealer may have swapped it already).
+fn holder_is_dead(handle: &std::fs::File, path: &Path) -> bool {
+    use std::io::Read;
+    let mut text = String::new();
+    if (&*handle).read_to_string(&mut text).is_err() {
+        return false;
+    }
+    let Ok(pid) = text.trim().parse::<i32>() else {
+        return false;
+    };
+    if pid <= 0 || !same_file(handle, path) {
+        return false;
+    }
+    // SAFETY: signal 0 only probes the pid; nothing is delivered.
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    !alive && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Whether `handle` is still the file `path` names now, by (dev, ino).
+fn same_file(handle: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(held), Ok(current)) = (handle.metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    held.dev() == current.dev() && held.ino() == current.ino()
 }
 
 impl Drop for FileLock {
@@ -419,11 +474,7 @@ impl Drop for FileLock {
 impl FileLock {
     /// Whether this handle is still the file `path` names now, by (dev, ino).
     fn matches(&self, path: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(held), Ok(current)) = (self.handle.metadata(), std::fs::metadata(path)) else {
-            return false;
-        };
-        held.dev() == current.dev() && held.ino() == current.ino()
+        same_file(&self.handle, path)
     }
 }
 
@@ -1024,10 +1075,41 @@ pub(crate) fn refused_output(line: String) -> std::process::Output {
 /// Command::output() behind the budget: the door for a direct gh spawn. A
 /// refusal never spawns a child; everything else is the command's own output.
 pub(crate) fn output(cmd: std::process::Command) -> std::io::Result<std::process::Output> {
+    output_within(cmd, crate::bounded_cmd::NET_SECS)
+}
+
+/// [`output`] under an explicit wall-clock budget: a gh stalled on a wedged
+/// network is killed with its process group at the deadline.
+fn output_within(cmd: std::process::Command, secs: u64) -> std::io::Result<std::process::Output> {
     if let Some(line) = admit_command(&cmd) {
         return Ok(refused_output(line));
     }
-    crate::pr_status::quota::dispatch_helper(cmd).output()
+    let mut out = crate::pr_status::quota::dispatch_helper(cmd).output_bounded_unadmitted(secs)?;
+    if !out.status.success() {
+        out.stderr = name_anonymous_failure(&String::from_utf8_lossy(&out.stderr)).into_bytes();
+    }
+    Ok(out)
+}
+
+/// GitHub's two tokenless-only answers: the 401 on a write, and the
+/// rate-limit text ending "Authenticated requests get a higher rate limit".
+/// A caller that sent a token never receives either.
+fn anonymous_signature(stderr: &str) -> bool {
+    let low = stderr.to_lowercase();
+    low.contains("authenticated requests get a higher rate limit")
+        || (low.contains("401") && low.contains("requires authentication"))
+}
+
+/// A failed gh's stderr, led by a named auth error when GitHub answered as it
+/// does to a request with no token. The original text follows the prefix, so
+/// every classifier that reads it keeps matching.
+pub(crate) fn name_anonymous_failure(stderr: &str) -> String {
+    if !anonymous_signature(stderr) {
+        return stderr.to_string();
+    }
+    format!(
+        "gh auth: no GitHub token reached this call (GH_TOKEN and GITHUB_TOKEN are unset and gh read none from its keychain; a launchd or daemon context started outside a GUI login cannot reach the keyring). Restart from a GUI login (`fno agent restart`) or export GH_TOKEN. GitHub said: {stderr}"
+    )
 }
 
 /// Whether the in-process consult is armed. A unit-test build runs dozens of
@@ -1185,7 +1267,7 @@ pub(crate) fn local_gh_anonymous(gh: &str) -> bool {
     #[allow(clippy::disallowed_methods)]
     let out = std::process::Command::new(gh)
         .args(["api", "rate_limit"])
-        .output();
+        .output_bounded_unadmitted(crate::bounded_cmd::LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout)
             .map(|v| is_anonymous_core(&v))

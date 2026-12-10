@@ -423,7 +423,7 @@ fn emit_gh_proxy(view: &de::DoctorReport, err: bool) {
         ),
         Some("not-installed") => emit(
             err,
-            "fno doctor: gh proxy: shim not installed; plain gh runs raw. Run `fno doctor update`; it shadows the first gh on PATH with the proxy shim.",
+            "fno doctor: gh proxy: shim not installed; plain gh runs raw. Run `fno doctor update`; it installs the proxy shim beside your own gh, or at the fno state root when the first gh is a system binary.",
         ),
         _ => {}
     }

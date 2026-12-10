@@ -550,6 +550,14 @@ pub fn read_store_live(graph: &Path, jsonl: &Path) -> Result<Index, String> {
     Ok(index)
 }
 
+/// `read_store_live` with the expiry pass answered from graph rows in hand.
+pub fn read_store_live_with(graph: &Path, jsonl: &Path, rows: &[Value]) -> Option<Index> {
+    let (store_rows, damaged) = read_store_rows(graph, jsonl).ok()?;
+    let mut index = derive_rows(store_rows, damaged);
+    drop_expired_in(&mut index, rows);
+    Some(index)
+}
+
 /// `read_store_live` over the machine's default paths, resolved the way
 /// every other client-side command resolves them.
 pub fn default_store_live() -> Result<Index, String> {
@@ -557,6 +565,22 @@ pub fn default_store_live() -> Result<Index, String> {
         &crate::graph_get::default_graph_path(),
         &default_state_path("decisions.jsonl"),
     )
+}
+
+/// `default_store_live` for the rows of one subject. The subject filter runs
+/// before the expiry pass, which reads the graph node behind every row it
+/// keeps: the same rows survive, but the pass loads only this subject's
+/// nodes instead of every node a decision names. A per-tick caller (the PR
+/// wait's cache key) would otherwise hold a few hundred MB per read.
+pub fn default_store_live_for_subject(subject: &str) -> Option<Index> {
+    let graph = crate::graph_get::default_graph_path();
+    let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl")).ok()?;
+    let mut index = derive_rows(rows, damaged);
+    index
+        .rows
+        .retain(|row| row.get("subject").and_then(Value::as_str) == Some(subject));
+    drop_expired(&mut index, &graph);
+    Some(index)
 }
 
 /// The newest `law_trigger` row per law from the decision store's journal,
@@ -922,6 +946,53 @@ fn expiry_node_id(row: &Value, seq_prefix: Option<&str>) -> Option<String> {
 /// The list reader also resolves fuzzy subjects and PR merges. An unreadable
 /// graph keeps every row: the fail-open posture of every reader.
 pub fn drop_expired(index: &mut Index, graph: &Path) {
+    drop_expired_via(index, |ids| {
+        if !graph.exists() {
+            return None;
+        }
+        let mut closed = std::collections::HashSet::new();
+        for batch in ids.chunks(400) {
+            let query = crate::backlog::RowQuery {
+                filter: crate::backlog::api::NodeFilter {
+                    id_in: Some(batch.to_vec()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let rows = crate::graph_store::read_rows_where(graph, &query).ok()?;
+            closed.extend(closed_ids(&rows));
+        }
+        Some(closed)
+    });
+}
+
+/// `drop_expired` over graph rows the caller already holds (the daemon's
+/// shared snapshot): no store read. A node absent from `rows` keeps its
+/// decisions, the same fail-open posture as an unreadable graph.
+pub fn drop_expired_in(index: &mut Index, rows: &[Value]) {
+    drop_expired_via(index, |ids| {
+        let wanted: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        Some(
+            closed_ids(rows)
+                .into_iter()
+                .filter(|id| wanted.contains(id.as_str()))
+                .collect(),
+        )
+    });
+}
+
+fn closed_ids(rows: &[Value]) -> impl Iterator<Item = String> + '_ {
+    rows.iter()
+        .filter(|node| node_closure(node).is_some())
+        .filter_map(|node| NodeFacts::of(node).id.map(str::to_string))
+}
+
+/// The shared expiry pass. `closed_of` answers which of the named node ids
+/// are closed, or `None` when the graph cannot say (every row stays).
+fn drop_expired_via(
+    index: &mut Index,
+    closed_of: impl FnOnce(&[String]) -> Option<std::collections::HashSet<String>>,
+) {
     let now = chrono::Utc::now();
     index.rows.retain(|row| {
         row.get("expiry_ref")
@@ -935,30 +1006,13 @@ pub fn drop_expired(index: &mut Index, graph: &Path) {
         .iter()
         .filter_map(|row| expiry_node_id(row, seq_prefix.as_deref()))
         .collect();
-    if ids.is_empty() || !graph.exists() {
+    if ids.is_empty() {
         return;
     }
     let ids: Vec<String> = ids.into_iter().collect();
-    let mut closed = std::collections::HashSet::new();
-    for batch in ids.chunks(400) {
-        let query = crate::backlog::RowQuery {
-            filter: crate::backlog::api::NodeFilter {
-                id_in: Some(batch.to_vec()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let Ok(rows) = crate::graph_store::read_rows_where(graph, &query) else {
-            return;
-        };
-        for node in rows {
-            if node_closure(&node).is_some() {
-                if let Some(id) = NodeFacts::of(&node).id {
-                    closed.insert(id.to_string());
-                }
-            }
-        }
-    }
+    let Some(closed) = closed_of(&ids) else {
+        return;
+    };
     index.rows.retain(|row| {
         expiry_node_id(row, seq_prefix.as_deref()).map_or(true, |id| !closed.contains(&id))
     });
@@ -1020,22 +1074,28 @@ pub fn row_audience(row: &Value) -> Option<&str> {
     stamps.scope.filter(|v| !is_reach_value(v))
 }
 
-/// The reach a row reads as: the `reach` stamp, else a legacy `scope` stamp
-/// that names a reach, else `global` for a fleet subject, else the pre-scope
-/// legacy value. Every other row recorded before the field existed was
-/// recorded in fno.
+/// The reach a row reads as: the reach the row carries (`reach_stamp`),
+/// else `global` for a fleet subject, else the pre-scope legacy value.
+/// Every other row recorded before the field existed was recorded in fno.
 pub fn row_scope(row: &Value) -> &str {
+    if let Some(stamp) = reach_stamp(row) {
+        return stamp;
+    }
     let stamps: ScopeStamps = serde::Deserialize::deserialize(row).unwrap_or_default();
-    if let Some(stamp) = stamps.reach {
-        return stamp;
-    }
-    if let Some(stamp) = stamps.scope.filter(|v| is_reach_value(v)) {
-        return stamp;
-    }
     match stamps.subject {
         Some(subject) if is_fleet_subject(subject) => "global",
         _ => "project:fno",
     }
+}
+
+/// The reach the row carries: the `reach` stamp, else a legacy `scope`
+/// stamp that names a reach. None for a row recorded without a stamp, so
+/// a reader can tell a stamped reach from the unstamped fallback.
+pub fn reach_stamp(row: &Value) -> Option<&str> {
+    let stamps: ScopeStamps = serde::Deserialize::deserialize(row).unwrap_or_default();
+    stamps
+        .reach
+        .or_else(|| stamps.scope.filter(|v| is_reach_value(v)))
 }
 
 /// The session-scope test: `global` always governs; a

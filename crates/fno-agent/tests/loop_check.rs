@@ -1,4 +1,6 @@
 #![allow(unused_imports)]
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 
 /// Integration tests for `fno-agent loop-check` command.
 ///
@@ -720,12 +722,14 @@ fn ac3_hp_budget_flat_key_trips_cost() {
     let settings_path = cwd.join(".fno/config.toml");
     fs::write(&settings_path, "budget_cap = 0.01\n").unwrap();
 
-    let ledger_path = cwd.join(".fno/ledger.json");
-    std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
-    let ledger = serde_json::json!({"entries": [
-        {"session_id": "sess-budget", "cost_usd": 0.05, "tokens": 1000}
-    ]});
-    fs::write(&ledger_path, serde_json::to_string(&ledger).unwrap()).unwrap();
+    let global_events = cwd.join(".fno/global-events.jsonl");
+    let run = serde_json::json!({
+        "ts": "2026-01-01T00:00:00Z",
+        "type": "run_recorded",
+        "source": "target",
+        "data": {"run": {"session_id": "sess-budget", "cost_usd": 0.05, "tokens": 1000}}
+    });
+    fno_agent::event_store::append_envelope(&global_events, &run.to_string(), None).unwrap();
 
     let mock = MockBins::green();
 
@@ -741,8 +745,8 @@ fn ac3_hp_budget_flat_key_trips_cost() {
         "2026-06-05T00:30:00Z",
         "--settings",
         settings_path.to_str().unwrap(),
-        "--ledger",
-        ledger_path.to_str().unwrap(),
+        "--global-events",
+        global_events.to_str().unwrap(),
         &format!("--gh-bin={}", mock.gh.display()),
         &format!("--git-bin={}", mock.git.display()),
     ]);
@@ -829,6 +833,85 @@ fn no_ship_advisory_terminates() {
 
     assert_eq!(d.decision, "allow");
     assert_eq!(d.termination_reason.as_deref(), Some("DoneAdvisory"));
+}
+
+/// A bound node already done in the graph store lets its worker stop
+/// without a promise, in an advisory unit and with no PR record. The node's
+/// own closure is the ruling; a worker that never had a PR has no promise to
+/// make, and the incident's block loop never gets the chance to repeat.
+#[test]
+fn done_node_closed_on_read_lets_the_worker_stop_without_a_promise() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+
+    // `advisory` must sit inside the frontmatter (parse_manifest is
+    // frontmatter-bounded); `graph_node_id` trails the close like init's
+    // appended claim fields and reads through scan_manifest_field.
+    let manifest = "---\nsession_id: sess-done\ncreated_at: 2026-06-05T00:00:00Z\nattended: true\nadvisory: true\n---\ngraph_node_id: x-done\n";
+    fs::write(cwd.join("target-state.md"), manifest).unwrap();
+    // No promise anywhere in the transcript: the incident worker never had a
+    // PR to promise about.
+    fs::write(cwd.join("transcript.jsonl"), transcript_empty()).unwrap();
+
+    // Seed through the store the gate reads; the tails restore FNO_HOME and
+    // FNO_STATE_DIR (CI is single-threaded). FNO_STATE_DIR is the carrier the
+    // early allow's store read resolves through (graph_path_for -> state_dir,
+    // never FNO_HOME), so the seeded node is visible to the fold and not just
+    // to the findings read, which prefers FNO_HOME. Setting both points every
+    // resolver at the one seeded store.
+    let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
+    let home = TempDir::new().unwrap();
+    std::env::set_var("FNO_HOME", home.path());
+    std::env::set_var("FNO_STATE_DIR", home.path());
+    fno_agent::graph_store::seed_rows(&home.path().join("graph.json"), &[serde_json::json!({"id": "x-done", "slug": "x-done", "title": "n", "type": "feature", "status": "done", "priority": "p2"})]).unwrap();
+
+    // A git stub answering the three local reads the early allow makes: an
+    // origin URL (not remote-less), HEAD equal to @{push} (default branch),
+    // and an empty porcelain (clean tree). MockBins::green's git echoes a
+    // sha line for every non-raw call, which `status --porcelain` would read
+    // as a dirty tree and void the shortcut, so this contract needs its own
+    // stub. gh exits 1 past the version probe: the allow must retire the
+    // fire before any gh read, and a regression surfaces as a full-gate
+    // block naming the failed read.
+    let bins = TempDir::new().unwrap();
+    let gh = make_script(
+        bins.path(),
+        "gh",
+        r#"if echo "$*" | grep -q -- "--version"; then echo 'gh version 2.x'; exit 0; fi
+exit 1"#,
+    );
+    let git = make_script(
+        bins.path(),
+        "git",
+        r#"case "$*" in
+  *remote.origin.url*) echo "https://example.test/acme/widget" ;;
+  *porcelain*) ;;
+  *) echo "deadbeefdeadbeefdeadbeefdeadbeef00000001" ;;
+esac"#,
+    );
+    let mock = MockBins {
+        _dir: bins,
+        gh,
+        git,
+    };
+    let (code, d) = fire_findings(cwd, &mock);
+    std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
+    assert_eq!(code, 0);
+    assert_eq!(
+        d.decision, "allow",
+        "a closed-on-read node must let its worker stop without a promise: {}",
+        d.message
+    );
+    assert_eq!(d.termination_reason.as_deref(), Some("DoneAdvisory"));
+    assert!(
+        d.message.contains("no PR record"),
+        "the allow must come from the done-node early allow: {}",
+        d.message
+    );
 }
 
 /// AC2-HP: N=3 consecutive identical fingerprints (unattended) -> NoProgress.
@@ -1537,8 +1620,10 @@ fn operator_review_finding_blocks_until_resolved() {
 
     // Seed through the store the gate reads; the tail restores FNO_HOME (CI is single-threaded).
     let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
     let home = TempDir::new().unwrap();
     std::env::set_var("FNO_HOME", home.path());
+    std::env::set_var("FNO_STATE_DIR", home.path());
     fno_agent::graph_store::seed_rows(&home.path().join("graph.json"), &[serde_json::json!({"id": "x-gate", "slug": "x-gate", "title": "n", "type": "feature", "status": "ready", "priority": "p1"})]).unwrap();
     let store = fno_agent::backlog::api::Store::new(&home.path().join("graph.json"));
     let input = fno_agent::backlog::api::FindingInput {
@@ -1576,6 +1661,7 @@ fn operator_review_finding_blocks_until_resolved() {
 
     let (_, d2) = fire_findings(cwd, &mock);
     std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
     assert_eq!(
         d2.decision, "allow",
         "a resolved finding must no longer block: {}",

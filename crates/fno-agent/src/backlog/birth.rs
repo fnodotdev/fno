@@ -5,6 +5,7 @@
 //! an unforced birth; the explicit `fno do think dispatch` command owns it in
 //! `crate::think_dispatch`, over the gate, presence and transcript reads here.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -115,7 +116,7 @@ pub(crate) fn display_name(root: &Path) -> String {
     let out = std::process::Command::new("git")
         .args(["config", "user.name"])
         .current_dir(root)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
             let name = String::from_utf8_lossy(&out.stdout).trim().to_string();

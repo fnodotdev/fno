@@ -25,6 +25,7 @@ mod validators_core;
 mod validators_fleet;
 mod validators_root;
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 pub use repr::{py_float, py_repr, py_str};
 
 use serde_json::{Map, Value};
@@ -963,7 +964,7 @@ pub fn native_claim_state(key: &str) -> String {
         .args(["claim", "status", key, "--json"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     output
         .ok()
         .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
@@ -1042,6 +1043,31 @@ pub const RETIRED_DISPATCH_KEYS: [&str; 4] = [
     "provider_cap.sleep_timezone",
 ];
 
+/// Keys that kept their meaning and took a new name: `(old, new)`. The same
+/// pass moves the value to the new name and returns a receipt line. A file
+/// that already sets the new name keeps it and only loses the old key. The
+/// spawn blocks (`agents.defaults`, `agents.profiles.*`, their harness
+/// overlays and lanes, `think_spawn`) rename `substrate` the same way: see
+/// [`rename_spawn_substrate`].
+pub const RENAMED_DISPATCH_KEYS: [(&str, &str); 1] = [("dispatch.substrate", "dispatch.as")];
+
+/// The pre-rename spelling of a spawn block's lane key, such as
+/// `agents.profiles.target.harness.codex.substrate`: no longer a model key,
+/// still removable by `fno config unset`.
+pub fn is_old_spawn_substrate_key(bare: &str) -> bool {
+    let Some(block) = bare.strip_suffix(".substrate") else {
+        return false;
+    };
+    matches!(
+        block.split('.').collect::<Vec<_>>().as_slice(),
+        ["think_spawn"]
+            | ["agents", "defaults"]
+            | ["agents", "defaults", "harness", _]
+            | ["agents", "profiles", _]
+            | ["agents", "profiles", _, "harness", _]
+    )
+}
+
 pub fn drop_retired_dispatch_keys(paths: &[PathBuf]) -> Vec<String> {
     let mut gone = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -1063,13 +1089,26 @@ pub fn drop_retired_dispatch_keys(paths: &[PathBuf]) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(&real) else {
             continue;
         };
-        if !RETIRED_DISPATCH_KEYS
+        let names_one = RETIRED_DISPATCH_KEYS
             .iter()
-            .any(|k| text.contains(k.split('.').nth(1).unwrap_or(k)))
-        {
+            .copied()
+            .chain(RENAMED_DISPATCH_KEYS.iter().map(|(old, _)| *old))
+            .any(|k| text.contains(k.split('.').nth(1).unwrap_or(k)));
+        if !names_one {
             continue;
         }
-        for key in locked_drop(&real) {
+        let (removed, renamed) = locked_drop(&real);
+        for (old, new, new_already_set) in renamed {
+            gone.push(if new_already_set {
+                format!(
+                    "removed {old} from {}: {new} is already set and wins",
+                    real.display()
+                )
+            } else {
+                format!("renamed {old} to {new} in {}", real.display())
+            });
+        }
+        for key in removed {
             let hint = if key.starts_with("provider_cap.sleep_") {
                 "; the away window is now [user] timezone and [user.working_hours]"
             } else {
@@ -1088,24 +1127,45 @@ pub fn drop_retired_dispatch_keys(paths: &[PathBuf]) -> Vec<String> {
 /// re-read under the lock, then replace the file atomically, so a
 /// concurrent `config set` is never clobbered and a failed write never
 /// truncates. A busy lock skips the drop this load.
-fn locked_drop(path: &Path) -> Vec<&'static str> {
+fn locked_drop(path: &Path) -> DropOutcome {
     let budget = Some(std::time::Duration::from_secs(2));
     let Ok(lock) = super::write::lock_file(&super::write::lock_path(path), budget) else {
-        return Vec::new();
+        return Default::default();
     };
-    let removed = match std::fs::read_to_string(path) {
+    let outcome = match std::fs::read_to_string(path) {
         Ok(text) => drop_from_toml(path, &text),
-        Err(_) => Vec::new(),
+        Err(_) => Default::default(),
     };
     drop(lock);
-    removed
+    outcome
 }
 
-fn drop_from_toml(path: &Path, text: &str) -> Vec<&'static str> {
+/// What one file's pass did: the keys removed, and each rename as
+/// `(old, new, new_was_already_set)`.
+type DropOutcome = (Vec<&'static str>, Vec<(String, String, bool)>);
+
+fn drop_from_toml(path: &Path, text: &str) -> DropOutcome {
     let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
-        return Vec::new();
+        return Default::default();
     };
     let mut removed = Vec::new();
+    let mut renamed = Vec::new();
+    for (old, new) in RENAMED_DISPATCH_KEYS {
+        let (block, old_leaf) = old.split_once('.').unwrap_or((old, old));
+        let new_leaf = new.split_once('.').map_or(new, |(_, leaf)| leaf);
+        let Some(table) = doc.get_mut(block).and_then(|item| item.as_table_like_mut()) else {
+            continue;
+        };
+        let Some(value) = table.remove(old_leaf) else {
+            continue;
+        };
+        let new_already_set = table.contains_key(new_leaf);
+        if !new_already_set {
+            table.insert(new_leaf, value);
+        }
+        renamed.push((old.to_string(), new.to_string(), new_already_set));
+    }
+    rename_spawn_substrate(&mut doc, &mut renamed);
     for key in RETIRED_DISPATCH_KEYS {
         let (block, leaf) = key.split_once('.').unwrap_or((key, key));
         let Some(table) = doc.get_mut(block).and_then(|item| item.as_table_like_mut()) else {
@@ -1119,17 +1179,81 @@ fn drop_from_toml(path: &Path, text: &str) -> Vec<&'static str> {
             doc.remove(block);
         }
     }
-    if removed.is_empty() {
-        return removed;
+    if removed.is_empty() && renamed.is_empty() {
+        return Default::default();
     }
     let mut temp_name = path.as_os_str().to_owned();
     temp_name.push(format!(".tmp-{}", std::process::id()));
     let temp = PathBuf::from(temp_name);
     if std::fs::write(&temp, doc.to_string()).is_err() || std::fs::rename(&temp, path).is_err() {
         let _ = std::fs::remove_file(&temp);
-        return Vec::new();
+        return Default::default();
     }
-    removed
+    (removed, renamed)
+}
+
+/// The spawn blocks keep their `substrate` word on disk until a load moves it
+/// to `as`, the word `fno agent spawn --as` takes. The walk visits
+/// `agents.defaults`, `agents.profiles.<cmd>`, each one's `harness.<h>`
+/// overlays, each profile's inline lanes, and `think_spawn`. A table that
+/// already sets `as` keeps it and only loses the old key.
+fn rename_spawn_substrate(doc: &mut toml_edit::DocumentMut, out: &mut Vec<(String, String, bool)>) {
+    use toml_edit::{Item, TableLike};
+    fn rename_in(table: &mut dyn TableLike, path: &str, out: &mut Vec<(String, String, bool)>) {
+        let Some(value) = table.remove("substrate") else {
+            return;
+        };
+        let already = table.contains_key("as");
+        if !already {
+            table.insert("as", value);
+        }
+        out.push((format!("{path}.substrate"), format!("{path}.as"), already));
+    }
+    fn spawn_block(table: &mut dyn TableLike, path: &str, out: &mut Vec<(String, String, bool)>) {
+        rename_in(table, path, out);
+        let Some(overlays) = table.get_mut("harness").and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        for (name, item) in overlays.iter_mut() {
+            if let Some(block) = item.as_table_like_mut() {
+                rename_in(block, &format!("{path}.harness.{}", name.get()), out);
+            }
+        }
+    }
+    if let Some(table) = doc.get_mut("think_spawn").and_then(Item::as_table_like_mut) {
+        rename_in(table, "think_spawn", out);
+    }
+    let Some(agents) = doc.get_mut("agents").and_then(Item::as_table_like_mut) else {
+        return;
+    };
+    if let Some(defaults) = agents.get_mut("defaults").and_then(Item::as_table_like_mut) {
+        spawn_block(defaults, "agents.defaults", out);
+    }
+    let Some(profiles) = agents.get_mut("profiles").and_then(Item::as_table_like_mut) else {
+        return;
+    };
+    for (command, item) in profiles.iter_mut() {
+        let path = format!("agents.profiles.{}", command.get());
+        let Some(profile) = item.as_table_like_mut() else {
+            continue;
+        };
+        spawn_block(profile, &path, out);
+        match profile.get_mut("lanes") {
+            Some(Item::ArrayOfTables(lanes)) => {
+                for (i, lane) in lanes.iter_mut().enumerate() {
+                    rename_in(lane, &format!("{path}.lanes[{i}]"), out);
+                }
+            }
+            Some(Item::Value(toml_edit::Value::Array(lanes))) => {
+                for (i, lane) in lanes.iter_mut().enumerate() {
+                    if let Some(lane) = lane.as_inline_table_mut() {
+                        rename_in(lane, &format!("{path}.lanes[{i}]"), out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

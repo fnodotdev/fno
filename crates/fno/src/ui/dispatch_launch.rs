@@ -117,7 +117,23 @@ pub(crate) async fn run_fno_captured(
 ) -> Option<(bool, String, String)> {
     run_fno_captured_full(argv, timeout, deadline)
         .await
+        .ok()
         .map(|(ok, out, err, _)| (ok, out, err))
+}
+
+/// The spawn-failure notice for a shell-out whose executable is `argv[0]`.
+fn spawn_failure_text(argv: &[&str], e: &std::io::Error) -> String {
+    let bin = argv.first().copied().unwrap_or_default();
+    crate::process_admission::spawn_failure("spawn", std::path::Path::new(bin), e)
+}
+
+/// Why a captured shell-out produced no answer. A timeout leaves the child's
+/// fate ambiguous. A spawn failure is decided: the child never ran, and the
+/// text keeps the executable, the error, its kind and the errno.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CaptureFailure {
+    TimedOut,
+    Spawn(String),
 }
 
 /// The same capture carrying the child's real exit code, for the spawn
@@ -127,7 +143,7 @@ pub(crate) async fn run_fno_captured_full(
     argv: &[&str],
     timeout: Duration,
     deadline: tokio::time::Instant,
-) -> Option<(bool, String, String, i32)> {
+) -> Result<(bool, String, String, i32), CaptureFailure> {
     let mut command = crate::process_admission::tokio_command(argv[0]);
     command
         .args(&argv[1..])
@@ -139,9 +155,9 @@ pub(crate) async fn run_fno_captured_full(
     // retired porcelain spent on the entire dispatch.
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     match tokio::time::timeout(timeout.min(remaining), fut).await {
-        Err(_) => None,
-        Ok(Err(_)) => None,
-        Ok(Ok(o)) => Some((
+        Err(_) => Err(CaptureFailure::TimedOut),
+        Ok(Err(e)) => Err(CaptureFailure::Spawn(spawn_failure_text(argv, &e))),
+        Ok(Ok(o)) => Ok((
             o.status.success(),
             String::from_utf8_lossy(&o.stdout).to_string(),
             String::from_utf8_lossy(&o.stderr).to_string(),
@@ -211,9 +227,10 @@ pub(crate) fn launch_spawn_argv(fno: &str, req: &AgentLaunchRequest, session: &s
             argv.extend([flag.to_string(), value.clone()]);
         }
     }
-    // A remote thread's placement belongs to this mux's portal, not the
-    // target mux. Remote panes keep their target-host placement.
-    if req.host.is_none() || req.substrate == "pane" {
+    // A thread's placement belongs to this mux: the server opens the one
+    // portal on the receipt, so the child carries no geometry, here or on
+    // another machine. A pane keeps its target-host placement.
+    if req.substrate == "pane" {
         if let Some(t) = &req.placement {
             argv.extend(["--tab".to_string(), t.clone()]);
         }
@@ -249,6 +266,12 @@ pub(crate) const COMPOSER_FLAGS: &[&str] = &[
     "--tab",
     "--portal",
     "--split",
+    "-x",
+    "--from",
+    "--at",
+    "--workspace",
+    "--squad",
+    "-s",
     "--node",
     "--mux-session",
     "--no-wait",
@@ -280,23 +303,12 @@ pub(crate) fn validate_extra_flags(flags: &[String]) -> Result<(), String> {
 /// bytes-for-bytes, with no shell interpolation. `kill_on_drop` + the two
 /// bounds (per-subprocess budget AND the whole attempt's deadline) carry
 /// over from [`run_fno_captured`].
-pub(crate) async fn run_fno_captured_with_stdin(
-    argv: &[&str],
-    stdin_bytes: &[u8],
-    timeout: Duration,
-    deadline: tokio::time::Instant,
-) -> Option<(bool, String, String)> {
-    run_fno_captured_with_stdin_full(argv, stdin_bytes, timeout, deadline)
-        .await
-        .map(|(ok, out, err, _)| (ok, out, err))
-}
-
 pub(crate) async fn run_fno_captured_with_stdin_full(
     argv: &[&str],
     stdin_bytes: &[u8],
     timeout: Duration,
     deadline: tokio::time::Instant,
-) -> Option<(bool, String, String, i32)> {
+) -> Result<(bool, String, String, i32), CaptureFailure> {
     let mut command = crate::process_admission::tokio_command(argv[0]);
     command
         .args(&argv[1..])
@@ -308,7 +320,7 @@ pub(crate) async fn run_fno_captured_with_stdin_full(
     let fut = async move {
         let mut child = match crate::process_admission::tokio_spawn(&mut command) {
             Ok(child) => child,
-            Err(_) => return None,
+            Err(e) => return Err(CaptureFailure::Spawn(spawn_failure_text(argv, &e))),
         };
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
@@ -322,19 +334,19 @@ pub(crate) async fn run_fno_captured_with_stdin_full(
             // terminates; without this the door blocks on its own read.
             drop(stdin);
         }
-        child.wait_with_output().await.ok().map(|o| {
-            (
+        match child.wait_with_output().await {
+            Ok(o) => Ok((
                 o.status.success(),
                 String::from_utf8_lossy(&o.stdout).to_string(),
                 String::from_utf8_lossy(&o.stderr).to_string(),
                 o.status.code().unwrap_or(-1),
-            )
-        })
+            )),
+            Err(e) => Err(CaptureFailure::Spawn(spawn_failure_text(argv, &e))),
+        }
     };
     match tokio::time::timeout(timeout.min(remaining), fut).await {
-        Err(_) => None,
-        Ok(None) => None,
-        Ok(Some(triple)) => Some(triple),
+        Err(_) => Err(CaptureFailure::TimedOut),
+        Ok(result) => result,
     }
 }
 
@@ -442,6 +454,37 @@ pub(crate) fn refusal_detail(stderr: &str, stdout: &str) -> String {
         .last()
         .unwrap_or_else(|| crate::server::first_line_or(stdout, ""));
     cut_160(&detail)
+}
+
+/// The stderr lines a refusal keeps, and the width of each.
+const REFUSAL_LINES: usize = 200;
+const REFUSAL_LINE_CHARS: usize = 1000;
+
+/// A refused launch in full: `exit <code>`, then each captured line of the
+/// door's answer, bounded from the top because the verdict prints last.
+pub(crate) fn refusal_report(code: i32, stdout: &str, stderr: &str) -> String {
+    let said = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    let lines: Vec<String> = said
+        .lines()
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control())
+                .take(REFUSAL_LINE_CHARS)
+                .collect::<String>()
+        })
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let mut report = vec![format!("exit {code}")];
+    let cut = lines.len().saturating_sub(REFUSAL_LINES);
+    if cut > 0 {
+        report.push(format!("({cut} earlier lines not kept)"));
+    }
+    report.extend(lines.into_iter().skip(cut));
+    report.join("\n")
 }
 
 fn cut_160(s: &str) -> String {
@@ -634,6 +677,11 @@ mod tests {
     /// renders the real error, never a note.
     #[test]
     fn refusal_detail_takes_the_verdict_line_and_skips_notes() {
+        assert_eq!(
+            refusal_report(78, "", "note: one\n\nrefused: two\n"),
+            "exit 78\nnote: one\nrefused: two",
+            "the card keeps the code and every line"
+        );
         // Verdict line wins over every note and every refusal sentence.
         let gate_stderr = "spawn-gate note: ram readings: available 35.9GB (floor 2.0GB), \
              swap 85.5% (cap 90%), swap-in not sampled (under cap)\n\
@@ -793,6 +841,7 @@ mod tests {
             placement: Some("name:work".into()),
             portal: None,
             split: None,
+            open_as: None,
             node: None,
             message: "line one\nline \"two\" $ ` \u{1f600}".into(),
             extra_flags: Vec::new(),
@@ -862,6 +911,7 @@ mod tests {
             placement: None,
             portal: None,
             split: None,
+            open_as: None,
             node: None,
             message: String::new(),
             extra_flags: vec!["--agent".into(), "abc".into(), "--name".into(), "x".into()],
@@ -890,9 +940,9 @@ mod tests {
                 "-",
             ]
         );
-        // Empty substrate omits the flag so the door's default decides.
-        // Explicit placement rides anyway: the flag is the ask, any
-        // substrate, and the spawn CLI opens the portal after the receipt.
+        // Empty substrate omits the flag so the door's default decides. A
+        // thread's placement stays off the child: the server opens the one
+        // portal after the receipt.
         let thread = AgentLaunchRequest {
             request_id: 2,
             revision: 1,
@@ -909,6 +959,7 @@ mod tests {
             placement: None,
             portal: Some(1),
             split: Some("right".into()),
+            open_as: None,
             node: None,
             message: String::new(),
             extra_flags: Vec::new(),
@@ -927,10 +978,6 @@ mod tests {
                 "--harness",
                 "claude",
                 "--no-wait",
-                "--portal",
-                "1",
-                "--split",
-                "right",
                 "--prompt-file",
                 "-",
             ]
@@ -953,6 +1000,7 @@ mod tests {
             placement: Some("3".into()),
             portal: None,
             split: Some("down".into()),
+            open_as: None,
             node: None,
             message: String::new(),
             extra_flags: Vec::new(),
@@ -1001,6 +1049,7 @@ mod tests {
             placement: None,
             portal: None,
             split: None,
+            open_as: None,
             node: None,
             message: String::new(),
             extra_flags: Vec::new(),
@@ -1033,6 +1082,7 @@ mod tests {
             placement: None,
             portal: None,
             split: None,
+            open_as: None,
             node: None,
             message: String::new(),
             extra_flags: Vec::new(),
@@ -1064,8 +1114,7 @@ mod tests {
                 "local placement stays on this mux: {argv:?}"
             );
         }
-        // Thread new tab: the explicit ask rides the argv like any
-        // substrate; the spawn CLI opens the portal after the receipt.
+        // Thread new tab: the same, so one launch has one opener.
         let new_tab = AgentLaunchRequest {
             request_id: 4,
             revision: 1,
@@ -1082,6 +1131,7 @@ mod tests {
             placement: Some("new".into()),
             portal: Some(2),
             split: None,
+            open_as: None,
             node: None,
             message: String::new(),
             extra_flags: Vec::new(),
@@ -1100,10 +1150,6 @@ mod tests {
                 "--harness",
                 "claude",
                 "--no-wait",
-                "--tab",
-                "new",
-                "--portal",
-                "2",
                 "--prompt-file",
                 "-",
             ]
@@ -1131,6 +1177,7 @@ mod tests {
             placement: None,
             portal: None,
             split: None,
+            open_as: None,
             node: Some("x-1".into()),
             message: String::new(),
             extra_flags: Vec::new(),
@@ -1234,5 +1281,31 @@ mod tests {
             .max()
             .unwrap() as u64;
         assert!(dispatch_timeout() >= Duration::from_millis(max_binding_ms + 15_000));
+    }
+
+    /// A spawn that never ran is a decided failure carrying the executable
+    /// and the OS error, never the ambiguous timeout.
+    #[tokio::test]
+    async fn captured_spawn_failure_keeps_the_underlying_error() {
+        let missing = std::env::temp_dir()
+            .join(format!("fno-spawn-notice-{}", std::process::id()))
+            .join("no-such-fno");
+        let missing = missing.display().to_string();
+        let argv = [missing.as_str(), "agents", "spawn"];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        let plain = run_fno_captured_full(&argv, Duration::from_secs(5), deadline).await;
+        let seeded =
+            run_fno_captured_with_stdin_full(&argv, b"hi", Duration::from_secs(5), deadline).await;
+
+        for result in [plain, seeded] {
+            match result {
+                Err(CaptureFailure::Spawn(why)) => {
+                    assert!(why.contains(&missing), "{why}");
+                    assert!(why.contains("NotFound"), "{why}");
+                }
+                other => panic!("expected a spawn failure, got {other:?}"),
+            }
+        }
     }
 }

@@ -2,6 +2,7 @@
 //! surface, the config-key readers, evals, and the cost-check +
 //! transcript ops, ported from the deleted `cli/src/fno/doctor.py`.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -308,7 +309,7 @@ fn cwd_repo_root() -> PathBuf {
     match std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.code() == Some(0) => {
             let top = String::from_utf8_lossy(&out.stdout).trim().to_string();

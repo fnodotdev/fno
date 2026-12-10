@@ -21,6 +21,8 @@
 //! ids, bodies and timestamps are fixed strings, so the output carries no
 //! clock or path. The door runs with no --bus, so FNO_BUS_DIR rules the path.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden, Golden};

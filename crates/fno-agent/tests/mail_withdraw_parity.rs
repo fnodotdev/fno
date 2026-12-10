@@ -7,6 +7,8 @@
 //!
 //! Two silent-reader divergences from the Python leg are part of the contract: malformed bus lines and corrupt cursor files are skipped without a warning, and cursor filenames use the raw address rather than the Python `_safe_name` spelling.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden, Golden};

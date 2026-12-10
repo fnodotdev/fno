@@ -39,6 +39,9 @@ fn an_expired_budget_stubs_every_tail_lane() {
         );
     }
     assert_eq!(printed.len(), lanes.len());
+    // The slow build-base walk runs last: ahead of the tail it spent the
+    // whole budget and starved stale_spaces (measured 55s of 60s).
+    assert_eq!(lanes.last().map(|l| l.name), Some("cargo_build_dirs"));
 }
 
 fn temp_lane_root(tag: &str) -> PathBuf {

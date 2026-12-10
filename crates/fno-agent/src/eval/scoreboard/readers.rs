@@ -1,33 +1,15 @@
 //! The scoreboard readers, ported from `cli/src/fno/scoreboard/fold.py`
 //! (`load_ledger_rows`, `read_jsonl_events_with_coverage`,
 //! `read_graph_nodes`) and its time/number helpers. Tolerant where the
-//! Python leg was tolerant: the ledger retries once on a parse error before
-//! it becomes a hard broken-input; the optional jsonl/graph sources skip a
-//! corrupt line rather than crash the command. The store beside a journal
-//! answers first (SQL authority); only a store-less path reads the raw file.
+//! Python leg was tolerant: a run-row store that fails its read is a hard
+//! broken-input; the optional jsonl/graph sources skip a corrupt line rather
+//! than crash the command. The store beside a journal answers first (SQL
+//! authority); only a store-less path reads the raw file.
 
 use chrono::{DateTime, Local, TimeZone};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-
-/// `BrokenLedger` (fold.py): the ledger failed to parse twice, a real
-/// corruption, not a mid-append race. `render` matches the Python
-/// `f"{path}: parse error at byte {offset}: {msg}"` the CLI prints.
-pub(crate) struct BrokenLedger {
-    pub path: String,
-    pub offset: usize,
-    pub msg: String,
-}
-
-impl BrokenLedger {
-    pub(crate) fn message(&self) -> String {
-        format!(
-            "{}: parse error at byte {}: {}",
-            self.path, self.offset, self.msg
-        )
-    }
-}
 
 /// `_parse_ts` (fold.py): parse an ISO timestamp onto the naive LOCAL
 /// timeline the whole fold shares. Naive strings stay local; aware strings
@@ -71,7 +53,7 @@ pub(crate) fn pct(numerator: i64, denominator: i64) -> i64 {
     }
 }
 
-/// `_num`: coerce a possibly-malformed ledger cost to f64; junk and
+/// `_num`: coerce a possibly-malformed run-row cost to f64; junk and
 /// non-finite values read as 0.0.
 pub(crate) fn num(value: Option<&Value>) -> f64 {
     let Some(value) = value else { return 0.0 };
@@ -158,66 +140,16 @@ pub(crate) fn event_kind(event: &Value) -> Option<&str> {
         .filter(|k| !k.is_empty())
 }
 
-/// `load_ledger_rows`: read ledger.json rows; retry once on a parse error
-/// (the writer holds the flock for milliseconds), then raise BrokenLedger.
-/// Missing file reads empty (fresh install); a valid-JSON junk shape reads
-/// empty; non-object rows drop.
-pub(crate) fn load_ledger_rows(path: &Path) -> Result<Vec<Value>, BrokenLedger> {
-    match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(_) => Ok(Vec::new()),
-        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-            Ok(value) => Ok(ledger_rows_from(value)),
-            Err(first) => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                match std::fs::read_to_string(path) {
-                    Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                        Ok(value) => Ok(ledger_rows_from(value)),
-                        Err(second) => Err(broken_ledger(path, &second)),
-                    },
-                    Err(_) => Err(broken_ledger(path, &first)),
-                }
-            }
-        },
+/// `load_ledger_rows`: the run rows the store behind `runs_journal` holds
+/// (`loopcheck::run_rows` semantics). No store reads empty (fresh install);
+/// a store that fails its read is an error, never a silently empty history.
+pub(crate) fn load_ledger_rows(runs_journal: &Path) -> Result<Vec<Value>, String> {
+    let has_store =
+        crate::event_store::try_store_path(runs_journal).is_ok_and(|store| store.exists());
+    if !has_store {
+        return Ok(Vec::new());
     }
-}
-
-fn ledger_rows_from(value: Value) -> Vec<Value> {
-    let rows = match &value {
-        Value::Object(map) => map.get("entries").cloned().unwrap_or(Value::Null),
-        other => other.clone(),
-    };
-    match rows {
-        Value::Array(items) => items.into_iter().filter(|r| r.is_object()).collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn broken_ledger(path: &Path, error: &serde_json::Error) -> BrokenLedger {
-    BrokenLedger {
-        path: path.display().to_string(),
-        offset: error.column().saturating_sub(1),
-        msg: error_message(error),
-    }
-}
-
-/// Python's JSONDecodeError messages the fold's golden froze. serde_json's
-/// wording differs per shape; map the shapes the fixture corpus carries.
-fn error_message(error: &serde_json::Error) -> String {
-    let text = error.to_string();
-    if text.contains("expected value") {
-        return "Expecting value".to_string();
-    }
-    if text.contains("expected `,` or `}`") {
-        return "Expecting ',' delimiter".to_string();
-    }
-    if text.contains("key must be a string") {
-        return "Expecting property name enclosed in double quotes".to_string();
-    }
-    if text.contains("EOF while parsing") {
-        return "Expecting value".to_string();
-    }
-    text
+    crate::event_store::runs::query_runs(runs_journal, &Default::default())
 }
 
 /// One journal's rows through the store authority: a store beside the
@@ -423,12 +355,12 @@ pub(crate) fn graph_db_path() -> PathBuf {
     state_dir.join("db").join("graph.db")
 }
 
-/// The state-root files the fold reads beside the ledger: the live journal
-/// and its ephemeral sibling (`events.jsonl` + `.ephemeral`), plus the
-/// agents-home journal pair where the mux appends `human_touch`, listed
+/// The state-root files the fold reads beside the run-row journal: the live
+/// journal and its ephemeral sibling (`events.jsonl` + `.ephemeral`), plus
+/// the agents-home journal pair where the mux appends `human_touch`, listed
 /// only when the files exist.
-pub(crate) fn events_paths(ledger_path: &Path) -> Vec<PathBuf> {
-    let parent = ledger_path
+pub(crate) fn events_paths(runs_journal: &Path) -> Vec<PathBuf> {
+    let parent = runs_journal
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();

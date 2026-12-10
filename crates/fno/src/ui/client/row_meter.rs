@@ -177,6 +177,9 @@ mod tests {
         assert_eq!(token_cell(100_000_000), "100M tk");
         assert_eq!(token_cell(999_999_999), "1B tk");
         assert_eq!(token_cell(999_499), "999k tk");
+        assert_eq!(token_cell(1_990), "1.99k tk");
+        assert_eq!(token_cell(999_999), "1M tk");
+        assert_eq!(token_cell(1_417_570_394), "1.42B tk");
         assert_eq!(skeleton_cell(3, None), "░░░");
         assert_eq!(skeleton_cell(2, Some(0)), "░░");
         assert_eq!(skeleton_cell(2, Some(250)), "▒▒");

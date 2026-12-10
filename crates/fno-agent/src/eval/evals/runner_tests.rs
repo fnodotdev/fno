@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 
 #[test]
@@ -145,6 +147,28 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
     assert!(!config.contains(repo.to_str().unwrap()), "{config}");
+
+    // A tree no worker touched carries to the next attempt; any change,
+    // even an ignored file, forces a rebuild.
+    assert!(
+        untouched_tree(&tree, &head),
+        "a fresh sealed tree is reusable"
+    );
+    std::fs::write(tree.join(".fno-evals-tree"), "marker").unwrap();
+    assert!(
+        untouched_tree(&tree, &head),
+        "the evals marker is not a change"
+    );
+    std::fs::write(tree.join("AGENTS.md"), "edited").unwrap();
+    assert!(!untouched_tree(&tree, &head), "a tracked edit blocks reuse");
+    std::fs::write(tree.join("AGENTS.md"), "rules").unwrap();
+    std::fs::write(tree.join(".gitignore"), "junk\n").unwrap();
+    std::fs::write(tree.join("junk"), "x").unwrap();
+    assert!(
+        !untouched_tree(&tree, &head),
+        "an untracked file blocks reuse"
+    );
+    assert!(!untouched_tree(&tree, &old), "another base blocks reuse");
 
     // The fixture contract folds here: the test-delta G3 cap allows no
     // new declaration in this scope (docs/test-audit/scopes.tsv), the
@@ -298,4 +322,22 @@ fn a_lane_model_crosses_the_fence_as_minus_m() {
         &["--permission-mode", "bypassPermissions"]
     );
     assert!(!argv.contains(&"-m".to_string()));
+}
+
+#[test]
+fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
+    let mut cmd = std::process::Command::new("true");
+    let guard = pin_spaces_root(&mut cmd).expect("a temp dir is available");
+    let pinned = cmd
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new(SPACES_PIN_ENV))
+        .and_then(|(_, v)| v.map(std::path::PathBuf::from))
+        .expect("the child env names a spaces root");
+    assert_eq!(pinned, guard.path());
+    assert!(
+        pinned.is_dir(),
+        "the pinned root exists while the guard lives"
+    );
+    drop(guard);
+    assert!(!pinned.exists(), "the pinned root dies with the guard");
 }
