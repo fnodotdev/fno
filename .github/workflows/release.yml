@@ -524,7 +524,39 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Stamp the stable tag commit (stable only)
+        id: stamp
+        if: ${{ inputs.dry_run != true && env.CHANNEL == 'stable' }}
+        # The stable tag points at one stamp commit off main: the resolved
+        # sha plus its own version in every manifest. A tag on the bare sha
+        # carried the previous release's plugin.json version, and the plugin
+        # postinstall fetched that older release's binaries. rc tags stay on
+        # main: stable promotion and the reminder read them by ancestry. The
+        # commit stays local until the release step pushes the tag, so a run
+        # that fails before then leaves no v* tag for release-version.sh.
+        run: |
+          set -euo pipefail
+          if tagged="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
+            # A re-run adopts the stamp commit its first attempt pushed.
+            echo "target=${tagged}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          stamp="${RUNNER_TEMP}/stamp"
+          git worktree add --detach "$stamp" "$SHA"
+          # Empty GITHUB_ENV: this stamp must not mark the job's own build.
+          GITHUB_ENV= bash "$stamp/scripts/release/sync-version.sh" "$VERSION"
+          bash "$stamp/scripts/release/sync-version.sh" --check
+          git -C "$stamp" add -u
+          if ! git -C "$stamp" diff --cached --quiet; then
+            git -C "$stamp" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore(release): stamp ${VERSION}"
+          fi
+          echo "target=$(git -C "$stamp" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Drop the files that never ship
+        env:
+          TARGET: ${{ steps.stamp.outputs.target || needs.resolve.outputs.sha }}
         run: |
           rm -f dist/*windows*.tar.gz
           ls -1 dist >/dev/null 2>&1 || { echo "no releaseable artifacts remain"; exit 1; }
@@ -535,20 +567,22 @@ jobs:
           # check and the session-start hook read it (rate-limit-free route).
           printf '{"version": "%s", "min_supported": "%s"}\n' "$VERSION" "$(tr -d '[:space:]' < scripts/release/min-supported)" > dist/fno-release.json
           # The installer script ships beside the tarballs too, read from the
-          # resolved sha so the release carries the script its own tree had
+          # tag's tree so the release carries the script its own tree had
           # (main can move past it while the run parks on approval). A stable
           # promotion therefore republishes releases/latest/download/fno.sh.
-          git show "${SHA}:scripts/install/fno.sh" > dist/fno.sh
+          git show "${TARGET}:scripts/install/fno.sh" > dist/fno.sh
           # The gemini-cli plugin payloads ride every release: without an
           # asset named darwin./linux.-prefixed, `gemini extensions install
           # <repo-url>` falls back to the source tarball and fails its
           # config check. See scripts/release/gemini-plugin-tarball.sh.
-          bash scripts/release/gemini-plugin-tarball.sh "${SHA}" dist
+          bash scripts/release/gemini-plugin-tarball.sh "${TARGET}" dist
           echo "publishing:"
           ls -1 dist
 
       - name: GitHub Release and tag
         id: release
+        env:
+          STAMP_TARGET: ${{ steps.stamp.outputs.target }}
         run: |
           set -euo pipefail
           # The v* tag is created HERE, after the approval click (or, for a
@@ -564,33 +598,10 @@ jobs:
             exit 0
           fi
 
-          # The stable tag points at one stamp commit off main: the resolved
-          # sha plus its own version in every manifest. A tag on the bare sha
-          # carried the previous release's plugin.json version, and the plugin
-          # postinstall fetched that older release's binaries. rc tags stay on
-          # main: stable promotion and the reminder read them by ancestry.
-          target="$SHA"
-          if [ "$CHANNEL" = "stable" ]; then
-            if tagged="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
-              # A re-run adopts the stamp commit its first attempt pushed.
-              target="$tagged"
-            else
-              stamp="${RUNNER_TEMP}/stamp"
-              git worktree add --detach "$stamp" "$SHA"
-              # Empty GITHUB_ENV: this stamp must not mark the job's own build.
-              GITHUB_ENV= bash "$stamp/scripts/release/sync-version.sh" "$VERSION"
-              bash "$stamp/scripts/release/sync-version.sh" --check
-              git -C "$stamp" add -u
-              if ! git -C "$stamp" diff --cached --quiet; then
-                git -C "$stamp" -c user.name="github-actions[bot]" \
-                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                  commit -m "chore(release): stamp ${VERSION}"
-              fi
-              target="$(git -C "$stamp" rev-parse HEAD)"
-              git push origin "${target}:refs/tags/${TAG}"
-            fi
+          target="${STAMP_TARGET:-$SHA}"
+          if [ "$CHANNEL" = "stable" ] && ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            git push origin "${target}:refs/tags/${TAG}"
           fi
-          echo "target=${target}" >> "$GITHUB_OUTPUT"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             # Notes span the previous PLAIN release only (rcs use --prerelease).
@@ -626,7 +637,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          TARGET: ${{ steps.release.outputs.target }}
+          TARGET: ${{ steps.stamp.outputs.target }}
         run: |
           set -euo pipefail
           branch="plugin-pin/${TAG}"
