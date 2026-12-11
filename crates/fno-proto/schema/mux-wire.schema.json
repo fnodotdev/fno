@@ -1091,7 +1091,7 @@
       ]
     },
     "BlockSpan": {
-      "description": "One command block's rows inside a [`Frame`] (v138). `top` and `bottom` are\ninclusive viewport rows, clamped into `0..rows`. They come from grid anchors\nthat drift under reflow, so a client treats them as a paint hint and names\nthe block by `seq` when it picks one.",
+      "description": "One command block's rows inside a [`Frame`] (v139). `top` and `bottom` are\ninclusive viewport rows, clamped into `0..rows`. They come from grid anchors\nthat drift under reflow, so a client treats them as a paint hint and names\nthe block by `seq` when it picks one.",
       "properties": {
         "bottom": {
           "format": "uint16",
@@ -1872,7 +1872,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v138) Select the block named by `seq` (the whole command + output span)\nand bring it into view, as a click on its gutter. A `seq` the pane no\nlonger retains replies with a `Notice`.",
+          "description": "(v139) Select the block named by `seq` (the whole command + output span)\nand bring it into view, as a click on its gutter. A `seq` the pane no\nlonger retains replies with a `Notice`.",
           "properties": {
             "BlockPick": {
               "properties": {
@@ -4506,7 +4506,7 @@
       "description": "A complete rendered screen: `rows * cols` cells in row-major order plus the\ncursor. Self-contained by construction - drawing a `Frame` never requires\nany earlier message.",
       "properties": {
         "blocks": {
-          "description": "(v138) The command blocks that touch this viewport, oldest first, as\nviewport rows. A client paints its gutter from these and picks one by\n`seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.",
+          "description": "(v139) The command blocks that touch this viewport, oldest first, as\nviewport rows. A client paints its gutter from these and picks one by\n`seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.",
           "items": {
             "$ref": "#/$defs/BlockSpan"
           },
@@ -8192,7 +8192,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 138,
+  "proto_version": 139,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"
