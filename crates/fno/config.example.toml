@@ -968,10 +968,6 @@ auto_revert = false
 # How many minutes a red main head waits before the auto-revert pass reverts it (default 10).
 revert_after_minutes = 10
 
-[dev]
-# Maintainer pin: a checkout root the Rust bootstrap re-provisions from (uv tool install <path>/cli) when its tool venv is wiped. Unset = the frozen 0.4.8 wheel self-provision (legacy end-user default).
-source = ""
-
 [status_fanout]
 # Seconds between status-fanout ticks per project (daemon host).
 interval_secs = 5
