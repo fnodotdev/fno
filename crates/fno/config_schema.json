@@ -1068,18 +1068,6 @@
     "title": "CrossModelBlock",
     "type": "object"
    },
-   "DevBlock": {
-    "description": "Maintainer local-dev settings (nested under 'config.dev').\n\n``source`` is the machine-local pin the Rust bootstrap reads to re-provision\nfrom a checkout instead of the published PyPI wheel when its uv tool venv is\nwiped. Unset (the default) keeps the frictionless PyPI self-provision\nfor end users; a maintainer sets it to their checkout root to make recovery\nsource-first, matching the repo's \"unset = OSS-neutral, set = maintainer\nchoice\" pattern (``paths.worktrees_base``).\n\nThe bootstrap reads this key from ``~/.fno/config.toml`` DIRECTLY (fno-free:\nit runs precisely because ``fno`` is broken). The read is hard-coded in\n``crates/fno/src/cli/bootstrap.rs::parse_dev_source`` as ``[dev].source``; the\ncross-language test in ``cli/tests/unit/test_dev_source_pin.py`` pins the two\nsides so a rename here can't silently break recovery.",
-    "properties": {
-     "source": {
-      "default": "",
-      "title": "Source",
-      "type": "string"
-     }
-    },
-    "title": "DevBlock",
-    "type": "object"
-   },
    "DifficultyLaneBlock": {
     "description": "One difficulty rung of ``profiles.<command>.by_difficulty``.\n\nMirrors exactly what the Rust route-slot reader accepts inside an entry\n(crates/fno-agent/src/spawn/route_slot.rs:903: lanes plus the three policy\nleaves, nothing else). Any change to either side must move both.",
     "properties": {
@@ -5101,9 +5089,6 @@
    },
    "mux": {
     "$ref": "#/$defs/MuxBlock"
-   },
-   "dev": {
-    "$ref": "#/$defs/DevBlock"
    },
    "loops": {
     "additionalProperties": {
@@ -9567,17 +9552,6 @@
    "question": "",
    "default_source": "default",
    "doc": "ssh names the mux probes and lists on its Remote Hosts page: a tailnet name, a host or user@host. Added from the mux with + host. Default empty.",
-   "edit": "editor"
-  },
-  {
-   "path": "dev.source",
-   "label": "Dev source checkout",
-   "type": "str",
-   "default": "",
-   "wizard": "never",
-   "question": "",
-   "default_source": "",
-   "doc": "Maintainer pin: a checkout root the Rust bootstrap re-provisions from (uv tool install <path>/cli) when its tool venv is wiped. Unset = the frozen 0.4.8 wheel self-provision (legacy end-user default).",
    "edit": "editor"
   },
   {
