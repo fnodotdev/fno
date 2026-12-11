@@ -93,6 +93,38 @@ pub fn gutter_hit(x: f32, y: f32, cell: (f32, f32), panes: &[(u64, Rect)]) -> Op
     })
 }
 
+/// The pane and block a gutter click picks: the newest block whose rows hold
+/// the clicked row in that pane's latest frame.
+pub fn gutter_block(
+    x: f32,
+    y: f32,
+    cell: (f32, f32),
+    panes: &[(u64, Rect)],
+    frames: &std::collections::HashMap<u64, std::sync::Arc<fno::proto::Frame>>,
+) -> Option<(u64, u64)> {
+    let hit = gutter_hit(x, y, cell, panes)?;
+    let frame = frames.get(&hit.pane)?;
+    let block = frame
+        .blocks
+        .iter()
+        .rev()
+        .find(|b| b.top <= hit.row && hit.row <= b.bottom)?;
+    Some((hit.pane, block.seq))
+}
+
+impl crate::window::Root {
+    /// Pick block `seq` in `pane`, focusing the pane first as any click does.
+    pub(crate) fn pick_block(&mut self, pane: u64, seq: u64) {
+        fno::ui_usage::click("app", "block-gutter");
+        if pane != self.layout.focus {
+            self.send(fno::proto::ClientMsg::Command(
+                fno::proto::Command::FocusPane(pane),
+            ));
+        }
+        self.send(fno::proto::ClientMsg::BlockPick { pane, seq });
+    }
+}
+
 /// The cell under the point clamped into one pane, for a drag that leaves
 /// the pane it started in: the selection stops at the pane's edge.
 pub fn clamped(x: f32, y: f32, cell: (f32, f32), pane: u64, r: Rect) -> Hit {
