@@ -12,9 +12,10 @@
 //! turns the same read green. A red whose every failing check names a
 //! PR-body hold (`body_holds::CHECKS`) is a body fix: nothing is
 //! cancelled and the pushing session is woken with the closure remedy
-//! (`fno do pr closure-trailer`) - the head's code runs keep testing the
-//! code that a body edit would merge, and the later offsets read the
-//! head the edit turns green. Any other red is real: the head's in-flight
+//! (`fno do pr closure-trailer`), while the head's code runs keep
+//! testing the code that a body edit would merge. Only a refused wake
+//! is not final, so the later offsets keep trying it. Any other red is
+//! real: the head's in-flight
 //! runs are cancelled to free the shared runners, and the pushing session
 //! is woken with the failing checks and the `fno do pr logs` line that
 //! prints the log. A green,
@@ -159,8 +160,8 @@ pub(crate) fn decide(
     // body edit. The head's code runs are already testing the code a
     // body edit would merge, so cancelling them throws away green
     // evidence. Wake the pusher with the body remedy instead: nothing
-    // is cancelled and the later offsets keep reading - a landed body
-    // edit turns the same read green.
+    // is cancelled, and a refused wake is not final, so the later
+    // offsets keep trying it.
     if failing
         .iter()
         .all(|(name, _)| crate::body_holds::is_body_hold(name))
@@ -206,15 +207,24 @@ pub(crate) fn wake_text(
     failing: &[&str],
     cancel_enabled: bool,
 ) -> String {
-    let short: String = sha.chars().take(8).collect();
-    let named = named_failing(failing);
     let cancel_note = if cancel_enabled {
         "The daemon cancelled the runs still in flight."
     } else {
         "The runs still in flight were left running (pr.cancel_red_run=false)."
     };
     format!(
-        "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}. {cancel_note} Read the log with `fno do pr logs {pr}`. Then fix it, commit, and run `fno do pr push --force-ci-cancel`.",
+        "{} {cancel_note} Read the log with `fno do pr logs {pr}`. Then fix it, commit, and run `fno do pr push --force-ci-cancel`.",
+        wake_frame(pr, sha, offset_s, failing)
+    )
+}
+
+/// The frame every daemon CI wake line shares: the PR, the short head,
+/// the elapsed minutes, and the failing names.
+fn wake_frame(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
+    let short: String = sha.chars().take(8).collect();
+    let named = named_failing(failing);
+    format!(
+        "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}.",
         offset_s / 60
     )
 }
@@ -225,11 +235,9 @@ pub(crate) fn wake_text(
 /// `fno do pr closure-trailer` prints the exact `Fixes` line, and appending
 /// it re-runs the guards with no new commit.
 pub(crate) fn body_hold_wake_text(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
-    let short: String = sha.chars().take(8).collect();
-    let named = named_failing(failing);
     format!(
-        "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}. Nothing was cancelled: the fix is a PR body edit, so the runs still testing the head keep running. Run `fno do pr closure-trailer` and append the printed Fixes line to the PR body.",
-        offset_s / 60
+        "{} Nothing was cancelled: the fix is a PR body edit, so the runs still testing the head keep running. Run `fno do pr closure-trailer` and append the printed Fixes line to the PR body.",
+        wake_frame(pr, sha, offset_s, failing)
     )
 }
 
