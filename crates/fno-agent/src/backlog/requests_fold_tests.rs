@@ -166,3 +166,133 @@ fn a_reply_is_skipped_and_two_nodes_never_fuse() {
     assert_eq!(keys, ["node:x-aaaa", "node:x-bbbb"]);
     assert!(out.rows.iter().all(|r| r.state == "linked"));
 }
+
+/// The judged outcome table: a closed node with no return reads solved,
+/// a closed node asked again or a stalled one reads forgotten, silence
+/// with no node reads lost, and a reply the operator asked again past
+/// reads forgotten with the reply and the re-ask as its evidence.
+#[test]
+fn judged_outcomes_read_the_observed_facts() {
+    let mut solved_ask = turn(
+        "s1",
+        "t1",
+        "2026-11-05T00:00:00Z",
+        "fix the x-cccc stamp regression",
+    );
+    solved_ask.reply_excerpt = "fixed in the merge stamp".into();
+    let mut forgotten_ask = turn(
+        "s2",
+        "t2",
+        "2026-11-12T00:00:00Z",
+        "the x-dddd pane is still blank",
+    );
+    forgotten_ask.reply_excerpt = "looking into it".into();
+    let mut repeat = turn("s2", "t3", "2026-11-18T00:00:00Z", "x-dddd is still blank");
+    repeat.reply_excerpt = "on it now".into();
+    let lost_ask = turn(
+        "s3",
+        "t4",
+        "2026-11-15T00:00:00Z",
+        "the install doc is missing steps",
+    );
+    let nodes = [
+        node(
+            "x-cccc",
+            "done",
+            Some("2026-11-08T00:00:00Z"),
+            "2026-11-08T00:00:00Z",
+        ),
+        node("x-dddd", "ready", None, "2026-11-13T00:00:00Z"),
+    ];
+    let out = fold(
+        &[solved_ask, forgotten_ask, repeat, lost_ask],
+        &HashMap::new(),
+        &nodes,
+        now(),
+    );
+    // x-dddd: movement 11-13, now 11-21: 8 days idle -> stalled ->
+    // forgotten, and the response chain carries both turns.
+    let mut by_key: BTreeMap<&str, &RequestRow> =
+        out.rows.iter().map(|r| (r.key.as_str(), r)).collect();
+    let solved = by_key.remove("node:x-cccc").unwrap();
+    assert_eq!((solved.state, solved.outcome), ("done", "solved"));
+    assert!(
+        solved.outcome_why.contains("closed 2026-11-08"),
+        "{}",
+        solved.outcome_why
+    );
+    let forgotten = by_key.remove("node:x-dddd").unwrap();
+    assert_eq!(
+        (forgotten.state, forgotten.outcome),
+        ("stalled", "forgotten")
+    );
+    // x-dddd is stalled, so its outcome names the node, not a reply;
+    // the no_node pairing below pins which reply a repeat forgets.
+    let paired = fold(
+        &[
+            {
+                let mut a = turn(
+                    "s5",
+                    "t5",
+                    "2026-11-10T00:00:00Z",
+                    "add the quota screen today",
+                );
+                a.reply_excerpt = "drafted the screen".into();
+                a
+            },
+            {
+                let mut b = turn(
+                    "s6",
+                    "t6",
+                    "2026-11-17T00:00:00Z",
+                    "add the quota screen tomorrow",
+                );
+                b.reply_excerpt = "rebuilt it today".into();
+                b
+            },
+        ],
+        &HashMap::new(),
+        &[],
+        now(),
+    );
+    let row = paired.rows.first().unwrap();
+    assert_eq!(row.outcome, "forgotten", "{}", row.outcome_why);
+    assert_eq!(row.ask_count, 2, "{}", row.outcome_why);
+    assert!(
+        row.outcome_why.contains("reply 2026-11-10")
+            && row.outcome_why.contains("asked again 2026-11-17"),
+        "{}",
+        row.outcome_why
+    );
+    let lost = by_key
+        .values()
+        .find(|r| r.text.contains("install doc"))
+        .unwrap();
+    assert_eq!((lost.state, lost.outcome), ("no_node", "lost"));
+    assert!(
+        lost.outcome_why.contains("no reply"),
+        "{}",
+        lost.outcome_why
+    );
+    // t2 (11-12) and t3 (11-18) share node x-dddd -> one row; the
+    // response chain carries both turns with their replies.
+    assert_eq!(forgotten.responses.len(), 2, "{:?}", forgotten.responses);
+    assert_eq!(
+        forgotten.responses.first().unwrap().reply,
+        "looking into it"
+    );
+    assert_eq!(
+        forgotten.responses.last().unwrap().transcript,
+        "t",
+        "the transcript path rides each response"
+    );
+}
+
+#[test]
+fn response_names_keep_handles_and_clear_id_fallbacks() {
+    assert_eq!(super::display_name("2222bbbb-aaaa", "t-worker"), "t-worker");
+    assert_eq!(super::display_name("2222bbbb-aaaa", "lara"), "lara");
+    assert_eq!(super::display_name("2222bbbb-aaaa", ""), "");
+    assert_eq!(super::display_name("2222bbbb-aaaa", "2222bbbb-aaaa"), "");
+    assert_eq!(super::display_name("2222bbbb-aaaa", "2222bbbb"), "");
+}
