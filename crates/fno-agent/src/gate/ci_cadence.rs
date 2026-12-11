@@ -9,7 +9,12 @@
 //! test). A red whose every failing check names an outside hold
 //! (`outside_holds::CHECKS`) is a hold: nothing is cancelled, nobody is
 //! woken, and the later offsets keep reading - the deploy that clears it
-//! turns the same read green. Any other red is real: the head's in-flight
+//! turns the same read green. A red whose every failing check names a
+//! PR-body hold (`body_holds::CHECKS`) is a body fix: nothing is
+//! cancelled and the pushing session is woken with the closure remedy
+//! (`fno do pr closure-trailer`) - the head's code runs keep testing the
+//! code that a body edit would merge, and the later offsets read the
+//! head the edit turns green. Any other red is real: the head's in-flight
 //! runs are cancelled to free the shared runners, and the pushing session
 //! is woken with the failing checks and the `fno do pr logs` line that
 //! prints the log. A green,
@@ -104,6 +109,10 @@ pub(crate) enum Verdict {
     /// wake, and the later offsets keep reading - the deploy that clears it
     /// turns the same read green.
     OutsideHold,
+    /// A red whose every failing check names a PR-body hold
+    /// (`body_holds::CHECKS`): the fix is a body edit, so no run is
+    /// cancelled and the pusher is woken with the body remedy.
+    BodyHold,
     Real,
 }
 
@@ -146,6 +155,18 @@ pub(crate) fn decide(
     {
         return Verdict::OutsideHold;
     }
+    // A body hold: every failing check is a PR-body guard whose fix is a
+    // body edit. The head's code runs are already testing the code a
+    // body edit would merge, so cancelling them throws away green
+    // evidence. Wake the pusher with the body remedy instead: nothing
+    // is cancelled and the later offsets keep reading - a landed body
+    // edit turns the same read green.
+    if failing
+        .iter()
+        .all(|(name, _)| crate::body_holds::is_body_hold(name))
+    {
+        return Verdict::BodyHold;
+    }
     if rerun_before || !failing.iter().all(|(name, _)| flakes.contains(name)) {
         return Verdict::Real;
     }
@@ -162,6 +183,20 @@ pub(crate) fn decide(
     }
 }
 
+/// The failing names for a wake line: at most three, then a count.
+fn named_failing(failing: &[&str]) -> String {
+    let mut named = failing
+        .iter()
+        .take(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if failing.len() > 3 {
+        named.push_str(&format!(" and {} more", failing.len() - 3));
+    }
+    named
+}
+
 /// One line in short sentences: mail send refuses a newline and style-checks
 /// the body, so the log stays behind `fno do pr logs` instead of riding here.
 pub(crate) fn wake_text(
@@ -172,15 +207,7 @@ pub(crate) fn wake_text(
     cancel_enabled: bool,
 ) -> String {
     let short: String = sha.chars().take(8).collect();
-    let mut named = failing
-        .iter()
-        .take(3)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if failing.len() > 3 {
-        named.push_str(&format!(" and {} more", failing.len() - 3));
-    }
+    let named = named_failing(failing);
     let cancel_note = if cancel_enabled {
         "The daemon cancelled the runs still in flight."
     } else {
@@ -188,6 +215,20 @@ pub(crate) fn wake_text(
     };
     format!(
         "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}. {cancel_note} Read the log with `fno do pr logs {pr}`. Then fix it, commit, and run `fno do pr push --force-ci-cancel`.",
+        offset_s / 60
+    )
+}
+
+/// The body-fix variant of `wake_text`: a red whose every failing check
+/// names a PR-body hold. Nothing was cancelled (the head's code runs keep
+/// testing the code the edit merges), so the line names the body remedy:
+/// `fno do pr closure-trailer` prints the exact `Fixes` line, and appending
+/// it re-runs the guards with no new commit.
+pub(crate) fn body_hold_wake_text(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
+    let short: String = sha.chars().take(8).collect();
+    let named = named_failing(failing);
+    format!(
+        "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}. Nothing was cancelled: the fix is a PR body edit, so the runs still testing the head keep running. Run `fno do pr closure-trailer` and append the printed Fixes line to the PR body.",
         offset_s / 60
     )
 }
@@ -384,6 +425,25 @@ fn check_one(
         Verdict::Superseded => ("superseded", fields),
         Verdict::FlakeWait => ("flake_wait", fields),
         Verdict::OutsideHold => ("outside_hold", fields),
+        Verdict::BodyHold => {
+            // No cancel: the head's code runs are already testing the
+            // code a body edit would merge. Wake the pusher with the
+            // body remedy only.
+            let Some(sid) = push.session_id.as_deref() else {
+                return ("red_no_session", fields);
+            };
+            let text = body_hold_wake_text(pr, &push.sha, offset_s, &names);
+            let (delivered, via) =
+                crate::burn_watch::wake_with_text(sid, false, &text, "ci-cadence", runner);
+            fields.insert("session_id".into(), json!(sid));
+            fields.insert("delivered".into(), json!(delivered));
+            fields.insert("via".into(), json!(via));
+            if delivered || via == "durable" {
+                ("woke", fields)
+            } else {
+                ("wake_failed", fields)
+            }
+        }
         Verdict::FlakeRerun(runs) => {
             fields.insert("runs".into(), json!(runs));
             for run in &runs {
