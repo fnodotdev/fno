@@ -4,9 +4,9 @@ name: release
 # stable. It replaces the retired nightly tag-and-bump workflow and keeps both
 # fence reasons that retired it: nightly makes NO bump commit on main and NO
 # v* tag, and rc and stable create their tag only after the release-environment
-# approval click (autonomy ends at the click). The nightly job's only commit
-# lives on the rolling `nightly` tag itself - the plugin-version stamp - so the
-# plugin channel resolves to a version distinct from stable's; main never
+# approval click (autonomy ends at the click). Nightly and rc tags sit on
+# main's commits. The stable tag alone sits on one stamp commit off main, so
+# the tree the plugin catalogs pin carries its own version; main never
 # moves. Builds are delegated to release-binaries.yml as a reusable workflow;
 # the publish legs it used to carry now live here.
 #
@@ -564,6 +564,34 @@ jobs:
             exit 0
           fi
 
+          # The stable tag points at one stamp commit off main: the resolved
+          # sha plus its own version in every manifest. A tag on the bare sha
+          # carried the previous release's plugin.json version, and the plugin
+          # postinstall fetched that older release's binaries. rc tags stay on
+          # main: stable promotion and the reminder read them by ancestry.
+          target="$SHA"
+          if [ "$CHANNEL" = "stable" ]; then
+            if tagged="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
+              # A re-run adopts the stamp commit its first attempt pushed.
+              target="$tagged"
+            else
+              stamp="${RUNNER_TEMP}/stamp"
+              git worktree add --detach "$stamp" "$SHA"
+              # Empty GITHUB_ENV: this stamp must not mark the job's own build.
+              GITHUB_ENV= bash "$stamp/scripts/release/sync-version.sh" "$VERSION"
+              bash "$stamp/scripts/release/sync-version.sh" --check
+              git -C "$stamp" add -u
+              if ! git -C "$stamp" diff --cached --quiet; then
+                git -C "$stamp" -c user.name="github-actions[bot]" \
+                  -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                  commit -m "chore(release): stamp ${VERSION}"
+              fi
+              target="$(git -C "$stamp" rev-parse HEAD)"
+              git push origin "${target}:refs/tags/${TAG}"
+            fi
+          fi
+          echo "target=${target}" >> "$GITHUB_OUTPUT"
+
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             # Notes span the previous PLAIN release only (rcs use --prerelease).
             start_tag="$(git tag -l 'v[0-9]*' | grep -Ev 'rc|dev' | sort -V | tail -1 || true)"
@@ -577,12 +605,12 @@ jobs:
             elif [ "$CHANNEL" = "rc" ]; then
               gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
             else
-              gh release create "$TAG" --latest --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
+              gh release create "$TAG" --latest --verify-tag --generate-notes $extra --title "$TAG" dist/*
             fi
           else
             gh release upload "$TAG" --clobber dist/*
           fi
-          echo "release ${TAG} published at ${SHA}"
+          echo "release ${TAG} published at ${target}"
 
       - name: Move the plugin catalog pin (stable only)
         if: ${{ inputs.dry_run != true && env.CHANNEL == 'stable' }}
@@ -593,10 +621,12 @@ jobs:
         # required stacked-base-guard context itself - the branch is cut from
         # the default branch here, which is exactly the lineage the guard
         # exists to prove, and the same stamp `fno do pr push` makes at push
-        # time. Auto-merge then completes without a human click.
+        # time. Auto-merge then completes without a human click. The pin names
+        # the stamp commit the tag points at, never the bare resolved sha.
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TARGET: ${{ steps.release.outputs.target }}
         run: |
           set -euo pipefail
           branch="plugin-pin/${TAG}"
@@ -610,7 +640,7 @@ jobs:
           else
             git checkout -b "$branch" "origin/${DEFAULT_BRANCH}"
           fi
-          bash scripts/release/move-plugin-pin.sh "$TAG" "$SHA"
+          bash scripts/release/move-plugin-pin.sh "$TAG" "$TARGET"
           git add .claude-plugin/marketplace.json .agents/plugins/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json
           git diff --cached --quiet || git commit -m "chore(release): pin the plugin catalogs to ${TAG}"
           git push origin "$branch"
@@ -622,7 +652,7 @@ jobs:
             # the tap and the version sync still run.
             pr=$(gh pr create --head "$branch" \
               --title "chore(release): pin the plugin catalogs to ${TAG}" \
-              --body "Moves the fno entry in both catalogs to ${TAG} (${SHA}) and bumps the plugin manifests to ${VERSION}.") || {
+              --body "Moves the fno entry in both catalogs to ${TAG} (${TARGET}) and bumps the plugin manifests to ${VERSION}.") || {
               echo "::error::pin PR not opened: gh pr create failed (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
               exit 1
             }
