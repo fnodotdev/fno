@@ -46,16 +46,22 @@ mkdir -p "$sync/scripts/release" "$sync/crates/fno/src" "$sync/crates/fno-agent/
 cp scripts/release/sync-version.sh "$sync/scripts/release/"
 printf '[package]\nname = "fno"\nversion = "0.3.2"\nedition = "2021"\nfno-mail = { path = "../fno-mail", version = "0.1" }\n' > "$sync/crates/fno/Cargo.toml"
 printf '[package]\nname = "fno-mail"\nversion = "0.1.0"\nedition = "2021"\n' > "$sync/crates/fno-mail/Cargo.toml"
-printf '[package]\nname = "fno-app"\nversion = "0.3.2"\nedition = "2021"\n' > "$sync/crates/fno-app/Cargo.toml"
-printf '[package]\nname = "fno-agent"\nversion = "0.3.2"\nedition = "2021"\nfno-mail = { path = "../fno-mail", version = "0.1" }\n' > "$sync/crates/fno-agent/Cargo.toml"
+# fno-app and fno-agent pin fno by path, as the real crates do, so the stamp
+# moves the fno entry in their locks and --check reads it there.
+printf '[package]\nname = "fno-app"\nversion = "0.3.2"\nedition = "2021"\n\n[dependencies]\nfno = { path = "../fno" }\n' > "$sync/crates/fno-app/Cargo.toml"
+printf '[package]\nname = "fno-agent"\nversion = "0.3.2"\nedition = "2021"\nfno-mail = { path = "../fno-mail", version = "0.1" }\n\n[dependencies]\nfno = { path = "../fno" }\n' > "$sync/crates/fno-agent/Cargo.toml"
 # Seed each crate's lockfile so --check's lock drift guard has an entry to
 # read; the stamp's cargo update rewrites it in place.
 for c in fno fno-agent fno-mail fno-app; do
   printf 'version = 3\n\n[[package]]\nname = "%s"\nversion = "0.3.2"\n' "$c" > "$sync/crates/$c/Cargo.lock"
 done
+for c in fno-agent fno-app; do
+  printf '\n[[package]]\nname = "fno"\nversion = "0.3.2"\n' >> "$sync/crates/$c/Cargo.lock"
+done
 # cargo metadata refuses a manifest with no targets; give each crate one so
 # the metadata parse below tests the VERSION, not the skeleton's shape.
 printf 'fn main() {}\n' > "$sync/crates/fno/src/main.rs"
+printf '\n' > "$sync/crates/fno/src/lib.rs"
 printf 'fn main() {}\n' > "$sync/crates/fno-agent/src/main.rs"
 printf 'fn main() {}\n' > "$sync/crates/fno-mail/src/main.rs"
 printf 'fn main() {}\n' > "$sync/crates/fno-app/src/main.rs"
@@ -128,6 +134,14 @@ check "Cargo.toml reads 0.4.0-dev.20260925" $?
 run "$work/o" "$work/e" sv --check
 rc=$?
 check_rc "--check agrees after a dev bump (exit 0)" "$rc" "0"
+awk '$0 == "name = \"fno\"" { seen = 1; next } seen && /^version = / { print; exit }' "$sync/crates/fno-agent/Cargo.lock" | grep -q '"0.4.0-dev.20260925"'
+check "the stamp moves fno in fno-agent's lock" $?
+cp "$sync/crates/fno-agent/Cargo.lock" "$work/agent.lock"
+sed -i.bak 's/^version = "0.4.0-dev.20260925"/version = "0.3.2"/' "$sync/crates/fno-agent/Cargo.lock" && rm -f "$sync/crates/fno-agent/Cargo.lock.bak"
+run "$work/o" "$work/e" sv --check
+rc=$?
+check_rc "--check catches a stale fno entry in fno-agent's lock (exit 1)" "$rc" "1"
+cp "$work/agent.lock" "$sync/crates/fno-agent/Cargo.lock"
 
 # The stamp must leave a version cargo can actually parse: a PEP 440 spelling
 # reaching a manifest fails every cargo build (the nightly shipped exactly
