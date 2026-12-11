@@ -3,11 +3,11 @@ name: release
 # One release workflow for all three channels: nightly, release candidate and
 # stable. It replaces the retired nightly tag-and-bump workflow and keeps both
 # fence reasons that retired it: nightly makes NO bump commit on main and NO
-# v* tag, and rc and stable create their tag only after the release-environment
-# approval click (autonomy ends at the click). Nightly and rc tags sit on
-# main's commits. The stable tag alone sits on one stamp commit off main, so
-# the tree the plugin catalogs pin carries its own version; main never
-# moves. Builds are delegated to release-binaries.yml as a reusable workflow;
+# v* tag, and only stable waits on the release-environment approval click
+# (autonomy ends at that click); an rc publishes on its own. Nightly and rc
+# tags sit on main's commits. The stable tag alone sits on one stamp commit
+# off main, so the tree the plugin catalogs pin carries its own version; main
+# never moves. Builds are delegated to release-binaries.yml as a reusable workflow;
 # the publish legs it used to carry now live here.
 #
 # Channels:
@@ -34,8 +34,7 @@ name: release
 #              release-version.sh skips every released v<src> instead.
 #
 # The cadence is backed by a nudge, not a memory act: the remind job opens
-# one issue once a candidate has waited a day on the approval click, and
-# another once a published candidate has waited 3+ days on the stable
+# one issue once a published candidate has waited 3+ days on the stable
 # promotion. Curated notes are drafted on a machine with the vault checkout:
 # scripts/release/draft-release-notes.py <tag> writes
 # internal/fno/releases/<version>.md for the user to trim.
@@ -458,12 +457,11 @@ jobs:
 
       - name: Dispatch the day's rc candidate
         # Each green nightly also opens an rc: a second run of this workflow
-        # at the same green sha, which builds the rc artifacts and parks on
-        # the release-environment approval. One click a day releases it; a
-        # day without new commits opens nothing (the nightly idempotence
-        # skip above keeps this step off the skipped path). A fresh
-        # candidate landing in the release-rc group cancels the still
-        # parked older one, so the newest sha is always the one waiting.
+        # at the same green sha, which builds the rc artifacts and publishes
+        # the prerelease with no approval click. A day without new commits
+        # opens nothing (the nightly idempotence skip above keeps this step
+        # off the skipped path). A fresh candidate landing in the release-rc
+        # group cancels a still-running older one.
         if: github.event_name == 'schedule'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -472,20 +470,22 @@ jobs:
           set -euo pipefail
           gh workflow run release.yml --ref "${DEFAULT_BRANCH:-main}" \
             -f channel=rc -f sha="$SHA" -f from_nightly=true
-          echo "dispatched the daily rc candidate at ${SHA}; it parks on the release approval"
+          echo "dispatched the daily rc candidate at ${SHA}; it publishes with no approval click"
 
   publish:
-    name: publish rc / stable (one approval click)
+    name: publish rc / stable (stable waits on one approval click)
     needs: [resolve, binaries]
     if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel != 'nightly'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # THE click. Every publish leg sits in this one job, so one approval
-    # releases one job: the tag, the GitHub Release, the tap, the catalog
-    # pin the plugin marketplaces resolve, and crates.io last. The
-    # user-facing artifacts publish first: a registry refusal must never
-    # block the release, the binaries or the tap.
-    environment: release
+    # THE click, for stable only. Every publish leg sits in this one job, so
+    # one approval releases one job: the tag, the GitHub Release, the tap,
+    # the catalog pin the plugin marketplaces resolve, and crates.io last.
+    # The user-facing artifacts publish first: a registry refusal must never
+    # block the release, the binaries or the tap. An rc runs in release-rc,
+    # an environment with no reviewer: its legs are the tag and the GitHub
+    # prerelease, and it reads no secret.
+    environment: ${{ needs.resolve.outputs.channel == 'stable' && 'release' || 'release-rc' }}
     permissions:
       contents: write
       pull-requests: write # open and auto-merge the catalog pin PR
@@ -803,13 +803,11 @@ jobs:
     name: remind when a candidate waits on promotion
     # The stable channel stays hand-promoted by design: the approval click
     # is the gate, and no schedule may click it. What is missing is the
-    # nudge - without it a candidate waits on memory. Two nudges, one issue
-    # each: the daily click reminder opens once a candidate has waited a
-    # day on the approval (and closes itself once a click lands), and the
-    # stable reminder opens once a published candidate has waited 3+ days
-    # (1+ for a required patch release: a sub-crate version crates.io
-    # lacks) on the promotion click, naming the approval door and the
-    # notes-drafting command.
+    # nudge - without it a candidate waits on memory. The stable reminder
+    # opens one issue once a published candidate has waited 3+ days (1+ for
+    # a required patch release: a sub-crate version crates.io lacks) on the
+    # promotion click, naming the approval door and the notes-drafting
+    # command. An rc publishes with no click, so no rc reminder exists.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -824,7 +822,7 @@ jobs:
         with:
           fetch-depth: 0 # tags: candidate age and promotion state
 
-      - name: Remind when a candidate waits (click after a day, stable after 3)
+      - name: Remind when a candidate waits on stable promotion
         run: |
           set -euo pipefail
           rc_tag="$(git tag -l 'v*rc*' --sort=-v:refname | head -1 || true)"
@@ -838,47 +836,6 @@ jobs:
           cut="$(git for-each-ref "refs/tags/${rc_tag}" --format='%(creatordate:unix)')"
           age_days=$(( ($(date -u +%s) - cut) / 86400 ))
           cut_day="$(date -u -d "@${cut}" +%Y-%m-%d)"
-
-          # Click reminder. The candidate tag's creation IS the last click,
-          # and a fresh stable promotion (rarer than the click) counts as a
-          # release and silences the nudge for its own day.
-          title="release candidate waiting on the approval click"
-          # set -euo pipefail: an unguarded captured listing would exit the
-          # step with no ::error line, and the nudge would never post.
-          if ! open="$(gh issue list --state open --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')"; then
-            echo "::error::the click-reminder issue list failed (see the gh error above); the reminder cannot be checked" >&2
-            exit 1
-          fi
-          stable_tag="$(git tag -l 'v[0-9]*' | grep -Ev 'rc|dev' | sort -V | tail -1 || true)"
-          stable_cut=0
-          if [ -n "$stable_tag" ]; then
-            stable_cut="$(git for-each-ref "refs/tags/${stable_tag}" --format='%(creatordate:unix)')"
-          fi
-          nightly_sha="$(git rev-parse --verify 'refs/tags/nightly^{commit}' 2>/dev/null || true)"
-          if [ "$age_days" -lt 1 ]; then
-            # A click landed inside the day: the nudge did its job.
-            if [ -n "$open" ]; then
-              gh issue close "$open" --comment "candidate ${rc_tag} published; closing the reminder"
-            fi
-          elif [ -z "$nightly_sha" ] || [ "$stable_cut" -gt "$cut" ]; then
-            echo "no candidate is waiting on the click"
-          elif git merge-base --is-ancestor "$rc_sha" "${nightly_sha}^"; then
-            # The stamped nightly commit's parent is the green sha it
-            # released, so the parent is the strictness cut: a candidate
-            # waits only when the nightly carries content past the click.
-            if [ -n "$open" ]; then
-              echo "reminder issue #${open} is already open"
-            else
-              body="$(printf '%s\n%s\n%s\n%s\n' \
-                "The nightly published a candidate ${age_days}d ago and it is still parked on the release approval." \
-                "1. Actions -> release -> the run waiting on the release environment -> review it and approve. One click ships the candidate." \
-                "2. Judge it first: main green, no open p0, your own use of the nightly." \
-                "Autonomy ends at the click; nothing auto-approves. The reminder closes itself once a candidate ships.")"
-              gh issue create --title "$title" --body "$body"
-            fi
-          else
-            echo "the nightly carries nothing past ${rc_tag}; no candidate is waiting"
-          fi
 
           # Stable reminder: the candidate is published but unpromoted.
           if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
