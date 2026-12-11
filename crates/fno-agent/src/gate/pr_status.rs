@@ -131,10 +131,12 @@ pub(crate) fn evals_gate_fact(rollup: &[Value]) -> Option<Value> {
 
 /// The rows a live cancel may answer, in the `read_checks_rows` shape: the
 /// evals gate and the review-coverage statuses are not CI (their red holds
-/// the merge, it never reds a verdict), and an outside hold's red is
-/// external truth no commit on this repo can heal. The wait's cancel read
-/// and the push's in-flight read share the rule, so neither door cancels
-/// the PR's own runs over a red those rows carry.
+/// the merge, it never reds a verdict), an outside hold's red is
+/// external truth no commit on this repo can heal, and a body hold's red
+/// fixes in the PR body (the edit re-runs the guards while the head's
+/// code runs keep testing the code that would merge). The wait's cancel
+/// read and the push's in-flight read share the rule, so neither door
+/// cancels the PR's own runs over a red those rows carry.
 pub(crate) fn cancellable_rows(rows: Vec<Value>) -> Vec<Value> {
     rows.into_iter()
         .filter(|row| {
@@ -143,6 +145,7 @@ pub(crate) fn cancellable_rows(rows: Vec<Value>) -> Vec<Value> {
             name != EVALS_GATE_CONTEXT
                 && !COVERAGE_STATUS_CONTEXTS.contains(&name)
                 && !crate::outside_holds::is_outside_hold(name)
+                && !crate::body_holds::is_body_hold(name)
         })
         .collect()
 }

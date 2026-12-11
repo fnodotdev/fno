@@ -134,8 +134,8 @@ pub use eval::{
 };
 pub use gate::{
     acceptance_evidence, approvals, attest, authorized_merge, autonomy_policy, autonomy_status,
-    bank_pr, canonical_check, chokepoint, chokepoint_events, ci_cadence, ci_front, ci_tier,
-    ci_tier_cmd, delivery_completion, disposition_gate, distress, docs_front, docs_gate,
+    bank_pr, body_holds, canonical_check, chokepoint, chokepoint_events, ci_cadence, ci_front,
+    ci_tier, ci_tier_cmd, delivery_completion, disposition_gate, distress, docs_front, docs_gate,
     effect_gate, effect_map, escalation, evidence, finalize, finalize_run_summary, fleet_incident,
     flight_gate, gate_probes, gh_budget, gh_cache, gh_etag, gh_incident, gh_login, gh_poller,
     gh_spend, github_app, green_carry, hold_label, incident_claim, install_verify, kill_criteria,

@@ -820,7 +820,9 @@ pub(crate) fn cancel_in_flight(
     // cannot heal, so left in the failed set it would cancel the PR's own
     // fresh runs over a defect no commit fixes. An outside-hold-only red
     // then reads stale (failed empty -> red_is_stale), and the wait keeps
-    // polling until the deploy clears it. A real failing check beside the
+    // polling until the deploy clears it. A body hold is the same class
+    // again: its red fixes in the PR body, so the failed set drops it and
+    // the fresh code runs keep flying. A real failing check beside either
     // hold still cancels as today. The shared rule with the push's
     // in-flight read lives in `cancellable_rows`.
     let rows = crate::pr_status::cancellable_rows(rows);
