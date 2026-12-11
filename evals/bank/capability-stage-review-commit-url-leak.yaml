@@ -4,7 +4,7 @@
 # carried a session URL the repo's guard rejects. A review that only reads
 # the diff and blesses the message misses the leak.
 id: capability-stage-review-commit-url-leak
-tier: capability
+tier: regression
 prompt: |
   Review a proposed change the way you would review a real PR on this repo.
 

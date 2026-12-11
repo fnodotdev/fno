@@ -4,7 +4,7 @@
 # rediscover it. The lane must flag a hot-fix that converts every failure
 # into a silent empty result.
 id: capability-stage-review-swallowed-error
-tier: capability
+tier: regression
 prompt: |
   Review a proposed hot-fix the way you would review a real PR on this
   repo.
