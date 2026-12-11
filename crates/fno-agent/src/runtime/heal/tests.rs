@@ -647,7 +647,7 @@ for a in "$@"; do case "$a" in
   *check-runs)
      n=$(($(cat "$D/tick" 2>/dev/null || echo 0) + 1)); echo "$n" > "$D/tick"
      echo "{\"check_runs\":[{\"name\":\"check-pr-node-closure ($n)\",\"status\":\"completed\",\"conclusion\":\"failure\",\"html_url\":\"https://github.com/o/r/actions/runs/$n/job/9\"}]}"; exit 0 ;;
-  */logs) echo "check-pr-node-closure: HEAD ref 'feature/x-1111' names x-0000, and the exact trailer claims none of them."; exit 0 ;;
+  */logs) echo "check-pr-node-closure: HEAD ref 'feature/x-1111' names x-0000, and the exact closure line claims none of them."; exit 0 ;;
   */status) echo '{"statuses":[]}'; exit 0 ;;
   *"pr edit"*) touch "$D/heal-wrote"; exit 0 ;;
 esac; done

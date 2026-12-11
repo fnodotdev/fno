@@ -211,7 +211,8 @@ fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
 /// `extra_fail` adds a real failing row beside the aggregate red. `quirk`
 /// `"lag"` keys the aggregate by its job name and drops its run from the
 /// runs listing (the listing trails the check-runs one); `"coverage"` adds a
-/// failing review-coverage status.
+/// failing review-coverage status; `"closure"` names row 201
+/// check-pr-node-closure, a PR-body guard.
 fn hold_gate_stub(
     dir: &std::path::Path,
     labels: &str,
@@ -235,6 +236,8 @@ fn hold_gate_stub(
             "wait for every run at the head",
             ".github/workflows/ci-required.yml",
         )
+    } else if quirk == Some("closure") {
+        ("check-pr-node-closure", ".github/workflows/guards.yml")
     } else {
         ("node-closure", ".github/workflows/node-closure.yml")
     };
@@ -291,11 +294,13 @@ exit 1
 /// The cancel surface at its owner boundary. A hold-only red - the
 /// ci-required aggregate failing on the pr-hold label with no real row
 /// beside it - cancels nothing and journals nothing; None keeps the
-/// wait polling. The same red without the label, a real failing row
-/// beside the hold, and a plain red all cancel, and the journal names
-/// the cause: the failing checks, the head, the PR, and each run's
-/// result. The stderr lines reach one session; the journal is the
-/// record the rest of the fleet reads.
+/// wait polling. A body-hold red (the PR-body guard failing alone)
+/// cancels nothing either; beside a real row it cancels as before.
+/// The same red without the label, a real failing row beside the hold,
+/// and a plain red all cancel, and the journal names the cause: the
+/// failing checks, the head, the PR, and each run's result. The stderr
+/// lines reach one session; the journal is the record the rest of the
+/// fleet reads.
 #[test]
 fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -339,6 +344,23 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
     assert!(lines.is_none(), "{lines:?}");
     assert!(!journal.exists(), "neither shape wrote a cancel row");
+    // The body hold: the only failed row names check-pr-node-closure, a
+    // PR-body guard. Its fix is a body edit, so no cancel POST and no
+    // journal row - the rust-ci run still in flight keeps testing.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", false, false, Some("closure"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    assert!(lines.is_none(), "{lines:?}");
+    assert!(!journal.exists(), "the body-hold red wrote no cancel row");
+    // A body hold beside a real failing row is a mixed red: the real row
+    // survives the filter, so the head's runs cancel as before.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", false, true, Some("closure"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
+    assert!(
+        lines.iter().all(|l| l.contains("cancelled run 302")),
+        "{lines:?}"
+    );
     // Journal: a plain red (a real failing row, no label) cancels and
     // the row names its cause. The store lands the row: read it back
     // through the sanctioned reader instead of the flat file the store
