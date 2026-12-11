@@ -23,7 +23,7 @@ scroll_offset: number,
  */
 history_lines: number, 
 /**
- * (v138) The command blocks that touch this viewport, oldest first, as
+ * (v139) The command blocks that touch this viewport, oldest first, as
  * viewport rows. A client paints its gutter from these and picks one by
  * `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
  */
