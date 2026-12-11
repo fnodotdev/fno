@@ -45,6 +45,8 @@ sccache = false
 [experimental]
 # Experimental: lets `fno mux serve --share` run and shows the share rows in the mux menu. Off until set. The settings > experimental toggle in the mux menu sets the same switch.
 pane_share = false
+# Experimental: shows the other machines of your fleet in the mux sideline and reads the fleet map every 15s. Off until set. The settings > experimental toggle in the mux menu sets the same switch.
+other_machines = false
 
 [paths]
 # The bank-run eval journal, one JSONL row per run. Move it when the state disk runs short.
@@ -81,6 +83,8 @@ pane_share = false
 # operator_lane = <unset>   # optional; no default
 # The per-repo spaces root: graph, claims and worktrees live under it. Move it when the default disk runs short.
 # spaces_dir = <unset>   # optional; no default
+# The fno-web checkout the docs gate runs in. Unset, the gate looks for a sibling `fno-web` beside the repo root.
+# docs_web_dir = <unset>   # optional; no default
 
 [obsidian]
 # Whether this project uses an Obsidian vault for plans/docs.
@@ -401,7 +405,7 @@ single_flight_ttl_seconds = 60
 single_flight_join_budget_seconds = 30
 # Age at which an fno child that init inherited is reaped (default 5400). Three times `do pr wait --timeout 30m`, the longest detached child allowed to be running. The sweep also needs parent pid 1 and a pid no registry row names live.
 orphan_reap_after_seconds = 5400
-# Per-command spawn-defaults overlay keyed by the seed's leading slash-command. A profile may set scalar fields or a strict ordered lanes list: each lane is either the name of a [[routing.models]] row (harness, model, effort, route, account) or an inline table {provider,model,effort,substrate,permission_mode,route,account,pane_group,args}. Lanes are walked in declared order (the list is the rank), each lane's capacity read per its account, and the first lane that passes is the spawn's coordinate. by_difficulty optionally keys low|medium|high overlays that replace lanes and the policy fields; omitted fields inherit the base slot, and the effective difficulty comes from the dispatched node, rounding up to high. on_exhausted declares the all-lanes-skipped terminal: refuse (default; the spawn stops), degrade (the profile scalars answer), or queue (a typed capacity refusal, exit 78). on_low governs a low-capacity observation: allow, prefer_healthy (default; demote low behind healthy lanes), or skip. on_unknown governs stale, absent or unproven observations: allow (default) or skip. A lane named on the command line or FNO_SPAWN_GATE=0 degrades whatever on_exhausted says. Malformed lanes, overlays and unknown row names refuse at the spawn seam rather than billing an unintended vendor. A profile may also carry a harness table (agents.profiles.<command>.harness.<h>) whose entries re-answer permission_mode, effort, substrate or args for ONE harness; it sits between the lane rung and the profile scalars, and the same lane-field refusal applies. agents.profiles.blueprint.max_live (default 5) and agents.profiles.blueprint.max_live_per_territory (default 1) cap live blueprint threads; the spawn gate refuses past either and teaches the subagent path. agents.profiles.<command>.min_band (low, medium, high or max) sets the lowest model band a spawn of that command may run on; a spawn whose resolved model bands below it exits 2 before any worker launches.
+# Per-command spawn-defaults overlay keyed by the seed's leading slash-command. A profile may set scalar fields or a strict ordered lanes list: each lane is either the name of a [[routing.models]] row (harness, model, effort, route, account) or an inline table {provider,model,effort,as,permission_mode,route,account,pane_group,args}. Lanes are walked in declared order (the list is the rank), each lane's capacity read per its account, and the first lane that passes is the spawn's coordinate. by_difficulty optionally keys low|medium|high overlays that replace lanes and the policy fields; omitted fields inherit the base slot, and the effective difficulty comes from the dispatched node, rounding up to high. on_exhausted declares the all-lanes-skipped terminal: refuse (default; the spawn stops), degrade (the profile scalars answer), or queue (a typed capacity refusal, exit 78). on_low governs a low-capacity observation: allow, prefer_healthy (default; demote low behind healthy lanes), or skip. on_unknown governs stale, absent or unproven observations: allow (default) or skip. A lane named on the command line or FNO_SPAWN_GATE=0 degrades whatever on_exhausted says. Malformed lanes, overlays and unknown row names refuse at the spawn seam rather than billing an unintended vendor. A profile may also carry a harness table (agents.profiles.<command>.harness.<h>) whose entries re-answer permission_mode, effort, as or args for ONE harness; it sits between the lane rung and the profile scalars, and the same lane-field refusal applies. agents.profiles.blueprint.max_live (default 5) and agents.profiles.blueprint.max_live_per_territory (default 1) cap live blueprint threads; the spawn gate refuses past either and teaches the subagent path. agents.profiles.<command>.min_band (low, medium, high or max) sets the lowest model band a spawn of that command may run on; a spawn whose resolved model bands below it exits 2 before any worker launches.
 profiles = {}
 # Ordered fallback chain per node size, consulted ONLY when a provider refuses and the account queue cannot answer (agents.fallback.<S|M|L|default> = a list of {harness,model,effort,substrate,permission_mode,route,account} links). The operator rule 'simple work to a claude sonnet bg thread, complex work to codex' written where a daemon can read it. Give every size more than one link: a claude weekly cap and a z.ai five-hour cap are different meters with different periods, and either can be the one that is down. A link whose own provider reads EXHAUSTED with an unexpired reset is SKIPPED; UNKNOWN is not exhausted and stays eligible. An all-exhausted chain returns empty rather than link zero, because routing into a known-capped provider is worse than holding. Unlike agents.profiles this block REFUSES a malformed value rather than degrading open: degrading open on the failover path spawns a worker at an unintended vendor and bills it.
 fallback = {}
@@ -425,6 +429,8 @@ hold_escalate_after_s = 5400
 max_live = 3
 # Per-territory team cap: the max live workers whose node is contained in one role scope, enforced in the spawn gate beside agents.max_live (the machine ceiling, which stays independent and authoritative). Rows that work no node (leads, blueprinters, ad-hoc panes) never count. Unknown territory attribution refuses; other-territory headroom is untouched (default 4).
 max_live_per_territory = 4
+# Per-territory cap override: a map of territory scope to the max live workers that scope may hold, enforced in the spawn gate beside agents.max_live_per_territory. A territory named here binds its own cap; every other territory keeps the default. Keys are the canonical territory scope strings the spawn gate computes. A value below 1 is ignored, so the default applies. Default {} (no overrides).
+territory_caps = {}
 # Per-provider budget record keyed by model provider: `lanes` is the immediate-refusal cap on concurrent live workers. A claude worker with an open operator question and a transcript quiet for 900 s or more is left out of that count until it writes again or its question closes; the lanes probe lists it under `parked`. `subagents` is the in-session fan-out width review route resolution reads (1 means a panel is never dispatched there). A bare integer is still legal and reads as `lanes`. `lanes = 0` closes the lane: the gate refuses every spawn on it except `--force`. Unlisted providers are uncapped in both dimensions; the built-in zai budget is lanes 2, subagents 1; a usage-limit 429 drops the following window cap by 2. Renamed from `agents.max_lanes` so no two leaves share that name with `parallel.max_lanes`; the legacy spelling still parses with one deprecation line.
 provider_limits = { zai = { lanes = 2, subagents = 1 } }
 # Maximum panes placed in one named pane_group tab before a spawn creates the next numbered sibling tab (default 4).
@@ -445,6 +451,12 @@ max_fleet_cpu_share = 0.5
 worker_qos = "utility"
 # Absolute override for the doctor footprint sustained-CPU threshold, in cores. Unset, the threshold derives from measured CPU capacity (a fraction per core) instead of an absolute constant that asked a 12-core machine's fleet to idle at 8%.
 # footprint_sustained_cpu_cores = <unset>   # optional; no default
+# Root the doctor footprint disk-write meter walks for churn. Unset, the meter reports the churn section as skipped unless --vault names a root on the command.
+# footprint_vault_root = <unset>   # optional; no default
+# Apps whose running presence arms a fleet reserve hold. `Name=stream` arms the stream preset (spawns and tests held); any other entry arms edit (tests held). Setting the list replaces the built-in four.
+reserve_apps = ["OBS=stream", "Final Cut Pro", "Premiere Pro", "DaVinci Resolve"]
+# While true, the daemon arms the reserve hold when a listed app runs and lifts it when the app exits.
+reserve_auto = true
 
 [agents.a2a]
 # Allow agents to auto-open agent-to-agent threads.
@@ -459,15 +471,15 @@ provider = ""
 model = ""
 # Default reasoning effort for bare spawns (minimal|low|medium|high|xhigh|max); an explicit --effort wins, empty = unset. Config-sourced effort degrades open on providers with no effort surface (gemini/agy).
 effort = ""
-# Default substrate for bare spawns (pane|thread|headless). An explicit substrate wins, empty = unset (per-provider default). Config-sourced value degrades open with a warning if incompatible with the resolved provider (e.g. thread needs the harness's journey-proven lane, claude only today).
-substrate = ""
+# Default lane for bare spawns, the `fno agent spawn --as` word (pane|thread|headless). Formerly `agents.defaults.substrate`; the first config load renames it in a TOML file. An explicit lane wins, empty = unset (per-provider default). Config-sourced value degrades open with a warning if incompatible with the resolved provider (e.g. thread needs the harness's journey-proven lane, claude only today).
+as = ""
 # Default --permission-mode for bare spawns; an explicit flag wins, empty = unset. Config-sourced value degrades open with a warning if the resolved provider cannot map it (an explicit --permission-mode stays fail-closed).
 permission_mode = ""
 # Default per-spawn route as vendor/model (e.g. zai/glm-5.3[1m]) for bare spawns, forwarded as --route. Fails closed on an unknown vendor or a missing key rather than silently billing the primary. Sits BESIDE the legacy provider field (which means harness, -H): route is position-carried (vendor/model) and so reaches the vendor axis provider could not. A config route owns the model, so a config model is not injected alongside it; an explicit --route wins, empty = unset.
 route = ""
 # Default claude account pin for bare spawns, forwarded as --account; an explicit --account wins, empty = unset.
 account = ""
-# Per-harness answers under the spawn defaults, keyed by harness name: each entry may set permission_mode, effort, substrate, or an opaque args list appended behind a -- passthrough fence (the harness's own bundle, e.g. codex --profile <name>). The scalar fields on agents.defaults are the base that works for most; an entry here re-answers one harness whose flag vocabulary differs. Precedence: explicit flag > lane > profiles.<command>.harness.<h> > profiles.<command> > agents.defaults.harness.<h> > agents.defaults. provider/model/route/account are refused here (lane fields, never per-harness answers); an unknown harness name refuses at the spawn seam.
+# Per-harness answers under the spawn defaults, keyed by harness name: each entry may set permission_mode, effort, as, or an opaque args list appended behind a -- passthrough fence (the harness's own bundle, e.g. codex --profile <name>). The scalar fields on agents.defaults are the base that works for most; an entry here re-answers one harness whose flag vocabulary differs. Precedence: explicit flag > lane > profiles.<command>.harness.<h> > profiles.<command> > agents.defaults.harness.<h> > agents.defaults. provider/model/route/account are refused here (lane fields, never per-harness answers); an unknown harness name refuses at the spawn seam.
 harness = {}
 
 [agents.reap_receipts]
@@ -481,7 +493,7 @@ roster_scope = "provenanced"
 [agents.state_reap]
 # Run age-based cleanup for expendable lock, expired-claim, and PR-status cache files (default true).
 enabled = true
-# Days to retain inactive lock files before state cleanup removes them (default 7).
+# Days to retain stale lock files and aged eval projects dirs before state cleanup removes them (default 7). The window covers the machine and agent locks, the announce and rules-seen cursor locks, and the eval claude-config projects dirs.
 locks_retain_days = 7
 # Days to retain claims moved into the expired-claims graveyard (default 30).
 expired_claims_retain_days = 30
@@ -505,6 +517,32 @@ headless_yolo = false
 [agents.naming]
 # Name template for a worker on a node: fno agent spawn, a bare claude --bg with no name, and a row still named by its short id. Tokens: {slug} (first words of the node slug), {node} (node id), {skill} (the seed's command, e.g. target), {random} (four hex digits). A token with no value for the worker falls back to the next name source.
 worker = "t-{slug}"
+
+[agents.capacity]
+# Fleet CPU share above which a breach counts toward cutting the learned worker cap.
+cut_fleet_share = 0.75
+# Seconds a breach must hold before the learned cap is cut.
+cut_hold_seconds = 600
+# Each cut multiplies the effective cap by 1 - fraction. Must lie between 0 and 1 exclusive.
+cut_fraction = 0.25
+# Fleet CPU share below which the machine counts as calm.
+raise_fleet_share = 0.35
+# Seconds of calm required before the learned cap decays one step back up.
+raise_hold_seconds = 900
+# The learned cap never drops below this.
+floor = 1
+
+[agents.consult]
+# Lane names a worker may consult through `fno agent loop consult`. Empty turns the consult line off.
+lanes = []
+# Cap on consult calls one session may make (0 disables).
+max_calls = 2
+# Bytes of the session transcript tail sent with a consult question.
+context_bytes = 400000
+
+[agents.remote]
+# Seconds between remote-store pulls by the daemon's mail arm. Read from the global config only. A value of 0 or below keeps the default.
+pull_interval_secs = 15
 
 [process_admission]
 # Maximum fno-attributed OS processes admitted by the native pre-spawn gate; counts processes, not agents or panes (default 400).
@@ -586,7 +624,7 @@ daily_cap = 20
 # Dispatch a /think for each WAVE-0 child at `fno backlog decompose` (default OFF; inherits max_per_run and daily_cap). Worth it only when the epic is large enough that inline-filling every child blows one session's context budget.
 on_decompose_wave0 = false
 # Deprecated compatibility fallback for existing configs; used only when dispatch.as is unset. Configure new routing under config.dispatch.
-# substrate = <unset>   # optional; no default
+# as = <unset>   # optional; no default
 # Attended born-with-why behavior: 'offer' (default, handoff line) or 'spawn' (real bg /think).
 attended = "offer"
 
@@ -773,6 +811,12 @@ refresh_seconds = 5
 cpu_busy_fraction = 0.9
 # Swap in use (GB) above which the meter flags memory pressure.
 swap_used_gb = 1.0
+# One-minute load average per core above which the machine-watch arm counts a runaway.
+runaway_load_per_core = 4.0
+# Seconds the load must stay above runaway_load_per_core before machine-watch acts.
+runaway_load_hold_seconds = 600
+# Seconds the machine must stay hot before machine-watch escalates.
+hot_escalation_seconds = 1800
 
 [resource_meter.notifications]
 # Meter notification surfaces (terminal/discord/webhook/log_only).
@@ -1039,4 +1083,50 @@ model_line_cooldown_s = 10
 model = "haiku"
 # Seconds between fleet reads; one read serves every session on the machine (default 300).
 fleet_interval_s = 300
+
+[bounds]
+# Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it.
+merge_gh_read_secs = 30
+
+[burn_watch]
+# Run the daemon's burn-watch sweep (idle workers that still spend).
+enabled = true
+# Seconds of idleness after which a spending worker is flagged.
+idle_threshold_s = 7200
+# Spend that makes an idle worker count as burning.
+spend_threshold_usd = 0.01
+# Red CI rounds on one PR before burn-watch escalates (0 turns the counter off).
+escalate_red_rounds = 3
+# Conflict merges on one PR before burn-watch escalates (0 turns the counter off).
+escalate_conflict_merges = 2
+# Diff size in lines before burn-watch escalates (0 turns the counter off).
+escalate_diff_lines = 2500
+# Hours a node may run before burn-watch escalates (0 turns the counter off).
+escalate_hours = 24
+# Minutes a worker may wait on a merge slot before burn-watch escalates (0 turns the counter off).
+escalate_slot_wait_minutes = 60
+# Minutes a worker may run before its first edit before burn-watch flags it (0 turns the counter off).
+first_edit_minutes = 20
+
+[fleet]
+# The person's display name, as a nonblank token. A display name, never proof: the law door's wide-scope gate reads the certificate. Read from the global config only.
+# owner = <unset>   # optional; no default
+
+[friction.refusal_fold]
+# While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.
+file_nodes = true
+
+[mail.hold]
+# Minutes a mail hold waits for an answer before it backstops. $FNO_AGENT_ANSWER_MINUTES wins. Clamped to the hold ceiling.
+answer_minutes = 10
+# Longest a mail hold may last, in minutes. Capped at one week.
+max_minutes = 480
+
+[providers]
+# The provider the autonomous route falls back to when a node names none.
+# active = <unset>   # optional; no default
+
+[reclaim]
+# Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.
+backups_retention_days = 14
 

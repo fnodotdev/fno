@@ -117,6 +117,28 @@ fn claude_auto_mode_setup_requires_explicit_approval() {
 }
 
 #[test]
+fn backlog_prefix_proposes_the_global_default_and_never_overrides() {
+    // A machine default: global layer, the built-in `x` (never `fn`, the
+    // footnote harness's prefix). Writing into the repo around the cwd once
+    // overrode a user's prefix and landed in ~/.claude, which is a git repo.
+    let step = STEPS.iter().find(|s| s.id == "backlog-prefix").unwrap();
+    assert_eq!(step.layer, Layer::Global);
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("global.toml");
+    let project = dir.path().join("project.toml");
+    let mut skips = Vec::new();
+    let p = propose_backlog_prefix(&global, &project, &mut skips).unwrap();
+    assert_eq!((p.value.as_str(), p.scope), ("x", "global"));
+    // A prefix in either file is the user's choice: no proposal.
+    for (path, other) in [(&global, &project), (&project, &global)] {
+        std::fs::write(path, "[backlog]\nid_prefix = \"x-\"\n").unwrap();
+        let _ = std::fs::remove_file(other);
+        assert!(propose_backlog_prefix(&global, &project, &mut skips).is_none());
+    }
+    assert!(skips.iter().all(|s| s.contains("never overwrites")));
+}
+
+#[test]
 fn step_selection_offers_both_layers_and_filters() {
     // The table is askable: unique ids, real question text, both layers
     // always offered (the plan forbids a choose-one).

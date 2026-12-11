@@ -408,7 +408,7 @@ fn the_sweep_closes_a_merged_node_and_leaves_a_closed_pr_open() {
         s.body = Some("Fixes x-aaaa001".to_string());
         Ok(s)
     };
-    let records = scan_merge_drift(&entries, None, None, stub_query);
+    let records = scan_merge_drift_prefetched(&entries, None, None, stub_query);
     assert_eq!(records.len(), 2, "{records:?}");
     let sweep = partition_and_probe(records, &entries, false, false);
     assert_eq!(

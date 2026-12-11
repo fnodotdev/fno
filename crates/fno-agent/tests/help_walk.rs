@@ -60,3 +60,24 @@ fn fno_agent_answers_help_on_every_routable_command() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn outstanding_leaves_print_their_own_usage() {
+    let bin = env!("CARGO_BIN_EXE_fno-agent");
+    let rows: [(&[&str], &str); 2] = [
+        (
+            &["compaction", "outstanding", "--help"],
+            "usage: fno inbox outstanding [--json",
+        ),
+        (
+            &["compaction", "outstanding", "ask", "--help"],
+            "usage: fno inbox outstanding ask",
+        ),
+    ];
+    for (args, needle) in rows {
+        let out = run(bin, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(stdout.contains(needle), "{args:?} printed: {stdout}");
+    }
+}

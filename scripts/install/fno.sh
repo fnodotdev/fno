@@ -239,6 +239,8 @@ install_tarball() {
 		die "sha256 mismatch for fno-agent-$2.tar.gz: expected ${_want:-none}, got ${_got:-none}. Nothing was installed."
 	fi
 	tar -xzf "$_tar" -C "$_stage" || { rm -rf "$_stage"; die "the tarball did not unpack."; }
+	# --adopt lands every file in the stage dir, so the archive and its sum go first.
+	rm -f "$_tar" "$_tar.sha256"
 	[ -x "$_stage/fno" ] || { rm -rf "$_stage"; die "the tarball carries no executable fno front door."; }
 	say "installing the binaries into $FNO_BIN and linking them into $FNO_LINK_DIR..."
 	_log="$_stage.adopt.log"

@@ -539,7 +539,7 @@ mod tests {
         let pin = dir.path().join("config.toml");
         // The pin routes the global write at a temp file so no real home is
         // touched; the env lock serializes against the other FNO_CONFIG pins.
-        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        let _env = crate::model_catalog::state_env_lock();
         std::env::set_var("FNO_CONFIG", &pin);
         let items = vec![
             ("github.app_id".to_string(), "1".to_string()),
@@ -565,7 +565,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let pin = dir.path().join("config.toml");
         // Same pin and env lock as the GitHub App keys above.
-        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        let _env = crate::model_catalog::state_env_lock();
         std::env::set_var("FNO_CONFIG", &pin);
         let results = set_values(
             &[("build.sccache".to_string(), "true".to_string())],
@@ -602,7 +602,7 @@ mod tests {
     fn set_refuses_the_lane_fields_spawn_refuses() {
         let dir = tempfile::tempdir().expect("tempdir");
         let pin = dir.path().join("config.toml");
-        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        let _env = crate::model_catalog::state_env_lock();
         std::env::set_var("FNO_CONFIG", &pin);
         let set = |value: &str| {
             set_values(
@@ -731,7 +731,7 @@ mod tests {
     fn set_accepts_keys_whose_blocks_shipped_late_model_specs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let pin = dir.path().join("config.toml");
-        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        let _env = crate::model_catalog::state_env_lock();
         std::env::set_var("FNO_CONFIG", &pin);
         set_values(
             &[(

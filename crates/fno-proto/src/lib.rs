@@ -457,27 +457,22 @@ fn default_true() -> bool {
 /// (serde default); floor stays 58.
 /// v134: `Command::NewSquad.project` and `SquadMeta.project` (serde default),
 /// the explicit project id a workspace was made for; floor stays 58.
-/// v137: `SlotBinding::ShellAt`, a shell slot with an explicit cwd and an
-/// optional command typed on a hand-run apply; floor stays 58.
+/// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
+/// the row as a guest while `squad` stays the one canonical home, plus
+/// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
 /// v136: `ControlCommand::ThreadPane.origin` and
 /// `AgentLaunchRequest.open_as` (serde default), the pre-birth placement
 /// check and the composer's typed placement. `ClientMsg::ShellRun` and
 /// `ServerMsg::ShellRun` carry the composer's one-shot run; floor stays 58.
-/// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
-/// the row as a guest while `squad` stays the one canonical home, plus
-/// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
-/// v138: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
+/// v137: `SlotBinding::ShellAt`, a shell slot with an explicit cwd and an
+/// optional command typed on a hand-run apply; floor stays 58.
+/// v138: `AgentRow.pr_status` (serde default), the serve's bounded pr-status
+/// sweep projection, whose `PrStatusFact` carries `review_rounds` and `title`
+/// (serde default), both absent on rows whose door read printed none; floor
+/// stays 58.
+/// v139: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
 /// the desktop app's clickable command-block gutter; floor stays 58.
-/// v137: `SlotBinding::ShellAt`, a shell slot with an explicit cwd and an
-/// optional command typed on a hand-run apply; floor stays 58.
-/// v136: `ControlCommand::ThreadPane.origin` and
-/// `AgentLaunchRequest.open_as` (serde default), the pre-birth placement
-/// check and the composer's typed placement. `ClientMsg::ShellRun` and
-/// `ServerMsg::ShellRun` carry the composer's one-shot run; floor stays 58.
-/// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
-/// the row as a guest while `squad` stays the one canonical home, plus
-/// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
-pub const PROTO_VERSION: u32 = 138;
+pub const PROTO_VERSION: u32 = 139;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -1644,6 +1639,69 @@ pub struct AgentRow {
     /// when the cwd sits in no git repo or the server has not resolved it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
+    /// (v137) The PR's CI and review fact, composed by the serve's bounded
+    /// pr-status sweep from the shared `fno do pr status` door. `None` = no
+    /// fact yet: no PR, a failed read, or gh absent. Never a fabricated
+    /// verdict. `#[serde(default)]` keeps a v133 reader wire-tolerant
+    /// (defaults None, which paints no mark).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_status: Option<PrStatusFact>,
+}
+
+/// (v137) One failing check the sweep's projection carries. The door's own
+/// field names (`check`, `step`, `first_error`), parsed once. `first_error`
+/// is the log's first error line, already truncated by the door's detail cap.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PrFailingCheck {
+    pub name: String,
+    pub step: String,
+    pub first_error: String,
+}
+
+/// (v137) One PR's CI and review rollup: the sweep's projection of one
+/// `fno do pr status` JSON line (the door's own field names, parsed once
+/// per read). The renderer ages the mark from `measured_at` and never
+/// invents a verdict the door did not print. v138 adds the PR title and
+/// the review rounds spent, both optional and absent on stale rows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PrStatusFact {
+    /// The door's verdict word: green | red | pending | unknown.
+    pub verdict: String,
+    /// The checks rollup counts; 0 where the door printed none.
+    pub pass: u32,
+    pub fail: u32,
+    pub pending: u32,
+    /// The failing checks, loudest first, capped at 3 by the sweep (the
+    /// sheet's cap, not the door's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<PrFailingCheck>,
+    /// The review-coverage word (e.g. "reviewed"); None when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_state: Option<String>,
+    /// The review rounds spent at read time; None when the door printed
+    /// none (v138).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_rounds: Option<u32>,
+    /// The PR's title from the door's GitHub read; None when absent (v138).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Whether the verdict was settled at read time.
+    #[serde(default)]
+    pub settled: bool,
+    /// pr_state / draft / mergeable from the same JSON line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_state: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<String>,
+    /// The read's epoch second; the renderer ages the mark.
+    #[serde(default)]
+    pub measured_at: u64,
 }
 
 /// (v76, ) One row of the `fno mux rows` receipt: the facts a row-set
@@ -2765,14 +2823,14 @@ pub struct Frame {
     /// `history_lines`. `default` keeps an older server's frames decoding.
     #[serde(default)]
     pub history_lines: u32,
-    /// (v138) The command blocks that touch this viewport, oldest first, as
+    /// (v139) The command blocks that touch this viewport, oldest first, as
     /// viewport rows. A client paints its gutter from these and picks one by
     /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockSpan>,
 }
 
-/// One command block's rows inside a [`Frame`] (v138). `top` and `bottom` are
+/// One command block's rows inside a [`Frame`] (v139). `top` and `bottom` are
 /// inclusive viewport rows, clamped into `0..rows`. They come from grid anchors
 /// that drift under reflow, so a client treats them as a paint hint and names
 /// the block by `seq` when it picks one.
@@ -3618,7 +3676,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 138);
+        assert_eq!(PROTO_VERSION, 139);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

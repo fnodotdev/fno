@@ -1,4 +1,4 @@
-//! The pane's command-block navigation ops (v8, v138), moved here under the
+//! The pane's command-block navigation ops (v8, v139), moved here under the
 //! file-budget ratchet: jump and select by direction, pick one by seq, and
 //! rerun the selected block's command line.
 

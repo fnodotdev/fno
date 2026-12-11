@@ -372,14 +372,14 @@ fn check_agent_profiles(settings: &Settings) -> Vec<String> {
                 .unwrap_or_default()
             };
             let provider = pick("provider");
-            let substrate = pick("substrate");
-            if !provider.is_empty()
-                && !substrate.is_empty()
-                && !substrate_compatible(&substrate, &provider)
-            {
+            let lane = match pick("as") {
+                word if word.is_empty() => pick("substrate"),
+                word => word,
+            };
+            if !provider.is_empty() && !lane.is_empty() && !substrate_compatible(&lane, &provider) {
                 problems.push(format!(
-                    "{path}.substrate = {} is incompatible with resolved provider {}",
-                    super::py_repr_str(&substrate),
+                    "{path}.as = {} is incompatible with resolved provider {}",
+                    super::py_repr_str(&lane),
                     super::py_repr_str(&provider)
                 ));
             }

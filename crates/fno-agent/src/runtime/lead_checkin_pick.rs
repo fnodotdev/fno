@@ -7,6 +7,12 @@ use serde_json::{json, Map, Value};
 /// The journal key that carries the rendered pick line.
 const PICK_LINE: &str = "pick_line";
 
+/// The journal key that carries the nodes a `--pick` answer already settled.
+const PICK_ANSWERED: &str = "pick_answered";
+
+/// The most answered nodes a beat remembers.
+const ANSWERED_CAP: usize = 8;
+
 fn ids(bp: &Value, key: &str) -> Vec<String> {
     bp.get(key)
         .and_then(Value::as_array)
@@ -19,10 +25,13 @@ fn ids(bp: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every node id the beat still names as startable, in offer order, with
-/// the command that starts it: a blueprint start, then an adjacent offer,
-/// then target-ready, then plan-ready, then a batch's contain command. An
-/// idle child offers nothing: its owner is usually the lead's own epic.
+/// Every node id the beat still names as startable in this scope, in offer
+/// order, with the command that starts it: a blueprint start, then
+/// target-ready, then plan-ready, then a batch's contain command. An idle
+/// child offers nothing: its owner is usually the lead's own epic. An
+/// adjacent `offer:` row sits outside the scope, so it prints its own line
+/// and is never the pick: an untaken pick blocks the lead's stop, and the
+/// lead must not take work outside its scope.
 fn offers(bp: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     // Seat entries are typed on read (the blueprint's own SeatScope shape):
@@ -49,14 +58,6 @@ fn offers(bp: &Value) -> Vec<(String, String)> {
             id.clone(),
             crate::lead_checkin_blueprint::start_command("/blueprint", &id, true),
         ));
-    }
-    for o in bp["offers"].as_array().into_iter().flatten() {
-        if let (Some(command), Some(id)) = (o["command"].as_str(), o["id"].as_str()) {
-            out.push((
-                id.to_string(),
-                crate::lead_checkin_blueprint::start_command(command, id, true),
-            ));
-        }
     }
     for key in ["target_ready", "plan_ready"] {
         for id in ids(bp, key) {
@@ -105,13 +106,25 @@ pub(crate) fn annotate(
         );
         return;
     };
-    let now = offers(bp);
     let answer = pick.map(str::trim).filter(|t| !t.is_empty());
     let last = previous.and_then(|p| {
         let node = p["pick_node"].as_str()?;
         let command = p["pick_offered"].as_str()?;
         Some((node.to_string(), command.to_string()))
     });
+    // A node the lead answered with `--pick` stays answered: a declined pick
+    // that is still startable must not read as untaken on every later beat.
+    let mut answered: Vec<String> = previous.map(|p| ids(p, PICK_ANSWERED)).unwrap_or_default();
+    if let (Some(_), Some((node, _))) = (answer, last.as_ref()) {
+        answered.retain(|n| n != node);
+        answered.push(node.clone());
+    }
+    let mut now = offers(bp);
+    // An answered node that left the offers was started or closed: it is
+    // forgotten, so a worker that dies and returns the node re-offers it.
+    answered.retain(|n| now.iter().any(|(id, _)| id == n));
+    answered = answered.split_off(answered.len().saturating_sub(ANSWERED_CAP));
+    now.retain(|(id, _)| !answered.contains(id));
     let reactive = last
         .as_ref()
         .map(|(node, _)| answer.is_none() && now.iter().any(|(id, _)| id == node));
@@ -135,6 +148,7 @@ pub(crate) fn annotate(
     data.insert("pick_offered".into(), json!(first.map(|(_, c)| c)));
     data.insert("pick_node".into(), json!(first.map(|(n, _)| n)));
     data.insert("pick".into(), json!(answer));
+    data.insert(PICK_ANSWERED.into(), json!(answered));
     data.insert(PICK_LINE.into(), json!(line));
     if let Some(reactive) = reactive {
         data.insert("reactive".into(), json!(reactive));

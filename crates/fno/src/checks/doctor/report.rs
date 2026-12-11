@@ -467,9 +467,24 @@ pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
 pub(crate) struct Probes(Value);
 
 impl Probes {
+    /// One readiness read per source argument per process: each read spawns
+    /// source-pin, census, mux ls and version probes, and a report asks
+    /// for it from a dozen collectors.
     pub(crate) fn compute(source: Option<&str>) -> Probes {
-        let source = source.map(PathBuf::from);
-        Probes(crate::doctor_update::update_readiness(source.as_deref()))
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<Option<String>, Value>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let key = source.map(str::to_string);
+        if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return Probes(hit);
+        }
+        let path = source.map(PathBuf::from);
+        let value = crate::doctor_update::update_readiness(path.as_deref());
+        if let Ok(mut c) = cache.lock() {
+            c.insert(key, value.clone());
+        }
+        Probes(value)
     }
     pub(crate) fn get(&self, key: &str) -> Value {
         self.0

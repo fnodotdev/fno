@@ -496,10 +496,6 @@ fn open_unknowns(plan: &str) -> Vec<String> {
     open
 }
 
-/// The unknowns gate: target settles every unknown the blueprint listed
-/// before the PR opens. Returns `Some(6)` naming each open line. No manifest,
-/// no bound plan, or an unreadable plan file passes: the gate refuses on
-/// evidence only.
 /// The Serves gate: a node that names its goal owes the PR body an answer.
 /// The body carries a `Serves:` section with one met-or-not-met line per
 /// part of the node's why; a line marked not met names the follow-up node
@@ -514,20 +510,12 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
         .filter(|w| !w.is_empty())?;
     let scope = crate::backlog::question_intake::str_field(&row, "audience").unwrap_or("");
     let body = std::fs::read_to_string(&a.body_file).ok()?;
-    if !body.contains("Serves:") {
+    let Some(serves) = serves_section(&body) else {
         eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a literal `Serves:` line (a `## Serves` heading does not match); a part marked not met names the follow-up node (fno backlog carveout add)"
+            "pr-create: REFUSED: the node carries a why, so the body owes a Serves section answering each part of it met or not met\n  why: {why}\n  pass: add a `Serves:` line or a `## Serves` heading; a part marked not met names the follow-up node (fno backlog carveout add)"
         );
         return Some(6);
-    }
-    let serves = body
-        .split("Serves:")
-        .nth(1)
-        .unwrap_or_default()
-        .lines()
-        .take(6)
-        .collect::<Vec<_>>()
-        .join("\n");
+    };
     if serves.contains("not met") && !serves_has_follow_up(&serves) {
         eprintln!(
             "pr-create: REFUSED: a Serves line is marked not met and names no follow-up node\n  file one first: fno backlog carveout add"
@@ -541,6 +529,22 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     }
     let _ = why;
     None
+}
+
+/// The text a body gives its Serves answer: up to six lines after a `Serves:`
+/// marker, or after a markdown heading whose text is `Serves`.
+fn serves_section(body: &str) -> Option<String> {
+    if let Some(rest) = body.split("Serves:").nth(1) {
+        return Some(rest.lines().take(6).collect::<Vec<_>>().join("\n"));
+    }
+    let mut lines = body.lines();
+    lines.find(|l| {
+        l.starts_with('#')
+            && l.trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case("Serves")
+    })?;
+    Some(lines.take(6).collect::<Vec<_>>().join("\n"))
 }
 
 /// A not-met line counts only when it names a filed follow-up: a node id,

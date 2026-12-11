@@ -334,6 +334,8 @@ struct SweepReads {
     decisions: Option<crate::decision_index::Index>,
     /// `None`: the graph is unreadable, so every row reads held.
     graph_by_id: Option<std::collections::BTreeMap<String, Value>>,
+    /// Sessions a lead stopped with no activity since.
+    stopped: std::collections::HashSet<String>,
 }
 
 impl SweepReads {
@@ -342,6 +344,7 @@ impl SweepReads {
         Self {
             decisions: live_decisions(home, graph.as_ref().map(|rows| rows.as_slice())),
             graph_by_id: graph.as_ref().map(|rows| rows_by_id(rows)),
+            stopped: crate::gc_sweep::lead_stopped_sessions(home),
         }
     }
 }
@@ -353,7 +356,41 @@ fn merge_hold_in(home: &AgentsHome, row: &OpenPrRow, reads: &SweepReads) -> bool
         || authorized_merge_hold(reads.decisions.as_ref(), row)
         || merge_freeze_hold(home, row)
         || node_dispatch_hold_by_id(&row.node, reads.graph_by_id.as_ref())
+        || paused_work_hold(row, reads)
         || question_hold(row)
+}
+
+/// The reaper's own liveness rule ([`crate::gc::paused_reason`]): a node
+/// parked, superseded or under a park ruling, a project a live ruling
+/// pauses, or a session its lead stopped leaves nothing to drive.
+fn paused_work_hold(row: &OpenPrRow, reads: &SweepReads) -> bool {
+    if reads.stopped.contains(&row.session_id.to_ascii_lowercase()) {
+        return true;
+    }
+    let rulings = reads
+        .decisions
+        .as_ref()
+        .map_or(&[][..], |i| i.rows.as_slice());
+    paused_node(&row.node, reads.graph_by_id.as_ref(), rulings)
+}
+
+fn paused_node(
+    node: &str,
+    by_id: Option<&std::collections::BTreeMap<String, Value>>,
+    rulings: &[Value],
+) -> bool {
+    by_id
+        .and_then(|by_id| by_id.get(node))
+        .is_some_and(|entry| {
+            let field = |k: &str| entry.get(k).and_then(Value::as_str);
+            crate::gc::paused_reason(
+                node,
+                field("status").unwrap_or(""),
+                field("project"),
+                rulings,
+            )
+            .is_some()
+        })
 }
 
 fn nudge_pause_hold(home: &AgentsHome, row: &OpenPrRow) -> bool {
@@ -1496,6 +1533,22 @@ mod tests {
             node_dispatch_hold_rows("x-free", None),
             "an unreadable graph never reads as unheld"
         );
+
+        // The heritage specimen: a deferred node, or a live project pause,
+        // sends the ladder nothing.
+        let by_id = rows_by_id(&[
+            serde_json::json!({"id": "n-held", "status": "deferred", "project": "etl"}),
+            serde_json::json!({"id": "x-etl", "status": "in_review", "project": "etl"}),
+            serde_json::json!({"id": "x-fno", "status": "in_review", "project": "fno"}),
+        ]);
+        let pause = vec![serde_json::json!({
+            "subject": "etl", "decision_id": "D3862", "ts": "2026-12-09T22:24:25Z",
+            "decision": "ReadyRule (etl) work is paused: no dispatch, no resume, no PR nudges"
+        })];
+        assert!(paused_node("n-held", Some(&by_id), &[]));
+        assert!(!paused_node("x-etl", Some(&by_id), &[]));
+        assert!(paused_node("x-etl", Some(&by_id), &pause));
+        assert!(!paused_node("x-fno", Some(&by_id), &pause));
 
         // One sweep reads the decision index once, however many rows it holds.
         let sweep_dir = tempfile::tempdir().unwrap();

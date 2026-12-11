@@ -414,3 +414,22 @@ fn an_inherited_close_still_counts_and_a_filerless_row_counts_as_filed() {
     assert_eq!(inherited_closed, 1);
     assert_eq!(filed_closed, 1);
 }
+
+#[test]
+fn a_close_three_hours_back_is_inside_the_default_close_window() {
+    // 2026-11-25: verdict at 12:42Z, last close 09:30Z, 55m interval.
+    let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:42:00+00:00").unwrap();
+    let start = now - chrono::Duration::seconds(close_window_secs(DEFAULT_CHECKIN_SECS));
+    let rows = [close_row(
+        "x-root",
+        "2026-11-04T02:22:22+00:00",
+        serde_json::json!({"completed_at": "2026-11-25T09:30:40+00:00"}),
+    )];
+    let (_, _, inherited_closed, filed_closed) = scope_split(
+        &scope_ids(),
+        &rows,
+        "2026-11-25T03:57:41+00:00",
+        &start.to_rfc3339(),
+    );
+    assert_eq!(inherited_closed + filed_closed, 1);
+}

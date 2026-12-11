@@ -1548,9 +1548,7 @@ impl View {
             launch_screen: view_store::LaunchScreen::parse(
                 crate::config_defaults::lookup_key(view_store::LaunchScreen::KEY).as_deref(),
             ),
-            experimental_pane_share: view_store::load_experimental(
-                view_store::EXPERIMENTAL_PANE_SHARE,
-            ),
+            experimental_pane_share: experimental::load(experimental::Flag::PaneShare),
             share: None,
             share_tx: None,
             settings_tab: SettingsTab::General,
@@ -3902,8 +3900,8 @@ async fn attach_and_run(
                 Ok(ServerMsg::DesktopNotice { title, body }) => crate::notify::deliver(&title, &body, raw_out),
                 Ok(ServerMsg::Copy { text }) => {
                     // Land the server-extracted selection on the clipboard: local
-                    // exec first, OSC 52 to the outer terminal as fallback
-                    // (Locked 5). The exec chain can hang (xclip on a slow X11
+                    // exec first, then OSC 52 to the outer terminal for a remote
+                    // viewer (Locked 5). The exec chain can hang (xclip on a slow X11
                     // link), so delivery runs on a blocking thread and reports its
                     // outcome back over `copy_tx` - NOT awaited here, so the select
                     // loop keeps draining stdin/frames meanwhile. The status flash
@@ -4757,7 +4755,7 @@ use nav_rows::*;
 mod needs_queue;
 use needs_queue::*;
 #[path = "client/remote_hosts.rs"]
-mod remote_hosts;
+pub(crate) mod remote_hosts;
 #[path = "client/reserve_apps.rs"]
 mod reserve_apps;
 

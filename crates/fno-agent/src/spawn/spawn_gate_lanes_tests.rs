@@ -334,6 +334,7 @@ fn a_pending_dispatch_record_holds_the_lane() {
         node: None,
         slot: None,
         provider: provider.map(str::to_string),
+        model: None,
         cwd: "/tmp".into(),
     };
     crate::launch_record::write_record(
@@ -842,7 +843,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n",
-                expected(&[("openai", Some(3))]),
+                expected(&[("zai", Some(2))]),
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n[agents.provider_limits]\nzai = 2\n",

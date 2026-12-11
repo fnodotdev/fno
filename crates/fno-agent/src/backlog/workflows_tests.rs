@@ -195,3 +195,25 @@ fn contain_refuses_an_epic_owner_and_names_the_parent_route() {
         .contains("parent=ab-11111111"));
     assert_eq!(contain_write(&graph, "ab-22222222", &ids, &[]), 0);
 }
+
+#[test]
+fn a_superseded_child_never_blocks_its_epic_from_done() {
+    let superseded = json!({
+        "id": "x-kid", "parent": "x-epic", "status": "superseded",
+        "superseded_by": "x-next",
+        "supersession": {"successor": "x-next", "verified_at": null},
+    });
+    let rows = vec![json!({"id": "x-epic"}), superseded.clone()];
+    // Positive control: the unverified record still reads live to the sweeps.
+    assert_eq!(live_child_ids(&rows, "x-epic"), vec!["x-kid".to_string()]);
+    assert!(blocking_child_ids(&rows, "x-epic").is_empty());
+    let rows = vec![
+        json!({"id": "x-epic"}),
+        superseded,
+        seed("x-open", Some("x-epic")),
+    ];
+    assert_eq!(
+        blocking_child_ids(&rows, "x-epic"),
+        vec!["x-open".to_string()]
+    );
+}

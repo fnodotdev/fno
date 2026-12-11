@@ -28,6 +28,7 @@ use std::process::Command;
 /// like the Python `CHECKS` dict's keys were).
 pub const CHECKS: &[&str] = &[
     "command-ratchet",
+    "docs-drift",
     "field-coverage",
     "hook-tombstones",
     "internal-refs",
@@ -165,6 +166,7 @@ pub fn run(args: &[String]) -> i32 {
     };
     match inv.check.as_str() {
         "command-ratchet" => command_ratchet::run(&inv),
+        "docs-drift" => run_ci_gate(&inv.root, "scripts/ci/check-docs-drift.sh"),
         "field-coverage" => forward_registry_family(&inv),
         "hook-tombstones" => hook_tombstones(&inv),
         "internal-refs" => run_ci_gate(&inv.root, "scripts/ci/check-no-internal-refs.sh"),

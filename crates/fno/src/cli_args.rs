@@ -336,7 +336,7 @@ pub enum AppOp {
     /// config.review.human = ui. Works with the app closed.
     Approve(AppApproveArgs),
     /// `mux app shot --out <path> [--theme dark|light] [--mode <view>]
-    /// [--find bar|chords] [--ask rows|overflow] [--notice]`: render one offscreen
+    /// [--find bar|chords] [--ask rows|overflow] [--notice] [--bin <path>]`: render one offscreen
     /// demo frame and write a
     /// png; never opens a window on any display
     Shot(AppShotArgs),
@@ -487,11 +487,20 @@ pub struct AppShotArgs {
     /// folds to one caret line
     #[arg(long)]
     pub notice: bool,
+    /// Show a seeded pi or oh-my-pi session in the chat instead of the
+    /// claude one
+    #[arg(long, value_parser = ["pi", "omp"])]
+    pub chat_harness: Option<String>,
     /// Open one overlay through its real code path before the capture:
-    /// the row menu (`row-menu-node` gives the agent a node first),
-    /// the in-tab rename field, or the scrolled-back pill
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled"])]
+    /// the row menu (`row-menu-node` gives the agent a node first), the
+    /// in-tab rename field, the scrolled-back pill, or the demo row's
+    /// read-only PR sheet
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
     pub ui: Option<String>,
+    /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
+    /// front door's sibling, then PATH)
+    #[arg(long, value_name = "PATH")]
+    pub bin: Option<String>,
 }
 
 /// `mux thread`'s operation set: `reseat` is the one declared operation;

@@ -71,11 +71,7 @@ crossing	crates/fno-agent/src/runtime/delivery/pane.rs	let mut cmd = std::proces
 crossing	crates/fno-agent/src/runtime/gc.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/gc_native.rs	let mut child = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/hook/front/common.rs	pub(crate) fn fno_bin() -> Option<PathBuf> {
-crossing	crates/fno-agent/src/runtime/hook/front/post_tool.rs	let mut cmd = Command::new(super::fno_bin()?);
-crossing	crates/fno-agent/src/runtime/hook/front/stop.rs	let fno = super::fno_bin();
-crossing	crates/fno-agent/src/runtime/hook/front/stop.rs	let Some(fno) = super::fno_bin() else {
 crossing	crates/fno-agent/src/runtime/hook/front/user_prompt.rs	if let Some(fno) = super::fno_bin() {
-crossing	crates/fno-agent/src/runtime/hook/front/user_prompt.rs	let fno = super::fno_bin();
 crossing	crates/fno-agent/src/runtime/hook/join_partition_guard.rs	let mut cmd = std::process::Command::new("fno");
 crossing	crates/fno-agent/src/runtime/lead_checkin.rs	let mut argv = vec![fno_bin()];
 crossing	crates/fno-agent/src/runtime/lead_checkin_prompt_parked.rs	let mut value = reading_with(&reg, &crate::scrape::fno_bin(), Some(&home.manifests_dir()))?;
@@ -121,6 +117,8 @@ crossing	crates/fno-agent/src/spawn/spawn_gate_lanes.rs	Command::new(crate::scra
 crossing	crates/fno-agent/src/spawn/spawn_gate_lanes.rs	let mut cmd = Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/spawn/spawn_portal.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/spawn/stale_lane.rs	let out = std::process::Command::new(crate::scrape::fno_bin())
+crossing	crates/fno-app/src/statusbar.rs	fn fno_bin() -> std::path::PathBuf {
+crossing	crates/fno-app/src/statusbar.rs	let mut child = Command::new(fno_bin())
 crossing	crates/fno/src/backlog/backlog_write.rs	let mut command = crate::process_admission::tokio_command(crate::server::fno_bin());
 crossing	crates/fno/src/mux/server.rs	pub(crate) fn fno_bin() -> PathBuf {
 crossing	crates/fno/src/mux/server.rs	let mut command = crate::process_admission::tokio_command(fno_bin());

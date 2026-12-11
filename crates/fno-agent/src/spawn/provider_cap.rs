@@ -1618,19 +1618,25 @@ fn return_tick_survived(
     deps: &LeaveDeps,
     mut state: Value,
 ) -> String {
-    let resumed: Vec<String> = state
-        .get("resumed")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let names = |key: &str| -> Vec<String> {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let resumed = names("resumed");
+    // A member whose resume was refused stays out of this epoch's trickle:
+    // a retry on every tick relaunched the same worker every two minutes.
+    let failed = names("failed");
     let candidates = return_candidates(home, lane);
     let remaining: Vec<&CapMember> = candidates
         .iter()
-        .filter(|c| !resumed.contains(&c.name))
+        .filter(|c| !resumed.contains(&c.name) && !failed.contains(&c.name))
         .collect();
     // Step 6: announce once in ask mode outside sleep hours.
     if state.get("announced_at").is_none()
@@ -1718,6 +1724,20 @@ fn return_tick_survived(
                 "trickle-resumed".into()
             }
             Err(reason) => {
+                let mut all = failed.clone();
+                all.push(next.name.clone());
+                if let Some(fields) = state.as_object_mut() {
+                    fields.insert("failed".into(), json!(all));
+                }
+                write_return_state(home, &lane.lane, &state);
+                crate::operator_notice::notify_operator(
+                    "provider cap: trickle resume failed",
+                    &format!(
+                        "lane {}: {} could not be resumed ({reason}); the trickle skips it until the next reset.",
+                        lane.lane, next.name
+                    ),
+                    Some("fno agent provider-cap status"),
+                );
                 journal(
                     home,
                     &lane.lane,

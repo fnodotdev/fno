@@ -458,6 +458,44 @@ fn merge_gh_read_secs_reads_config_over_the_default() {
     clear_config_env();
 }
 
+/// The per-territory cap map binds a scope named in agents.territory_caps;
+/// every other territory, a value below one, and a missing map all read None
+/// so the caller falls back to the single default cap.
+#[test]
+fn territory_cap_override_reads_the_map_and_falls_back() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let dir = write_project_settings(
+        "territory-caps",
+        "schema_version = 1\n[agents.territory_caps]\nfnh = 6\n\"fno-books\" = 2\n",
+    );
+    assert_eq!(territory_cap_override(&dir, "fnh"), Some(6));
+    assert_eq!(territory_cap_override(&dir, "fno-books"), Some(2));
+    assert_eq!(
+        territory_cap_override(&dir, "absent"),
+        None,
+        "a scope not in the map reads None"
+    );
+
+    let below_one = write_project_settings(
+        "territory-caps-below",
+        "schema_version = 1\n[agents.territory_caps]\nfnh = 0\n",
+    );
+    assert_eq!(
+        territory_cap_override(&below_one, "fnh"),
+        None,
+        "a cap below one is ignored so the territory keeps the default"
+    );
+
+    let bare = write_project_settings("territory-caps-bare", "schema_version = 1\n");
+    assert_eq!(
+        territory_cap_override(&bare, "fnh"),
+        None,
+        "no map at all reads None"
+    );
+    clear_config_env();
+}
+
 /// The env outranks the config, and a zero reads as unset in both
 /// tiers - a zero bound would refuse every read.
 #[test]

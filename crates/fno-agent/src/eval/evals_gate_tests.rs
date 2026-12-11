@@ -366,6 +366,23 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
 }
 
 #[test]
+fn a_tier_file_no_golden_covers_is_named_in_the_status_and_a_covered_one_is_not() {
+    for (cover, named) in [("crates/x/", true), ("skills/x/", false)] {
+        let w = World::new("skills/x/SKILL.md\n");
+        std::fs::write(
+            w.dir.path().join("evals/bank/c1.yaml"),
+            format!("id: c1\ntier: regression\ngrade:\n  - kind: file-exists\n    path: x\ncovers: [\"{cover}\"]\n"),
+        )
+        .unwrap();
+        w.with_baseline();
+        w.tick(true, Utc::now());
+        let posts = w.posts.borrow().join("\n");
+        let note = "no golden covers: skills/x/SKILL.md";
+        assert_eq!(posts.contains(note), named, "{cover}: {posts}");
+    }
+}
+
+#[test]
 fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     let w = World::new_git("skills/x/SKILL.md\n");
     let y = String::from_utf8_lossy(
@@ -699,6 +716,7 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
             started: (now - chrono::Duration::seconds(30)).timestamp(),
             tasks: vec!["g1".into()],
             skipped: Vec::new(),
+            uncovered: Vec::new(),
             built: true,
         });
     });
@@ -755,6 +773,7 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
         started: (now - chrono::Duration::seconds(30)).timestamp(),
         tasks: vec!["g1".into()],
         skipped: Vec::new(),
+        uncovered: Vec::new(),
         built: true,
     });
     settle_head_run(&paths, &deps, &mut stale, slug, &prs);

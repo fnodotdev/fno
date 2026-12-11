@@ -90,3 +90,18 @@ fn the_daily_claim_runs_once_and_a_failed_launch_hands_the_day_back() {
         Some("backlog-groom")
     );
 }
+
+#[test]
+fn the_reconcile_wall_clock_budgets_fit_inside_the_groom_leg_bound() {
+    use super::super::drift_scan::REVERSE_MAP_BUDGET;
+    use super::super::reconcile_cli::{AUTO_DISCOVER_BUDGET_S, CLAIM_REAP_BUDGET};
+    // The reverse map and the open-binding scan each spend REVERSE_MAP_BUDGET.
+    let budgeted =
+        2 * REVERSE_MAP_BUDGET.as_secs() + AUTO_DISCOVER_BUDGET_S + CLAIM_REAP_BUDGET.as_secs();
+    // A dry run on the iMac took 188 s on 2026-12-09, so budgets plus the
+    // unbudgeted gh reads must leave at least this much of the 600 s bound.
+    assert!(
+        budgeted * 2 < LEG_TIMEOUT_S,
+        "{budgeted}s of budgeted reconcile phases leaves too little of the {LEG_TIMEOUT_S}s leg bound"
+    );
+}

@@ -592,27 +592,41 @@ const LEGACY_ORG_BOARD_SEEN: &str = "org_board_seen";
 pub const EXPERIMENTAL_PANE_SHARE: &str = "pane_share";
 pub const EXPERIMENTAL_OTHER_MACHINES: &str = "other_machines";
 
-/// Read one experimental toggle: on when the view store or
-/// `experimental.<name>` in config says so. Absent, corrupt, or non-bool
-/// reads as `false`: a feature stays off until the operator turns it on.
+/// Read one experimental toggle from `experimental.<name>` in config, the
+/// switch the settings tab sets and `fno config set` sets without the menu.
+/// Absent or non-bool reads as `false`: a feature stays off until the
+/// operator turns it on.
 pub fn load_experimental(name: &str) -> bool {
     #[cfg(test)]
     if TEST_PATH.with(|c| c.borrow().is_none()) {
         return false;
     }
-    let stored = read_raw()
-        .experimental
-        .and_then(|v| v.get(name).and_then(|b| b.as_bool()))
-        .unwrap_or(false);
-    stored || config_flag(name)
-}
-
-/// `experimental.<name>` from config: the same switch the settings tab sets,
-/// settable without the menu through `fno config set`.
-fn config_flag(name: &str) -> bool {
     std::env::current_dir()
         .map(|cwd| crate::digest_overlay::section_bool(&cwd, "experimental", name, false))
         .unwrap_or(false)
+}
+
+/// Remove one experimental toggle the view store held before config took
+/// over, and return its stored bool so the caller can carry it into config
+/// once. `None` when the store held no bool under `name`.
+pub fn take_experimental(name: &str) -> Option<bool> {
+    #[cfg(test)]
+    if TEST_PATH.with(|c| c.borrow().is_none()) {
+        return None;
+    }
+    let held = read_raw()
+        .experimental
+        .is_some_and(|v| v.get(name).is_some());
+    if !held {
+        return None;
+    }
+    let mut stored = None;
+    mutate(|file| {
+        if let Some(serde_json::Value::Object(map)) = file.experimental.as_mut() {
+            stored = map.remove(name).and_then(|v| v.as_bool());
+        }
+    });
+    stored
 }
 
 /// Remove the retired HQ preference from the store and return what the
@@ -668,19 +682,6 @@ impl LaunchScreen {
             LaunchScreen::Hq => LaunchScreen::Agents,
         }
     }
-}
-
-/// Persist one experimental toggle, keeping the others. Best-effort like
-/// every other write here.
-pub fn save_experimental(name: &str, on: bool) {
-    mutate(|file| {
-        let mut map = match file.experimental.take() {
-            Some(serde_json::Value::Object(m)) => m,
-            _ => serde_json::Map::new(),
-        };
-        map.insert(name.to_string(), serde_json::Value::Bool(on));
-        file.experimental = Some(serde_json::Value::Object(map));
-    });
 }
 
 /// How much of each sideline row renders. Orthogonal to the panel's
@@ -1236,23 +1237,20 @@ mod tests {
         save(&m);
         assert_eq!(load(), m, "next write repairs the file");
     }
-    // The experimental toggles: absent and corrupt read off, and each name
-    // persists without disturbing the others.
+    // A toggle the store held before config took over comes out once, and a
+    // non-bool value reads as nothing to carry.
     #[test]
-    fn experimental_toggles_default_off_and_persist_independently() {
+    fn take_experimental_returns_a_stored_bool_once() {
         let _s = Scratch::new("experimental");
-        assert!(!load_experimental("org_board"), "absent reads off");
+        assert_eq!(take_experimental("other_machines"), None, "absent");
         std::fs::write(
             view_path(),
-            r#"{"experimental":{"org_board":"yes-please"}}"#,
+            r#"{"experimental":{"other_machines":true,"pane_share":"yes-please"}}"#,
         )
         .unwrap();
-        assert!(!load_experimental("org_board"), "corrupt reads off");
-        save_experimental("org_board", true);
-        save_experimental("pane_share", true);
-        save_experimental("pane_share", false);
-        assert!(load_experimental("org_board"));
-        assert!(!load_experimental("pane_share"));
+        assert_eq!(take_experimental("pane_share"), None, "corrupt reads None");
+        assert_eq!(take_experimental("other_machines"), Some(true));
+        assert_eq!(take_experimental("other_machines"), None, "taken once");
     }
 
     // The machine band filter: absent reads all bands, a host round-trips,
@@ -1271,12 +1269,18 @@ mod tests {
     fn take_legacy_org_board_returns_the_stored_value_once() {
         let _s = Scratch::new("legacy-org-board");
         assert_eq!(take_legacy_org_board(), None, "absent reads None");
-        save_experimental("org_board", true);
-        save_experimental("org_board_seen", true);
-        save_experimental("pane_share", true);
+        std::fs::write(
+            view_path(),
+            r#"{"experimental":{"org_board":true,"org_board_seen":true,"pane_share":true}}"#,
+        )
+        .unwrap();
         assert_eq!(take_legacy_org_board(), Some(true));
         assert_eq!(take_legacy_org_board(), None, "a second read finds nothing");
-        assert!(load_experimental("pane_share"), "other toggles survive");
+        assert_eq!(
+            take_experimental("pane_share"),
+            Some(true),
+            "others survive"
+        );
     }
 
     #[test]

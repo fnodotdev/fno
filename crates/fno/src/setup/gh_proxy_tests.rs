@@ -1,8 +1,9 @@
 //! Contracts for the gh proxy installer: the shim names fno-agent by
 //! absolute path and reads back as a shim, a foreign gh is backed up once,
 //! a binary that is the proxy file itself refuses, and install_for_path
-//! shadows the first-PATH gh, falling back to the state root when the dir
-//! refuses the write.
+//! shadows the first-PATH gh in place only under the caller's HOME,
+//! falling back to the state root for a system gh or a dir that refuses
+//! the write.
 
 use crate::gh_proxy::*;
 use std::os::unix::fs::PermissionsExt;
@@ -111,7 +112,11 @@ fn install_for_path_shadows_the_first_real_gh() {
     let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let _g = EnvGuard::set(&agents, &state);
-    let out = install_for_path_in(&bindir.to_string_lossy()).unwrap();
+    // The delegate dir is under the pinned HOME, so the in-place shadow is
+    // the legal landing.
+    let out =
+        install_for_path_in_with_home(&bindir.to_string_lossy(), Some(dir.path().as_os_str()))
+            .unwrap();
     assert!(out.contains("installed"), "{out}");
     assert!(is_wrapper(&real), "shadowed in place");
     assert_eq!(
@@ -133,7 +138,9 @@ fn install_for_path_falls_back_when_the_dir_refuses() {
     let mut mode = std::fs::metadata(&bindir).unwrap().permissions();
     mode.set_mode(0o555);
     std::fs::set_permissions(&bindir, mode).unwrap();
-    let out = install_for_path_in(&bindir.to_string_lossy()).unwrap();
+    let out =
+        install_for_path_in_with_home(&bindir.to_string_lossy(), Some(dir.path().as_os_str()))
+            .unwrap();
     assert!(out.contains("still resolves first"), "{out}");
     assert!(!is_wrapper(&real), "the real gh stays raw");
     let shim = state.join("install/bin/github-cli/gh");
@@ -149,8 +156,39 @@ fn install_for_path_without_gh_errs() {
     let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let _g = EnvGuard::set(&agents, &state);
-    let err = install_for_path_in(&empty.to_string_lossy()).unwrap_err();
+    let err = install_for_path_in_with_home(&empty.to_string_lossy(), Some(dir.path().as_os_str()))
+        .unwrap_err();
     assert!(err.to_string().contains("no gh on PATH"), "{err}");
+}
+
+#[test]
+fn install_for_path_never_replaces_a_system_gh() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let bindir = dir.path().join("bin");
+    std::fs::create_dir_all(&bindir).unwrap();
+    let real = fixture(&bindir, "gh", "real gh bytes");
+    let agents = fixture(dir.path(), "fno-agent", "#!/bin/sh");
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _g = EnvGuard::set(&agents, &state);
+    // The delegate dir sits outside the pinned HOME: a system gh the
+    // installer must never replace, whatever PATH puts it first.
+    let out =
+        install_for_path_in_with_home(&bindir.to_string_lossy(), Some(home.path().as_os_str()))
+            .unwrap();
+    assert!(out.contains("still resolves first"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "real gh bytes",
+        "the raw bytes survive"
+    );
+    assert!(!is_wrapper(&real), "the system gh stays raw");
+    assert!(!bindir.join("gh.pre-fno").exists(), "nothing backs it up");
+    assert!(
+        is_wrapper(&state.join("install/bin/github-cli/gh")),
+        "the state root gets the shim"
+    );
 }
 
 #[test]

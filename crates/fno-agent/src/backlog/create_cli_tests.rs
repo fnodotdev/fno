@@ -32,6 +32,22 @@ fn unreadable_config_refuses_the_mint() {
 }
 
 #[test]
+fn a_docs_type_project_reads_its_work_map_type() {
+    let _lock = crate::claims::test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("cfg.toml");
+    std::fs::write(
+        &cfg,
+        "[[work.workspaces.main.projects]]\nname = \"testdocs\"\npath = \"/tmp/testdocs\"\ntype = \"docs\"\n\n[[work.workspaces.main.projects]]\nname = \"testcode\"\npath = \"/tmp/testcode\"\ntype = \"backend\"\n",
+    )
+    .unwrap();
+    let _guard = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
+    assert_eq!(project_type("testdocs").as_deref(), Some("docs"));
+    assert_eq!(project_type("testcode").as_deref(), Some("backend"));
+    assert_eq!(project_type("no-such-project-here"), None);
+}
+
+#[test]
 fn the_receipt_carries_the_number_only_when_minted() {
     let hash_only = Born {
         id: "x-aaaa".into(),
@@ -98,6 +114,14 @@ fn a_per_create_prefix_parses_and_the_mint_gate_refuses_a_bad_word() {
         !node_ref::valid_prefix_word("Bad-Prefix"),
         "the word gate holds the id shape"
     );
+    assert!(node_ref::valid_prefix_word("abcdefg"), "7 chars pass");
+    assert!(!node_ref::valid_prefix_word("abcdefgh"), "8 chars refuse");
+    assert!(
+        node_ref::is_wellformed_node_id("abcdefgh-1a2b"),
+        "an 8-char legacy id still resolves"
+    );
+    let long = mint_node_id_prefixed(&Default::default(), "abcdefgh").unwrap_err();
+    assert!(long.contains("up to 7"), "{long}");
     let mint = mint_node_id_prefixed(&Default::default(), "Bad-Prefix").unwrap_err();
     assert!(mint.contains("invalid prefix"), "{mint}");
 }

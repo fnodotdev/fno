@@ -273,8 +273,28 @@ pub(crate) fn resolve_real_gh() -> Result<Option<String>, ProxyIdentityError> {
             resolve_lenient(&candidate).to_string_lossy().into_owned(),
         ));
     }
+    // No plain `gh` survived: the installer moves the real binary to
+    // `gh.pre-fno` beside the shim it writes, so a machine whose only gh is
+    // shadowed has the real one there.
+    let shadowed = proxy_dirs.iter().cloned().chain(
+        current
+            .split(path_sep)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from),
+    );
+    for directory in shadowed {
+        let candidate = directory.join(PRE_FNO_GH);
+        if candidate.is_file() && is_executable(&candidate) && !is_proxy_shim(&candidate) {
+            return Ok(Some(
+                resolve_lenient(&candidate).to_string_lossy().into_owned(),
+            ));
+        }
+    }
     Ok(None)
 }
+
+/// The backup name `fno::setup::gh_proxy::install_shim` gives the real gh.
+const PRE_FNO_GH: &str = "gh.pre-fno";
 
 fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]

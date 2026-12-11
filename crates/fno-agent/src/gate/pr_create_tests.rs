@@ -455,3 +455,13 @@ fn a_pr_reading_like_an_open_node_names_it_unless_fixes_or_not_fixed_does() {
     assert_eq!(ids("Fixes x-0001\n", None), vec!["x-0003"]);
     assert!(ids("Not fixed: x-0003 other outcome\n", Some("x-0001")).is_empty());
 }
+
+#[test]
+fn the_serves_section_reads_a_line_or_a_heading() {
+    let line = serves_section("Fixes x-1\n\nServes:\n- a: met").unwrap();
+    assert!(line.contains("- a: met"));
+    let heading = serves_section("Intro\n\n## Serves\n- a: met\n").unwrap();
+    assert!(heading.contains("- a: met"));
+    assert!(serves_section("## Servesome\n- a: met").is_none());
+    assert!(serves_section("no answer here").is_none());
+}

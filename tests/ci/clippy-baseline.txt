@@ -9759,6 +9759,9 @@ crates/fno-agent/src/spawn/model_price.rs	clippy::indexing_slicing	keys["session
 crates/fno-agent/src/spawn/model_price.rs	clippy::indexing_slicing	keys["session_cost_cents"].as_u64(),
 crates/fno-agent/src/spawn/model_price.rs	clippy::indexing_slicing	keys["session_cost_measured_at"],
 crates/fno-agent/src/spawn/model_price.rs	clippy::indexing_slicing	unresolved["compaction_count"],
+crates/fno-agent/src/spawn/muse_bundle.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_dir_all(&new_dir);
+crates/fno-agent/src/spawn/muse_bundle.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_dir_all(&old_dir);
+crates/fno-agent/src/spawn/muse_bundle.rs	clippy::let_underscore_must_use	let _ = std::fs::rename(&old_dir, bundle);
 crates/fno-agent/src/spawn/name_draw_tests.rs	clippy::indexing_slicing	assert!(answer["refusal"]
 crates/fno-agent/src/spawn/name_draw_tests.rs	clippy::indexing_slicing	assert!(answer["refusal"].as_str().unwrap().contains(&drawn));
 crates/fno-agent/src/spawn/name_draw_tests.rs	clippy::indexing_slicing	assert_eq!(answer["draw"]["name"], "Zelda", "{answer}");
@@ -9900,7 +9903,6 @@ crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let
 crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_dir_all(&path);
 crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(&tmp);
 crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::fs::rename(&old_dir, &dest);
-crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::fs::rename(&old_dir, bundle);
 crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::fs::write(&ptr, format!("{}\\n", stage.display()));
 crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::fs::write(new_dir.join(STAGE_STAMP), stamp.to_string());
 crates/fno-agent/src/spawn/plugin_install.rs	clippy::let_underscore_must_use	let _ = std::io::stdin().read_line(&mut answer);

@@ -225,3 +225,19 @@ fn a_mistyped_declaration_block_does_not_take_the_other_blocks_down() {
         Some(262144)
     );
 }
+
+#[test]
+fn a_server_declares_the_permission_mode_its_claude_workers_run_in() {
+    let block: toml::Table = toml::from_str(
+        "[providers.studio]\n\
+         anthropic = { base_url = \"http://10.0.0.2:6464\" }\n\
+         harness = { claude = { permission_mode = \"dontAsk\" } }\n\
+         [providers.bare]\n\
+         anthropic = { base_url = \"http://10.0.0.3:6464\" }\n\
+         harness = { claude = { permission_mode = \"  \" } }\n",
+    )
+    .expect("block parses");
+    let mode = |name| record_from_block(&block, name).and_then(|r| claude_permission_mode(&r));
+    assert_eq!(mode("studio").as_deref(), Some("dontAsk"));
+    assert_eq!(mode("bare"), None);
+}

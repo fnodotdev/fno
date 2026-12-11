@@ -325,7 +325,7 @@ pub struct StateReapFamilySummary {
     pub would_delete_entries: Vec<StateReapEntry>,
 }
 
-/// Totals are derived only from the five named families.
+/// Totals are derived only from the eight named families.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct StateReapTotals {
     pub scanned: usize,
@@ -344,6 +344,9 @@ pub struct StateFilesReapSummary {
     pub expired_claims: StateReapFamilySummary,
     pub plan_locks: StateReapFamilySummary,
     pub agent_locks: StateReapFamilySummary,
+    pub announce_cursor_locks: StateReapFamilySummary,
+    pub rules_seen_locks: StateReapFamilySummary,
+    pub eval_projects: StateReapFamilySummary,
     pub pr_status_cache: StateReapFamilySummary,
     pub claim_tmp: StateReapFamilySummary,
     pub totals: StateReapTotals,
@@ -358,6 +361,9 @@ impl Default for StateFilesReapSummary {
             expired_claims: StateReapFamilySummary::default(),
             plan_locks: StateReapFamilySummary::default(),
             agent_locks: StateReapFamilySummary::default(),
+            announce_cursor_locks: StateReapFamilySummary::default(),
+            rules_seen_locks: StateReapFamilySummary::default(),
+            eval_projects: StateReapFamilySummary::default(),
             pr_status_cache: StateReapFamilySummary::default(),
             claim_tmp: StateReapFamilySummary::default(),
             totals: StateReapTotals::default(),
@@ -386,6 +392,9 @@ pub struct GraphRead {
     /// its key set is the id set the name and transcript routes resolve
     /// against, so no second id read exists.
     pub statuses: HashMap<String, String>,
+    /// Node id -> `project`, for the project-pause rule in
+    /// [`crate::gc::paused_reason`].
+    pub projects: HashMap<String, String>,
     /// Node id -> (merge_status, additional_prs total, additional_prs still
     /// open under the three settle rules in [`crate::additional_prs`]). The
     /// confirm step reads positive PR-state evidence from it; a missing
@@ -601,6 +610,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut closed_planning: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut plan_written: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut statuses: HashMap<String, String> = HashMap::new();
+    let mut projects: HashMap<String, String> = HashMap::new();
     let mut plan_paths: HashMap<String, String> = HashMap::new();
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
@@ -621,6 +631,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
             if !plan.is_empty() {
                 plan_paths.insert(node_id.to_string(), plan.to_string());
             }
+        }
+        if let Some(project) = entry.get("project").and_then(Value::as_str) {
+            projects.insert(node_id.to_string(), project.to_string());
         }
         merged_ref_counts.insert(
             node_id.to_string(),
@@ -734,6 +747,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         closed_planning,
         plan_written,
         statuses,
+        projects,
         pr_state,
         pr_number,
         plan_paths,
@@ -741,6 +755,34 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         do_nodes,
         pr_reads: HashMap::new(),
     })
+}
+
+/// Lowercased session ids a stop request stood down inside the evidence
+/// window, with no newer activity row from the session since: every
+/// `agent_stopped` row comes from the stop RPC, a deliberate stop by a lead
+/// or a person, and a later `loop_check` means someone resumed it. An
+/// unreadable journal stops nothing.
+pub(crate) fn lead_stopped_sessions(home: &AgentsHome) -> std::collections::HashSet<String> {
+    let evidence = crate::watch_expiry::read_evidence(home, crate::watch_expiry::millis_now())
+        .unwrap_or_default();
+    let mut newest: HashMap<String, ((i64, i64), bool)> = HashMap::new();
+    for e in evidence {
+        let Some(sid) = e.session_id else {
+            continue;
+        };
+        let key = (e.ts_ms, e.seq);
+        let slot = newest
+            .entry(sid.to_ascii_lowercase())
+            .or_insert((key, false));
+        if key >= slot.0 {
+            *slot = (key, e.kind == "agent_stopped");
+        }
+    }
+    newest
+        .into_iter()
+        .filter(|(_, (_, stopped))| *stopped)
+        .map(|(sid, _)| sid)
+        .collect()
 }
 
 /// The open-PR guard's narrow read: the session-to-node join plus the
@@ -1948,6 +1990,12 @@ pub(crate) fn run_with_release(
     // One evals-history read per pass: the terminal set joins the roster once,
     // so N eval rows cost one file read, not N.
     let finished_evals = crate::eval_reap::finished_eval_workers();
+    // One read each per pass: the live rulings the pause rule reads, and the
+    // sessions a lead stopped on purpose. An unreadable store pauses nothing.
+    let rulings = crate::decision_index::default_store_live()
+        .map(|index| index.rows)
+        .unwrap_or_default();
+    let stopped = lead_stopped_sessions(home);
     for e in &registry.entries {
         if e.role_level.is_some() {
             staged.push(None);
@@ -2134,11 +2182,27 @@ pub(crate) fn run_with_release(
                 }),
             _ => false,
         };
+        let paused = match &verdict.work {
+            WorkState::Open { node, status } => crate::gc::paused_reason(
+                node,
+                status,
+                graph.projects.get(node).map(String::as_str),
+                &rulings,
+            ),
+            _ => None,
+        }
+        .or_else(|| {
+            stopped
+                .contains(&sid.to_ascii_lowercase())
+                .then(|| "stopped by its lead".to_string())
+        });
         // K3 asks the PR, not the record: once the row is quiet past the
         // grace GitHub settles whether the PR still needs its driver. Only a
         // merged or closed answer releases; an unread PR state keeps, because
-        // the recorded PR is the positive fact.
+        // the recorded PR is the positive fact. Paused work has no driver to
+        // keep, so it asks nothing.
         let (open_pr, pr_settled) = match &verdict.work {
+            _ if paused.is_some() => (None, false),
             WorkState::Open { node, .. } => {
                 let quiet_past_grace = matches!(age, Some(a) if a > grace_secs);
                 match open_pr_verdict(
@@ -2187,6 +2251,7 @@ pub(crate) fn run_with_release(
                 .cloned(),
             open_pr,
             peer_drives_pr,
+            paused: paused.clone(),
             eval_finished: crate::eval_reap::is_finished_eval_row(
                 &e.name,
                 Some(sid),
@@ -2755,9 +2820,9 @@ pub(crate) fn run_with_release(
                 released,
                 idle_hour_past,
                 via_release: release_note.is_some(),
-                // A driving peer owns the PR, so the guard yields as it does
-                // to a settled PR.
-                pr_settled_live: pr_settled || peer_drives_pr,
+                // A driving peer owns the PR, and paused work has no driver
+                // to wait on, so the guard yields as it does to a settled PR.
+                pr_settled_live: pr_settled || peer_drives_pr || paused.is_some(),
             },
         );
     }
@@ -3536,6 +3601,7 @@ fn record_state_file_action(
     age_s: u64,
     apply: bool,
     summary: &mut StateReapFamilySummary,
+    remove: &dyn Fn(&std::path::Path) -> std::io::Result<()>,
 ) {
     let entry = StateReapEntry {
         path: display_path.clone(),
@@ -3548,7 +3614,7 @@ fn record_state_file_action(
         summary.would_delete_entries.push(entry);
         return;
     }
-    match std::fs::remove_file(path) {
+    match remove(path) {
         Ok(()) => {
             summary.deleted += 1;
             summary.bytes = summary.bytes.saturating_add(bytes);
@@ -3632,7 +3698,83 @@ fn reap_mtime_family(
             keep_state_file(summary, display_path, "within retention window");
             continue;
         }
-        record_state_file_action(&path, display_path, metadata.len(), age_s, apply, summary);
+        record_state_file_action(
+            &path,
+            display_path,
+            metadata.len(),
+            age_s,
+            apply,
+            summary,
+            &|p: &std::path::Path| std::fs::remove_file(p),
+        );
+    }
+}
+
+/// The eval claude-config `projects/` roots hold one dir per trial cwd that
+/// a pinned claude eval worker wrote. An aged dir is a transcript of a run
+/// that ended; a bare file at the root is not a transcript dir, so the
+/// family never touches one. Same window as the locks (`locks_retain_days`).
+fn reap_eval_projects_family(
+    shared_root: &std::path::Path,
+    dir: &std::path::Path,
+    retain_days: u64,
+    apply: bool,
+    summary: &mut StateReapFamilySummary,
+) {
+    let Some(entries) = read_state_dir(shared_root, dir, summary) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let window_secs = retain_days.saturating_mul(86_400);
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                keep_state_file(
+                    summary,
+                    state_path(shared_root, dir),
+                    format!("read entry failed: {err}"),
+                );
+                continue;
+            }
+        };
+        let path = entry.path();
+        // Whole dirs only, and the removal is `remove_dir_all`: the entries
+        // are transcript dirs, not files the file remover should touch.
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        summary.scanned += 1;
+        let display_path = state_path(shared_root, &path);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                keep_state_file(summary, display_path, format!("metadata failed: {err}"));
+                continue;
+            }
+        };
+        let modified = match metadata.modified() {
+            Ok(modified) => modified,
+            Err(err) => {
+                keep_state_file(summary, display_path, format!("metadata failed: {err}"));
+                continue;
+            }
+        };
+        let age_s = now.duration_since(modified).unwrap_or_default().as_secs();
+        observe_age(summary, age_s);
+        if age_s <= window_secs {
+            keep_state_file(summary, display_path, "within retention window");
+            continue;
+        }
+        record_state_file_action(
+            &path,
+            display_path,
+            crate::reclaim::tree_bytes(&path),
+            age_s,
+            apply,
+            summary,
+            &|p: &std::path::Path| std::fs::remove_dir_all(p),
+        );
     }
 }
 
@@ -3703,9 +3845,15 @@ fn reap_pr_status_rows(
         // pr_status_cache_retain_days, and the lock family sweeps after this one.
         if !lock_path.exists() {
             match opened_path_matches(&row, &path) {
-                Ok(true) => {
-                    record_state_file_action(&path, name, metadata.len(), age_s, apply, summary)
-                }
+                Ok(true) => record_state_file_action(
+                    &path,
+                    name,
+                    metadata.len(),
+                    age_s,
+                    apply,
+                    summary,
+                    &|p: &std::path::Path| std::fs::remove_file(p),
+                ),
                 Ok(false) => keep_state_file(summary, name, "path replaced"),
                 Err(error) => {
                     keep_state_file(summary, name, format!("path revalidation failed: {error}"))
@@ -3731,9 +3879,15 @@ fn reap_pr_status_rows(
             continue;
         }
         match opened_path_matches(&row, &path) {
-            Ok(true) => {
-                record_state_file_action(&path, name, metadata.len(), age_s, apply, summary)
-            }
+            Ok(true) => record_state_file_action(
+                &path,
+                name,
+                metadata.len(),
+                age_s,
+                apply,
+                summary,
+                &|p: &std::path::Path| std::fs::remove_file(p),
+            ),
             Ok(false) => keep_state_file(summary, name, "path replaced"),
             Err(error) => {
                 keep_state_file(summary, name, format!("path revalidation failed: {error}"))
@@ -3743,10 +3897,27 @@ fn reap_pr_status_rows(
     }
 }
 
+/// `<x>.lock`: the per-file lock shape every pre-existing lock family
+/// holds.
+fn is_lock_extension(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        == Some("lock")
+}
+
+/// The cursor dirs add the bare `.lock` the one-per-dir writer lock uses: a
+/// hidden file carries no extension in `Path` terms, so the extension-only
+/// shape would skip it and a stale dir lock would outlive every window.
+fn is_cursor_lock_name(name: &str) -> bool {
+    name == ".lock" || is_lock_extension(name)
+}
+
 fn reap_lock_family(
     shared_root: &std::path::Path,
     dir: &std::path::Path,
     retain_days: u64,
+    accept: &dyn Fn(&str) -> bool,
     apply: bool,
     summary: &mut StateReapFamilySummary,
     before_revalidate: &dyn Fn(&std::path::Path),
@@ -3769,7 +3940,11 @@ fn reap_lock_family(
             }
         };
         let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("lock") {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if !accept(file_name) {
             continue;
         }
         summary.scanned += 1;
@@ -3830,9 +4005,15 @@ fn reap_lock_family(
         }
         before_revalidate(&path);
         match opened_path_matches(&file, &path) {
-            Ok(true) => {
-                record_state_file_action(&path, name, metadata.len(), age_s, apply, summary)
-            }
+            Ok(true) => record_state_file_action(
+                &path,
+                name,
+                metadata.len(),
+                age_s,
+                apply,
+                summary,
+                &|p: &std::path::Path| std::fs::remove_file(p),
+            ),
             Ok(false) => keep_state_file(summary, name, "path replaced"),
             Err(err) => keep_state_file(summary, name, format!("path revalidation failed: {err}")),
         }
@@ -3845,6 +4026,9 @@ fn state_reap_totals(summary: &StateFilesReapSummary) -> StateReapTotals {
         &summary.expired_claims,
         &summary.plan_locks,
         &summary.agent_locks,
+        &summary.announce_cursor_locks,
+        &summary.rules_seen_locks,
+        &summary.eval_projects,
         &summary.pr_status_cache,
         &summary.claim_tmp,
     ];
@@ -3869,6 +4053,35 @@ struct StateReapRoots {
     agents_dir: PathBuf,
     state_root: PathBuf,
     pr_status_dir: PathBuf,
+    announce_cursors_dir: PathBuf,
+    rules_seen_dir: PathBuf,
+    eval_projects_dirs: Vec<PathBuf>,
+}
+
+/// The cursor dir the announce writers resolve through the layout table:
+/// the family names the resolver's answer, never a parent join.
+fn cursor_state_dir(state_root: &std::path::Path, name: &str) -> PathBuf {
+    crate::state_layout::place_dir(state_root, name).unwrap_or_else(|| state_root.join(name))
+}
+
+/// The eval claude-config `projects/` dirs the sweep targets: the legacy
+/// `<state>/evals/claude-config/projects` while it exists, plus the layout
+/// table's `evals` row. The pin's own resolver (the legacy-first ladder in
+/// `evals_claude_config_dir`) answers one of these, so a residue root is
+/// swept even after its run's reads move to the layout answer.
+fn eval_projects_dirs(state_root: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let legacy = state_root
+        .join("evals")
+        .join("claude-config")
+        .join("projects");
+    if legacy.is_dir() {
+        dirs.push(legacy);
+    }
+    if let Some(evals) = crate::state_layout::place_dir(state_root, "evals") {
+        dirs.push(evals.join("claude-config").join("projects"));
+    }
+    dirs
 }
 
 fn reap_state_files_with_roots(
@@ -3911,6 +4124,7 @@ fn reap_state_files_with_roots(
             .unwrap_or(roots.locks_dir.as_path()),
         &roots.locks_dir,
         config.locks_retain_days,
+        &is_lock_extension,
         apply,
         &mut summary.plan_locks,
         &|_| {},
@@ -3919,10 +4133,44 @@ fn reap_state_files_with_roots(
         &roots.agents_root,
         &roots.agents_dir.join("locks"),
         config.locks_retain_days,
+        &is_lock_extension,
         apply,
         &mut summary.agent_locks,
         &|_| {},
     );
+    // The cursor dirs hold the one dir lock each writer takes, plus every
+    // per-file `<session>.json.lock` older builds minted and nothing
+    // removed. Same retention as the machine locks; the try_lock guard is
+    // what keeps a live writer's held dir lock.
+    reap_lock_family(
+        &roots.state_root,
+        &roots.announce_cursors_dir,
+        config.locks_retain_days,
+        &is_cursor_lock_name,
+        apply,
+        &mut summary.announce_cursor_locks,
+        &|_| {},
+    );
+    reap_lock_family(
+        &roots.state_root,
+        &roots.rules_seen_dir,
+        config.locks_retain_days,
+        &is_cursor_lock_name,
+        apply,
+        &mut summary.rules_seen_locks,
+        &|_| {},
+    );
+    // Eval claude-config projects: one family over the legacy dir while it
+    // exists plus the layout answer, whole dirs past locks_retain_days.
+    for dir in &roots.eval_projects_dirs {
+        reap_eval_projects_family(
+            &roots.state_root,
+            dir,
+            config.locks_retain_days,
+            apply,
+            &mut summary.eval_projects,
+        );
+    }
     reap_pr_status_rows(
         &roots.state_root,
         &roots.pr_status_dir,
@@ -3943,6 +4191,7 @@ fn reap_state_files_with_roots(
         &roots.state_root,
         &roots.pr_status_dir,
         config.locks_retain_days,
+        &is_lock_extension,
         apply,
         &mut summary.pr_status_cache,
         &|_| {},
@@ -3972,6 +4221,9 @@ pub fn reap_state_files(
             agents_dir: root.join("agents"),
             state_root: root.to_path_buf(),
             pr_status_dir: crate::state_layout::home_of(root, "cache/pr-status"),
+            announce_cursors_dir: cursor_state_dir(root, "announce-cursors"),
+            rules_seen_dir: cursor_state_dir(root, "rules-seen"),
+            eval_projects_dirs: eval_projects_dirs(root),
         },
         config,
         apply,
@@ -4008,6 +4260,9 @@ pub fn reap_state_files_for_cwd(
             locks_dir,
             agents_root: home.root().parent().unwrap_or(home.root()).to_path_buf(),
             agents_dir: home.root().to_path_buf(),
+            announce_cursors_dir: cursor_state_dir(&state_root, "announce-cursors"),
+            rules_seen_dir: cursor_state_dir(&state_root, "rules-seen"),
+            eval_projects_dirs: eval_projects_dirs(&state_root),
             state_root,
             pr_status_dir,
         },
@@ -4029,6 +4284,9 @@ pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
             &summary.expired_claims,
             &summary.plan_locks,
             &summary.agent_locks,
+            &summary.announce_cursor_locks,
+            &summary.rules_seen_locks,
+            &summary.eval_projects,
             &summary.pr_status_cache,
         ]
         .iter()

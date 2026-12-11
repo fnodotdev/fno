@@ -585,6 +585,113 @@ fn line_of(v: &Value, head: &str) -> String {
     }
 }
 
+/// One main commit that may already hold a node's fix.
+pub(crate) struct MainMatch {
+    pub sha: String,
+    pub subject: String,
+    pub score: f64,
+}
+
+/// Commits on origin/main since the node was filed whose subject reads like
+/// the node's own work, best first. A commit that names the node id outranks
+/// every text match. The text match is the share of the subject's terms that
+/// also sit in the node's title or details, with at least three shared. The
+/// read is advisory: it names where to look first, never a verdict.
+pub(crate) fn main_matches(repo: &Path, row: &Value, k: usize) -> Vec<MainMatch> {
+    let Some(since) = super::workflows::text_at(row, "created_at").and_then(parse_ts) else {
+        return Vec::new();
+    };
+    let node_id = RowFacts::id_of(row).unwrap_or_default().to_string();
+    let mut node_text = String::new();
+    for field in ["title", "details"] {
+        if let Some(v) = row.get(field).and_then(Value::as_str) {
+            node_text.push(' ');
+            node_text.push_str(v);
+        }
+    }
+    let node_terms = super::relatedness::text_tokens(&node_text);
+    if node_terms.is_empty() {
+        return Vec::new();
+    }
+    let since_arg = format!("--since={since}");
+    let Some(log) = git_out(
+        repo,
+        &[
+            "log",
+            "origin/main",
+            "--first-parent",
+            "--max-count=3000",
+            &since_arg,
+            "--format=%h%x1f%s%x1f%b%x1e",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    let mut scored: Vec<(f64, usize, String, String)> = Vec::new();
+    for (order, record) in log.split('\x1e').enumerate() {
+        let mut parts = record.trim().splitn(3, '\x1f');
+        let (Some(sha), Some(subject)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let body = parts.next().unwrap_or("");
+        let named = !node_id.is_empty() && (subject.contains(&node_id) || body.contains(&node_id));
+        let subject_terms = super::relatedness::text_tokens(subject);
+        let shared = subject_terms.intersection(&node_terms).count();
+        let coverage = if subject_terms.is_empty() {
+            0.0
+        } else {
+            shared as f64 / subject_terms.len() as f64
+        };
+        let score = if named {
+            1.0
+        } else if shared >= 3 && coverage >= 0.5 {
+            coverage
+        } else {
+            continue;
+        };
+        scored.push((score, order, sha.to_string(), subject.to_string()));
+    }
+    // Best score first; the log is newest first, so a tie keeps the newer.
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
+    scored
+        .into_iter()
+        .take(k)
+        .map(|(score, _, sha, subject)| MainMatch {
+            sha,
+            subject,
+            score: (score * 100.0).round() / 100.0,
+        })
+        .collect()
+}
+
+/// `fno backlog freshness <node> --matches`: print the top three main commits
+/// that may already fix the node, one `main-match:` line each. Silent when
+/// none match. Advisory, exit 0.
+fn run_matches(graph: &Path, repo: &Path, token: &str) -> i32 {
+    let entries = crate::graph_store::read_rows_where(
+        graph,
+        &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(vec![token.to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    let Some(row) = crate::graph_get::find_entry(&entries, token) else {
+        return 0;
+    };
+    for m in main_matches(repo, row, 3) {
+        println!("main-match: {} {} ({})", m.sha, m.subject, m.score);
+    }
+    0
+}
+
 /// Print, emit, exit. Advisory: every reading exits 0; 2 is usage only.
 pub fn run_report(
     graph: &Path,
@@ -621,7 +728,7 @@ pub fn run_report(
     }
 }
 
-const USAGE: &str = "usage: fno backlog freshness --ids <comma-separated-node-ids> [--graph <path>]\n       fno backlog freshness <node> [--plan <path>] [--json] [--graph <path>]";
+const USAGE: &str = "usage: fno backlog freshness --ids <comma-separated-node-ids> [--graph <path>]\n       fno backlog freshness <node> [--plan <path>] [--json] [--graph <path>]\n       fno backlog freshness <node> --matches [--graph <path>]";
 
 /// Dispatch body for the `fno backlog freshness` native aux command.
 pub fn run(tail: &[String]) -> i32 {
@@ -630,11 +737,13 @@ pub fn run(tail: &[String]) -> i32 {
     let mut plan: Option<String> = None;
     let mut graph: Option<String> = None;
     let mut json_out = false;
+    let mut matches_only = false;
     let mut it = tail.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned();
         match arg.as_str() {
             "--json" | "-J" => json_out = true,
+            "--matches" => matches_only = true,
             "--ids" => match value() {
                 Some(v) => ids = Some(split_ids(&v)),
                 None => {
@@ -694,6 +803,9 @@ pub fn run(tail: &[String]) -> i32 {
         None => crate::graph_get::default_graph_path(),
     };
     let repo = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if matches_only {
+        return run_matches(&graph_path, &repo, node);
+    }
     let events: std::path::PathBuf = match std::env::var_os("FNO_EVENTS_PATH") {
         Some(p) => std::path::PathBuf::from(p),
         None => crate::paths::events_path(&repo),

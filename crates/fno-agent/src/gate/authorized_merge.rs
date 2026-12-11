@@ -2682,9 +2682,10 @@ refusing to assume no review is running"
 
     fn take_slot(&self, cwd: &Path, base_ref: &str, pr: u64) -> Result<(), String> {
         let _step = step_timer::step("take_slot");
-        // `merge-slot:` is repo-local, so rootless claim operations share the
-        // current repo space with every worktree.
-        let key = slot_key(base_ref);
+        // The slot is repo-local, so the rootless key names this repo's
+        // space and every worktree of the repo mints the same one.
+        let key = slot_key(cwd, base_ref);
+        let legacy_key = legacy_slot_key(base_ref);
         let holder = slot_holder_key(pr);
         let (state, record) = claims::status(&key, None);
         let primary_holder = slot_holder_from_record(&key, state, record)?;
@@ -2694,7 +2695,7 @@ refusing to assume no review is running"
                 primary_holder.unwrap()
             ));
         }
-        let legacy_holder = legacy_slot_holder(cwd, &key)?;
+        let legacy_holder = legacy_slot_holder(cwd, &legacy_key)?;
         if legacy_holder.is_some_and(|existing| existing != pr) {
             return Err(format!(
                 "merge slot already held by pr:{}",
@@ -2713,21 +2714,23 @@ refusing to assume no review is running"
         };
         match crate::claims::acquire(&key, &holder, opts) {
             crate::claims::AcquireOutcome::Acquired(_) if primary_holder.is_some() => Ok(()),
-            crate::claims::AcquireOutcome::Acquired(_) => match legacy_slot_holder(cwd, &key) {
-                Ok(None) => Ok(()),
-                Ok(Some(existing)) => {
-                    let _ = crate::claims::release(&key, &holder, None, None);
-                    if existing == pr {
-                        Ok(())
-                    } else {
-                        Err(format!("merge slot already held by pr:{existing}"))
+            crate::claims::AcquireOutcome::Acquired(_) => {
+                match legacy_slot_holder(cwd, &legacy_key) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(existing)) => {
+                        let _ = crate::claims::release(&key, &holder, None, None);
+                        if existing == pr {
+                            Ok(())
+                        } else {
+                            Err(format!("merge slot already held by pr:{existing}"))
+                        }
+                    }
+                    Err(error) => {
+                        let _ = crate::claims::release(&key, &holder, None, None);
+                        Err(error)
                     }
                 }
-                Err(error) => {
-                    let _ = crate::claims::release(&key, &holder, None, None);
-                    Err(error)
-                }
-            },
+            }
             crate::claims::AcquireOutcome::HeldByOther { holder, .. } => {
                 Err(format!("merge slot already held by {holder}"))
             }
@@ -2737,10 +2740,11 @@ refusing to assume no review is running"
 
     fn release_slot(&self, cwd: &Path, base_ref: &str, pr: u64) {
         let _step = step_timer::step("release_slot");
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let _ = crate::claims::release(&key, &holder, None, None);
         if let Some(root) = canonical_repo_root(cwd) {
+            let key = legacy_slot_key(base_ref);
             let _ = crate::claims::release(&key, &holder, Some(&root), None);
         }
     }
@@ -2761,7 +2765,7 @@ refusing to assume no review is running"
                 r.holder == holder && r.metadata.get("retested") == Some(&json!(true))
             })
         }
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let (_, record) = crate::claims::status(&key, None);
         if retested(record, &holder) {
@@ -2769,7 +2773,7 @@ refusing to assume no review is running"
         }
         match canonical_repo_root(cwd) {
             Some(root) => {
-                let (_, legacy) = crate::claims::status(&key, Some(&root));
+                let (_, legacy) = crate::claims::status(&legacy_slot_key(base_ref), Some(&root));
                 retested(legacy, &holder)
             }
             None => false,
@@ -2778,7 +2782,7 @@ refusing to assume no review is running"
 
     fn mark_slot_retested(&self, cwd: &Path, base_ref: &str, pr: u64) {
         let _step = step_timer::step("mark_slot_retested");
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let mut metadata = serde_json::Map::new();
         metadata.insert("retested".to_string(), json!(true));
@@ -2786,6 +2790,7 @@ refusing to assume no review is running"
         // and costs one open, so covering the legacy window is unconditional.
         let _ = crate::claims::mark_metadata(&key, &holder, &metadata, None);
         if let Some(root) = canonical_repo_root(cwd) {
+            let key = legacy_slot_key(base_ref);
             let _ = crate::claims::mark_metadata(&key, &holder, &metadata, Some(&root));
         }
     }
@@ -3140,10 +3145,24 @@ fn retest_on_current_base<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) ->
     }
 }
 
-/// The merge-slot claim key for a base branch. It is repo-local, so rootless
-/// claim operations resolve the shared space directory for every worktree.
-fn slot_key(base_ref: &str) -> String {
-    format!("merge-slot:{base_ref}")
+pub(crate) const MERGE_SLOT_PREFIX: &str = "merge-slot:";
+
+/// The merge-slot claim key for a base branch. It is repo-local: every repo
+/// has a `main`, and claims share one store, so the key carries the repo's
+/// space slug and every worktree of one repo mints the same key.
+pub(crate) fn slot_key(cwd: &Path, base_ref: &str) -> String {
+    crate::claims_root::scoped_key_in(MERGE_SLOT_PREFIX, base_ref, cwd)
+}
+
+/// The prefix of every merge-slot key in the repo `cwd` belongs to.
+pub(crate) fn slot_prefix(cwd: &Path) -> String {
+    slot_key(cwd, "")
+}
+
+/// The key a slot held in the repo-root store (the migration window) carries:
+/// that store is per repo already, so it never took the slug.
+fn legacy_slot_key(base_ref: &str) -> String {
+    format!("{MERGE_SLOT_PREFIX}{base_ref}")
 }
 
 fn slot_holder_key(pr: u64) -> String {
@@ -3161,11 +3180,11 @@ pub(crate) fn parse_slot_holder(holder: &str) -> Option<u64> {
 /// read uses the repo-space lockfile; a pre-move lockfile at the canonical root
 /// remains a migration fallback until its lease ends.
 fn slot_holder_read(cwd: &Path, base_ref: &str) -> Result<Option<u64>, String> {
-    let key = slot_key(base_ref);
+    let key = slot_key(cwd, base_ref);
     let (state, record) = claims::status(&key, None);
     match slot_holder_from_record(&key, state, record)? {
         Some(holder) => Ok(Some(holder)),
-        None => legacy_slot_holder(cwd, &key),
+        None => legacy_slot_holder(cwd, &legacy_slot_key(base_ref)),
     }
 }
 

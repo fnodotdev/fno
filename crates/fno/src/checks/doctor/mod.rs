@@ -12,6 +12,7 @@
 
 mod bind_canary;
 mod bundle;
+mod checkout_move;
 mod human;
 mod report;
 
@@ -136,9 +137,12 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         // (shrink law d-fe66560a: no new fno-agent client action).
         Some("footprint") => {
             let spawn_rate = args.iter().any(|a| a.to_str() == Some("--spawn-rate"));
+            let disk_writes = args.iter().any(|a| a.to_str() == Some("--disk-writes"));
             let mut argv = vec![
                 OsString::from("census"),
-                OsString::from(if spawn_rate {
+                OsString::from(if disk_writes {
+                    "--disk-writes"
+                } else if spawn_rate {
                     "--spawn-rate"
                 } else {
                     "--footprint"
@@ -148,8 +152,19 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
             while i < args.len() {
                 match args[i].to_str() {
                     Some("--json") | Some("-J") => argv.push(args[i].clone()),
-                    Some("--cause-only") if !spawn_rate => argv.push(OsString::from("--cause")),
+                    Some("--cause-only") if !spawn_rate && !disk_writes => {
+                        argv.push(OsString::from("--cause"))
+                    }
                     Some("--spawn-rate") => {}
+                    Some("--disk-writes") => {}
+                    Some("--vault") if disk_writes => {
+                        let Some(v) = args.get(i + 1) else {
+                            return None;
+                        };
+                        argv.push(OsString::from("--vault"));
+                        argv.push(v.clone());
+                        i += 1;
+                    }
                     Some("--secs") => {
                         let Some(v) = args.get(i + 1) else {
                             return None;
@@ -225,6 +240,9 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         }
         // `migrate ids [--check|--dry-run|--apply|--rollback <dir>] [--json]`:
         // the q-/d- hex keys to their numbers, riding `census --ids`.
+        Some("migrate") if args.get(2).and_then(|a| a.to_str()) == Some("checkout") => {
+            Some(Claim::Home(args.get(1..).unwrap_or_default().to_vec()))
+        }
         Some("migrate") => {
             if args.get(2).and_then(|a| a.to_str()) != Some("ids") {
                 return None;
@@ -543,6 +561,7 @@ pub fn run(tail: &[OsString]) -> i32 {
     match words.first().map(String::as_str) {
         Some("bundle") => run_bundle(&words[1..]),
         Some("plugin-file") => run_plugin_file(&words[1..]),
+        Some("migrate") => checkout_move::run(words.get(2..).unwrap_or_default()),
         _ => run_home(&words),
     }
 }

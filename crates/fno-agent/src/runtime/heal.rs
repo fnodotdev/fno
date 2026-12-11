@@ -1559,11 +1559,8 @@ fn merge_slot_holder_pr(
     if base_ref.is_empty() {
         return None;
     }
-    let root = match claims_root {
-        Some(r) => Some(r.to_path_buf()),
-        None => crate::paths::canonical_repo_root(cwd),
-    };
-    let (state, rec) = crate::claims::status(&format!("merge-slot:{base_ref}"), root.as_deref());
+    let key = crate::authorized_merge::slot_key(cwd, base_ref);
+    let (state, rec) = crate::claims::status(&key, claims_root);
     if !matches!(
         state,
         crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect

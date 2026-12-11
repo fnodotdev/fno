@@ -1078,6 +1078,18 @@ pub fn territory_max_live(cwd: &Path) -> u32 {
     }
 }
 
+/// Resolve `agents.territory_caps.<scope>`: a per-territory cap override that
+/// sits beside the `agents.max_live_per_territory` default. `Some(v)` when the
+/// scope is in the map with a value >= 1; `None` when the map is absent, the
+/// scope is not in it, or the value coerces below 1, so the caller falls back
+/// to the default. A `0` or negative entry never walls a territory off.
+pub fn territory_cap_override(cwd: &Path, scope: &str) -> Option<u32> {
+    config_lookup(cwd, &["agents", "territory_caps", scope])
+        .and_then(|v| v.as_integer())
+        .and_then(|i| u32::try_from(i).ok())
+        .filter(|v| *v >= 1)
+}
+
 /// Blueprint thread cap defaults (operator law): no more than five
 /// blueprint threads at once, one per territory - one for each lead. The
 /// spawn gate refuses past either; the remedy is a native subagent.

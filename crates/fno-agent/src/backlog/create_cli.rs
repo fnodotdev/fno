@@ -346,6 +346,65 @@ pub(crate) fn work_pairs(doc: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// The work-map `type` of a project, over the same config candidates
+/// `detect_project` walks. None when the project is unmapped or carries no
+/// type. A `docs`-type project is a markdown checkout: it cannot build code.
+/// The work map is parsed at the boundary into typed structs (R1), so no
+/// string-key read walks past the parse.
+pub(crate) fn project_type(project: &str) -> Option<String> {
+    if project.is_empty() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: Option<String>,
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Work {
+        #[serde(default)]
+        workspaces: std::collections::BTreeMap<String, Workspace>,
+        #[serde(default)]
+        projects: std::collections::BTreeMap<String, Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        work: Option<Work>,
+    }
+    for doc in super::settings::config_candidates() {
+        let Ok(parsed) = serde_json::from_value::<Doc>(doc) else {
+            continue;
+        };
+        let Some(work) = parsed.work else {
+            continue;
+        };
+        // Multi-workspace shape first, then the flat shape, in declaration
+        // order: the first row or entry naming the project wins.
+        for ws in work.workspaces.values() {
+            for row in &ws.projects {
+                if row.name.as_deref() == Some(project) {
+                    return row.ty.clone();
+                }
+            }
+        }
+        if let Some(entry) = work.projects.get(project) {
+            return entry.ty.clone();
+        }
+    }
+    None
+}
+
 pub(crate) fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(home) = std::env::var_os("HOME") {
@@ -742,7 +801,7 @@ pub(crate) fn mint_node_id_prefixed(
 ) -> Result<String, String> {
     if !node_ref::valid_prefix_word(prefix) {
         return Err(format!(
-            "invalid prefix {prefix:?}: a lowercase word of up to 8 letters or digits"
+            "invalid prefix {prefix:?}: a lowercase word of up to 7 letters or digits"
         ));
     }
     let width = super::settings::node_id_hex_width();
@@ -1337,7 +1396,7 @@ fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal>
         if !node_ref::valid_prefix_word(word) {
             return Err(refused(
                 format!(
-                    "Error: invalid --prefix '{word}': use a lowercase word of up to 8 letters or digits"
+                    "Error: invalid --prefix '{word}': use a lowercase word of up to 7 letters or digits"
                 ),
                 2,
             ));
@@ -1506,6 +1565,25 @@ pub(crate) fn create_node(
                 Some(cwd),
             )
         };
+
+    // A docs-type project is a markdown checkout: it cannot build code. When
+    // the door auto-detects one (no --project, no --cwd), a code bug filed
+    // from a docs session would land under the docs project and surface to
+    // its lead's pick, which cannot build the code. Mint unscoped and ask
+    // which project owns the node instead, mirroring the --audience ask hold.
+    let docs_auto_project = if args.project.is_none() && args.cwd.is_none() {
+        resolved_project
+            .as_deref()
+            .filter(|p| project_type(p).as_deref() == Some("docs"))
+            .map(String::from)
+    } else {
+        None
+    };
+    let resolved_project = if docs_auto_project.is_some() {
+        None
+    } else {
+        resolved_project
+    };
 
     // One snapshot read feeds the fail-closed assertions, the mint, and the
     // mutation: an unresolvable assertion must leave the graph untouched. The
@@ -1886,6 +1964,62 @@ pub(crate) fn create_node(
             }
         }
     }
+    // A docs-type auto-detection mints the node unscoped and asks which
+    // project owns it, mirroring the --audience ask hold. The unscoped node
+    // is invisible to a project pick until the answer names a project.
+    if let Some(docs_project) = &docs_auto_project {
+        let ask_file = crate::outstanding_cmds::question_file_text(
+            crate::outstanding_cmds::QuestionFile {
+                question: "Which project does this node belong to?",
+                options: &[
+                    (docs_project.as_str(), "the node is about the docs site in this checkout"),
+                    ("fno", "the node is a bug or feature in the fno code"),
+                ],
+                blocked_because: "the node mints unscoped and no project lead picks it until the owner is named",
+                rationale: "a docs-type checkout cannot build code; a code bug filed from a docs session must not land under the docs project",
+                downside: "the question waits on the operator and the node stays unscoped meanwhile",
+                recommend: 1,
+                recommend_why: "fno when the node is a bug in the fno code; the docs project when it is about the docs site",
+                not_thought_through: "which other configured projects exist; the answer names one",
+                tried: "the create door cannot tell a docs-site idea from a code bug at filing time",
+                evidence: "the auto-detected project is a docs-type checkout and the node was filed from it",
+                reversible: "yes",
+                meanwhile: "the node stays unscoped; everything but project routing keeps moving",
+            },
+        );
+        match crate::outstanding_cmds::file_ask(
+            crate::outstanding_cmds::AskFiling {
+                text: ask_file,
+                template: false,
+                ask: Some(format!("fno backlog update {minted} project=<name>")),
+                options: Vec::new(),
+                blocks: vec![minted.clone()],
+                node: Some(minted.clone()),
+                subject: Some(format!("project ask for {minted}")),
+                // The ask itself serves this project's own operation.
+                audience: Some("internal".to_string()),
+                why: args.why.clone(),
+                job: Vec::new(),
+                images: Vec::new(),
+            },
+            &cwd_root,
+        ) {
+            (0, Some(qid)) => {
+                super::receipt::emit_line_to(
+                    std::io::stderr(),
+                    &format!(
+                        "project: docs-type auto-detection '{docs_project}'; ask filed {qid}; the node mints unscoped until the owner is named"
+                    ),
+                );
+            }
+            (code, _) => {
+                super::receipt::emit_line_to(
+                    std::io::stderr(),
+                    &format!("project: ask filing exited {code}; the node still mints unscoped"),
+                );
+            }
+        }
+    }
     // Name a captured origin on stderr. Silent when no signal existed at
     // all, never silent when one was found and rejected.
     if let Some(dropped) = &dropped {
@@ -2232,6 +2366,9 @@ pub struct IdeaArgs {
     pub add: AddArgs,
     pub wave_of: Option<String>,
     pub separate: bool,
+    /// `--peer <id>`: file anyway and join the new node to an existing one
+    /// filed for the same outcome (the symmetric `related` edge).
+    pub peer: Vec<String>,
     pub json_out: bool,
     pub details_file: Option<String>,
 }
@@ -2262,6 +2399,16 @@ pub fn parse_idea(tail: &[String]) -> ParsedIdea {
             "--separate" => {
                 idea.separate = true;
                 i += 1;
+            }
+            "--peer" => {
+                let Some(v) = tail.get(i + 1) else {
+                    return ParsedIdea::Refusal {
+                        message: "Error: Option '--peer' requires an argument".into(),
+                        exit: 2,
+                    };
+                };
+                idea.peer.extend(parse_blocker_list(Some(v.as_str())));
+                i += 2;
             }
             "--json" | "-J" => {
                 idea.json_out = true;
@@ -2949,6 +3096,81 @@ fn emit_prior_work(idea: &IdeaArgs) {
     }
 }
 
+/// The fields the duplicate refusal prints for one match.
+#[derive(serde::Deserialize, Default)]
+struct DupRow {
+    status: Option<String>,
+    title: Option<String>,
+    completed_at: Option<String>,
+}
+
+/// The pre-mint duplicate check. A filing that scores at the refusal floor
+/// against a live node, or one done in the last 30 days, mints nothing: the
+/// refusal names the match and the two doors out. `--peer <id>` files the
+/// node and joins it to the existing one; `--separate` files it alone.
+fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Refusal> {
+    let graph = super::settings::graph_path();
+    let Ok(entries) = crate::graph_store::read_rows(&graph) else {
+        // Filing stays primary: an unreadable graph is create_node's error.
+        return Ok(());
+    };
+    if !idea.peer.is_empty() {
+        for token in &idea.peer {
+            let id = node_ref::resolve_asserted_id(token, &entries, "--peer", None)
+                .map_err(|(message, exit)| refused(message, exit))?;
+            mint.related.push(id);
+        }
+        return Ok(());
+    }
+    if idea.separate {
+        return Ok(());
+    }
+    let entry = json!({
+        "title": mint.title,
+        "details": mint.details.clone().or_else(|| mint.description.clone()),
+        "domain": mint.domain,
+    });
+    let now_s = chrono::Utc::now().timestamp();
+    let found = relatedness::duplicate_candidates(&entry, &entries, 3, now_s);
+    let Some(top) = found.first().map(|f| f.0.clone()) else {
+        return Ok(());
+    };
+    let mut lines = vec![format!(
+        "Error: filing refused, no id minted. {} existing node(s) read as the same outcome:",
+        found.len()
+    )];
+    for (cid, score, _reason) in &found {
+        let cand: DupRow = entries
+            .iter()
+            .find(|e| super::workflows::text_at(e, "id") == Some(cid.as_str()))
+            .and_then(|e| serde_json::from_value(e.clone()).ok())
+            .unwrap_or_default();
+        let status = if cand.completed_at.is_some() {
+            "done"
+        } else {
+            cand.status.as_deref().unwrap_or("?")
+        };
+        let title: String = cand
+            .title
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(60)
+            .collect();
+        lines.push(format!("  {cid}  {status:<10}{score:.2}  \"{title}\""));
+    }
+    lines.push(format!(
+        "Same outcome, file it joined: fno backlog idea {} --peer {top}",
+        shlex_quote(&mint.title)
+    ));
+    lines.push(format!(
+        "Different outcome: fno backlog idea {} --separate",
+        shlex_quote(&mint.title)
+    ));
+    Err(refused(lines.join("\n"), 2))
+}
+
 /// `fno backlog idea` — the plan-less capture command with the pre-mint fold
 /// gate and wave filing. Share add's create path once the gate passes.
 pub fn run_idea(tail: &[String]) -> i32 {
@@ -3032,6 +3254,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
         push_flag(add.size.is_some(), "--size");
         push_flag(add.batch.is_some(), "--batch");
         push_flag(!add.related.is_empty(), "--related");
+        push_flag(!idea.peer.is_empty(), "--peer");
         push_flag(add.type_ != "feature", "--type");
         push_flag(add.priority != "p2", "--priority");
         if !topology_flags.is_empty() {
@@ -3159,6 +3382,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
 
     let mut mint = add.clone();
     mint.details = details;
+    refuse_duplicate_filing(idea, &mut mint)?;
     let born = create_node(&mint, &|_| None)?;
     println!(
         "{}",

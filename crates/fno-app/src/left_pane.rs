@@ -13,6 +13,7 @@ use gpui::{
 use super::app_state::GroupBy;
 use super::link::Layout;
 use super::palette::Palette;
+use super::pr_sheet;
 use super::ui;
 use super::window::{Action, MainView, Root};
 use fno::app_api::client::agent_group::{click_command, RowClick};
@@ -21,7 +22,7 @@ use fno::app_api::client::card_line::{binding_suffix, card_facts, CardFacts};
 use fno::app_api::client::header_band::section_rollup;
 use fno::app_api::lattice::{lattice_glyph, status_long, LatticeState};
 use fno::app_api::web_hq::Board;
-use fno::proto::{AgentRow, Command, PaneMeta, SquadMeta};
+use fno::proto::{AgentRow, Command, PaneMeta, PrStatusFact, SquadMeta};
 
 pub const WIDTH: f32 = 320.0;
 
@@ -99,6 +100,15 @@ pub enum Row {
         detail: String,
         /// The node and PR an agent works on.
         identity: Option<String>,
+        /// The agent's PR status fact (the serve's sweep projection);
+        /// `None` on non-agent rows. The identity cell renders its verdict
+        /// and review tokens.
+        pr_fact: Option<PrStatusFact>,
+        /// The row's own PR number and URL, so the sheet opens with the
+        /// row's data and never a name lookup's (two live rows can share a
+        /// name).
+        pr: Option<u64>,
+        pr_url: Option<String>,
         /// The mux card's served facts; `None` for anything but an agent.
         card: Option<CardFacts>,
         /// An agent's lattice state; `None` for shells, machines, questions.
@@ -137,6 +147,90 @@ pub(super) fn agent_identity(a: &AgentRow) -> Option<String> {
     out.push_str(&binding_suffix(a));
     Some(out)
 }
+
+/// The PR status tokens the identity cell wears before the `#N · node`
+/// text, in the app's shape-carries-state + palette-reinforces idiom: the
+/// checks verdict first (`✓`, `✗N` with the fail count, `…N` with the
+/// pending count), the review mark after (`r✓` reviewed, `r✗` any other
+/// named state). An unknown or missing verdict carries no token, and an
+/// unknown review word is a state the row treats as not-good (`r✗`), never
+/// as reviewed.
+fn pr_status_marks(fact: &PrStatusFact, p: &Palette) -> Vec<(String, u32)> {
+    let mut marks = Vec::new();
+    match fact.verdict.as_str() {
+        "green" => marks.push(("✓".to_string(), p.ok)),
+        "red" => marks.push((
+            if fact.fail > 0 {
+                format!("✗{}", fact.fail)
+            } else {
+                "✗".to_string()
+            },
+            p.warn,
+        )),
+        "pending" => marks.push((
+            if fact.pending > 0 {
+                format!("…{}", fact.pending)
+            } else {
+                "…".to_string()
+            },
+            p.faint,
+        )),
+        _ => {}
+    }
+    match fact.review_state.as_deref() {
+        Some("reviewed") => marks.push(("r✓".to_string(), p.ok)),
+        Some("") | None => {}
+        Some(_) => marks.push(("r✗".to_string(), p.warn)),
+    }
+    marks
+}
+
+/// The identity cell when a PR fact exists: the tokens, one space each,
+/// then the `#N · node` text cut to what the column leaves. Width math
+/// mirrors `ui::cell` (fixed `chars` budget, overflow hidden), so the
+/// column never grows for the tokens.
+fn pr_identity_cell(
+    fact: &PrStatusFact,
+    identity: Option<&str>,
+    chars: usize,
+    p: &Palette,
+    _adv: Pixels,
+) -> Div {
+    let marks = pr_status_marks(fact, p);
+    // One space after each token, so `✗2 r✓ #24` reads as three words
+    // instead of one crammed run; the spaces are part of `marks_w`, so the
+    // text cut stays inside the column and the number survives it.
+    let marks_w: usize = marks.iter().map(|(t, _)| t.chars().count() + 1).sum();
+    let mut inner = div().flex().flex_row();
+    for (token, color) in marks {
+        inner = inner.child(
+            ui::role(div(), ui::Role::Fact, p)
+                .text_color(rgb(color))
+                .child(format!("{token} ")),
+        );
+    }
+    let rest_w = chars.saturating_sub(marks_w);
+    inner.child(ui::text(
+        identity_fit(identity.unwrap_or_default(), rest_w),
+        ui::Role::Fact,
+        p,
+    ))
+}
+
+/// The `#N · node` text in `w` chars: whole when it fits, else the `#N`
+/// head alone, so a narrow column never ends on a dangling `·…`.
+fn identity_fit(identity: &str, w: usize) -> String {
+    if identity.chars().count() <= w {
+        return identity.to_string();
+    }
+    match identity.split_once(" · ") {
+        Some((head, _)) if head.chars().count() <= w => head.to_string(),
+        _ => ui::cut(identity, w),
+    }
+}
+
+/// The identity slot's index in [`slots`]: the last column.
+const IDENTITY_SLOT: usize = 5;
 
 /// One agent row's click action: the sideline click command as an app
 /// Action. The go-to palette sends the same thing, so a click and a goto
@@ -208,6 +302,9 @@ fn shell_item(p: &PaneMeta) -> Row {
         label: p.label.clone(),
         detail: cwd,
         identity: None,
+        pr_fact: None,
+        pr: None,
+        pr_url: None,
         card: None,
         state: None,
         question: false,
@@ -233,6 +330,14 @@ fn agent_item(
         label,
         detail: agent_status_word(a),
         identity: agent_identity(a),
+        pr_fact: a.pr_status.clone(),
+        pr: a.pr,
+        pr_url: a
+            .bindings
+            .iter()
+            .rev()
+            .find(|b| b.pr.is_some())
+            .and_then(|b| b.pr_url.clone()),
         card: Some(card_facts(a, now_secs)),
         state: Some(state),
         question: false,
@@ -411,6 +516,9 @@ fn push_questions(out: &mut Vec<Row>, board: &Board) {
         label: qlabel,
         detail: qdetail,
         identity: None,
+        pr_fact: None,
+        pr: None,
+        pr_url: None,
         card: None,
         state: None,
         question: false,
@@ -440,18 +548,24 @@ fn push_machines(out: &mut Vec<Row>, board: &Board) {
         .unwrap_or_default()
     {
         let seats: usize = m.leads.iter().map(|l| l.seats.len()).sum();
-        let fresh = if m.fresh {
-            "live".to_string()
-        } else {
-            format!("seen {}s ago", m.age_s)
-        };
+        // The door's beat word: the same stale fact reads the same in the
+        // pane and in Settings.
+        let fresh = fno::app_api::client::remote_hosts::state_word(
+            Some((m.fresh, m.age_s)),
+            &fno::app_api::client::remote_hosts::HostState::Checking,
+        )
+        .0;
+        let name = m.display_name.clone().unwrap_or_else(|| m.host.clone());
         out.push(Row::Item {
-            label: m.display_name.clone().unwrap_or_else(|| m.host.clone()),
+            label: name.clone(),
             detail: format!(
                 "{seats} seat{} · {fresh}",
                 if seats == 1 { "" } else { "s" }
             ),
             identity: None,
+            pr_fact: None,
+            pr: None,
+            pr_url: None,
             card: None,
             state: None,
             question: false,
@@ -460,7 +574,7 @@ fn push_machines(out: &mut Vec<Row>, board: &Board) {
             } else {
                 Mark::None
             },
-            action: None,
+            action: Some(Action::FocusMachine(name)),
         });
     }
 }
@@ -506,6 +620,11 @@ fn push_grouped(
             None => bands.push((key, vec![a])),
         }
     }
+    if group_by == GroupBy::Machine {
+        for name in idle_machines(board, &bands) {
+            bands.push((name, Vec::new()));
+        }
+    }
     for (title, members) in &bands {
         let open = !folds.contains(title.as_str());
         out.push(Row::Group {
@@ -540,6 +659,22 @@ fn push_grouped(
             push_machine_shells(out, layout, used, title, &local);
         }
     }
+}
+
+/// Fleet machines no agent joined. The Machine grouping still names them,
+/// so a click on an idle host's row lands on its empty band, never on
+/// nothing.
+fn idle_machines(board: &Board, bands: &[(String, Vec<&AgentRow>)]) -> Vec<String> {
+    board
+        .fleet()
+        .map(|f| {
+            f.machines
+                .iter()
+                .map(|m| m.display_name.clone().unwrap_or_else(|| m.host.clone()))
+                .filter(|name| bands.iter().all(|(k, _)| k != name))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The local machine's own word: the Machines section's name for itself.
@@ -619,8 +754,8 @@ const NAME_MIN: usize = 6;
 /// less the padding, the glyph column, the age column and the gaps. The
 /// facts share whatever the name leaves, so this is the only cut bound a
 /// name reads.
-fn name_room(adv: Pixels, small: Pixels, gap: Pixels) -> usize {
-    let inside = px(WIDTH) - px(24.0) - adv * 2.0 - small * (AGE_W + 1) as f32 - gap * 3.0;
+fn name_room(w: f32, adv: Pixels, small: Pixels, gap: Pixels) -> usize {
+    let inside = px(w) - px(24.0) - adv * 2.0 - small * (AGE_W + 1) as f32 - gap * 3.0;
     ((inside / adv).floor() as usize).max(NAME_MIN)
 }
 
@@ -674,6 +809,7 @@ fn agent_cells(
     item: Stateful<Div>,
     card: &CardFacts,
     identity: Option<&str>,
+    pr_fact: Option<&PrStatusFact>,
     (label, name_w, weight): (String, usize, FontWeight),
     cols: &[(usize, usize)],
     p: &Palette,
@@ -688,6 +824,18 @@ fn agent_cells(
         .flex_row()
         .gap(small * COL_GAP as f32);
     for (slot, w) in cols {
+        if *slot == IDENTITY_SLOT {
+            if let Some(fact) = pr_fact {
+                line = line.child(pr_identity_cell(
+                    fact,
+                    facts.get(*slot).cloned().flatten().as_deref(),
+                    *w,
+                    p,
+                    small,
+                ));
+                continue;
+            }
+        }
         line = line.child(ui::cell(
             facts.get(*slot).cloned().flatten().unwrap_or_default(),
             *w,
@@ -740,6 +888,7 @@ fn plain_cells(
     mark: Mark,
     p: &Palette,
     adv: Pixels,
+    w: f32,
 ) -> Stateful<Div> {
     let (small, gap) = (adv * (ui::SMALL / ui::BODY), px(8.0));
     let detail = ui::cut(detail, 18);
@@ -752,7 +901,7 @@ fn plain_cells(
     if let Some(w) = word {
         taken += small * w.len() as f32 + px(10.0) + gap;
     }
-    let room = ((px(WIDTH) - taken) / adv).floor().max(4.0) as usize;
+    let room = ((px(w) - taken) / adv).floor().max(4.0) as usize;
     let mut d = item.child(ui::clamp(ui::cut(label, room), ui::Role::Name, p));
     if let Some(w) = word {
         d = d.child(ui::tag(w, p.muted, p));
@@ -774,6 +923,8 @@ struct Grid {
     cols: Vec<(usize, usize)>,
     /// Per row, the cmd-digit badge it shows while cmd is held.
     badges: Vec<Option<usize>>,
+    /// The pane width the rows fill.
+    w: f32,
 }
 
 /// An agent row's cells. While cmd is held, `badge` sits over the age at
@@ -782,6 +933,7 @@ fn agent_row(
     item: Stateful<Div>,
     mut card: CardFacts,
     identity: Option<&str>,
+    pr_fact: Option<&PrStatusFact>,
     name: (String, usize, FontWeight),
     badge: Option<usize>,
     grid: &Grid,
@@ -790,18 +942,20 @@ fn agent_row(
     if badge.is_some() {
         card.activity = None;
     }
-    agent_cells(item, &card, identity, name, &grid.cols, p, grid.adv)
-        .relative()
-        .children(badge.map(|n| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right(px(12.0))
-                .flex()
-                .items_center()
-                .child(ui::badge(n, &p))
-        }))
+    agent_cells(
+        item, &card, identity, pr_fact, name, &grid.cols, p, grid.adv,
+    )
+    .relative()
+    .children(badge.map(|n| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(12.0))
+            .flex()
+            .items_center()
+            .child(ui::badge(n, &p))
+    }))
 }
 
 /// A workspace or group header row: a hairline above it and an 8px gap,
@@ -809,7 +963,7 @@ fn agent_row(
 /// (row 0 is the section header, row 1 the first band).
 fn band_row(i: usize, p: &Palette) -> Stateful<Div> {
     let border = p.border;
-    ui::row(i, false, p).w(px(WIDTH)).when(i > 1, move |d| {
+    ui::row(i, false, p).w_full().when(i > 1, move |d| {
         d.mt(px(8.0)).border_t_1().border_color(rgb(border))
     })
 }
@@ -1030,12 +1184,12 @@ fn lead_cell(initial: Option<String>, glyph: String, color: u32, adv: Pixels, p:
 
 /// An agent's last result: one quiet line under its row, cut with an
 /// ellipsis at the pane edge.
-fn note_row(i: usize, text: String, p: &Palette) -> Stateful<Div> {
+fn note_row(i: usize, text: String, p: &Palette, w: f32) -> Stateful<Div> {
     div()
         .id(i)
-        .w(px(WIDTH))
+        .w_full()
         .px_3()
-        .pl(px(WIDTH * 0.08 + 12.0))
+        .pl(px(w * 0.08 + 12.0))
         .pb_1()
         .child(
             ui::text(text, ui::Role::Fact, p)
@@ -1125,7 +1279,7 @@ fn row_element(i: usize, row: Row, grid: &Grid, cx: &mut Context<Root>) -> State
             .px_3()
             .py_1()
             .child(ui::text(why, ui::Role::Fact, &p)),
-        Row::Note(text) => note_row(i, text, &p),
+        Row::Note(text) => note_row(i, text, &p, grid.w),
         Row::Workspace {
             id,
             name,
@@ -1142,6 +1296,9 @@ fn row_element(i: usize, row: Row, grid: &Grid, cx: &mut Context<Root>) -> State
             label,
             detail,
             identity,
+            pr_fact,
+            pr,
+            pr_url,
             card,
             state,
             question,
@@ -1156,8 +1313,11 @@ fn row_element(i: usize, row: Row, grid: &Grid, cx: &mut Context<Root>) -> State
             let tinted = blocked && !cursor;
             let row_p = if tinted { p.on_needs() } else { p };
             let agent_name = card.as_ref().map(|_| label.clone());
+            // The sheet's data rides the row, so the listener carries its
+            // own name copy: the name tuple below moves `label`.
+            let label_for_sheet = label.clone();
             let mut item = ui::row(i, cursor, &p)
-                .w(px(WIDTH))
+                .w_full()
                 .when(tinted, |d| d.bg(rgb(p.needs_fill())))
                 .child(lead);
             let weight = if blocked || cursor {
@@ -1169,24 +1329,61 @@ fn row_element(i: usize, row: Row, grid: &Grid, cx: &mut Context<Root>) -> State
                 Some(card) => {
                     let badge = grid.badges.get(i).copied().flatten();
                     let name = (label, grid.name_w, weight);
-                    agent_row(item, card, identity.as_deref(), name, badge, grid, &row_p)
+                    agent_row(
+                        item,
+                        card,
+                        identity.as_deref(),
+                        pr_fact.as_ref(),
+                        name,
+                        badge,
+                        grid,
+                        &row_p,
+                    )
                 }
-                None => plain_cells(item, &label, &detail, mark, &p, adv),
+                None => plain_cells(item, &label, &detail, mark, &p, adv, grid.w),
             };
             item = agent_menu_on_right_click(item, agent_name, cx);
-            if let Some(action) = action {
-                // On click: a press that leaves the row before release
-                // does nothing. A click is the user's own pick, so the
-                // launch's borrowed cursor retires with it.
-                item = ui::clickable(item, &p).on_click(cx.listener(move |root, _, _, cx| {
-                    root.launch.show = None;
-                    root.launch.show_task = None;
-                    root.act(action.clone(), cx)
-                }));
-            }
+            item = row_click_action(item, &p, cx, pr_fact, pr, pr_url, label_for_sheet, action);
             item
         }
     }
+}
+
+/// A row's click: a press that leaves the row before release does
+/// nothing; a plain click keeps the row's own action. Alt-click on a row
+/// whose agent carries a PR fact opens its read-only sheet instead.
+fn row_click_action(
+    item: Stateful<Div>,
+    p: &Palette,
+    cx: &mut Context<Root>,
+    pr_fact: Option<PrStatusFact>,
+    pr: Option<u64>,
+    pr_url: Option<String>,
+    label_for_sheet: String,
+    action: Option<Action>,
+) -> Stateful<Div> {
+    let Some(action) = action else {
+        return item;
+    };
+    let openable = pr_fact.is_some();
+    ui::clickable(item, &p).on_click(cx.listener(move |root, ev: &gpui::ClickEvent, _, cx| {
+        if openable && ev.modifiers().alt {
+            if let Some(num) = pr {
+                root.pr_sheet = Some(pr_sheet::PrSheet {
+                    pr: num,
+                    url: pr_url.clone(),
+                    fact: pr_fact.clone().unwrap_or_default(),
+                    agent: label_for_sheet.clone(),
+                    slug: pr_sheet::slug_from_url(pr_url.as_deref()),
+                });
+                cx.notify();
+            }
+            return;
+        }
+        root.launch.show = None;
+        root.launch.show_task = None;
+        root.act(action.clone(), cx)
+    }))
 }
 
 /// A right-click on an agent row opens that agent's menu at the pointer.
@@ -1214,7 +1411,9 @@ fn menu_item(
     cx: &mut Context<Root>,
 ) -> AnyElement {
     let row = ui::clickable(
-        ui::row(SharedString::from(format!("{key}-{squad}")), false, p).w(px(WIDTH - 12.0)),
+        ui::row(SharedString::from(format!("{key}-{squad}")), false, p)
+            .w_full()
+            .pr_3(),
         p,
     );
     match action {
@@ -1427,9 +1626,12 @@ pub(super) fn render(
     // drop whole from the right, so a name cuts only when even zero facts
     // leave too little room.
     let gap = px(8.0);
-    let name_w = max_name.min(name_room(adv, small, gap));
-    let left =
-        px(WIDTH) - px(24.0) - adv * (2 + name_w) as f32 - small * (AGE_W + 1) as f32 - gap * 3.0;
+    let name_w = max_name.min(name_room(root.left_w, adv, small, gap));
+    let left = px(root.left_w)
+        - px(24.0)
+        - adv * (2 + name_w) as f32
+        - small * (AGE_W + 1) as f32
+        - gap * 3.0;
     let budget = (left / small).floor().max(0.0) as usize;
     let cols = columns(&rows, budget);
     // Agent rows number from 1 in order, as cmd-1..9 picks them. The
@@ -1451,6 +1653,7 @@ pub(super) fn render(
         name_w,
         cols,
         badges,
+        w: root.left_w,
     };
     for (i, row) in rows.into_iter().enumerate() {
         let menu_squad = match &row {
@@ -1479,9 +1682,8 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .flex_none()
-        .w(px(WIDTH))
+        .w(px(root.left_w))
         .h_full()
-        .pt(px(ui::TITLE_H))
         .bg(rgb(p.panel))
         .border_r_1()
         .border_color(rgb(p.border))
@@ -1494,6 +1696,37 @@ mod tests {
     use super::super::app_state::GroupBy;
     use super::*;
     use fno::proto::{AgentBadge, PaneMeta, SquadMeta, TabMeta};
+    use fno::theme::Theme;
+
+    #[test]
+    fn a_red_fact_wears_the_fail_token_with_the_true_count_in_warn() {
+        let p = Palette::from_theme(&Theme::default_theme());
+        let fact = PrStatusFact {
+            verdict: "red".into(),
+            fail: 3,
+            review_state: Some("reviewed".into()),
+            ..Default::default()
+        };
+        let marks = pr_status_marks(&fact, &p);
+        assert_eq!(marks.first(), Some(&("✗3".to_string(), p.warn)));
+        assert_eq!(marks.get(1), Some(&("r✓".to_string(), p.ok)));
+    }
+
+    #[test]
+    fn a_pending_zero_renders_no_count_and_an_unknown_fact_wears_no_token() {
+        let p = Palette::from_theme(&Theme::default_theme());
+        let pending = PrStatusFact {
+            verdict: "pending".into(),
+            ..Default::default()
+        };
+        let marks = pr_status_marks(&pending, &p);
+        assert_eq!(marks.first(), Some(&("…".to_string(), p.faint)));
+        let unknown = PrStatusFact::default();
+        assert!(pr_status_marks(&unknown, &p).is_empty());
+        // A column too narrow for `#N · node` keeps the number, never `·…`.
+        assert_eq!(identity_fit("#24 · x-aaaa", 12), "#24 · x-aaaa");
+        assert_eq!(identity_fit("#24 · x-aaaa", 6), "#24");
+    }
 
     fn agent(name: &str, pane: u64, badge: Option<AgentBadge>, squad: u64) -> AgentRow {
         serde_json::from_value(serde_json::json!({
@@ -2015,7 +2248,7 @@ mod tests {
         let adv = px(8.0);
         let small = adv * (ui::SMALL / ui::BODY);
         let gap = px(8.0);
-        let room = name_room(adv, small, gap);
+        let room = name_room(WIDTH, adv, small, gap);
         assert!(
             room >= 18,
             "an 18-char name shows whole at 320px: room {room}"
@@ -2023,7 +2256,7 @@ mod tests {
         // Only when even zero fact columns leave too little room does the
         // name cut: a huge advance stands in for a narrow pane.
         let wide = px(40.0);
-        let cut = name_room(wide, wide * (ui::SMALL / ui::BODY), gap);
+        let cut = name_room(160.0, wide, wide * (ui::SMALL / ui::BODY), gap);
         assert!(cut < 18, "a narrow pane cuts the name: room {cut}");
         assert!(cut >= NAME_MIN);
     }
@@ -2172,5 +2405,136 @@ mod tests {
             .position(|r| matches!(r, Row::Group { title, .. } if title == "m2-mbp"));
         assert!(m2.unwrap() < remote_pos.unwrap());
         assert!(remote_pos.unwrap() < shell_pos.unwrap());
+    }
+
+    // The pr sheet's model contracts live under this file's declaration
+    // scope: pr_sheet.rs's path matches the net-zero test scope (pr_),
+    // and these contracts are net-new.
+    use crate::pr_sheet;
+    use fno_proto::PrFailingCheck;
+
+    fn sheet_fact() -> PrStatusFact {
+        PrStatusFact {
+            verdict: "red".into(),
+            pass: 32,
+            fail: 2,
+            pending: 17,
+            failing: vec![
+                PrFailingCheck {
+                    name: "cargo test (fno mux)".into(),
+                    step: "wait for every run at the head".into(),
+                    first_error: "ci-required: FAILED at e51d".into(),
+                },
+                PrFailingCheck {
+                    name: "Python static correctness".into(),
+                    step: "Test declarations are shrink-only".into(),
+                    first_error: "test-delta: scope G3 nets +1".into(),
+                },
+            ],
+            review_state: Some("reviewed".into()),
+            review_rounds: Some(2),
+            title: Some("the mux board fetch stays inside its deadline".into()),
+            settled: false,
+            pr_state: Some("OPEN".into()),
+            draft: false,
+            mergeable: Some("MERGEABLE".into()),
+            measured_at: 0,
+        }
+    }
+
+    #[test]
+    fn the_sheet_model_names_the_failing_checks_and_the_review() {
+        let rows = pr_sheet::model(&sheet_fact());
+        let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+        assert!(texts.contains(&"✗ cargo test (fno mux)"));
+        assert!(texts.contains(&"wait for every run at the head"));
+        assert!(texts.contains(&"ci-required: FAILED at e51d"));
+        assert!(texts.contains(&"the mux board fetch stays inside its deadline"));
+        assert!(texts.contains(&"checks 51: 32 pass 2 fail 17 pending"));
+        assert!(texts.contains(&"review: reviewed (2 rounds)"));
+        assert!(texts.contains(&"OPEN · MERGEABLE"));
+        // The step rows wear the error role; the error tail is secondary.
+        let failing = rows.iter().find(|r| r.text.starts_with("✗ ")).unwrap();
+        assert!(failing.error);
+        let tail = rows
+            .iter()
+            .find(|r| r.text == "ci-required: FAILED at e51d")
+            .unwrap();
+        assert!(tail.dim && !tail.error);
+    }
+
+    #[test]
+    fn a_sheet_fact_with_no_state_and_no_failing_renders_the_checks_line_only() {
+        let bare = PrStatusFact {
+            verdict: "unknown".into(),
+            ..Default::default()
+        };
+        let rows = pr_sheet::model(&bare);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.first().unwrap().text, "checks 0:");
+    }
+
+    #[test]
+    fn a_green_sheet_fact_reads_ok_and_names_no_failing() {
+        let green = PrStatusFact {
+            verdict: "green".into(),
+            pass: 9,
+            ..Default::default()
+        };
+        let rows = pr_sheet::model(&green);
+        assert_eq!(rows.first().unwrap().text, "checks 9: 9 pass");
+    }
+
+    /// AC4-HP + EDGE: every Machines row carries its FocusMachine action
+    /// (the grouping switch the window runs), so a click acts on that
+    /// host; a host with no sessions still carries the action.
+    #[test]
+    fn machine_rows_carry_their_focus_actions() {
+        let layout = Layout::default();
+        let fleet = serde_json::json!({
+            "machines": [
+                {"host": "u", "local": true, "fresh": true, "sessions": []},
+                {"host": "m2-mbp", "fresh": false, "age_s": 900},
+            ]
+        });
+        let mut board = Board::default();
+        let none = fno::backlog_model::Inputs::default();
+        board.record(Ok(fleet), Err("no questions".into()), None, &none, 1, &[]);
+        let rows = rows(
+            &layout,
+            &board,
+            100,
+            &no_folds(),
+            GroupBy::Machine,
+            None,
+            None,
+        );
+        let acts: Vec<(String, String)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { label, action, .. } => match action {
+                    Some(Action::FocusMachine(host)) => Some((label.clone(), host.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            acts,
+            vec![
+                ("u".to_string(), "u".to_string()),
+                ("m2-mbp".to_string(), "m2-mbp".to_string()),
+            ]
+        );
+        // Neither machine has a session, and both bands still render:
+        // the switch never lands on a vanished host.
+        let bands: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Group { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bands, ["u", "m2-mbp"]);
     }
 }
