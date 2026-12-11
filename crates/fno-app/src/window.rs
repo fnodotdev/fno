@@ -3782,6 +3782,9 @@ impl Root {
             return;
         }
         let panes = self.grids();
+        if let Some((pane, seq)) = mouse::gutter_block(x, y, self.cell(), &panes, &self.frames) {
+            return self.pick_block(pane, seq);
+        }
         if let Some(hit) = mouse::hit(x, y, self.cell(), &panes) {
             fno::ui_usage::click("app", "pane");
             let rect = panes.iter().find(|(id, _)| *id == hit.pane).map(|p| p.1);
