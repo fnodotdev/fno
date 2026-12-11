@@ -772,12 +772,6 @@
      }
     },
     {
-     "name": "dev",
-     "default": {
-      "source": ""
-     }
-    },
-    {
      "name": "loops",
      "default": {}
     },
@@ -2686,15 +2680,6 @@
     }
    ]
   },
-  "DevBlock": {
-   "extra": "ignore",
-   "fields": [
-    {
-     "name": "source",
-     "default": ""
-    }
-   ]
-  },
   "LoopEntry": {
    "extra": "ignore",
    "fields": [
@@ -4344,7 +4329,6 @@
   "mux.wheel_lines",
   "mux.wheel_passthrough_rate",
   "mux.remote_hosts",
-  "dev.source",
   "context.artifacts",
   "loops",
   "parallel.max_lanes",
