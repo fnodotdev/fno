@@ -107,14 +107,51 @@ pub(crate) fn read_menu(screen: &str) -> Option<AnswerablePrompt> {
         osc_progress: None,
     };
     let (verdict, menu) = manifest.evaluate_answerable(&view)?;
-    let menu = menu?;
-    (verdict.state == "blocked"
+    let mut menu = menu?;
+    let live = verdict.state == "blocked"
         && verdict.rule_id == "permission_prompt"
         && menu
             .prompt
             .to_ascii_lowercase()
-            .contains("do you want to proceed?"))
-    .then_some(menu)
+            .contains("do you want to proceed?");
+    if !live {
+        return None;
+    }
+    if let Some(dialog) = dialog_above_question(screen) {
+        menu.prompt = dialog;
+    }
+    Some(menu)
+}
+
+fn is_rule(line: &str, ch: char) -> bool {
+    let t = line.trim();
+    !t.is_empty() && t.chars().all(|c| c == ch)
+}
+
+/// The dialog lines from its top rule down to the question. The menu region
+/// stays the bottom eight lines, which keeps an old menu in scrollback from
+/// reading as live, but the command sits above that region on a four-option
+/// menu, so the display-only prompt is read off the whole screen.
+fn dialog_above_question(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let q = lines
+        .iter()
+        .rposition(|l| l.to_ascii_lowercase().contains("do you want to proceed?"))?;
+    let top = lines
+        .iter()
+        .take(q)
+        .rposition(|l| is_rule(l, '─'))
+        .map_or(0, |i| i + 1)
+        .max(q.saturating_sub(12));
+    Some(
+        lines
+            .iter()
+            .skip(top)
+            .take(q + 1 - top)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// True when the claude manifest reads the screen as an idle, empty prompt
@@ -151,7 +188,10 @@ fn choice_of(label: &str) -> Option<Choice> {
     let l = label.trim().to_ascii_lowercase().replace('\u{2019}', "'");
     if l == "yes" {
         Some(Choice::Once)
-    } else if l.starts_with("yes, and don't ask again") || l.starts_with("yes, always allow") {
+    } else if l.starts_with("yes, and don't ask again")
+        || l.starts_with("yes, always allow")
+        || l.starts_with("yes, and always allow")
+    {
         Some(Choice::Always)
     } else if l == "no" || l.starts_with("no, ") {
         Some(Choice::Deny)
@@ -229,12 +269,23 @@ fn redact_token(tok: &str) -> String {
 /// characters, secret-looking tokens redacted, in single quotes. The screen
 /// belongs to the worker, so it shows as quoted data and never as text.
 pub(crate) fn asked_line(menu: &AnswerablePrompt) -> Option<String> {
-    let line = menu.prompt.lines().map(str::trim).find(|l| {
-        let low = l.to_ascii_lowercase();
-        !low.contains("do you want to proceed")
-            && !matches!(low.as_str(), "bash command" | "bash" | "command")
-            && l.chars().any(char::is_alphanumeric)
-    })?;
+    // Claude boxes the command between dashed rules; with none, the first line.
+    let after_rule = menu
+        .prompt
+        .lines()
+        .position(|l| is_rule(l, '╌'))
+        .map_or(0, |i| i + 1);
+    let line = menu
+        .prompt
+        .lines()
+        .skip(after_rule)
+        .map(str::trim)
+        .find(|l| {
+            let low = l.to_ascii_lowercase();
+            !low.contains("do you want to proceed")
+                && !matches!(low.as_str(), "bash command" | "bash" | "command")
+                && l.chars().any(char::is_alphanumeric)
+        })?;
     // Redact every whole token first, then cut: a secret that straddles the
     // cut would otherwise leave its head behind as a short, unflagged token.
     let clean: String = line.chars().filter(|c| !c.is_control()).collect();
