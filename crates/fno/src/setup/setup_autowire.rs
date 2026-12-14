@@ -166,13 +166,18 @@ pub fn claude_list_has_fno(list_json: &str) -> bool {
 
 /// The version of the release-marketplace `fno@fno` row, when one is listed.
 pub fn claude_fno_version(list_json: &str) -> Option<String> {
-    let rows = serde_json::from_str::<Value>(list_json).ok()?;
-    rows.as_array()?
-        .iter()
-        .find(|row| row.get("id").and_then(Value::as_str) == Some("fno@fno"))?
-        .get("version")
-        .and_then(Value::as_str)
-        .map(String::from)
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        version: Option<String>,
+    }
+    serde_json::from_str::<Vec<Row>>(list_json)
+        .ok()?
+        .into_iter()
+        .find(|row| row.id == "fno@fno")?
+        .version
 }
 
 fn id_starts_fno(row: &Value) -> bool {
