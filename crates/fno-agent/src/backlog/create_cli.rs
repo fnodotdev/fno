@@ -2175,6 +2175,7 @@ fn append_filing_think_row(graph: &Path, node_id: &str, harness: &str, sid: &str
         Some(&ended),
         None,
         None,
+        None,
     ) {
         Ok(row) => row,
         Err(e) => {

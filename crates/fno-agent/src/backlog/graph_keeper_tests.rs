@@ -314,3 +314,52 @@ fn a_rules_ask_answers_the_assembled_set_for_the_caller_cwd() {
         "the version rides the reply"
     );
 }
+
+/// AC1/AC2 write mechanics: extras ride the blueprint row the close builds,
+/// a re-stamp replaces the prior map wholesale (a re-blueprint refreshes the
+/// plan hash instead of leaving a stale one beside the fresh row), and a
+/// stamp that carries no extras never disturbs the map already carried.
+#[test]
+fn extras_ride_the_row_and_a_re_stamp_replaces_the_prior_map() {
+    let close = |sha: &str| {
+        super::session_row(
+            "blueprint",
+            "claude",
+            "s-x",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&json!({
+                "lane": "spawned",
+                "holder_kind": "spawn-handover:",
+                "plan_sha256": sha,
+            })),
+        )
+        .unwrap()
+    };
+    let mut entries = vec![json!({"id": "x-1"})];
+    super::session_append(&mut entries, "x-1", close("hash-1")).unwrap();
+    super::session_append(&mut entries, "x-1", close("hash-2")).unwrap();
+    let sessions = entries[0]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["extras"]["lane"], "spawned");
+    assert_eq!(sessions[0]["extras"]["plan_sha256"], "hash-2");
+    let bare = super::session_row(
+        "blueprint",
+        "claude",
+        "s-x",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    super::session_append(&mut entries, "x-1", bare).unwrap();
+    let sessions = entries[0]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["extras"]["plan_sha256"], "hash-2");
+}

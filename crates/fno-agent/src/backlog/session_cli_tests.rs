@@ -151,3 +151,67 @@ fn observe_model_finds_a_claude_transcript_under_a_configured_account_home() {
     assert_eq!(field(&got, "kind"), Some("observed"));
     assert_eq!(field(&got, "model"), Some("claude-opus-5-5"));
 }
+
+#[test]
+fn blueprint_lane_reads_inline_spawned_target_and_unknown() {
+    let _guard = HANDOVER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for var in [
+        "FNO_NODE_CLAIM_HOLDER",
+        "TARGET_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+    ] {
+        std::env::remove_var(var);
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("FNO_AGENT_HOME", home.path());
+    let record = |holder: &str| crate::claims::ClaimRecord {
+        schema_version: 1,
+        key: "node:x-aaaa".into(),
+        holder: holder.into(),
+        acquired_at: 0,
+        pid: None,
+        host: String::new(),
+        pid_unavailable: false,
+        expires_at: None,
+        reason: None,
+        harness: None,
+        session_id: None,
+        pid_provenance: None,
+        machine_id: None,
+        metadata: Default::default(),
+    };
+    // inline: the close's own blueprint claim outranks every other signal.
+    let own_blue = record("blueprint-session:s1");
+    let got = super::blueprint_extras(
+        "blueprint-session:s1",
+        true,
+        "",
+        "s1",
+        Some(&own_blue),
+        None,
+    );
+    assert_eq!(got["lane"], "inline");
+    assert_eq!(got["holder_kind"], "blueprint-session:");
+    // spawned: an env-carried handover window names the lane with no claim.
+    let got = super::blueprint_extras("", false, "spawn-handover:t-1", "s1", None, None);
+    assert_eq!(got["lane"], "spawned");
+    assert_eq!(got["holder_kind"], serde_json::Value::Null);
+    // spawned: an own-handover claim record proves it too (AC1's arm); the
+    // hash stays null while no node row carries a plan_path.
+    std::env::set_var("FNO_WORKER_NAME", "t-1");
+    let own = record("spawn-handover:t-1");
+    let got = super::blueprint_extras("spawn-handover:t-1", false, "", "s1", Some(&own), None);
+    assert_eq!(got["lane"], "spawned");
+    assert_eq!(got["holder_kind"], "spawn-handover:");
+    assert_eq!(got["plan_sha256"], serde_json::Value::Null);
+    std::env::remove_var("FNO_WORKER_NAME");
+    // target: a target-session holder naming this session.
+    let got = super::blueprint_extras("target-session:s1", false, "", "s1", None, None);
+    assert_eq!(got["lane"], "target");
+    assert_eq!(got["holder_kind"], "target-session:");
+    // unknown: a free claim proves no lane (AC2's arm) and still builds.
+    let got = super::blueprint_extras("", false, "", "s1", None, None);
+    assert_eq!(got["lane"], "unknown");
+    std::env::remove_var("FNO_AGENT_HOME");
+}
