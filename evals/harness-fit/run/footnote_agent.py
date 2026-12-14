@@ -112,7 +112,7 @@ class Footnote(BaseInstalledAgent):
         )
         await self.exec_as_agent(
             environment,
-            command=f"SSL_CERT_FILE={CONTAINER_CA} FOOTNOTE_THINKING={THINKING_BUDGET} footnote < {shlex.quote(spec_path)} > {shlex.quote(LOG_FILE)} 2>&1",
+            command=f"SSL_CERT_FILE={CONTAINER_CA} FOOTNOTE_THINKING={shlex.quote(THINKING_BUDGET)} footnote < {shlex.quote(spec_path)} > {shlex.quote(LOG_FILE)} 2>&1",
         )
         transcript = f"{SESSIONS_DIR}/{fno_id}.jsonl"
         out = await self.exec_as_agent(environment, command=f"cat {shlex.quote(transcript)}")
