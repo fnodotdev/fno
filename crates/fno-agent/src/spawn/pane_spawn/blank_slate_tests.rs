@@ -112,4 +112,11 @@ fn a_declared_server_mode_rides_the_argv_only_while_the_spawn_names_no_posture()
     assert!(argv(&["--permission-mode", "plan"], Some("bypassPermissions")).is_empty());
     assert!(argv(&["--yolo"], Some("bypassPermissions")).is_empty());
     assert!(argv(&[], None).is_empty());
+
+    let mut ctx = PaneContext::simple("claude", "/tmp");
+    ctx.passthrough = fence(&["--model", "m"]);
+    let core = claude_core_argv(&ctx, "", None, Some("dontAsk")).expect("argv");
+    let at = |tok: &str| core.iter().position(|t| t == tok).expect(tok);
+    assert!(at("--permission-mode") < at("--model"));
+    assert_eq!(core.iter().filter(|t| *t == "--permission-mode").count(), 1);
 }
