@@ -972,6 +972,18 @@ fn dispatch_opencode_serve_inner(
         return AskOutcome::err("--effort must be non-empty", 2);
     }
 
+    // A provider that is neither declared nor opencode's own is a usage
+    // error, refused before any serve boots, as the pane and one-shot do.
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        if let Err(error) = crate::opencode_local::resolve(
+            cwd,
+            model,
+            crate::opencode_local::native_provider_ids().as_ref(),
+            &|k| std::env::var(k).ok(),
+        ) {
+            return AskOutcome::err(error.to_string(), 2);
+        }
+    }
     let serve = match ensure_serve_with_provider(home, cwd, model, &registry) {
         Ok(s) => s,
         Err(msg) => {
