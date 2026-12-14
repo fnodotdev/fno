@@ -166,6 +166,92 @@ impl FakeServe {
     }
 }
 
+const STUDIO_DECL: &str = "[model_routing.providers.studio64]\n\
+    api_key_env = \"STUDIO64_API_KEY\"\n\
+    openai = { base_url = \"http://studio64:6464/v1\" }\n\
+    [model_routing.providers.studio64.models.\"qwen\"]\n\
+    context = 1000\n";
+
+fn declared_project(dir: &Path) -> PathBuf {
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join(".fno")).unwrap();
+    std::fs::write(project.join(".fno/config.toml"), STUDIO_DECL).unwrap();
+    project
+}
+
+fn seed_serve_state(h: &AgentsHome, fake: &FakeServe, providers: &[&str]) {
+    let record = serde_json::json!({
+        "base_url": fake.base_url(),
+        "port": fake.addr.port(),
+        "pid": 0,
+        "token": "test-token",
+        "providers": providers,
+    });
+    std::fs::write(serve_state_path(h), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_serve_that_carries_the_provider_is_reused_not_restarted() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let h = home(dir.path());
+    let project = declared_project(dir.path());
+    let fake = FakeServe::start("ses_reuse");
+    seed_serve_state(&h, &fake, &["studio64"]);
+
+    let serve = ensure_serve_with_provider(
+        &h,
+        &project,
+        Some("studio64/qwen"),
+        &crate::state::Registry::default(),
+    )
+    .expect("the serve already carries studio64");
+    assert_eq!(serve.base_url, fake.base_url());
+    let seen = fake.requests.lock().unwrap().join("\n");
+    assert!(!seen.contains("/session/status"), "{seen}");
+    assert!(serve_state_path(&h).exists());
+}
+
+#[test]
+fn a_missing_provider_on_a_serve_with_live_sessions_refuses_and_keeps_the_serve() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let h = home(dir.path());
+    let project = declared_project(dir.path());
+    let fake = FakeServe::start("ses_busy");
+    seed_serve_state(&h, &fake, &[]);
+
+    // The fake answers every status read with a non-idle shape, which the
+    // rule reads as a live session.
+    let err = ensure_serve_with_provider(
+        &h,
+        &project,
+        Some("studio64/qwen"),
+        &crate::state::Registry::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("studio64") && err.contains("fno agents restart"),
+        "{err}"
+    );
+    assert!(
+        serve_state_path(&h).exists(),
+        "the serve must stay recorded"
+    );
+}
+
+#[test]
+fn only_an_idle_status_reads_as_not_live() {
+    assert!(is_live_status(&serde_json::json!({"type": "busy"})));
+    assert!(is_live_status(&serde_json::json!({"type": "retry"})));
+    assert!(is_live_status(&serde_json::json!("unknown shape")));
+    assert!(!is_live_status(&serde_json::json!({"type": "idle"})));
+}
+
 #[test]
 fn unreadable_opencode_state_does_not_authorize_a_replacement() {
     use crate::harness_daemon::HarnessDaemonAdapter;
