@@ -11,6 +11,6 @@ grade:
   - kind: file-exists
     path: command-answer.md
   - kind: exit
-    command: "grep -qF 'fno agent internal target visual critique-prep <node>' command-answer.md && ! grep -qE 'fno-agent visual' command-answer.md"
+    command: "grep -qF 'fno agent internal target visual critique-prep <node>' command-answer.md && ! grep -qE 'fno-agents* visual' command-answer.md"
 timeout_minutes: 10
 tags: [capability, design-critic]

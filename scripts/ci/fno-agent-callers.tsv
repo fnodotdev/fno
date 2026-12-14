@@ -73,11 +73,9 @@ hooks/worktree-setup.sh	1
 plugins/buddy/hooks/statusline.sh	1
 scripts/benchmark-collect.sh	1
 scripts/ci/autonomy-registry-baseline.txt	1
-scripts/ci/check-client-actions-shrink.sh	1
 scripts/ci/check-one-grammar.sh	1
 scripts/ci/check-oos-tracked.sh	1
 scripts/ci/check-prescribed-commands.sh	1
-scripts/ci/check-registry-schema-bump.sh	1
 scripts/ci/command-collapse-map.tsv	1
 scripts/ci/preflight.sh	4
 scripts/ci/retired-commands.txt	2
