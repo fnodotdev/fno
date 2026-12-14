@@ -44,12 +44,9 @@ cd "$REPO_ROOT" || {
 }
 
 SCHEMA_FILE="crates/fno-agent/src/registry_schema.toml"
-# The crate's path before the fno-agent rename. A base cut before the rename
-# holds the schema there; drop this once no open base predates the rename.
-OLD_SCHEMA_FILE="crates/fno-agents/src/registry_schema.toml"
 
 schema_blob() {
-    git show "$1:$SCHEMA_FILE" 2>/dev/null || git show "$1:$OLD_SCHEMA_FILE"
+    git show "$1:$SCHEMA_FILE"
 }
 
 # version and fields at a rev, failing loud on anything unparseable. An

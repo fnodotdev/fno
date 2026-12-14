@@ -61,10 +61,6 @@ class Fno < Formula
     bin.install_symlink libexec/"fno-agent"
     bin.install_symlink libexec/"fno-agent-daemon"
     bin.install_symlink libexec/"fno-agent-worker"
-    # The old fno-agents names answer for one release.
-    bin.install_symlink libexec/"fno-agent" => "fno-agents"
-    bin.install_symlink libexec/"fno-agent-daemon" => "fno-agents-daemon"
-    bin.install_symlink libexec/"fno-agent-worker" => "fno-agents-worker"
   end
 
   test do

@@ -32,7 +32,6 @@ crates/fno/src/registry_read.rs	crates/fno-agent/src/runtime/registry_read.rs	FN
 crates/fno/src/rules.rs	crates/fno-agent/src/backlog/rules.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/glob.rs	crates/fno-agent/src/glob.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/lenient_de.rs	crates/fno-agent/src/lenient_de.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
-crates/fno/src/legacy_env.rs	crates/fno-agent/src/legacy_env.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/harness.rs	crates/fno-agent/src/spawn/harness.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/trusted_config.rs	crates/fno-agent/src/trusted_config.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/debug_log.rs	crates/fno-agent/src/debug_log.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
