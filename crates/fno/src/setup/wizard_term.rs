@@ -192,7 +192,7 @@ enum Key {
 static READ_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn note_read_error(e: &io::Error) {
-    let _ = READ_ERROR.set(e.to_string());
+    READ_ERROR.get_or_init(|| e.to_string());
 }
 
 /// Drop keys typed before the first screen: under `curl | sh` the person
