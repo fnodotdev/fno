@@ -131,18 +131,19 @@ fn is_rule(line: &str, ch: char) -> bool {
 /// The dialog lines from its top rule down to the question. The menu region
 /// stays the bottom eight lines, which keeps an old menu in scrollback from
 /// reading as live, but the command sits above that region on a four-option
-/// menu, so the display-only prompt is read off the whole screen.
+/// menu, so the display-only prompt is read off the whole screen. With no
+/// top rule close above the question, the dialog's edge is unknown: None
+/// keeps the region prompt rather than pulling in transcript lines.
 fn dialog_above_question(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
     let q = lines
         .iter()
         .rposition(|l| l.to_ascii_lowercase().contains("do you want to proceed?"))?;
-    let top = lines
-        .iter()
-        .take(q)
-        .rposition(|l| is_rule(l, '─'))
-        .map_or(0, |i| i + 1)
-        .max(q.saturating_sub(12));
+    let rule = lines.iter().take(q).rposition(|l| is_rule(l, '─'))?;
+    if q - rule > 12 {
+        return None;
+    }
+    let top = rule + 1;
     Some(
         lines
             .iter()

@@ -5,7 +5,7 @@ const THREE: &str = "Bash command\n\n  git push\n\n Do you want to proceed?\n �
 // Captured off a live claude 2.1.341 thread (paths shortened): the command
 // sits between dashed rules nine lines up, outside the 8-line menu region.
 const LIVE: &str = "  ⎿  $ rm -rf /w/sub\n──────────\n Bash command\n Remove probe subdirectory\n╌╌╌╌╌╌╌╌╌╌\n rm -rf /w/sub\n╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /w/sub from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n────── probe ─";
-const WRAPPED: &str =" Do you want to proceed?\n   1. Yes\n   2. Yes, and don't ask again for\n      Bash(cargo test:*)\n      Bash(git status:*)\n   3. No";
+const WRAPPED: &str = " Do you want to proceed?\n   1. Yes\n   2. Yes, and don't ask again for\n      Bash(cargo test:*)\n      Bash(git status:*)\n   3. No";
 
 #[test]
 fn a_menu_or_an_unreadable_screen_is_never_an_idle_prompt() {
@@ -60,6 +60,13 @@ fn the_live_four_option_menu_maps_each_action_and_names_its_command() {
     assert_eq!(key_for(&m, "allow_always").unwrap(), "2");
     assert_eq!(key_for(&m, "deny").unwrap(), "4");
     assert_eq!(asked_line(&m).unwrap(), "'rm -rf /w/sub'");
+    // No top rule: the dialog edge is unknown, so the transcript line above
+    // it never becomes the asked line.
+    let ruleless = "  ⎿  $ git status\n Bash command\n rm -rf /w/sub\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /w/sub from this project\n   3. Yes, and switch to auto mode\n   4. No\n tab to amend\n────── probe ─";
+    assert_eq!(
+        asked_line(&read_menu(ruleless).unwrap()).unwrap(),
+        "'rm -rf /w/sub'"
+    );
 }
 
 #[test]
