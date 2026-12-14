@@ -72,3 +72,53 @@ fn a_provider_the_users_own_opencode_config_defines_is_not_refused() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const TWO_SERVERS: &str = "[model_routing.providers.studio64]\n\
+    api_key_env = \"STUDIO64_API_KEY\"\n\
+    openai = { base_url = \"http://studio64:6464/v1\" }\n\
+    [model_routing.providers.studio64.models.\"qwen4-35b-a3b-splash\"]\n\
+    context = 262144\n\
+    [model_routing.providers.babyspark]\n\
+    api_key_env = \"BABYSPARK_API_KEY\"\n\
+    openai = { base_url = \"http://babyspark:6565/v1\" }\n\
+    [model_routing.providers.babyspark.models.\"qwen4-35b\"]\n\
+    context = 131072\n";
+
+#[test]
+fn the_boot_document_carries_every_declared_server_and_no_key_value() {
+    let (dir, _guard) = fixture(TWO_SERVERS);
+    let env = |k: &str| match k {
+        "STUDIO64_API_KEY" => Some("sk-studio".to_string()),
+        "BABYSPARK_API_KEY" => Some("sk-baby".to_string()),
+        _ => None,
+    };
+    let boot = boot_providers(&dir, &env).expect("two declared servers");
+    assert_eq!(boot.providers, ["babyspark", "studio64"]);
+    for needle in [
+        "http://studio64:6464/v1",
+        "{env:STUDIO64_API_KEY}",
+        "http://babyspark:6565/v1",
+        "{env:BABYSPARK_API_KEY}",
+        "qwen4-35b-a3b-splash",
+    ] {
+        assert!(
+            boot.document.contains(needle),
+            "{needle}: {}",
+            boot.document
+        );
+    }
+    assert!(!boot.document.contains("sk-studio") && !boot.document.contains("sk-baby"));
+    assert_eq!(boot.keys.len(), 2);
+    let rotated = |k: &str| (k == "STUDIO64_API_KEY").then(|| "sk-rotated".to_string());
+    let again = boot_providers(&dir, &rotated).unwrap();
+    assert_ne!(boot.fingerprint, again.fingerprint);
+    assert!(!boot.fingerprint.contains("sk-"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_declared_server_means_no_boot_document() {
+    let (dir, _guard) = fixture("");
+    assert_eq!(boot_providers(&dir, &|_| None), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
