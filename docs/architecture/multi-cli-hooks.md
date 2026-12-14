@@ -288,6 +288,7 @@ A session already bricked recovers without a shell. Write to any watched setting
 5. **Gemini has no project-agent dispatch.** The experimental mode was removed when Google deprecated the Gemini CLI, so a parallel wave always downgrades to sequential main-thread execution and records the reason
 6. **Inline Python with interpolated shell vars** (planning session title extraction, line 462) could break on paths with special characters
 7. **The first-turn node bind is claude only today** (`hooks/node-bind-prompt-submit.sh`, `UserPromptSubmit`). The hook entry lands in claude hook config only. Codex and opencode sessions name no node through any fno prompt hook. A codex first-turn bind needs its own prompt hook. The `node-bind` door itself takes stdin and answers one line on any harness.
+8. **The permission relay is claude only** (`hooks/permission-relay.sh`, `PermissionRequest`). On a claude thread row, the holder's `fno agent ask --answer allow_once` or `deny` goes to the waiting hook as its decision, and no key reaches the pane. The hook waits 540 s under a 600 s registration. An agent caller, `allow_always`, a session with no waiting hook, or two waiting hooks on one session keep the key path. Codex and opencode prompts are answered by keys only.
 
 ## Validation
 
