@@ -23,6 +23,7 @@ pub mod git_protection;
 pub mod join_partition_guard;
 pub mod lead_guard;
 pub mod lead_guard_wire;
+pub mod permission_relay;
 pub mod pr_attribution;
 pub mod pretool_host;
 pub mod pretooluse_bash;
@@ -63,6 +64,7 @@ pub fn dispatch(args: &[String]) -> i32 {
         Some("git-protection") => git_protection::run(&args[1..]),
         Some("join-partition-guard") => join_partition_guard::run(&args[1..]),
         Some("lead-guard") => lead_guard::run(&args[1..]),
+        Some("permission-relay") => permission_relay::run(&args[1..]),
         Some("pr-attribution") => pr_attribution::run(&args[1..]),
         Some("pretooluse-bash") => pretooluse_bash::run(&args[1..]),
         Some("prompt") => prompt::run(&args[1..]),
@@ -83,7 +85,7 @@ pub fn dispatch(args: &[String]) -> i32 {
         Some("write-gate") => write_gate::run(&args[1..]),
         other => {
             eprintln!(
-                "fno-agent hook: unknown entry {other:?}; expected backlog-impostor, bg-process-guard, bin-install-guard, broad-kill-guard, diff-budget, edit-integrity, effect-guard, front, gate, git-protection, join-partition-guard, lead-guard, posttooluse-bash, pretool, pretooluse-bash, prompt, recursive-grep-guard, rules, sandbox-guest, sandbox-run, save-session, send-message-guard, session-state, subagent-worktree-guard, task-boundary, test-run-guard, worktree-relocation-allow, write-gate or stop"
+                "fno-agent hook: unknown entry {other:?}; expected backlog-impostor, bg-process-guard, bin-install-guard, broad-kill-guard, diff-budget, edit-integrity, effect-guard, front, gate, git-protection, join-partition-guard, lead-guard, permission-relay, posttooluse-bash, pretool, pretooluse-bash, prompt, recursive-grep-guard, rules, sandbox-guest, sandbox-run, save-session, send-message-guard, session-state, subagent-worktree-guard, task-boundary, test-run-guard, worktree-relocation-allow, write-gate or stop"
             );
             2
         }
