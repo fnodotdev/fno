@@ -20,6 +20,11 @@
 //! has no fno answer door, so its prompts never park a waiter. EnterWorktree
 //! never waits either: Claude applies a decision once every matching hook
 //! ends, so a wait here would hold `worktree-relocation-allow`'s allow.
+//!
+//! The human proof gates the `ask --answer` door, not the files: any
+//! process of the same user can write an answer file, exactly as it can
+//! type the menu digit into the pane today. The relay adds no reach past
+//! that same-user boundary.
 
 use crate::paths::AgentsHome;
 use serde::Deserialize;
