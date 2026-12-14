@@ -307,35 +307,45 @@ shim_sweep() {
 # names every outcome. Best-effort: the CLI is already installed.
 wire_harnesses() {
 	[ -n "${FNO_NO_WIRE:-}" ] && return 0
+	# A person on a fresh machine wires from the wizard's first screen on
+	# their first `fno`, so the install itself stays quick.
+	wizard_pending && return 0
 	say "wiring the fno plugin into detected agent CLIs (set FNO_NO_WIRE to skip this)..."
 	if ! "$FNO_BIN/fno" config setup auto-wire >&2; then
 		say "plugin wiring did not finish; run 'fno do wizard' to wire by hand."
 	fi
 }
 
-# The one run-once setup (config + wiring), best effort. A person on a
-# terminal gets the wizard in place of the silent setup: the wizard's stdin
-# is /dev/tty, because under `curl | sh` the script's own stdin is the pipe,
-# and a wizard that already finished on this machine (its marker) is never
-# offered twice. FNO_YES, FNO_NO_WIRE and a machine with no controlling
-# terminal (agents, CI) keep the non-interactive setup. Either way the
-# install stays successful: a wizard that fails or is cancelled prints the
-# one command that finishes setup later.
+# A machine fno already set up: the same test the bare-`fno` first-run gate
+# applies (wizard_term.rs first_run_needed): a wizard or setup marker in
+# either sidecar home (the folded db/sidecar or the legacy sidecar), or a
+# global config.toml that sets any key.
+fno_configured() {
+	for _dir in "$FNO_STATE/db/sidecar" "$FNO_STATE/sidecar"; do
+		for _f in wizard-done setup-done setup-profile.toml; do
+			[ -f "$_dir/$_f" ] && return 0
+		done
+	done
+	[ -f "$FNO_STATE/config.toml" ] \
+		&& grep -qv -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$FNO_STATE/config.toml"
+}
+
+# A person on a terminal of a machine fno has not set up: their first bare
+# `fno` opens the wizard, whose first screen wires every agent CLI it finds.
+# FNO_YES and a machine with no controlling terminal (agents, CI) never get
+# that first launch, so they keep the non-interactive setup.
+wizard_pending() {
+	[ -z "${FNO_YES:-}" ] && ! fno_configured && ( : </dev/tty ) 2>/dev/null
+}
+
+# The one run-once setup (config + wiring), best effort. The install stays
+# quick for a person: setup waits for their first `fno`.
 run_setup_once() {
 	[ -n "${FNO_NO_WIRE:-}" ] && return 0
 	_yes=""
 	[ -n "${FNO_YES:-}" ] && _yes="--yes"
-	if [ -z "$_yes" ] \
-		&& [ ! -f "$FNO_STATE/sidecar/wizard-done" ] \
-		&& ( : </dev/tty ) 2>/dev/null; then
-		say "opening the setup wizard; Ctrl-X skips it and keeps the install; Ctrl-C cancels it."
-		# Quoted words, not style: shellcheck reads a bare `do` argument as
-		# the loop keyword (SC1010), so the quoted spelling keeps the gate
-		# quiet and the argv identical.
-		if "$FNO_BIN/fno" "do" "wizard" </dev/tty; then
-			return 0
-		fi
-		say "the wizard did not finish. run fno to finish setup."
+	if wizard_pending; then
+		say "next: run fno. Its first screen wires every agent CLI it finds (Claude Code, Codex, OpenCode, ...) with one keypress."
 		return 0
 	fi
 	if _out=$("$FNO_BIN/fno" config setup run --once $_yes --json 2>&1); then

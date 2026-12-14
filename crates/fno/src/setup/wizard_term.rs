@@ -1012,11 +1012,30 @@ fn refuse_word(message: &str) -> i32 {
     2
 }
 
-/// The skip door: the person pressed the skip key on some screen. Write the
-/// safe defaults the config does not already set, stamp the done marker,
-/// and name the command that reopens the wizard. Always exit 0, so the
-/// front door goes on to the mux.
-fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool) -> i32 {
+/// The skip door: the person pressed the skip key on some screen, or took
+/// the first screen's recommended setup (`wire`). Write the safe defaults
+/// the config does not already set, stamp the done marker, and name the
+/// command that reopens the wizard. `wire` first runs the auto-wire pass in
+/// cooked mode, so its per-harness lines print as they happen. Always exit
+/// 0, so the front door goes on to the mux.
+fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, wire: bool) -> i32 {
+    let raw = if wire && raw {
+        if let Err(e) = disable_raw_mode() {
+            eprintln!("fno do wizard: cannot leave raw mode: {e}");
+        }
+        false
+    } else {
+        raw
+    };
+    if wire {
+        match std::process::Command::new(exe)
+            .args(["config", "setup", "auto-wire"])
+            .status()
+        {
+            Ok(_) => {}
+            Err(e) => println!("Wiring did not run: {e}. Run fno config setup auto-wire."),
+        }
+    }
     let rows = wizard::skip_defaults(&global_config_value);
     if !rows.is_empty() {
         let global = crate::config_defaults::global_config_path();
@@ -1035,15 +1054,29 @@ fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool) -> i32 {
     }
     write_done_marker();
     write_report(&json!({
-        "status": "skipped",
+        "status": if wire { "recommended" } else { "skipped" },
         "run_id": rid,
         "host": "wizard",
         "files_written": rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
     }));
-    if !json {
+    if !json && wire {
+        println!("Setup done with the recommended settings. To change them, run: fno do wizard");
+    } else if !json {
         println!("You skipped setup. To go through it later, run: fno do wizard");
     }
     0
+}
+
+/// The first screen: every agent CLI on PATH, and one keypress to wire them
+/// all with the recommended settings. `None` means nothing is on PATH, so
+/// the walkthrough starts directly.
+fn found_labels() -> Option<String> {
+    let found: Vec<&str> = HARNESS_LIST
+        .iter()
+        .filter(|h| crate::setup_autowire::on_path(h.name))
+        .map(|h| h.label)
+        .collect();
+    (!found.is_empty()).then(|| found.join(", "))
 }
 
 /// A prompt ended because the terminal read failed, not because the person
@@ -1244,17 +1277,36 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
         quiet: json,
     };
     flush_typeahead();
-    let cancelled = loop {
-        pr.back_live = state.back_allowed();
-        match wizard::step(&mut state, &mut pr, &mut pb) {
-            Next::Forward | Next::Back => continue,
-            Next::Cancel => break true,
-            Next::SkipToDone | Next::Done => break false,
-        }
+    // A preset or a join profile already chose the walkthrough.
+    let first = match found_labels() {
+        Some(found) if preset_text.is_none() && join_file.is_none() && !json => Some(pr.select(
+            "recommended",
+            &format!("fno found: {found}"),
+            &[
+                "Wire them all with the recommended settings",
+                "Walk me through the setup",
+            ],
+            0,
+        )),
+        _ => None,
+    };
+    if let Some(Pick::Ok(0)) = first {
+        return skip_setup(&exe, &rid, raw, json, true);
+    }
+    let cancelled = match first {
+        Some(Pick::Cancel) => true,
+        _ => loop {
+            pr.back_live = state.back_allowed();
+            match wizard::step(&mut state, &mut pr, &mut pb) {
+                Next::Forward | Next::Back => continue,
+                Next::Cancel => break true,
+                Next::SkipToDone | Next::Done => break false,
+            }
+        },
     };
 
     if cancelled && pr.skip {
-        return skip_setup(&exe, &rid, raw, json);
+        return skip_setup(&exe, &rid, raw, json, false);
     }
 
     if cancelled {
