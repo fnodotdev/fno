@@ -46,12 +46,14 @@ pub(crate) fn parse_ac_ids(doc: &str) -> BTreeSet<String> {
 }
 
 /// `_OWNERSHIP_FILE_RE` matches a backticked path: `` `([^`]+/[^`]+|[^`]+\.\w+)` ``.
-/// `_parse_ownership_files`: file paths in the plan's `File Ownership Map`
-/// table rows naming modify/create/delete.
-pub(crate) fn parse_ownership_files(doc: &str) -> BTreeSet<String> {
-    let Some(idx) = doc.find("File Ownership Map") else {
-        return BTreeSet::new();
-    };
+/// `_parse_ownership_files`: file paths in the plan's `File Ownership Map` or
+/// `Files to Modify` table rows naming modify/create/delete. `None` means the
+/// plan declares no file table at all, which is unmeasurable, not zero files.
+pub(crate) fn parse_ownership_files(doc: &str) -> Option<BTreeSet<String>> {
+    let idx = ["File Ownership Map", "Files to Modify"]
+        .iter()
+        .filter_map(|heading| doc.find(heading))
+        .min()?;
     let section = &doc[idx..];
     let mut files = BTreeSet::new();
     for line in section.split('\n') {
@@ -69,7 +71,7 @@ pub(crate) fn parse_ownership_files(doc: &str) -> BTreeSet<String> {
             }
         }
     }
-    files
+    Some(files)
 }
 
 /// Backticked spans in one line: `` `[^`]+` ``.
@@ -186,24 +188,26 @@ pub(crate) fn score_fidelity(
     };
     out.insert("ac_coverage".to_string(), ac_cov);
     let scope: (Value, Value) = match (plan_doc, diff_files) {
-        (Some(plan), Some(files)) => {
-            let owned = parse_ownership_files(plan);
-            let unplanned: Vec<String> = files
-                .iter()
-                .filter(|f| !owned.iter().any(|o| path_match(f, o)))
-                .cloned()
-                .collect();
-            let untouched: Vec<String> = owned
-                .iter()
-                .filter(|o| !files.iter().any(|f| path_match(f, o)))
-                .cloned()
-                .collect();
-            let dm = unplanned.iter().filter(|f| is_data_model_file(f)).count() as i64;
-            (
-                json!({"unplanned": unplanned, "untouched": untouched}),
-                json!(dm),
-            )
-        }
+        (Some(plan), Some(files)) => match parse_ownership_files(plan) {
+            Some(owned) => {
+                let unplanned: Vec<String> = files
+                    .iter()
+                    .filter(|f| !owned.iter().any(|o| path_match(f, o)))
+                    .cloned()
+                    .collect();
+                let untouched: Vec<String> = owned
+                    .iter()
+                    .filter(|o| !files.iter().any(|f| path_match(f, o)))
+                    .cloned()
+                    .collect();
+                let dm = unplanned.iter().filter(|f| is_data_model_file(f)).count() as i64;
+                (
+                    json!({"unplanned": unplanned, "untouched": untouched}),
+                    json!(dm),
+                )
+            }
+            None => (Value::Null, Value::Null),
+        },
         _ => (Value::Null, Value::Null),
     };
     let (scope_drift, dm_surprise) = scope;

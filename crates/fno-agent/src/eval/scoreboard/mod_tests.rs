@@ -104,3 +104,27 @@ fn flow_buckets_confirmed_deliveries_by_local_week() {
         Some(&json!("no merged PR dates in window")),
     );
 }
+
+/// The quick template writes `Files to Modify`, not `File Ownership Map`;
+/// the scorer reads both headings, so quick plans score drift instead of
+/// freezing at null.
+#[test]
+fn files_to_modify_table_scores_drift() {
+    let plan =
+        "# Plan q\n\n## Files to Modify\n\n| File | Change |\n|---|---|\n| `src/a.rs` | Modify |\n";
+    let files = vec!["src/a.rs".to_string(), "src/b.rs".to_string()];
+    let out = plan_join::score_fidelity(Some(plan), Some("- done"), Some(&files));
+    assert_eq!(out["scope_drift"]["unplanned"], json!(["src/b.rs"]));
+    assert_eq!(out["scope_drift"]["untouched"], json!([]));
+}
+
+/// A plan declaring no file table cannot be measured: drift stays null
+/// rather than reading every diff file as unplanned.
+#[test]
+fn plan_without_file_tables_keeps_drift_null() {
+    let plan = "# Plan p\n\n## Context\n\nNothing declared.\n";
+    let files = vec!["src/a.rs".to_string()];
+    let out = plan_join::score_fidelity(Some(plan), Some("- done"), Some(&files));
+    assert_eq!(out["scope_drift"], Value::Null);
+    assert_eq!(out["data_model_surprise"], Value::Null);
+}
