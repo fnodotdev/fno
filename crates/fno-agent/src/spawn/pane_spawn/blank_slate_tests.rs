@@ -98,3 +98,25 @@ fn a_bg_bypass_launch_keeps_the_user_source_and_every_other_mode_does_not() {
     assert_eq!(sources("bypassPermissions"), "user,project,local");
     assert_eq!(sources("acceptEdits"), "project,local");
 }
+
+#[test]
+fn a_declared_server_mode_rides_the_argv_only_while_the_spawn_names_no_posture() {
+    let fence = |tokens: &[&str]| -> Vec<String> { tokens.iter().map(|s| s.to_string()).collect() };
+    let argv = |passthrough: &[&str], declared: Option<&str>| {
+        declared_mode_tokens(&fence(passthrough), declared)
+    };
+    assert_eq!(
+        argv(&[], Some("bypassPermissions")),
+        ["--permission-mode", "bypassPermissions"]
+    );
+    assert!(argv(&["--permission-mode", "plan"], Some("bypassPermissions")).is_empty());
+    assert!(argv(&["--yolo"], Some("bypassPermissions")).is_empty());
+    assert!(argv(&[], None).is_empty());
+
+    let mut ctx = PaneContext::simple("claude", "/tmp");
+    ctx.passthrough = fence(&["--model", "m"]);
+    let core = claude_core_argv(&ctx, "", None, Some("dontAsk")).expect("argv");
+    let at = |tok: &str| core.iter().position(|t| t == tok).expect(tok);
+    assert!(at("--permission-mode") < at("--model"));
+    assert_eq!(core.iter().filter(|t| *t == "--permission-mode").count(), 1);
+}
