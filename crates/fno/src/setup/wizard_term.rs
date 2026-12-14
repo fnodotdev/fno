@@ -186,9 +186,34 @@ enum Key {
     Space,
 }
 
+/// The first terminal read failure this run hit. Every prompt maps a `None`
+/// read to its cancel arm, so the host checks this before it calls the end a
+/// cancel: a person who pressed nothing must never read "You cancelled".
+static READ_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn note_read_error(e: &io::Error) {
+    let _ = READ_ERROR.set(e.to_string());
+}
+
+/// Drop keys typed before the first screen: under `curl | sh` the person
+/// waited through the install and harness wiring, and a stray Esc or Enter
+/// in the tty buffer would answer the first question for them.
+fn flush_typeahead() {
+    // SAFETY: tcflush on fd 0 only discards pending input; no memory is touched.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+}
+
 fn read_key_press() -> Option<Key> {
     loop {
-        let Ok(ev) = event::read() else { return None };
+        let ev = match event::read() {
+            Ok(ev) => ev,
+            Err(e) => {
+                note_read_error(&e);
+                return None;
+            }
+        };
         let Event::Key(key) = ev else { continue };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -693,7 +718,10 @@ fn read_line() -> Option<String> {
     match io::stdin().read_line(&mut buf) {
         Ok(0) => None,
         Ok(_) => Some(buf.trim().to_string()),
-        Err(_) => None,
+        Err(e) => {
+            note_read_error(&e);
+            None
+        }
     }
 }
 
@@ -1018,10 +1046,54 @@ fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool) -> i32 {
     0
 }
 
-/// The entry point behind `fno do wizard`. Exit codes: 0 finished, 130 the
-/// person cancelled, 2 refused (bad flag, no terminal, stale lock, bad
-/// profile). Plain mode ends with the `wizard-report: ` sentinel so a pane
-/// host can wait for one pattern; `--json` ends with one JSON report.
+/// A prompt ended because the terminal read failed, not because the person
+/// left: report `status: error` with the cause and the rerun command. Setup
+/// changed nothing, as on a cancel.
+fn read_failed(
+    err: &str,
+    rid: &str,
+    preset_text: &Option<String>,
+    join: bool,
+    state: &State,
+    json: bool,
+) -> i32 {
+    let report = json!({
+        "status": "error",
+        "run_id": rid,
+        "host": "wizard",
+        "preset": preset_text,
+        "join": join,
+        "skip_all": state.skip_all,
+        "screens": screens_json(state),
+        "checks": checks_json(state),
+        "next_action": "fno do wizard",
+        "files_written": [],
+        "apply": serde_json::Value::Null,
+        "error": format!("terminal read failed: {err}"),
+    });
+    write_report(&report);
+    setup_run::append_setup_event(
+        "wizard",
+        json!({"run_id": rid, "status": "error", "error": err}),
+    );
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        println!();
+        println!("Setup stopped: it could not read a key from this terminal ({err}). Setup changed no config. Run fno do wizard to finish setup.");
+        println!("wizard-report: {}", report_path().display());
+    }
+    1
+}
+
+/// The entry point behind `fno do wizard`. Exit codes: 0 finished, 1 the
+/// terminal read failed, 130 the person cancelled, 2 refused (bad flag, no
+/// terminal, stale lock, bad profile). Plain mode ends with the
+/// `wizard-report: ` sentinel so a pane host can wait for one pattern;
+/// `--json` ends with one JSON report.
 pub fn run(tail: &[OsString]) -> i32 {
     run_inner(tail, false)
 }
@@ -1171,6 +1243,7 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
         raw,
         quiet: json,
     };
+    flush_typeahead();
     let cancelled = loop {
         pr.back_live = state.back_allowed();
         match wizard::step(&mut state, &mut pr, &mut pb) {
@@ -1185,6 +1258,9 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
     }
 
     if cancelled {
+        if let Some(err) = READ_ERROR.get() {
+            return read_failed(err, &rid, &preset_text, join_file.is_some(), &state, json);
+        }
         let cancelled_report = json!({
             "status": "cancelled",
             "run_id": rid,

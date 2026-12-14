@@ -823,10 +823,16 @@ const TOOL_PROBE_TIMEOUT_SECS: u64 = 30;
 
 /// Fold one auto-wire outcome line into the report. The command's lines are
 /// stable human text pinned by its own tests: `Label: installed`,
-/// `Label: already installed`, `needs a manual finish`, `FAILED`.
+/// `Label: already installed`, `needs a manual finish`, `FAILED`. The
+/// progress lines (`found:`, `Label: wiring...`, the failure-log pointer)
+/// carry no outcome.
 fn fold_wire_line(line: &str, rep: &mut Report) {
     let t = line.trim();
-    if t.is_empty() || t.starts_with("wired the fno plugin") {
+    if t.is_empty()
+        || t.starts_with("found:")
+        || t.ends_with(": wiring...")
+        || t.starts_with("full failure output:")
+    {
         return;
     }
     if t.contains("FAILED") || t.contains("needs a manual finish") {
