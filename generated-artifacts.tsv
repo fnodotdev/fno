@@ -42,6 +42,7 @@ docs/architecture/help-routing.md	crates/fno-agent/src/help_router.rs	HELP_ROUTI
 crates/fno/src/model_reach.toml	crates/fno-agent/src/model_reach.toml	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/tests/golden/config_schema/*.stdout	crates/fno/config_schema.json	bash scripts/ci/regen-config-schema-goldens.sh
 crates/fno/src/pid.rs	crates/fno-agent/src/runtime/pid.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
+crates/fno/src/claude_otel_env.rs	crates/fno-agent/src/runtime/claude_otel_env.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/proc_table.rs	crates/fno-agent/src/eval/proc_table.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/identity_markers.rs	crates/fno-agent/src/runtime/identity_markers.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml
 crates/fno/src/bus_read.rs	crates/fno-agent/src/runtime/bus_read.rs	FNO_REGEN_GENERATED_COPIES=1 cargo build --manifest-path crates/fno-agent/Cargo.toml

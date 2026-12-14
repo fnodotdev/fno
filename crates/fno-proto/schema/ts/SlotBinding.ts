@@ -8,4 +8,4 @@
  * wire break; a v42 reader that predates it treats the unknown variant as a
  * hard version-skew error, never a silent misbind.
  */
-export type SlotBinding = { "fno": string } | "shell";
+export type SlotBinding = { "fno": string } | "shell" | { "shell_at": { cwd?: string | null, cmd?: string | null, } };

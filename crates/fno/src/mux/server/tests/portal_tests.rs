@@ -17,6 +17,39 @@ pub(super) fn portal_reach_cmd(id: &str, portal: u8) -> Command {
 }
 
 #[test]
+fn a_stale_mux_ref_on_a_live_attachable_row_is_dropped_on_intake() {
+    // A claude daemon relaunch keeps the FNO_PANE it inherited, so the row
+    // names a pane no layout holds. The snapshot door clears the ref so the
+    // reach opens the attach lane. A pane in the layout, an exited row, and
+    // a row with no attach target keep theirs.
+    let (mut core, _client_id, p1, _rx) = thread_core();
+    let sess = core.session_name.clone();
+    let mut stale = bg_row("stale", "/tmp/seen", Some("abcd1234"));
+    stale.mux = Some((sess.clone(), 9_999_999));
+    let mut hosted = bg_row("hosted", "/tmp/seen", Some("beef5678"));
+    hosted.mux = Some((sess.clone(), p1));
+    let mut gone = bg_row("gone", "/tmp/seen", Some("cafe0000"));
+    gone.mux = Some((sess.clone(), 9_999_998));
+    gone.exited = true;
+    let mut no_attach = bg_row("no-attach", "/tmp/seen", None);
+    no_attach.mux = Some((sess.clone(), 9_999_997));
+
+    core.set_agent_rows(vec![stale, hosted, gone, no_attach]);
+
+    let mux_of = |name: &str| {
+        core.agents
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.mux.clone())
+            .expect("row present")
+    };
+    assert_eq!(mux_of("stale"), None, "the dead ref is dropped");
+    assert_eq!(mux_of("hosted"), Some((sess.clone(), p1)));
+    assert_eq!(mux_of("gone"), Some((sess.clone(), 9_999_998)));
+    assert_eq!(mux_of("no-attach"), Some((sess, 9_999_997)));
+}
+
+#[test]
 fn portal_target_folds_the_deprecated_thread_pane_alias() {
     // AC2-HP: a pre-v64 client sends `thread_pane: true` and no `portal`.
     // It must resolve to portal 0 - where it always landed - so the
@@ -3475,54 +3508,87 @@ fn opencode_serve_seat_drives_a_compatible_serve() {
     // the serve-attach capability, with a healthy serve recorded and a
     // version-compatible TUI, reaches Drive: the pane execs the serve
     // attach with the row's session id and the password rides child env.
-    let (mut core, _client_id, _p1, mut rx) = thread_core();
-    let mut row = bg_row("oc-worker", "/tmp/seen", None);
-    row.harness = Some("opencode".into());
-    row.harness_session_id = Some("ses_full0123".into());
-    serve_attach::set_serve_bin("/bin/cat");
-    serve_attach::set_pinned_state("http://127.0.0.1:1", Some(4096), Some(4043), "served-token");
-    serve_attach::set_pinned_health(true, Some("1.18.33"));
-    serve_attach::set_pinned_tui_version(Some("1.18.33"));
-    let panes_before = core.panes.len();
-    let (tx, rxq) = tokio::sync::oneshot::channel::<ServerMsg>();
-    core.portal_ctl(
-        "ses_full0123",
-        0,
-        PanePlacement::default(),
-        Some(vec![row]),
-        tx,
-    );
-    match rxq.blocking_recv().expect("reply") {
-        ServerMsg::Notice { text } => assert!(
-            !text.contains("no live viewport"),
-            "a served row never reads as locate-only: {text}"
+    // Both generations: 1.x execs `attach <url> --session`, 2.x execs
+    // `--server <url> --session`.
+    let arms: [(&str, Option<&str>, &str, [&str; 4]); 2] = [
+        (
+            "1.x",
+            None,
+            "1.18.33",
+            ["attach", "http://127.0.0.1:1", "--session", "ses_full0123"],
         ),
-        other => panic!("expected a Notice landing, got {other:?}"),
+        (
+            "2.x",
+            Some("2.x"),
+            "2.2.2",
+            [
+                "--server",
+                "http://127.0.0.1:1",
+                "--session",
+                "ses_full0123",
+            ],
+        ),
+    ];
+    for (arm, api, version, tail) in arms {
+        let (mut core, _client_id, _p1, mut rx) = thread_core();
+        let mut row = bg_row("oc-worker", "/tmp/seen", None);
+        row.harness = Some("opencode".into());
+        row.harness_session_id = Some("ses_full0123".into());
+        serve_attach::set_serve_bin("/bin/cat");
+        serve_attach::set_pinned_state(
+            "http://127.0.0.1:1",
+            Some(4096),
+            Some(4043),
+            "served-token",
+        );
+        serve_attach::set_pinned_api(api);
+        serve_attach::set_pinned_health(true, Some(version));
+        serve_attach::set_pinned_tui_version(Some(version));
+        let panes_before = core.panes.len();
+        let (tx, rxq) = tokio::sync::oneshot::channel::<ServerMsg>();
+        core.portal_ctl(
+            "ses_full0123",
+            0,
+            PanePlacement::default(),
+            Some(vec![row]),
+            tx,
+        );
+        match rxq.blocking_recv().expect("reply") {
+            ServerMsg::Notice { text } => assert!(
+                !text.contains("no live viewport"),
+                "{arm}: a served row never reads as locate-only: {text}"
+            ),
+            other => panic!("{arm}: expected a Notice landing, got {other:?}"),
+        }
+        let _ = rx.try_recv();
+        assert_eq!(
+            core.panes.len(),
+            panes_before + 1,
+            "{arm}: the viewer spawned"
+        );
+        let seat = core.portals.get(&0).expect("portal recorded").seat;
+        let entry = core.panes.get(&seat).expect("seat pane entry");
+        assert_eq!(
+            entry.cmd.as_deref(),
+            Some("cat"),
+            "{arm}: the stub bin spawned"
+        );
+        let mut want = vec!["/bin/cat".to_string()];
+        want.extend(tail.iter().map(|t| t.to_string()));
+        assert_eq!(
+            serve_attach::last_serve_argv(),
+            Some(want),
+            "{arm}: the generation's shape rendered with the row's full session id"
+        );
+        assert_eq!(
+            serve_attach::last_serve_env(),
+            Some(vec![(
+                "OPENCODE_SERVER_PASSWORD".to_string(),
+                "served-token".to_string()
+            )]),
+            "{arm}: the password rode child env, never argv"
+        );
     }
-    let _ = rx.try_recv();
-    assert_eq!(core.panes.len(), panes_before + 1, "the viewer spawned");
-    let seat = core.portals.get(&0).expect("portal recorded").seat;
-    let entry = core.panes.get(&seat).expect("seat pane entry");
-    assert_eq!(entry.cmd.as_deref(), Some("cat"), "the stub bin spawned");
-    assert_eq!(
-        serve_attach::last_serve_argv(),
-        Some(vec![
-            "/bin/cat".to_string(),
-            "attach".to_string(),
-            "http://127.0.0.1:1".to_string(),
-            "--session".to_string(),
-            "ses_full0123".to_string(),
-        ]),
-        "the 1.x shape rendered with the row's full session id"
-    );
-    assert_eq!(
-        serve_attach::last_serve_env(),
-        Some(vec![(
-            "OPENCODE_SERVER_PASSWORD".to_string(),
-            "served-token".to_string()
-        )]),
-        "the password rode child env, never argv"
-    );
 }
 
 #[test]

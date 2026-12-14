@@ -427,3 +427,14 @@ fn held_release_folds_repeats_and_the_validator_counts_through_folds() {
     assert!(!twin_out.contains("x2"), "{twin_out}");
     assert!(is_held_release_turn(&twin_out));
 }
+
+#[test]
+fn the_reply_trailer_strips_only_as_the_last_line() {
+    let trailer = reply_trailer("fmail-0badc0de1234");
+    assert_eq!(trailer, "reply: fno mail reply --to fmail-0badc0de1234");
+    assert_eq!(strip_reply_trailer(&format!("hello\n{trailer}")), "hello");
+    assert_eq!(strip_reply_trailer(&format!("{trailer}\n")), "");
+    let mid = format!("{trailer}\nmore");
+    assert_eq!(strip_reply_trailer(&mid), mid);
+    assert_eq!(strip_reply_trailer("hello"), "hello");
+}

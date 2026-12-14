@@ -157,7 +157,7 @@ fn write_store(path: &Path, store: &Map<String, Value>) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn now_unix() -> u64 {
+pub(crate) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -685,10 +685,7 @@ fn main_ci_sample(root: &Path) -> Option<(String, String, String, String)> {
         root,
         Duration::from_secs(10),
     )?;
-    let slug = slug_from_remote(url.trim());
-    if slug.is_empty() {
-        return None;
-    }
+    let slug = crate::backlog::pr_link::slug_from_remote(url.trim())?;
     let branch_out = run_captured(
         "git",
         &["symbolic-ref", "refs/remotes/origin/HEAD", "--short"],
@@ -767,29 +764,6 @@ fn head_commit_age_s(root: &Path, slug: &str, ref_enc: &str) -> Option<u64> {
         .or_else(|| head.pointer("/commit/author/date").and_then(Value::as_str))?;
     let then = crate::tick_ledger::parse_rfc3339_unix(&date)?;
     Some(now_unix().saturating_sub(then))
-}
-
-/// `owner/repo` from an https or scp-form git remote url, empty when unclear.
-pub(crate) fn slug_from_remote(url: &str) -> String {
-    let mut u = url.trim().trim_end_matches(".git").trim().to_string();
-    if let Some(pos) = u.find("://") {
-        u = u[pos + 3..].to_string();
-        u = match u.find('/') {
-            Some(p) => u[p + 1..].to_string(),
-            None => String::new(),
-        };
-    } else {
-        u = match u.find(':') {
-            Some(p) => u[p + 1..].to_string(),
-            None => String::new(),
-        };
-    }
-    let u = u.trim_matches('/');
-    if u.matches('/').count() == 1 {
-        u.to_string()
-    } else {
-        String::new()
-    }
 }
 
 /// Percent-encode a ref for a gh api path: unreserved bytes pass, everything

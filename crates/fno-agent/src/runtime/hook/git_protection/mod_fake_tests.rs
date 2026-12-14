@@ -9,6 +9,7 @@ pub struct Fake {
     pub node_ids: Vec<String>,
     pub in_flight: Option<Value>,
     pub stamps: PathBuf,
+    pub stale_lock: Option<PathBuf>,
     pub calls: RefCell<Vec<String>>,
 }
 
@@ -24,6 +25,9 @@ impl Probes for Fake {
     }
     fn push_stamps_dir(&self) -> PathBuf {
         self.stamps.clone()
+    }
+    fn stale_index_lock(&self) -> Option<PathBuf> {
+        self.stale_lock.clone()
     }
     fn emit_push_bypass(&self, _branch: &str) {
         self.calls.borrow_mut().push("bypass".to_string());

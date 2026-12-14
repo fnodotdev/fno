@@ -378,15 +378,25 @@ fn render_turn(
     // The law form: the body rides whole under the two-field header; the
     // sentence-drop at delivery died with the third field.
     let delivered = body_text;
+    // The last line names the command that answers by mail. It sits outside any
+    // fence, so a reader strips it first and the fence still wraps the body.
+    let reply = crate::mail_header::reply_trailer(msg_id);
     Ok(match wrapping {
         Some(_) if fence_requested(input) => {
             let fence = fence_for(delivered);
             // The open fence carries the fno-pane marker so a reader can
             // strip exactly this fence and never a body's own code fence.
-            TurnText::compose(&header, &format!("{fence}fno-pane\n{delivered}\n{fence}"))
+            TurnText::compose(
+                &header,
+                &format!("{fence}fno-pane\n{delivered}\n{fence}\n{reply}"),
+            )
         }
-        Some(_) => TurnText::compose(&header, delivered),
-        None => TurnText::compose(&header, ""),
+        Some(_) if delivered.is_empty() => TurnText::compose(&header, &reply),
+        Some(_) => TurnText::compose(
+            &header,
+            &format!("{}\n{reply}", delivered.trim_end_matches(['\r', '\n'])),
+        ),
+        None => TurnText::compose(&header, &reply),
     })
 }
 

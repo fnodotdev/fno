@@ -12,11 +12,10 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use serde_json::Value;
 
-use crate::process_admission::{std_command, std_spawn};
+use crate::process_admission::{output_with_timeout, std_command};
 
 /// The marketplace the integrations install from. The catalog on main pins
 /// the fno entry to the release tag with its sha, so the bare add serves
@@ -70,27 +69,45 @@ pub fn outcome_line(label: &str, outcome: &Outcome) -> String {
 /// carries the command and its stderr so a summary line names what failed.
 type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
 
+/// The most one harness-wiring subprocess may run. Every command here can
+/// touch the network (a marketplace clone, a plugin download), and one
+/// wedged call parked the whole auto-wire run and its `setup run` parent
+/// for hours. 120s covers a depth-1 clone on a slow link; a wedged
+/// call dies as that harness's FAILED line instead of holding the run.
+const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
+
 fn real_run(argv: &[&str]) -> Result<String, String> {
     let mut cmd = std_command(argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = std_spawn(&mut cmd)
-        .and_then(|child| child.wait_with_output())
+    if let Some(rest) = argv.get(1..) {
+        cmd.args(rest);
+    }
+    let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
         .map_err(|e| format!("{}: {e}", argv[0]))?;
+    if bounded.timed_out {
+        return Err(format!(
+            "timed out after {SUBPROCESS_TIMEOUT_SECS}s: {}",
+            argv.join(" ")
+        ));
+    }
+    let out = bounded.output;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    Err(exit_error(argv, &out))
+}
+
+/// The failure half of a captured run: stderr detail, falling back to stdout,
+/// inside the summary-line shape every wire renders.
+fn exit_error(argv: &[&str], out: &std::process::Output) -> String {
     let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if detail.is_empty() {
         detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
     }
-    Err(format!(
+    format!(
         "`{}` exited {}: {detail}",
         argv.join(" "),
         out.status.code().unwrap_or(-1)
-    ))
+    )
 }
 
 pub(crate) fn on_path(name: &str) -> bool {
@@ -166,15 +183,77 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
     }
 }
 
+/// The plugin tree the Claude leg left on disk: the `fno@fno` row of
+/// `installed_plugins.json`, else the skills-dir drop. A CLI-only install
+/// carries no checkout, so the gemini and opencode legs install from this
+/// copy. `None` when Claude is absent or wired nothing.
+pub fn claude_tree(home: &Path) -> Option<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Registry {
+        #[serde(default)]
+        plugins: std::collections::BTreeMap<String, Vec<Row>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "installPath", default)]
+        install_path: String,
+    }
+    let is_tree = |p: &Path| p.join(".claude-plugin").join("plugin.json").is_file();
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    let from_registry = std::fs::read_to_string(registry)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Registry>(&text).ok())
+        .and_then(|reg| {
+            reg.plugins
+                .get("fno@fno")?
+                .iter()
+                .map(|row| PathBuf::from(&row.install_path))
+                .find(|p| is_tree(p))
+        });
+    from_registry.or_else(|| {
+        let drop = home.join(".claude").join("skills").join(SKILLS_DROP);
+        is_tree(&drop).then_some(drop)
+    })
+}
+
 // --- gemini -----------------------------------------------------------------
 
-fn gemini_wire(run: Run) -> Outcome {
+pub fn gemini_wire(tree: Option<&Path>, run: Run) -> Outcome {
     if let Ok(list) = run(&["gemini", "extensions", "list"]) {
         if list.contains("footnote") {
             return Outcome::Already(String::new());
         }
     }
-    match run(&["gemini", "extensions", "install", REPO_URL]) {
+    // The install command layer hard-codes its y/n consent prompt on, with no
+    // bypass flag, and at EOF stdin it exits 0 having installed NOTHING
+    // (gemini-cli 0.7.0: piped `y` installs, /dev/null stdin no-ops). The
+    // answer rides a printf pipe inside the command, so the bounded
+    // nulled-stdin runner still feeds it; the pipeline's status is gemini's
+    // own, which is what the leg decides on.
+    //
+    // A GitHub source cannot install: the release carries binary assets only,
+    // so gemini falls back to the release's source tarball, extracts it
+    // without stripping its top directory, and then looks for the manifest
+    // at the wrong depth. The local tree Claude left installs by path; the
+    // URL stays the answer for a machine with no Claude tree.
+    let local = tree.filter(|t| t.join("gemini-extension.json").is_file());
+    let outcome = match local {
+        Some(t) => {
+            let path = t.display().to_string();
+            run(&[
+                "sh",
+                "-c",
+                "printf 'y\\n' | gemini extensions install --path \"$1\"",
+                "sh",
+                path.as_str(),
+            ])
+        }
+        None => {
+            let install = format!("printf 'y\\n' | gemini extensions install {REPO_URL}");
+            run(&["sh", "-c", install.as_str()])
+        }
+    };
+    match outcome {
         Ok(_) => Outcome::Installed(String::new()),
         Err(e) => Outcome::Failed(e),
     }
@@ -234,7 +313,7 @@ pub fn parse_opencode_receipt(out: &str) -> Outcome {
     }
 }
 
-fn opencode_wire(agents: &Path, run: Run) -> Outcome {
+pub fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
     // The flags ride AHEAD of the harness word: a deployed binary older than
     // that change parses the first flag as the mode and refuses, so a stale
     // binary can answer a PROBE with an install, never the reverse.
@@ -251,7 +330,15 @@ fn opencode_wire(agents: &Path, run: Run) -> Outcome {
             }
         }
     }
-    match run(&[agents_str(agents), "plugin-install", "--json", "opencode"]) {
+    // A CLI-only install has no stage and no checkout; the door's plugin-root hint
+    // names the Claude leg's copy instead of refusing with nothing to read.
+    let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
+    let mut argv: Vec<&str> = Vec::new();
+    if let Some(h) = hint.as_deref() {
+        argv.extend(["env", h]);
+    }
+    argv.extend([agents_str(agents), "plugin-install", "--json", "opencode"]);
+    match run(&argv) {
         Ok(out) => parse_opencode_receipt(&out),
         Err(e) => Outcome::Failed(e),
     }
@@ -267,11 +354,51 @@ fn agents_str(agents: &Path) -> &str {
 
 const PI_EXTENSION_REL: &str = "cli/src/fno/setup/assets/pi/footnote.ts";
 
-/// The pi extension that ships in the plugin tree. `None` when this install
-/// carries no plugin tree, so the wire line fails by name instead of guessing.
+/// The pi extension shipped in this binary: a release-tarball install carries
+/// binaries only, so a fresh install has no plugin tree when the wire runs.
+/// Vendored from the repo asset; the drift assert in `setup_autowire_tests`
+/// pins the copy byte-identical (the state-root TSV pattern).
+pub const PI_EXTENSION_EMBEDDED: &str = include_str!("../assets/pi/footnote.ts");
+
+/// The pi extension source: the plugin tree's copy when one exists, else the
+/// install-asset copy this wire materializes from the shipped bytes. `None`
+/// only when even the shipped copy cannot land, so the wire line fails by
+/// name instead of guessing.
 fn pi_extension_src() -> Option<String> {
-    let path = crate::cli_hooks::plugin_script(PI_EXTENSION_REL);
-    path.is_file().then(|| path.display().to_string())
+    let tree = crate::cli_hooks::plugin_script(PI_EXTENSION_REL);
+    pi_extension_src_at(&tree, &pi_asset_path()).map(|p| p.display().to_string())
+}
+
+/// [`pi_extension_src`] with the world passed in, so the fallback order is
+/// assertable without env surgery.
+pub fn pi_extension_src_at(tree_src: &Path, asset: &Path) -> Option<PathBuf> {
+    if tree_src.is_file() {
+        return Some(tree_src.to_path_buf());
+    }
+    materialize_pi_asset_at(asset, PI_EXTENSION_EMBEDDED)
+}
+
+/// Write the shipped extension into the install assets when it is missing or
+/// stale, and return its path. The fno-agent door reads the same path as the
+/// last `default_pi_extension_src` fallback, so its later status probes
+/// compare the install against the bytes this wire served.
+pub fn materialize_pi_asset_at(asset: &Path, embedded: &str) -> Option<PathBuf> {
+    let fresh = std::fs::read(asset)
+        .map(|bytes| bytes == embedded.as_bytes())
+        .unwrap_or(false);
+    if !fresh {
+        std::fs::create_dir_all(asset.parent()?).ok()?;
+        std::fs::write(asset, embedded).ok()?;
+    }
+    asset.is_file().then_some(asset.to_path_buf())
+}
+
+/// The install-asset copy's path: `$FNO_HOME/install/assets/pi/footnote.ts`,
+/// anchored on the same FNO_HOME-then-`~/.fno` root as the plugin-root
+/// pointer (`cli_hooks::persisted_plugin_root`).
+fn pi_asset_path() -> PathBuf {
+    let root = crate::cli_hooks::env_path("FNO_HOME").unwrap_or_else(|| home_dir().join(".fno"));
+    root.join("install/assets/pi/footnote.ts")
 }
 
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same
@@ -492,14 +619,14 @@ pub fn run() -> i32 {
         let outcome = match h.name {
             "claude" if home_missing => no_home(),
             "claude" => claude_wire(&home, &real_run),
-            "gemini" => gemini_wire(&real_run),
+            "gemini" => gemini_wire(claude_tree(&home).as_deref(), &real_run),
             "codex" if !agents_ok => {
                 Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
             }
             "codex" => codex_wire(&agents, &real_run),
             "opencode" => {
                 if agents_ok {
-                    opencode_wire(&agents, &real_run)
+                    opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
                 } else {
                     Outcome::Failed(
                         "the fno-agent binary is missing; run `fno doctor update`".into(),

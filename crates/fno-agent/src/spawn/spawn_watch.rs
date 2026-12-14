@@ -192,6 +192,19 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
     let _ = std::fs::remove_file(path);
 }
 
+/// [`settle_refused`] for a refusal the spawn gate returned. The reason is
+/// the receipt's, else the event's: the machine brake carries it only in the
+/// event.
+pub fn settle_gate_refusal(
+    home: &AgentsHome,
+    caller: Option<&str>,
+    name: &str,
+    refusal: &crate::spawn_gate::Refusal,
+) {
+    let reason = crate::spawn_gate::refusal_reason(refusal);
+    settle_refused(home, caller, name, reason);
+}
+
 /// Copy each recent launch record into a watch file, so the record's prune
 /// loses nothing, and carry a claim's child session onto the watch.
 fn adopt(home: &AgentsHome, now: i64) {
@@ -380,6 +393,26 @@ fn find_row<'r>(
         .min_by_key(|r| millis(&r.created_at))
 }
 
+/// The one follow-up a stuck-noticed launch sends once its first turn lands.
+fn follow_up_body(watch: &Watch, name: &str, latency: i64) -> String {
+    let stage = watch.stage.as_deref().unwrap_or("an earlier stage");
+    let secs = latency / 1000;
+    // A watch written before the notice age was kept has no age to name.
+    match watch.notified_age_ms {
+        Some(stuck_at) if latency < stuck_at => format!(
+            "spawn {name}: first turn {secs}s after the call, before the {}m stuck notice at {stage}. The worker was running. The watch read its transcript late.",
+            stuck_at / 60_000
+        ),
+        Some(stuck_at) => format!(
+            "spawn {name}: first turn {secs}s after the call, after the {}m stuck notice at {stage}.",
+            stuck_at / 60_000
+        ),
+        None => format!(
+            "spawn {name}: first turn {secs}s after the call (reported stuck at {stage} earlier)."
+        ),
+    }
+}
+
 fn judge(
     watch: &mut Watch,
     registry: &state::Registry,
@@ -446,22 +479,7 @@ fn judge(
     }
     if let Some(latency) = watch.latency_ms {
         if watch.notified && !watch.followed_up {
-            let stage = watch.stage.as_deref().unwrap_or("an earlier stage");
-            let secs = latency / 1000;
-            // A watch written before the notice age was kept has no age to name.
-            let body = match watch.notified_age_ms {
-                Some(stuck_at) if latency < stuck_at => format!(
-                    "spawn {name}: first turn {secs}s after the call, before the {}m stuck notice at {stage}. The worker was running. The watch read its transcript late.",
-                    stuck_at / 60_000
-                ),
-                Some(stuck_at) => format!(
-                    "spawn {name}: first turn {secs}s after the call, after the {}m stuck notice at {stage}.",
-                    stuck_at / 60_000
-                ),
-                None => format!(
-                    "spawn {name}: first turn {secs}s after the call (reported stuck at {stage} earlier)."
-                ),
-            };
+            let body = follow_up_body(watch, &name, latency);
             crate::first_check::send_notice(runner, SENDER, &watch.caller, &body)?;
             watch.followed_up = true;
         }
@@ -476,7 +494,11 @@ fn judge(
     if age < DEADLINE_MS || watch.notified {
         return Ok(());
     }
-    let (stage, evidence) = stage(watch, row, transcript.as_deref());
+    let exit = (row.is_none() && watch.child_session.is_none())
+        .then(|| watch.launch_short_id.as_deref())
+        .flatten()
+        .map(|short| pre_adopt_exit(&roster(), short));
+    let (stage, evidence) = stage(watch, row, transcript.as_deref(), exit.as_deref());
     crate::first_check::send_notice(
         runner,
         SENDER,
@@ -505,11 +527,45 @@ fn roster_session(snapshot: &ClaudeAgentsSnapshot, watch: &Watch) -> Option<Stri
         .find_map(|r| r.session_id.clone())
 }
 
+/// What the harness roster says about a launch head that never adopted: the
+/// terminal state it died in, a row with no process, or no row at all (the
+/// session vanished before it left a trace). An unreadable listing proves
+/// nothing, so it names no exit. The reading ends with the command that
+/// prints the session's own last output.
+fn pre_adopt_exit(snapshot: &ClaudeAgentsSnapshot, short: &str) -> String {
+    let (ClaudeAgentsSnapshot::Known { rows, .. } | ClaudeAgentsSnapshot::Unknown { rows, .. }) =
+        snapshot;
+    let row = rows.iter().find(|r| {
+        r.short_id == short
+            || r.session_id
+                .as_deref()
+                .is_some_and(|s| s.starts_with(short))
+    });
+    let reading = match (snapshot, row) {
+        (_, Some(r)) if r.state.as_deref().is_some_and(crate::claude_roster::is_terminal_roster_state) => {
+            format!("The roster shows it exited in state {}", r.state.as_deref().unwrap_or(""))
+        }
+        (_, Some(r)) if !r.has_live_process(snapshot.carries_pids()) => {
+            "The roster shows a row with no live process, so it exited".to_string()
+        }
+        (_, Some(r)) => format!(
+            "The roster shows it still running (state {}), so it has not adopted",
+            r.state.as_deref().unwrap_or("unknown")
+        ),
+        (ClaudeAgentsSnapshot::Known { .. }, None) => {
+            "The roster holds no row for it, so the session exited before it adopted".to_string()
+        }
+        _ => "The roster could not be read, so the exit is unproven. The worker may have died at boot".to_string(),
+    };
+    format!("{reading}. Read its last output with `claude logs {short}`")
+}
+
 /// The furthest stage the world proves, with the reading that proves it.
 fn stage(
     watch: &Watch,
     row: Option<&RegistryEntry>,
     transcript: Option<&Path>,
+    exit: Option<&str>,
 ) -> (&'static str, String) {
     if let Some(sid) = watch.child_session.as_deref() {
         let short: String = sid.chars().take(8).collect();
@@ -539,7 +595,8 @@ fn stage(
         return (
             "adopt",
             format!(
-                "launch head {short} was printed, but no SessionStart adopt and no live process followed. The worker may have died at boot"
+                "launch head {short} was printed, but no SessionStart adopt and no live process followed. {}",
+                exit.unwrap_or("The worker may have died at boot")
             ),
         );
     }

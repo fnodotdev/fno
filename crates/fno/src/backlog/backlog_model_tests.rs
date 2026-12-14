@@ -1,6 +1,7 @@
 //! The read model's tests, mounted by backlog_model.rs.
 
 use super::*;
+use crate::node_row::SessionRecord;
 use serde_json::json;
 
 /// One `sessions[]` record from its JSON.

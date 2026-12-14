@@ -234,12 +234,19 @@ fn root_props() -> &'static Map<String, Value> {
 /// `descended` flag so the receipt can name it), and any other miss is
 /// unknown.
 fn walk(key: &str) -> Result<(Node, Option<Value>, bool), ()> {
+    let current: Option<String>;
     let mut parts: Vec<&str> = key.split('.').collect();
     if parts.first() == Some(&"config") {
         parts.remove(0);
     }
     if parts.first() == Some(&"providers") {
         parts[0] = "accounts";
+    }
+    current = parts
+        .first()
+        .and_then(|root| crate::role_migration::current_spelling(root));
+    if let (Some(root), Some(current)) = (parts.first_mut(), current.as_deref()) {
+        *root = current;
     }
     let merged = merged_for_cwd();
     let mut raw: Option<Value> = Some(merged);
@@ -393,6 +400,7 @@ fn py_json_string(text: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn get_value(key: &str, json_out: bool) -> i32 {
+    super::write::warn_retired_root(key);
     let (node, raw, descended) = match walk(key) {
         Ok(answer) => answer,
         Err(()) => {

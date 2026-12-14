@@ -9,6 +9,7 @@
 //! no backlog nodes. A settled run opens one graduation PR for the tasks
 //! whose last three full runs passed.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -307,7 +308,7 @@ fn eligible(history: &Path, repo: &Path) -> Vec<String> {
         .arg("--history")
         .arg(history)
         .stdin(Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     let Ok(out) = out else { return Vec::new() };
     let report: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     let ids: Vec<String> = report["graduation_eligible"]

@@ -13,6 +13,8 @@
 //! remote URL or the receipt. Every step lands in a JSON receipt under
 //! `<state_dir>/live-gates/`; cleanup touches only ids this run created.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};

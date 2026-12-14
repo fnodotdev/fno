@@ -198,6 +198,32 @@ exit 1
         (9, None, false, Some("https://github.com/b/r/pull/9")),
     ];
     assert_eq!(pr_read::pr_repo_from_rows(&clash, 9), None);
+    // A retired-repo row never shadows the live PR of the same number.
+    let retired: Vec<(i64, Option<&str>, bool, Option<&str>)> = vec![(
+        443,
+        None,
+        false,
+        Some("https://github.com/bllshttng/footnote/pull/443"),
+    )];
+    assert_eq!(pr_read::pr_repo_from_rows(&retired, 443), None);
+    let retired_and_live: Vec<(i64, Option<&str>, bool, Option<&str>)> = vec![
+        (
+            443,
+            None,
+            false,
+            Some("https://github.com/fnodotdev/fno-workshop/pull/443"),
+        ),
+        (
+            443,
+            None,
+            false,
+            Some("https://github.com/fnodotdev/fno/pull/443"),
+        ),
+    ];
+    assert_eq!(
+        pr_read::pr_repo_from_rows(&retired_and_live, 443).as_deref(),
+        Some("fnodotdev/fno")
+    );
 }
 
 /// The unmeasured fold: a green checks read over a head whose

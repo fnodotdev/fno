@@ -7,8 +7,7 @@ use std::collections::HashMap;
 
 const PATH_MAX: usize = 4096;
 
-const PATHS_FIELDS: [&str; 15] = [
-    "ledger_json",
+const PATHS_FIELDS: [&str; 14] = [
     "evals_history",
     "briefs_dir",
     "postmortems_dir",

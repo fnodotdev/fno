@@ -8,8 +8,9 @@
 //! failed step (ruling d-f2bd8d86: a failed record or refresh may no longer
 //! exit 0).
 //!
-//! Long-running installs (cargo, uv) run to completion unbounded, exactly as
-//! the exec did. Probe-shaped calls carry the Python timeouts.
+//! `cargo install` runs under a 90 minute bound and dies with this process
+//! (`bounded_install`); uv and pip run to completion unbounded, exactly as the
+//! exec did. Probe-shaped calls carry the Python timeouts.
 
 use crate::pid::Pid;
 use std::io::Write;
@@ -281,6 +282,32 @@ fn run_cargo_install(source: &Path, args: &[String]) -> i32 {
             cmd.env("RUSTC_WRAPPER", wrapper);
         }
     }
+    run_cargo_bounded(&mut cmd)
+}
+
+/// Run the install under the bound; a kill names who holds the build locks.
+#[cfg(unix)]
+fn run_cargo_bounded(cmd: &mut Command) -> i32 {
+    use crate::install::bounded_install::{
+        lock_holder_report, run_group_bounded, Ended, CARGO_INSTALL_BOUND,
+    };
+    match run_group_bounded(cmd, CARGO_INSTALL_BOUND) {
+        Ok(ended) => {
+            for line in lock_holder_report(&ended) {
+                eprintln!("fno doctor update: {line}");
+            }
+            // Told to stop: the update ends here, not at its next step.
+            if let Ended::Interrupted(sig) = ended {
+                std::process::exit(128 + sig);
+            }
+            ended.code()
+        }
+        Err(_) => 1,
+    }
+}
+
+#[cfg(not(unix))]
+fn run_cargo_bounded(cmd: &mut Command) -> i32 {
     cmd.status().map(|s| s.code().unwrap_or(1)).unwrap_or(1)
 }
 
@@ -578,6 +605,8 @@ fn stage_last_green(source: &Path, rev: &str) -> Result<PathBuf, String> {
     Ok(last_green_source(source))
 }
 
+const GIT_LOCAL_SECS: u64 = 30;
+
 fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
     let mut cmd = crate::process_admission::std_command(bin);
     cmd.args(args);
@@ -588,7 +617,7 @@ fn command_for(bin: &Path, args: &[String]) -> std::io::Result<Command> {
 fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = crate::process_admission::std_command("git");
     cmd.arg("-C").arg(dir).args(args);
-    let out = cmd.output().ok()?;
+    let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !rev.is_empty() {
         Some(rev)
@@ -607,12 +636,11 @@ fn source_rev(source: &Path) -> Option<String> {
 /// than guess.
 pub(crate) fn rev_on_origin_main(repo: &Path, rev: &str) -> Option<bool> {
     for name in ["origin/main", "origin/HEAD"] {
-        let out = crate::process_admission::std_command("git")
-            .arg("-C")
+        let mut cmd = crate::process_admission::std_command("git");
+        cmd.arg("-C")
             .arg(repo)
-            .args(["merge-base", "--is-ancestor", rev, name])
-            .output()
-            .ok()?;
+            .args(["merge-base", "--is-ancestor", rev, name]);
+        let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
         match out.status.code() {
             Some(0) => return Some(true),
             Some(1) => return Some(false),
@@ -636,12 +664,11 @@ fn rust_subtree_rev(source: &Path) -> Option<String> {
 /// (installed is the ancestor, or the two diverge). None when git cannot
 /// answer, so the caller refuses to guess.
 pub(crate) fn published_is_older(repo: &Path, newest: &str, installed: &str) -> Option<bool> {
-    let out = crate::process_admission::std_command("git")
-        .arg("-C")
+    let mut cmd = crate::process_admission::std_command("git");
+    cmd.arg("-C")
         .arg(repo)
-        .args(["merge-base", "--is-ancestor", newest, installed])
-        .output()
-        .ok()?;
+        .args(["merge-base", "--is-ancestor", newest, installed]);
+    let out = crate::process_admission::output_bounded(&mut cmd, GIT_LOCAL_SECS).ok()?;
     match out.status.code() {
         Some(0) => Some(true),
         Some(1) => Some(false),
@@ -1983,6 +2010,13 @@ fn refresh_rust_bins(
             return "failed".into();
         }
     }
+    if !dry_run {
+        if let Some(why) = path_winner_refusal(&install_root.join("bin")) {
+            eprintln!("{why}");
+            failed.push("rust bins refresh (install root shadowed)".into());
+            return "failed".into();
+        }
+    }
     // CI already built this crates/ rev on its main merge: download it. A
     // local compile ran 2 hours at load 297, so it is the fallback only.
     let prebuilt = match subtree.as_deref() {
@@ -2309,6 +2343,43 @@ pub(crate) fn claim_refusals_with(
     refusals
 }
 
+/// Refuse before deploying when the machine's PATH-winning fno-agent lives
+/// in a directory this run's deploy would never write: the bytes would land
+/// in a scoped root and only the post-deploy claim would notice.
+fn path_winner_refusal(install_bin: &Path) -> Option<String> {
+    let winner = on_path(&format!("fno-agent{}", exe_suffix()))?
+        .canonicalize()
+        .ok()?;
+    let mut reached = triad_install_dirs();
+    reached.push(
+        install_bin
+            .canonicalize()
+            .unwrap_or_else(|_| install_bin.to_path_buf()),
+    );
+    unreached_path_winner(&winner, install_bin, &reached)
+}
+
+/// The refusal text when `winner`'s directory is not among `reached`, else
+/// None. Pure so a test can feed both arms.
+pub(crate) fn unreached_path_winner(
+    winner: &Path,
+    install_bin: &Path,
+    reached: &[PathBuf],
+) -> Option<String> {
+    let dir = winner.parent()?;
+    if reached.iter().any(|r| r == dir) {
+        return None;
+    }
+    Some(format!(
+        "fno doctor update: the machine's PATH fno-agent is {}, but this run would deploy to {}, which does not reach {}; refusing before deploying (CARGO_HOME {:?}, HOME {:?}). Re-run with CARGO_HOME and HOME unscoped, or from the shell whose PATH you use",
+        winner.display(),
+        install_bin.display(),
+        dir.display(),
+        std::env::var_os("CARGO_HOME").unwrap_or_default(),
+        std::env::var_os("HOME").unwrap_or_default()
+    ))
+}
+
 fn cargo_default_home() -> PathBuf {
     std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -2402,9 +2473,10 @@ fn post_install_steps(
         );
         failed.push("post-install groom agent refresh".into());
     }
-    // The gh proxy shim: shadows the machine's first-PATH gh so plain gh
-    // runs the quota broker. Best-effort: doctor names absence at read
-    // time, and the update's exit never rides on a PATH nicety.
+    // The gh proxy shim: an in-place shadow only under the caller's HOME or
+    // over a shim already ours; a system gh outside HOME stays raw and the
+    // shim lands at the state root. Best-effort: doctor names absence at
+    // read time, and the update's exit never rides on a PATH nicety.
     match crate::gh_proxy::install_for_path() {
         Ok(line) => println!("fno doctor update: {line}"),
         Err(reason) => {
@@ -3098,8 +3170,20 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     let code = if failed.is_empty() {
         let installed_fields: Vec<(&str, String)> = {
             let mut f: Vec<(&str, String)> = Vec::new();
-            if let Some(r) = &rev {
-                f.push(("new_rev", r.clone()));
+            // The journal row and the `installed` mail name the build the
+            // binaries self-report: the crates rev, which trails HEAD past a
+            // docs-only commit. The marker stays on HEAD because every skew
+            // read compares it against HEAD.
+            let carried = if matches!(
+                rust_outcome.as_deref(),
+                Some("refreshed" | "fresh" | "refreshed-no-marker")
+            ) {
+                rust_subtree_rev(&resolved).or_else(|| rev.clone())
+            } else {
+                rev.clone()
+            };
+            if let Some(r) = carried {
+                f.push(("new_rev", r));
             }
             if let Some(o) = &old_rev {
                 f.push(("old_rev", o.clone()));

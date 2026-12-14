@@ -2,8 +2,9 @@
 //! machine's `ledger.json` and every space-file ledger, and emits each row
 //! no `run_recorded` carrier covers as a durable `run_imported` event, then
 //! one `run_history_imported` marker with the count and the earliest run
-//! start. The file keeps being written until its retirement slice; this pass
-//! only copies history into the store, it never moves or unlinks the file.
+//! start. Once the marker exists, the same pass parks every ledger file under
+//! the backups base. Nothing writes those files any more, and the pass never
+//! unlinks one.
 //!
 //! Gates: a root whose store holds no carrier row yet refuses (the import
 //! must not run ahead of the deployed writer, or rows after the import would
@@ -22,7 +23,8 @@ use crate::state_layout::Status;
 
 /// Import this machine's ledger history into the store, once. The return
 /// feeds the migrate receipt: one row naming the gate that refused, the
-/// pending count on a dry run, or `merged` after the pass.
+/// pending count on a dry run, or `merged` after the pass. A root that holds
+/// the marker only parks the ledger files that remain.
 pub fn ledger_history_import(root: &Path, stamp: &str, apply: bool) -> Vec<(String, Status)> {
     let journal = root.join("events.jsonl");
     let marker = EventQuery::of_types(&["run_history_imported"]);
@@ -30,7 +32,7 @@ pub fn ledger_history_import(root: &Path, stamp: &str, apply: bool) -> Vec<(Stri
         .map(|rows| !rows.is_empty())
         .unwrap_or(false)
     {
-        return Vec::new();
+        return park_retired_ledgers(root, stamp, apply);
     }
     // One fold answers the carrier gate and the coverage set together: the
     // gate needs a run_recorded row with a key, and coverage counts BOTH run
@@ -126,6 +128,7 @@ pub fn ledger_history_import(root: &Path, stamp: &str, apply: bool) -> Vec<(Stri
         }),
     );
     refused.push(("run-history".to_string(), Status::Merged));
+    refused.extend(park_retired_ledgers(root, stamp, apply));
     refused
 }
 
@@ -133,8 +136,13 @@ pub fn ledger_history_import(root: &Path, stamp: &str, apply: bool) -> Vec<(Stri
 /// space-file ledger sorted for a stable emit order.
 fn ledger_files(root: &Path) -> Vec<PathBuf> {
     let mut files = vec![crate::state_layout::place(root, "ledger.json")];
-    let spaces = root.join("spaces");
-    let mut space_files: Vec<PathBuf> = std::fs::read_dir(&spaces)
+    files.extend(space_ledgers(root));
+    files.retain(|path| path.is_file());
+    files
+}
+
+fn space_ledgers(root: &Path) -> Vec<PathBuf> {
+    let mut space_files: Vec<PathBuf> = std::fs::read_dir(root.join("spaces"))
         .into_iter()
         .flatten()
         .flatten()
@@ -142,9 +150,42 @@ fn ledger_files(root: &Path) -> Vec<PathBuf> {
         .filter(|path| path.is_file())
         .collect();
     space_files.sort();
-    files.extend(space_files);
+    space_files
+}
+
+/// Every retired ledger file a root can still hold: the global file at its
+/// migrated and legacy homes, its recovery copy, and each space file.
+fn retired_ledger_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = vec![
+        root.join("db").join("history").join("ledger.json"),
+        root.join("db").join("history").join("ledger.json.bak"),
+        root.join("ledger.json"),
+    ];
+    files.extend(space_ledgers(root));
     files.retain(|path| path.is_file());
     files
+}
+
+/// Park the retired ledger files under `backups/state-root-migration/<stamp>/`.
+/// Only a root that holds `run_history_imported` reaches here, so no file is
+/// parked before its rows are in the store. A dry run reports what would move.
+fn park_retired_ledgers(root: &Path, stamp: &str, apply: bool) -> Vec<(String, Status)> {
+    retired_ledger_files(root)
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .strip_prefix(root)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            let status = if apply {
+                crate::state_layout::park_file(root, stamp, &file)
+            } else {
+                Status::Pending("park (dry run)".to_string())
+            };
+            (name, status)
+        })
+        .collect()
 }
 
 /// The `entries` rows of one ledger file; a file without that shape refuses

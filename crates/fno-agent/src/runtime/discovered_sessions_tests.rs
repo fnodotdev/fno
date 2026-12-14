@@ -24,3 +24,18 @@ fn identity_is_harness_and_id_never_the_id_alone() {
     assert_eq!(live[0].name.as_deref(), Some("named"));
     assert_eq!(live[1].agent, "codex");
 }
+
+#[test]
+fn socket_pid_read_is_reused_inside_the_ttl_and_redone_after_it() {
+    let t0 = Instant::now();
+    let mut slot = None;
+    let first = socket_pids_through(&mut slot, t0, || vec![("abcdef01".to_string(), 7)]);
+    let reused = socket_pids_through(&mut slot, t0 + Duration::from_secs(1), || {
+        panic!("a read inside the TTL must reuse the cached map")
+    });
+    assert_eq!(first, reused);
+    let after = socket_pids_through(&mut slot, t0 + SOCKET_PIDS_TTL, || {
+        vec![("abcdef01".to_string(), 9)]
+    });
+    assert_eq!(after, vec![("abcdef01".to_string(), 9)]);
+}

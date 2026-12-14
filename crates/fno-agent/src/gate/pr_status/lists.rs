@@ -3,6 +3,7 @@
 //! deletion orphans in Python. Every gh read rides the GhProbe seam so tests
 //! run offline; the row shapes are the Python functions' shapes.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -72,7 +73,7 @@ pub(crate) fn resolve_current_pr_number(
     let branch = std::process::Command::new("git")
         .args(["branch", "--show-current"])
         .current_dir(&resolved)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("could not resolve the current git branch: {e}"))?;
     if !branch.status.success() {
         return Err("could not resolve the current git branch".to_string());

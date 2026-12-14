@@ -153,3 +153,71 @@ fn resolve_gates() {
 
     restore_env(&saved);
 }
+
+/// A stall exports as WARN, a failed update as ERROR, and the rest as INFO.
+/// The body is the kind as a sentence until titles are on, and the resource
+/// names the host so two machines stay apart.
+#[test]
+fn records_carry_severity_body_and_host() {
+    let row = |kind: &str, reason: Option<&str>| FeedRow {
+        ts: "2026-10-16T19:00:00Z".into(),
+        kind: kind.into(),
+        title: format!("{kind} title"),
+        reason: reason.map(String::from),
+        ..FeedRow::default()
+    };
+    let stalled = row("worker_stalled", None);
+    let failed = row("update_finished", Some("disk full"));
+    let installed = row("update_finished", None);
+    let reaped = row("session_reaped", None);
+
+    let doc: Value = serde_json::from_str(&body(&[&stalled, &failed, &installed, &reaped], false))
+        .expect("the export body is JSON");
+    let records = doc
+        .pointer("/resourceLogs/0/scopeLogs/0/logRecords")
+        .and_then(Value::as_array)
+        .unwrap();
+    let seen: Vec<(&str, i64, &str)> = records
+        .iter()
+        .map(|r| {
+            (
+                r.pointer("/severityText").and_then(Value::as_str).unwrap(),
+                r.pointer("/severityNumber")
+                    .and_then(Value::as_i64)
+                    .unwrap(),
+                r.pointer("/body/stringValue")
+                    .and_then(Value::as_str)
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("WARN", 13, "Worker stalled"),
+            ("ERROR", 17, "Update finished"),
+            ("INFO", 9, "Update finished"),
+            ("INFO", 9, "Session reaped"),
+        ]
+    );
+
+    let attrs = doc
+        .pointer("/resourceLogs/0/resource/attributes")
+        .and_then(Value::as_array)
+        .unwrap();
+    assert_eq!(
+        attrs
+            .iter()
+            .any(|a| a.pointer("/key").and_then(Value::as_str) == Some("host.name")),
+        !crate::claims::hostname().is_empty(),
+        "host.name rides the resource whenever the machine has a name"
+    );
+
+    let titled: Value = serde_json::from_str(&body(&[&stalled], true)).unwrap();
+    assert_eq!(
+        titled
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0/body/stringValue")
+            .and_then(Value::as_str),
+        Some("worker_stalled title")
+    );
+}

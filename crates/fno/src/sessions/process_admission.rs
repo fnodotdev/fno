@@ -807,6 +807,147 @@ pub fn std_status(command: &mut std::process::Command) -> io::Result<std::proces
     child.wait()
 }
 
+/// The most one bounded read keeps from a child's pipe. Past it the reader
+/// drains to EOF without keeping, so a spewing child cannot grow this
+/// process (the fno-agent bounded_cmd shape, mirrored here because the
+/// sibling crate's helper is pub(crate)).
+const BOUNDED_KEEP_BYTES: usize = 64 * 1024 * 1024;
+
+/// A bounded subprocess read: the captured streams plus whether the budget
+/// expired and the child's process group was killed at the deadline. The
+/// setup steps need the flag to report "timed out" as its own outcome
+/// instead of reading a signal death as the child's own verdict.
+#[cfg(unix)]
+pub struct BoundedOutput {
+    pub output: std::process::Output,
+    pub timed_out: bool,
+}
+
+#[cfg(unix)]
+fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
+    let mut kept: Vec<u8> = Vec::new();
+    let Some(mut pipe) = pipe else {
+        return kept;
+    };
+    let mut chunk = [0u8; 65536];
+    let mut named = false;
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => return kept,
+            Ok(n) => {
+                if kept.len() < BOUNDED_KEEP_BYTES {
+                    let room = BOUNDED_KEEP_BYTES - kept.len();
+                    if let Some(fresh) = chunk.get(..n.min(room)) {
+                        kept.extend_from_slice(fresh);
+                    }
+                } else if !named {
+                    named = true;
+                    eprintln!(
+                        "process_admission: {name} passed the {} byte keep cap; output truncated",
+                        BOUNDED_KEEP_BYTES
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// One admitted subprocess read under a wall-clock budget. `std` has no
+/// `Command::output` timeout, and a subprocess stalled on a wedged network
+/// call parked `config setup run --once --json` and its auto-wire child for
+/// hours. Both piped streams drain on a reader thread the whole
+/// time, so a filling pipe can never deadlock the wait. Past the deadline
+/// the child's process group is SIGKILLed: the child leads its own group
+/// (`process_group(0)`), so the negative pid reaches the grandchildren a
+/// forking child left behind, which would otherwise hold the piped stdout
+/// open past the drain. Spawn and wait failures carry as `Err`.
+#[cfg(unix)]
+pub fn output_with_timeout(
+    command: &mut std::process::Command,
+    secs: u64,
+) -> io::Result<BoundedOutput> {
+    use std::os::unix::process::CommandExt;
+    command
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = std_spawn(command)?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let out = keep_capped(stdout, "stdout");
+        let err = keep_capped(stderr, "stderr");
+        (out, err)
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut pause = std::time::Duration::from_millis(1);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                crate::pid::Pid::kill_child_group(&child);
+                timed_out = true;
+                break child.wait()?;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let (stdout, stderr) = reader
+        .join()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "bounded output reader panicked"))?;
+    Ok(BoundedOutput {
+        output: std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        timed_out,
+    })
+}
+
+/// `Command::output` under a wall-clock budget: a child killed at the
+/// deadline reads as `Err(TimedOut)`, so a caller that already degrades on
+/// any spawn error degrades on a wedged child too.
+#[cfg(unix)]
+pub fn output_bounded(
+    command: &mut std::process::Command,
+    secs: u64,
+) -> io::Result<std::process::Output> {
+    let bounded = output_with_timeout(command, secs)?;
+    if bounded.timed_out {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("subprocess exceeded its {secs}s budget"),
+        ));
+    }
+    Ok(bounded.output)
+}
+
+/// The budget for a probe of local state.
+pub const LOCAL_SECS: u64 = 30;
+/// The budget for a read that crosses the network: fetch, push, ls-remote, gh.
+pub const NET_SECS: u64 = 120;
+
+/// The method form for a builder chain: `.output_bounded(secs)` replaces
+/// `.output()` at the call site and nothing else changes.
+#[cfg(unix)]
+pub trait OutputBounded {
+    fn output_bounded(&mut self, secs: u64) -> io::Result<std::process::Output>;
+}
+
+#[cfg(unix)]
+impl OutputBounded for std::process::Command {
+    fn output_bounded(&mut self, secs: u64) -> io::Result<std::process::Output> {
+        output_bounded(self, secs)
+    }
+}
+
 /// The sibling forwards run before fno-agent and its configuration exist. These
 /// helpers are intentionally separate from the normal launch seam so the
 /// first-run recovery path cannot be blocked by the policy it is meant to
@@ -860,6 +1001,20 @@ pub async fn tokio_status(
 ) -> io::Result<std::process::ExitStatus> {
     let mut child = tokio_spawn(command)?;
     child.wait().await
+}
+
+/// One spawn-failure notice that keeps the underlying error: the resolved
+/// executable, the message (an admission refusal's reason rides the
+/// Display), the error kind, and the errno when the OS set one. A fixed
+/// "unavailable" word discards all four and leaves a failed gesture
+/// undiagnosable.
+pub fn spawn_failure(what: &str, bin: &std::path::Path, e: &io::Error) -> String {
+    format!(
+        "{what}: spawning {} failed: {e} (kind {:?}, errno {:?})",
+        bin.display(),
+        e.kind(),
+        e.raw_os_error()
+    )
 }
 
 /// Why the admission lock could not be taken. `DescriptorsExhausted` is the
@@ -1648,5 +1803,47 @@ mod tests {
         );
         assert_eq!(census_receipt_reason(&Census::complete(3)), None);
         assert_eq!(census_receipt_reason(&Census::unavailable("unread")), None);
+    }
+
+    #[test]
+    fn bounded_read_carries_a_fast_childs_output() {
+        let mut cmd = std::process::Command::new("echo");
+        cmd.arg("bounded-ok");
+        let bounded = output_with_timeout(&mut cmd, 30).expect("echo always spawns");
+        assert!(!bounded.timed_out);
+        assert!(bounded.output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&bounded.output.stdout).trim(),
+            "bounded-ok"
+        );
+    }
+
+    #[test]
+    fn output_bounded_reports_a_wedged_child_as_timed_out() {
+        let started = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let err = output_bounded(&mut cmd, 1).expect_err("a wedged child must not read as output");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        let mut fast = std::process::Command::new("echo");
+        fast.arg("ok");
+        assert!(output_bounded(&mut fast, 30)
+            .expect("echo spawns")
+            .status
+            .success());
+    }
+
+    #[test]
+    fn bounded_read_kills_a_hung_childs_group_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let bounded = output_with_timeout(&mut cmd, 1).expect("sleep always spawns");
+        assert!(bounded.timed_out);
+        // The kill reaches the whole group, so the read returns instead of
+        // holding the piped stdout open past its budget.
+        assert!(!bounded.output.status.success());
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
     }
 }

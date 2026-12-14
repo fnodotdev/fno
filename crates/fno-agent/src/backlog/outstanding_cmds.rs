@@ -26,6 +26,7 @@ pub fn dispatch(word: &str, rest: &[String]) -> Option<i32> {
         "clear" => Some(run_clear_cmd(rest)),
         "snooze" => Some(run_snooze(rest)),
         "ask" => Some(run_ask(rest)),
+        "route" => Some(crate::user_question_route::run(rest)),
         "climb" => Some(crate::question_ladder::run_climb(rest)),
         "judge" => Some(crate::question_judge::run_cmd(rest)),
         _ => None,
@@ -785,7 +786,7 @@ fn run_reindex(args: &[String]) -> i32 {
         .iter()
         .map(|root| crate::outstanding::project_log(root, "events.jsonl"))
         .collect();
-    match reindex_fold(&index, &journals) {
+    match reindex_fold(&index, &journals, &mut |_| true) {
         Ok((added, already, total)) => println!(
             "{} event(s) added; {} already indexed; {} total",
             added, already, total
@@ -803,9 +804,10 @@ fn run_reindex(args: &[String]) -> i32 {
 /// project journals degrade to zero rows; the machine index is the one store
 /// a failed read refuses, because reporting an unreadable index as an empty
 /// one would tell the operator the fold is current when it never ran.
-fn reindex_fold(
+pub(crate) fn reindex_fold(
     index: &std::path::Path,
     journals: &[PathBuf],
+    admit: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(usize, usize, usize), String> {
     let query = crate::event_store::EventQuery::of_types(&[
         "operator_question",
@@ -847,6 +849,9 @@ fn reindex_fold(
                 if preexisting.contains(&identity) {
                     already.insert(identity);
                 }
+                continue;
+            }
+            if !admit(line) {
                 continue;
             }
             if crate::event_store::append_envelope(index, line, None).is_err() {
@@ -1293,7 +1298,7 @@ fn run_ask(args: &[String]) -> i32 {
     while index < args.len() {
         match args[index].as_str() {
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding ask [QUESTION] [--scope internal|customers|customer:<persona>] [--why s] [--question-file <path>|-|template] [--ask <action>] [--option <choice>]... [--blocks <node>]... [--node <id>] [--subject <subject>] [--challenges <decision-id>] [--image <path>]...");
+                println!("usage: fno inbox outstanding ask [QUESTION] [--scope internal|customers|customer:<persona>] [--why s] [--question-file <path>|-|template] [--ask <action>] [--option <choice>]... [--blocks <node>]... [--job <id>]... [--node <id>] [--subject <subject>] [--challenges <decision-id>] [--image <path>]...");
                 println!("  ask files at one stage: --scope (alias --audience; the record's audience when no --node carries it) and --why are required at the ask itself; there is no later scoping stage.");
                 return 0;
             }
@@ -1596,9 +1601,11 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         .session_id
         .clone()
         .or_else(|| crate::outstanding::session_id(&cwd));
+    // Outside a harness session the person at the terminal is the asker: the
+    // door files no card without one.
     let asker = match (&ident.session_id, &ident.harness) {
         (Some(s), Some(_)) => Some(crate::identity::canonical_handle(s)),
-        _ => None,
+        _ => Some(crate::identity::person_token()),
     };
     // Nothing is recorded on a template request, so no law row can refuse it.
     let laws = if template {

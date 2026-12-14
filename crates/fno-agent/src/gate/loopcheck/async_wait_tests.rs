@@ -145,3 +145,12 @@ fn a_real_check_beside_the_hold_refuses_the_idle() {
     let reason = build_block_reason(&pr, "abc", true, true);
     assert!(reason.contains("CI red"), "got: {reason}");
 }
+
+#[test]
+fn fire_budget_refusal_names_the_budget_not_a_failed_read() {
+    use super::super::bounded_run::GhReadError;
+    let text = GhReadError::budget_refused("pr_info_rest").render();
+    assert!(text.contains("stop-gate fire budget"), "got: {text}");
+    assert!(text.contains("GitHub was never asked"), "got: {text}");
+    assert!(!text.contains("failed"), "got: {text}");
+}

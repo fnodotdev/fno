@@ -399,7 +399,7 @@ pub(crate) fn production_readers() -> DoneNodeReaders<'static> {
     DoneNodeReaders {
         read_rows: &|| {
             let home = crate::paths::AgentsHome::from_env_opt()?;
-            crate::gc_sweep::read_graph_rows(&home)
+            crate::gc_sweep::read_graph_rows(&home).map(|rows| rows.to_vec())
         },
         claim_live: &|id: &str| {
             matches!(

@@ -9,6 +9,7 @@
 //! (`skill_diff`). After masking, every class is scanned again; a surviving
 //! match refuses the draft and the refusal names classes, never text.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -69,7 +70,7 @@ impl Ctx {
             .iter()
             .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
         let host = std::process::Command::new("hostname")
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .map(|s| s.trim().to_string())

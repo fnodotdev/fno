@@ -3,6 +3,8 @@
 //! session pid resolves), the holder and identity refusals, and the close release.
 //! Characterization for the deleted Python `graph/_session.py`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -205,11 +207,18 @@ fn close_releases_the_blueprint_holder_and_stamps_the_row() {
             "plan ready",
             "--launch",
             "claude /fno:target x-ffff6666",
+            "--json",
         ],
         &[],
         false,
     );
     assert_eq!(code, 0, "{}{}", stdout, stderr);
+    let closed: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("--json stdout is one JSON object ({e}): {stdout:?}"));
+    assert_eq!(
+        closed.pointer("/claim_released"),
+        Some(&serde_json::Value::Bool(true))
+    );
     assert!(
         lockfile(&graph, "x-ffff6666").is_none(),
         "the close releases"

@@ -9,6 +9,7 @@
 //! attempted build is never convergence: only a post-effect probe matching
 //! the expected revision proves a component.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -331,7 +332,7 @@ fn rev_is_descendant(expected: &str, observed: &str, repo_dir: &Path) -> Option<
             expected,
             observed,
         ])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     match out.status.code() {
         Some(0) => Some(true),

@@ -43,6 +43,7 @@ fn dangling_and_temp_links_relink_to_the_durable_copy() {
     let r = &s.roots;
     exe(&r.self_bin.as_ref().unwrap().join(FNO));
     exe(&r.uv_bin.join("fno-agent-worker"));
+    // A retired helper left in cargo/bin is no required shim.
     exe(&r.cargo_bin.join("fno-gh-proxy"));
     exe(&r.temp_root.join("old/fno-agent-worker"));
     symlink(r.temp_root.join("gone/fno"), r.bin_dir.join(FNO)).unwrap();
@@ -67,7 +68,6 @@ fn dangling_and_temp_links_relink_to_the_durable_copy() {
         vec![
             ("fno".to_string(), "dangling"),
             ("fno-agent-worker".to_string(), "temp-resolving"),
-            ("fno-gh-proxy".to_string(), "absent"),
         ]
     );
     assert_eq!(run_roots(r, false), 1, "a scan alone reports and fails");
@@ -75,6 +75,6 @@ fn dangling_and_temp_links_relink_to_the_durable_copy() {
     let link = |n: &str| std::fs::read_link(r.bin_dir.join(n)).unwrap();
     assert_eq!(link("fno"), r.self_bin.as_ref().unwrap().join(FNO));
     assert_eq!(link("fno-agent-worker"), r.uv_bin.join("fno-agent-worker"));
-    assert_eq!(link("fno-gh-proxy"), r.cargo_bin.join("fno-gh-proxy"));
+    assert!(!r.bin_dir.join("fno-gh-proxy").exists());
     assert_eq!(link("gh"), r.temp_root.join("gone/gh"));
 }

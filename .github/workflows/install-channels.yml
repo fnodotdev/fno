@@ -122,6 +122,20 @@ jobs:
                 node: ''
                 live: false
                 readme: []
+              # The last pre-rename release: the install must fall back to the
+              # fno-agents asset spelling and verify against it.
+              - id: fno-sh-legacy-pin
+                runs-on: ubuntu-24.04
+                expect: pass
+                node: ''
+                live: false
+                readme: []
+              - id: fno-sh-legacy-pin-macos
+                runs-on: macos-15
+                expect: pass
+                node: ''
+                live: false
+                readme: []
               # Fails until a nightly is built from a main carrying the binary
               # front door: the older nightly fno answers --version by
               # bootstrapping the stable wheel. The first such nightly flips it.

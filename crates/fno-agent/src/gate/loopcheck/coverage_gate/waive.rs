@@ -5,6 +5,7 @@
 //! is a port of the Python command, and every stderr sentence is verbatim.
 
 use super::*;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 
 pub(crate) fn run(args: &[String]) -> i32 {
     let mut pr: Option<u64> = None;
@@ -76,7 +77,7 @@ live 40-hex head"
             "operator".to_string(),
         ])
         .current_dir(&cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let output = match child {
         Ok(output) => output,
         Err(e) => {

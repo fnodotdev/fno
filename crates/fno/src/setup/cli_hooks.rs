@@ -18,6 +18,7 @@
 //! `hooks/session-start.sh` runs `cli-hooks --no-codex --no-gemini --claude
 //! --repair-only` when the plugin root moves, so that path must stay quiet.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ const SESSION_START_SCRIPT: &str = "hooks/session-start.sh";
 /// reads its own config surface, so each carries its own thin sender (see
 /// hooks/cursor-session-report.sh and hooks/grok-session-report.sh).
 const CURSOR_SCRIPT: &str = "hooks/cursor-session-report.sh";
+const CURSOR_STOP_SCRIPT: &str = "hooks/cursor-session-state-stop.sh";
 const GROK_SCRIPT: &str = "hooks/grok-session-report.sh";
 /// The script Claude's WorktreeRemove hook runs, relative to the plugin root.
 const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
@@ -120,7 +122,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !text.is_empty()).then_some(text)
@@ -130,11 +132,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 /// path persisted into user settings dies when the worktree is archived. A
 /// non-git root (a release tarball) and any git failure return it unchanged.
 fn canonical_plugin_root(root: &Path) -> PathBuf {
-    let common = git_line(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    );
-    if let Some(common) = common.map(PathBuf::from) {
+    if let Some(common) = crate::git_paths::common_dir(root) {
         if common.is_absolute() && common.file_name().is_some_and(|n| n == ".git") {
             if let Some(canon) = common.parent() {
                 if canon.join(".claude-plugin/plugin.json").is_file() {
@@ -560,13 +558,15 @@ struct CursorHookEntry {
     command: Option<String>,
 }
 
-/// Merge footnote's sessionStart hook into a cursor hooks.json.
+/// Merge footnote's cursor hooks into a cursor hooks.json: sessionStart (the
+/// presence report) and stop (the turn-end session-state push).
 ///
 /// cursor's schema (cursor.com/docs/hooks): a `hooks` object keyed by
 /// lowercase event names, each mapping to an array of definitions that carry
 /// `command` directly - no nested `hooks` array, no matcher needed for a
-/// session-level event. Merge-with-backup, idempotent on the script token.
-pub fn install_cursor(command: &str, hooks_json: &Path) -> InstallResult {
+/// session-level event. Merge-with-backup, idempotent per event on the script
+/// token.
+pub fn install_cursor(start_command: &str, stop_command: &str, hooks_json: &Path) -> InstallResult {
     let mut data = match load_settings(hooks_json) {
         Ok(d) => d,
         Err(note) => return InstallResult::refused(hooks_json, &note),
@@ -578,28 +578,35 @@ pub fn install_cursor(command: &str, hooks_json: &Path) -> InstallResult {
     else {
         return InstallResult::refused(hooks_json, "`hooks` is not an object; left unchanged");
     };
-    let Some(session_start) = child_array(hooks, "sessionStart") else {
-        return InstallResult::refused(
-            hooks_json,
-            "`hooks.sessionStart` is not an array; left unchanged",
-        );
-    };
-    let entries: Vec<CursorHookEntry> =
-        serde_json::from_value(Value::Array(session_start.clone())).unwrap_or_default();
-    let present = entries.iter().any(|e| {
-        e.command
-            .as_deref()
-            .is_some_and(|c| c.ends_with(CURSOR_SCRIPT))
-    });
-    if present {
+    let mut added = false;
+    for (event, command, script) in [
+        ("sessionStart", start_command, CURSOR_SCRIPT),
+        ("stop", stop_command, CURSOR_STOP_SCRIPT),
+    ] {
+        let Some(entries) = child_array(hooks, event) else {
+            return InstallResult::refused(
+                hooks_json,
+                &format!("`hooks.{event}` is not an array; left unchanged"),
+            );
+        };
+        let parsed: Vec<CursorHookEntry> =
+            serde_json::from_value(Value::Array(entries.clone())).unwrap_or_default();
+        if !parsed
+            .iter()
+            .any(|e| e.command.as_deref().is_some_and(|c| c.ends_with(script)))
+        {
+            entries.push(json!({
+                "command": wrapped_command(command, "cursor"),
+            }));
+            added = true;
+        }
+    }
+    if !added {
         return InstallResult {
             already_present: true,
             ..InstallResult::at(hooks_json)
         };
     }
-    session_start.push(json!({
-        "command": wrapped_command(command, "cursor"),
-    }));
     match write_json(hooks_json, &Value::Object(data)) {
         Ok(backup) => InstallResult {
             changed: true,
@@ -837,6 +844,114 @@ pub(crate) fn install_claude_auto_mode_allow(settings: &Path) -> InstallResult {
         };
     }
     *allow = merged;
+    match write_json(settings, &Value::Object(data)) {
+        Ok(backup) => InstallResult {
+            changed: true,
+            backup,
+            ..InstallResult::at(settings)
+        },
+        Err(e) => InstallResult::refused(settings, &format!("write failed ({e}); left unchanged")),
+    }
+}
+
+pub(crate) fn telemetry_claude_otel_enabled() -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    crate::digest_overlay::section_bool(&cwd, "telemetry", "claude_otel", true)
+}
+
+pub(crate) fn otel_port_file() -> PathBuf {
+    crate::agents_view::runtime_home().join("otel").join("port")
+}
+
+const ENV_BLOCK: &str = "env";
+
+/// Why the settings telemetry env could not be judged or written.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SettingsError(pub String);
+
+impl From<String> for SettingsError {
+    fn from(note: String) -> Self {
+        SettingsError(note)
+    }
+}
+
+impl From<crate::claude_otel_env::PortRecordError> for SettingsError {
+    fn from(error: crate::claude_otel_env::PortRecordError) -> Self {
+        SettingsError(error.0)
+    }
+}
+
+/// The telemetry env pairs Claude settings still owe, or `None` when nothing
+/// is owed: no published receiver port (4318 may be another collector), or
+/// an env block that already points telemetry somewhere else.
+fn claude_otel_env_owed(
+    data: &Map<String, Value>,
+    port_file: &Path,
+) -> Result<Option<Vec<(String, String)>>, SettingsError> {
+    let Some(port) = crate::claude_otel_env::published_port(port_file)? else {
+        return Ok(None);
+    };
+    let empty = Map::new();
+    let env = match data.get(ENV_BLOCK) {
+        None => &empty,
+        Some(Value::Object(env)) => env,
+        Some(_) => {
+            return Err(SettingsError(
+                "`env` is not an object; left unchanged".into(),
+            ))
+        }
+    };
+    let ours = env
+        .get(crate::claude_otel_env::LOGS_ENDPOINT)
+        .and_then(Value::as_str)
+        .is_some_and(|url| url.starts_with("http://127.0.0.1:") && url.ends_with("/v1/logs"));
+    let operator_owned = [
+        "CLAUDE_CODE_ENABLE_TELEMETRY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    ]
+    .iter()
+    .any(|key| env.contains_key(*key));
+    if operator_owned && !ours {
+        return Ok(None);
+    }
+    let desired = crate::claude_otel_env::receiver_env(port);
+    let in_place = desired
+        .iter()
+        .all(|(key, value)| env.get(key).and_then(Value::as_str) == Some(value));
+    Ok((!in_place).then_some(desired))
+}
+
+pub(crate) fn claude_otel_env_status(
+    settings: &Path,
+    port_file: &Path,
+) -> Result<bool, SettingsError> {
+    claude_otel_env_owed(&load_settings(settings)?, port_file).map(|owed| owed.is_none())
+}
+
+pub(crate) fn install_claude_otel_env(settings: &Path, port_file: &Path) -> InstallResult {
+    let mut data = match load_settings(settings) {
+        Ok(data) => data,
+        Err(note) => return InstallResult::refused(settings, &note),
+    };
+    let pairs = match claude_otel_env_owed(&data, port_file) {
+        Ok(Some(pairs)) => pairs,
+        Ok(None) => {
+            return InstallResult {
+                already_present: true,
+                ..InstallResult::at(settings)
+            }
+        }
+        Err(note) => return InstallResult::refused(settings, &note.0),
+    };
+    let env = data
+        .entry("env")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("env type checked above");
+    for (key, value) in pairs {
+        env.insert(key, Value::String(value));
+    }
     match write_json(settings, &Value::Object(data)) {
         Ok(backup) => InstallResult {
             changed: true,
@@ -1182,9 +1297,10 @@ pub fn run_opts(o: &Opts) -> i32 {
 
     if o.cursor && !o.repair_only {
         let script = plugin_script(CURSOR_SCRIPT);
-        if !script.is_file() {
+        let stop_script = plugin_script(CURSOR_STOP_SCRIPT);
+        if !script.is_file() || !stop_script.is_file() {
             eprintln!(
-                "cursor: error: could not locate cursor-session-report.sh ({})",
+                "cursor: error: could not locate cursor-session-report.sh or cursor-session-state-stop.sh ({})",
                 script.display()
             );
             failed = true;
@@ -1194,7 +1310,11 @@ pub fn run_opts(o: &Opts) -> i32 {
                 .as_deref()
                 .map(expand_tilde)
                 .unwrap_or_else(|| home().join(".cursor/hooks.json"));
-            let res = install_cursor(&script.display().to_string(), &path);
+            let res = install_cursor(
+                &script.display().to_string(),
+                &stop_script.display().to_string(),
+                &path,
+            );
             any_change |= res.changed;
             let shown = path.display();
             if let Some(note) = &res.note {
@@ -1204,7 +1324,7 @@ pub fn run_opts(o: &Opts) -> i32 {
                 println!("cursor: already wired ({shown})");
             } else {
                 println!(
-                    "cursor: wired sessionStart -> {} ({shown}{})",
+                    "cursor: wired sessionStart + stop -> {} ({shown}{})",
                     script.display(),
                     bak_suffix(&res.backup)
                 );
@@ -1277,6 +1397,16 @@ pub fn run_opts(o: &Opts) -> i32 {
                     script.display(),
                     bak_suffix(&res.backup)
                 );
+            }
+            if !o.repair_only && telemetry_claude_otel_enabled() {
+                let otel = install_claude_otel_env(&path, &otel_port_file());
+                any_change |= otel.changed;
+                if let Some(error) = &otel.error {
+                    eprintln!("claude: error: telemetry env: {error} ({})", path.display());
+                    failed = true;
+                } else if otel.changed {
+                    println!("claude: wired telemetry env ({})", path.display());
+                }
             }
         }
     }

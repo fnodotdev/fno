@@ -424,8 +424,12 @@ fn lex_until(
         match c {
             '\\' => {
                 if let Some(&n) = chars.peek() {
-                    cur.push(n);
                     chars.next();
+                    // A backslash-newline is a line continuation: the shell
+                    // drops both, so it must not surface as a separator.
+                    if n != '\n' {
+                        cur.push(n);
+                    }
                 } else {
                     cur.push('\\');
                 }

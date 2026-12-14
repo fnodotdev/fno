@@ -9,6 +9,7 @@
 //! success-shaped line. Never a blind retry. This module is the ONLY caller
 //! of the vendor restart (exactly one writer).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::codex_daemon_readiness::{codex_daemon_readiness, CodexDaemonReadiness, VersionVerdict};
 use crate::codex_inject::{
     connect_app_server, loaded_list_request_json, parse_loaded_list_response,
@@ -409,7 +410,8 @@ fn vendor_restart(codex: &Path) -> Result<(), String> {
     let codex = codex.to_path_buf();
     let waited = std::thread::spawn(move || {
         let mut cmd = vendor_restart_command(&codex);
-        cmd.output().map_err(|e| format!("run codex: {e}"))
+        cmd.output_bounded(LOCAL_SECS)
+            .map_err(|e| format!("run codex: {e}"))
     });
     let output = waited
         .join()

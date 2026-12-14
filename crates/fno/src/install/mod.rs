@@ -1,5 +1,10 @@
 //! Update, uninstall and the signed binaries an install places.
 
+#[cfg(all(feature = "app", unix))]
+pub(crate) mod bounded_install;
+#[cfg(all(test, feature = "app", unix))]
+#[path = "bounded_install_tests.rs"]
+mod bounded_install_tests;
 #[cfg(feature = "app")]
 pub mod build_drift;
 #[cfg(feature = "app")]

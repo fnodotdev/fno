@@ -214,6 +214,61 @@ pub(crate) fn detect_agent(text: &str) -> Option<&'static str> {
     .then_some("correct")
 }
 
+/// One agent-mail row read by two or more judges.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct JudgedMail<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) judges: &'a [&'a str],
+}
+
+/// [`detect_agent`] scored against judged rows. A row where the judges
+/// disagree is a split and sits outside the precision denominator: only
+/// decided fires are right or wrong.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentScore {
+    pub(crate) fires: usize,
+    pub(crate) splits: usize,
+    pub(crate) right: usize,
+    pub(crate) wrong: usize,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl AgentScore {
+    pub(crate) fn precision(&self) -> Option<f64> {
+        let decided = self.right + self.wrong;
+        (decided > 0).then(|| self.right as f64 / decided as f64)
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn score_agent(rows: &[JudgedMail<'_>]) -> AgentScore {
+    let mut score = AgentScore {
+        fires: 0,
+        splits: 0,
+        right: 0,
+        wrong: 0,
+    };
+    for row in rows {
+        let Some(fired) = detect_agent(row.text) else {
+            continue;
+        };
+        score.fires += 1;
+        let Some((first, rest)) = row.judges.split_first() else {
+            score.splits += 1;
+            continue;
+        };
+        if rest.iter().any(|j| j != first) {
+            score.splits += 1;
+        } else if *first == fired {
+            score.right += 1;
+        } else {
+            score.wrong += 1;
+        }
+    }
+    score
+}
+
 // --------------------------------------------------------------- scrubbing
 
 #[derive(Default)]

@@ -87,10 +87,9 @@ fn parse_first_developer_id(output: &str) -> Option<String> {
 }
 
 fn discover_identity() -> Option<String> {
-    let out = Command::new("security")
-        .args(["find-identity", "-v", "-p", "codesigning"])
-        .output()
-        .ok()?;
+    let mut find = Command::new("security");
+    find.args(["find-identity", "-v", "-p", "codesigning"]);
+    let out = crate::process_admission::output_bounded(&mut find, 30).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -98,19 +97,20 @@ fn discover_identity() -> Option<String> {
 }
 
 fn sign_bin(identity: &str, bin: &Path, stem: &str) -> Result<(), String> {
-    let out = Command::new("codesign")
-        .args([
-            "--force",
-            "--sign",
-            identity,
-            "--identifier",
-            &identifier(stem),
-            "--options",
-            "runtime",
-            "--timestamp",
-        ])
-        .arg(bin)
-        .output()
+    let mut sign = Command::new("codesign");
+    sign.args([
+        "--force",
+        "--sign",
+        identity,
+        "--identifier",
+        &identifier(stem),
+        "--options",
+        "runtime",
+        "--timestamp",
+    ])
+    .arg(bin);
+    // --timestamp asks the Apple timestamp server, so this read crosses the network
+    let out = crate::process_admission::output_bounded(&mut sign, 120)
         .map_err(|e| format!("codesign: {e}"))?;
     if out.status.success() {
         Ok(())

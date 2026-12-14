@@ -105,17 +105,10 @@ fn context_nudge(args: &[String]) -> i32 {
     let cwd = super::cwd();
     let repo_root = super::repo_root(&cwd);
     let budget = super::budget_secs();
-    let fno = super::fno_bin();
-
-    // Both triggers from one `fno config get target.handoff` boot.
-    let triggers = match (&fno, budget > 0) {
-        (Some(fno), true) => {
-            let mut cmd = Command::new(fno);
-            cmd.args(["config", "get", "target.handoff"]);
-            parse_triggers(&stdout_any(super::bounded(cmd, None, budget)))
-        }
-        _ => (50, 40),
-    };
+    // The hook's repo, not an FNO_CONFIG pin alone: `fno config get` also
+    // layered the repo's config.toml over a pinned settings file.
+    let settings = crate::backlog::advance_settings::load_merged(Some(repo_root.as_path()));
+    let triggers = parse_triggers(settings.pointer("/target/handoff"));
     let probe = read_probe(&transcript, &session_id, &cwd, &tbase);
 
     // The registry, best-effort: an unreadable one reads as non-teamed.
@@ -143,7 +136,6 @@ fn context_nudge(args: &[String]) -> i32 {
     let cx = Nudge {
         session_id: &session_id,
         cwd: &cwd,
-        fno: fno.as_deref(),
         budget,
         events: &events,
         latches: &latches,
@@ -171,7 +163,6 @@ fn context_nudge(args: &[String]) -> i32 {
 struct Nudge<'a> {
     session_id: &'a str,
     cwd: &'a Path,
-    fno: Option<&'a Path>,
     budget: u64,
     events: &'a Events,
     latches: &'a Latches,
@@ -245,7 +236,7 @@ fn pressure_check(
     agents: Option<&[AgentRow]>,
     (general_trigger, lead_trigger): (u64, u64),
 ) -> Option<String> {
-    let (session_id, fno, budget) = (cx.session_id, cx.fno, cx.budget);
+    let (session_id, budget) = (cx.session_id, cx.budget);
     let trigger = if team.is_lead() {
         lead_trigger
     } else {
@@ -265,7 +256,7 @@ fn pressure_check(
             provider_text(&provider_compaction_receipt(session_id, cx.cwd), session_id)
         }
     } else {
-        compact_text(&compact_check(fno, budget))
+        compact_text(&compact_check(budget))
     };
     let pct = probe.used_pct.unwrap_or(0);
     if team.is_lead() {
@@ -274,18 +265,11 @@ fn pressure_check(
             json!({"used_pct": pct, "trigger": lead_trigger, "role_level": team.level.clone().unwrap_or(Value::Null), "role_scope": team.scope, "session_id": session_id}),
         );
         let rows = agents.unwrap_or(&[]);
-        let canon_doc = fno
-            .map(|fno| {
-                let mut cmd = Command::new(fno);
-                cmd.args(["config", "paths", "handoff"]);
-                if team.scope.is_empty() {
-                    cmd.args(["--session-id", session_id]);
-                } else {
-                    cmd.args(["--scope", team.scope.as_str()]);
-                }
-                first_line(&stdout_any(super::bounded(cmd, None, budget)))
-            })
-            .unwrap_or_default();
+        let canon_doc = if team.scope.is_empty() {
+            handoff_doc("--session-id", session_id, cx.cwd)
+        } else {
+            handoff_doc("--scope", &team.scope, cx.cwd)
+        };
         return Some(lead_reason(
             probe,
             &team.scope,
@@ -315,12 +299,7 @@ fn pressure_check(
         })
         .unwrap_or_default();
     let canon_doc = if plan_path.is_empty() {
-        fno.map(|fno| {
-            let mut cmd = Command::new(fno);
-            cmd.args(["config", "paths", "handoff", "--session-id", session_id]);
-            first_line(&stdout_any(super::bounded(cmd, None, budget)))
-        })
-        .unwrap_or_default()
+        handoff_doc("--session-id", session_id, cx.cwd)
     } else {
         String::new()
     };
@@ -332,6 +311,16 @@ fn pressure_check(
         &canon_doc,
         preparation,
     ))
+}
+
+/// `config paths handoff <flag> <value>`, read in process. A refusal reads
+/// as no doc.
+fn handoff_doc(flag: &str, value: &str, cwd: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let args = [flag.to_string(), value.to_string()];
+    crate::paths_cli::handoff_path(&args, cwd, home.as_deref())
+        .map(|line| first_line(&line))
+        .unwrap_or_default()
 }
 
 /// Check (b): orphaned live children, teamed leads only, own latch.
@@ -350,12 +339,9 @@ fn orphan_check(cx: &Nudge, team: &Team, buckets: &Buckets) -> Option<String> {
     }
     // Resolution 3: a recent carveout carrying THIS scope, filed by any
     // session (`--all`). A broken reader never clears the guard.
-    if let Some(fno) = cx.fno {
-        let mut cmd = Command::new(fno);
-        cmd.args(["backlog", "carveout", "list", "--all", "--json"]);
-        let ledger = stdout_any(super::bounded(cmd, None, cx.budget));
+    if let Some(rows) = crate::backlog::carveout::read_all() {
         let cutoff = utc_stamp(SystemTime::now() - Duration::from_secs(24 * 3600));
-        if carveout_hit(&ledger, &team.scope, &cutoff) {
+        if carveout_hit(&rows, &team.scope, &cutoff) {
             resolved = true;
         }
     }
@@ -458,14 +444,16 @@ fn transcript_base(transcript: &Path) -> String {
 
 /// The two triggers from the `target.handoff` block; an unreadable or
 /// non-numeric value keeps its default (50 general, 40 lead).
-fn parse_triggers(block: &str) -> (u64, u64) {
+fn parse_triggers(block: Option<&Value>) -> (u64, u64) {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Handoff {
         used_pct_trigger: Option<Value>,
         lead_used_pct_trigger: Option<Value>,
     }
-    let h: Handoff = serde_json::from_str(block.trim()).unwrap_or_default();
+    let h = block
+        .and_then(|b| Handoff::deserialize(b).ok())
+        .unwrap_or_default();
     let num = |v: Option<Value>, d: u64| v.and_then(|v| v.as_u64()).unwrap_or(d);
     (
         num(h.used_pct_trigger, 50),
@@ -840,17 +828,17 @@ fn shape_declares_team(manifest: &str) -> bool {
     shape == "org" || shape == "team"
 }
 
-/// One carveout row (JSONL) carrying `scope` and filed at or after
+/// One carveout row carrying `scope` and filed at or after
 /// `cutoff`. ISO-8601 UTC strings compare lexicographically.
-fn carveout_hit(ledger: &str, scope: &str, cutoff: &str) -> bool {
+fn carveout_hit(rows: &[Value], scope: &str, cutoff: &str) -> bool {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Carveout {
         scope: Option<String>,
         ts: Option<Value>,
     }
-    ledger.lines().any(|line| {
-        let Ok(row) = serde_json::from_str::<Carveout>(line.trim()) else {
+    rows.iter().any(|row| {
+        let Ok(row) = Carveout::deserialize(row) else {
             return false;
         };
         let recent = match &row.ts {
@@ -862,24 +850,16 @@ fn carveout_hit(ledger: &str, scope: &str, cutoff: &str) -> bool {
     })
 }
 
-/// `fno agent mail send '/compact' --to-self --raw --check`: the one
+/// `mail send '/compact' --to-self --raw --check` on this binary: the one
 /// resolver answering about itself, asked with --to-self because the
 /// verdict differs by recipient. A floor of 4 s, not the scaled budget: it
 /// fires at most once per band and is the gate's one measured answer.
-fn compact_check(fno: Option<&Path>, budget: u64) -> String {
-    let Some(fno) = fno else {
+fn compact_check(budget: u64) -> String {
+    let Some(bin) = super::fno_agent_bin() else {
         return String::new();
     };
-    let mut cmd = Command::new(fno);
-    cmd.args([
-        "agent",
-        "mail",
-        "send",
-        "/compact",
-        "--to-self",
-        "--raw",
-        "--check",
-    ]);
+    let mut cmd = Command::new(bin);
+    cmd.args(["mail", "send", "/compact", "--to-self", "--raw", "--check"]);
     stdout_any(super::bounded(cmd, None, budget.max(4)))
 }
 
@@ -897,7 +877,7 @@ fn compact_text(out: &str) -> String {
         )
     } else {
         format!(
-            "/compact is a REPL built-in your Skill tool cannot call, and whether you can inject it at your own prompt line could not be measured here (no fno on PATH, or the check timed out), so this nudge will not claim you have a path. Either {ask}, or check for yourself with 'fno agent mail send /compact --to-self --raw --check' and fire it if that says injectable."
+            "/compact is a REPL built-in your Skill tool cannot call, and whether you can inject it at your own prompt line could not be measured here (the check did not run, or timed out), so this nudge will not claim you have a path. Either {ask}, or check for yourself with 'fno agent mail send /compact --to-self --raw --check' and fire it if that says injectable."
         )
     }
 }
@@ -1249,9 +1229,6 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some(CACHE_REFRESH) {
         return cache_refresh(args.get(1..).unwrap_or_default());
     }
-    let Some(fno) = super::fno_bin() else {
-        return 0;
-    };
     // Past the overload threshold the preamble alone can pass the harness
     // cap; the depth reports next turn.
     if super::overloaded() {
@@ -1273,38 +1250,60 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
             return 0;
         }
     }
-    // The inbox family lives at the Rust front door: the checkout's front
-    // build first (debug outranks release), then the installed one.
-    let root = super::plugin_root();
-    let front = [
-        "crates/fno/target/debug/fno",
-        "crates/fno/target/release/fno",
-    ]
-    .iter()
-    .map(|p| root.join(p))
-    .find(|p| super::is_executable(p))
-    .unwrap_or(fno);
-    let argv: Vec<String> = vec![
-        front.to_string_lossy().into_owned(),
-        "inbox".into(),
-        "operator".into(),
-        "status".into(),
-        "--json".into(),
-    ];
-    let live = || run_optional(&argv);
+    // The payload names this session and its transcript, so the read never
+    // rests on the ambient identity a hook process may lack.
+    let transcript = payload.transcript_path.clone().unwrap_or_default();
+    let pinned = |key: &str| {
+        let value = match key {
+            "FNO_OPERATOR_SESSION_ID" => &session,
+            "FNO_OPERATOR_TRANSCRIPT" => &transcript,
+            _ => return None,
+        };
+        (!value.is_empty()).then(|| value.clone())
+    };
+    let failure = std::cell::RefCell::new(String::new());
+    let live = || match crate::operator_turns::status_json(&pinned, &super::cwd()) {
+        Ok(json) => (json, 0),
+        Err(e) => {
+            *failure.borrow_mut() = e.message();
+            (String::new(), 1)
+        }
+    };
     let (out, rc) = if session.is_empty() {
         live()
     } else {
-        cache_serve(&format!("opcap-{session}"), OPCAP_MAX_AGE, "", &live, &argv)
-    };
-    // A non-zero exit is not silence, but exit 2 is "no such command" from
-    // a deployed fno older than this feature: nagging forever is noise.
-    if rc != 0 {
-        if rc != 2 {
-            crate::hook::emit_line(&format!(
-                "## Operator capture\n\ncould not be read (fno inbox operator status exit {rc}). Run it directly."
-            ));
+        // The detached refresher runs the same read through this binary's CLI.
+        let mut refresh: Vec<String> = super::fno_agent_bin()
+            .map(|bin| {
+                vec![
+                    bin.to_string_lossy().into_owned(),
+                    "compaction".into(),
+                    "operator-turns".into(),
+                    "--session".into(),
+                    session.clone(),
+                ]
+            })
+            .unwrap_or_default();
+        if !refresh.is_empty() {
+            if !transcript.is_empty() {
+                refresh.extend(["--transcript".into(), transcript.clone()]);
+            }
+            refresh.extend(["--render".into(), "status".into(), "--json".into()]);
         }
+        cache_serve(
+            &format!("opcap-{session}"),
+            OPCAP_MAX_AGE,
+            "",
+            &live,
+            &refresh,
+        )
+    };
+    // A failed read is not silence.
+    if rc != 0 {
+        crate::hook::emit_line(&format!(
+            "## Operator capture\n\ncould not be read ({}). Run `fno inbox operator status` directly.",
+            failure.borrow()
+        ));
         return 0;
     }
     if let Some(text) = operator_capture_text(&out) {
@@ -1402,31 +1401,6 @@ fn as_int(v: &Value) -> Option<f64> {
 
 fn int_text(n: f64) -> String {
     format!("{n:.0}")
-}
-
-/// hook-budget.sh's `hook_run_optional`: the command under the load-aware
-/// budget. A fired bound reads as silence; any other status passes through
-/// with the child's stdout.
-fn run_optional(argv: &[String]) -> (String, i32) {
-    let budget = super::budget_secs();
-    let Some(prog) = argv.first().filter(|_| budget > 0) else {
-        return (String::new(), 0);
-    };
-    let mut cmd = Command::new(prog);
-    cmd.args(argv.get(1..).unwrap_or_default());
-    match super::bounded(cmd, None, budget) {
-        None => (String::new(), 127),
-        Some(out) => match out.status.code() {
-            // Killed at the bound: silence.
-            None => (String::new(), 0),
-            Some(code) => (
-                String::from_utf8_lossy(&out.stdout)
-                    .trim_end_matches('\n')
-                    .to_string(),
-                code,
-            ),
-        },
-    }
 }
 
 /// hook-budget.sh's cache home: env, then platform, no config read.

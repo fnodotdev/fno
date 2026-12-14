@@ -4,6 +4,7 @@
 claude	PreToolUse	pretool-gate.sh	block	closed
 claude	PreToolUse	worktree-write-protect.sh	block	open
 claude	PreToolUse	plan-location-guard.sh	block	open
+claude	PreToolUse	artifact-review-page-guard.sh	block	open
 claude	PreToolUse	review-hold.sh	block	open
 claude	PermissionRequest	worktree-relocation-allow.sh	block	closed
 claude	PermissionRequest	session-state.sh	wait	-

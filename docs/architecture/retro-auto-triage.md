@@ -31,7 +31,7 @@ no trigger at all:   `fno backlog retro sweep-carveouts` reads the ledger direct
 `fno backlog reconcile` closes nodes whose PR merged outside the ship gate and drops a retro sentinel, but nothing invoked it. Two throttled surfaces now do:
 
 - **`hooks/reconcile-session-start.sh`** (SessionStart): renders the *prior* sweep's result as a reminder (only when a node was closed), then launches a fresh reconcile detached via `nohup` so session start never blocks.
-- **`hooks/megawalk-stop-hook.sh`** (between iterations): fired the same throttled reconcile so long autonomous runs reconciled without a fresh session. Removed with the megawalk walker; the SessionStart hook and the `/loop 30m fno backlog reconcile` cadence cover long-running work now.
+- **The megawalk stop hook** (between iterations): fired the same throttled reconcile so long autonomous runs reconciled without a fresh session. Removed with the megawalk walker; the SessionStart hook and the `/loop 30m fno backlog reconcile` cadence cover long-running work now.
 
 Both source `scripts/lib/reconcile-throttle.sh` and share one throttle stamp (`.fno/.reconcile-stamp`, ~15 min, `RECONCILE_THROTTLE_SECONDS` override) so parallel sessions don't hammer `gh`. Reconcile always runs in mutate mode here — writing the retro sentinel is the point. AGENTS.md documents the `/loop 30m fno backlog reconcile` cadence for all terminals.
 
@@ -68,7 +68,7 @@ It appends one JSON line to `.fno/carveouts.jsonl` via the events.jsonl mkdir-mu
 
 ### The PR-independent sweep (`fno backlog retro sweep-carveouts`)
 
-Everything above is PER-PR: a trigger names a PR, and the carve-out read is scoped to that PR's owning session(s) from `ledger.json`.
+Everything above is PER-PR: a trigger names a PR, and the carve-out read is scoped to that PR's owning session(s) from the run rows in the event store (`run_recorded`).
 Two shapes of carve-out fall outside every one of those triggers.
 A carve-out written with no resolvable session (`session_id: null`) never matches a session scope, and an unresolvable owner degrades to read-only rather than filing.
 A PR that merged without ever dropping a sentinel leaves nothing to iterate, so `fno backlog retro run` returns "no retro-pending sentinels to triage" and never opens the ledger.
@@ -85,7 +85,7 @@ This paragraph used to rest on a false claim: "there is no `fno backlog delete`,
 The command is `fno backlog remove`, and it has always existed.
 The 23 surplus nodes another project believed un-file-able were removable the whole time.
 This was the third place that belief turned up.
-Nobody found the command because of its name, which is what [the lifecycle-pairs gate](../../cli/tests/unit/test_lifecycle_pairs.py) now exists to prevent.
+Nobody found the command because of its name, which is what the lifecycle-pairs gate was written to prevent. That gate retired with the Python leg.
 
 The trade survives the correction, on narrower grounds.
 A background SessionStart hook that mints backlog nodes unattended is still the wrong shape.

@@ -18,6 +18,8 @@
 //! manager, so that block and the attention line that repeats it fold to
 //! `<FOLDED>`. A freshly minted manifest's `fno_id` folds to `<FNO_ID>`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -120,7 +122,7 @@ fn space(root: &Path) -> PathBuf {
 }
 
 /// Arm the scope manifest a promoted lead over epic-y holds. The fixture's
-/// baked `created_at` ages against the `span:96h` default term: four days
+/// baked `created_at` ages against the `span:72h` default term: three days
 /// after the capture date the undeclared default reads Reached and the
 /// declare case refuses, so the copy is stamped to now. Nothing the goldens
 /// see carries the stamp: this suite's outputs print no manifest timestamps.

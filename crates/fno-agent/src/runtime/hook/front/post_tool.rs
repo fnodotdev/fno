@@ -244,15 +244,9 @@ fn read_interactive_cap() -> Option<f64> {
     })
 }
 
-fn fno_json(args: &[&str], secs: u64) -> Option<Value> {
-    let mut cmd = Command::new(super::fno_bin()?);
-    cmd.args(args);
-    serde_json::from_str(&super::bounded_stdout(cmd, None, secs)?).ok()
-}
-
 /// Spend so far from the transcript; None on any failure.
 fn probe_cost(session: &str) -> Option<f64> {
-    let j = fno_json(&["cost", session, "--json"], 10)?;
+    let j = crate::session_cost::cost_json_quiet(session)?;
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Cost {
@@ -269,7 +263,8 @@ fn probe_cost(session: &str) -> Option<f64> {
 /// The running model from the transcript; None on any failure.
 fn probe_model(transcript: Option<&str>) -> Option<String> {
     let transcript = transcript.filter(|t| !t.is_empty())?;
-    let j = fno_json(&["context", "--transcript", transcript, "--json"], 8)?;
+    let j =
+        crate::context_run::transcript_reading(Path::new(transcript), "", &super::cwd()).ok()?;
     model_of(Some(&j))
 }
 

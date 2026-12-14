@@ -7,6 +7,7 @@
 //! lives here now, and the module serves the merge and review commands that
 //! import its survivors.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::loopcheck::{resolve_review_inputs, ReviewInputs};
 use crate::merge_grant::{parse_worktree_list, read_bound_manifest, BoundRead};
 use crate::pr_status_facts::GhProbe;
@@ -46,7 +47,7 @@ fn graphql_exec(cwd: &Path, args: &[String]) -> Option<String> {
     let out = std::process::Command::new(crate::scrape::fno_bin())
         .args(&argv)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -703,6 +704,11 @@ pub(crate) fn read_review_coverage(
     finish(data, &note, &pin)
 }
 
+/// The answer for a coverage probe that never returned a row.
+pub(crate) fn coverage_unknown() -> Value {
+    finish(None, "", "")
+}
+
 /// The shaped dict `run_status` reads: the producer's counts, the round
 /// budget keys verbatim, and the recompute/pin notes split onto their own
 /// keys. `latest` may be None: the read failed, and the answer is the
@@ -778,14 +784,36 @@ fn finish(data: Option<Value>, note: &str, pin: &str) -> Value {
 /// kept for any head.
 pub(crate) fn review_lane(cwd: &Path, pr: u64, head: Option<&str>) -> bool {
     let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
+    match lane_start(&inputs) {
+        LaneStart::Required => true,
+        LaneStart::Off => false,
+        LaneStart::PayloadDecides => payload_is_code(cwd, pr, head),
+    }
+}
+
+/// The config half of the lane predicate: what local inputs settle before any
+/// PR read. `PayloadDecides` is the self-review floor, the one arm that needs
+/// the PR's diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaneStart {
+    Required,
+    Off,
+    PayloadDecides,
+}
+
+pub(crate) fn lane_start(inputs: &ReviewInputs) -> LaneStart {
     if inputs.lane_configured || inputs.code_review_configured || inputs.human_required {
-        return true;
+        return LaneStart::Required;
     }
     let floor_applies = crate::loopcheck::self_review_floor_applies(
         inputs.author_harness.as_deref(),
         inputs.author_harness_pinned_none,
     );
-    inputs.self_review_floor_on && floor_applies && payload_is_code(cwd, pr, head)
+    if inputs.self_review_floor_on && floor_applies {
+        LaneStart::PayloadDecides
+    } else {
+        LaneStart::Off
+    }
 }
 
 /// The lane answer for the `lane` op. With `code_payload` set it answers for
@@ -882,7 +910,7 @@ pub(crate) fn git_origin_url(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1048,7 +1076,7 @@ fn worktree_probe(
     let Ok(listed) = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         reading["note"] = json!("git worktree list could not run");
         return (
@@ -1099,7 +1127,7 @@ fn worktree_probe(
             "--untracked-files=no",
         ])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         reading["probed"] = json!(false);
         reading["note"] = json!("git status could not run");
@@ -1176,7 +1204,7 @@ fn local_head_is_ancestor(path: &str, local_head: &str, pr_head: &str) -> Result
             local_head,
             pr_head,
         ])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("git merge-base could not run: {e}"))?;
     match out.status.code() {
         Some(0) => Ok(true),

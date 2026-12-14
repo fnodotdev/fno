@@ -27,6 +27,8 @@ pub mod setup_daemon_agent;
 #[cfg(feature = "app")]
 pub mod setup_detect;
 #[cfg(feature = "app")]
+pub mod setup_local_inference;
+#[cfg(feature = "app")]
 pub mod setup_messaging;
 #[cfg(feature = "app")]
 pub mod setup_profile;

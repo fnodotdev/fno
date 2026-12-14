@@ -33,6 +33,12 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
+### No local compile: read each new crate path and serde default against its definition
+Before the push, find every new `crate::<mod>` path in `lib.rs`'s re-export lists, and that every `#[serde(default)]` field's type, or container type, implements `Default`. A reading review calls both verified, and rustc rejects both in one pass. PR 579 spent nine CI errors and a moved head on them.
+- specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830
+- graduates-to: A new crate-root path or serde default derive is read against lib.rs re-exports and the type's Default before the push
+- added: 2026-12-06
+
 ## Repository
 
 ```
@@ -109,12 +115,11 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 NEVER edit these directly (a `PreToolUse` hook detects it). Use `fno backlog` / `fno do state`:
 - `~/.fno/db/graph.db` - the backlog graph. Mutate via `fno backlog` only.
 - `<space>/worktrees/<name>/target-state.md` - immutable manifest for agent tools. Native post-init writes stay legal: the plan_path first-fill via `fno do state set`, the claim-handover refresh, and the child rebind. The child rebind lands the forked child's claim in the parent's worktree and re-points the node lines. When a `--handover-from` acquire lands for the manifest's node, the refresh drops the stale line and appends the claim lines.
-- Generated copies named in `generated-artifacts.tsv` or `skill-bundles.yaml`, and the installed plugin copy. Edit, Write, and Bash writes are refused. The refusal names the source and regen command.
+- Generated copies named in `generated-artifacts.tsv` or `skill-bundles.yaml`, and the installed plugin copy. Edit, Write, and Bash writes are refused. The refusal names the source and regen command. A regen that runs a compiled binary also names the build it needs. An installed binary renders the table baked into its own build. Running it writes the previous revision's bytes over the copy.
 
 | File | Default | Purpose | Owner |
 |------|---------|---------|-------|
 | `paths.graph_json()` | `~/.fno/db/graph.db` | SQLite; stable `graph.json` path anchor | backlog |
-| `paths.ledger_json()` | `~/.fno/ledger.json` | Execution history + cost | target |
 | `paths.briefs_dir()` | `~/.fno/db/briefs/{id}.md` | Sidecar discovery briefs | backlog |
 | `<space>/worktrees/<name>/target-state.md` | repo space | Immutable session manifest | target |
 | `<space>/worktrees/<name>/STATE.md` / `SUMMARY.md` / `00-INDEX.md` | repo space | Wave progress / completion / strategy | /execute, operator, /blueprint |
@@ -146,7 +151,7 @@ Preferred (claude): a JSON object in a fenced ```json block (or `<result>{...}</
 
 ### Deviation rules
 
-Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> implement, note it. Architecture decision or missing dependency -> emit `<help class=... reason=... evidence=...>` and take the routed step. The 12 classes route at docs/architecture/help-routing.md. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget, unclassified. STOP only for irreversible, money, public surface, or taste. Under a beastmode grant (`authority: full`) that last rule inverts: decide, append to the `## Autonomous Decisions` ledger, continue. Genuine blockers still stop. [skills/target/SKILL.md](skills/target/SKILL.md#authority-the-beastmode-grant).
+Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> implement, note it. Architecture decision or missing dependency -> emit `<help class=... reason=... evidence=...>` and take the routed step. The 12 classes route at docs/architecture/help-routing.md. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget, unclassified. STOP only for irreversible, money, public surface, or taste. Under a beastmode grant (`authority: full`) that last rule inverts: decide, append to the `## Autonomous Decisions` ledger, continue. Genuine blockers still stop. [beastmode-authority](skills/target/references/beastmode-authority.md).
 
 ## CLI subsystems (summary + doc)
 

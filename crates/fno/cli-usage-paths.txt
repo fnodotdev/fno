@@ -242,6 +242,7 @@ backlog move
 backlog move defer
 backlog move done
 backlog move queue
+backlog move release-hold
 backlog move reopen
 backlog move requeue
 backlog move retract

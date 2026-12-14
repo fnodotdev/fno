@@ -11,14 +11,10 @@ use std::time::Duration;
 
 use common::{spawn_server, ClientHarness, Scratch};
 
-const HUMAN_ADMIT: &str = "machine is busy; agents are slowed";
-/// The log a TTY-less server writes carries the measured detail, never the
-/// gate narration.
-const SERVER_WAIVER: &str = "reason=over-limit";
-
 /// Over the fleet ceiling, a human's `fno` still starts its server and
-/// attaches. A second live `fno` process makes the census count 1, which
-/// meets a ceiling of 1, so the pre-fix client refused its own server spawn.
+/// reaches a prompt. A second live `fno` process makes the census count 1,
+/// which meets a ceiling of 1, so the pre-fix client refused its own server
+/// spawn. The gate no longer narrates a waiver; the prompt is the proof.
 #[test]
 fn human_start_passes_the_fleet_process_ceiling() {
     // The stand-in lives in its own mux dir, so the client's session list
@@ -29,16 +25,12 @@ fn human_start_passes_the_fleet_process_ceiling() {
     let scratch = Scratch::new("human-start-ceiling");
     let mut h = ClientHarness::spawn_with(&scratch, &[("FNO_PROCESS_ADMISSION_MAX", "1")]);
     h.wait_prompt(30);
-    let raw = h.raw_output();
-    assert!(
-        raw.contains(HUMAN_ADMIT),
-        "the ceiling must have been met and waived:\n{raw}"
-    );
 }
 
 /// A server already over its ceiling still gives a human attach its shell.
 /// The attaching client is itself a live `fno`, so the server's census meets
-/// the ceiling of 1; the pre-fix server answered `cannot start a shell`.
+/// the ceiling of 1; the pre-fix server answered `cannot start a shell`. The
+/// prompt is the proof; the server logs no waiver line.
 #[test]
 fn human_attach_passes_the_fleet_process_ceiling() {
     let scratch = Scratch::new("human-attach-ceiling");
@@ -46,11 +38,6 @@ fn human_attach_passes_the_fleet_process_ceiling() {
     common::connect_with_retry(&scratch.main_sock());
     let mut h = ClientHarness::spawn_session(&scratch, "main");
     h.wait_prompt(30);
-    let log = std::fs::read_to_string(scratch.0.join("server.log")).unwrap_or_default();
-    assert!(
-        log.contains(SERVER_WAIVER) && log.contains("; waived") && !log.contains("admitting"),
-        "the ceiling must have been met and waived:\n{log}"
-    );
 }
 
 /// A server that answers the attach only after 12 seconds (a loaded machine)

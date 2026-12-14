@@ -20,3 +20,48 @@ fn a_clear_marker_removes_a_parent_carried_config_dir() {
     );
     std::env::remove_var(key);
 }
+
+struct NoProbe;
+impl crate::accounts::binding::SlotProbe for NoProbe {
+    fn keychain(
+        &self,
+        _service: &str,
+    ) -> Result<Option<String>, crate::claude_vault::ExternalFailure> {
+        Ok(None)
+    }
+    fn profile(
+        &self,
+        _bearer: &str,
+    ) -> Result<crate::claude_vault::Principal, crate::claude_vault::ExternalFailure> {
+        Err(crate::claude_vault::ExternalFailure::Unavailable)
+    }
+}
+
+#[test]
+fn a_pre_fix_default_dir_pin_reads_as_the_clear_marker() {
+    let secret = |_: &str| -> Option<String> { None };
+    let home = |k: &str| (k == "HOME").then(|| "/Users/op".to_string());
+    let src = Sources {
+        slot: &NoProbe,
+        secret: &secret,
+        env_get: &home,
+    };
+    let pin = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
+            .collect::<Map<String, Value>>()
+    };
+    let legacy = format!("/Users/op/.{}", "claude");
+    let alt = format!("{legacy}-alt");
+    let got = legacy_managed_active(&pin(&[("CLAUDE_CONFIG_DIR", &legacy)]), &src)
+        .expect("the legacy pin rewrites");
+    assert_eq!(got, pin(&[("CLAUDE_CONFIG_DIR", "")]));
+    // The withhold arms: another dir, or extra keys, stay unmatched.
+    assert!(legacy_managed_active(&pin(&[("CLAUDE_CONFIG_DIR", &alt)]), &src).is_none());
+    assert!(legacy_managed_active(
+        &pin(&[("CLAUDE_CONFIG_DIR", &legacy), ("ANTHROPIC_API_KEY", "k")]),
+        &src
+    )
+    .is_none());
+}

@@ -1,0 +1,8 @@
+# Emails a commit's author or committer may carry on a PR branch.
+# One exact email per line. scripts/ci/check-commit-identities.sh reads this.
+# A name not here is an invented identity: GitHub credits a real account
+# that owns the email to that commit. Add a line only for a person or bot
+# who really commits here.
+jasonnoahchoi@gmail.com
+noreply@github.com
+release@fno.sh

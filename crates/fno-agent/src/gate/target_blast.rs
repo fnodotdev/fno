@@ -14,6 +14,7 @@
 //! - general (any repo): the locked default list plus the per-project
 //!   `high_blast_globs` extension, matched as recursive `**` globs.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -251,7 +252,7 @@ pub(crate) fn control_plane_scope_path() -> Option<PathBuf> {
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let root = String::from_utf8_lossy(&out.stdout).trim().to_string();

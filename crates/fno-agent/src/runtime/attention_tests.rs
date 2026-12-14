@@ -279,3 +279,29 @@ fn the_fold_reads_the_last_snooze_row_per_question() {
         Some("2026-11-20T09:00:00Z")
     );
 }
+
+#[test]
+fn a_peer_copy_names_the_asking_host_and_a_local_ask_names_none() {
+    let peer = row(
+        "q-peer@otherbox",
+        "Ship?",
+        json!({"origin_machine": "otherbox-id", "host": "otherbox"}),
+    );
+    let unnamed = row(
+        "q-bare@x",
+        "Ship?",
+        json!({"origin_machine": "otherbox-id"}),
+    );
+    let own = row(
+        "q-own",
+        "Ship?",
+        json!({"origin_machine": crate::claims::machine_id(), "host": "here"}),
+    );
+    let local = row("q-local", "Ship?", json!({}));
+    let items = project(&format!("{peer}\n{unnamed}\n{own}\n{local}\n"), &[], "", 0);
+    let host = |id: &str| items.iter().find(|i| i.id == id).unwrap().host.clone();
+    assert_eq!(host("q-peer@otherbox").as_deref(), Some("otherbox"));
+    assert_eq!(host("q-bare@x").as_deref(), Some("another machine"));
+    assert_eq!(host("q-own"), None);
+    assert_eq!(host("q-local"), None);
+}

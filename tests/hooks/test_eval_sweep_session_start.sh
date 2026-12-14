@@ -81,7 +81,9 @@ source "$THROTTLE_LIB"
 CANON="$WORK/repo"
 mkdir -p "$CANON"
 git -C "$CANON" init -q
-git -C "$CANON" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$CANON" config user.name t
+git -C "$CANON" config user.email t@t
+git -C "$CANON" commit -q --allow-empty -m init
 mkdir -p "$CANON/.fno"
 WT="$WORK/wt"
 git -C "$CANON" worktree add -q "$WT" -b wt-branch 2>/dev/null || fail "worktree add failed"
@@ -113,6 +115,17 @@ eval_sweep_maybe_fire "$CANON"
 after="$(grep -c 'claim acquire' "$FNO_CALL_LOG" || true)"
 [[ "$after" == "$before" ]] || fail "second within-window fire attempted a claim (throttle failed)"
 pass "US1: second fire within window skips (shared stamp)"
+
+# An eval sandbox (runner-marked root) never fires: each one is a fresh repo,
+# so stamp and claim key cannot dedupe them.
+rm -f "$CANON/.fno/.eval-sweep-stamp"
+: > "$CANON/.fno-evals-tree"
+: > "$FNO_CALL_LOG"
+eval_sweep_maybe_fire "$CANON"
+! grep -qE 'loops status|claim acquire' "$FNO_CALL_LOG" || fail "eval sandbox fired: $(cat "$FNO_CALL_LOG")"
+[[ ! -f "$CANON/.fno/.eval-sweep-stamp" ]] || fail "eval sandbox stamped"
+rm -f "$CANON/.fno-evals-tree"
+pass "US1: eval sandbox root skips the fire"
 
 # =========================================================================== #
 # US2: singleton claim arbiter

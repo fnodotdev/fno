@@ -3,6 +3,7 @@
 //! path whose content differs from the base is kept: its commit is the only
 //! copy of that work.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
 use std::process::Command;
 
@@ -20,7 +21,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<(i32, String), String> {
     let out = Command::new("git")
         .current_dir(repo)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     Ok((
         out.status.code().unwrap_or(-1),

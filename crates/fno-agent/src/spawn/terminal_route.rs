@@ -15,7 +15,7 @@
 //! unreviewed, or assign a reviewer. "No run ends at green and sits."
 //!
 //! The ladder axis is the NODE, not the run: prior terminals come from the
-//! ledger's per-session rows (graph_node_id + termination_reason), which
+//! per-session run rows (graph_node_id + termination_reason), which
 //! finalize writes before this step runs. A second non-delivery terminal on
 //! one node also asks the lead a question carrying both postmortems (the
 //! pair rule). The claim moves with the route (the claim-handoff
@@ -30,7 +30,7 @@ use crate::distress::HelpClass;
 use serde_json::Value;
 use std::path::Path;
 
-/// Ledger reasons that prove the node can deliver: the budget ladder's
+/// Run-row reasons that prove the node can deliver: the budget ladder's
 /// progress signal (a node that shipped before gets a lead question on its
 /// second budget trip; a node that never shipped is stuck).
 const DELIVERED_REASONS: &[&str] = &[
@@ -41,7 +41,7 @@ const DELIVERED_REASONS: &[&str] = &[
 ];
 
 /// What finalize knows at the terminal; the decision joins these to the
-/// ledger and the journals.
+/// run rows and the journals.
 pub(crate) struct TerminalRouteFacts<'a> {
     pub cwd: &'a Path,
     pub session_id: &'a str,
@@ -64,8 +64,8 @@ pub(crate) struct TerminalRouteFacts<'a> {
 /// Decide, emit, route, and move the claim. Returns the class routed, for
 /// the finalize log line.
 pub(crate) fn route_terminal(f: &TerminalRouteFacts<'_>) -> Option<HelpClass> {
-    let ledger = read_ledger(f.cwd);
-    let (class, rung, evidence) = decide(f, &ledger)?;
+    let runs = crate::loopcheck::run_rows(f.global_events);
+    let (class, rung, evidence) = decide(f, &runs)?;
     let turn_key = format!("terminal:{}", f.reason);
     if terminal_row_exists(f, &turn_key) {
         return None; // idempotent finalize retry: row and route already exist
@@ -103,9 +103,9 @@ pub(crate) fn route_terminal(f: &TerminalRouteFacts<'_>) -> Option<HelpClass> {
 /// (merge unreviewed, or assign a reviewer). DoneAwaitingMerge stays out:
 /// its merge-guard owns the follow-up. Interrupted is absent on purpose
 /// (respected; see the module doc).
-fn decide(f: &TerminalRouteFacts<'_>, ledger: &[Value]) -> Option<(HelpClass, u64, String)> {
+fn decide(f: &TerminalRouteFacts<'_>, runs: &[Value]) -> Option<(HelpClass, u64, String)> {
     let mine = || -> String { terminal_evidence(f) };
-    let priors = ledger_priors(f, ledger);
+    let priors = run_priors(f, runs);
     let count = |reasons: &[&str]| -> u64 {
         priors
             .iter()
@@ -165,7 +165,7 @@ fn terminal_evidence(f: &TerminalRouteFacts<'_>) -> String {
             &crate::paths::AgentsHome::from_env()
                 .otel_dir()
                 .join("otel.db"),
-            &crate::paths_cli::ledger_json(f.cwd),
+            f.global_events,
             Some(f.session_id),
             f.harness_session_id,
         );
@@ -221,11 +221,10 @@ fn newest_termination_row(f: &TerminalRouteFacts<'_>) -> Option<Value> {
     best.map(|(_, row)| row)
 }
 
-/// Prior ledger rows for the node as (session, reason) pairs, excluding
+/// Prior run rows for the node as (session, reason) pairs, excluding
 /// this run: the node-scoped history the ladders count.
-fn ledger_priors(f: &TerminalRouteFacts<'_>, ledger: &[Value]) -> Vec<(String, String)> {
-    ledger
-        .iter()
+fn run_priors(f: &TerminalRouteFacts<'_>, runs: &[Value]) -> Vec<(String, String)> {
+    runs.iter()
         .filter_map(|row| {
             let node = row.get("graph_node_id").and_then(Value::as_str)?;
             if node != f.node? {
@@ -242,11 +241,6 @@ fn ledger_priors(f: &TerminalRouteFacts<'_>, ledger: &[Value]) -> Vec<(String, S
             Some((session.to_string(), reason.to_string()))
         })
         .collect()
-}
-
-/// The ledger as JSON rows; unreadable is an empty history.
-fn read_ledger(cwd: &Path) -> Vec<Value> {
-    crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd))
 }
 
 /// Idempotency: a finalize retry after a partial failure must not re-route.

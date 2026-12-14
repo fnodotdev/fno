@@ -19,10 +19,7 @@ Skip the entire step silently when:
 - `~/.fno/config.toml` has no `config.inbox.peers` block (opt-in).
 - The plan was not run through /target's PR flow (no `pr_url:` set on
   `target-state.md`).
-- This is a cross-project intermediate ship - the recap fires only on the
-  final project's ship so the message body can cite the shipped PR list,
-  not a partial one. The bare `graduate` no-op for `len(urls) <
-  expected_url_count` is the same trigger the recap reads.
+- This is a cross-project intermediate ship. The recap fires only on the final project's ship, so the message body can cite the shipped PR list, not a partial one. The `graduate` exit 3 for `len(urls) < expected_url_count` is the same trigger the recap reads.
 
 Mechanic:
 
@@ -254,20 +251,6 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/memory/write-memory-entry.sh" \
 # exit 3 = staged (refused to overwrite - the existing entry is hand-written,
 #   or the sha256 above didn't match; the proposal landed in
 #   $MEMORY_DIR/.staged/ for a human to review, not lost); exit 1 = real error
-
-# Dual-emit ONLY for project-lesson candidates (type: project - a load-bearing
-# how-footnote-works lesson a stranger cloning the repo would need, NOT session
-# continuity). The type field is the discriminator (see "What qualifies").
-# Private memory is unreadable by codex and empty for worktree workers; the
-# corpus is the delivery channel that reaches every harness.
-if jq -e '.type == "project"' <<<"$CANDIDATE" >/dev/null 2>&1; then
-  bash "${CLAUDE_PLUGIN_ROOT}/scripts/memory/append-lesson-candidate.sh" \
-    --session-id "$SESSION_ID" \
-    --candidate "$CANDIDATE"
-  # Appends one line to ~/.fno/lesson-candidates.jsonl (home-keyed, worktree-
-  # independent). Warns + exits 0 on any failure - never blocks the memory write
-  # or <promise>. Promotion into AGENTS.md is a reviewed PR, never automatic.
-fi
 ```
 
 Use `"type": "feedback"` for corrections and surprises; `"type": "project"` for decisions, strategy, and validated architecture choices.
@@ -378,3 +361,17 @@ After outputting `<promise>...</promise>`:
 - **Do NOT use AskUserQuestion.** No "What's next?" no options, no follow-up.
 - **Ignore task notifications.** If subagents deliver results after the promise, do not respond to them.
 - The stop hook will handle session continuation. Your job is done.
+
+## Moved from SKILL.md: log metrics and completion steps
+
+### 5. Log Metrics
+
+Append feature-level metrics to the event store's run rows (`run_recorded`). Per-wave cost estimates use `scripts/metrics/cost-tracker.sh`. See [references/settings.md](settings.md).
+
+### 6. Completion (Pre-Promise Sequence)
+
+The full pre-promise sequence is mandatory. Run it in this order: calculate session cost → handoff artifact → completion summary → task registry update. Then run plan stamp → plan graduate → cross-project ship recap → promise output. See [references/pre-promise.md](pre-promise.md).
+
+**Record every decision a later session can ask about**. Decision writes refuse agent sessions, so an agent records rulings where readers already look. Three rules cover it. A ruling about this node goes on the node itself: `fno backlog note <node> "<ruling>"`. The note appends a comment to the node thread and mails it. It never replaces the node text. A ruling that kills another node's work defers that node too: `fno backlog defer <other> -K wont_do -R "<ruling, and where it was made>"`. `fno backlog undefer` prints that reason back to whoever reverses the deferral. A plan records the same ruling under `consolidation.rejected`, where `fno backlog decisions <id>` and the think inspect receipt read it back. Full contract: [decision-record.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/decision-record.md).
+
+The same reference holds the cross-project completion-gate variant (all projects must have status COMPLETE + pr_url + pr_number). It also holds the post-promise behavior contract (STOP IMMEDIATELY, no AskUserQuestion, ignore late notifications).

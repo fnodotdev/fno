@@ -207,10 +207,59 @@ fn is_allowed_git_command(command: &str) -> bool {
         && ALLOWED_GIT_SUBCOMMANDS.contains(&parts[1].to_lowercase().as_str())
 }
 
+/// Subcommands that take `index.lock`, so a stale one fails them all.
+const INDEX_WRITERS: &[&str] = &[
+    "add",
+    "commit",
+    "stash",
+    "merge",
+    "rebase",
+    "checkout",
+    "switch",
+    "reset",
+    "restore",
+    "rm",
+    "mv",
+    "cherry-pick",
+    "revert",
+    "pull",
+    "apply",
+    "am",
+];
+
+/// Warning text when this command writes the index while a zero-byte
+/// `index.lock` stands with no live git process. The call proceeds and
+/// fails with git's own message; the notice names the file and the cure.
+fn stale_lock_notice(command: &str, ctx: &Ctx) -> Option<String> {
+    let sub = command.split_whitespace().nth(1)?.to_lowercase();
+    if !INDEX_WRITERS.contains(&sub.as_str()) {
+        return None;
+    }
+    let lock = ctx.probes.stale_index_lock()?;
+    Some(format!(
+        "[fno stale index.lock] notice: {} is 0 bytes and no git process runs, so `git {sub}` \
+         fails with 'Unable to create index.lock'. A killed git left it. `rm '{}'` clears it; \
+         the command proceeds.",
+        lock.display(),
+        lock.display()
+    ))
+}
+
 /// One git segment: a deny, an allow that rides the `--no-verify`
-/// approval, or None (no opinion). `allowlist_ok` is false on the fallback,
-/// where argv[1] is the first command's subcommand and positions nothing.
+/// approval, a warning, or None (no opinion). A refusal always outranks
+/// the stale-lock notice. `allowlist_ok` is false on the fallback, where
+/// argv[1] is the first command's subcommand and positions nothing.
 pub(super) fn evaluate(
+    command: &str,
+    has_approval: bool,
+    allowlist_ok: bool,
+    ctx: &Ctx,
+) -> Option<Decision> {
+    evaluate_gates(command, has_approval, allowlist_ok, ctx)
+        .or_else(|| stale_lock_notice(command, ctx).map(Decision::Warn))
+}
+
+fn evaluate_gates(
     command: &str,
     has_approval: bool,
     allowlist_ok: bool,
@@ -341,14 +390,10 @@ fn stamp_push(branch: &str, ctx: &Ctx) {
 }
 
 const RULE: &str = "═══════════════════════════════════════════════════════════════════";
-const BOX_TOP: &str = "╔════════════════════════════════════════════════════════════════╗";
-const BOX_BOTTOM: &str = "╚════════════════════════════════════════════════════════════════╝";
 
 pub(super) fn compound_deny_message(command: &str) -> String {
     format!(
-        "{BOX_TOP}
-║  🚫 BLOCKED: one approval cannot authorize several actions
-{BOX_BOTTOM}
+        "🚫 BLOCKED: one approval cannot authorize several actions
 
 Command: {command}
 
@@ -379,9 +424,7 @@ long commit message without $(cat ...), use stdin instead:
 pub(super) fn no_verify_deny_message(command: &str, home: &Path) -> String {
     let flag = approval_flag(home);
     format!(
-        "{BOX_TOP}
-║  🚫 BLOCKED: --no-verify flag detected
-{BOX_BOTTOM}
+        "🚫 BLOCKED: --no-verify flag detected
 
 Command: {command}
 
@@ -450,9 +493,7 @@ fn push_deny_message(command: &str, branch: &str, no_verify: bool) -> String {
         ""
     };
     format!(
-        "{BOX_TOP}
-║  🚫 BLOCKED: Direct push to protected branch '{branch}'
-{BOX_BOTTOM}
+        "🚫 BLOCKED: Direct push to protected branch '{branch}'
 
 Command: {command}
 {warning}

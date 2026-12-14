@@ -5,6 +5,7 @@
 //! is its own future port leg.
 
 use super::GhProbe;
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -165,7 +166,7 @@ pub(crate) fn platform_incident_via(curl: &str) -> Value {
             "5",
             "https://www.githubstatus.com/api/v2/incidents.json",
         ])
-        .output();
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS);
     let Ok(out) = out else {
         return Value::Null;
     };
@@ -256,14 +257,14 @@ pub(crate) enum HoldVerdict {
 pub(crate) fn hold_verdict(cwd: &Path, pr: u64, pr_json: Option<&Value>) -> HoldVerdict {
     if let Some(payload) = pr_json {
         if let Ok(facts) = crate::authorized_merge::facts_from_pulls(payload, Some(pr)) {
-            return match crate::gate_probes::dispatch_hold(cwd, &facts) {
+            return match crate::gate_probes::dispatch_hold_read(cwd, &facts) {
                 crate::authorized_merge::ProbeOutcome::Clear => HoldVerdict::Clear,
                 crate::authorized_merge::ProbeOutcome::Refused(r) => HoldVerdict::Held(r),
                 crate::authorized_merge::ProbeOutcome::Inconclusive(_) => HoldVerdict::Unreadable,
             };
         }
     }
-    let mut out = crate::merge_command::hold_check_flow(pr as i64, cwd);
+    let mut out = crate::merge_command::hold_check_flow(pr as i64, cwd, false);
     let mut stderr = String::new();
     for (err, line) in std::mem::take(&mut out.lines) {
         if err {

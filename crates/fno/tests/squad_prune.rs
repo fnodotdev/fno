@@ -9,6 +9,8 @@
 //! process env is never mutated (no cross-test race, no mutex needed). Exit
 //! codes come off `Command::status`, never through a pipe.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::process::Command;
 
 fn fno() -> Command {

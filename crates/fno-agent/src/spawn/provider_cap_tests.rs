@@ -720,15 +720,14 @@ fn scan_rows() {
     assert_eq!(out, "ask");
     assert!(question_path(&home, &lane.lane).exists());
     assert!(calls.borrow().iter().all(|c| !c.starts_with("spawn:")));
-    // A second tick does not re-ask: the question is already open.
+    // A second tick does not re-ask, and a lane cap never reaches the
+    // question board: it names no node and carries no card.
     let _ = run_leave_lane(&home, &scan, &lane, None, &cfg, now_epoch_secs(), &deps);
     let rows = crate::event_store::journal_text(&questions_path(&home), &["operator_question"]);
-    let asks = rows
-        .lines()
-        .filter(|l| l.contains("\"choices\""))
-        .filter(|l| l.contains("provider-cap:zai:zai-main"))
-        .count();
-    assert_eq!(asks, 1, "exactly one open question row per strand");
+    assert!(
+        !rows.contains("provider-cap:zai:zai-main"),
+        "no board row for a strand"
+    );
 
     let home = AgentsHome::at(std::env::temp_dir().join(format!("pc3a-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(home.root());
@@ -1017,6 +1016,59 @@ fn canary_rows() {
     );
 }
 
+/// A refused trickle resume is tried once per epoch: the next tick moves on
+/// to the next member, never back to the refused one.
+#[test]
+fn a_refused_trickle_resume_is_not_retried_in_the_epoch() {
+    let home = AgentsHome::at(std::env::temp_dir().join(format!("pc4r-{}", std::process::id())));
+    std::fs::remove_dir_all(home.root()).ok();
+    let base = 1_000_000_000i64;
+    let members: Vec<CapMember> = (1..=3)
+        .map(|i| member_fix(&format!("w-{i}"), Some(base - 3600), true))
+        .collect();
+    let lane = returning_lane_fixture(members, base);
+    let cfg = ProviderCapConfig {
+        mode: "auto".into(),
+        ..Default::default()
+    };
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let mut deps = rec_deps(calls.clone(), true);
+    deps.resume = Box::new({
+        let calls = calls.clone();
+        move |m: &CapMember| {
+            calls.borrow_mut().push(format!("resume:{}", m.name));
+            if m.name == "w-2" {
+                Err("resume w-2 failed".into())
+            } else {
+                Ok(())
+            }
+        }
+    });
+    assert_eq!(
+        run_return_lane(&home, &lane, &cfg, base + 121, &deps),
+        "canary-resumed"
+    );
+    let mut fresh = lane.clone();
+    fresh.members[0] = member_fix("w-1", Some(base + 200), false);
+    let out = run_return_lane(&home, &fresh, &cfg, base + 1021, &deps);
+    assert_eq!(out, "wait: trickle-unknown");
+    assert_eq!(read_return_file(&home).get("failed"), Some(&json!(["w-2"])));
+    let out = run_return_lane(&home, &lane, &cfg, base + 1022, &deps);
+    assert_eq!(out, "trickle-resumed");
+    let out = run_return_lane(&home, &lane, &cfg, base + 1023, &deps);
+    assert_eq!(out, "complete");
+    let calls_vec = calls.borrow();
+    let resumes: Vec<&String> = calls_vec
+        .iter()
+        .filter(|c| c.starts_with("resume:"))
+        .collect();
+    assert_eq!(
+        resumes,
+        ["resume:w-1", "resume:w-2", "resume:w-3"],
+        "w-2 tried once: {calls_vec:?}"
+    );
+}
+
 #[test]
 fn ac4_unk_unreadable_canary_blocks_the_trickle_for_the_epoch() {
     let home = AgentsHome::at(std::env::temp_dir().join(format!("pc4u-{}", std::process::id())));
@@ -1066,5 +1118,43 @@ fn ac4_unk_unreadable_canary_blocks_the_trickle_for_the_epoch() {
             .count(),
         1,
         "exactly one unknown verdict row: {j:?}"
+    );
+}
+
+/// The zai shape from the proposal: a member with no account record splits
+/// a `zai:unknown` lane off `zai:zai-main`, both capped to one reset. The
+/// cap alerts once; a later cap with a new reset alerts again.
+#[test]
+fn one_provider_cap_alerts_once_across_its_lanes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(tmp.path().join("agents"));
+    let reset = now_epoch_secs() + 3 * 3600;
+    let main = lane_fixture(Some(reset), None);
+    let unknown = CapLane {
+        lane: "zai:unknown".into(),
+        account: "unknown".into(),
+        ..main.clone()
+    };
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let deps = rec_deps(calls.clone(), true);
+    let now = now_epoch_secs();
+    for lane in [&main, &unknown, &main] {
+        alert_once(&home, lane, "Nothing moves.", now, &deps);
+    }
+    let next = CapLane {
+        reset_epoch: Some(reset + 5 * 3600),
+        ..unknown.clone()
+    };
+    alert_once(&home, &next, "Nothing moves.", now, &deps);
+    let alerts: Vec<String> = calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("alert:"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        alerts,
+        ["alert:zai:zai-main", "alert:zai:unknown"],
+        "one alert per cap"
     );
 }

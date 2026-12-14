@@ -64,23 +64,37 @@ pub(super) fn cost_cell(cents: u64) -> String {
     }
 }
 
-/// A compact token count: `1.4B`, `367M`, `12.3k`, never a grouped digit run.
+/// A compact token count at three significant digits: `999 tk`, `1.99K tk`,
+/// `1M tk`, never a grouped digit run. Every mux surface prints tokens here.
 pub(super) fn token_cell(tokens: u64) -> String {
-    let (div, suffix) = if tokens >= 1_000_000_000 {
-        (1_000_000_000.0, "B")
-    } else if tokens >= 1_000_000 {
-        (1_000_000.0, "M")
-    } else if tokens >= 1_000 {
-        (1_000.0, "k")
-    } else {
-        return format!("{tokens} tok");
-    };
-    let v = tokens as f64 / div;
-    if (v * 10.0).round() % 10.0 == 0.0 {
-        format!("{v:.0}{suffix} tok")
-    } else {
-        format!("{v:.1}{suffix} tok")
+    const SUFFIXES: [&str; 4] = ["", "K", "M", "B"];
+    let mut unit = 0;
+    let mut div = 1.0;
+    while unit < 3 && tokens as f64 / div >= 999.5 {
+        div *= 1000.0;
+        unit += 1;
     }
+    let v = tokens as f64 / div;
+    let number = if unit == 0 {
+        tokens.to_string()
+    } else {
+        let fixed = if v < 9.995 {
+            format!("{v:.2}")
+        } else if v < 99.95 {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.0}")
+        };
+        if fixed.contains('.') {
+            fixed
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
+        } else {
+            fixed
+        }
+    };
+    format!("{number}{} tk", SUFFIXES.get(unit).copied().unwrap_or("B"))
 }
 
 /// The name column's width at a panel text width: the fixed cells and a
@@ -148,11 +162,13 @@ mod tests {
         assert_eq!(cost_cell(13_400), "~$134");
         assert_eq!(cost_cell(120_000), "~$1.2k");
         assert_eq!(cost_cell(0), "~$0");
-        assert_eq!(token_cell(12_345), "12.3k tok");
-        assert_eq!(token_cell(999), "999 tok");
-        assert_eq!(token_cell(367_000_000), "367M tok");
-        assert_eq!(token_cell(1_416_159_173), "1.4B tok");
-        assert_eq!(token_cell(1_000_000_000), "1B tok");
+        assert_eq!(token_cell(12_345), "12.3K tk");
+        assert_eq!(token_cell(999), "999 tk");
+        assert_eq!(token_cell(367_000_000), "367M tk");
+        assert_eq!(token_cell(1_417_570_394), "1.42B tk");
+        assert_eq!(token_cell(1_990), "1.99K tk");
+        assert_eq!(token_cell(999_999), "1M tk");
+        assert_eq!(token_cell(1_000_000_000), "1B tk");
         assert_eq!(skeleton_cell(3, None), "░░░");
         assert_eq!(skeleton_cell(2, Some(0)), "░░");
         assert_eq!(skeleton_cell(2, Some(250)), "▒▒");

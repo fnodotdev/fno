@@ -41,10 +41,6 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
     let mut inputs = match super::views::load_run(project.as_deref()) {
         Ok(inputs) => inputs,
         Err(message) => {
-            if let Some(rest) = message.strip_prefix("BROKEN_LEDGER\u{1}") {
-                eprintln!("{rest}");
-                return 1;
-            }
             eprintln!("fno-agent: {message}");
             return 1;
         }

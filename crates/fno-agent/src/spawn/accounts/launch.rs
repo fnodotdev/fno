@@ -134,20 +134,38 @@ pub fn account_for_env(
         return None;
     }
     let accounts = records::load(None, cwd).ok()?;
-    accounts
-        .records
-        .iter()
-        .filter(|r| r.harness.as_harness() == Harness::Claude)
-        .find(|r| {
-            env::overlay(&r.id, None, None, cwd, src).is_ok_and(|got| {
-                got.env.len() == pinned.len()
-                    && got
-                        .env
-                        .iter()
-                        .all(|(k, v)| pinned.get(k).and_then(Value::as_str) == Some(v))
+    let matching = |pinned: &Map<String, Value>| {
+        accounts
+            .records
+            .iter()
+            .filter(|r| r.harness.as_harness() == Harness::Claude)
+            .find(|r| {
+                env::overlay(&r.id, None, None, cwd, src).is_ok_and(|got| {
+                    got.env.len() == pinned.len()
+                        && got
+                            .env
+                            .iter()
+                            .all(|(k, v)| pinned.get(k).and_then(Value::as_str) == Some(v))
+                })
             })
-        })
-        .map(|r| r.id.clone())
+            .map(|r| r.id.clone())
+    };
+    matching(pinned).or_else(|| matching(&legacy_managed_active(pinned, src)?))
+}
+
+/// A row saved before the managed-active overlay became the clear marker
+/// pinned `CLAUDE_CONFIG_DIR=$HOME/.claude`. Rewrite that exact shape to the
+/// marker so an in-flight worker still attributes until it respawns.
+fn legacy_managed_active(
+    pinned: &Map<String, Value>,
+    src: &Sources<'_>,
+) -> Option<Map<String, Value>> {
+    let home = (src.env_get)("HOME").filter(|h| !h.is_empty())?;
+    let legacy = Path::new(&home).join(".claude");
+    let key = "CLAUDE_CONFIG_DIR";
+    let only_default_dir =
+        pinned.len() == 1 && pinned.get(key).and_then(Value::as_str) == legacy.to_str();
+    only_default_dir.then(|| Map::from_iter([(key.to_string(), Value::String(String::new()))]))
 }
 
 /// How a spawn's account axes proceed on the Rust arm.

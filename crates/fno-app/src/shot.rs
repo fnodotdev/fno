@@ -33,6 +33,9 @@ const PREWARM: Duration = Duration::from_secs(5);
 
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
+    // The PR-row demo stamp: the shot frames paint one agent row's PR
+    // tokens and can open its sheet without a world that has PR rows.
+    crate::pr_sheet::enable_demo();
     // The pin resolves before the theme pin chdirs: the newest lookup
     // reads the cwd's project slug, and the pin dir would slug one dir
     // off the world's seed.
@@ -49,6 +52,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let empty_chat = opts.empty_chat || first_run == Some(crate::FirstRunShot::KeyCard);
     let cmd = opts.cmd;
     let tap = opts.tap;
+    let keys = opts.keys.clone();
     let ui = opts.ui;
     let sheet = opts.sheet;
     let draft = opts.draft.clone();
@@ -156,7 +160,7 @@ pub fn run(opts: ShotOptions) -> i32 {
             // composited at visible occlusion), so the refresh presents
             // for real. The optional tap posts after the settle so the
             // fold it opens presents before the capture.
-            if !settle_then_tap(cx, &handle, w, tap, ui).await {
+            if !settle_then_tap(cx, &handle, w, tap, ui, keys.as_deref()).await {
                 eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
                 remove_pin_dir(&pin_dir());
                 cx.update(|app| app.quit());
@@ -408,9 +412,21 @@ async fn settle_then_tap(
     w: *mut AnyObject,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
+    keys: Option<&str>,
 ) -> bool {
     if !wait_settled(cx, handle).await {
         return false;
+    }
+    // The keys land after the settle, so the pane already holds the
+    // window's full width (the first render sent the Resize); the capture
+    // waits for the pane's output to go quiet.
+    if let Some(script) = keys {
+        wait_frames_quiet(cx, handle).await;
+        handle
+            .update(cx, |root, _, cx| root.shot_keys(script, cx))
+            .ok();
+        wait_frames_quiet(cx, handle).await;
+        handle.update(cx, |_, window, _| window.refresh()).ok();
     }
     // The overlay opens through the same Root method a click calls.
     if let Some(ui) = ui {
@@ -443,6 +459,62 @@ async fn settle_then_tap(
             .await;
     }
     true
+}
+
+/// How long the frame count must hold still for a pane to count as quiet.
+const KEYS_QUIET: Duration = Duration::from_millis(600);
+
+/// The longest the pane may keep painting before the capture goes ahead.
+const KEYS_BUDGET: Duration = Duration::from_secs(15);
+
+/// Poll until no pane frame has landed for [`KEYS_QUIET`], or the budget runs out.
+async fn wait_frames_quiet(
+    cx: &mut gpui::AsyncApp,
+    handle: &gpui::WindowHandle<crate::window::Root>,
+) {
+    let deadline = std::time::Instant::now() + KEYS_BUDGET;
+    let mut last = None;
+    let mut since = std::time::Instant::now();
+    while std::time::Instant::now() < deadline {
+        let Ok(frames) = handle.update(cx, |root, _, _| root.frame_count) else {
+            return;
+        };
+        if last != Some(frames) {
+            last = Some(frames);
+            since = std::time::Instant::now();
+        } else if since.elapsed() >= KEYS_QUIET {
+            return;
+        }
+        cx.background_executor().timer(SETTLE_POLL).await;
+    }
+}
+
+/// The bytes a `--shot-keys` script types: a literal `\n` escape or a real
+/// newline is Enter (a terminal's carriage return), `\t` is Tab, `\\` is
+/// one backslash, anything else passes through.
+pub(crate) fn key_bytes(script: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(script.len());
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mapped = match (c, chars.peek()) {
+            ('\\', Some('n')) => Some('\r'),
+            ('\\', Some('t')) => Some('\t'),
+            ('\\', Some('\\')) => Some('\\'),
+            ('\n', _) => {
+                out.push(b'\r');
+                continue;
+            }
+            _ => None,
+        };
+        match mapped {
+            Some(m) => {
+                chars.next();
+                out.extend_from_slice(m.to_string().as_bytes());
+            }
+            None => out.extend_from_slice(c.to_string().as_bytes()),
+        }
+    }
+    out
 }
 
 /// Poll until the board has read every feed and the chat's event count
@@ -773,6 +845,76 @@ unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
     Some((num as u32, scale, occl, w))
 }
 
+/// The `--shot-ui` and `--shot-keys` drivers: each opens or types what a
+/// real click or key would, so the capture paints the live code path.
+impl crate::window::Root {
+    /// `--shot-ui`: open one overlay the way its click opens it.
+    pub(super) fn shot_ui(
+        &mut self,
+        ui: crate::UiShot,
+        window: &gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        match ui {
+            crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
+                // The row with a session id offers the full menu.
+                let name = self
+                    .layout
+                    .agents
+                    .iter()
+                    .find(|a| a.harness_session_id.is_some())
+                    .or_else(|| self.layout.agents.first())
+                    .map(|a| a.name.clone());
+                if let Some(name) = name {
+                    // The node variant binds one first, so the menu shows the
+                    // row a worker with a node gets.
+                    if ui == crate::UiShot::RowMenuNode {
+                        if let Some(a) = self.layout.agents.iter_mut().find(|a| a.name == name) {
+                            a.node = Some("node-demo".into());
+                        }
+                    }
+                    let at = gpui::point(gpui::px(150.0), gpui::px(150.0));
+                    self.agent_menu_open(&name, at, window, cx);
+                }
+            }
+            crate::UiShot::TabRename => {
+                let tab = self
+                    .layout
+                    .squads
+                    .iter()
+                    .find(|s| s.id == self.layout.active_squad)
+                    .and_then(|s| s.tabs.first())
+                    .map(|t| t.id);
+                if let Some(tab) = tab {
+                    self.rename_tab(tab, cx);
+                    // A named tab mid-edit: the field holds the name being typed.
+                    if let Some(r) = self.rename.as_mut() {
+                        r.field =
+                            crate::ui::LineField::seeded("api-server", fno::proto::MAX_TAB_NAME);
+                    }
+                }
+            }
+            // The shell prints enough lines to fill its history; the second
+            // phase scrolls the pane back through a real frame.
+            crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
+            crate::UiShot::PrSheet => self.open_demo_pr_sheet(cx),
+        }
+    }
+
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut gpui::Context<Self>) {
+        self.pane_input(key_bytes(script), cx);
+    }
+
+    /// `--shot-ui`, after the first phase had time to land.
+    pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
+        if ui == crate::UiShot::Scrolled {
+            let pane = self.layout.focus;
+            self.send(fno::proto::ClientMsg::PaneScroll { pane, delta: 30 });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,5 +929,12 @@ mod tests {
         drop(PinGuard(dir.clone()));
         assert!(!root.exists());
         assert_eq!(pin_dir().file_name().and_then(|n| n.to_str()), Some("demo"));
+    }
+
+    #[test]
+    fn key_script_escapes_become_terminal_bytes() {
+        assert_eq!(key_bytes("ls\\n"), b"ls\r");
+        assert_eq!(key_bytes("a\nb\\tc\\\\"), b"a\rb\tc\\");
+        assert_eq!(key_bytes("echo \\x"), b"echo \\x");
     }
 }

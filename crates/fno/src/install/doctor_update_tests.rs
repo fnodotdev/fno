@@ -2,6 +2,8 @@
 //! marker IO, guard parsing, and verdict-row folding. Anything that shells to
 //! cargo/uv belongs to the manual verify pass on a scratch CARGO_INSTALL_ROOT.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -723,4 +725,19 @@ fn install_claim_refuses_when_a_machine_visible_binary_carries_an_older_rev() {
     let current = |_bin: &std::path::Path| expected.to_string();
     let refusals = claim_refusals_with(&probes, expected, &current);
     assert!(refusals.is_empty(), "{refusals:?}");
+}
+
+#[test]
+fn path_winner_outside_the_deploy_reach_refuses_and_reached_admits() {
+    let winner = std::path::Path::new("/real/bin/fno-agent");
+    let install = std::path::Path::new("/scoped/.cargo/bin");
+    let refusal = unreached_path_winner(winner, install, &[PathBuf::from("/scoped/.cargo/bin")]);
+    let text = refusal.unwrap_or_default();
+    assert!(text.contains("/real/bin/fno-agent"), "{text}");
+    assert!(text.contains("refusing before deploying"), "{text}");
+    let reached = [
+        PathBuf::from("/scoped/.cargo/bin"),
+        PathBuf::from("/real/bin"),
+    ];
+    assert!(unreached_path_winner(winner, install, &reached).is_none());
 }

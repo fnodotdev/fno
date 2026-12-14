@@ -71,6 +71,7 @@ fn fno_clap_tree_answers_help_everywhere_except_tails() {
 #[test]
 fn fno_agents_table_leaves_answer_help() {
     let bin = env!("CARGO_BIN_EXE_fno");
+    let mut failures = Vec::new();
     for (path, node) in fno::cli::agents_menu::walk(&fno::cli::agents_menu::ROOT) {
         if node.retired {
             continue;
@@ -80,14 +81,23 @@ fn fno_agents_table_leaves_answer_help() {
             .collect();
         args.push("--help");
         let out = run(bin, &args);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "fno agent {} --help must exit 0; stderr: {}",
-            path.join(" "),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        if out.status.code() != Some(0) {
+            failures.push(format!(
+                "fno agent {} --help exited {:?}; stderr: {}",
+                path.join(" "),
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+            ));
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "every listed leaf must answer --help with exit 0:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// Every live command-names row answers --help: the generic arm prints the

@@ -2,6 +2,8 @@
 //! done-node arm's table. Real temp git repos throughout: the gate's job
 //! is to be right about what git actually prints.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use std::fs;
 use std::time::Duration;

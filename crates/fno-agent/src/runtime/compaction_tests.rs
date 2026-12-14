@@ -39,6 +39,21 @@ fn ac1_hp_a_fresh_stamp_without_a_boundary_reads_compacting_then_not() {
             since: epoch_to_rfc3339(now),
         }
     );
+    assert!(possibly_compacting(
+        &home,
+        "claude",
+        session,
+        Some(&transcript),
+        now + 600
+    ));
+    // No stamp: the cheap probe answers without the transcript scan.
+    assert!(!possibly_compacting(
+        &home,
+        "claude",
+        "s-unstamped",
+        Some(&transcript),
+        now + 600
+    ));
 
     // The boundary line lands at T+5m: the compaction is over.
     let mut body = std::fs::read_to_string(&transcript).unwrap();

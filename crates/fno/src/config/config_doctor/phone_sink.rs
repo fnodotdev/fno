@@ -136,14 +136,13 @@ pub(crate) fn tailscale_dns_name_of(status_json: &str) -> Option<String> {
 /// The machine's live Tailscale DNS name. None when the CLI is absent or
 /// unreadable, so the comparison skips instead of blocking the report.
 fn tailscale_dns_name() -> Option<String> {
-    let child = std::process::Command::new("tailscale")
-        .arg("status")
-        .arg("--json")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let out = child.wait_with_output().ok()?;
+    let out = crate::process_admission::output_bounded(
+        std::process::Command::new("tailscale")
+            .arg("status")
+            .arg("--json"),
+        10,
+    )
+    .ok()?;
     tailscale_dns_name_of(&String::from_utf8_lossy(&out.stdout))
 }
 

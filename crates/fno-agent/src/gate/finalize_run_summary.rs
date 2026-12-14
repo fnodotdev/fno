@@ -1,6 +1,7 @@
 //! a2a status-breakpoint `run_summary`: count, dedupe, emit, and push the
 //! terminal summary event a parked session re-fires on every stop.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
@@ -187,7 +188,7 @@ pub(crate) fn push_run_summary_to_parent(run: &str, node: Option<&str>, reason: 
     if let Some(n) = node {
         cmd.args(["--node", n]);
     }
-    if let Err(e) = cmd.output() {
+    if let Err(e) = cmd.output_bounded(LOCAL_SECS) {
         eprintln!("finalize: run_summary parent push skipped (non-fatal): {e}");
     }
 }

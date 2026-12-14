@@ -444,8 +444,11 @@ impl GhReadError {
                 self.read, self.stderr_tail
             ),
             ReadErrorKind::BudgetRefused if self.stderr_tail.is_empty() => format!(
-                "external read '{}' was not run: the fire budget was spent before the read",
-                self.read
+                "external read '{}' was not run: the {}s stop-gate fire budget was spent before it \
+                 started (a slow machine or earlier reads in this fire used it), so GitHub was \
+                 never asked; the gate retries on your next stop",
+                self.read,
+                super::read_bounds::STOPGATE_FIRE_BUDGET.as_secs()
             ),
             // A non-empty tail names the fleet ledger's own refusal line, so
             // the render prints that instead of the fire-budget prose.

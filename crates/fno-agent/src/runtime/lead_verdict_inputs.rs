@@ -17,8 +17,12 @@ use std::path::{Path, PathBuf};
 
 /// The default check-in interval (`config.lead.checkin_interval`, "55m").
 const DEFAULT_CHECKIN_SECS: i64 = 3300;
-/// The window is three check-in intervals.
-const WINDOW_INTERVALS: i64 = 3;
+/// The close lookback is twelve check-in intervals (11h at the default). A
+/// lead delivers in bursts: on 2026-11-25 one closed five nodes between 05:57Z
+/// and 09:30Z, then read `stalled` at 12:42Z because a three-interval (165m)
+/// window had already slid past the last close. A stall needs a gap longer than
+/// a normal burst-and-review cycle.
+const WINDOW_INTERVALS: i64 = 12;
 /// The default compaction ceiling for a harness with no override.
 pub(crate) const DEFAULT_COMPACTION_CEILING: i64 = 3;
 /// Codex compacts about four times as often per hour (the 2026-10-03 lead
@@ -97,6 +101,11 @@ pub(crate) fn scope_split(
         inherited_closed_in_window,
         filed_closed_in_window,
     )
+}
+
+/// The close lookback for one check-in interval.
+fn close_window_secs(interval_secs: i64) -> i64 {
+    WINDOW_INTERVALS * interval_secs
 }
 
 /// `f"{window_s // 3600}h" if window_s % 3600 == 0 else f"{window_s // 60}m"`
@@ -820,7 +829,7 @@ pub(crate) fn resolve_verdict_inputs(
         .signed_duration_since(created_at.with_timezone(&chrono::Utc))
         .num_seconds()
         .max(0);
-    let window_secs = WINDOW_INTERVALS * interval;
+    let window_secs = close_window_secs(interval);
     let window_start = (current - chrono::Duration::seconds(window_secs))
         .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false);
 

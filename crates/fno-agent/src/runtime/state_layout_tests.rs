@@ -407,6 +407,29 @@ fn the_root_event_journal_imports_then_parks_with_a_receipt() {
 }
 
 #[test]
+fn the_id_pool_merges_by_union_whichever_file_is_newer() {
+    for legacy_newer in [true, false] {
+        let root = tmp_root("pool-union");
+        std::fs::create_dir_all(root.join("db")).unwrap();
+        let legacy = root.join("id-tombstones.json");
+        let new_path = root.join("db").join("id-tombstones.json");
+        std::fs::write(&legacy, br#"["x-0001","x-0002"]"#).unwrap();
+        std::fs::write(&new_path, br#"["x-0002","x-7dc9"]"#).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(90);
+        set_mtime(if legacy_newer { &legacy } else { &new_path }, later);
+        let _ = migrate(&root, true);
+        let ids: Vec<String> = serde_json::from_slice(&std::fs::read(&new_path).unwrap()).unwrap();
+        assert_eq!(
+            ids,
+            ["x-0001", "x-0002", "x-7dc9"],
+            "legacy_newer={legacy_newer}: an id minted on either side must survive"
+        );
+        assert!(!legacy.exists());
+        clean(&root);
+    }
+}
+
+#[test]
 fn overwrite_newer_mtime_wins() {
     // New is newer: legacy parks, new bytes stay.
     let root = tmp_root("ow-new");

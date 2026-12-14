@@ -22,6 +22,7 @@
 //! Output: one JSON line on stdout; all git output + human messages go to
 //! stderr so stdout stays clean for the caller to parse.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -50,7 +51,7 @@ fn run_git(
     let mut cmd = std::process::Command::new(git_bin);
     cmd.args(args).current_dir(cwd);
     git_env(&mut cmd);
-    match cmd.output() {
+    match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
             let stderr = String::from_utf8_lossy(&out.stderr).into_owned();

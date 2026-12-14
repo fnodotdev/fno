@@ -18,7 +18,7 @@ Not for: one-way event pushes to phones and webhooks. Those are the status fanou
 | `pin` | An action the fleet left for the user; nobody waits. | the same, with answer `done` |
 | `mine` | The user's own lane line. | ticked, linked or parked |
 
-A fleet pin is an `operator_question` with no options and an `ask` line. Agents stop hand-writing `#jc` lines for fleet pins and run `fno inbox outstanding ask` instead.
+A fleet pin is an `operator_question` with no options and an `ask` line. Agents stop hand-writing `#jc` lines for fleet pins and run `fno inbox outstanding ask` instead. A question is filed only with every field filled. A pin names its `--node` and carries `## Blocked because` and `## Not thought through` in a question file. A status or warning with no decision is an operator notice (`fno inbox notify`), never a question.
 
 ## What is not a question
 
@@ -255,7 +255,7 @@ Sinks are `[[attention.sinks]]` rows in [the trusted file](#the-trusted-file), r
 
 A sink's `token_env` resolves from the process env first, then from `~/.fno/.env`. A daemon that launchd starts never sees a var the user exported in a shell, so the file is the reliable place for a token.
 
-When a sink's `answer_base_url` or `view_base_url` names a loopback address, the load refuses the sink. The tick detail names the refusal every beat. A phone cannot answer this machine's loopback. The supported setups are a tailnet address through Tailscale Serve, or a public URL behind the sink token. `fno config setup run --only attention-remote` writes the sink row, the `[[web.invites]]` owner row and the `tailscale serve` route in one pass.
+When a sink's `answer_base_url` or `view_base_url` names a loopback address, the load refuses the sink. The tick detail names the refusal every beat. A phone cannot answer this machine's loopback. The supported setups are a tailnet address through Tailscale Serve, or a public URL behind the sink token. `fno config setup run --only attention-remote` writes the sink row, the `[[web.invites]]` owner row and the `tailscale serve` route in one pass. When a bridge is live, the step also prints the HQ link with that bridge's token. A bridge restart mints a new token, and `fno mux serve --web` prints the fresh link.
 
 The arm delivers each ready question or pin once per sink. The delivery id is `sha256(sink, item id, event)`. A transient failure retries next beat with the same id. The transient classes are connect errors, 5xx, 401, 403, 408 and 429, the status fanout's retry classes. A permanent 4xx marks the delivery `dropped`. A dropped delivery whose item stays open resends at its `next_at`. The first resend waits 5 minutes. The gap then doubles, at most 6 hours and 8 tries. A beat sends at most 10 resends. Past the 8th try the row reads `abandoned` and never resends. When a delivered item leaves the open set, the arm posts `item.closed`. A returned `external_id` rides that body. Outbound posts run one `curl` child per call. The URL, the bearer header and the body never appear in argv.
 

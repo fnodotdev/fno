@@ -18,8 +18,10 @@
 //! a dead probe is not.
 
 use super::*;
+use crate::authorized_merge::step_timer::timed;
 use crate::authorized_merge::Probes;
-use crate::pr_status::reviews::{read_review_coverage, review_lane};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::pr_status::reviews::{lane_start, payload_is_code, read_review_coverage, LaneStart};
 use serde_json::{json, Value};
 use std::io::Read;
 
@@ -171,13 +173,7 @@ fn pr_author_login<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> Option<String>
 /// answers by the oracle's call ordinals, so a server-side `--jq` filter
 /// would desync every later plain-view read (the refs read) by one.
 fn pr_has_override_label<P: Probes>(probes: &P, cwd: &Path, pr: u64) -> bool {
-    let args = vec![
-        "pr".to_string(),
-        "view".to_string(),
-        pr.to_string(),
-        "--json".to_string(),
-        "labels".to_string(),
-    ];
+    let args = crate::gate::gh_files_cache::pr_view_args(pr, "labels");
     match probes.run_gh(cwd, &args) {
         Ok((true, output)) => {
             let parsed: Value = match serde_json::from_str(&output) {
@@ -606,7 +602,7 @@ fn git_toplevel(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -655,26 +651,52 @@ fn ordinary_verdict<P: Probes>(
         );
     }
     // A stock install with no review lane configured opts out of coverage
-    // entirely. Checked FIRST so neither the head fetch nor the events read
-    // runs for a PR nobody configured review for.
-    if !review_lane(cwd, pr, None) {
+    // entirely. Decided FIRST from local inputs, so neither the head fetch nor
+    // the events read runs for a PR nobody configured review for.
+    let inputs = timed("coverage: resolve_review_inputs", || {
+        resolve_review_inputs(cwd, None, None, None, None, None)
+    });
+    let lane = lane_start(&inputs);
+    if lane == LaneStart::Off {
+        return none(GateState::Covered, NO_LANE_NOTE);
+    }
+    // The floor's payload probe (`gh` pulls/files) and the head fetch
+    // (`gh` pr view) read independent sources, so they overlap instead of
+    // summing. The probe runs without a head: it only keys the memo.
+    let (facts, lane_required) = std::thread::scope(|scope| {
+        let payload = (lane == LaneStart::PayloadDecides).then(|| {
+            scope.spawn(|| timed("coverage: review_lane", || payload_is_code(cwd, pr, None)))
+        });
+        let facts = probes.pr_facts(cwd, Some(pr));
+        let required = payload.is_none_or(|probe| {
+            probe
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (facts, required)
+    });
+    if !lane_required {
         return none(GateState::Covered, NO_LANE_NOTE);
     }
     // The head fetch is an instrument, and it can fail. A missing head is
     // not "no coverage" - it is "the probe that pins coverage to what would
     // actually merge could not run". Refuse to answer rather than guess.
-    let facts = match probes.pr_facts(cwd, Some(pr)) {
+    let facts = match facts {
         Ok(facts) => facts,
         Err(_) => return none(GateState::Unanswered, "pr head fetch failed"),
     };
     let head = facts.head_sha;
+    let facts_head_ref = facts.head_ref;
     if head.is_empty() {
         return none(GateState::Unanswered, "pr head fetch failed");
     }
     // The valve, checked before the events read so an overridden PR skips
     // the recompute entirely. A label held but REFUSED (author-applied, or
     // an unreadable actor) keeps its refusal for the uncovered answer below.
-    let (override_valid, override_note, override_refusal) = override_valve(probes, cwd, pr);
+    let (override_valid, override_note, override_refusal) =
+        timed("coverage: override_valve", || {
+            override_valve(probes, cwd, pr)
+        });
     if override_valid {
         return (
             GateVerdict {
@@ -686,7 +708,6 @@ fn ordinary_verdict<P: Probes>(
             None,
         );
     }
-    let inputs = resolve_review_inputs(cwd, None, None, None, None, None);
     // The configured code-review requirement, the same two arms the lane
     // floor resolves: an explicit `code-review` reviewer, or the self-review
     // floor on a lane-less install whose payload is code. The floor arm
@@ -700,8 +721,29 @@ fn ordinary_verdict<P: Probes>(
                 inputs.author_harness.as_deref(),
                 inputs.author_harness_pinned_none,
             )
-            && crate::pr_status::reviews::payload_is_code(cwd, pr, Some(&head)));
-    let row_value = read_review_coverage(cwd, pr, Some(&head), recompute, recompute);
+            && timed("coverage: payload_is_code", || {
+                crate::pr_status::reviews::payload_is_code(cwd, pr, Some(&head))
+            }));
+    // The coverage row and the journal text read independent sources (gh
+    // and the event stores), so they overlap instead of summing.
+    let (row_value, events_text) = std::thread::scope(|scope| {
+        let journal = scope.spawn(|| {
+            timed("coverage: review_journal_text", || {
+                review_journal_text(
+                    &inputs.project_events,
+                    &inputs.global_events,
+                    &inputs.repo_slug,
+                )
+            })
+        });
+        let row = timed("coverage: read_review_coverage", || {
+            read_review_coverage(cwd, pr, Some(&head), recompute, recompute)
+        });
+        let events_text = journal
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (row, events_text)
+    });
     let human_required = inputs.human_required;
     let human_owed = human_required && !coverage_has_human_approval(&row_value);
     let (covered, failed) =
@@ -713,25 +755,27 @@ fn ordinary_verdict<P: Probes>(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // The chain read needs the PR's head branch to scope its older rounds;
-    // on a covered row a probe miss is an instrument failure, answered
-    // UNANSWERED instead of silently narrowing the chain. On an uncovered
-    // row the miss keeps today's refusal. The refs are their own read at
-    // this point in the flow, not the facts payload from the head fetch:
-    // the oracle re-asked the door here, so a miss at this point must
-    // refuse even when the earlier read carried the ref.
-    let head_branch = crate::merge_gates::pr_base_head_refs(probes, cwd, pr)
+    // The chain read needs the PR's head branch to scope its older rounds.
+    // The head facts carry it; only a head read that omitted the ref (an
+    // older deployed `fno do pr info`) pays the refs read. On a covered row an
+    // empty ref is an instrument failure, answered UNANSWERED instead of
+    // silently narrowing the chain; on an uncovered row it keeps today's
+    // refusal.
+    let head_branch = if facts_head_ref.is_empty() {
+        timed("coverage: pr_base_head_refs", || {
+            crate::merge_gates::pr_base_head_refs(probes, cwd, pr)
+        })
         .map(|(_, head_ref)| head_ref)
-        .unwrap_or_default();
+        .unwrap_or_default()
+    } else {
+        facts_head_ref
+    };
     if covered && head_branch.is_empty() {
         return none(GateState::Unanswered, "pr head branch fetch failed");
     }
-    let events_text = review_journal_text(
-        &inputs.project_events,
-        &inputs.global_events,
-        &inputs.repo_slug,
-    );
-    let blockers = disposition_blockers(&events_text, &head_branch, &head);
+    let blockers = timed("coverage: disposition_blockers", || {
+        disposition_blockers(&events_text, &head_branch, &head)
+    });
     // Python's disposition refusal, rebuilt from the blocker rows: a
     // truncated chain keeps its own sentence and names the remainder; open
     // findings name their keys and teach the fix-delta remedy, and a
@@ -759,7 +803,9 @@ fn ordinary_verdict<P: Probes>(
     // carries its own sentence; otherwise the keys and the sentence stand or
     // fall as one), so one conjunct carries the trigger.
     if !disposition_named.is_empty() || !covered {
-        match read_reviews_payload(probes, cwd, pr) {
+        match timed("coverage: read_reviews_payload", || {
+            read_reviews_payload(probes, cwd, pr)
+        }) {
             Ok(rows) => reviews_payload = Some(rows),
             Err(why) => unread_note = format!("reviews read unavailable: {why}"),
         }
@@ -1040,7 +1086,9 @@ pub(crate) fn verdict<P: Probes>(probes: &P, cwd: &Path, pr: u64, recompute: boo
     // reads (an empty slug is NoLaw for the scoped probe, never a skip of
     // the standing one).
     let slug = git_origin_slug(cwd).unwrap_or_default();
-    let (waiver, authority_unknown) = operator_waiver(&fno_bin, cwd, &slug, pr as i64, &head, hard);
+    let (waiver, authority_unknown) = timed("coverage: operator_waiver", || {
+        operator_waiver(&fno_bin, cwd, &slug, pr as i64, &head, hard)
+    });
     if let Some(description) = waiver {
         // The live head is the pin: a waiver covers exactly the head its
         // subject names, so the merge still refuses a push that races it.

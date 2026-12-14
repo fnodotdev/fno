@@ -809,6 +809,19 @@ fn stored_map(db: &Path) -> Result<StoredPairs, MigrateError> {
         .map_err(MigrateError::from)
 }
 
+/// The pairs a previous apply stored join the map, so a run also rewrites
+/// what still cites a retired hex: a second project's apply carries nothing
+/// fresh, and the stores the map already covered read back unchanged.
+fn merge_stored(
+    graph_db: &Path,
+    mapped: &mut BTreeMap<String, String>,
+) -> Result<(), MigrateError> {
+    for (hex, label) in stored_map(graph_db)? {
+        mapped.entry(hex).or_insert(label);
+    }
+    Ok(())
+}
+
 /// `--apply [--json]`.
 pub(crate) fn apply(json_out: bool) -> i32 {
     let graph = crate::graph_get::default_graph_path();
@@ -844,20 +857,10 @@ pub(crate) fn apply(json_out: bool) -> i32 {
         eprintln!("migrate ids: the map refuses; run --dry-run for the keys it cannot carry");
         return 1;
     }
-    // The pairs a previous apply stored join the map, so this run also
-    // rewrites what still cites a retired hex: a second project's apply
-    // carries nothing fresh, and the stores the map already covered read
-    // back unchanged.
-    match stored_map(&graph_db) {
-        Ok(stored) => {
-            for (hex, label) in stored {
-                map.mapped.entry(hex).or_insert(label);
-            }
-        }
-        Err(error) => {
-            eprintln!("migrate ids: {error}");
-            return 1;
-        }
+    let retired = map.mapped.len();
+    if let Err(error) = merge_stored(&graph_db, &mut map.mapped) {
+        eprintln!("migrate ids: {error}");
+        return 1;
     }
     if map.mapped.is_empty() {
         println!("migrate ids: no hex key is left to retire");
@@ -911,24 +914,42 @@ pub(crate) fn apply(json_out: bool) -> i32 {
         }
         return 1;
     }
-    print_receipt(&run.tally, &dir, map.mapped.len(), &current, json_out);
+    print_receipt(
+        &run.tally,
+        &dir,
+        retired,
+        map.mapped.len(),
+        &current,
+        json_out,
+    );
     0
 }
 
 /// The apply receipt: what moved, and the rollback command for it.
-fn print_receipt(t: &Tally, dir: &Path, mapped: usize, current: &str, json_out: bool) {
+fn print_receipt(
+    t: &Tally,
+    dir: &Path,
+    retired: usize,
+    mapped: usize,
+    current: &str,
+    json_out: bool,
+) {
     if json_out {
         println!(
             "{}",
-            json!({"applied": true, "backup": dir, "mapped": mapped, "tally": t})
+            json!({"applied": true, "backup": dir, "retired": retired, "mapped": mapped, "tally": t})
         );
     } else {
+        let head = if retired == 0 {
+            format!("no key took a number in store {current}; {mapped} stored pairs rewrote what still cites a retired hex")
+        } else {
+            format!("{retired} keys took their numbers in store {current}")
+        };
         println!(
-            "migrate ids: {} keys took their numbers in store {current}\n  \
+            "migrate ids: {head}\n  \
              decisions moved: {}, numbers rows: {}, text cells: {}, event rows: {} ({} duplicates gone), files: {}\n  \
              backup and undo log: {}\n  \
              rollback: fno doctor migrate ids --rollback {}",
-            mapped,
             t.decisions,
             t.numbers,
             t.cells,

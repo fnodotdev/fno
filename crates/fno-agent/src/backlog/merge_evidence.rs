@@ -50,7 +50,7 @@ impl MergeEvidence {
 /// A PR-state read failure with a machine-readable operator remedy (the
 /// ReconcileError twin). `availability` is the retryable class; every other
 /// kind is a policy refusal.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct PrReadError {
     pub message: String,
     pub kind: String,
@@ -330,7 +330,8 @@ pub(crate) fn query_pr_state(
 ) -> Result<(String, Option<String>), PrReadError> {
     let owned_slug;
     let slug = match repo {
-        Some(r) => r.to_string(),
+        // A stored url under a moved repo's old name 404s; read its new home.
+        Some(r) => super::pr_link::canonical_repo(Path::new(cwd.unwrap_or(".")), r),
         None => {
             owned_slug = super::session_cli::resolve_current_repo_slug().ok_or_else(|| {
                 PrReadError::new("could not resolve owner/repo from the checkout", "")

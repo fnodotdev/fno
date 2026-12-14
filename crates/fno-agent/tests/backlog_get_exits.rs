@@ -3,6 +3,8 @@
 //! failure, never asserting absence). Ported off the Python surface's
 //! exit-code tests when its graph ladder came down.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::PathBuf;
 use std::process::Command;
 

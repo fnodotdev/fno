@@ -72,7 +72,7 @@ That capture-hook fix is in. The hook dispatch it was waiting for is closed unbu
 | File | Role |
 |---|---|
 | `skills/target/scripts/dispatch-node.sh` | Layer 1 dispatch primitive (US5) |
-| `skills/target/SKILL.md` (`### 0a. Background Dispatch`) | `/target bg <node...>` subcommand |
+| `skills/target/references/bg-and-batched-modes.md` | `/target bg <node...>` subcommand |
 | `scripts/ci/retired-config-leaves.txt` | tombstone for the retired launch-on-write config leaf |
 | `tests/test-bg-dispatch.sh` | hermetic `/target bg` regression harness (mock `fno`) |
 | `tests/test-init-claim-wait.sh` | hermetic init claim-wait harness |

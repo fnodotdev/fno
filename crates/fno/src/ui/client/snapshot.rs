@@ -24,7 +24,7 @@ const USAGE: &str =
     "usage: fno mux serve --snapshot --server <name> --out <path> [--squad <name>] \
 [--theme dark|light|macchiato] [--format html|svg|png] [--size <cols>x<rows> [--fit]] [--peer <cols>x<rows>] \
 [--keys-footer] [--font <family>] [--message <fmail-id>] [--edge backlog|messages-tree|messages-part|org|dock=<size>] \
-[--view report|report-preview|bell|bell-wide|bell-full|feed|row-menu|row-menu-node|hover|cursor|tab-menu|sideline-menu|composer|split-menu|settings|settings-config|settings-config-filter|settings-config-toggle|settings-config-cycle|settings-config-page|settings-config-detail|settings-config-error|settings-config-paths|mods|mods-gallery|mods-confirm|keys|keys-tags|org-block|org-table|org-recent|org-overview|org-graph|org-health|org-seat|org-feed|org-system|org-remote|org-peek|org-spawn|org-keys|messages-tree|messages-chats|messages-thread|messages-system|messages-archive|backlog-list|backlog-search|backlog-kanban|backlog-graph|review-diff|review-panel|review-panel-drag|navigator-pr|navigator-model|navigator-menu|feed-detail|question-detail|question-detail-notes|question-detail-notes-saved|persona-detail|persona-question|persona-decision|persona-list-before|persona-list|persona-edit-after|persona-note-composer|persona-note-after|persona-editor-pane|persona-drill|bell-personas|connections|connections-use|needs|dock|machines]";
+[--view report|report-preview|bell|bell-wide|bell-full|feed|row-menu|row-menu-node|hover|cursor|tab-menu|sideline-menu|composer|split-menu|settings|settings-config|settings-config-filter|settings-config-toggle|settings-config-cycle|settings-config-page|settings-config-detail|settings-config-error|settings-config-paths|mods|mods-gallery|mods-confirm|keys|keys-tags|org-block|org-table|org-recent|org-overview|org-graph|org-health|org-seat|org-feed|org-system|org-remote|org-peek|org-spawn|org-keys|messages-tree|messages-chats|messages-thread|messages-side|messages-reply|messages-system|messages-archive|backlog-list|backlog-search|backlog-kanban|backlog-graph|review-diff|review-panel|review-panel-drag|navigator-pr|navigator-model|navigator-menu|feed-detail|question-detail|question-detail-notes|question-detail-notes-saved|persona-detail|persona-question|persona-decision|persona-list-before|persona-list|persona-edit-after|persona-note-composer|persona-note-after|persona-editor-pane|persona-drill|bell-personas|connections|connections-use|needs|dock|machines]";
 
 #[derive(Debug, PartialEq)]
 pub enum Format {
@@ -172,6 +172,10 @@ pub enum ViewKind {
     MessagesTree,
     MessagesChats,
     MessagesThread,
+    /// The thread with the selected message's side pane open.
+    MessagesSide,
+    /// The thread with the reply composer open on that message.
+    MessagesReply,
     /// The Messages board with column 2's System or Archive tab active.
     MessagesSystem,
     MessagesArchive,
@@ -482,6 +486,8 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     ("messages-tree", ViewKind::MessagesTree),
     ("messages-chats", ViewKind::MessagesChats),
     ("messages-thread", ViewKind::MessagesThread),
+    ("messages-side", ViewKind::MessagesSide),
+    ("messages-reply", ViewKind::MessagesReply),
     ("messages-system", ViewKind::MessagesSystem),
     ("messages-archive", ViewKind::MessagesArchive),
     ("messages-you", ViewKind::MessagesYou),
@@ -637,7 +643,7 @@ pub fn parse(tail: &[OsString]) -> Result<SnapshotArgs, String> {
             "--view" => {
                 let v = value()?;
                 view = Some(parse_view(&v).ok_or_else(|| {
-                    format!("fno mux serve --snapshot: unknown view {v:?}; use bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections")
+                    format!("fno mux serve --snapshot: unknown view {v:?}; use bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-side, messages-reply, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections")
                 })?)
             }
             tok @ ("--server" | "--session") => {
@@ -1201,7 +1207,9 @@ fn messages_focus(kind: Option<&ViewKind>) -> Option<(Col, ChatTab)> {
     match kind {
         Some(ViewKind::MessagesTree) => Some((Col::Tree, ChatTab::Chats)),
         Some(ViewKind::MessagesChats) => Some((Col::Chats, ChatTab::Chats)),
-        Some(ViewKind::MessagesThread) => Some((Col::Thread, ChatTab::Chats)),
+        Some(ViewKind::MessagesThread | ViewKind::MessagesSide | ViewKind::MessagesReply) => {
+            Some((Col::Thread, ChatTab::Chats))
+        }
         Some(ViewKind::MessagesSystem) => Some((Col::Chats, ChatTab::System)),
         Some(ViewKind::MessagesArchive) => Some((Col::Chats, ChatTab::Archive)),
         Some(ViewKind::MessagesYou) => Some((Col::Chats, ChatTab::Chats)),
@@ -1225,7 +1233,11 @@ fn gather_messages(
         .as_ref()
         .map(|b| b.gen)
         .unwrap_or_default();
-    let mail = runtime.block_on(crate::messages_model::gather());
+    // A shot reads the whole store: a seeded root's mail is older than the
+    // bounded read's window.
+    let mail = runtime
+        .block_on(crate::messages_model::gather_all())
+        .map_err(|e| e.0);
     // A board with no threads paints a pane of chrome around nothing -
     // exactly the shot law d-9f18c4d5 exists to stop. Read the gather
     // before apply moves it, and refuse.
@@ -1304,6 +1316,20 @@ fn position_messages(
         }) {
             b.sel_thread = Some(format!("you:{sid}"));
             b.cursors[2] = b.you_items(&sid).len().saturating_sub(1);
+        }
+    }
+    if let (Some(ViewKind::MessagesSide | ViewKind::MessagesReply), Some(b)) =
+        (kind, view.messages_board.as_mut())
+    {
+        b.show_side(DEMO_MESSAGE_ID);
+    }
+    if matches!(kind, Some(ViewKind::MessagesReply)) {
+        let row = view
+            .messages_board
+            .as_ref()
+            .and_then(|b| b.main_row(DEMO_MESSAGE_ID));
+        if let Some(row) = row {
+            super::messages_reply::open_composer(view, row);
         }
     }
     if let (Some(ViewKind::MessagesAsks), Some(b)) = (kind, view.messages_board.as_mut()) {
@@ -1424,7 +1450,9 @@ fn bell_shot(
     kind: Option<&ViewKind>,
 ) -> Result<(), ShotError> {
     let gen = crate::client::bell::open(view);
-    let mut projection = runtime.block_on(crate::messages_model::gather());
+    let mut projection = runtime
+        .block_on(crate::messages_model::gather_all())
+        .map_err(|e| e.0);
     if let (
         Some(
             ViewKind::BellAudit
@@ -2699,6 +2727,8 @@ pr_number (scripts/ops/mux-demo-snapshot.sh seeds one)",
         Some(ViewKind::MessagesTree)
         | Some(ViewKind::MessagesChats)
         | Some(ViewKind::MessagesThread)
+        | Some(ViewKind::MessagesSide)
+        | Some(ViewKind::MessagesReply)
         | Some(ViewKind::MessagesSystem)
         | Some(ViewKind::MessagesArchive)
         | Some(ViewKind::MessagesYou)
@@ -3027,6 +3057,8 @@ mod tests {
             ("messages-tree", ViewKind::MessagesTree),
             ("messages-chats", ViewKind::MessagesChats),
             ("messages-thread", ViewKind::MessagesThread),
+            ("messages-side", ViewKind::MessagesSide),
+            ("messages-reply", ViewKind::MessagesReply),
             ("messages-system", ViewKind::MessagesSystem),
             ("messages-archive", ViewKind::MessagesArchive),
             ("messages-you", ViewKind::MessagesYou),
@@ -3089,7 +3121,7 @@ mod tests {
         let e = parse_extra(&["--view", "nonesuch"]).expect_err("unknown view names the options");
         assert!(
                             e.contains(
-                                        "bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections"
+                                        "bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-side, messages-reply, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections"
                             ),
                             "{e}"
                         );

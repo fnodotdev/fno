@@ -4,6 +4,8 @@
 //! real: the fake records the env a born `daemon run` would carry, which is
 //! the AC3 assertion, without touching any real config dir or daemon.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::claude_supervisor::guard_birth;
 use std::fs;
 use std::path::{Path, PathBuf};

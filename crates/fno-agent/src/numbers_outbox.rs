@@ -138,26 +138,6 @@ pub(crate) enum FileError {
     Write(String),
 }
 
-/// File a question the machine raised: numbered now, or queued (`Ok(None)`).
-pub(crate) fn file_question(
-    mut event: Value,
-    journal: PathBuf,
-    index: PathBuf,
-) -> Result<Option<String>, FileError> {
-    let Some(id) = super::mint_key()? else {
-        queue(&Queued::Question {
-            event,
-            journal,
-            index,
-        })?;
-        return Ok(None);
-    };
-    stamp(&mut event, "question_id", &id);
-    crate::question_intake::append_question_event(&event, &journal, &index)
-        .map_err(|(_, line)| FileError::Write(line))?;
-    Ok(Some(id))
-}
-
 /// Write the id into a record, and into its span: the row is the span.
 fn stamp(event: &mut Value, field: &str, id: &str) {
     if let Some(data) = event.pointer_mut("/data").and_then(Value::as_object_mut) {

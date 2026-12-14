@@ -541,7 +541,7 @@ fn exchange(mut stream: impl Read + Write, head: &str, body: &str) -> Result<Str
 /// when the keychain-backed native read loads nothing. No store at all is a
 /// refusal, not an empty store that would reject every certificate with a
 /// misleading message.
-fn system_tls() -> Result<Arc<rustls::ClientConfig>, String> {
+pub(crate) fn system_tls() -> Result<Arc<rustls::ClientConfig>, String> {
     static CONFIG: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
         std::sync::OnceLock::new();
     CONFIG

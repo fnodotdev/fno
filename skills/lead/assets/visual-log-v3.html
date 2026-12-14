@@ -34,6 +34,7 @@ figcaption { font:600 12px var(--mono); color:var(--muted); }
 .tap button { font:600 14px var(--sans); padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); cursor:pointer; min-height:40px; }
 .tap button.on[data-v="approve"] { background:var(--accent); border-color:var(--accent); color:var(--bg); }
 .tap button.on[data-v="change"] { background:var(--warn); border-color:var(--warn); color:var(--bg); }
+.tap button.on[data-v="reject"] { background:var(--bad); border-color:var(--bad); color:var(--bg); }
 .tap button:disabled { opacity:.5; cursor:default; }
 .tap button:focus-visible, .tap textarea:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .tap textarea { font:14px var(--sans); width:100%; box-sizing:border-box; min-height:72px; padding:8px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
@@ -48,7 +49,7 @@ figcaption { font:600 12px var(--mono); color:var(--muted); }
 <header>
   <div class="eyebrow">__EYEBROW__</div>
   <h1>__TITLE__</h1>
-  <p class="lede">Newest PR first. Each entry shows real screenshots at one head. Tap Approve, or tap Change and say what to change. The reader checks every 15 minutes, records your answer, and the line under the buttons turns from Waiting to Recorded.</p>
+  <p class="lede">Newest PR first. Each entry shows real screenshots at one head. Tap Approve, or tap Change or Reject and say why. The reader checks every 15 minutes, records your answer, and the line under the buttons turns from Waiting to Recorded.</p>
   <nav class="toc" id="toc"></nav>
 </header>
 <main id="log"></main>
@@ -77,10 +78,11 @@ LOG.forEach(e => {
   const row = $("div", { class: "row" });
   const ap = $("button", { type: "button", "data-v": "approve" }, "Approve");
   const ch = $("button", { type: "button", "data-v": "change" }, "Change");
-  row.append(ap, ch);
+  const rj = $("button", { type: "button", "data-v": "reject" }, "Reject");
+  row.append(ap, ch, rj);
   const notes = $("div", { class: "row", hidden: "" });
   const ta = $("textarea", { placeholder: "What should change?", "aria-label": "What should change" });
-  const send = $("button", { type: "button" }, "Send change");
+  const send = $("button", { type: "button" }, "Send note");
   notes.append(ta, send);
   const st = $("div", { class: "state", role: "status" }, "Loading…");
   tap.append(row, notes, st);
@@ -97,11 +99,13 @@ LOG.forEach(e => {
   log.append(a);
   const t = $("a", { href: "#" + id }, "PR " + e.pr);
   toc.append(t);
-  const b = { e, key: keyOf(e), ap, ch, notes, ta, send, st, toc: t };
-  [ap, ch, send].forEach(x => x.disabled = true);
+  const b = { e, key: keyOf(e), ap, ch, rj, notes, ta, send, st, toc: t, pending: "change" };
+  [ap, ch, rj, send].forEach(x => x.disabled = true);
   ap.onclick = () => write(b, "approve", "");
-  ch.onclick = () => { notes.hidden = false; ch.classList.add("on"); ap.classList.remove("on"); ta.focus(); };
-  send.onclick = () => { const n = ta.value.trim(); if (!n) { st.textContent = "Type what to change, then Send change."; return; } write(b, "change", n); };
+  const ask = v => { b.pending = v; notes.hidden = false; ch.classList.toggle("on", v === "change"); rj.classList.toggle("on", v === "reject"); ap.classList.remove("on"); ta.focus(); };
+  ch.onclick = () => ask("change");
+  rj.onclick = () => ask("reject");
+  send.onclick = () => { const n = ta.value.trim(); if (!n) { st.textContent = "Type your note, then Send note."; return; } write(b, b.pending, n); };
   boxes.push(b);
 });
 
@@ -110,10 +114,11 @@ function paint(b) {
   const tap = mine[b.key], ack = acks[b.key];
   b.ap.classList.toggle("on", !!tap && tap.verdict === "approve");
   b.ch.classList.toggle("on", !!tap && tap.verdict === "change");
-  if (tap && tap.verdict === "change") { b.notes.hidden = false; if (document.activeElement !== b.ta) b.ta.value = tap.note || ""; }
+  b.rj.classList.toggle("on", !!tap && tap.verdict === "reject");
+  if (tap && tap.verdict !== "approve") { b.pending = tap.verdict; b.notes.hidden = false; if (document.activeElement !== b.ta) b.ta.value = tap.note || ""; }
   let cls = "", text = "No answer yet.";
   if (tap) {
-    const what = tap.verdict === "approve" ? "Approve" : "Change";
+    const what = tap.verdict === "approve" ? "Approve" : tap.verdict === "reject" ? "Reject" : "Change";
     if (ack && Date.parse(ack.at) >= Date.parse(tap.at)) {
       cls = ack.state;
       text = ack.state === "recorded" ? "Recorded " + fmt(ack.at) + ": " + what + " at head " + String(b.e.head).slice(0, 10) + "."
@@ -125,12 +130,12 @@ function paint(b) {
 }
 async function write(b, verdict, note) {
   if (!db || !me) return;
-  [b.ap, b.ch, b.send].forEach(x => x.disabled = true);
+  [b.ap, b.ch, b.rj, b.send].forEach(x => x.disabled = true);
   b.st.textContent = "Saving…";
   const row = { pr: b.e.pr, repo: b.e.repo || "", node: b.e.node, head: b.e.head, verdict, note, at: new Date().toISOString() };
   try { await db.doc("taps/" + me).set({ rows: Object.assign({}, mine, { [b.key]: row }) }); mine[b.key] = row; paint(b); }
   catch (err) { b.st.className = "state refused"; b.st.textContent = "Not saved: " + (err && err.message || err) + ". Say it in chat instead."; }
-  [b.ap, b.ch, b.send].forEach(x => x.disabled = false);
+  [b.ap, b.ch, b.rj, b.send].forEach(x => x.disabled = false);
 }
 const off = msg => boxes.forEach(b => { b.st.className = "state"; b.st.textContent = msg; });
 const timer = setTimeout(() => off("Saving is off in this view. Say it in chat instead."), 10000);
@@ -141,7 +146,7 @@ const timer = setTimeout(() => off("Saving is off in this view. Say it in chat i
   db = d;
   try { me = await u.id(); } catch (_) {}
   if (!me) { clearTimeout(timer); off("Sign in to answer."); return; }
-  const ready = () => { clearTimeout(timer); boxes.forEach(b => { [b.ap, b.ch, b.send].forEach(x => x.disabled = false); paint(b); }); };
+  const ready = () => { clearTimeout(timer); boxes.forEach(b => { [b.ap, b.ch, b.rj, b.send].forEach(x => x.disabled = false); paint(b); }); };
   db.doc("taps/" + me).onSnapshot(s => { const v = s && (typeof s.data === "function" ? s.data() : s.data); mine = (v && v.rows) || {}; ready(); }, () => ready());
   db.doc("acks/" + me).onSnapshot(s => { const v = s && (typeof s.data === "function" ? s.data() : s.data); acks = (v && v.rows) || {}; ready(); }, () => ready());
 })();

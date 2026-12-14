@@ -152,6 +152,16 @@ pub fn resets_in(resets_at: Option<f64>, now: f64) -> String {
     format!("in {}h{:02}m", mins / 60, mins % 60)
 }
 
+/// What the operator does about an unknown reading, when a login is the cure.
+fn unknown_fix(harness: &str, reason: &str) -> Option<&'static str> {
+    match (harness, reason) {
+        ("claude", "credential-rejected" | "unattributed") => Some(
+            "the stored login may be expired; sign in again with `claude /login`, then rerun with --refresh",
+        ),
+        _ => None,
+    }
+}
+
 /// The human report: one line per window, one per unknown, then the
 /// identity line and, past the threshold, the manual switch `remedy`.
 pub fn text_lines(
@@ -171,6 +181,9 @@ pub fn text_lines(
         if entry.get("state").and_then(Value::as_str) == Some("unknown") {
             let reason = entry["reason"].as_str().unwrap_or("unknown");
             lines.push(format!("{prefix}unknown ({reason})"));
+            if let Some(fix) = unknown_fix(&record.harness, reason) {
+                lines.push(format!("{prefix}fix: {fix}"));
+            }
             continue;
         }
         let mut suffix = String::new();
@@ -269,9 +282,53 @@ fn with_live<T>(
     })
 }
 
-/// The live report for `cwd`: the configured records and every row.
+/// The vendors whose quota endpoint a probe reads without an account record:
+/// a route-only lane has no record to list, so the report adds one row each.
+pub(crate) const LANE_VENDORS: [&str; 1] = ["zai"];
+
+/// One synthetic row per lane vendor whose route resolves (record plus key).
+/// The route carries a placeholder model: only the endpoint and key are read.
+fn lane_records(cwd: &Path, configured: &[Record]) -> Vec<Record> {
+    let env_get = |k: &str| std::env::var(k).ok();
+    LANE_VENDORS
+        .iter()
+        .filter(|v| !configured.iter().any(|r| r.id == **v))
+        .filter(|v| {
+            let ctx = crate::provider_route::RouteCtx::Peer((*v).to_string());
+            matches!(
+                crate::provider_route::claude_route(cwd, v, "glm-4.7", &ctx, &env_get),
+                crate::provider_route::ClaudeRoute::Routed { .. }
+            )
+        })
+        .map(|v| Record {
+            id: (*v).to_string(),
+            name: (*v).to_string(),
+            harness: "claude".to_string(),
+            auth: "api_key".to_string(),
+            priority: 0,
+            route_provider_id: None,
+            model_name: None,
+            credentials_source: None,
+            env: None,
+            route: Some(format!("{v}/glm-4.7")),
+            reset_timezone: None,
+            window_minutes: None,
+            account_id: (*v).to_string(),
+            tags: Vec::new(),
+            description: None,
+            config_dir: None,
+            pricing: None,
+            cost_cap_usd_per_session: None,
+            extra: Map::new(),
+        })
+        .collect()
+}
+
+/// The live report for `cwd`: the configured records, the lane rows and every row.
 pub fn report(cwd: &Path, refresh: bool, now: f64) -> Result<(Vec<Record>, Vec<Row>, f64), String> {
-    let accounts = records::load(Some(cwd), cwd).map_err(|e| e.to_string())?;
+    let mut accounts = records::load(Some(cwd), cwd).map_err(|e| e.to_string())?;
+    let lanes = lane_records(cwd, &accounts.records);
+    accounts.records.extend(lanes);
     let quota = crate::backlog::quota_route::load_quota_config(cwd.to_str());
     let rows = with_live(
         cwd,

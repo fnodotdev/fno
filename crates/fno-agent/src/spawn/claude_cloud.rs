@@ -454,7 +454,8 @@ pub fn dispatch_claude_cloud(
                 stdout: String::new(),
                 stderr: format!(
                     "agent {} already exists; use 'fno agent rm {}' first or pick \
-                     another name",
+                     another name. The cloud session {cloud_id} was already created \
+                     and is not registered.\n",
                     crate::claude_ask::py_repr(name),
                     name
                 ),
@@ -464,7 +465,11 @@ pub fn dispatch_claude_cloud(
         Err(e) => {
             return AskOutcome {
                 stdout: String::new(),
-                stderr: format!("registry write failed: {e}\n"),
+                stderr: format!(
+                    "registry write failed: {e}. The cloud session {cloud_id} was already \
+                     created and is not registered: do not spawn again. Reach it with \
+                     `claude --teleport {cloud_id}`.\n"
+                ),
                 exit_code: 12,
             };
         }

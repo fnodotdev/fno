@@ -1,5 +1,6 @@
 {
  "agents_calls": [
+  "attest identity --json",
   "pr-watch install --ensure --fno-binary --interval 600"
  ],
  "claims": [],

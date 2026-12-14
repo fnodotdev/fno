@@ -105,3 +105,38 @@ fn directives_are_read_and_questions_approvals_and_pastes_are_not() {
     assert!(!detect_directive("the user said to stop the poller"));
     assert!(!detect_directive("I checked the logs already"));
 }
+
+#[test]
+fn a_judge_split_is_not_a_miss_and_precision_reads_decided_fires_only() {
+    let red = "no, the PR is still red";
+    let rows = [
+        JudgedMail {
+            text: red,
+            judges: &["correct", "correct"],
+        },
+        JudgedMail {
+            text: red,
+            judges: &["inform", "inform"],
+        },
+        JudgedMail {
+            text: red,
+            judges: &["correct", "inform"],
+        },
+        JudgedMail {
+            text: "No new findings this round.",
+            judges: &["inform", "inform"],
+        },
+    ];
+    let score = score_agent(&rows);
+    assert_eq!(
+        score,
+        AgentScore {
+            fires: 3,
+            splits: 1,
+            right: 1,
+            wrong: 1
+        }
+    );
+    assert_eq!(score.precision(), Some(0.5));
+    assert_eq!(score_agent(&rows[2..3]).precision(), None);
+}

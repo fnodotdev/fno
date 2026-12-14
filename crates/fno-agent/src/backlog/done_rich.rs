@@ -3,6 +3,7 @@
 //! The bare node-id close stays in `workflows.rs`; both faces share the gates
 //! here, so a flag choice never skips the merge or promise gate.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::path::Path;
@@ -22,7 +23,7 @@ use super::settings;
 use super::workflows::{
     active_backend_name, apply_completion_fields, canonical_post_close, cascade_close_parents,
     drive_audit, emit_event, release_claim_at_closure, reparent_live_children, reparent_receipt,
-    rollup_from_ledger, stamp_and_graduate_plan, text_at, DoneArgs, Rollup,
+    rollup_from_runs, stamp_and_graduate_plan, text_at, DoneArgs, Rollup,
 };
 use crate::backlog::mutate_single_row;
 use crate::graph_store;
@@ -217,7 +218,7 @@ pub(super) fn warm_parent_promises(
 fn current_branch() -> Option<String> {
     let out = Command::new("git")
         .args(["branch", "--show-current"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!branch.is_empty()).then_some(branch)
@@ -402,7 +403,7 @@ fn run_backfill(args: &DoneArgs, graph: &Path, env_session: Option<&str>) -> i32
             targets
                 .iter()
                 .any(|t| t == id)
-                .then(|| (id.to_string(), rollup_from_ledger(e)))
+                .then(|| (id.to_string(), rollup_from_runs(e)))
         })
         .collect();
     let touched: RefCell<Vec<(String, Vec<String>)>> = RefCell::new(Vec::new());
@@ -630,6 +631,10 @@ pub(super) fn run_rich(args: &DoneArgs) -> i32 {
     // closed node is a metadata update, gated when it first closed.
     let mut merged = false;
     if !already_done {
+        if let Some(msg) = super::think_close::refusal(node, &entries, args.note.as_deref()) {
+            eprintln!("{msg}");
+            return 3;
+        }
         let gate_refs = gate_refs_with_repo(node, pr, args.repo.as_deref());
         if !gate_refs.is_empty() {
             let evidence = resolve_merge_evidence(&gate_refs, cwd.as_deref());
@@ -695,7 +700,7 @@ pub(super) fn run_rich(args: &DoneArgs) -> i32 {
         },
         None => None,
     };
-    let rollup = rollup_from_ledger(node);
+    let rollup = rollup_from_runs(node);
     let now = graph_store::now_isoformat();
 
     let collision: RefCell<Option<String>> = RefCell::new(None);
@@ -934,7 +939,7 @@ pub(super) fn done_via_seam(
         Ok(url) => url,
         Err(code) => return code,
     };
-    let rollup = rollup_from_ledger(&row);
+    let rollup = rollup_from_runs(&row);
     if let Some(obj) = sc.as_object_mut() {
         if let Some(cost) = rollup.cost_usd {
             if obj.get("cost_usd").is_none_or(Value::is_null) {

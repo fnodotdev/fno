@@ -20,6 +20,7 @@
 //! matching the retired Python `judge_cmd --labels` contract.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::evidence::truncate_chars;
 use crate::graph_get::{default_graph_path, find_entry};
 use crate::paths::worktree_repo_root;
@@ -180,7 +181,7 @@ fn gather_context(dimension: &str, plan_text: &str, cwd: &Path) -> String {
     if dimension == "surface_fit" {
         return match Command::new(crate::scrape::fno_bin())
             .arg("--help")
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             Ok(o) if o.status.success() => {
                 truncate_chars(&String::from_utf8_lossy(&o.stdout), 4000)
@@ -213,7 +214,11 @@ fn gather_context(dimension: &str, plan_text: &str, cwd: &Path) -> String {
         args.push("--glob".into());
         args.push("!graphify-out/**".into());
         args.push(".".into());
-        if let Ok(h) = Command::new("rg").args(&args).current_dir(cwd).output() {
+        if let Ok(h) = Command::new("rg")
+            .args(&args)
+            .current_dir(cwd)
+            .output_bounded(LOCAL_SECS)
+        {
             if h.status.success() {
                 let stdout = String::from_utf8_lossy(&h.stdout);
                 let files: Vec<&str> = stdout

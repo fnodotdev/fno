@@ -12,6 +12,8 @@
 //! pr retirement. Set GOLDEN_REGEN=1 to record an intentional contract change
 //! from the sole native implementation, then replay without it to verify.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;

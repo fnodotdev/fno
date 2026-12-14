@@ -1,5 +1,7 @@
 //! `fno backlog carveout`, driven through the binary on a throwaway checkout.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 

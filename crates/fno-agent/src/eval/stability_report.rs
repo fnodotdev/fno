@@ -37,6 +37,7 @@
 //! Output is a human summary, or the full JSON (per-PR rows included) under
 //! `--json`. The 30-day baseline this shipped with is in the PR body.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -413,7 +414,7 @@ fn git_out(repo: &std::path::Path, args: &[&str]) -> Result<String, String> {
         .arg("-C")
         .arg(repo)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|error| format!("git {}: {error}", args.first().unwrap_or(&"")))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

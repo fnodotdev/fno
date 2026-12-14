@@ -286,7 +286,7 @@
           "html_url": "https://github.com/acme/widget/pull/7",
           "body": "Fixes x-hold1",
           "state": "open",
-          "auto_merge": null
+          "auto_merge": {"enabled_by": {"login": "sasha"}}
         }
       }
     }

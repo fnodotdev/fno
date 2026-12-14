@@ -4,6 +4,8 @@
 //! the terminal stamp. The non-cursor arm contracts (confirm-then-stamp,
 //! refuse-on-silence) stay owned by keeper_sweep.rs.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use crate::daemon::tests::keeper_sweep::{
     expect_row, keeper_sweep_home, load_registry_tolerating_wipe, spawn_killable_keeper,

@@ -1,6 +1,5 @@
 state_dir=<FIXTURE>/home/.fno
 graph_json=<FIXTURE>/home/.fno/db/graph.json
-ledger_json=<FIXTURE>/home/.fno/db/history/ledger.json
 briefs_dir=<FIXTURE>/home/.fno/briefs
 postmortems_dir=<FIXTURE>/home/.fno/db/postmortems
 memory_dir=<FIXTURE>/home/.fno/memory

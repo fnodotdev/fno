@@ -149,7 +149,7 @@ fn a_decline_after_the_approved_commit_voids_the_carry() {
     assert!(board_decline_text(&board("Ship as painted"), 9).is_none());
 }
 
-/// The specimen behind the scoping rule: the ledger is global and fnh
+/// The specimen behind the scoping rule: the run store is global and fnh
 /// PR 70 exists, so a fno-web checkout asking about its own PR 70 saw
 /// fnh's plan answer and the fidelity gate refused the wrong PR. A row
 /// whose pr_url names another repo never answers; a slug-matching row or
@@ -230,16 +230,13 @@ fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
         assert!(status.success(), "git {args:?} failed");
     }
 
-    let ledger_path = crate::paths_cli::ledger_json(repo.path());
-    std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
-    let write_ledger = |entries: serde_json::Value| {
-        std::fs::write(
-            &ledger_path,
-            serde_json::to_string(&json!({ "entries": entries })).unwrap(),
-        )
-        .unwrap();
+    // The store keeps each run's newest row, so the checkout's own run
+    // (one session id) is re-recorded per case instead of rewritten.
+    let record = |cwd: &Path, run: serde_json::Value| {
+        crate::loopcheck::seed_run_rows(&crate::paths_cli::global_events_json(cwd), &[run]);
     };
     let fnh_row = json!({
+        "session_id": "fnh-run",
         "pr_number": 70,
         "pr_url": "https://github.com/fnodotdev/fnh/pull/70",
         "plan_path": "/fnh/plan.md",
@@ -247,47 +244,43 @@ fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
 
     // The specimen: only the other repo's row exists. It names another
     // repo, so it never answers and the gate stays silent.
-    write_ledger(json!([fnh_row]));
-    assert_eq!(ledger_plan_path(repo.path(), 70), None);
+    record(repo.path(), fnh_row.clone());
+    assert_eq!(run_plan_path(repo.path(), 70), None);
 
     // An unresolvable origin cannot prove any pr_url is ours, so a row
     // that carries one stays silent there too.
     let bare = tempfile::tempdir().unwrap();
-    write_ledger(json!([fnh_row]));
-    assert_eq!(ledger_plan_path(bare.path(), 70), None);
+    record(bare.path(), fnh_row);
+    assert_eq!(run_plan_path(bare.path(), 70), None);
 
     // A row with no pr_url may answer: unmarked provenance keeps the old
     // first-match fail-open shape.
-    write_ledger(json!([
-        fnh_row,
-        json!({"pr_number": 70, "plan_path": "/web/plan.md"})
-    ]));
+    record(
+        repo.path(),
+        json!({"session_id": "web-run", "pr_number": 70, "plan_path": "/web/plan.md"}),
+    );
     assert_eq!(
-        ledger_plan_path(repo.path(), 70).as_deref(),
+        run_plan_path(repo.path(), 70).as_deref(),
         Some("/web/plan.md")
     );
 
     // The slug match outranks the rest, whatever order the rows hold.
-    write_ledger(json!([
-        fnh_row,
+    record(
+        repo.path(),
         json!({
+            "session_id": "web-run",
             "pr_number": 70,
             "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
             "plan_path": "/web/chosen.md",
         }),
-    ]));
+    );
     assert_eq!(
-        ledger_plan_path(repo.path(), 70).as_deref(),
+        run_plan_path(repo.path(), 70).as_deref(),
         Some("/web/chosen.md")
     );
 
     // A prefix-sibling repo's url contains this slug as a substring but
     // names a different path segment; it never reads as a match.
-    write_ledger(json!([json!({
-        "pr_number": 70,
-        "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-        "plan_path": "/web/plan.md",
-    })]));
     let sibling = tempfile::tempdir().unwrap();
     let status = std::process::Command::new("git")
         .args(["init", "-q"])
@@ -305,19 +298,16 @@ fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
         .status()
         .expect("git runs");
     assert!(status.success(), "git config failed");
-    let sibling_ledger = crate::paths_cli::ledger_json(sibling.path());
-    std::fs::create_dir_all(sibling_ledger.parent().unwrap()).unwrap();
-    std::fs::write(
-        &sibling_ledger,
-        serde_json::to_string(&json!({ "entries": [json!({
-                "pr_number": 70,
-                "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-                "plan_path": "/web/plan.md",
-            })] }))
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(ledger_plan_path(sibling.path(), 70), None);
+    record(
+        sibling.path(),
+        json!({
+            "session_id": "web-run",
+            "pr_number": 70,
+            "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
+            "plan_path": "/web/plan.md",
+        }),
+    );
+    assert_eq!(run_plan_path(sibling.path(), 70), None);
 }
 #[test]
 fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
@@ -450,4 +440,86 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
     ));
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::remove_dir_all(&spaces);
+}
+
+fn entry_note(ts: &str, text: &str) -> Value {
+    json!({"ts": ts, "text": text, "source_session_id": "a660d4ed-1234"})
+}
+
+#[test]
+fn a_visual_log_entry_holds_until_an_approve_at_its_head() {
+    let posted = entry_note(
+        "2026-11-25T18:00:00Z",
+        "Visual Log entry: PR 627 head 0123456789abcdef on AFYNBL89Kn by lara",
+    );
+    let change = entry_note(
+        "2026-11-25T18:30:00Z",
+        "Visual Log: Change at PR 627 head 0123456789. Too dim.",
+    );
+    let open = open_entries(&[posted.clone(), change.clone()], 627);
+    assert_eq!(
+        open,
+        vec![OpenEntry {
+            page: "AFYNBL89Kn".into(),
+            head: "0123456789abcdef".into(),
+            lead: "lara".into(),
+            at: "2026-11-25T18:00:00Z".into(),
+        }]
+    );
+    let node = json!({"progress_notes": [posted, change]});
+    let hold = open_entry_hold(Some(&node), 627, &["a.rs"]).expect("an open entry holds");
+    assert_eq!(hold.code, "visual_look_pending");
+    assert!(visual_holds_merge(&hold.code));
+    assert!(
+        hold.detail.contains("AFYNBL89Kn") && hold.detail.contains("ask lara"),
+        "{}",
+        hold.detail
+    );
+    // Another PR's entry, or an approve at another head, leaves it open.
+    assert!(open_entries(&[posted.clone()], 62).is_empty());
+    let other_head = entry_note(
+        "2026-11-25T19:00:00Z",
+        "Visual Log: Approve at PR 627 head fedcba9876. ",
+    );
+    assert_eq!(open_entries(&[posted.clone(), other_head], 627).len(), 1);
+    // An approve at the entry's head closes it; one written before it does not.
+    let approve = |ts| entry_note(ts, "Visual Log: Approve at PR 627 head 0123456789. ");
+    let after = approve("2026-11-25T19:00:00Z");
+    assert!(open_entries(&[posted.clone(), after], 627).is_empty());
+    let before = approve("2026-11-25T17:00:00Z");
+    assert_eq!(open_entries(&[before, posted], 627).len(), 1);
+    // Only the newest entry on a page holds.
+    let old = entry_note(
+        "2026-11-25T18:00:00Z",
+        "Visual Log entry: PR 627 head 0123456789abcdef on pageA",
+    );
+    let new = entry_note(
+        "2026-11-25T20:00:00Z",
+        "Visual Log entry: PR 627 head 1111111111aaaa on pageA",
+    );
+    let approve_new = entry_note(
+        "2026-11-25T21:00:00Z",
+        "Board verdict: Approve at PR 627 head 1111111111 on pageA.",
+    );
+    assert!(open_entries(&[old.clone(), new.clone(), approve_new], 627).is_empty());
+    // No `by` names the lead: the posting session stands in.
+    let open = open_entries(&[old, new], 627);
+    let [newest] = open.as_slice() else {
+        panic!("one page holds one entry: {open:?}");
+    };
+    assert_eq!(newest.head, "1111111111aaaa");
+    assert_eq!(newest.lead, "the lead that posted it (session a660d4ed)");
+    // The reader's backstop note names the epic's lead in several words.
+    let backstop = entry_note(
+        "2026-11-25T20:00:00Z",
+        "Visual Log entry: PR 627 head 1111111111aaaa on pageB by the lead of x-5bd0.",
+    );
+    let leads: Vec<String> = open_entries(&[backstop], 627)
+        .into_iter()
+        .map(|e| e.lead)
+        .collect();
+    assert_eq!(leads, ["the lead of x-5bd0"]);
+    // A node with no notes, or no node bound, holds nothing.
+    assert!(open_entry_hold(Some(&json!({})), 627, &["a.rs"]).is_none());
+    assert!(open_entry_hold(None, 627, &["a.rs"]).is_none());
 }

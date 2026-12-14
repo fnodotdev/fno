@@ -43,8 +43,8 @@ fn refuses_until_a_carrier_row_exists() {
         panic!("expected a refusal, got {:?}", out[0].1);
     };
     assert!(reason.contains("carrier"), "reason: {reason}");
-    // The silent twin: a root that already holds the marker reports
-    // nothing, imported or not.
+    // The twin: a root that already holds the marker imports nothing and
+    // parks the file it still holds.
     append_carrier(
         &root.path().join("events.jsonl"),
         "sess-a",
@@ -61,11 +61,20 @@ fn refuses_until_a_carrier_row_exists() {
             {"session_id": "sess-b", "started": "2026-10-05T10:00:00Z"},
         ]),
     );
-    assert!(ledger_history_import(root.path(), "2026-10-30T21:00:00Z", true).is_empty());
+    let out = ledger_history_import(root.path(), "2026-10-30T21:00:00Z", true);
+    assert_eq!(out, vec![("ledger.json".to_string(), Status::Parked)]);
+    assert!(!root.path().join("ledger.json").exists());
+    assert!(
+        crate::state_layout::backup_dir(root.path(), "2026-10-30T21:00:00Z")
+            .join("ledger.json")
+            .exists(),
+        "the file is parked, never unlinked"
+    );
     assert_eq!(
         stored(&root.path().join("events.jsonl"), "run_imported").len(),
         0
     );
+    assert!(ledger_history_import(root.path(), "2026-10-30T22:00:00Z", true).is_empty());
 }
 
 #[test]
@@ -85,7 +94,13 @@ fn imports_uncovered_rows_once() {
         ]),
     );
     let out = ledger_history_import(root.path(), "2026-10-30T20:30:00Z", true);
-    assert_eq!(out, vec![("run-history".to_string(), Status::Merged)]);
+    assert_eq!(
+        out,
+        vec![
+            ("run-history".to_string(), Status::Merged),
+            ("ledger.json".to_string(), Status::Parked),
+        ]
+    );
     let imported = stored(&journal, "run_imported");
     assert_eq!(imported.len(), 2);
     assert_eq!(imported[0]["data"]["run"]["session_id"], json!("sess-b"));
@@ -140,6 +155,8 @@ fn reads_space_files_and_refuses_a_bad_file_by_name() {
     // A refused file blocks the marker: the import retries until the
     // file reads, so no run-history row lands on this pass.
     assert!(out.iter().all(|(name, _)| name != "run-history"));
+    // Nothing parks before the marker lands.
+    assert!(root.path().join("ledger.json").exists());
     assert_eq!(stored(&journal, "run_imported").len(), 1);
     assert_eq!(
         stored(&journal, "run_imported")[0]["data"]["run"]["session_id"],

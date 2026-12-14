@@ -60,3 +60,30 @@ fn a_drain_under_an_external_tracker_refuses() {
     let err = answer.expect_err("an external tracker has no local scope");
     assert!(err.contains("tracker metadata unavailable"), "{err}");
 }
+
+#[test]
+fn an_escalation_is_one_operator_notice_per_stalled_set() {
+    use crate::operator_notice::Verdict;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("signals.json");
+    let send = |sent: &mut u32| {
+        *sent += 1;
+        true
+    };
+    let mut sent = 0;
+    let first = send_escalation_notice(&path, 1, "lead-escalation", "k1", "stopped", || {
+        send(&mut sent)
+    });
+    assert!(matches!(first, Verdict::Sent));
+    let again = send_escalation_notice(&path, 2, "lead-escalation", "k1", "stopped", || {
+        send(&mut sent)
+    });
+    assert!(matches!(again, Verdict::Deduped));
+    let changed = send_escalation_notice(&path, 3, "lead-escalation", "k2", "stopped", || {
+        send(&mut sent)
+    });
+    assert!(matches!(changed, Verdict::Sent));
+    assert_eq!(sent, 2);
+    let failed = send_escalation_notice(&path, 4, "lead-escalation", "k3", "stopped", || false);
+    assert!(matches!(failed, Verdict::SendFailed));
+}

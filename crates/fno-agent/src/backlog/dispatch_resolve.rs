@@ -1044,7 +1044,11 @@ pub fn dispatch_cfg_for(node_cwd: Option<&str>, command_name: &str) -> DispatchC
         harness,
         harness_note: harness_note.unwrap_or_default(),
         route,
-        substrate: text_key(&["dispatch", "substrate"]).unwrap_or_default(),
+        // A YAML file keeps the pre-rename `substrate` key: the loader's
+        // disk rename only rewrites TOML.
+        substrate: text_key(&["dispatch", "as"])
+            .or_else(|| text_key(&["dispatch", "substrate"]))
+            .unwrap_or_default(),
         command: text_key(&["dispatch", "command"]).unwrap_or_default(),
         allowed_commands,
         command_registry,

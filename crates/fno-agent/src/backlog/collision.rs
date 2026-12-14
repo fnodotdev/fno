@@ -6,6 +6,7 @@
 //! file table is its comparable surface; an empty parse is UNEVALUATED, not
 //! clean.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -390,7 +391,7 @@ pub fn find_repo_root() -> PathBuf {
     if let Ok(output) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if output.status.success() {
             let root = String::from_utf8_lossy(&output.stdout).trim().to_string();

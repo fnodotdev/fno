@@ -1167,7 +1167,8 @@ pub(crate) fn is_session_id_prefix(handle: &str) -> bool {
 /// seam `opencode_transcript.rs` honors). claude's comes from
 /// `claude_drive::claude_projects_dir` (`FNO_CLAUDE_PROJECTS_DIR`, then
 /// `CLAUDE_CONFIG_DIR`), plus the projects dir of every isolated account the
-/// config declares. codex's honors `FNO_CODEX_SESSIONS_DIR`, as Python's
+/// config declares and the evals sandbox's when it exists (a sealed eval
+/// worker pins it). codex's honors `FNO_CODEX_SESSIONS_DIR`, as Python's
 /// reader does.
 pub struct Stores {
     pub projects_root: PathBuf,
@@ -1184,6 +1185,11 @@ impl Stores {
             account_projects_roots: crate::claude_roster::isolated_account_dirs()
                 .into_iter()
                 .map(|(_, dir)| dir.join("projects"))
+                .chain(
+                    crate::claude_drive::claude_projects_dirs()
+                        .into_iter()
+                        .skip(1),
+                )
                 .collect(),
             codex_sessions_dir: std::env::var_os("FNO_CODEX_SESSIONS_DIR").map(PathBuf::from),
             opencode_db: ambient_opencode_db(),

@@ -35,6 +35,11 @@ created_at INTEGER NOT NULL, \
 PRIMARY KEY (store, kind, num), \
 UNIQUE (store, key))";
 
+/// A mail token read looks a row up by `(kind, key)` with no store; the
+/// unique index leads with `store`, so without this the read scans the table.
+const KEY_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS fno_numbers_kind_key ON fno_numbers (kind, key)";
+
 const INSERT: &str = "INSERT OR IGNORE INTO fno_numbers \
 (kind, num, key, store, host, created_at) \
 SELECT ?1, COALESCE(MAX(num), 0) + 1, ?2, ?3, ?4, strftime('%s','now') \
@@ -171,6 +176,7 @@ fn open_write_at(graph: &Path) -> Result<Connection, String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     conn.execute_batch(DDL).map_err(|e| e.to_string())?;
+    conn.execute_batch(KEY_INDEX).map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -648,15 +654,24 @@ pub(crate) fn resolve_node_ref(text: &str) -> Option<String> {
     read_store(|conn| resolve_node_ref_in(conn, text, &current_store()))
 }
 
-/// Every number a node holds, as text: `x-15`. A new hash must avoid these,
-/// or one typed token would name two nodes.
-pub fn node_number_texts() -> std::collections::BTreeSet<String> {
-    let Some(conn) = open_read() else {
-        return Default::default();
-    };
-    let Ok(mut stmt) =
-        conn.prepare("SELECT substr(kind, 3) || '-' || num FROM fno_numbers WHERE kind LIKE 'n:%'")
-    else {
+/// Every number a node holds, as text (`x-15`), and every node id the table
+/// ever numbered. A new hash must avoid the numbers, or one typed token would
+/// name two nodes. It must avoid the ids too. The primary mints these rows,
+/// every machine caches them, and a removed node's row stays, so they are the
+/// one record of a peer's removed ids that this machine reads. The
+/// per-machine tombstone file is not. A node removed before its number
+/// landed, or on a cache the pull has not reached, leaves no row here.
+pub fn numbered_node_pool() -> std::collections::BTreeSet<String> {
+    open_read()
+        .map(|conn| numbered_node_pool_in(&conn))
+        .unwrap_or_default()
+}
+
+fn numbered_node_pool_in(conn: &Connection) -> std::collections::BTreeSet<String> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT substr(kind, 3) || '-' || num FROM fno_numbers WHERE kind LIKE 'n:%' \
+         UNION SELECT key FROM fno_numbers WHERE kind LIKE 'n:%'",
+    ) else {
         return Default::default();
     };
     let rows = stmt.query_map([], |row| row.get::<_, String>(0));
@@ -727,6 +742,33 @@ pub fn mail_token_held(id: &str) -> Option<String> {
         return None;
     }
     read_store(|conn| mail_number_in(conn?, id, &current_store())).map(|n| format!("fmail-{n}"))
+}
+
+/// Every mail token the store holds, hash id to `fmail-87`, in one read. A
+/// listing over thousands of messages calls this once, not
+/// [`mail_token_held`] per row. Same preference: this store's row, then the
+/// newest other row.
+pub fn mail_tokens_held() -> HashMap<String, String> {
+    read_store(|conn| {
+        let Some(conn) = conn else {
+            return HashMap::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT key, num FROM fno_numbers WHERE kind = 'm' \
+             ORDER BY store = ?1, created_at",
+        ) else {
+            return HashMap::new();
+        };
+        let rows = stmt.query_map(params![current_store()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        });
+        rows.map(|rows| {
+            rows.flatten()
+                .map(|(hash, n)| (hash, format!("fmail-{n}")))
+                .collect()
+        })
+        .unwrap_or_default()
+    })
 }
 
 /// The header token for a read path: the held number, else the hash. Never
@@ -1193,6 +1235,7 @@ pub fn maybe_tick(arm: &Arm, cwd: &Path) {
     tokio::task::spawn_blocking(move || {
         let _gate = crate::daemon::SweepGate(flag);
         land_queued();
+        crate::ask_surface::sweep(&cwd);
         if let Err(error) = beat(&cwd) {
             eprintln!("numbers-arm: {error}");
         }

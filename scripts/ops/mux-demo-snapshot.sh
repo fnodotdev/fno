@@ -915,7 +915,9 @@ $RENDER
 YAML
   git -C "$PACK" init --quiet
   git -C "$PACK" add -A
-  git -C "$PACK" -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
+  git -C "$PACK" config user.name demo
+  git -C "$PACK" config user.email demo@example.invalid
+  git -C "$PACK" -c commit.gpgsign=false \
     commit --quiet -m "demo pack"
   run --cwd "$ROOT/code/checkout" -- \
     sh -c "'$FNO' config plugins install 'file://$PACK'; while :; do sleep 1; done"
@@ -1443,6 +1445,12 @@ write("chat-demo-review", [
     msg(11, 5, "rowan", "scout", "Pin the limit in the README too."),
     state(11, 5, "failed", "not-confirmed"),
     state(11, 4, "accepted-new-turn"),
+    # A side thread: two replies under fmail-demo-2, the second answering the
+    # first, so both group under the one top-level parent.
+    dict(msg(13, 4, "rowan", "scout", "Does the limit cover the health check?"), in_reply_to="fmail-demo-2"),
+    state(13, 4, "accepted-new-turn"),
+    dict(msg(14, 3, "scout", "rowan", "No, /health is exempt; the 429 path only guards the API."), in_reply_to="fmail-demo-13"),
+    state(14, 3, "accepted-new-turn"),
     msg(7, 2, "rowan", "scout", "Good. Add the 429 case to the journey test before merge."),
     state(7, 2, "parked"),
     msg(9, 1, "rowan", "scout", "And tag the release once CI is green."),
@@ -1680,14 +1688,14 @@ if [ -n "$WEB" ]; then
   "$FNO" mux serve --web --server "$SERVER" --port "$WEB_PORT" &
   WEB_PID=$!
   wait "$WEB_PID"
-elif ! { "$FNO" mux serve --snapshot --server "$SERVER" --size 200x56 ${FIT[@]+"${FIT[@]}"} --squad checkout "$@" & SERVE_PID=$!; wait "$SERVE_PID"; }; then
+elif ! { "$FNO" mux serve --snapshot --server "$SERVER" --size 200x56 ${FIT[@]+"${FIT[@]}"} --font "Maple Mono" --squad checkout "$@" & SERVE_PID=$!; wait "$SERVE_PID"; }; then
   # A first store fold can answer empty and refuse the shot (measured
   # 2026-11-10 on three shoots; the same roots rendered minutes later). One
   # warm retry, the same shape as the warm-up attach above: a second attach
   # whose read lands. The deterministic form, a fresh server re-adopting a
   # prior shoot's kept panes, is tracked in the backlog, not cured here.
   sleep 2
-  "$FNO" mux serve --snapshot --server "$SERVER" --size 200x56 ${FIT[@]+"${FIT[@]}"} --squad checkout "$@" &
+  "$FNO" mux serve --snapshot --server "$SERVER" --size 200x56 ${FIT[@]+"${FIT[@]}"} --font "Maple Mono" --squad checkout "$@" &
   SERVE_PID=$!
   wait "$SERVE_PID"
 fi

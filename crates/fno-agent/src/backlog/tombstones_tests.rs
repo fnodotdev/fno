@@ -13,6 +13,11 @@ fn a_removed_name_teaches_its_replacement_and_an_unknown_name_does_not() {
     );
     let gone = refusal_text(&argv(&["schedule"]));
     assert!(gone.contains("was removed. nothing - "), "{gone}");
+    let search = refusal_text(&argv(&["search", "rename"]));
+    assert!(
+        search.contains("No such command 'search'") && search.contains("`fno backlog find <text>`"),
+        "{search}"
+    );
     let unknown = refusal_text(&argv(&["frobnicate", "x-1"]));
     assert!(
         unknown.contains("No such command 'frobnicate'"),

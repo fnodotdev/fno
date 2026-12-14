@@ -26,6 +26,7 @@
 //!   invalid policy answers "no native handoff", the direction the Python
 //!   caller already takes on a policy error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use regex::Regex;
@@ -310,7 +311,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args.no_merge,
             args.steps,
         )? {
-            return Ok(0);
+            return Ok(rebind_on_success(&node_id, &cwd, 0));
         }
         // No manifest in this tree (a stranded session): bind the EXISTING
         // tree instead of creating one - skip ensure and setup entirely.
@@ -324,7 +325,8 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args,
             plan_path.as_deref(),
             deadline,
-        );
+        )
+        .map(|code| rebind_on_success(&node_id, &cwd, code));
     }
 
     let repo_root_s = git_out(&cwd, &["rev-parse", "--show-toplevel"]);
@@ -502,7 +504,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         args.no_merge,
         args.steps,
     ) {
-        Ok(true) => return Ok(0),
+        Ok(true) => return Ok(rebind_on_success(&node, &wt_path, 0)),
         Ok(false) => {}
         Err(f) => {
             release_early_claim(&early_claim);
@@ -522,6 +524,55 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         plan_path.as_deref(),
         deadline,
     )
+    .map(|code| rebind_on_success(&node, &wt_path, code))
+}
+
+/// Point this session's registry row at the node it now holds, before the
+/// worker enters the worktree. A worker redirected to a second node keeps
+/// a row naming its first node, and the relocation hook reads that row
+/// first. The session id is the one init stamped in the manifest. A missing
+/// manifest, id or row, or a failed write, changes nothing: the claims leg
+/// of the hook still answers.
+fn rebind_on_success(node: &str, wt_path: &Path, code: i32) -> i32 {
+    if code != 0 {
+        return code;
+    }
+    let sid = worktree_manifest(wt_path)
+        .and_then(|m| std::fs::read_to_string(m).ok())
+        .and_then(|text| crate::hook::stop::first_raw_field(&text, &["harness_session_id"]));
+    let (Some(sid), Some(home)) = (sid, AgentsHome::from_env_opt()) else {
+        return code;
+    };
+    let registry = home.registry_json();
+    let stale = crate::state::load_registry(&registry)
+        .ok()
+        .and_then(|reg| crate::hook::worktree_relocation_allow::claimed_node(&reg, &sid))
+        .is_some_and(|held| held != node);
+    if stale {
+        if let Err(e) = crate::state::update_registry(&registry, |reg| rebind_row(reg, &sid, node))
+        {
+            eprintln!("fno do target start: registry rebind to {node} failed (non-fatal): {e}");
+        }
+    }
+    code
+}
+
+/// Rebind the first row the hook reads for `sid` to `node`. The basis is
+/// cleared, because a claimed node reads as claimed by its absence. Returns
+/// true when a row changed.
+fn rebind_row(reg: &mut crate::state::Registry, sid: &str, node: &str) -> bool {
+    let row = reg
+        .entries
+        .iter_mut()
+        .find(|e| crate::hook::worktree_relocation_allow::row_names_session(e, sid));
+    match row {
+        Some(row) if row.node.as_deref() != Some(node) => {
+            row.node = Some(node.to_string());
+            row.node_basis = None;
+            true
+        }
+        _ => false,
+    }
 }
 
 fn stage_timeout_secs(deadline: Instant) -> u64 {
@@ -547,7 +598,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -961,6 +1012,20 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
                 return true;
             }
         }
+        if handover_launch_record_names_node(&home.root(), worker, rec, env_sid.as_deref()) {
+            return true;
+        }
+        // The native lane hands its worker no env carrier, and its row holds
+        // only the bare session handle until the title push lands. Claude's
+        // own job record keeps the `--name` the daemon launched the session
+        // under, so it answers at the first `target start` when the record
+        // join above found nothing to claim.
+        let claude = crate::claude_ask::ClaudeHome::from_env();
+        for sid in [own_sid.as_deref(), env_sid.as_deref()] {
+            if handover_claude_job_names_worker(&claude, worker, sid) {
+                return true;
+            }
+        }
         // A launch window that outlived its launcher: the pid probe proves
         // the spawner gone (basis pid-absent) while the TTL grace still
         // runs (state suspect), so the named worker never reached init.
@@ -1035,12 +1100,91 @@ fn handover_launch_record_names_session(
     })
 }
 
+/// How far the launch record's stamp may sit from the window's mint time.
+const HANDOVER_LAUNCH_SKEW_MS: u64 = 60_000;
+
+/// The launch record this session claimed, joined to the window by node. A
+/// thread launch carries no worker name (its title lands after the first
+/// turn) and a fresh window stores no session id, so the label rungs and the
+/// name join above have nothing to match at the first `target start`. The
+/// launcher wrote this record before the child existed and the child claimed
+/// it under its own session id, so a record that names the window's node
+/// and no other worker proves the window was reserved for this session. A
+/// record naming a different worker belongs to that worker's window. The
+/// launcher mints the window and writes the record in one step, so a record
+/// stamped far from the window's mint time belongs to a later launch for the
+/// same node, never to this window.
+fn handover_launch_record_names_node(
+    root: &Path,
+    worker: &str,
+    rec: &crate::claims::ClaimRecord,
+    env_sid: Option<&str>,
+) -> bool {
+    let Some(own) = env_sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(node) = rec.key.strip_prefix("node:") else {
+        return false;
+    };
+    crate::spawn::launch_record::claimed_edge(root, own).is_some_and(|r| {
+        r.child_session
+            .as_deref()
+            .is_some_and(|c| crate::claims::same_session_id(c, own))
+            && r.launch.node.as_deref() == Some(node)
+            && r.launch.name.as_deref().is_none_or(|n| n == worker)
+            && r.launched_at_ms.abs_diff(rec.acquired_at) <= HANDOVER_LAUNCH_SKEW_MS
+    })
+}
+
+/// True when the claude job record for `sid`'s own 8-character head names
+/// `worker` as the `--name` the session was launched with. The job dir is
+/// keyed by this session's head, so a spawner's id reads the spawner's job and
+/// never the child's; a head that is not a plain id reads nothing.
+fn handover_claude_job_names_worker(
+    claude: &crate::claude_ask::ClaudeHome,
+    worker: &str,
+    sid: Option<&str>,
+) -> bool {
+    let Some(sid) = sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let head = crate::identity::canonical_handle(sid);
+    if !head
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(claude.jobs_dir_for(&head).join("state.json")) else {
+        return false;
+    };
+    #[derive(serde::Deserialize)]
+    struct JobState {
+        #[serde(default, rename = "respawnFlags")]
+        respawn_flags: Vec<String>,
+    }
+    let Ok(job) = serde_json::from_str::<JobState>(&text) else {
+        return false;
+    };
+    let mut tokens = job.respawn_flags.iter().map(String::as_str);
+    while let Some(token) = tokens.next() {
+        if token == "--name" || token == "-n" {
+            return tokens.next() == Some(worker);
+        }
+    }
+    false
+}
+
 /// True when the registry rows carry a row answering to `worker` whose session
 /// id equals this session's own. The session id is the identity proof; the
 /// `worker` half matches labels only - the row `name`, the harness title, or
 /// an alias - because a store adopt names its row after the bare session
-/// handle and the dispatch name rides the title. Rows come from the caller,
-/// so the join stays testable without a store.
+/// handle and the dispatch name rides the title. A `--bg` mint can leave
+/// `harness_session_id` unresolved and track the row as spawning on the
+/// claude job id alone, which is a pure prefix of the session uuid, so an
+/// unresolved row joins by that prefix. A resolved id that differs still
+/// refuses. Rows come from the caller, so the join stays testable without a
+/// store.
 pub(crate) fn handover_row_is_ours(
     entries: &[RegistryEntry],
     worker: &str,
@@ -1050,11 +1194,28 @@ pub(crate) fn handover_row_is_ours(
         return false;
     };
     entries.iter().any(|e| {
-        e.harness_session_id.as_deref().map(str::trim) == Some(own)
-            && (e.name == worker
-                || e.harness_title.as_deref() == Some(worker)
-                || e.aliases.iter().any(|a| a == worker))
+        let labelled = e.name == worker
+            || e.harness_title.as_deref() == Some(worker)
+            || e.aliases.iter().any(|a| a == worker);
+        if !labelled {
+            return false;
+        }
+        match e.harness_session_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id == own,
+            _ => job_id_prefixes_session(&e.short_id, own),
+        }
     })
+}
+
+/// True when `job_id` (the claude jobId a `--bg` mint records in `short_id`)
+/// is a full 8-character prefix of `session`. A shorter or empty id proves
+/// nothing.
+fn job_id_prefixes_session(job_id: &str, session: &str) -> bool {
+    let job = job_id.trim();
+    job.len() >= 8
+        && session.len() >= job.len()
+        && session.is_char_boundary(job.len())
+        && session[..job.len()].eq_ignore_ascii_case(job)
 }
 
 /// True when a registry row answering to `worker` carries this session's own
@@ -2316,7 +2477,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         .arg("-C")
         .arg(cwd)
         .args(["status", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match dirty {
         Ok(o) if o.status.success() && o.stdout.is_empty() => {}
         _ => {
@@ -2338,7 +2499,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         .arg("-C")
         .arg(cwd)
         .args(["switch", "-c", &branch, &base])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}
         Ok(o) => {

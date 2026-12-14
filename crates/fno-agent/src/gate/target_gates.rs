@@ -23,6 +23,7 @@
 //! - `target-handoff-prepare`: the archived-manifest handoff op, receipts 0 /
 //!   10 restored / 12 unrestored.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -739,7 +740,7 @@ fn resolve_model_run(args: &[String]) -> i32 {
     if let Some(harness) = &harness {
         cmd.arg("--harness").arg(harness);
     }
-    let out = match cmd.output() {
+    let out = match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => out,
         Err(_) => return REFUSED,
     };
@@ -953,7 +954,7 @@ fn handoff_prepare_run(args: &[String]) -> i32 {
         .arg(&holder)
         .arg("--json")
         .arg("--with-claim")
-        .output();
+        .output_bounded(LOCAL_SECS);
     let released = match release {
         Ok(out) if out.status.success() => std::str::from_utf8(&out.stdout)
             .ok()
@@ -1067,7 +1068,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1378,7 +1379,7 @@ fn request_self_review_send(harness: &str, session_id: &str, payload: &str) -> s
         .arg("--raw")
         .arg("--self-ok")
         .arg("--review-request")
-        .output();
+        .output_bounded(LOCAL_SECS);
     let out = match out {
         Ok(out) => out,
         Err(_) => {

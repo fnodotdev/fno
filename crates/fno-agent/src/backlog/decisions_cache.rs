@@ -257,12 +257,30 @@ fn graph_from_cache(
     Ok(rows)
 }
 
+/// The graph entries a subject query reads: its own row, or the whole graph
+/// shared with every other query until the graph changes.
+enum Soft {
+    Own(Vec<Value>),
+    Shared(Arc<Vec<Value>>),
+}
+
+impl Soft {
+    fn rows(&self) -> &[Value] {
+        match self {
+            Soft::Own(rows) => rows,
+            Soft::Shared(rows) => rows,
+        }
+    }
+}
+
 /// The graph entries a subject query needs. A scheme-shaped subject
 /// (`pr-hold:`, `merge-grant:`, waiver) is no node spelling, so the
 /// resolution tiers cannot answer it and the graph read the CLI pays
-/// is pure waste; node ids keep the `read_one` fast path and every
-/// other spelling keeps the CLI's soft read.
-fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Vec<Value>> {
+/// is pure waste; node ids keep the `read_one` fast path. Every other
+/// spelling needs the whole graph, which the daemon's PR passes ask for
+/// once per open PR: the shared snapshot serves them one read per graph
+/// change, not one per PR.
+fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Soft> {
     let subject = subject?;
     let subject = subject.trim();
     if !crate::backlog::node_ref::is_wellformed_node_id(subject)
@@ -271,7 +289,24 @@ fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Vec<Value>> 
     {
         return None;
     }
-    super::decisions_cli::soft_entries(subject, lane)
+    match super::decisions_cli::soft_scope(subject, lane) {
+        super::decisions_cli::SoftScope::Row(row) => Some(Soft::Own(vec![row])),
+        super::decisions_cli::SoftScope::Whole => whole_graph().map(Soft::Shared),
+        super::decisions_cli::SoftScope::Nothing => None,
+    }
+}
+
+fn whole_graph() -> Option<Arc<Vec<Value>>> {
+    static GRAPH: crate::gc_sweep::graph_snapshot::Snapshot<Arc<Vec<Value>>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
+    let graph = crate::graph_get::default_graph_path();
+    GRAPH
+        .get_or_read(crate::gc_sweep::graph_snapshot::token(&graph, &[]), || {
+            super::decisions_cli::read_entries_soft_at(&graph)
+                .map(Arc::new)
+                .ok_or(())
+        })
+        .ok()
 }
 
 /// One cached answer: the payload bytes the CLI stdout would carry, or
@@ -287,6 +322,15 @@ pub(crate) enum Answer {
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
     Some(render(&query))
+}
+
+/// The cached answer shaped as a spawned CLI's `(exit code, stdout,
+/// stderr)`, so a probe swaps the spawn for it without a second match.
+pub(crate) fn as_cli_output(args: &[String]) -> Option<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    Some(match payload(args)? {
+        Answer::Bytes(bytes) => (Some(0), bytes, Vec::new()),
+        Answer::Unreadable(reason) => (Some(1), Vec::new(), format!("{reason}\n").into_bytes()),
+    })
 }
 
 fn render(query: &Query) -> Answer {
@@ -315,7 +359,10 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
         None => (None, None),
     };
     let ent = super::decisions_cli::GraphEntries {
-        graph: soft.as_deref().or(graph_rows.as_deref().map(|v| &v[..])),
+        graph: soft
+            .as_ref()
+            .map(Soft::rows)
+            .or(graph_rows.as_deref().map(|v| &v[..])),
         unread: unread.as_deref(),
     };
     let listing = super::decisions_cli::list_core_over(

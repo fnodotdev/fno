@@ -18,6 +18,7 @@
 //!   missing paths, so two spellings of a not-yet-created dir can dedup in
 //!   Python and stay separate here.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claims::{encode_key, read_claim_file, ClaimRecord, ReadError};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -843,7 +844,7 @@ fn restore_reaped_optouts(summary: &mut ReapSummary) {
         let output = std::process::Command::new(crate::scrape::fno_bin())
             .args(["config", "unset", "--restore-optout", payload.as_str()])
             .stdin(std::process::Stdio::null())
-            .output();
+            .output_bounded(LOCAL_SECS);
         match output {
             Ok(output) if output.status.success() => {}
             Ok(output) => {

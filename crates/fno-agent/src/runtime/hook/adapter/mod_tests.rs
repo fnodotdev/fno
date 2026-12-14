@@ -69,3 +69,32 @@ fn plugin_payloads_carry_model_message_and_tool() {
         assert_eq!(ev.posture, None);
     }
 }
+
+/// cursor files the conversation under `conversation_id`, falling back to the
+/// sessionStart spelling `session_id`.
+#[test]
+fn cursor_agent_reads_conversation_id_then_session_id() {
+    let stop = normalize("cursor-agent", "stop", &json!({"conversation_id": "c-1"}));
+    let start = normalize(
+        "cursor-agent",
+        "sessionStart",
+        &json!({"session_id": "c-1"}),
+    );
+    assert_eq!(stop.session_id, "c-1");
+    assert_eq!(stop.event, "stop");
+    assert_eq!(start.session_id, "c-1");
+    assert_eq!(start.harness, "cursor-agent");
+}
+
+/// The payload muse 1.4.28 piped to a Stop hook, captured from a live echo
+/// turn: the session id sits under `session_id`, beside a `turn_id`.
+#[test]
+fn muse_reads_session_id_from_the_measured_stop_payload() {
+    let stop = normalize(
+        "muse",
+        "stop",
+        &json!({"hook_event_name": "Stop", "session_id": "m-1", "turn_id": "t-1"}),
+    );
+    assert_eq!(stop.session_id, "m-1");
+    assert_eq!(stop.harness, "muse");
+}

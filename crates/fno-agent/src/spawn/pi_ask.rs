@@ -203,8 +203,9 @@ pub fn dispatch_pi_once(
         .as_deref()
         == Some("1"))
     .then_some(home);
-    let run = crate::opencode_ask::run_one_shot(harness, &argv, &log_path, timeout, cwd, name, row)
-        .and_then(|stdout| parse_pi_stream(harness, &stdout).map_err(|msg| (1, msg)));
+    let run =
+        crate::opencode_ask::run_one_shot(harness, &argv, &log_path, timeout, cwd, name, row, &[])
+            .and_then(|stdout| parse_pi_stream(harness, &stdout).map_err(|msg| (1, msg)));
     match run {
         Ok(reply) => AskOutcome::ok_reply(format!("{reply}\n")),
         Err((code, msg)) => {

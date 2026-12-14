@@ -65,6 +65,29 @@ pub(crate) fn route(class: HelpClass, rung: u64) -> Route {
         }
 }
 
+/// The rung past every climb in the table: a quiet repeat re-arms here, so
+/// a wait that outlived a full backoff takes the longest one.
+pub(crate) const SETTLED_RUNG: u64 = IN_SESSION_CAP + 1;
+
+/// What a recipient sees change between rungs: the kind of step and who
+/// takes it. The text and the backoff length are not a new step.
+fn step_of(route: &Route) -> (u8, Option<Recipient>) {
+    match route {
+        Route::InSession(_) => (0, None),
+        Route::OffSession { to, .. } => (1, Some(*to)),
+        Route::Timer { .. } => (2, None),
+    }
+}
+
+/// True when the class's route takes the same step on the rung before
+/// `rung` and on every rung past it: a repeat there is the same step again.
+/// The first rung of a new step is the climb itself, never a repeat.
+pub(crate) fn settled(class: HelpClass, rung: u64) -> bool {
+    let from = rung.saturating_sub(1);
+    let at = step_of(&route(class, from));
+    (from..=rung + SETTLED_RUNG).all(|r| step_of(&route(class, r)) == at)
+}
+
 /// Shared tail of the in-session classes: two in-session blocks per
 /// run and class, then the class goes off-session to the lead.
 fn in_or_escalate(rung: u64, text: &'static str) -> Route {
@@ -176,7 +199,7 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
 /// transcript never carried, and the store, not the transcript, is the
 /// ruling's address. No node, or a store the read cannot open, rules
 /// nothing out: the route still sends.
-fn node_ruled(node: Option<&str>) -> bool {
+pub(crate) fn node_ruled(node: Option<&str>) -> bool {
     let Some(node) = node.map(str::trim).filter(|n| !n.is_empty()) else {
         return false;
     };
@@ -230,8 +253,9 @@ fn route_held_by_ruling(
 }
 
 /// Resolve and deliver one off-session route. The provenance states follow
-/// Q10: queued (durable receipt, no live lane), handed (a live lane took
-/// it), read (proven in the recipient transcript at the sweep). An
+/// Q10: queued (durable receipt, no live lane), failed (no lane took it),
+/// handed (a live lane took it), read (proven in the recipient transcript
+/// at the sweep). An
 /// unresolvable recipient never skips the leads: a holder the records
 /// cannot name takes the ladder from its first rung, and a route that
 /// climbs past every lead rung files on the user page. A live ruling on
@@ -289,11 +313,7 @@ fn deliver_off_session(
                 // A durable receipt is the bus: queued, not failed. The
                 // DND the recipient armed only delays a bus poll, so the
                 // lease runs from READ at the sweep, never from send.
-                let (kind, leg_s) = if delivered {
-                    ("handed", leg)
-                } else {
-                    ("queued", leg)
-                };
+                let (kind, leg_s) = (delivery_kind(delivered, leg), leg);
                 emit_help_route(
                     cwd,
                     run,
@@ -537,6 +557,18 @@ fn run_fno(argv: &[String], cwd: &str) -> (i32, String, String) {
     burn_watch::run_command(argv, cwd)
 }
 
+/// The delivery state a wake's answer records. Only the durable leg is
+/// queued: a refused wake or a resume that exited nonzero reached nobody.
+fn delivery_kind(delivered: bool, leg: &str) -> &'static str {
+    if delivered {
+        "handed"
+    } else if leg == "durable" {
+        "queued"
+    } else {
+        "failed"
+    }
+}
+
 /// One wake over the shared runner: mail, resume fallback on a durable
 /// receipt. The bool answers "a live lane took it" (handed).
 fn wake(sid: &str, text: &str) -> (bool, &'static str) {
@@ -630,7 +662,7 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
                 .pointer("/data/to")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if delivery != "queued" && delivery != "handed" {
+            if !matches!(delivery, "queued" | "handed" | "failed") {
                 return;
             }
             // A proven read retires the row for good, so no later sweep
@@ -668,6 +700,9 @@ fn recipient_has_read(to: &str, key: &RouteKey<'_>) -> bool {
 /// The recipient's transcript: the Claude projects store under every
 /// account root, else the codex rollout. An id outside the uuid shape names
 /// neither, and a harness that keeps no per-session file proves no read.
+/// An opencode or agy recipient is that case: it never holds the lease, so
+/// its delivered route climbs once the lease passes. Silence is not a read,
+/// and holding the lease would leave the question without an owner.
 fn recipient_transcript(to: &str) -> Option<PathBuf> {
     if !fno_mail::session::is_uuid_shape(to) {
         return None;
@@ -860,8 +895,13 @@ fn fire_timer(home: &crate::paths::AgentsHome, row: &Value, run: &str) {
         "help-router: your wait backoff elapsed. Re-check the condition you were waiting on; if it cleared, carry on, else re-emit <help class=\"wait\"> with fresh evidence."
     };
     let (delivered, leg) = wake(to, body);
-    let kind = if delivered { "handed" } else { "queued" };
-    follow_up(home, row, "fired", 0, Some((kind, leg)));
+    follow_up(
+        home,
+        row,
+        "fired",
+        0,
+        Some((delivery_kind(delivered, leg), leg)),
+    );
 }
 
 /// The `help_route` follow-up event: one row per route step, so a failed
@@ -1072,7 +1112,7 @@ pub fn render_routing_page() -> String {
             route_cell(&next, next_kind),
         ));
     }
-    out.push_str("\n## Flow\n\n```mermaid\nflowchart TD\n    help[\"<help class=...>\"] --> scan[\"stop-hook scan writes the blocked row\"]\n    scan --> route{\"route(class, rung)\"}\n    route -->|in-session| block[\"stop hook blocks with the route text (2-cap)\"]\n    route -->|off-session| mail[\"fno/help-router mail to the owner rung\"]\n    route -->|timer| wait[\"daemon arm fires the wake after the backoff\"]\n    mail -->|unread 10 min| climb[\"climb the owner ladder one rung\"]\n    climb --> page[\"fno inbox outstanding ask files on the user page\"]\n```\n\n## Emission rule\n\nEmit the tag, then take the routed step. STOP only for irreversible, money, public surface, or taste. The in-session classes block at most twice per run and class (the third help mails the lead). Question climbs the owner ladder on a 10 minute lease from READ.\n\n## Delivery legs and the lease\n\nOff-session routes deliver through `burn_watch::wake_with_text`: mail from `fno/help-router` first. A durable receipt triggers the resume fallback. The route row records the leg that landed (queued, handed). The lease runs from READ, proven in the recipient transcript at the sweep. A delivery that hands and is never read climbs one rung after 10 minutes, ending on the user page (`fno inbox outstanding ask`).\n\nA live decision on the escalation's node records `ruled` instead and sends nothing, so a lead's ruling cannot be re-asked.
+    out.push_str("\n## Flow\n\n```mermaid\nflowchart TD\n    help[\"<help class=...>\"] --> scan[\"stop-hook scan writes the blocked row\"]\n    scan --> route{\"route(class, rung)\"}\n    route -->|in-session| block[\"stop hook blocks with the route text (2-cap)\"]\n    route -->|off-session| mail[\"fno/help-router mail to the owner rung\"]\n    route -->|timer| wait[\"daemon arm fires the wake after the backoff\"]\n    mail -->|unread 10 min| climb[\"climb the owner ladder one rung\"]\n    climb --> page[\"fno inbox outstanding ask files on the user page\"]\n```\n\n## Emission rule\n\nEmit the tag, then take the routed step. STOP only for irreversible, money, public surface, or taste. The in-session classes block at most twice per run and class (the third help mails the lead). Question climbs the owner ladder on a 10 minute lease from READ.\n\n## Delivery legs and the lease\n\nOff-session routes deliver through `burn_watch::wake_with_text`: mail from `fno/help-router` first. A durable receipt triggers the resume fallback. The route row records the leg that landed (queued, handed, failed). The lease runs from READ, proven in the recipient transcript at the sweep. A delivery that hands and is never read climbs one rung after 10 minutes, ending on the user page (`fno inbox outstanding ask`).\n\nA live decision on the escalation's node records `ruled` instead and sends nothing, so a lead's ruling cannot be re-asked.
 ");
     out
 }

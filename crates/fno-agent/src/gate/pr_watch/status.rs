@@ -12,6 +12,7 @@
 //! table cannot see (config enabled, plist, launchctl load state) stay
 //! local, exactly as they were in the Python leg.
 
+use crate::bounded_cmd::OutputBounded;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -498,7 +499,7 @@ pub(crate) fn launchctl_is_loaded() -> bool {
     }
     std::process::Command::new("launchctl")
         .arg("list")
-        .output()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).contains(&label()))
         .unwrap_or(false)

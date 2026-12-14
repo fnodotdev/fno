@@ -40,10 +40,11 @@ fn valid_prefix(prefix: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// The word gate a per-create `--prefix` passes: the same shape the
-/// configured prefix must satisfy.
+/// The word gate a configured or per-create `--prefix` passes: 1-7 chars,
+/// the cap the config writer and the project validator enforce. The id
+/// reader above keeps one more char so a legacy 8-char id still resolves.
 pub(crate) fn valid_prefix_word(word: &str) -> bool {
-    valid_prefix(word)
+    valid_prefix(word) && word.chars().count() <= 7
 }
 
 /// A `backlog.id_mode = "sequential"` id (`t-12`): the configured prefix and

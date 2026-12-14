@@ -4,10 +4,13 @@
 # (pure Rust restore + cargo test). The seven replay tasks whose grades ran
 # the deleted Python runtime carry the demoted tag and sit in no cohort.
 #
-# bank_rev pins 88701326e2ee1df325d3e2202c289d03ab069e8f, the origin/main
-# sha this rebase branched from. The pin's diff pathspec covers evals/bank,
-# so it proves the repo's bank tree, not this directory; re-pin on the next
-# harness-fit bank edit that must count.
+# bank_rev pins 026960610a5cc3a96a6336e206a2a0a779712c72, the origin/main
+# sha of the last re-pin. The study re-runs on current main, so the pin is
+# a re-declaration point, not a freeze. Its diff pathspec covers evals/bank
+# and skills/*/evals, not this directory, so it proves the repo's bank tree
+# the lanes grade against; re-pin when a lane re-run refuses it as void.
+
+bank_rev: '026960610a5cc3a96a6336e206a2a0a779712c72'
 
 train:
   - hf-golden-target-start

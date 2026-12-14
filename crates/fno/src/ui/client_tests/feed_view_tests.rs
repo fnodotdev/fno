@@ -1434,3 +1434,30 @@ fn reader_answers_cache_rows_and_drop_stale_slots() {
     assert_eq!(f.held(), 1, "the panel counts the reader's rows");
     assert!(f.win.items.is_empty(), "the client holds no history");
 }
+
+// A 31-wide panel narrows the kind column to 6: a known kind paints its
+// whole-word short label, never a mid-word cut.
+#[test]
+fn narrow_panel_paints_whole_word_kind_labels() {
+    let kinds = [
+        ("session_spawned", "spawn", "sessi"),
+        ("question_asked", "ask", "quest"),
+        ("worker_stalled", "stall", "worke"),
+        ("decision_recorded", "decide", "decis"),
+    ];
+    let items = kinds
+        .iter()
+        .map(|(k, _, _)| {
+            let mut it = feed_item(Some("x-b"), Some("s-2"));
+            it.kind = (*k).into();
+            it
+        })
+        .collect();
+    let o = overlay_in(items, Group::None);
+    let text = feed_panel_lines(&o, false, 31, ROWS, 0).join("\n");
+    for (full, short, cut) in kinds {
+        assert!(text.contains(short), "{full} paints `{short}`:\n{text}");
+        let cut = format!("{cut}\u{2026}");
+        assert!(!text.contains(&cut), "{full} is cut to `{cut}`:\n{text}");
+    }
+}

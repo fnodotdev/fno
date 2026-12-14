@@ -10,7 +10,7 @@
 //! Unlike [`crate::digest`] (which folds ONE session's activity), this folds
 //! ALL sessions and emits at most one [`NeedItem`] per session - the worst
 //! reason its latest events imply. Each item is resolved to a node/name/title
-//! via the ledger bridge so the client can join it to a sideline row.
+//! via the run-row bridge so the client can join it to a sideline row.
 //!
 //! The two event envelopes (Python nested `{"type","data":{...}}` and the
 //! retired Rust flat `{"kind",...}`) are both read, same as digest. Read-only:
@@ -55,7 +55,7 @@ const DECISION_STALE_FLOOR_SECS: u64 = 7 * 24 * 60 * 60;
 pub struct NeedItem {
     pub kind: String,
     pub session_id: String,
-    /// The graph node id, when the ledger resolves one.
+    /// The graph node id, when the run rows resolve one.
     pub node: Option<String>,
     /// A display name to join a sideline row on (worktree basename or node id).
     pub name: Option<String>,
@@ -98,7 +98,7 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Parse an RFC3339-ish ts to epoch seconds, tolerating the ledger's non-strict
+/// Parse an RFC3339-ish ts to epoch seconds, tolerating the run rows' non-strict
 /// (`...isoformat()`, no Z, fractional) forms. Same lenient parse as digest.
 fn to_epoch_lenient(ts: &str) -> Option<u64> {
     crate::state::rfc3339_like_to_secs(ts).or_else(|| {
@@ -147,9 +147,9 @@ struct SessionAcc {
 }
 
 /// The pure fold. `events_raw` is the newline-joined concatenation of every
-/// events.jsonl source; `ledger_raw` is ledger.json. Emits one [`NeedItem`] per
+/// events.jsonl source; `runs` are the event store's run rows. Emits one [`NeedItem`] per
 /// qualifying session, sorted `(ts, session_id)` for deterministic output.
-pub fn fold(events_raw: &str, ledger_raw: &str, since: u64, fires_floor: u64) -> Vec<NeedItem> {
+pub fn fold(events_raw: &str, runs: &[Value], since: u64, fires_floor: u64) -> Vec<NeedItem> {
     let mut sessions: HashMap<String, SessionAcc> = HashMap::new();
     // Monotonic fold position, breaking same-second ties in true stream order.
     let mut seq = 0usize;
@@ -351,11 +351,11 @@ pub fn fold(events_raw: &str, ledger_raw: &str, since: u64, fires_floor: u64) ->
         }
     }
 
-    let ledger = LedgerIndex::parse(ledger_raw);
+    let index = RunIndex { entries: runs };
     let mut items: Vec<NeedItem> = Vec::new();
     for (sid, acc) in &sessions {
         if let Some((kind, ts, evidence)) = classify(acc, fires_floor) {
-            let (node, name, title) = ledger.resolve(sid);
+            let (node, name, title) = index.resolve(sid);
             items.push(NeedItem {
                 kind: kind.to_string(),
                 session_id: sid.clone(),
@@ -465,28 +465,15 @@ fn classify(acc: &SessionAcc, fires_floor: u64) -> Option<(&'static str, String,
     None
 }
 
-/// A minimal ledger index: maps a session id to its node/name/title. Reuses the
-/// digest bridge's match keys (scalar `session_id`, `sessions[]` membership,
+/// A minimal run-row index: maps a session id to its node/name/title. Reuses
+/// the digest bridge's match keys (scalar `session_id`, `sessions[]` membership,
 /// `graph_node_id`, `worktree`/`root_path` basename) but inverted - given a
 /// session, return its display identity.
-struct LedgerIndex {
-    entries: Vec<Value>,
+struct RunIndex<'a> {
+    entries: &'a [Value],
 }
 
-impl LedgerIndex {
-    fn parse(ledger_raw: &str) -> Self {
-        let entries = serde_json::from_str::<Value>(ledger_raw)
-            .ok()
-            .and_then(|root| {
-                root.get("entries")
-                    .and_then(|e| e.as_array())
-                    .or_else(|| root.as_array())
-                    .cloned()
-            })
-            .unwrap_or_default();
-        LedgerIndex { entries }
-    }
-
+impl RunIndex<'_> {
     fn entry_has_session(entry: &Value, sid: &str) -> bool {
         if entry.get("session_id").and_then(|s| s.as_str()) == Some(sid) {
             return true;
@@ -540,7 +527,6 @@ struct NeedsArgs {
     sink: Option<String>,
     email: Option<String>,
     events_override: Vec<PathBuf>,
-    ledger_override: Option<PathBuf>,
 }
 
 fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
@@ -558,7 +544,6 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
     let mut sink: Option<String> = None;
     let mut email: Option<String> = None;
     let mut events_override: Vec<PathBuf> = Vec::new();
-    let mut ledger_override: Option<PathBuf> = None;
 
     let mut it = expand_eq(rest).into_iter();
     while let Some(a) = it.next() {
@@ -597,9 +582,6 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
             "--events" => {
                 events_override.push(PathBuf::from(it.next().ok_or("--events needs a path")?))
             }
-            "--ledger" => {
-                ledger_override = Some(PathBuf::from(it.next().ok_or("--ledger needs a path")?))
-            }
             other => return Err(format!("unknown needs flag: {other}")),
         }
     }
@@ -618,7 +600,6 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
         sink,
         email,
         events_override,
-        ledger_override,
     })
 }
 
@@ -650,8 +631,9 @@ pub(crate) fn question_journals(fno_dir: &Path, cwd: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Default event/ledger sources: the repo's space journal + global
-/// `~/.fno/events.jsonl` + `~/.fno/questions.jsonl` + `~/.fno/ledger.json`.
+/// Default sources: the repo's space journal + global `~/.fno/events.jsonl` +
+/// `~/.fno/questions.jsonl`, and the run-row journal (the global one, whose
+/// store holds the run rows).
 fn default_sources(home: &AgentsHome, cwd: &Path) -> (Vec<PathBuf>, PathBuf) {
     let fno_dir = home
         .root()
@@ -659,8 +641,7 @@ fn default_sources(home: &AgentsHome, cwd: &Path) -> (Vec<PathBuf>, PathBuf) {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(".fno"));
     let events = question_journals(&fno_dir, cwd);
-    let ledger = crate::state_layout::place(&fno_dir, "ledger.json");
-    (events, ledger)
+    (events, fno_dir.join("events.jsonl"))
 }
 
 /// The two kinds that mark a question open or answered, wherever the family
@@ -1831,7 +1812,7 @@ fn stamp_liveness(mut items: Vec<NeedItem>) -> Vec<NeedItem> {
         // operator view, but it stays in the JSON for a wake consumer, and a
         // node-keyed stamp would label it dead when nothing was ever claimed.
         // `worker_refused` carries no node either (it is registry-derived,
-        // not ledger-resolved), and unlike those rows it needs no honest
+        // not run-row-resolved), and unlike those rows it needs no honest
         // fiction: the item exists ONLY because `refused_worker_items` just
         // probed the row and it answered -- refused-but-reachable IS live.
         if matches!(
@@ -2037,7 +2018,7 @@ fn refused_worker_items_with(
                 .harness_session_id
                 .clone()
                 .unwrap_or_else(|| e.name.clone()),
-            // No ledger resolution here (this leg is registry-derived, not
+            // No run-row resolution here (this leg is registry-derived, not
             // event-derived, unlike every other item in this file) -- the
             // client joins on `name` instead, same as `carveout_age_item` /
             // `stale_claim_item`.
@@ -2120,7 +2101,7 @@ fn scan_claim_ages(dir: &Path) -> Vec<ClaimAge> {
 pub fn collect_needs_items(
     home: &AgentsHome,
     event_paths: &[PathBuf],
-    ledger_path: &Path,
+    runs_journal: &Path,
     since: u64,
     fires_floor: u64,
     cwd: &Path,
@@ -2137,9 +2118,9 @@ pub fn collect_needs_items(
             }
         }
     }
-    let ledger_raw = std::fs::read_to_string(ledger_path).unwrap_or_default();
+    let runs = crate::loopcheck::run_rows(runs_journal);
 
-    let mut items = fold(&events_raw, &ledger_raw, since, fires_floor);
+    let mut items = fold(&events_raw, &runs, since, fires_floor);
 
     // Carve-out-age and stale-claim legs: durable on-disk state, not events,
     // so they are read directly here (IO layer) rather than folded from
@@ -2179,7 +2160,7 @@ pub async fn run_needs(rest: &[String], home: &AgentsHome) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // The --items leg reads the attention projection; everything else is the
-    // session-needs fold (never touches the ledger).
+    // session-needs fold (never touches the run rows).
     if !args.archive.is_empty() {
         if args.answer.is_some() {
             eprintln!("fno-agent: needs --archive and --answer are separate doors; pass one");
@@ -2200,7 +2181,7 @@ pub async fn run_needs(rest: &[String], home: &AgentsHome) -> i32 {
     if args.items {
         return run_items(home, &cwd);
     }
-    let (default_events, default_ledger) = default_sources(home, &cwd);
+    let (default_events, runs_journal) = default_sources(home, &cwd);
     let explicit_events = !args.events_override.is_empty();
     let mut event_paths = if explicit_events {
         args.events_override
@@ -2221,15 +2202,13 @@ pub async fn run_needs(rest: &[String], home: &AgentsHome) -> i32 {
             event_paths.push(canonical_events);
         }
     }
-    let ledger_path = args.ledger_override.unwrap_or(default_ledger);
-
     let since = args
         .since_epoch
         .unwrap_or_else(|| now_secs().saturating_sub(DEFAULT_WINDOW_SECS));
     let items = collect_needs_items(
         home,
         &event_paths,
-        &ledger_path,
+        &runs_journal,
         since,
         args.fires_floor,
         &cwd,

@@ -10,6 +10,8 @@
 //! start time against its executable's mtime. A probe that cannot decide
 //! reads `unknown` with the failure named, never `current`.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::drift;
 use crate::pid::Pid;
 #[cfg(target_os = "macos")]
@@ -186,7 +188,7 @@ pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
 pub(crate) fn process_argv(pid: u32) -> Option<Vec<String>> {
     let out = std::process::Command::new("ps")
         .args(["-o", "args=", "-p", &pid.to_string()])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -552,7 +554,7 @@ fn mux_rows(table: &[ProcRow]) -> Vec<Value> {
     };
     let Ok(out) = std::process::Command::new(&fno)
         .args(["mux", "ls", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();
     };
@@ -605,11 +607,11 @@ fn mux_rows(table: &[ProcRow]) -> Vec<Value> {
         let mut unkept = 0u64;
         if let Ok(pane_out) = std::process::Command::new(&fno)
             .args(["mux", "pane", "ls", "--session", session, "--json"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(keeper_out) = std::process::Command::new(&fno)
                 .args(["mux", "pane", "keeper", "list", "--json"])
-                .output()
+                .output_bounded(LOCAL_SECS)
             {
                 let keeper_rows: Vec<Value> =
                     serde_json::from_slice(&keeper_out.stdout).unwrap_or_default();
@@ -716,6 +718,23 @@ pub async fn run_command(args: &[String]) -> i32 {
             .and_then(|i| args.get(i + 1))
             .and_then(|v| v.parse::<f64>().ok());
         return crate::footprint_cause::spawn_rate_command(json_flag, secs, alarm);
+    }
+    // `fno doctor footprint --disk-writes`: the per-family disk-write meter.
+    // The window sleeps in 250ms ticks between table walks, so this arm is
+    // a doctor-shaped one-shot; the spawn gate never reads it.
+    if args.iter().any(|arg| arg == "--disk-writes") {
+        let json_flag = args.iter().any(|arg| arg == "--json" || arg == "-J");
+        let secs = args
+            .iter()
+            .position(|arg| arg == "--secs")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.parse::<u64>().ok());
+        let vault = args
+            .iter()
+            .position(|arg| arg == "--vault")
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from);
+        return crate::disk_writes::disk_writes_command(json_flag, secs, vault.as_deref());
     }
     // `fno agent top`: the worker table, the census of live runs.
     if args.first().map(String::as_str) == Some("--workers") {

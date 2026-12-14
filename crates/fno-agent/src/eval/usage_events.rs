@@ -77,7 +77,10 @@ pub(crate) const KINDS: &[Kind] = &[
     kind("consult_call", Home::Agents),
     kind("sandbox_denial", Home::Agents),
     kind("sandbox_ingest", Home::Agents),
-    kind("cli_command", Home::Agents),
+    // cli_command stays out: it was 90% of shipped volume with one shared
+    // distinct_id and no who or outcome. The row still lands in the agents
+    // journal for local reads; it ships again only with provenance.
+
     // Mail: delivered to a turn, sent through the daemon.
     kind("agent_mail_drained", Home::Agents),
     kind("agent_send_done", Home::Space),

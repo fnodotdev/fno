@@ -1,0 +1,4 @@
+# crates/fno/tests binaries that cli-ci.yml does not run. name<TAB>reason.
+# Enforced by scripts/ci/check-fno-test-binaries.sh. Prefer a --test flag in
+# cli-ci.yml; add a row only for a binary that cannot run on a CI runner.
+# Each row is tracked on the backlog until it is fixed or retired.

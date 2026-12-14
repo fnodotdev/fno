@@ -11,6 +11,7 @@ codeql.yml
 coverage-context-parity.yml
 crates-publish.yml
 deferred-census.yml
+docs-regen.yml
 executor-routing.yml
 guards.yml
 harness-launch-docs.yml

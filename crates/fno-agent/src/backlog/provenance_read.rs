@@ -4,6 +4,7 @@
 //! attempt is a read-time join over manifests and the node claim: it never
 //! labels an inferred attempt as a confirmed `do` row.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -362,7 +363,7 @@ fn commits_ahead(root: &Path, branch: Option<&str>) -> Option<i64> {
         let Ok(out) = Command::new("git")
             .args(["rev-list", "--count", &format!("{base}..{branch}")])
             .current_dir(root)
-            .output()
+            .output_bounded(LOCAL_SECS)
         else {
             continue;
         };

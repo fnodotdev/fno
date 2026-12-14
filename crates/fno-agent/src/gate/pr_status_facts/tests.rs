@@ -282,3 +282,24 @@ fn specimen_check_runs() -> Vec<Value> {
     .unwrap()
     .clone()
 }
+
+/// The fan-in gate runs no tests, so its log ends in runner teardown. The
+/// cause names the failed need and never the teardown line.
+#[test]
+fn fan_in_gate_names_the_failed_need_not_teardown() {
+    let log = "2026-09-20T10:00:00.0Z pr-affected=success tests-py=failure smoke-rest=success\n\
+               2026-09-20T10:00:00.5Z Cleaning up orphan processes\n";
+    let out = failure_cause(&json!({"log": log, "step": "Both shards passed"}));
+    let cause = out
+        .pointer("/cause")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(cause.contains("tests-py=failure"), "{cause}");
+    assert!(!cause.contains("Cleaning up"), "{cause}");
+    let only_teardown = "2026-09-20T10:00:00.5Z Cleaning up orphan processes\n";
+    let quiet = failure_cause(&json!({"log": only_teardown}));
+    assert!(
+        quiet.pointer("/cause").is_some_and(Value::is_null),
+        "{quiet}"
+    );
+}

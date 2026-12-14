@@ -288,6 +288,7 @@ pub(crate) fn read_pr_gates(
             Vec::new(),
         );
     };
+    let slot_prefix = crate::authorized_merge::slot_prefix(cwd);
     let cwd = cwd.to_path_buf();
     let answers = gather_gate_answers(numbers, deadline, move |n, left| {
         // A panicked reader lands as Err, never unwinds the pool worker.
@@ -327,7 +328,7 @@ pub(crate) fn read_pr_gates(
     // holder on every row, and when the holder's own row is absent (the
     // listing filter or a spent gate slice dropped it), carry a synthetic
     // row so the queue names the PR every queued merge waits behind.
-    match crate::claim_store::list_repo_space("merge-slot:", false) {
+    match crate::claim_store::list_repo_space(&slot_prefix, false) {
         Ok(records) => {
             let slots: Vec<(u64, String)> = records
                 .iter()
@@ -335,7 +336,7 @@ pub(crate) fn read_pr_gates(
                     let pr = crate::authorized_merge::parse_slot_holder(&record.holder)?;
                     let base = record
                         .key
-                        .strip_prefix("merge-slot:")
+                        .strip_prefix(slot_prefix.as_str())
                         .unwrap_or(&record.key);
                     Some((pr, base.to_string()))
                 })

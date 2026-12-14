@@ -87,8 +87,6 @@ def build_pr_sessions_case(root_path, case, index):
         )
     elif kind == "corrupt":
         (case_dir / "ledger.json").write_bytes(CORRUPT_BYTES)
-    elif kind == "dict-no-entries":
-        (case_dir / "ledger.json").write_text("{}\n")
     # "missing": no ledger file is written.
     (case_dir / "payload.json").write_text(
         json.dumps(

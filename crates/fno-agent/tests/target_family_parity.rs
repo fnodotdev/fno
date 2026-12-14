@@ -10,6 +10,8 @@
 //! Keep the case table and the normalizer in lockstep with the driver when
 //! a case is added.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;

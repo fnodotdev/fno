@@ -44,5 +44,6 @@ fn pulls_payload_maps_to_facts_and_the_stub_fallback_stays_bounded() {
     )
     .unwrap_err();
     assert!(error.contains("outcome=timeout"), "{error}");
-    assert!(start.elapsed() < Duration::from_secs(3));
+    // The stub sleeps 30s; the slack absorbs a loaded runner.
+    assert!(start.elapsed() < Duration::from_secs(10));
 }

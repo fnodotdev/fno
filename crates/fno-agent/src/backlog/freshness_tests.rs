@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 use std::path::PathBuf;
 
@@ -148,4 +150,55 @@ fn a_plan_without_a_main_sha_reads_unmeasured_and_exits_zero() {
     // The body form records main_sha in the `## Gate records` fence.
     let fence = "---\nstatus: ready\n---\n\n## Gate records\n\n```yaml\ncode_index:\n  main_sha: abc1234\n  providers: []\n```\n";
     assert_eq!(frontmatter_main_sha(fence).as_deref(), Some("abc1234"));
+}
+
+#[test]
+fn main_matches_names_commits_since_filing_that_read_like_the_node() {
+    let repo_dir = tempfile::tempdir().unwrap();
+    init_repo(repo_dir.path());
+    commit(
+        repo_dir.path(),
+        "a",
+        "1",
+        "fix(spawn): lane walk skips a down local server",
+        "2026-09-01T00:00:00Z",
+    );
+    commit(
+        repo_dir.path(),
+        "b",
+        "2",
+        "fix(spawn): lane walk skips a down local server again",
+        "2026-11-02T00:00:00Z",
+    );
+    commit(
+        repo_dir.path(),
+        "c",
+        "3",
+        "chore(docs): reword the colour table intro",
+        "2026-11-03T00:00:00Z",
+    );
+    commit(
+        repo_dir.path(),
+        "d",
+        "4",
+        "feat(x): unrelated words here\n\nFixes x-aaaa0001",
+        "2026-11-04T00:00:00Z",
+    );
+    advance_main(repo_dir.path());
+    let row = json!({
+        "id": "x-aaaa0001",
+        "title": "Spawn lane walk should skip a down local server",
+        "details": "the walk stalls when the local server is down",
+        "created_at": "2026-10-01T00:00:00+00:00",
+    });
+    let found = main_matches(repo_dir.path(), &row, 3);
+    let subjects: Vec<&str> = found.iter().map(|m| m.subject.as_str()).collect();
+    assert_eq!(
+        subjects,
+        [
+            "feat(x): unrelated words here",
+            "fix(spawn): lane walk skips a down local server again"
+        ],
+        "an id mention ranks first, a pre-filing commit and an unrelated one drop"
+    );
 }

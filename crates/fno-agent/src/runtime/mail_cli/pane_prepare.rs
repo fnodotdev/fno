@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use super::send::{release_budget, reserve_send_budget};
 use crate::backlog::style_check;
 use crate::harness_capabilities::HarnessContract;
 use crate::identity::canonical_handle;
@@ -574,13 +575,23 @@ pub fn run(args: &[String]) -> i32 {
     let rendered = if already_wrapped {
         body
     } else {
+        // The id is minted once: the reservation and the envelope carry the
+        // same one, so a withdrawal by id finds the charge.
+        let msg_id = mint_msg_id();
+        // A wrapped payload skips this: the lane that wrapped it already
+        // reserved its own control words.
+        let recipient = to.clone().unwrap_or_else(|| format!("{session}:{pane}"));
+        let reservation = match reserve_send_budget(&sender, &recipient, &body, &msg_id) {
+            Ok(reservation) => reservation,
+            Err((refusal, code)) => return fail(code, &format!("pane send {refusal}")),
+        };
         // The collision-safe reply address rides the typed envelope too: a
         // pane drive is exactly the message a recipient most needs to answer.
         let mut payload = json!({
             "mode": "wrap",
             "body": body,
             "from": sender,
-            "id": mint_msg_id(),
+            "id": msg_id,
         });
         if let Some(harness) = &self_harness {
             payload["harness"] = json!(harness);
@@ -593,14 +604,12 @@ pub fn run(args: &[String]) -> i32 {
         }
         match render_at(&payload, &registry_path) {
             Ok(framed) => framed,
-            Err(err) => return fail(3, &format!("pane send refused: {err}")),
+            Err(err) => {
+                release_budget(&reservation);
+                return fail(3, &format!("pane send refused: {err}"));
+            }
         }
     };
-    // The control lane's budget reservation (the Python leaf's
-    // `_reserve_budget`, fed from the control-body reserve path) is the one
-    // piece of the Python command NOT ported: it is control-lane bookkeeping,
-    // not rendering, and it moves with the control drain port. A pane send
-    // through this leaf currently charges nothing.
     print!("{rendered}");
     let _ = std::io::stdout().flush();
     0

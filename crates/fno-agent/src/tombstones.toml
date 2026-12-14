@@ -58,7 +58,7 @@
 "runtime probe" = "`fno doctor` - the live environment-health check"
 "runtime reap-dead-workers" = "`fno agent reap` - the live dead-row GC, and the same sweep the daemon runs on its idle tick"
 "state list-fields" = "nothing - the field list had no reader; the schema is `cli/src/fno/schemas`"
-"state path" = "nothing - it resolved only `ledger`, and nothing called it. `fno.paths.ledger_json()` is the in-process resolver"
+"state path" = "nothing - it resolved only `ledger`, and nothing called it. The ledger file it named is gone"
 "state validate" = "nothing - `fno do state set` validates on write, which is where an invalid field is actually stopped"
 "stub-manifest check-pr" = "`fno do pr stub-manifest reconcile-validate` - the drift gate with callers"
 "stub-manifest validate" = "`fno do pr stub-manifest reconcile-validate` - it validates the manifest as part of the check that runs"

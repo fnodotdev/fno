@@ -102,7 +102,10 @@ pub(crate) struct PrStamp {
 /// The url is the read's authority, so the stamp names the PR the read
 /// actually answered, never a diverging `number` field.
 fn rest_path_and_number(url: &str) -> Option<(String, i64)> {
-    let normalized = normalize_url(url);
+    let normalized = super::pr_link::canonical_pr_url(
+        &normalize_url(url),
+        &super::pr_link::repo_alias_map(None),
+    );
     let rest = normalized.strip_prefix("https://github.com/")?;
     let mut segs = rest.split('/');
     let owner = segs.next()?;

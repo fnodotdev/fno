@@ -454,12 +454,23 @@ pub fn parse_args(rest: &[String]) -> Result<MailInjectArgs, (i32, String)> {
 /// The single JSON outcome line: the state the lane reached
 /// (`{"state", "where"?, "reason", "evidence"?}`). `delivered` stays for the
 /// Python readers that predate the states; it is true only where the old
-/// bool was (an accepted record or a body the harness queued), never for a
-/// body left in the composer. Pure so the contract is unit-tested.
+/// bool was (an accepted record), never for a body left in the composer or
+/// queued behind a running turn, which reads `queued-not-delivered`: reached,
+/// so no durable copy follows, yet not delivered. Pure so the contract is
+/// unit-tested.
 pub fn outcome_json(state: &DeliveryState) -> String {
     let mut v = state.to_json();
     v["reason"] = serde_json::json!(state.reason().unwrap_or(state.word()));
     v["delivered"] = serde_json::json!(legacy_outcome(Ok(state.clone())).is_ok());
+    if state.parked_where() == Some(Parked::HarnessQueue) {
+        if let Some(o) = v.as_object_mut() {
+            o.insert(
+                "reason".into(),
+                fno_mail::state::QUEUED_NOT_DELIVERED.into(),
+            );
+            o.insert("delivered".into(), false.into());
+        }
+    }
     v.to_string()
 }
 
@@ -638,6 +649,38 @@ fn one_line(text: &str) -> String {
     fno_mail::turn::non_submitting(text)
 }
 
+/// The keys that empty `harness`'s composer before a turn is typed, read off
+/// its capability row's `composer_clear_keys`. Empty when the row declares
+/// none: nothing is guessed, because a wrong key on an empty composer can
+/// exit or submit (Ctrl-C arms exit in claude).
+pub(crate) fn composer_clear_keys(harness: &str) -> String {
+    crate::harness_capabilities::HarnessContract::packaged()
+        .ok()
+        .and_then(|contract| {
+            contract
+                .capabilities(harness)
+                .ok()
+                .map(|c| c.composer_clear_keys.concat())
+        })
+        .unwrap_or_default()
+}
+
+/// [`composer_clear_keys`], withheld while the operator is typing or holds a
+/// draft in `session`'s composer: a lane reached without the quiet gate must
+/// never clear their text.
+pub(crate) fn composer_clear_keys_for(harness: &str, session: &str) -> String {
+    let keys = composer_clear_keys(harness);
+    if keys.is_empty() {
+        return keys;
+    }
+    let journal = AgentsHome::from_env().events_jsonl();
+    let witness = crate::operator_witness::typing_state(&journal, session, now_ms());
+    if witness.recent || witness.draft {
+        return String::new();
+    }
+    keys
+}
+
 /// The content-confirm marker for a typed inject: the typed text up to its first line break.
 pub(crate) fn typed_marker(text: &str) -> String {
     let typed = one_line(text);
@@ -668,16 +711,24 @@ pub(crate) fn steer_line(text: &str) -> String {
 /// key included -- as literal text in the recipient input box, unsent. So
 /// we type the turn exactly as a human would: the lines (LF breaks do not
 /// submit; the node's spike proved that per harness), then a wire-level
-/// CR. The CR is a distinct write, NOT `\r` appended to the text. Refuses
+/// CR. The CR is a distinct write, NOT `\r` appended to the text. A
+/// non-empty `clear_keys` is its own write ahead of the line, so residue a
+/// past delivery left in the composer never prefixes the turn. Refuses
 /// text carrying a detach sentinel before any write. Extracted so the raw
 /// sequence is unit-testable against a `Fake` transport (settle=ZERO).
 fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
     transport: &mut T,
     text: &str,
+    clear_keys: &str,
     settle: Duration,
 ) -> Result<(), DriveError> {
     if contains_detach_sentinel(text) {
         return Err(DriveError::UnsafeText);
+    }
+    if !clear_keys.is_empty() {
+        transport
+            .send_line(clear_keys)
+            .map_err(|e| DriveError::Io(e.to_string()))?;
     }
     let line = one_line(text);
     transport

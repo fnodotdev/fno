@@ -1,10 +1,16 @@
 use super::*;
 use regex::Regex;
 
-/// the + form the node shipped shows in the one line a user reads
+/// the + form the node shipped shows in the one line a user reads, and
+/// the line matches the parser: `normalize` takes one positional (the
+/// prompt) and refuses a second, so the name rides `--name`.
 #[test]
 fn the_spawn_usage_line_names_the_plus_form() {
     let line = command_usage("spawn").expect("spawn has a usage line");
+    assert!(
+        line.starts_with("spawn [prompt] [--name <name>]"),
+        "the one positional is the prompt; the name rides --name: {line}"
+    );
     assert!(
         line.contains("+flag=<value>"),
         "the usage line names the + form: {line}"

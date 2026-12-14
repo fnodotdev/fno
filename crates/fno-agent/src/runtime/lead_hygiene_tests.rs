@@ -36,6 +36,16 @@ fn check2_fires_on_lead() {
 }
 
 #[test]
+fn check2_exempts_team_and_stored_org_shapes() {
+    for shape in ["team", "org"] {
+        let result = check2_spawn_step_down_rule(&fixture(LEAD), Some(shape));
+        assert!(!result.applicable, "{shape}: {}", result.detail);
+        assert_eq!(result.status, "not-applicable", "{shape}");
+    }
+    assert!(check2_spawn_step_down_rule(&fixture(LEAD), Some("pass")).applicable);
+}
+
+#[test]
 fn team_mentioned_in_spawn_prompt_does_not_prove_teaming() {
     let entries = vec![
         entry(

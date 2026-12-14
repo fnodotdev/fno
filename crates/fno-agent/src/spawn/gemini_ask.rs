@@ -37,6 +37,7 @@
 //! - schema-drift guards: `session_id` (str|null), `response` (present +
 //!   str|null), `stats` (present) — any drift is a parse error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -107,7 +108,7 @@ fn gemini_sandbox_available() -> bool {
         if (sel == "docker" || sel == "podman") && gemini_on_path(&sel) {
             return std::process::Command::new(&sel)
                 .arg("info")
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
         }

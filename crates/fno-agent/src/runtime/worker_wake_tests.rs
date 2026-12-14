@@ -343,3 +343,11 @@ fn team_budget_terminal_parks_until_a_later_transcript_timestamp() {
         terminal + 1
     ));
 }
+
+#[test]
+fn lead_notice_counts_a_queued_durable_send_as_sent() {
+    let demoted = "{\"status\":\"queued (durable)\"}\nverify later: fno agent mail sent";
+    assert!(lead_notice_sent(14, demoted));
+    assert!(lead_notice_sent(14, "queued, not landed yet\nverify later"));
+    assert!(!lead_notice_sent(14, "send failed: no such session"));
+}

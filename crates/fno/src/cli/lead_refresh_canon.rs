@@ -90,6 +90,10 @@ pub fn run(args: &[OsString]) -> i32 {
 /// The door's own writes go to stderr only: the hook's stdout is the beat's
 /// output and the child inherits it, so the caller never forwards one.
 fn run_to(args: &[OsString], stderr: &mut impl Write) -> i32 {
+    if matches!(args, [a] if a == "--help" || a == "-h") {
+        println!("usage: fno agent lead refresh-canon\n\nRefresh the beat's canon doc. Takes no arguments.");
+        return 0;
+    }
     if !args.is_empty() {
         let _ = writeln!(stderr, "refresh-canon: takes no arguments");
         return 2;

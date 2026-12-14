@@ -17,6 +17,8 @@
 //!     --store /tmp/krl-copy --backend sqlite --method read --clients 12 --per 4
 //! ```
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

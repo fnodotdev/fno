@@ -1041,6 +1041,7 @@ fn red_trips_name_the_workflows_and_note_marks_a_measured_green() {
             "guards".into(),
             "main-binaries".into(),
         ]),
+        red_pr: Some(1234),
         ..Default::default()
     };
     let trips = escalation_trips(&trip, &t);
@@ -1055,7 +1056,7 @@ fn red_trips_name_the_workflows_and_note_marks_a_measured_green() {
     assert!(
         trips
             .first()
-            .is_some_and(|(_, p)| p.contains("threshold 3")),
+            .is_some_and(|(_, p)| p.contains("threshold 3") && p.contains("PR #1234 head")),
         "{trips:?}"
     );
     let clean = Counters {
@@ -1097,4 +1098,93 @@ fn the_once_note_outlives_a_scope_exit() {
     // A sid that fails validation stores nothing and reads default.
     assert_eq!(load_noted(&home, ""), Noted::default());
     assert_eq!(load_noted(&home, "../escape"), Noted::default());
+}
+
+#[test]
+fn a_refused_send_types_the_text_then_journals_one_delivery_row() {
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        calls.push(argv.to_vec());
+        if argv.get(2).is_some_and(|step| step == "mail") {
+            (1, String::new(), "refused".into())
+        } else {
+            (0, String::new(), String::new())
+        }
+    };
+    let mut journal = |sender: &str, sid: &str, text: &str| -> Option<String> {
+        rows.push((sender.into(), sid.into(), text.into()));
+        Some("fmail-0123456789ab".to_string())
+    };
+    let (landed, via) = wake_with_text_journaling(
+        "s-1",
+        false,
+        "body",
+        "fno/notice-router",
+        &mut runner,
+        &mut journal,
+    );
+    assert_eq!((landed, via), (true, "resume"));
+    assert_eq!(
+        rows,
+        vec![("fno/notice-router".into(), "s-1".into(), "body".into())]
+    );
+    let resume = calls.last().expect("the wake resume ran");
+    assert!(!resume.iter().any(|a| a == "--message-already-queued"));
+    assert!(resume.iter().any(|a| a == "body"));
+}
+
+#[test]
+fn a_send_that_printed_an_id_never_journals_a_second_row() {
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        if argv.get(2).is_some_and(|step| step == "mail") {
+            (
+                1,
+                "{\"msg_id\":\"fmail-0123456789ab\",\"status\":\"not-confirmed\"}".into(),
+                String::new(),
+            )
+        } else {
+            (0, String::new(), String::new())
+        }
+    };
+    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> {
+        panic!("the send already wrote the durable row")
+    };
+    let (landed, via) = wake_with_text_journaling(
+        "s-1",
+        false,
+        "body",
+        "fno/notice-router",
+        &mut runner,
+        &mut journal,
+    );
+    assert_eq!((landed, via), (true, "resume"));
+}
+
+#[test]
+fn a_refused_journal_write_never_undoes_a_landed_wake() {
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let mut runner: Runner = &mut |argv: &[String], _cwd: &str| {
+        calls.push(argv.to_vec());
+        (
+            if argv.get(2).is_some_and(|step| step == "mail") {
+                1
+            } else {
+                0
+            },
+            String::new(),
+            String::new(),
+        )
+    };
+    let mut journal = |_: &str, _: &str, _: &str| -> Option<String> { None };
+    let (landed, via) = wake_with_text_journaling(
+        "s-1",
+        false,
+        "body",
+        "fno/notice-router",
+        &mut runner,
+        &mut journal,
+    );
+    assert_eq!((landed, via), (true, "resume"));
+    assert_eq!(calls.len(), 2, "one send, one resume, no retry");
 }

@@ -95,6 +95,9 @@ const el = (tag, cls, text) => {
   return n;
 };
 const ago = (s) => s == null ? "unknown" : s < 90 ? s + "s" : s < 5400 ? Math.round(s / 60) + "m" : s < 172800 ? Math.round(s / 3600) + "h" : Math.round(s / 86400) + "d";
+// The label before the first dot: a router's DNS suffix tells the reader
+// nothing; the stored host stays whole and only the display trims.
+const shortHost = (h) => h == null ? h : h.split(".")[0];
 const dot = (state) => { const d = el("i", "dot"); d.style.background = "var(--" + state + ")"; return d; };
 const mdbox = (text, none) => {
   const d = el("div", text ? "dbox" : "dbox none");
@@ -153,7 +156,7 @@ function waiting(model) {
   const qs = (w.questions || []).filter((x) => !answered.has(x.id));
   const hosts = [...new Set(qs.map((q) => q.host))].sort((a, b) => (a != null) - (b != null) || String(a).localeCompare(String(b)));
   for (const host of hosts) {
-    box.append(el("h3", null, host == null ? "this machine" : host));
+    box.append(el("h3", null, host == null ? "this machine" : shortHost(host)));
     for (const q of qs.filter((x) => x.host === host)) {
       const r = el("div", "lk"), t = el("span", "lt");
       r.dataset.fno = "question_row";
@@ -315,12 +318,12 @@ function openQuestion(q) {
     const inner = parts.filter(Boolean).join(", ");
     facts.push("asked by " + name + " (" + inner + ")");
   }
-  if (o.host) facts.push("on " + o.host);
+  if (o.host) facts.push("on " + shortHost(o.host));
   if (via) facts.push("via " + via);
   if (q.node) facts.push("node " + [q.node, q.node_title, q.node_stage ? "(" + q.node_stage + ")" : ""].filter(Boolean).join(" "));
   if (q.class) facts.push("class " + q.class);
   document.getElementById("dstate").textContent = (q.class || q.kind) + (q.rung && q.rung.level ? " · " + q.rung.level + " rung" : "");
-  document.getElementById("dhost").textContent = q.host == null ? "this machine" : "on " + q.host;
+  document.getElementById("dhost").textContent = q.host == null ? "this machine" : "on " + shortHost(q.host);
   document.getElementById("dtitle").textContent = (q.number ? q.number + " " : "") + (q.title || "unnumbered question");
   document.getElementById("dnode").textContent = facts.join(" · ");
   const none = "not recorded";
@@ -374,7 +377,7 @@ function openQuestion(q) {
     else row("Node origin session", no.command || (what + (no.reason ? " · " + no.reason : "")), null, no.command);
   }
   const asker = o.name || o.handle;
-  if (asker) row("Attach" + (q.host == null ? "" : " on " + q.host), "fno agent session attach " + asker);
+  if (asker) row("Attach" + (q.host == null ? "" : " on " + shortHost(q.host)), "fno agent session attach " + asker);
   if (q.node) row("Trace", "trace · " + q.node, (nav ? nav.dataset.base : "./") + "trace?node=" + encodeURIComponent(q.node));
   const open_sec = el("div", "sec");
   open_sec.append(el("h3", null, "Open"), links);

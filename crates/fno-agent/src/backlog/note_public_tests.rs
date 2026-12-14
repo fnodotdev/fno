@@ -21,6 +21,16 @@ fn a_command_word_before_the_id_is_refused_with_the_right_form() {
 }
 
 #[test]
+fn a_long_or_short_flag_body_is_a_mistyped_flag_and_plain_dashes_are_not() {
+    for flag in ["--file", "--file=x", "-f", "-f path"] {
+        assert!(looks_like_flag(flag), "{flag}");
+    }
+    for text in ["-1 on that", "- item", "fixed -f handling", "-fx"] {
+        assert!(!looks_like_flag(text), "{text}");
+    }
+}
+
+#[test]
 fn the_author_is_named_and_never_mailed() {
     let rows = vec![
         json!({"name": "me", "status": "busy", "harness_session_id": "sess-1"}),

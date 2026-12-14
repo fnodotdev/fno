@@ -59,7 +59,7 @@ config:
 | `.fno/target-state.md` | Iteration tracking | target |
 | `.fno/STATE.md` | Wave/task progress | /execute waves |
 | `.fno/SUMMARY.md` | Task completion notes | archer |
-| `.fno/ledger.json` | Feature metrics | target |
+| the event store's run rows (`run_recorded`) | Feature metrics | target |
 
 ## Cost Tracking
 
@@ -70,11 +70,11 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/metrics/cost-tracker.sh"
 cost=$(estimate_cost "opus" "$input_tokens" "$output_tokens")
 ```
 
-- Add `cost_estimate_usd` to each ledger.json entry
+- Add `cost_estimate_usd` to each run row
 - Display running cost in stop hook system message
 
 ## Log Metrics
 
-Append feature-level metrics to `.fno/ledger.json`: feature name, plan path, start/end time, token count, cost_estimate_usd, fork count, PR number, status, iterations.
+Append feature-level metrics to the event store's run rows (`run_recorded`): feature name, plan path, start/end time, token count, cost_estimate_usd, fork count, PR number, status, iterations.
 
 Per-session cost calculation is native (`fno agent internal session context-run --session-cost`, forwarded by `fno agent cost`), driven by the finalize writer ([pre-promise.md](pre-promise.md)).

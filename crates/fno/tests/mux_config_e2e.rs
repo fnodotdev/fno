@@ -10,6 +10,8 @@
 //! under the scratch HOME is what the pre-fix binary printed (it resolved
 //! `$HOME/.fno/mux` unconditionally), which is the leak this test pins shut.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::os::unix::net::UnixListener;

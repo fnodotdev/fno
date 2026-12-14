@@ -78,6 +78,7 @@ const OP_FIELDS: &[(&str, FieldKind)] = &[
     ("audience", FieldKind::Scalar),
     ("why", FieldKind::Scalar),
     ("done_means", FieldKind::Scalar),
+    ("probe", FieldKind::Scalar),
     ("job", FieldKind::Scalar),
 ];
 

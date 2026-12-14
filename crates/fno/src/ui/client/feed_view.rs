@@ -34,7 +34,7 @@ pub(crate) mod picker;
 pub(crate) mod reader;
 pub(crate) mod search;
 pub(crate) mod table;
-pub(crate) use table::display_kind;
+pub(crate) use table::{display_kind, short_kind};
 
 pub(crate) use table::Slot;
 
@@ -612,7 +612,15 @@ pub(crate) fn feed_panel_rows(
                     let h = item.harness.as_deref().unwrap_or("-");
                     push_col(&mut row, &fit_cell(h, harness_w), harness_w, false, false);
                 }
-                let kind = fit_cell(display_kind(&item.kind), kind_w);
+                let full_kind = display_kind(&item.kind);
+                let kind = fit_cell(
+                    if kind_w < kind_full {
+                        short_kind(full_kind)
+                    } else {
+                        full_kind
+                    },
+                    kind_w,
+                );
                 push_col(&mut row, &kind, kind_w, bold_kind(item), bold_kind(item));
                 let node = item
                     .node
@@ -1001,6 +1009,7 @@ impl View {
         self.feed_drag = Some(SidelineDrag {
             start_width: self.feed_width,
             last_at: Instant::now(),
+            moved: false,
         });
         true
     }
@@ -2095,7 +2104,7 @@ pub(crate) async fn feed_keys(
             }
             // No split cells here: the folded Shift+arrow is inert, the
             // same swallow the raw sequence got before it was folded.
-            ModalKey::ShiftArrow(_) => {}
+            ModalKey::ShiftArrow(_) | ModalKey::BackTab => {}
             ModalKey::PageUp => {
                 let page = feed_body_rows(view.term.0 as usize).max(1);
                 f.sel = f.sel.saturating_sub(page);

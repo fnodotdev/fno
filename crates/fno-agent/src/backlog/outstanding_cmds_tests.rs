@@ -117,10 +117,10 @@ fn reindex_folds_journal_rows_into_the_index_once() {
         ),
     )
     .unwrap();
-    let (added, already, total) = reindex_fold(&index, &[journal.clone()]).unwrap();
+    let (added, already, total) = reindex_fold(&index, &[journal.clone()], &mut |_| true).unwrap();
     assert_eq!((added, already, total), (2, 0, 2));
     // Idempotent: a second fold reports already-indexed, adds nothing.
-    let (added, already, total) = reindex_fold(&index, &[journal]).unwrap();
+    let (added, already, total) = reindex_fold(&index, &[journal], &mut |_| true).unwrap();
     assert_eq!((added, already, total), (0, 2, 2));
     // The fold commits through the store, so the committed view is the
     // reader: the raw journal bytes may never land.
@@ -136,7 +136,7 @@ fn an_unreadable_machine_index_refuses_the_fold() {
     let journal = root.join("project").join("events.jsonl");
     std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
     std::fs::write(&journal, ask_row("q-r9", "y?")).unwrap();
-    let err = reindex_fold(&index, &[journal]).unwrap_err();
+    let err = reindex_fold(&index, &[journal], &mut |_| true).unwrap_err();
     assert!(!err.is_empty(), "the index read failure names itself");
 }
 

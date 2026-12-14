@@ -53,3 +53,17 @@ enabled = true           # already the code default; shown for awareness
 #                                             #   no GitHub review object. Fits a solo/claude-only harness.
 # posture = "self_review"                     # the merge floor as one rung of the nine-rung ladder; see
 #                                             #   config.global.example.toml [review] for the vocabulary
+
+# A local inference server (LM Studio, Ollama, vLLM, llama.cpp, MLX).
+# `fno config setup run --only local-inference --base-url http://127.0.0.1:1234`
+# probes the server and writes this record; `fno config doctor --local` checks it.
+# [model_routing.providers.lmstudio]
+# anthropic = { base_url = "http://127.0.0.1:1234" }   # only when the server speaks /v1/messages
+# openai = { base_url = "http://127.0.0.1:1234/v1", wire_api = "chat" }
+# limits = { lanes = 2 }                               # workers fno runs on this server at once
+#
+# [model_routing.providers.lmstudio.models."qwen3-4b"]
+# context = 32768                                      # the window the server loaded
+#
+# [model_routing.providers.lmstudio.harness.claude]
+# permission_mode = "bypassPermissions"                # a local model's tool calls are not asked about

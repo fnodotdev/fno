@@ -18,6 +18,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::bounded_cmd::OutputBounded;
 use crate::paths::{dirs_home, worktree_repo_root};
 
 /// A catalog read above this bound reports unknown rather than a wrong
@@ -153,6 +154,46 @@ fn resolve_source(cwd: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+const SOURCE_REPO_URL: &str = "https://github.com/fnodotdev/fno";
+
+/// A package install ships binaries only, so a clean machine has no footnote
+/// tree. Install-time only (the read-only status callers never touch the
+/// network): shallow-clone the release tag matching this build, else the
+/// default branch, into `install/opencode-src`, replaced wholesale each run so
+/// it never goes stale.
+fn fetch_source() -> std::io::Result<PathBuf> {
+    let dest = crate::plugin_install::state_root()
+        .join("install")
+        .join("opencode-src");
+    let url = std::env::var("FNO_SOURCE_REPO_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| SOURCE_REPO_URL.to_string());
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let mut last = String::new();
+    for branch in [Some(tag.as_str()), None] {
+        std::fs::remove_dir_all(&dest).ok();
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut cmd = Command::new("git");
+        cmd.args(["clone", "--depth", "1", "--quiet"]);
+        if let Some(b) = branch {
+            cmd.args(["--branch", b]);
+        }
+        cmd.arg(&url).arg(&dest);
+        match cmd.output_bounded(crate::bounded_cmd::NET_SECS) {
+            Ok(out) if out.status.success() && is_footnote_tree(&dest) => return Ok(dest),
+            Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "fetching {url} into {} failed: {last}",
+        dest.display()
+    )))
+}
+
 fn plugin_version(root: &Path) -> String {
     std::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
         .ok()
@@ -256,7 +297,10 @@ impl OpencodeContract {
 }
 
 pub(crate) fn classify_contract(bin: &str) -> (OpencodeContract, Option<String>) {
-    match Command::new(bin).arg("--version").output() {
+    match Command::new(bin)
+        .arg("--version")
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
+    {
         Ok(out) if out.status.success() => {
             let reported = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let contract = if crate::opencode_serve::version_at_least(
@@ -580,7 +624,10 @@ fn write_manifest(conf: &Path, manifest: &Manifest) -> Result<(), String> {
 }
 
 pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
-    let root = resolve_source(cwd)?;
+    let root = match resolve_source(cwd) {
+        Ok(root) => root,
+        Err(missing) => fetch_source().map_err(|fetch| format!("{missing}; {fetch}"))?,
+    };
     let version = plugin_version(&root);
     let bin = opencode_bin();
     let (contract, opencode_version) = classify_contract(&bin);
@@ -793,7 +840,10 @@ struct LoadedCatalog {
 }
 
 fn run_bounded(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new(cmd).args(args).output().ok()?;
+    let out = Command::new(cmd)
+        .args(args)
+        .output_bounded(crate::bounded_cmd::NET_SECS)
+        .ok()?;
     if !out.status.success() || out.stdout.len() > MAX_CATALOG_BYTES {
         return None;
     }

@@ -255,12 +255,12 @@ fn a_second_apply_from_another_project_rewrites_that_projects_vault() {
         "--ignored",
     ])
     .env("FNO_HOME", &home)
+    .env("FNO_STATE_DIR", &home)
     .env("HOME", root.path())
     .env("FNO_AGENT_HOME", root.path().join("agent-home"))
     .env("FNO_CONFIG", proj_a.join(".fno/config.toml"))
     .env("FNO_SPACES_DIR", root.path().join("spaces"))
     .env("FNO_EVENTS_PATH", root.path().join("events.jsonl"))
-    .env_remove("FNO_STATE_DIR")
     .current_dir(&proj_a);
     let out = crate::bounded_cmd::output_with_timeout_result(cmd, 600).unwrap();
     assert!(

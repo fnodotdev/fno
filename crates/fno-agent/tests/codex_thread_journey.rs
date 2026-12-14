@@ -4,6 +4,8 @@
 //! kills a private mux server. A default run skips the live journey and must
 //! not be used as evidence for a capability claim.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::paths::AgentsHome;
 use serde_json::Value;
 use std::path::{Path, PathBuf};

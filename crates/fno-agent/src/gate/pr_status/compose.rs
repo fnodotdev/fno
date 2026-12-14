@@ -35,6 +35,11 @@ pub(crate) struct ComposeInputs {
     /// never read). The note names the wait command; the merge walk
     /// warns by name under require_checks.
     pub ci_unmeasured: Value,
+    /// The head's newest Actions run (id plus started clock) as JSON, from
+    /// the runs listing or the rollup's run links; null when the read
+    /// carried no run identity. A settled cache row records it, and its
+    /// serve re-checks it so a same-head re-fire cannot replay the green.
+    pub runs_fingerprint: Value,
 }
 
 /// One status read: the exit code, the stdout JSON payload, the stderr lines
@@ -213,6 +218,13 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     // not a merge order. Absent on stale cached rows, which read as today.
     let park = serde_json::from_value::<super::de::StatusParkTail>(inputs.pr_json.clone())
         .unwrap_or_default();
+    // The PR title rides the same read (the pulls body already carries
+    // it); the sheet names the PR beyond its number. Typed through the
+    // park tail, so no new raw .get lands in the file, and absent on rows
+    // whose read printed none, so stale payloads keep their shape.
+    if let Some(title) = park.title {
+        payload.insert("title".into(), json!(title));
+    }
     payload.insert("draft".into(), json!(park.draft.is_some_and(|v| v)));
     payload.insert(
         "mergeable".into(),
@@ -251,6 +263,12 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     // measured heads stay byte-identical.
     if !inputs.ci_unmeasured.is_null() {
         payload.insert("ci_unmeasured".into(), inputs.ci_unmeasured.clone());
+    }
+    // The run identity the cache row records, so its settled serve can
+    // detect a same-head re-fire. Absent on a read with no run identity;
+    // goldens stay byte-identical.
+    if !inputs.runs_fingerprint.is_null() {
+        payload.insert("runs_fingerprint".into(), inputs.runs_fingerprint.clone());
     }
     payload.insert("optional_reviews".into(), reviews_list);
     payload.insert(

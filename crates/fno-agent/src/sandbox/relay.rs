@@ -29,6 +29,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::engine::{DevcontainerImage, Engine, Provider};
+use super::keyproxy::{AuthHeader, KeyProxy};
 use super::transcript::Store;
 use super::wire::{GuestFrame, HostFrame, CHUNK};
 use super::{CONTAINER_SETTINGS, CONTAINER_SOCK, CONTAINER_WORK, PROXY_ADDR};
@@ -303,7 +304,7 @@ fn lifecycle(a: &Args) -> Res<i32> {
         Some(f) => Some(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?),
         None => None,
     };
-    let env = guest_env(a);
+    let (env, keyproxy) = guest_env(a);
 
     let mut guest = engine
         .exec_piped(&a.id, &["fno-agent", "hook", "sandbox-guest"])
@@ -317,7 +318,7 @@ fn lifecycle(a: &Args) -> Res<i32> {
         &transcript_path,
         engine,
     );
-    let (tx, flushed) = start_relay(&mut guest, a, transcript, bound)?;
+    let (tx, flushed) = start_relay(&mut guest, a, transcript, bound, keyproxy)?;
     tx.send(HostFrame::Hello {
         env,
         settings,
@@ -480,12 +481,13 @@ fn bind_target(a: &Args) -> Res<Option<Target>> {
 
 /// The env the guest hands the harness: the lane's set and unset keys with
 /// their values from this process, the proxy, and the pinned socket.
-fn guest_env(a: &Args) -> Vec<(String, Option<String>)> {
+fn guest_env(a: &Args) -> (Vec<(String, Option<String>)>, Option<Arc<KeyProxy>>) {
     let mut env: Vec<(String, Option<String>)> = a
         .set
         .iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| (k.clone(), Some(v))))
         .collect();
+    let keyproxy = swap_api_key(a, &mut env);
     env.extend(a.unset.iter().map(|k| (k.clone(), None)));
     let proxy = format!("http://{PROXY_ADDR}");
     for k in [
@@ -500,7 +502,53 @@ fn guest_env(a: &Args) -> Vec<(String, Option<String>)> {
     env.push(("NO_PROXY".into(), Some(String::new())));
     env.push(("FNO_SUPERVISOR_SOCKET".into(), Some(CONTAINER_SOCK.into())));
     env.push(("FNO_AGENT_SANDBOXED".into(), Some(a.id.clone())));
-    env
+    (env, keyproxy)
+}
+
+/// The host name the guest's base URL uses for the key proxy. The relay
+/// answers a connect to it from its own loopback listener, so the guest never
+/// dials a host address.
+const KEYPROXY_HOST: &str = "fno-keyproxy.invalid";
+
+/// Keep a plain Anthropic API key out of the guest. A worker whose lane sets
+/// `ANTHROPIC_API_KEY` (and no custom endpoint, auth token or login) gets a
+/// per-worker token and a base URL at the key proxy instead; the key stays in
+/// this process. A subscription login or a routed provider is left as it was.
+fn swap_api_key(a: &Args, env: &mut Vec<(String, Option<String>)>) -> Option<Arc<KeyProxy>> {
+    let has = |name: &str| env.iter().any(|(k, v)| k == name && v.is_some());
+    if !has("ANTHROPIC_API_KEY")
+        || has("ANTHROPIC_BASE_URL")
+        || has("ANTHROPIC_AUTH_TOKEN")
+        || has("CLAUDE_CODE_OAUTH_TOKEN")
+    {
+        return None;
+    }
+    let key = env
+        .iter()
+        .find(|(k, _)| k == "ANTHROPIC_API_KEY")
+        .and_then(|(_, v)| v.clone())?;
+    let proxy = match KeyProxy::start(super::keyproxy::tls_connector()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "sandbox {}: key proxy: {}; the worker gets no ANTHROPIC_API_KEY",
+                a.id, e.0
+            );
+            env.retain(|(k, _)| k != "ANTHROPIC_API_KEY");
+            return None;
+        }
+    };
+    let Ok(token) = proxy.issue("api.anthropic.com", AuthHeader::XApiKey, key) else {
+        env.retain(|(k, _)| k != "ANTHROPIC_API_KEY");
+        return None;
+    };
+    env.retain(|(k, _)| k != "ANTHROPIC_API_KEY");
+    env.push(("ANTHROPIC_API_KEY".into(), Some(token)));
+    env.push((
+        "ANTHROPIC_BASE_URL".into(),
+        Some(format!("http://{KEYPROXY_HOST}")),
+    ));
+    Some(Arc::new(proxy))
 }
 
 fn banner(a: &Args, engine: &str, image: &str, intake: &super::repo::Intake) {
@@ -822,6 +870,7 @@ fn start_relay(
     a: &Args,
     mut store: Store,
     bound: Arc<super::ops::Bound>,
+    keyproxy: Option<Arc<KeyProxy>>,
 ) -> Res<(Sender<HostFrame>, mpsc::Receiver<()>)> {
     let mut stdin = guest.stdin.take().ok_or("the guest has no stdin")?;
     let mut stdout = guest.stdout.take().ok_or("the guest has no stdout")?;
@@ -852,6 +901,7 @@ fn start_relay(
         sock: crate::client::client_sock(&home()),
         transcript: store.path().display().to_string(),
         bound,
+        keyproxy,
         seen: Mutex::default(),
     });
     std::thread::spawn(move || loop {
@@ -890,6 +940,9 @@ struct Ctx {
     sock: PathBuf,
     transcript: String,
     bound: Arc<super::ops::Bound>,
+    /// The loopback key proxy this worker's base URL reaches, when its key
+    /// was swapped for a token.
+    keyproxy: Option<Arc<KeyProxy>>,
     /// Op sequence numbers already taken: a replayed write never runs twice.
     seen: Mutex<HashSet<u64>>,
 }
@@ -998,7 +1051,11 @@ impl Ctx {
     }
 
     fn connect(&self, stream: u32, host: &str, port: u16) {
-        let conn = match super::egress::dial(host, port, &self.owned) {
+        let dialed = match &self.keyproxy {
+            Some(p) if host == KEYPROXY_HOST && port == 80 => p.dial(),
+            _ => super::egress::dial(host, port, &self.owned),
+        };
+        let conn = match dialed {
             Ok(c) => c,
             Err(reason) => {
                 self.tx

@@ -2,6 +2,8 @@
 //! text the retired Python verify_cmd printed, pinned against the built
 //! worker binary so the strings cannot drift silently.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::PathBuf;
 use std::process::Command;
 

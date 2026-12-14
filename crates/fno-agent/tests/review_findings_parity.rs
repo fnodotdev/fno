@@ -23,6 +23,8 @@
 //! cut it to nothing and the table pins only the sentence's `err_prefix`;
 //! the prefix rules whenever the table declares one, exact `.err` otherwise.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::golden_dir;

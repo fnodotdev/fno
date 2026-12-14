@@ -116,6 +116,18 @@ pub(super) async fn handle_stdin(
     if passthrough.is_empty() {
         return Ok(StdinFlow::Continue);
     }
+    // A terminal in the kitty keyboard mode (a pane enabled it, and the mux
+    // forwards the mode) sends Esc as `ESC [ 27 u`, which no overlay fold
+    // reads. Press it as the bare Esc and release it at once: no quiet window
+    // to wait out. With no overlay open the pane gets the raw sequence.
+    if is_csi_u_esc(&passthrough) {
+        if let Some(flow) = overlay_keys::route(view, scanner, &[0x1b], sock_w).await {
+            if let StdinFlow::Detach = flow? {
+                return Ok(StdinFlow::Detach);
+            }
+            return overlay_keys::flush_lone_esc(view, scanner, sock_w).await;
+        }
+    }
     // The overlay chain lives in overlay_keys::route: the one precedence
     // list, plus the quiet-window flush entry (`flush_lone_esc`). `None`
     // here means no overlay owns the keyboard.
@@ -130,6 +142,13 @@ pub(super) async fn handle_stdin(
         }
     }
     Ok(StdinFlow::Continue)
+}
+
+/// Whether a whole read is one Esc press in the kitty keyboard encoding: a
+/// press or repeat of key 27 with no modifier. A release (`:3`) is no press.
+fn is_csi_u_esc(bytes: &[u8]) -> bool {
+    crate::keys::decode_csi_u(bytes)
+        .is_some_and(|k| k.code == 27 && k.mods == 1 && matches!(k.event, 1 | 2))
 }
 
 /// One of three control-flow outcomes of dispatching a prefix event: fall

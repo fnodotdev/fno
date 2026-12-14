@@ -417,6 +417,10 @@ enum Role {
     /// re-wrapped for attribution. Hidden command; the harness invokes it,
     /// never a typist. The command and its tail pass through byte-verbatim.
     MailSeedProvenance(Vec<OsString>),
+    /// `fno agent mail backfill`: the transcript import, executed by the
+    /// fno-agent mail door. The command and its tail pass through
+    /// byte-verbatim.
+    MailBackfill(Vec<OsString>),
     /// `fno agent mail drain-self`: the drain-self leaf. The command and its
     /// tail pass through byte-verbatim.
     MailDrainSelf(Vec<OsString>),
@@ -1419,6 +1423,11 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
                 .chain(tail.to_vec())
                 .collect(),
         )),
+        "backfill" => Some(Role::MailBackfill(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
         "team" => Some(Role::MailTeam(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
@@ -2068,6 +2077,12 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
     }
+    // A leaf whose door prints no usage answers `--help` from the menu note,
+    // ahead of the worktree door that would claim the `workspace` leaves.
+    if let Some(text) = fno::agents_menu::note_only_help_argv(&args) {
+        print!("{text}");
+        fno::cli_usage::exit(0);
+    }
     // The worktree family's door claims before any forwarding: the Python
     // mounts die with the family port, so these argv shapes must answer
     // natively or not at all.
@@ -2507,6 +2522,9 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
             &["mail"],
             &rest,
         )),
+        Role::MailBackfill(rest) => {
+            fno::cli_usage::exit(fno_agent_exec("fno agent mail backfill", &["mail"], &rest))
+        }
         Role::MailTeam(rest) => {
             fno::cli_usage::exit(fno_agent_exec("fno agent mail team", &["mail"], &rest))
         }

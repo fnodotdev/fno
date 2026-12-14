@@ -96,7 +96,7 @@ fi
 
 **Why symlink:**
 - Shared `target-state.md` for pipeline continuity across worktrees
-- Shared `ledger.json` for complete feature history
+- Shared run rows in the event store for complete feature history
 - Shared `STATE.md` for wave progress tracking
 
 ### 4. Verify Clean Baseline

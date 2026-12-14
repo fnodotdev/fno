@@ -187,3 +187,23 @@ fn a_claude_rebuild_stops_at_the_compact_boundary() {
     assert_eq!(payload["state"], "working", "{payload}");
     assert_eq!(payload["observed_model"]["model"], "claude-opus-5-5");
 }
+
+#[test]
+fn ambient_stores_include_the_evals_sandbox_when_it_exists() {
+    let state = tmp("sandbox-roots");
+    let sandbox = state.join("evals").join("claude-config").join("projects");
+    // SAFETY: single-key env write, restored below; the crate's other
+    // env-scoped tests hold the same contract.
+    let previous = std::env::var_os("FNO_STATE_DIR");
+    unsafe { std::env::set_var("FNO_STATE_DIR", &state) };
+    let absent = Stores::ambient().claude_roots();
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let present = Stores::ambient().claude_roots();
+    match previous {
+        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
+        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
+    }
+    assert!(!absent.contains(&sandbox));
+    assert!(present.contains(&sandbox));
+    std::fs::remove_dir_all(&state).ok();
+}

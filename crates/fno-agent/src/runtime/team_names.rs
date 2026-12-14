@@ -177,14 +177,19 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphabetic() || *c == b'\'' || *c == b'-')
 }
 
-/// Display the person's name without a lineage suffix.
+/// Display the person's name without a lineage suffix, as it was typed.
 pub fn display(name: &str, _generation: u32) -> String {
+    name.to_string()
+}
+
+/// A machine-drawn pool name (stored lowercase) with its first letter
+/// capitalized. A name the user typed never passes through here.
+pub fn capitalize_drawn(name: &str) -> String {
     let mut chars = name.chars();
-    let first = chars
+    chars
         .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
-    format!("{first}{}", chars.as_str())
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// A hand-off names a person, never a dispatch slug or a numbered label.

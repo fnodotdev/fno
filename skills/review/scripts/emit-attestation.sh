@@ -718,9 +718,17 @@ data="$(jq -cn --arg reviewer "$reviewer" --arg head_sha "$head_sha" --arg verdi
 # second copy of either rule.
 if [[ -n "$findings_file" ]] && jq -e '((.dispositions // []) | length) > 0' \
     <<<"$findings_json" >/dev/null 2>&1; then
-  FNO_REVIEW_ROUND="$review_round" \
-  "${FNO:-fno}" do review post-dispositions --findings-file "$findings_file" \
-    --head "$head_sha" --reviewer "$reviewer" >/dev/null 2>&1 || true
+  # The subcommand resolves the repo and PR from its cwd, so a --repo-root
+  # emit for a paired PR runs it from that checkout; the findings path is
+  # made absolute first because the cd changes what a relative one means.
+  post_findings="$findings_file"
+  [[ "$post_findings" == /* ]] || post_findings="$PWD/$post_findings"
+  (
+    [[ -z "$repo_root_target" ]] || cd "$repo_root_target" || exit 0
+    FNO_REVIEW_ROUND="$review_round" \
+    "${FNO:-fno}" do review post-dispositions --findings-file "$post_findings" \
+      --head "$head_sha" --reviewer "$reviewer" >/dev/null 2>&1
+  ) || true
 fi
 
 # The review has landed a verdict for this head, so the hold that said one was

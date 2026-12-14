@@ -22,6 +22,7 @@
 //! stop, the worktree probes, the clock - is injected, so the policy is
 //! unit-testable in isolation.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::graph_store::WorkState;
 use crate::pid::{Pid, SignalResult};
 pub use crate::proc_table::parse_etime;
@@ -83,6 +84,10 @@ pub struct GcRow {
     /// A live newer peer drives the same PR, so this row's open-PR keep does
     /// not apply.
     pub peer_drives_pr: bool,
+    /// [`paused_reason`] for the node the row works, or a lead's stop of the
+    /// session: the work is not done but nothing is left the row can do, so
+    /// the open-PR keep lifts and the done-node window applies.
+    pub paused: Option<String>,
     /// The row is an eval worker whose attempt the evals history reads
     /// terminal (`graded` or `unavailable`): finished work by definition.
     pub eval_finished: bool,
@@ -110,6 +115,44 @@ pub const PLANNING_IDLE_RETIRE_SECS: i64 = 1200;
 /// Node statuses that are NOT active work. A parked or never-started node is
 /// not evidence that a session is alive.
 pub const INACTIVE_NODE_STATUSES: [&str; 2] = ["deferred", "idea"];
+
+/// Why a node that is not done still gives its session no work it can do:
+/// the node is deferred or superseded, its newest live ruling parks it, or the
+/// newest live ruling on its project pauses the project (D3862). The one
+/// rule the reaper and every wake arm read, so a row a ruling stood down is
+/// neither kept for its PR nor woken to drive it. `None`: the work is live.
+pub fn paused_reason(
+    node: &str,
+    status: &str,
+    project: Option<&str>,
+    rulings: &[serde_json::Value],
+) -> Option<String> {
+    // An `idea` node stays live: a planner works one before it moves on.
+    if matches!(status, "deferred" | "superseded") {
+        return Some(format!("node {node} {status}"));
+    }
+    if let Some((id, _)) = crate::codex_watch::quiet::parked_by_newest_ruling_text(rulings, node) {
+        return Some(format!("node {node} parked by {id}"));
+    }
+    let project = project.filter(|p| !p.is_empty())?;
+    project_pause_ruling(rulings, project).map(|id| format!("project {project} paused by {id}"))
+}
+
+/// The newest live ruling whose subject is `project`, taken when it pauses:
+/// its text opens with "park" or "pause", or says the work "is paused". A
+/// newer ruling on the project (a restart) lifts it by being newest.
+fn project_pause_ruling<'a>(rulings: &'a [serde_json::Value], project: &str) -> Option<&'a str> {
+    fn field<'v>(r: &'v serde_json::Value, k: &str) -> &'v str {
+        r.get(k).and_then(serde_json::Value::as_str).unwrap_or("")
+    }
+    let newest = rulings
+        .iter()
+        .filter(|r| field(r, "subject") == project)
+        .max_by_key(|r| (field(r, "ts"), field(r, "decision_id")))?;
+    let text = field(newest, "decision").trim().to_lowercase();
+    (text.starts_with("park") || text.starts_with("pause") || text.contains(" is paused"))
+        .then(|| field(newest, "decision_id"))
+}
 
 /// The 2026-10-21 origin ruling (d-e3defbb7): an fno-started row retires
 /// after one idle hour.
@@ -197,7 +240,7 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
         return (GcAction::Keep, Some(KeepReason::LiveClaim { detail }));
     }
     if let Some((node, pr)) = &row.open_pr {
-        if !row.peer_drives_pr {
+        if !row.peer_drives_pr && row.paused.is_none() {
             let (node, pr) = (node.clone(), *pr);
             return (GcAction::Keep, Some(KeepReason::OpenPr { node, pr }));
         }
@@ -230,7 +273,7 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
 /// A row whose every node is done waits at most 30 minutes (law d-b01ffede).
 pub fn idle_window(row: &GcRow, grace_secs: i64) -> i64 {
     let window = origin_idle_window(row, grace_secs);
-    if matches!(row.work, WorkState::AllDone { .. }) {
+    if matches!(row.work, WorkState::AllDone { .. }) || row.paused.is_some() {
         window.min(DONE_NODE_IDLE_RETIRE_SECS)
     } else {
         window
@@ -689,7 +732,7 @@ fn count_mcp_children_of_spares(table: &[ProcRow]) -> usize {
 fn read_proc_table() -> Vec<ProcRow> {
     let output = match std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,etime=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o.stdout,
         _ => return Vec::new(),
@@ -727,7 +770,7 @@ fn parse_proc_line(line: &str) -> Option<ProcRow> {
 fn still_the_same(row: &ProcRow) -> bool {
     let output = match std::process::Command::new("ps")
         .args(["-p", &row.pid.to_string(), "-o", "ppid=,args="])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => o.stdout,
         _ => return false,
@@ -844,6 +887,9 @@ fn state_reap_event_payload(summary: &gc_sweep::StateFilesReapSummary) -> serde_
             "expired_claims": state_reap_family_tuple(&summary.expired_claims),
             "plan_locks": state_reap_family_tuple(&summary.plan_locks),
             "agent_locks": state_reap_family_tuple(&summary.agent_locks),
+            "announce_cursor_locks": state_reap_family_tuple(&summary.announce_cursor_locks),
+            "rules_seen_locks": state_reap_family_tuple(&summary.rules_seen_locks),
+            "eval_projects": state_reap_family_tuple(&summary.eval_projects),
             "pr_status_cache": state_reap_family_tuple(&summary.pr_status_cache),
             "claim_tmp": state_reap_family_tuple(&summary.claim_tmp),
         },
@@ -919,6 +965,17 @@ pub fn mux_prune_args(dry_run: bool, include_used_shells: bool) -> Vec<&'static 
     args
 }
 
+/// The argv for the screenshot-residue pass: `--shot-pins` removes the
+/// `fno-shot-pin-*` workspaces a shot left and stops orphaned fno-app
+/// attaches. The store predicate still keeps a pin workspace with a live member.
+pub fn mux_shot_pin_args(dry_run: bool) -> Vec<&'static str> {
+    let mut args = vec!["mux", "workspace", "prune", "--shot-pins", "--json"];
+    if dry_run {
+        args.push("--dry-run");
+    }
+    args
+}
+
 /// (moved from the manual command) Shell out to the existing prune command
 /// - one sweep body, reused, not reimplemented. Fail-closed: a spawn
 /// failure, a non-zero exit, or an unparsable receipt is `Unread`, never a
@@ -943,7 +1000,24 @@ pub fn mux_tab_sweep(
     dry_run: bool,
     include_used_shells: bool,
 ) -> crate::reap_render::MuxSweep {
-    let args = mux_prune_args(dry_run, include_used_shells);
+    run_mux_prune(root, cwd, mux_prune_args(dry_run, include_used_shells))
+}
+
+/// The retire arm's screenshot-residue pass. Same single-flight latch and
+/// fail-closed receipt as [`mux_tab_sweep`], keyed on its own argv.
+pub fn mux_shot_pin_sweep(
+    root: Option<&Path>,
+    cwd: &Path,
+    dry_run: bool,
+) -> crate::reap_render::MuxSweep {
+    run_mux_prune(root, cwd, mux_shot_pin_args(dry_run))
+}
+
+fn run_mux_prune(
+    root: Option<&Path>,
+    cwd: &Path,
+    args: Vec<&'static str>,
+) -> crate::reap_render::MuxSweep {
     // The spawn failure detail (exit code + first stderr line) travels out
     // of the latch closure here: run_or_join hands back only the stdout.
     let failure: std::sync::Arc<std::sync::Mutex<Option<(Option<i32>, String)>>> =
@@ -957,7 +1031,7 @@ pub fn mux_tab_sweep(
         move |_spent| {
             let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
             cmd.args(&args);
-            match cmd.output() {
+            match cmd.output_bounded(LOCAL_SECS) {
                 Ok(out) if out.status.code() == Some(0) => Some(out.stdout),
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1094,6 +1168,9 @@ pub fn maybe_retirement_sweep(
         // team frees the territory this tick, so the registry pass reads a
         // world that already answers for it.
         let teams = team_sweep(&home, &grace_cwd);
+        // A zombie row's claims release first, so this tick's registry sweep
+        // can reap the row they were holding.
+        crate::session_zombie::sweep(&home, &emitter, &grace_cwd);
         let summary = gc_sweep(&home, &emitter, grace_secs, retain_days);
         // Locked Decision 5: the nudge ladder rides the daemon's retire arm
         // only, after the sweep that classified the open-PR rows. A manual
@@ -1598,6 +1675,10 @@ mod tests {
             mux_prune_args(false, false),
             vec!["mux", "workspace", "prune", "--tabs-only", "--json"]
         );
+        assert_eq!(
+            mux_shot_pin_args(false),
+            vec!["mux", "workspace", "prune", "--shot-pins", "--json"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2057,6 +2138,7 @@ mod tests {
             live_claim: None,
             open_pr: None,
             peer_drives_pr: false,
+            paused: None,
             eval_finished: false,
             exited_age_s: None,
         }
@@ -2143,6 +2225,63 @@ mod tests {
             gc_decide(&unclocked, GRACE),
             (GcAction::Keep, Some(KeepReason::NoClock))
         );
+    }
+
+    /// The 2026-12-09 heritage shape: a lead-stopped worker on a deferred
+    /// node of a paused project, still holding an open PR. Paused work lifts
+    /// the open-PR keep and takes the done-node window; a restart ruling on
+    /// the project lifts the pause.
+    #[test]
+    fn paused_work_lifts_the_open_pr_keep_and_takes_the_done_window() {
+        let ruling = |id: &str, ts: &str, text: &str| serde_json::json!({"subject": "etl", "decision_id": id, "ts": ts, "decision": text});
+        let pause = ruling(
+            "D3862",
+            "2026-12-09T22:24:25Z",
+            "ReadyRule (etl) work is paused: no dispatch, no resume, no PR nudges",
+        );
+        assert_eq!(
+            paused_reason("n-held", "in_progress", Some("etl"), &[pause.clone()]).as_deref(),
+            Some("project etl paused by D3862")
+        );
+        assert_eq!(
+            paused_reason("n-held", "deferred", None, &[]).as_deref(),
+            Some("node n-held deferred")
+        );
+        let restart = ruling("D9999", "2026-12-12T00:00:00Z", "etl work restarts");
+        assert_eq!(
+            paused_reason("n-held", "in_progress", Some("etl"), &[pause, restart]),
+            None
+        );
+        assert_eq!(
+            paused_reason("n-held", "in_progress", Some("fno"), &[]),
+            None
+        );
+
+        let paused = GcRow {
+            origin: None,
+            work: WorkState::Open {
+                node: "n-held".into(),
+                status: "deferred".into(),
+            },
+            open_pr: Some(("n-held".into(), 1071)),
+            paused: Some("node n-held deferred".into()),
+            transcript_age_s: Some(DONE_NODE_IDLE_RETIRE_SECS + 1),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&paused, GRACE), (GcAction::Retire, None));
+        let fresh = GcRow {
+            transcript_age_s: Some(DONE_NODE_IDLE_RETIRE_SECS),
+            ..paused.clone()
+        };
+        assert_eq!(gc_decide(&fresh, GRACE).0, GcAction::Keep);
+        let live = GcRow {
+            paused: None,
+            ..paused
+        };
+        assert!(matches!(
+            gc_decide(&live, GRACE).1,
+            Some(KeepReason::OpenPr { .. })
+        ));
     }
 
     #[test]

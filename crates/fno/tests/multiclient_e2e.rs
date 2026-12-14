@@ -3,6 +3,8 @@
 //! clients with distinct viewports against the real headless server binary)
 //! plus plain subprocess runs of the real binary for the mux commands.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -64,6 +66,22 @@ fn fno_cmd(scratch: &Scratch, args: &[&str]) -> std::process::Output {
         .env("FNO_AGENT_HOME", &scratch.0.join("iso-agents"))
         .output()
         .unwrap()
+}
+
+/// Run a one-shot `mux tab close` until the server's registry read answers.
+/// An unforced close fails closed with "agent registry unavailable" while the
+/// store is still opening, and a loaded CI box stretches that window. The
+/// refusal is the only outcome retried: any other failure returns at once.
+fn close_once_registry_ready(run: impl Fn() -> std::process::Output) -> std::process::Output {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let out = run();
+        let refused = String::from_utf8_lossy(&out.stderr).contains("agent registry unavailable");
+        if out.status.success() || !refused || std::time::Instant::now() >= deadline {
+            return out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 // -- AC1: two clients, same tab, different sizes ----------------------------
@@ -1168,10 +1186,12 @@ fn tab_close_over_a_one_shot_connection_converges_the_other_clients_catalog() {
 
     // The prune's transport: a one-shot control connection with no attached
     // viewer closes the MIDDLE tab, so every later ordinal renumbers.
-    let out = fno_cmd(
-        &scratch,
-        &["mux", "tab", "close", "--squad", "id:1", "--tab", "2"],
-    );
+    let out = close_once_registry_ready(|| {
+        fno_cmd(
+            &scratch,
+            &["mux", "tab", "close", "--squad", "id:1", "--tab", "2"],
+        )
+    });
     assert!(
         out.status.success(),
         "one-shot close failed: {}",
@@ -1208,10 +1228,12 @@ fn squad_removal_over_a_one_shot_connection_converges_the_other_client() {
     a.wait_layout(10, "two squads", |l| l.squads.len() == 2);
 
     // Squad removal: closing a workspace's LAST tab removes the squad.
-    let out = fno_cmd(
-        &scratch,
-        &["mux", "tab", "close", "--squad", "id:2", "--tab", "1"],
-    );
+    let out = close_once_registry_ready(|| {
+        fno_cmd(
+            &scratch,
+            &["mux", "tab", "close", "--squad", "id:2", "--tab", "1"],
+        )
+    });
     assert!(
         out.status.success(),
         "one-shot last-tab close failed: {}",
@@ -1248,11 +1270,13 @@ fn tab_close_renumbers_the_strip_on_the_client_that_did_not_issue_it() {
     );
     b.wait_screen(15, |s| strip(s).contains(" 3 ]"));
 
-    let out = scratch
-        .command()
-        .args(["mux", "tab", "close", "--squad", "id:1", "--tab", "2"])
-        .output()
-        .unwrap();
+    let out = close_once_registry_ready(|| {
+        scratch
+            .command()
+            .args(["mux", "tab", "close", "--squad", "id:1", "--tab", "2"])
+            .output()
+            .unwrap()
+    });
     assert!(
         out.status.success(),
         "one-shot close failed: {}",

@@ -89,6 +89,39 @@ def test_toolbag_omitting_a_skill_fails(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _phase_fixture(tmp_path, body_pad=0, with_ship_anchor=False):
+    skill_md = _CLEAN_SKILL_FRONTMATTER + textwrap.dedent(
+        """\
+        ## Phase loads
+
+        | Phase | Enter when | Read now |
+        |---|---|---|
+        | ship and wait | the PR opens | `references/ship-and-promise.md` |
+        """
+    ) + "x" * body_pad + "\n"
+    target = _make_skill(tmp_path, "target", skill_md)
+    refs = target / "references"
+    refs.mkdir(exist_ok=True)
+    (refs / "toolbag.md").write_text("")
+    (refs / "ship-and-promise.md").write_text("--expect-head HEAD\n" if with_ship_anchor else "nothing\n")
+    (refs / "phase-anchors.tsv").write_text("ship\tmust\t--expect-head HEAD\n")
+
+
+def test_phase_anchor_and_body_ceiling(tmp_path):
+    """A phase literal missing from the phase's references fails and names the
+    phase, the literal and the files searched; a body over the ceiling fails."""
+    _phase_fixture(tmp_path)
+    result = _run(["bash", str(LINT), "--root", str(tmp_path)])
+    assert result.returncode == 1
+    assert "phase 'ship'" in result.stderr
+    assert "--expect-head HEAD" in result.stderr
+    assert "references/ship-and-promise.md" in result.stderr
+    _phase_fixture(tmp_path, body_pad=19000, with_ship_anchor=True)
+    result = _run(["bash", str(LINT), "--root", str(tmp_path)])
+    assert result.returncode == 1
+    assert "over the 18000 ceiling" in result.stderr
+
+
 def test_real_repo_state_passes_lint():
     """After Phases 4/5/6, the real fno repo state must pass. If this
     test fails, a contributor regressed the marketplace-readiness invariant."""

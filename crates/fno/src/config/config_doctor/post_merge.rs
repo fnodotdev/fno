@@ -8,6 +8,7 @@
 //! file is defaults; an unparseable one or a bad post_merge value is
 //! `error` with the cause, never a false verdict.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -75,7 +76,7 @@ pub fn repo_root() -> PathBuf {
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if out.status.success() && !line.is_empty() {

@@ -35,7 +35,10 @@ use super::{
     ArmBind, ArmPlan, PaneArm, PaneContext, PaneFacts, PaneRefusal, EXIT_CMD_NOT_FOUND,
     EXIT_REFUSAL,
 };
-use crate::claude_ask::{blank_slate_tokens, claude_plugin_root, py_repr};
+use crate::claude_ask::{
+    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, merge_authority_tokens, py_repr,
+    BLANK_SLATE_ENV,
+};
 use crate::spawn_route::Target;
 
 /// The one claude pane arm. Stateless: every per-spawn fact rides the
@@ -171,6 +174,8 @@ pub(crate) fn claude_core_argv(
         &ctx.passthrough,
         claude_plugin_root().as_deref(),
     ));
+    argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
+    argv.extend(merge_authority_tokens(&ctx.passthrough));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
@@ -181,9 +186,6 @@ pub(crate) fn claude_core_argv(
     }
     Ok(argv)
 }
-
-/// Auto memory reads the user's files, so a worker runs without it.
-const BLANK_SLATE_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
 /// The monitor gates (`resolve_monitor` port): the value gate on any explicit
 /// value, then the completeness gate a happy monitor pays. The
@@ -315,7 +317,10 @@ fn drop_rules_only_settings(argv: Vec<String>) -> Vec<String> {
             // The writer always emits `env`, so an empty one is no route.
             doc.as_object().map(|obj| {
                 obj.iter().all(|(key, value)| match key.as_str() {
-                    "permissions" | "theme" | "autoMemoryEnabled" => true,
+                    "permissions"
+                    | "theme"
+                    | "autoMemoryEnabled"
+                    | "skipDangerousModePermissionPrompt" => true,
                     "env" => value.as_object().is_some_and(|env| env.is_empty()),
                     _ => false,
                 })

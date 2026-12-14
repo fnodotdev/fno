@@ -743,17 +743,47 @@ fn skip_report(skipped: &BTreeMap<String, u64>) -> Option<String> {
     Some(format!("skipped {total} machine turn(s): {detail}"))
 }
 
+fn status_view_json(payload: &QueuePayload) -> String {
+    python_json(&StatusView {
+        depth: payload.depth,
+        oldest_age_s: payload.oldest_age_s,
+        oldest_excerpt: payload.oldest_excerpt.as_deref(),
+        oldest_turn_id: payload.oldest_turn_id.as_deref(),
+        skipped: &payload.skipped,
+        cursor_error: payload.cursor_error.as_deref(),
+    })
+}
+
+/// `fno inbox operator status --json`, read in process. `pin` answers an
+/// `FNO_OPERATOR_*` key before the environment does.
+pub(crate) fn status_json(
+    pin: &impl Fn(&str) -> Option<String>,
+    cwd: &Path,
+) -> Result<String, ResolveError> {
+    let get = |key: &str| pin(key).or_else(|| std::env::var(key).ok());
+    let home = crate::paths::AgentsHome::from_env();
+    let resolved = resolve_operator_session(&get, &home, cwd)?;
+    let session = resolved.session;
+    // The id lands in a path join; a crafted id must not escape the capture dir.
+    if session.contains('/') || session.contains('\\') || session.contains("..") {
+        return Err(ResolveError::Other(format!(
+            "the session id must be a bare id: {session}"
+        )));
+    }
+    let now_epoch = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+    let outcome = read_queue(
+        &session,
+        &resolved.transcript,
+        &resolved.capture_dir,
+        now_epoch,
+    )
+    .map_err(ResolveError::Other)?;
+    Ok(status_view_json(&outcome.payload))
+}
+
 fn render_status(payload: &QueuePayload, json_out: bool) {
     if json_out {
-        let view = StatusView {
-            depth: payload.depth,
-            oldest_age_s: payload.oldest_age_s,
-            oldest_excerpt: payload.oldest_excerpt.as_deref(),
-            oldest_turn_id: payload.oldest_turn_id.as_deref(),
-            skipped: &payload.skipped,
-            cursor_error: payload.cursor_error.as_deref(),
-        };
-        println!("{}", python_json(&view));
+        println!("{}", status_view_json(payload));
         return;
     }
     if let Some(report) = skip_report(&payload.skipped) {
@@ -1312,6 +1342,28 @@ pub fn ack_turn(
         ));
     };
     check_ref(&kind, &ref_part, &RefStores::machine()).map_err(|e| e.to_string())?;
+    // The turn-id gate: refuse an id in neither the open set (the scan cursor)
+    // nor the ledger, so a typo cannot dispose nothing and read as done. A
+    // malformed ledger must not block the gate; the open set is the source.
+    let open = open_turn_ids(capture_dir, session);
+    let acked = read_acked_turn_ids(&ledger_path(capture_dir, session)).unwrap_or_default();
+    if !open.iter().any(|id| id == turn_id) && !acked.contains(turn_id) {
+        if open.is_empty() {
+            return Err(format!(
+                "turn id {turn_id:?} is not an open turn: this session has no open turns. Run `fno inbox operator list` to scan the queue, then ack an id it lists"
+            ));
+        }
+        let mut ranked: Vec<(usize, &String)> = open
+            .iter()
+            .map(|id| (levenshtein(turn_id, id), id))
+            .collect();
+        ranked.sort_by_key(|(d, _)| *d);
+        let nearest: Vec<&str> = ranked.iter().take(5).map(|(_, id)| id.as_str()).collect();
+        return Err(format!(
+            "turn id {turn_id:?} is not an open turn. Nearest open turn ids: {}",
+            nearest.join(", ")
+        ));
+    }
     let row = json!({
         "turn_id": turn_id,
         "ts": chrono::Utc::now().to_rfc3339(),
@@ -1350,6 +1402,59 @@ pub fn ack_turn(
         );
     }
     Ok(row)
+}
+
+/// The scan cursor's turn list: the only field the ack gate's open-id read
+/// uses, so the cursor's other fields (transcript, offset, head) are ignored.
+#[derive(serde::Deserialize)]
+struct TurnIdCursor {
+    #[serde(default)]
+    turns: Vec<TurnIdRow>,
+}
+
+/// One scan-cursor turn, reduced to the id the open-id read collects.
+#[derive(serde::Deserialize)]
+struct TurnIdRow {
+    turn_id: String,
+}
+
+/// The open (undispositioned) turn ids held in the scan cursor. A missing or
+/// unparseable scan file yields an empty set: the gate then refuses any id the
+/// ledger has not already acked, which is the honest reading of a session that
+/// never ran `list`. No transcript rotation check: the ids in the cursor are
+/// real turn ids whether or not the transcript has since rotated.
+fn open_turn_ids(capture_dir: &Path, session: &str) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(scan_path(capture_dir, session)) else {
+        return Vec::new();
+    };
+    let Ok(cursor) = serde_json::from_str::<TurnIdCursor>(&raw) else {
+        return Vec::new();
+    };
+    cursor.turns.iter().map(|t| t.turn_id.clone()).collect()
+}
+
+/// Levenshtein edit distance, the metric the ack refusal ranks open turn ids
+/// by when a typo'd id must be matched to the one the reader meant. Kept local
+/// rather than pulled from the `strsim` crate already in the dep graph: a
+/// direct dep adds a Cargo.lock edge whose regen needs a local `cargo build`.
+// Every index is a DP column in 0..=b.len(), the width both rows are built with.
+#[allow(clippy::indexing_slicing)]
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr: Vec<usize> = vec![0; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            curr[j + 1] = if ca == *cb {
+                prev[j]
+            } else {
+                1 + prev[j].min(curr[j]).min(prev[j + 1])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
 }
 
 /// Best-effort: the scan cursor's stored text for the acked turn, cut to the

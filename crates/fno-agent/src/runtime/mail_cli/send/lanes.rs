@@ -202,6 +202,9 @@ pub(crate) struct NameLaneArgs<'a> {
     pub(crate) recipient: Option<&'a str>,
     pub(crate) provider: Option<&'a str>,
     pub(crate) reply_to: Option<&'a str>,
+    /// A msg id the caller minted (a bus delivery keeps the bus id); `None`
+    /// mints a fresh one.
+    pub(crate) msg_id: Option<&'a str>,
     pub(crate) token: Option<&'a str>,
     pub(crate) force: bool,
     pub(crate) origin: Option<&'a str>,
@@ -320,7 +323,10 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
     };
 
     // Mint the msg-id ONCE, before wrapping.
-    let msg_id = generate_msg_id();
+    let msg_id = args
+        .msg_id
+        .map(str::to_string)
+        .unwrap_or_else(generate_msg_id);
     let sender = stamp_from(args.from_name);
     let reservation = reserve_send_budget(&sender, &recipient, args.message, &msg_id);
     if let Err((msg, code)) = &reservation {
@@ -1404,6 +1410,7 @@ pub(super) fn run_name_lane_force(
         recipient: None,
         provider: args.harness.as_deref(),
         reply_to: args.reply_to.as_deref(),
+        msg_id: args.bus_id.as_deref(),
         token: if reach.hit.is_none() {
             Some(token)
         } else {
@@ -1591,6 +1598,7 @@ pub(super) fn run_dispatch_then_name_lane(
                 recipient: None,
                 provider: args.harness.as_deref(),
                 reply_to: args.reply_to.as_deref(),
+                msg_id: args.bus_id.as_deref(),
                 token: if live.is_none() { Some(token) } else { None },
                 force: false,
                 origin,

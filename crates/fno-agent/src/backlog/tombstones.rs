@@ -32,10 +32,15 @@ fn refusal_text(args: &[String]) -> String {
             };
             format!("Error: `fno {removed}` was removed. {lead}{replacement}.")
         }
-        None => format!(
-            "Error: No such command '{}'. Run `fno backlog --help`.",
-            args.first().map(String::as_str).unwrap_or("")
-        ),
+        None => {
+            let word = args.first().map(String::as_str).unwrap_or("");
+            let hint = if word == "search" {
+                " Did you mean `fno backlog find <text>`?"
+            } else {
+                ""
+            };
+            format!("Error: No such command '{word}'. Run `fno backlog --help`.{hint}")
+        }
     }
 }
 

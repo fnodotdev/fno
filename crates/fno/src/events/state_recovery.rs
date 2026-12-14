@@ -1,4 +1,5 @@
 //! Parked-store recovery. Sources are evidence and never modified or removed.
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use rusqlite::{types::Value, Connection, OpenFlags, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -880,7 +881,7 @@ fn approved_sidecars(
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let result = std::process::Command::new(exe)
         .args(["inbox", "decisions", id, "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !result.status.success() {
         return Err("operator approval read failed".into());

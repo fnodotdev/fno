@@ -85,8 +85,8 @@ offered_line()    { printf '{"ts":"%s","type":"think_offered","source":"backlog"
 offered_no_line() { printf '{"ts":"%s","type":"think_offered","source":"backlog","data":{"node_id":"%s"}}\n' "$1" "$2"; }
 other_line()      { printf '{"ts":"%s","type":"think_spawned","source":"backlog","data":{"node_id":"%s"}}\n' "$1" "$2"; }
 
-# Stub `fno` so the resolve/in-progress guard's `fno backlog get <id>` is
-# deterministic:
+# Stub the leg's fno-agent so the resolve/in-progress guard's `backlog get <id>`
+# is deterministic:
 #   - id in $FNO_STUB_HANG        -> sleep past the hook's bound (with_timeout
 #                                    returns 124; a transient stall, NOT a
 #                                    phantom, so the offer must still surface)
@@ -98,13 +98,16 @@ other_line()      { printf '{"ts":"%s","type":"think_spawned","source":"backlog"
 #                                    not-underway and surfaces -> fail safe,
 #                                    which keeps the pre-existing scenarios below
 #                                    unchanged)
-# Prepended to PATH in run_hook so it shadows any real installed fno.
+# run_hook names it FNO_AGENT_BIN: hook-front.sh runs the front through it, and
+# the leg starts it for its backlog reads. Every other call goes to the real
+# binary in FNO_STUB_REAL.
 mkdir -p "$WORK/bin"
-cat > "$WORK/bin/fno" <<'STUB'
+cat > "$WORK/bin/fno-agent" <<'STUB'
 #!/usr/bin/env bash
-# A sentinel so AC2-FR can assert the no-offer fast path makes ZERO fno calls.
+[[ "${1:-}" == "backlog" ]] || exec "$FNO_STUB_REAL" "$@"
+# A sentinel so AC2-FR can assert the no-offer fast path makes ZERO backlog reads.
 [[ -n "${FNO_STUB_CALLLOG:-}" ]] && printf '%s\n' "$*" >> "$FNO_STUB_CALLLOG"
-if [[ "${1:-}" == "backlog" && "${2:-}" == "get" ]]; then
+if [[ "${2:-}" == "get" ]]; then
   for h in ${FNO_STUB_HANG:-}; do [[ "${3:-}" == "$h" ]] && { sleep 5; exit 0; }; done
   for p in ${FNO_STUB_PHANTOM:-}; do [[ "${3:-}" == "$p" ]] && exit 1; done
   # GRAPH_UNREADABLE_EXIT (crates/fno-agent/src/backlog/get_cli.rs): a wedged graph, NOT an
@@ -127,22 +130,23 @@ if [[ "${1:-}" == "backlog" && "${2:-}" == "get" ]]; then
 fi
 # Second-candidate sources: ready.json (a JSON list) / next.json (a node or null).
 # Absent -> empty list / null (no candidate).
-if [[ "${1:-}" == "backlog" && "${2:-}" == "ready" ]]; then
+if [[ "${2:-}" == "ready" ]]; then
   if [[ -n "${FNO_STUBDIR:-}" && -f "$FNO_STUBDIR/ready.json" ]]; then cat "$FNO_STUBDIR/ready.json"; else echo '[]'; fi
   exit 0
 fi
-if [[ "${1:-}" == "backlog" && "${2:-}" == "next" ]]; then
+if [[ "${2:-}" == "next" ]]; then
   if [[ -n "${FNO_STUBDIR:-}" && -f "$FNO_STUBDIR/next.json" ]]; then cat "$FNO_STUBDIR/next.json"; else echo 'null'; fi
   exit 0
 fi
 exit 0
 STUB
-chmod +x "$WORK/bin/fno"
+chmod +x "$WORK/bin/fno-agent"
 
 # FNO_STUB_PHANTOM / FNO_STUB_INPROGRESS / FNO_STUB_NONDICT are read from the
 # outer env per-test (all default empty -> every id resolves as a fresh,
 # offerable node, so the pre-existing scenarios below are unaffected).
-run_hook() { ( cd "$WORK" && PATH="$WORK/bin:$PATH" \
+run_hook() { ( cd "$WORK" && FNO_STUB_REAL="$FNO_AGENT_BIN" \
+    FNO_AGENT_BIN="$WORK/bin/fno-agent" \
     FNO_STUB_PHANTOM="${FNO_STUB_PHANTOM:-}" \
     FNO_STUB_INPROGRESS="${FNO_STUB_INPROGRESS:-}" \
     FNO_STUB_NONDICT="${FNO_STUB_NONDICT:-}" \
@@ -430,15 +434,15 @@ ctx="$(printf '%s' "$out" | extract_ctx)"
 [[ "$ctx" == *"nothing was spawned"* ]] || fail "AC2-ERR: v1 fallback truncated"
 pass "AC2-ERR: enrichment failure degrades to full v1 reminder"
 
-# ── AC2-FR: no fno call on the no-offer fast path ──
+# ── AC2-FR: no backlog read on the no-offer fast path ──
 # Cursor is at EOF (all offers consumed); a prompt with nothing new must make
-# ZERO fno calls -- the enrichment/candidate cost lives only on the offer path.
+# ZERO backlog reads -- the enrichment/candidate cost lives only on the offer path.
 CALLLOG="$WORK/calllog-fastpath"
 rm -f "$CALLLOG"
 out="$(FNO_STUBDIR="$STUBDIR" FNO_STUB_CALLLOG="$CALLLOG" run_hook)" || fail "AC2-FR: hook nonzero"
 [[ -z "$out" ]] || fail "AC2-FR: unexpected output on no-offer fast path: $out"
-[[ ! -s "$CALLLOG" ]] || fail "AC2-FR: fno was called on the no-offer fast path: $(cat "$CALLLOG")"
-pass "AC2-FR: no-offer fast path makes zero fno calls"
+[[ ! -s "$CALLLOG" ]] || fail "AC2-FR: a backlog read ran on the no-offer fast path: $(cat "$CALLLOG")"
+pass "AC2-FR: no-offer fast path makes zero backlog reads"
 
 # ── Burst: several offers in one gap -> newest offered, older named ──
 # The hook shipped assuming "0-1 offers per gap is the norm"; events.jsonl

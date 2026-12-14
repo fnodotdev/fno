@@ -56,7 +56,12 @@ const JWT_TTL_S: i64 = 540;
 const JWT_BACKDATE_S: i64 = 60;
 /// The mint POST is one small call; hanging a poll tick on it is worse than
 /// falling back to the user token for one tick.
-const MINT_TIMEOUT_SECS: &str = "15";
+const MINT_TIMEOUT_SECS: u64 = 15;
+/// One read resolves the App token through up to three sequential calls
+/// (installations list, mint, repo list), each its own 15s curl bound, so a
+/// cold cache on a wedged network held a plain `gh` read for 45s and more
+/// at 0% CPU before gh ran. This is the whole resolve's wall-clock bound.
+const RESOLVE_BUDGET_SECS: u64 = 10;
 /// The installations list and the repo lists change rarely; an hour of
 /// staleness costs a user-token fallback, never a wrong answer.
 const INSTALLS_TTL_S: i64 = 3600;
@@ -301,6 +306,7 @@ fn api_get(command: &[String]) -> bool {
 /// The production resolver: the pinned installation when config pins one,
 /// else the repo owner's installation from the app's installations list.
 fn resolve_installation_auth(cfg: &AppConfig, owner: &str) -> Option<InstallAuth> {
+    let _budget = ResolveBudget::start(RESOLVE_BUDGET_SECS);
     let id = match &cfg.installation_pin {
         Some(id) => id.clone(),
         None => installation_id_for_owner(cfg, owner)?,
@@ -517,7 +523,11 @@ fn app_config() -> Option<AppConfig> {
 fn installation_id_for_owner(cfg: &AppConfig, owner: &str) -> Option<String> {
     let path = installs_cache_path();
     let now = crate::gh_budget::now_ms();
-    let refs = installations_from(&path, now, |now_ms| fetch_installations(cfg, now_ms).ok());
+    let refs = installations_from(&path, now, |now_ms| {
+        fetch_installations(cfg, now_ms)
+            .map_err(|e| notice_fallback_once(&e))
+            .ok()
+    });
     installation_for_owner(&refs, owner)
 }
 
@@ -934,9 +944,22 @@ fn b64url(bytes: &[u8]) -> String {
 /// GET/POST with the bearer in curl's stdin config, so no secret is
 /// visible in `ps` output or in the environment.
 fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), String> {
+    let step = format!(
+        "{method} {}",
+        url.split_once("://")
+            .map_or(url, |(_, rest)| rest)
+            .split('?')
+            .next()
+            .unwrap_or(url)
+    );
+    let Some(max_time) = ResolveBudget::max_time() else {
+        return Err(format!(
+            "{step} skipped: the {RESOLVE_BUDGET_SECS}s app token resolve budget was spent"
+        ));
+    };
     let auth = format!("Authorization: Bearer {bearer}");
     let config = format!(
-        "silent\nshow-error\nmax-time = {MINT_TIMEOUT_SECS}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n",
+        "silent\nshow-error\nmax-time = {max_time}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n",
         auth.replace('"', "\\\"")
     );
     let mut child = Command::new("curl")
@@ -955,6 +978,7 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
         .ok_or("curl stdin unavailable")?
         .write_all(config.as_bytes())
         .map_err(|e| format!("curl config write failed: {e}"))?;
+    // unbounded wait is safe: the stdin config carries max-time
     let out = child
         .wait_with_output()
         .map_err(|e| format!("curl wait failed: {e}"))?;
@@ -963,7 +987,54 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
         Some((body, code)) => (body.to_string(), code.trim().parse::<u16>().unwrap_or(0)),
         None => (text.clone(), 0),
     };
+    if code == 0 {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "{step} got no answer (bound {max_time}s; curl: {})",
+            why.lines().next().unwrap_or("curl gave no reason").trim()
+        ));
+    }
     Ok((code, body))
+}
+
+thread_local! {
+    static RESOLVE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The wall-clock bound over one App token resolve. Each curl call takes the
+/// smaller of its own bound and what is left, and a call that starts after
+/// the deadline never spawns. Dropping the guard clears the deadline.
+struct ResolveBudget;
+
+impl ResolveBudget {
+    fn start(secs: u64) -> Self {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        RESOLVE_DEADLINE.with(|d| d.set(Some(deadline)));
+        ResolveBudget
+    }
+
+    /// The curl `max-time` for the next call, or None once the budget is spent.
+    fn max_time() -> Option<u64> {
+        let Some(deadline) = RESOLVE_DEADLINE.with(std::cell::Cell::get) else {
+            return Some(MINT_TIMEOUT_SECS);
+        };
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        Some(
+            left.as_secs_f64()
+                .ceil()
+                .clamp(1.0, MINT_TIMEOUT_SECS as f64) as u64,
+        )
+    }
+}
+
+impl Drop for ResolveBudget {
+    fn drop(&mut self) {
+        RESOLVE_DEADLINE.with(|d| d.set(None));
+    }
 }
 
 /// Does a failed gh read name the not-found shape an installation token

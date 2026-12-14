@@ -24,6 +24,7 @@
 //! NAME when the hook carries `FNO_AGENT_SELF` - the name is the durable key
 //! a resumed worker corrects on, because the spawn-time id is not.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use crate::harness::{AsHarness, Harness};
 use crate::paths::AgentsHome;
@@ -853,10 +854,10 @@ pub(crate) fn handle_session_report(
                 "source": source,
             }),
         );
-        // The only transition that asks anything: on a branch fork the
-        // operator decides inherit-vs-clean exactly once per edge.
+        // The only transition the operator hears about: a branch fork,
+        // once per edge.
         if classification == "branch" {
-            record_branch_question(&home, &name, &harness, &predecessor, &successor);
+            notify_branch_fork(&name, &harness, &predecessor, &successor);
         }
     }
 
@@ -982,14 +983,14 @@ fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
     let fno = crate::loopcheck::loopcheck_fno_bin();
     let panes_out = std::process::Command::new(&fno)
         .args(["mux", "pane", "ls", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !panes_out.status.success() {
         return None;
     }
     let keepers_out = std::process::Command::new(&fno)
         .args(["mux", "pane", "keeper", "list", "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !keepers_out.status.success() {
         return None;
@@ -1601,6 +1602,7 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
     if params.get("origin_only").and_then(Value::as_bool) == Some(true) && record.is_none() {
         return 0;
     }
+    let params_view = params.clone();
     let req = session_report_request(params);
     // FIFO: spooled frames go first, so a replayed startup report can never
     // regress the row behind the newer report this invocation carries. The
@@ -1627,10 +1629,49 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
             return 1;
         }
     };
-    if !sent {
+    if !sent && !is_foreign_frame(&params_view, record.is_some(), home) {
         spool_request(home, &req);
     }
     0
+}
+
+/// A SessionStart frame from a session nobody pointed at fno: it names an
+/// id, carries no launch record and no `--agent-self`, and holds no join
+/// marker. The daemon would drop it on replay, so a down daemon must not
+/// leave its payload (session id, transcript path) on disk.
+fn is_foreign_frame(params: &Value, has_record: bool, home: &AgentsHome) -> bool {
+    /// The three fields the verdict reads. A frame that does not parse stays
+    /// spooled: dropping is the claim, so it needs proof.
+    #[derive(serde::Deserialize, Default)]
+    struct FrameIdentity {
+        #[serde(default)]
+        harness: String,
+        #[serde(default)]
+        agent_self: Option<Value>,
+        #[serde(default)]
+        session_id: String,
+        #[serde(default)]
+        payload: Option<PayloadIdentity>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct PayloadIdentity {
+        #[serde(default)]
+        session_id: String,
+    }
+    let Ok(frame) = serde_json::from_value::<FrameIdentity>(params.clone()) else {
+        return false;
+    };
+    if has_record || frame.agent_self.is_some() {
+        return false;
+    }
+    let session_id = frame
+        .payload
+        .map(|p| p.session_id)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(frame.session_id);
+    !session_id.is_empty()
+        && !frame.harness.is_empty()
+        && !crate::native_adopt::is_fno_session(home.root(), &frame.harness, &session_id)
 }
 
 /// `claude rm` for a reaped session that reported after its retirement,
@@ -1668,66 +1709,23 @@ fn spawn_pending_open(home: &AgentsHome, name: &str, session_id: &str) {
     });
 }
 
-/// The branch fork's ONE durable operator question (the retired Python
-/// `_record_branch_question`): should the new live session inherit the node
-/// and its claim, or start clean? Recorded once per fork edge - the marker
-/// needle in the recall index dedups a re-observed branch. Best effort like
-/// every observability write: a failed record is swallowed, never a report
-/// failure (AC7-ERR).
-fn record_branch_question(
-    home: &AgentsHome,
-    name: &str,
-    harness: &str,
-    predecessor: &str,
-    successor: &str,
-) {
-    let index = crate::provider_cap::questions_path(home);
-    let key = format!("{name}:{predecessor}:{successor}");
-    let needle = format!("[session-transition-branch:{key}]");
-    let seen = crate::event_store::journal_text(
-        &index,
-        &["operator_question", "operator_question_closed"],
+/// The branch fork's one operator notice, once per fork edge. It names no
+/// node and no options a card could hold, so it is a notice, not a
+/// question: inherit proceeds only through the voluntary claim-handover
+/// path, which never force-releases the live predecessor.
+fn notify_branch_fork(name: &str, harness: &str, predecessor: &str, successor: &str) {
+    crate::operator_notice::notify_signal(
+        &format!("session-transition-branch:{name}:{predecessor}:{successor}"),
+        "forked",
+        "session branch forked",
+        &format!(
+            "Branch {name} ({harness}) forked live session {predecessor} into {successor}. \
+             It starts clean; to hand it the node, run from it: \
+             fno agent claim acquire node:<id> --handover-from {predecessor}"
+        ),
+        Some("fno agent claim status"),
+        0,
     );
-    if seen.contains(&needle) {
-        return;
-    }
-    let event = json!({
-        "ts": crate::daemon::now_rfc3339_like(),
-        "type": "operator_question",
-        "source": "hook",
-        "data": {
-            "question": format!(
-                "{needle} Branch {name} ({harness}) forked live session \
-                 {predecessor} into {successor}. Should it inherit the node \
-                 and claim, or start clean?"
-            ),
-            "session_id": successor,
-            "ask": "answer inherit or clean; inherit proceeds only through the \
-                    voluntary claim-handover path and never force-releases the \
-                    live predecessor",
-            "options": ["inherit node and claim", "start clean"],
-        },
-    });
-    if let Err(error) =
-        crate::numbers::mint::file_question(event, branch_question_journal(home), index)
-    {
-        eprintln!("session-report: the branch question was not recorded: {error}");
-    }
-}
-
-/// The project journal a question records into: the repo's space journal
-/// when one resolves, else the checkout's `.fno/events.jsonl` - the same
-/// precedence the claim events path walks. Tests redirect to the temp home
-/// so a unit test never writes the real repo's journal.
-fn branch_question_journal(home: &AgentsHome) -> std::path::PathBuf {
-    if cfg!(test) {
-        return home.root().join(".fno/events.jsonl");
-    }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    match crate::paths::space_dir_opt(&cwd) {
-        Some(space) => space.join("events.jsonl"),
-        None => crate::paths::worktree_repo_root(&cwd).join(".fno/events.jsonl"),
-    }
 }
 
 #[cfg(test)]

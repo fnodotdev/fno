@@ -39,17 +39,27 @@ const QUOTA_PENALTY_WINDOW_S: f64 = 5.0 * 3600.0;
 const PANE_PROBE_BUDGET: Duration = Duration::from_secs(30);
 
 /// The coerced per-provider lane caps. The legacy `max_lanes` spelling is
-/// read only when `provider_limits` is absent; malformed input restores the
-/// shared-account default, while an explicit empty table disables all caps.
+/// lifted to `provider_limits` by the config loader and is not read here;
+/// malformed input restores the shared-account default, while an explicit
+/// empty table disables all caps.
 /// `Some(0)` is a closed lane: every live count is at the cap, so the gate
 /// refuses each spawn. `None` is the uncapped lane.
 pub(crate) fn provider_lane_caps(config_cwd: &Path) -> BTreeMap<String, Option<usize>> {
-    let raw = agents_config::config_lookup(config_cwd, &["agents", "provider_limits"])
-        .or_else(|| agents_config::config_lookup(config_cwd, &["agents", "max_lanes"]));
-    match raw {
+    let raw = agents_config::config_lookup(config_cwd, &["agents", "provider_limits"]);
+    let mut caps = match raw {
         Some(raw) => coerce_provider_lane_caps(&raw).unwrap_or_else(built_in_provider_lane_caps),
         None => built_in_provider_lane_caps(),
+    };
+    // A server's own `limits.lanes` caps it when no explicit row does: every
+    // harness's lane counts under the server name, so one number covers
+    // claude, codex and opencode workers on it.
+    for (server, record) in crate::provider_route::providers(config_cwd) {
+        if let Some(lanes) = record.decl.limits.lanes {
+            caps.entry(server)
+                .or_insert_with(|| usize::try_from(lanes).ok());
+        }
     }
+    caps
 }
 
 pub(crate) fn provider_lanes_cap(config_cwd: &Path, provider: &str) -> Option<usize> {
@@ -59,11 +69,22 @@ pub(crate) fn provider_lanes_cap(config_cwd: &Path, provider: &str) -> Option<us
         .flatten()
 }
 
+/// The zai tokens one day may spend: the GLM V2 weekly cap is about 1.87B
+/// tokens, so 250M a day holds the week with a margin.
+const ZAI_DAILY_TOKEN_BUDGET: u64 = 250_000_000;
+
+/// The tokens one zai lane burned in a day, measured on Dec 1-2: 1.63B over
+/// two days at eight lanes. It predates the 150K compact trigger, so it is an
+/// upper bound; re-measure before lowering it.
+const ZAI_LANE_TOKENS_PER_DAY: u64 = 100_000_000;
+
+/// The built-in zai lane width: the lanes that fit the daily budget (2).
+/// `agents.provider_limits.zai.lanes` raises it, and the meter read in
+/// `check_lane_meter` stops dispatch when the vendor's own windows run low.
+const ZAI_DEFAULT_LANES: usize = (ZAI_DAILY_TOKEN_BUDGET / ZAI_LANE_TOKENS_PER_DAY) as usize;
+
 fn built_in_provider_lane_caps() -> BTreeMap<String, Option<usize>> {
-    // Eight: the shared GLM account tolerates a full team at its 5-hour
-    // quota, and a usage-limit 429 drops the following window's cap by 2
-    // (the quota ruling). `agents.provider_limits.zai.lanes` raises it.
-    BTreeMap::from([("zai".to_string(), Some(8))])
+    BTreeMap::from([("zai".to_string(), Some(ZAI_DEFAULT_LANES))])
 }
 
 fn coerce_provider_lane_caps(raw: &toml::Value) -> Option<BTreeMap<String, Option<usize>>> {
@@ -97,7 +118,7 @@ fn coerce_provider_lane_caps(raw: &toml::Value) -> Option<BTreeMap<String, Optio
         };
         caps.insert(
             provider.clone(),
-            lanes.or_else(|| (provider == "zai").then_some(8)),
+            lanes.or_else(|| (provider == "zai").then_some(ZAI_DEFAULT_LANES)),
         );
     }
     Some(caps)
@@ -141,7 +162,7 @@ pub(crate) fn vendor_lane_readings(config_cwd: &Path, registry_path: Option<&Pat
             Some("fno registry home unavailable".to_string()),
         ),
     };
-    vendor_lane_readings_from_caps(&caps, |provider| {
+    let mut readings = vendor_lane_readings_from_caps(&caps, |provider| {
         let Some(path) = registry_path else {
             return Err("fno registry home unavailable".to_string());
         };
@@ -157,7 +178,16 @@ pub(crate) fn vendor_lane_readings(config_cwd: &Path, registry_path: Option<&Pat
             &mut warnings,
         )
         .map(|reading| reading.count)
-    })
+    });
+    let states = crate::spawn::server_probe::server_states(
+        config_cwd,
+        caps.keys().map(String::as_str),
+        &crate::spawn::server_probe::curl_reply,
+    );
+    if let Some(map) = readings.as_object_mut() {
+        map.insert("server_states".into(), Value::Object(states));
+    }
+    readings
 }
 
 fn vendor_lane_readings_from_caps(
@@ -1304,6 +1334,79 @@ pub(crate) fn check_lane_quota_lock(
             "resets_at": lane.reset_epoch.map(|r| r as f64),
             "reset_unknown": reset_unknown,
             "missing_reset_timezone": lane.missing_reset_timezone,
+        }),
+    ))
+}
+
+/// How long the gate waits on a live quota read when the persisted one is stale.
+const METER_REFRESH_BUDGET: Duration = Duration::from_secs(15);
+
+/// The widest binding window at or above `threshold_pct`: a window with no
+/// reset binds on percentage alone, one whose reset has passed does not.
+pub(crate) fn meter_binding_window(
+    snap: &crate::accounts::state::Snapshot,
+    now: f64,
+    threshold_pct: f64,
+) -> Option<&crate::accounts::state::Window> {
+    snap.windows
+        .iter()
+        .filter(|w| w.resets_at.map_or(true, |r| r > now) && w.used_pct >= threshold_pct)
+        .max_by(|a, b| a.used_pct.total_cmp(&b.used_pct))
+}
+
+/// The meter arm: a dispatch on a lane vendor that has a quota endpoint reads
+/// the vendor's own windows first, and refuses when one has run low. The
+/// persisted reading answers inside its TTL; a stale or missing one is
+/// refreshed once, bounded. An unmeasured lane never refuses, the same
+/// fail-open the lane snapshot arm keeps.
+pub(crate) fn check_lane_meter(
+    config_cwd: &Path,
+    provider: &str,
+    now: f64,
+    warnings: &mut Vec<String>,
+) -> Result<(), crate::spawn_gate::Refusal> {
+    use crate::accounts::state::{
+        parse_snapshot, parse_usage, DEFAULT_THRESHOLD_PCT, DEFAULT_USAGE_TTL_SECONDS,
+    };
+    use crate::spawn_gate::{Refusal, EXIT_PROVIDER_CAP};
+    if !crate::accounts::usage::LANE_VENDORS.contains(&provider) {
+        return Ok(());
+    }
+    let persisted = parse_usage(&runtime_state_payload(config_cwd))
+        .remove(provider)
+        .filter(|s| s.probed_at >= now - DEFAULT_USAGE_TTL_SECONDS && !s.windows.is_empty());
+    let snap = persisted.or_else(|| {
+        let refreshed =
+            crate::route_capacity::refresh_usage_readings(config_cwd, METER_REFRESH_BUDGET)?;
+        parse_snapshot(refreshed.get(provider)?).filter(|s| !s.windows.is_empty())
+    });
+    let Some(snap) = snap else {
+        warnings.push(format!(
+            "spawn-gate note: provider lane {provider} meter unread (no quota reading); not refusing on it"
+        ));
+        return Ok(());
+    };
+    let Some(window) = meter_binding_window(&snap, now, DEFAULT_THRESHOLD_PCT) else {
+        return Ok(());
+    };
+    let resets = window.resets_at.map(chrono_like_iso);
+    warnings.push(format!(
+        "spawn-gate: provider lane {provider} {} window is {:.0}% used; refusing; no worker launched",
+        window.label, window.used_pct
+    ));
+    Err(Refusal::with_receipt(
+        EXIT_PROVIDER_CAP,
+        serde_json::json!({
+            "status": "refused",
+            "reason": "provider_meter_low",
+            "provider": provider,
+            "window": window.label,
+            "used_pct": window.used_pct,
+            "threshold_pct": DEFAULT_THRESHOLD_PCT,
+            "resets_at": window.resets_at,
+            "resets_at_iso": resets,
+            "read_at": snap.probed_at,
+            "remedy": "read fno config accounts usage --refresh; dispatch resumes when the window resets",
         }),
     ))
 }

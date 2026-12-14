@@ -222,6 +222,13 @@ pub fn check(cwd: &Path, harness: &str, substrate: &str) -> Result<bool, (i32, S
 
 static ACTIVE: OnceLock<(SandboxPlan, PathBuf)> = OnceLock::new();
 
+/// True once [`arm`] bound this spawn to a sandbox. A lane that adds a host
+/// path to its argv (a plugin dir) skips it there: the guest refuses host
+/// paths and loads its own plugin from the image.
+pub(crate) fn armed() -> bool {
+    ACTIVE.get().is_some()
+}
+
 /// The spawn's second sandbox leg, after the gate: ask the daemon for the
 /// plan and arm [`sandboxed`]. The daemon reads the policy with its own env;
 /// a different answer refuses rather than launch under the wrong one.

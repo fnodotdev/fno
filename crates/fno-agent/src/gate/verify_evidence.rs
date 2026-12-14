@@ -12,6 +12,7 @@
 //! in-tree as the parity oracle (differential tests in
 //! `tests/verify_evidence_parity.rs`).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -325,7 +326,7 @@ fn parse_provider_cli(content: &str, pid: &str) -> Option<String> {
 fn git_show_toplevel(git_bin: &str) -> Option<PathBuf> {
     let out = Command::new(git_bin)
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

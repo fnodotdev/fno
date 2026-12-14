@@ -410,6 +410,7 @@ struct Seam {
     injected: bool,
     role_gate_needed: bool,
     take_over: String,
+    verbose: bool,
 }
 
 impl Seam {
@@ -423,6 +424,26 @@ impl Seam {
 
     fn note(&mut self, line: String) {
         self.stderr.push(line);
+    }
+
+    /// Routing detail the operator does not act on: it prints under
+    /// `--verbose` only. Every such line stays in `suppressed` for the journal.
+    fn detail(&mut self, line: String) {
+        if self.verbose {
+            self.stderr.push(line);
+        }
+    }
+
+    /// An axes message line. A route that did not apply and an unverified
+    /// bundle change what the worker bills or runs, so they always print.
+    fn axes_message(&mut self, line: String) {
+        if line.starts_with("fno agent spawn: route skipped")
+            || line.starts_with("fno agent spawn: bundle ")
+        {
+            self.note(line);
+        } else {
+            self.detail(line);
+        }
     }
 }
 
@@ -473,6 +494,7 @@ pub fn compose(inputs: &Inputs) -> Answer {
     let scan = scan_of(&inputs.scan);
     let mut seam = Seam {
         argv: Some(inputs.argv.clone()),
+        verbose: inputs.verbose,
         ..Default::default()
     };
     compose_body(inputs, scan, &mut seam);
@@ -890,7 +912,7 @@ fn apply_walk_answer(stage: &mut Stage, seam: &mut Seam, out: &Value) {
             || line.starts_with("slot note")
             || line.starts_with("slot demote")
         {
-            seam.note(format!("fno agent spawn: {line}"));
+            seam.detail(format!("fno agent spawn: {line}"));
             seam.suppressed.push(json!(["slot", "", "", line]));
         }
     }
@@ -1154,7 +1176,7 @@ fn grid_inject(stage: &mut Stage, seam: &mut Seam) {
             stage.grid_account_injected = true;
             applied_any = true;
         } else {
-            seam.note(format!(
+            seam.detail(format!(
                 "fno agent spawn: account skipped (claude-only, grid harness {}); {} ignored",
                 crate::spawn_axes::repr(&harness),
                 crate::spawn_axes::repr(&account),
@@ -1189,7 +1211,7 @@ fn pin_harness_model(
     }
     let launched = resolved_harness(stage).unwrap_or_default();
     if !harness.is_empty() && harness != launched {
-        seam.note(format!(
+        seam.detail(format!(
             "fno agent spawn: model skipped (pick is for harness {}, spawn launches {}); {} ignored",
             crate::spawn_axes::repr(harness),
             crate::spawn_axes::repr(&launched),
@@ -1270,7 +1292,7 @@ fn billing_axes(stage: &mut Stage, seam: &mut Seam) {
         .into_iter()
         .flatten()
     {
-        seam.note(line.as_str().unwrap_or_default().to_string());
+        seam.axes_message(line.as_str().unwrap_or_default().to_string());
     }
     for pair in answer
         .get("inject")
@@ -1360,7 +1382,7 @@ fn apply_axes_answer(seam: &mut Seam, answer: &Value) {
         .into_iter()
         .flatten()
     {
-        seam.note(line.as_str().unwrap_or_default().to_string());
+        seam.axes_message(line.as_str().unwrap_or_default().to_string());
     }
     for pair in answer
         .get("inject")
@@ -1498,6 +1520,21 @@ fn non_empty_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// One scalar of a spawn-defaults block. The payload still names the lane
+/// word `substrate`, while config spells it `as`: `as` wins, and a YAML file
+/// that keeps the pre-rename `substrate` key still answers.
+fn overlay_field(table: &toml::Table, key: &str) -> String {
+    if key != "substrate" {
+        return cfg_str(Some(table), key);
+    }
+    let lane = cfg_str(Some(table), "as");
+    if lane.is_empty() {
+        cfg_str(Some(table), "substrate")
+    } else {
+        lane
+    }
+}
+
 /// One spawn-defaults block as the overlay command's JSON view (Python
 /// `_overlay_payload`): the typed dump carries every scalar plus the harness
 /// table.
@@ -1513,7 +1550,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
         "account",
         "pane_group",
     ] {
-        out.insert(key.to_string(), json!(cfg_str(Some(table), key)));
+        out.insert(key.to_string(), json!(overlay_field(table, key)));
     }
     if let Some(harness) = table.get("harness").and_then(toml::Value::as_table) {
         let mut blocks = Map::new();
@@ -1534,7 +1571,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
                     "account",
                     "pane_group",
                 ] {
-                    let value = cfg_str(Some(b), key);
+                    let value = overlay_field(b, key);
                     if !value.is_empty() {
                         view.insert(key.to_string(), json!(value));
                     }
@@ -1598,7 +1635,7 @@ fn overlay_stage(stage: &mut Stage, seam: &mut Seam) {
             stage.overlay_answer = Some(answer);
         }
         Err(exc) => {
-            seam.note(format!(
+            seam.detail(format!(
                 "fno agent spawn: harness-keyed defaults skipped ({exc})"
             ));
         }

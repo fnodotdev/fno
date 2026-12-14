@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn codex_login_verdict_reads_stderr_text() {
+    assert_eq!(classify_codex_login("Not logged in\n", false), "logged_out");
+    assert_eq!(
+        classify_codex_login("Logged in using ChatGPT\n", true),
+        "logged_in"
+    );
+    assert_eq!(classify_codex_login("boom", false), "unknown");
+}
+
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     crate::claims::test_env_lock()
         .lock()
@@ -167,4 +177,50 @@ fn reset_keeps_harness_homes_and_refreshes_fno_state() {
     let cfg = cfg_after.expect("reset recreates a fresh config");
     assert!(cfg.contains("schema_version = 1"), "{cfg}");
     assert!(cfg.contains("state_dir"), "{cfg}");
+}
+
+// A process the sandbox env launched with a bare argv still counts as live:
+// the guard reads the environment, not only the command line.
+#[test]
+fn live_guard_finds_a_process_that_carries_the_root_only_in_env() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sandbox-root-env-only");
+    // macOS hides the env of a SIP-protected /bin binary, so run a copy.
+    let sleeper = temp.path().join("sleeper");
+    std::fs::copy("/bin/sleep", &sleeper).unwrap();
+    let mut child = Command::new(&sleeper)
+        .arg("30")
+        .env("FNO_MUX_DIR", root.join("fno/mux"))
+        .spawn()
+        .unwrap();
+    let found = processes_with_root(&root).contains(&child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(found, "env-only sandbox process missed by the live guard");
+}
+
+// The recipe is a flag on create: an unknown recipe refuses before any
+// folder exists, and the first-fleet steps spawn only through
+// `fno agent spawn` and mail the worker from the lead.
+#[test]
+fn recipe_flag_refuses_unknown_and_spawns_through_the_launcher() {
+    let _env = env_lock();
+    let temp = tempfile::tempdir().unwrap();
+    let old_home = set_home(temp.path());
+    fake_real_home(temp.path());
+    let rc = run(&args(&["create", "demo", "--recipe", "nope"]));
+    let created = sandboxes_root().exists();
+    restore_env("HOME", old_home);
+    assert_ne!(rc, 0, "an unknown recipe refuses");
+    assert!(!created, "a refused recipe writes nothing");
+
+    let steps: Vec<String> = first_fleet_steps().iter().map(|s| s.join(" ")).collect();
+    let spawns = steps
+        .iter()
+        .filter(|s| s.starts_with("fno agent spawn "))
+        .count();
+    assert_eq!(spawns, 2, "one lead and one worker spawn");
+    assert!(steps
+        .iter()
+        .any(|s| s.starts_with("fno agent mail send worker ") && s.contains("--from-name lead")));
 }

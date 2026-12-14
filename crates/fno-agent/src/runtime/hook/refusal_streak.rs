@@ -63,40 +63,49 @@ pub(super) fn note_asked(payload: &Value, guards: &[&str]) {
     let Some((cwd, session, command)) = parts(payload) else {
         return;
     };
-    let path = asks_path(&cwd, &session);
+    let path = asks_path(&session);
     let mut entries = load(&path);
     let now = now_secs();
     entries.retain(|_, e| AskEntry::read(e).is_some_and(|a| a.expires > now));
     entries.insert(
-        shape_key(&cwd, &command),
-        json!({"guards": guards, "expires": now + ENTRY_TTL_SECS}),
+        ask_key(&command),
+        json!({
+            "guards": guards,
+            "cwd": cwd.to_string_lossy(),
+            "expires": now + ENTRY_TTL_SECS
+        }),
     );
     save(&path, &entries);
 }
 
-fn asks_path(cwd: &Path, session: &str) -> PathBuf {
-    super::events_space(cwd)
+/// Asks live under the spaces root, not a cwd's space: the approved call's
+/// PostToolUse payload can carry a different cwd than the PreToolUse one
+/// (a `cd` inside the command), and a cwd-derived space then misses the ask.
+fn asks_path(session: &str) -> PathBuf {
+    crate::paths::spaces_root()
         .join("guard-asks")
         .join(format!("{session}.json"))
 }
 
-/// The guards whose ask this finished call answered, removed from the file.
-fn take_overrides(path: &Path, now: u64, key: &str) -> Vec<String> {
+/// The asked shape, keyed by session file and command alone for the same reason.
+fn ask_key(command: &str) -> String {
+    shape_key(Path::new(""), command)
+}
+
+/// The ask this finished call answered, removed from the file.
+fn take_overrides(path: &Path, now: u64, key: &str) -> Option<AskEntry> {
     let mut entries = load(path);
-    let Some(entry) = entries.remove(key) else {
-        return Vec::new();
-    };
+    let entry = entries.remove(key)?;
     save(path, &entries);
-    match AskEntry::read(&entry) {
-        Some(ask) if ask.expires > now => ask.guards,
-        _ => Vec::new(),
-    }
+    AskEntry::read(&entry).filter(|ask| ask.expires > now)
 }
 
 /// One asked shape in the ledger.
 #[derive(serde::Deserialize)]
 struct AskEntry {
     guards: Vec<String>,
+    #[serde(default)]
+    cwd: String,
     expires: u64,
 }
 
@@ -113,10 +122,17 @@ fn record(payload: &Value) {
     let Some((cwd, session, command)) = parts(payload) else {
         return;
     };
-    let asks = asks_path(&cwd, &session);
+    let asks = asks_path(&session);
     if asks.exists() {
-        for guard in take_overrides(&asks, now_secs(), &shape_key(&cwd, &command)) {
-            super::emit_guard_row(&cwd, &guard, "Bash", "override");
+        if let Some(ask) = take_overrides(&asks, now_secs(), &ask_key(&command)) {
+            let at = if ask.cwd.is_empty() {
+                cwd.clone()
+            } else {
+                PathBuf::from(&ask.cwd)
+            };
+            for guard in &ask.guards {
+                super::emit_guard_row(&at, guard, "Bash", "override");
+            }
         }
     }
     let exit = payload

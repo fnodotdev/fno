@@ -990,40 +990,20 @@ fn validate_cli_deps(cli_deps: &[String], entries: &[Value]) -> Result<(), Strin
     Ok(())
 }
 
-/// The ledger sidecar row matching a plan path (entries[].plan_path,
-/// normpath-compared). Read failures warn; a missing row only downgrades the
-/// title/points fallbacks.
-fn lookup_ledger_entry(plan_path: &str) -> Option<Value> {
+/// The run row matching a plan path (`plan_path`, normpath-compared). An
+/// absent or unreadable store reads as no row; a missing row only downgrades
+/// the title/points fallbacks.
+fn lookup_run_row(plan_path: &str) -> Option<Value> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let ledger = crate::paths_cli::ledger_json(&cwd);
-    if !ledger.exists() {
-        return None;
-    }
-    let data: Value = match std::fs::read_to_string(&ledger)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-    {
-        Some(d) => d,
-        None => {
-            eprintln!(
-                "Warning: could not read {}: malformed ledger - intake will \
-                 fall back to filename-derived title/points",
-                ledger.display()
-            );
-            return None;
-        }
-    };
     let target = normpath(plan_path);
-    data.get("entries")?
-        .as_array()?
-        .iter()
+    crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(&cwd))
+        .into_iter()
         .find(|e| {
             e.get("plan_path")
                 .and_then(Value::as_str)
                 .map(|ep| normpath(ep) == target)
                 .unwrap_or(false)
         })
-        .cloned()
 }
 
 /// The same-roadmap already-intaked match (plan_path equality).
@@ -1517,20 +1497,20 @@ fn prepare_intake(
         }
     }
 
-    let ledger_entry = lookup_ledger_entry(plan_path);
-    let ledger_title = ledger_entry
+    let run_row = lookup_run_row(plan_path);
+    let run_title = run_row
         .as_ref()
         .and_then(|l| l.get("title"))
         .and_then(Value::as_str);
-    let ledger_points = ledger_entry
+    let run_points = run_row
         .as_ref()
         .and_then(|l| l.get("points"))
         .and_then(Value::as_i64);
     let title = if Path::new(plan_path).is_file() {
-        derive_title(Path::new(plan_path), cli_title.or(ledger_title))
+        derive_title(Path::new(plan_path), cli_title.or(run_title))
     } else {
         cli_title
-            .or(ledger_title)
+            .or(run_title)
             .map(String::from)
             .unwrap_or_else(|| {
                 Path::new(&normpath(plan_path))
@@ -1539,7 +1519,7 @@ fn prepare_intake(
                     .unwrap_or_else(|| plan_path.to_string())
             })
     };
-    let points = cli_points.or(ledger_points);
+    let points = cli_points.or(run_points);
 
     let priority = migrate_priority(
         cli_priority
@@ -2294,9 +2274,9 @@ fn intake_commit(args: &IntakeArgs, graph: &Path, plan_path: &str, prep: IntakeO
         spec,
     } = &prep
     {
-        // Emit "not in ledger" before mutating.
-        if lookup_ledger_entry(plan_path).is_none() {
-            eprintln!("plan_path not in ledger.json - intake will continue anyway");
+        // Emit "not in the run history" before mutating.
+        if lookup_run_row(plan_path).is_none() {
+            eprintln!("plan_path not in the run history - intake will continue anyway");
         }
         let mut landed = None;
         for retry in 0..6 {
@@ -2355,8 +2335,8 @@ fn intake_commit(args: &IntakeArgs, graph: &Path, plan_path: &str, prep: IntakeO
     let IntakeOutcome::Ready { spec } = &prep else {
         unreachable!("claim handled above");
     };
-    if lookup_ledger_entry(plan_path).is_none() {
-        eprintln!("plan_path not in ledger.json - intake will continue anyway");
+    if lookup_run_row(plan_path).is_none() {
+        eprintln!("plan_path not in the run history - intake will continue anyway");
     }
     let mut minted: Option<String> = None;
     let mut built_node: Option<Value> = None;

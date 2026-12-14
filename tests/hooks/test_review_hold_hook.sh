@@ -273,6 +273,21 @@ else
   fail "exit $rc with output: $out"
 fi
 
+echo "-- a system-only PATH still finds fno under HOME and registers the hold --"
+HOME_BIN="$TMP/home/.local/bin"
+mkdir -p "$HOME_BIN"
+cp "$BIN/fno-stub" "$HOME_BIN/fno"
+: > "$RECORDED"
+: > "$EVENTS"
+printf '%s' "$(skill_call "fno:review")" \
+  | env -i HOME="$TMP/home" PATH=/usr/bin:/bin FNO_RECORD="$RECORDED" FNO_EVENTS="$EVENTS" \
+    bash "$HOOK" acquire >/dev/null 2>&1
+if registered && grep -q review_invocation "$EVENTS"; then
+  pass "bare PATH: hold and invocation row written"
+else
+  fail "bare PATH: nothing written (the silent no-op)"
+fi
+
 echo ""
 echo "PASS: $PASS  FAIL: $FAIL"
 [[ $FAIL -eq 0 ]]

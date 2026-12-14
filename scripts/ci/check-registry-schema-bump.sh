@@ -10,7 +10,7 @@
 # Rule: when `fields` at the PR head differs from `fields` at the base tip,
 # the head version must be strictly greater. State comparison, not a patch
 # scan: the toml is the version's single owner. A stale branch that never
-# bumped fails too, told to merge main.
+# bumped fails too, told to merge main (the error names that remedy).
 #
 # Exit codes: 0 ok; 1 a fields change without a strictly greater version;
 # 2 fail closed: base unreachable, head unresolvable, or toml unparseable.
@@ -206,6 +206,24 @@ if (( 10#$HEAD_V > 10#$BASE_V )); then
 fi
 
 echo "ERROR: registry schema field set changed without a monotonic version bump." >&2
+# A head whose version and fields equal an older commit of base never touched
+# the toml: base moved it after the fork. The bump sentence would send that
+# worker to make a bump it does not need, so name the real remedy first.
+STALE_AT=""
+while read -r older; do
+    [[ -n "$older" && "$older" != "$BASE_TIP" ]] || continue
+    [[ "$(read_version "$older" "base history" 2>/dev/null)" == "$HEAD_V" ]] || continue
+    [[ "$(read_fields "$older" "base history" 2>/dev/null)" == "$HEAD_F" ]] || continue
+    STALE_AT="$older"
+    break
+done < <(git log --format=%H -n 200 "$BASE_TIP" -- "$SCHEMA_FILE" "$OLD_SCHEMA_FILE" 2>/dev/null)
+if [[ -n "$STALE_AT" ]]; then
+    echo "  This branch is stale, not missing a bump: its schema equals $STALE_AT," >&2
+    echo "  an older commit of $REMOTE/$BASE_REF, and $REMOTE/$BASE_REF changed it after the fork." >&2
+    echo "  Fix: merge $REMOTE/$BASE_REF into this branch and push. Make no version bump." >&2
+    exit 1
+fi
+
 echo "  $REMOTE/$BASE_REF tip: v$BASE_V, fields:" >&2
 printf '    %s\n' $BASE_F >&2
 echo "  this PR (head):        v$HEAD_V, fields:" >&2

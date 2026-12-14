@@ -3,6 +3,8 @@
 //! must release the pane's descriptors even when the keeper wedges, and
 //! connection plus pane churn must leave no residue.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{connect_with_retry, spawn_server, FakeClient, Scratch};
@@ -52,7 +54,7 @@ fn run_pane(scratch: &Scratch) -> u64 {
             "run",
             "--server",
             "main",
-            "/bin/zsh",
+            "/bin/sh",
             "-c",
             "sleep 600",
         ])
@@ -90,6 +92,41 @@ fn pane_pid(row: &str) -> Option<u32> {
         .and_then(|v| v.parse().ok())
 }
 
+/// Spawn one keeper-hosted pane and close it, asserting it registered and went.
+fn open_and_close_pane(scratch: &Scratch) {
+    let pane = run_pane(scratch);
+    let rows = pane_rows(scratch);
+    assert!(
+        rows.iter().any(|r| r.starts_with(&pane.to_string())),
+        "pane {pane} never registered: {rows:?}"
+    );
+    let kill = std::process::Command::new(env!("CARGO_BIN_EXE_fno"))
+        .args(["mux", "pane", "kill", "--server", "main", &pane.to_string()])
+        .env("FNO_MUX_DIR", &scratch.0)
+        .env("FNO_AGENT_HOME", scratch.0.join("iso-agents"))
+        .output()
+        .expect("pane kill runs");
+    assert!(
+        kill.status.success(),
+        "pane kill failed: {}",
+        String::from_utf8_lossy(&kill.stderr)
+    );
+    let gone_by = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < gone_by
+        && pane_rows(scratch)
+            .iter()
+            .any(|r| r.starts_with(&pane.to_string()))
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !pane_rows(scratch)
+            .iter()
+            .any(|r| r.starts_with(&pane.to_string())),
+        "pane {pane} never closed"
+    );
+}
+
 #[test]
 fn fd_table_stays_flat_under_churn_and_a_wedged_keeper_close() {
     let scratch = Scratch::new("fd-churn");
@@ -102,6 +139,11 @@ fn fd_table_stays_flat_under_churn_and_a_wedged_keeper_close() {
     // out after its grace, and a viewer keeps output flowing as in real use.
     let viewer = FakeClient::attach(&sock, 30, 100, &scratch.home_cwd());
 
+    // The first pane opens descriptors the server keeps for its lifetime
+    // (the keeper seat directory); a warm-up pane puts them in the baseline
+    // so the legs below measure only per-pane residue.
+    open_and_close_pane(&scratch);
+    std::thread::sleep(Duration::from_secs(1));
     let baseline = server_fds(pid);
 
     // Leg 1 - connection churn: abrupt deaths and clean detaches must
@@ -120,37 +162,7 @@ fn fd_table_stays_flat_under_churn_and_a_wedged_keeper_close() {
     // Leg 2 - pane churn: keeper-hosted spawn and deliberate close; both
     // descriptors must come back.
     for _ in 0..3 {
-        let pane = run_pane(&scratch);
-        let rows = pane_rows(&scratch);
-        assert!(
-            rows.iter().any(|r| r.starts_with(&pane.to_string())),
-            "pane {pane} never registered: {rows:?}"
-        );
-        let kill = std::process::Command::new(env!("CARGO_BIN_EXE_fno"))
-            .args(["mux", "pane", "kill", "--server", "main", &pane.to_string()])
-            .env("FNO_MUX_DIR", &scratch.0)
-            .env("FNO_AGENT_HOME", &scratch.0.join("iso-agents"))
-            .output()
-            .expect("pane kill runs");
-        assert!(
-            kill.status.success(),
-            "pane kill failed: {}",
-            String::from_utf8_lossy(&kill.stderr)
-        );
-        let gone_by = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < gone_by
-            && pane_rows(&scratch)
-                .iter()
-                .any(|r| r.starts_with(&pane.to_string()))
-        {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(
-            !pane_rows(&scratch)
-                .iter()
-                .any(|r| r.starts_with(&pane.to_string())),
-            "pane {pane} never closed"
-        );
+        open_and_close_pane(&scratch);
     }
     let settled = wait_fds_eq(pid, Duration::from_secs(3), |n| n <= baseline + 2);
     assert!(

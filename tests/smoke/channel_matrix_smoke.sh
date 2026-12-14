@@ -483,6 +483,29 @@ row_fno_sh_head() {
   shared_smoke "$HOME/.local/bin"
 }
 
+# A pinned rollback to the last pre-rename release: 0.0.15 is the boundary
+# tag, so the row pins it forever. The script must fall back to the
+# fno-agents asset spelling and verify against the binaries it carries.
+row_fno_sh_legacy_pin() {
+  assert_clean_machine
+  run_capture env FNO_VERSION=0.0.15 sh "$REPO_ROOT/scripts/install/fno.sh"
+  if [ "$RC" -ne 0 ]; then
+    miss "install" "fno.sh rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
+    return 0
+  fi
+  run_capture "$HOME/.local/bin/fno-agents" --version
+  if [ "$RC" -ne 0 ]; then
+    miss "agents-version" "fno-agents --version rc=$RC: $(printf '%s' "$OUT" | tail -1)"
+    return 0
+  fi
+  pass "agents-version" "fno-agents --version answers (pre-rename release)"
+  if [ -L "$HOME/.local/bin/fno-agents" ]; then
+    pass "link" "$HOME/.local/bin/fno-agents is a link"
+  else
+    miss "link" "$HOME/.local/bin/fno-agents is not a link."
+  fi
+}
+
 # The Worker pins a release tag, so the served bytes lag a release whenever
 # the pin is not bumped. Compare against the newest stable tag; bytes-only,
 # the served rows above already prove installability.
@@ -819,6 +842,7 @@ run_row() {
     codex-plugin-session)  row_codex_plugin_session ;;
     fno-sh-served)         row_fno_sh_served ;;
     fno-sh-head)           row_fno_sh_head ;;
+    fno-sh-legacy-pin)     row_fno_sh_legacy_pin ;;
     fno-update-released)   row_fno_update_released ;;
     fno-sh-nightly)        row_fno_sh_nightly ;;
     fno-sh-fresh)          row_fno_sh_fresh ;;

@@ -14,6 +14,8 @@ use crate::state::RegistryEntry;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// One session candidate, the row shape every source yields.
 #[derive(Debug, Clone, Default)]
@@ -120,11 +122,39 @@ impl Sources {
             recency_s: recency_seconds(),
             live_procs: sources::live_claude_procs(),
             loaded_threads: sources::codex_loaded_threads(),
-            bg_socket_pids: crate::footprint_cause::bg_socket_pid_map(None)
-                .into_iter()
-                .collect(),
+            bg_socket_pids: cached_socket_pids(),
         }
     }
+}
+
+/// How long one `lsof` read of the bg socket farm stays good. One `send` runs
+/// one to three sweeps back to back, and the read costs 1 to 8s under load.
+const SOCKET_PIDS_TTL: Duration = Duration::from_secs(10);
+
+static SOCKET_PIDS: Mutex<Option<(Instant, Vec<(String, u32)>)>> = Mutex::new(None);
+
+fn cached_socket_pids() -> Vec<(String, u32)> {
+    let mut slot = SOCKET_PIDS.lock().unwrap_or_else(|e| e.into_inner());
+    socket_pids_through(&mut slot, Instant::now(), || {
+        crate::footprint_cause::bg_socket_pid_map(None)
+            .into_iter()
+            .collect()
+    })
+}
+
+fn socket_pids_through(
+    slot: &mut Option<(Instant, Vec<(String, u32)>)>,
+    now: Instant,
+    read: impl FnOnce() -> Vec<(String, u32)>,
+) -> Vec<(String, u32)> {
+    if let Some((at, pids)) = slot.as_ref() {
+        if now.saturating_duration_since(*at) < SOCKET_PIDS_TTL {
+            return pids.clone();
+        }
+    }
+    let pids = read();
+    *slot = Some((now, pids.clone()));
+    pids
 }
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {

@@ -10,6 +10,8 @@
 //! queue (AC2-EDGE).
 
 use crate::pid::Pid;
+#[allow(unused_imports)]
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::shell_init::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::ffi::{OsStr, OsString};
@@ -1187,7 +1189,12 @@ fn keeper_command(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    // stderr inherits: a keeper startup failure reaches the server's log.
+    // A keeper outlives this server, so it gets the log file itself: the
+    // stderr pipe dies with the server and would fail the keeper's next write.
+    // Without a server log (unit tests) stderr inherits.
+    if let Some(log) = crate::mux_log::server_log_stdio() {
+        cmd.stderr(log);
+    }
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
     // In-process unit tests reach this builder directly (Core::run_pane):
@@ -2766,7 +2773,7 @@ mod tests {
     fn have_zsh() -> bool {
         std::process::Command::new("zsh")
             .arg("--version")
-            .output()
+            .output_bounded(LOCAL_SECS)
             .is_ok_and(|o| o.status.success())
     }
 
@@ -2803,7 +2810,7 @@ mod tests {
             .env_remove("USER_ZDOTDIR") // non-exporting user: the hop leaves USER_ZDOTDIR unset
             .env("ZDOTDIR", &hop)
             .env("HOME", &home)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("spawn zsh");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let _ = fs::remove_dir_all(&hop);
@@ -2841,7 +2848,7 @@ mod tests {
             .env_remove("USER_ZDOTDIR")
             .env("ZDOTDIR", &hop)
             .env("HOME", &home)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .expect("spawn zsh");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);

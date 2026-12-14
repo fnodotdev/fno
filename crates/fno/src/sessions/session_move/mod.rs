@@ -686,11 +686,12 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
         let path = out.stdout.trim();
         (out.code == 0 && !path.is_empty()).then(|| PathBuf::from(path))
     });
-    let common_dir = git_line(
-        shell,
-        &worktree,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
+    let common_dir = crate::git_paths::common_dir_with(Path::new(&worktree), |args| {
+        let mut argv = strings(&["-C", &worktree, "rev-parse"]);
+        argv.extend(strings(args));
+        let out = shell.run("git", &argv).ok()?;
+        (out.code == 0).then_some(out.stdout)
+    })
     .unwrap_or_default();
     let (sidecar, origin_record) = transcript
         .as_ref()
@@ -704,7 +705,7 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
         dirty,
         transcript,
         canon_doc,
-        common_dir: PathBuf::from(common_dir),
+        common_dir,
         sidecar,
         origin_record,
     }

@@ -24,11 +24,6 @@ const PLACE_CALL: &str = r#"\bplace(?:_new|_dir|_in)?\(\s*(?:[^,()]|\([^()]*\))+
 /// (filename, resolver, owning_modules) - the `fno.paths.STATE_FILES` table.
 const STATE_FILES: &[(&str, Option<&str>, &[&str])] = &[
     (
-        "ledger.json",
-        Some("fno.paths.ledger_json"),
-        &["cli/src/fno/paths.py"],
-    ),
-    (
         "registry.json",
         Some("fno.paths.agents_registry_path"),
         &["cli/src/fno/paths.py", "crates/fno-agent/src/paths.rs"],

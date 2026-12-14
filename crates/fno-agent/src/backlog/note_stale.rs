@@ -6,6 +6,7 @@
 //! a stale review verdict - the read reports, it never blocks.
 use crate::backlog::row_facts::RowFacts;
 use crate::backlog::{node_state, note_history};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -28,7 +29,7 @@ fn plan_written_at(plan: &Path) -> Option<(DateTime<Utc>, &'static str)> {
         .arg(dir)
         .args(["log", "-1", "--format=%cI", "--"])
         .arg(plan.file_name()?)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| parse_ts(&String::from_utf8_lossy(&o.stdout)));
