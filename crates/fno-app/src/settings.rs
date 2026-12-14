@@ -1199,8 +1199,8 @@ mod tests {
     /// the feed check and Restart.
     #[test]
     fn updates_row_says_what_this_build_does() {
-        let reason = |bundled| match &updates_rows(bundled)[0].mode {
-            Mode::Locked { reason } => reason.clone(),
+        let reason = |bundled| match updates_rows(bundled).first().map(|r| &r.mode) {
+            Some(Mode::Locked { reason }) => reason.clone(),
             _ => panic!("the version row is locked"),
         };
         assert!(reason(true).contains("checks the release feed and offers Restart"));
