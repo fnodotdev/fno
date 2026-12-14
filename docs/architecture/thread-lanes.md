@@ -76,6 +76,12 @@ After a host restart the harness relaunches only some sessions. fno covers the r
 | muse | host | false | `muse serve` speaks MSP on stdio, so an fno host (`fno-agent-worker --muse-host`) holds the session and serves a socket, the footnote host's shape. The client's host arm runs before the keeper arm, so the resolver's `keeper` reading of `muse resume <id>` is never used for a spawn. A second host cannot take a session another host holds (`sessionInUse`), so there is no attach lane. Measured 2026-10-24 on Muse Code 1.4.12, echo provider. |
 | gemini | n/a | false | Refused earlier, at `command_surface`: the harness is deprecated in favor of agy and never reaches the thread gate. Its resume form would otherwise read `keeper`. |
 
+## Declared servers on the opencode serve lane
+
+The opencode thread lane runs on one shared `opencode serve` per agents home. That serve reads its provider config once, when it boots. So fno boots it with every server declared under `model_routing.providers` that has an `openai` endpoint and at least one declared model. The document rides `OPENCODE_CONFIG_CONTENT` and holds only `{env:NAME}` for each key. The key values ride the serve's own env, one name per server, and never enter the document or the state file. The state file records the server names and a digest of the document and keys (`providers`, `config_fingerprint`).
+
+A spawn on `<server>/<model>` reuses the running serve when it already carries `<server>`. A later config edit or key rotation alone never restarts it. When the serve lacks the server, fno reads `GET /session/status?directory=<d>` for each directory that holds an opencode worker. On a quiet serve it stops the serve and boots a fresh one. When any session is busy, or a read fails, the spawn refuses and names `fno agents restart`, so no worker loses its session. opencode 1.18.33 has no all-directory status read and ignores `PATCH /config` for a new provider. That is why the check runs per directory and the provider comes in at boot.
+
 ## Permission asks on the opencode serve lane
 
 A thread worker has no person at its terminal, so somebody else must answer its permission asks. On the opencode 1.x serve lane that is fno. The user's own opencode rules decide first. fno writes no permission config into a 1.x serve. So an act the user allows never asks, and an act the user denies never runs. Before 2026-11-11 the serve booted with an `OPENCODE_CONFIG` file holding `{"permission":{"*":"allow"}}`. That `*` merged last and beat the user's own denies.
