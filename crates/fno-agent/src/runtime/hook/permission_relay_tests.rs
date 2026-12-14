@@ -21,7 +21,7 @@ fn relay(dir: &Path, answer: &str) -> (bool, Option<String>) {
 }
 
 #[test]
-fn a_holder_answer_reaches_the_waiting_hook_as_its_decision() {
+fn the_relay_hands_one_holder_answer_or_leaves_the_key_path() {
     let tmp = tempfile::tempdir().unwrap();
     for (answer, behavior) in [("allow_once", "allow"), ("deny", "deny")] {
         let dir = tmp.path().join(answer);
@@ -42,11 +42,7 @@ fn a_holder_answer_reaches_the_waiting_hook_as_its_decision() {
         decision("allow_always").is_none(),
         "allow_always keeps the key path"
     );
-}
 
-#[test]
-fn no_answer_inside_the_bound_leaves_the_prompt_and_no_request() {
-    let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("sid");
     assert_eq!(
         wait_answer(&dir, std::process::id(), "Bash", Duration::ZERO),
@@ -58,12 +54,9 @@ fn no_answer_inside_the_bound_leaves_the_prompt_and_no_request() {
         !hand_to(&dir, "allow_once", Duration::ZERO),
         "no waiter: key path"
     );
-}
 
-#[test]
-fn an_untaken_or_ambiguous_answer_is_taken_back() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
+    let dir = &tmp.path().join("untaken");
+    std::fs::create_dir_all(dir).unwrap();
     let me = std::process::id();
     std::fs::write(dir.join(format!("{me}.json")), "{}").unwrap();
     assert!(

@@ -17,7 +17,9 @@
 //! answer the hook prints `{}` and the prompt stays.
 //!
 //! Only a session a spawned thread row names waits: an interactive session
-//! has no fno answer door, so its prompts never park a waiter.
+//! has no fno answer door, so its prompts never park a waiter. EnterWorktree
+//! never waits either: Claude applies a decision once every matching hook
+//! ends, so a wait here would hold `worktree-relocation-allow`'s allow.
 
 use crate::paths::AgentsHome;
 use serde::Deserialize;
@@ -46,6 +48,9 @@ pub fn run(_args: &[String]) -> i32 {
     let raw = super::read_stdin();
     let payload: Payload = serde_json::from_str(raw.trim()).unwrap_or_default();
     let home = AgentsHome::from_env();
+    if payload.tool_name == "EnterWorktree" {
+        return super::emit_allow();
+    }
     let Some(dir) = session_dir(home.root(), &payload.session_id) else {
         return super::emit_allow();
     };
