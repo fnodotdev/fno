@@ -134,7 +134,7 @@ pub(crate) fn build_rows(
         ("Alerts", alerts_rows(config)),
         ("Machines", machine_rows(machines, config, host_states)),
         ("Keys", key_rows()),
-        ("Updates", updates_rows()),
+        ("Updates", updates_rows(super::update::bundled())),
     ]
 }
 
@@ -512,15 +512,21 @@ fn key_rows() -> Vec<Row> {
         .collect()
 }
 
-/// The Updates section: the plan's Deletable disposition ships it as one
-/// version row.
-fn updates_rows() -> Vec<Row> {
+/// The Updates section: one version row whose reason says what the updater
+/// does for this build. Only a bundle checks; whether it is Developer ID
+/// signed takes a `codesign` run, so a bundle's reason names both cases.
+fn updates_rows(bundled: bool) -> Vec<Row> {
+    let reason = if bundled {
+        "a Developer ID build checks the release feed and offers Restart; an ad-hoc build never checks"
+    } else {
+        "a dev run never checks for updates"
+    };
     vec![Row {
         id: "version",
         label: "fno-app".into(),
         value: env!("CARGO_PKG_VERSION").to_string(),
         mode: Mode::Locked {
-            reason: "updates arrive with the release".into(),
+            reason: reason.into(),
         },
     }]
 }
@@ -1187,6 +1193,18 @@ mod tests {
                 ""
             ]
         );
+    }
+
+    /// The Updates row tells a bundle from a dev run: only a bundle names
+    /// the feed check and Restart.
+    #[test]
+    fn updates_row_says_what_this_build_does() {
+        let reason = |bundled| match &updates_rows(bundled)[0].mode {
+            Mode::Locked { reason } => reason.clone(),
+            _ => panic!("the version row is locked"),
+        };
+        assert!(reason(true).contains("checks the release feed and offers Restart"));
+        assert_eq!(reason(false), "a dev run never checks for updates");
     }
 
     /// AC3-EDGE: the resolved machine, not the typed text, decides a
