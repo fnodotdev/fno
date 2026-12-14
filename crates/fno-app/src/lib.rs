@@ -168,6 +168,8 @@ pub enum SettingsShot {
     Add,
     /// The Add field submitted with a host already listed: the inline refusal.
     AddRefused,
+    /// The panel on its Updates section: the version row and its reason.
+    Updates,
 }
 
 /// The find-bar states `--shot-find` paints.

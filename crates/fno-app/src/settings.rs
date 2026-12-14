@@ -1516,6 +1516,7 @@ pub(crate) fn apply_shot(state: &mut SettingsState, shot: crate::SettingsShot) {
             );
         }
         crate::SettingsShot::Machines => state.jump_to_section(MACHINES_SECTION),
+        crate::SettingsShot::Updates => state.jump_to_section(UPDATES_SECTION),
         crate::SettingsShot::Add | crate::SettingsShot::AddRefused => {
             state.jump_to_section(MACHINES_SECTION);
             if let Some(i) = visible(&state.rows, "")
@@ -1537,6 +1538,7 @@ pub(crate) fn apply_shot(state: &mut SettingsState, shot: crate::SettingsShot) {
 
 /// The Machines section's index in SECTIONS.
 const MACHINES_SECTION: usize = 2;
+const UPDATES_SECTION: usize = 4;
 /// The host the refusal shot submits: it names the listed `linux1` in other
 /// casing, so the refusal is the door's resolved-machine dedup.
 pub(crate) const SHOT_ADD_DUPLICATE: &str = "user@LINUX1";
