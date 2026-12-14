@@ -46,7 +46,7 @@ Every other harness has its own page under [harnesses/](harnesses/). [HARNESSES.
 
 ### The CLI alone
 
-`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the three `fno-agent` binaries. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). At the end of an install from a real terminal, the setup wizard opens. The installer hands it the terminal through `/dev/tty`, because the script's own stdin is the install pipe. Ctrl-X skips the wizard and marks it done. Ctrl-C cancels it, the install still succeeds, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the three `fno-agent` binaries into the cargo bin dir with your Rust toolchain.
+`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the three `fno-agent` binaries. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). At the end of an install from a real terminal, the setup wizard opens. The installer hands it the terminal through `/dev/tty`, because the script's own stdin is the install pipe. Ctrl-X skips the wizard and marks it done. Ctrl-C cancels it, the install still succeeds, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. Never repair a dev or cargo install with the wheel. `uv tool install fno` installs the frozen 0.4.8 binary again. Use `fno doctor update`, or rebuild with `cargo install fno fno-agent`. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the three `fno-agent` binaries into the cargo bin dir with your Rust toolchain.
 
 ### Local clone
 
@@ -108,7 +108,7 @@ fno config setup run --list --json # the step table (global, project, contributo
 fno config setup plan --advanced   # the advanced config tier, as JSON
 ```
 
-Both walk the same schema-derived question plan and write through the validated config writer, so a typo or an out-of-range value is rejected, not silently stored.
+Both walk the same schema-derived question plan and write through the validated config writer. A typo or an out-of-range value is rejected, not silently stored.
 
 To wire fno's SessionStart context into Codex and Gemini user config, run `fno config setup cli-hooks`. The wizard does not do this step.
 
@@ -124,7 +124,7 @@ fno config doctor                                    # what resolved, and any su
 
 `fno config set` also takes a whole block as JSON: `fno config set config.review '{"github_apps":["chatgpt-codex-connector"]}'`.
 
-### The settings you'll touch first
+### The settings to touch first
 
 These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno config schema --markdown` for the complete reference:
 

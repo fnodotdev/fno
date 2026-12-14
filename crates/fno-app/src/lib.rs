@@ -23,11 +23,14 @@ mod mouse;
 mod mux_modes;
 mod orchestration;
 pub mod palette;
+mod pane_seam;
+mod pr_sheet;
 mod settings;
 mod sheet;
 mod shot;
 mod skills;
 mod start;
+mod statusbar;
 mod tabs;
 mod ui;
 mod update;
@@ -137,6 +140,8 @@ pub enum UiShot {
     RowMenuNode,
     TabRename,
     Scrolled,
+    /// The demo row's read-only PR sheet, as an alt-click opens it.
+    PrSheet,
 }
 
 /// The --shot-first-run values.
@@ -157,6 +162,12 @@ pub enum SettingsShot {
     Filter,
     /// The panel with the Theme choice page open through real Enter.
     Page,
+    /// The panel on its Machines section, each configured host answered.
+    Machines,
+    /// The Machines Add field open and empty: its placeholder and keys.
+    Add,
+    /// The Add field submitted with a host already listed: the inline refusal.
+    AddRefused,
 }
 
 /// The find-bar states `--shot-find` paints.

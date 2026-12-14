@@ -425,6 +425,7 @@
       "max_fleet_cpu_share": 0.5,
       "worker_qos": "utility",
       "footprint_sustained_cpu_cores": null,
+      "footprint_vault_root": null,
       "reserve_apps": [
        "OBS=stream",
        "Final Cut Pro",
@@ -768,12 +769,6 @@
       "wheel_lines": 1,
       "wheel_passthrough_rate": 3,
       "remote_hosts": []
-     }
-    },
-    {
-     "name": "dev",
-     "default": {
-      "source": ""
      }
     },
     {
@@ -1940,6 +1935,10 @@
      "default": {
       "pull_interval_secs": 15
      }
+    },
+    {
+     "name": "footprint_vault_root",
+     "default": null
     }
    ]
   },
@@ -2678,15 +2677,6 @@
     {
      "name": "remote_hosts",
      "default": []
-    }
-   ]
-  },
-  "DevBlock": {
-   "extra": "ignore",
-   "fields": [
-    {
-     "name": "source",
-     "default": ""
     }
    ]
   },
@@ -4339,7 +4329,6 @@
   "mux.wheel_lines",
   "mux.wheel_passthrough_rate",
   "mux.remote_hosts",
-  "dev.source",
   "context.artifacts",
   "loops",
   "parallel.max_lanes",

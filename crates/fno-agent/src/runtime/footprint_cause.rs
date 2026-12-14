@@ -43,7 +43,8 @@ pub(crate) const EXIT_SPAWN_RATE_ALARM: i32 = 7;
 /// argv[0] basenames that are a test runner on their own.
 const TEST_RUNNER_NAMES: &[&str] = &["pytest", "py.test"];
 /// fno binaries whose own process is fleet-attributable.
-const FNO_BINARIES: &[&str] = &["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+pub(crate) const FNO_BINARIES: &[&str] =
+    &["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"];
 /// argv[1] tokens the Claude Code background daemon gives its pre-warm pool.
 const CLAUDE_SPARE_POOL_ARGS: &[&str] = &["bg-spare", "bg-pty-host", "--bg-spare", "--bg-pty-host"];
 
@@ -82,7 +83,7 @@ pub fn sustained_cpu_threshold(capacity_cores: f64, cwd: &Path) -> f64 {
 // Row classification (footprint.py, decision for decision)
 // ---------------------------------------------------------------------------
 
-fn basename(token: &str) -> &str {
+pub(crate) fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
 }
 

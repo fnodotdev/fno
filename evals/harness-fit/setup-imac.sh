@@ -128,7 +128,7 @@ if [ -f "$WS/run1-config.toml" ]; then ok "run1-config.toml"; else bad "run1-con
 
 echo "== footnote binary (Run 1, Amendment 14)"
 # Pinned fnh sha; see manifest.json amendment_14. FNH_SHA overrides for a re-pin.
-FNH_SHA="${FNH_SHA:-a307cc92b2fec84c485e2101ae41fb0e7e30b25a}"
+FNH_SHA="${FNH_SHA:-aba6b8cfb8ce20dd9d898b8eae3fb5adb129519d}"
 if [ "$CHECK" = 1 ]; then
   if [ -x "$WS/bin/footnote" ]; then ok "footnote at $WS/bin/footnote"; else bad "footnote is not installed at $WS/bin/footnote"; fi
 else

@@ -487,10 +487,15 @@ pub struct AppShotArgs {
     /// folds to one caret line
     #[arg(long)]
     pub notice: bool,
+    /// Show a seeded pi or oh-my-pi session in the chat instead of the
+    /// claude one
+    #[arg(long, value_parser = ["pi", "omp"])]
+    pub chat_harness: Option<String>,
     /// Open one overlay through its real code path before the capture:
-    /// the row menu (`row-menu-node` gives the agent a node first),
-    /// the in-tab rename field, or the scrolled-back pill
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled"])]
+    /// the row menu (`row-menu-node` gives the agent a node first), the
+    /// in-tab rename field, the scrolled-back pill, or the demo row's
+    /// read-only PR sheet
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
     pub ui: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)

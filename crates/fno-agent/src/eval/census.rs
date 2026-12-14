@@ -719,6 +719,23 @@ pub async fn run_command(args: &[String]) -> i32 {
             .and_then(|v| v.parse::<f64>().ok());
         return crate::footprint_cause::spawn_rate_command(json_flag, secs, alarm);
     }
+    // `fno doctor footprint --disk-writes`: the per-family disk-write meter.
+    // The window sleeps in 250ms ticks between table walks, so this arm is
+    // a doctor-shaped one-shot; the spawn gate never reads it.
+    if args.iter().any(|arg| arg == "--disk-writes") {
+        let json_flag = args.iter().any(|arg| arg == "--json" || arg == "-J");
+        let secs = args
+            .iter()
+            .position(|arg| arg == "--secs")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.parse::<u64>().ok());
+        let vault = args
+            .iter()
+            .position(|arg| arg == "--vault")
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from);
+        return crate::disk_writes::disk_writes_command(json_flag, secs, vault.as_deref());
+    }
     // `fno agent top`: the worker table, the census of live runs.
     if args.first().map(String::as_str) == Some("--workers") {
         return crate::agents_top::run(&args[1..]);
