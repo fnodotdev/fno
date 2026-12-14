@@ -237,7 +237,7 @@ fn claude_upgrade(old: &str, want: &str, run: Run) -> Outcome {
     ] {
         if let Err(e) = run(argv) {
             return Outcome::Failed(format!(
-                "the fno plugin is {old} but this fno is {want}, and the update failed: {}; run `{FIX}`",
+                "the fno plugin is {old} but this fno is {want}; run `{FIX}`; the update failed: {}",
                 one_line(&e)
             ));
         }
