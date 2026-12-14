@@ -661,7 +661,6 @@ impl crate::harness_daemon::HarnessDaemonAdapter for OpenCodeDaemonAdapter<'_> {
                             "token": token,
                             "api": api.label(),
                             "providers": providers.as_ref().map(|p| p.providers.clone()).unwrap_or_default(),
-                            "config_fingerprint": providers.as_ref().map(|p| p.fingerprint.clone()),
                         });
                         let incarnation = pid_start
                             .map(|start| format!("{pid}:{start}"))

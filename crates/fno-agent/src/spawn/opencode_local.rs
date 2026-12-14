@@ -212,9 +212,6 @@ pub struct BootProviders {
     pub providers: Vec<String>,
     /// `(key_env, key)` for every server whose key resolved.
     pub keys: Vec<(String, String)>,
-    /// Hex digest over the document and the key values: a rotated key or an
-    /// edited declaration changes it, and the digest alone reveals neither.
-    pub fingerprint: String,
 }
 
 /// The merged boot document for every declared server with an `openai`
@@ -224,8 +221,6 @@ pub fn boot_providers(
     cwd: &Path,
     env_get: &dyn Fn(&str) -> Option<String>,
 ) -> Option<BootProviders> {
-    use sha2::{Digest, Sha256};
-
     let mut entries = serde_json::Map::new();
     let mut providers = Vec::new();
     let mut keys: Vec<(String, String)> = Vec::new();
@@ -276,24 +271,10 @@ pub fn boot_providers(
         return None;
     }
     let document = serde_json::json!({ "provider": entries }).to_string();
-    let mut digest = Sha256::new();
-    digest.update(document.as_bytes());
-    for (key_env, key) in &keys {
-        digest.update([0]);
-        digest.update(key_env.as_bytes());
-        digest.update([0]);
-        digest.update(key.as_bytes());
-    }
-    let fingerprint = digest
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     Some(BootProviders {
         document,
         providers,
         keys,
-        fingerprint,
     })
 }
 

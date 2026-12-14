@@ -109,10 +109,6 @@ fn the_boot_document_carries_every_declared_server_and_no_key_value() {
     }
     assert!(!boot.document.contains("sk-studio") && !boot.document.contains("sk-baby"));
     assert_eq!(boot.keys.len(), 2);
-    let rotated = |k: &str| (k == "STUDIO64_API_KEY").then(|| "sk-rotated".to_string());
-    let again = boot_providers(&dir, &rotated).unwrap();
-    assert_ne!(boot.fingerprint, again.fingerprint);
-    assert!(!boot.fingerprint.contains("sk-"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
