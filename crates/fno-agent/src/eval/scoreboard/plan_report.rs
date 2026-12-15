@@ -9,7 +9,7 @@
 //! all.
 
 use super::plan_join::{
-    declared_list, parse_ac_ids, parse_ownership_files, probe_evidence, read_diff, read_plan_doc,
+    declared_list, parse_ac_ids, parse_ownership_files, probe_evidence, read_plan_doc,
     read_summary, score_fidelity,
 };
 use super::readers::{parse_ts, pct};
@@ -32,6 +32,84 @@ fn is_unmeasured(v: &Value) -> bool {
     v.as_object()
         .map(|o| o.len() == 1 && o.contains_key("unmeasured"))
         .unwrap_or(false)
+}
+
+/// The PR's changed files, local first: one `gh pr diff` per row measured 28
+/// to 45 s a call (329 merged rows in a 28-day window cost 3.2 h), so the
+/// report looks the PR up in the node's own checkout and pays gh only when
+/// that lookup cannot answer. The parity golden pins the gh leg: its fixture
+/// nodes carry no `cwd`, so the local arm refuses at once.
+fn read_diff(node: &Value) -> Option<Vec<String>> {
+    read_diff_local(node).or_else(|| super::plan_join::read_diff(node))
+}
+
+/// The PR number as text when the row carries a real one.
+fn truthy_pr(node: &Value) -> Option<String> {
+    let pr = node.get("pr_number")?;
+    let falsy =
+        pr.is_null() || pr.as_i64() == Some(0) || pr.as_str().map(str::is_empty).unwrap_or(false);
+    if falsy {
+        return None;
+    }
+    match pr {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// The changed files of PR N from the node's checkout (`cwd`): the newest
+/// commit whose subject carries `(#N)` (GitHub merge and squash subjects end
+/// with the number) diffed against its first parent, which is the PR base
+/// under both merge shapes. None when the node names no local dir, git
+/// cannot find the number, or a read fails; the ladder then falls to gh.
+fn read_diff_local(node: &Value) -> Option<Vec<String>> {
+    let pr = truthy_pr(node)?;
+    let cwd = node
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    if !std::path::Path::new(cwd).is_dir() {
+        return None;
+    }
+    let pat = format!("(#{})", pr);
+    // The grep is a cheap pre-filter over the message; the subject match
+    // below is the real gate, so a body-only mention never wins.
+    let log = std::process::Command::new("git")
+        .args([
+            "-C",
+            cwd,
+            "log",
+            "--all",
+            "--fixed-strings",
+            &format!("--grep={}", pat),
+            "--format=%H%x09%s",
+        ])
+        .output()
+        .ok()?;
+    if !log.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&log.stdout)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, subject)| subject.contains(&pat))
+        .map(|(found, _)| found.to_string())?;
+    let diff = std::process::Command::new("git")
+        .args(["-C", cwd, "diff", "--name-only", &format!("{}^", sha), &sha])
+        .output()
+        .ok()?;
+    if !diff.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&diff.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// A session row's window stamp: `ended_at` when the row closed, else
