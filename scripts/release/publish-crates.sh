@@ -49,13 +49,13 @@ if [ "$mode" = "stable" ]; then
   # stamp, so fno reads its release number here.
   bash scripts/release/check-publish-freshness.sh --include-fno
 
-  # Matching pins: fno-agent and fno publish against the sub-crate versions
-  # this release uploads. A pin that differs from the sub-crate's manifest
-  # (a stale one, or a loose `0.0`) would resolve an older registry copy,
-  # so the stable leg refuses before any upload.
+  # Matching pins: fno-agent and fno publish against the versions this
+  # release uploads, each other's included. A pin that differs from the
+  # dependency's manifest (a stale one, or a loose `0.0`) would resolve an
+  # older registry copy, so the stable leg refuses before any upload.
   pin_bad=""
   for dep in fno-agent fno; do
-    for sib in fno-mail fno-proto; do
+    for sib in fno-mail fno-proto fno-agent; do
       line="$(grep -E "^${sib} *=" "crates/${dep}/Cargo.toml" || true)"
       [ -n "$line" ] || continue
       pin="$(printf '%s' "$line" | perl -ne 'if(/version\s*=\s*"([^"]*)"/ || /^\S+\s*=\s*"([^"]*)"/){print $1; exit}')"
@@ -117,12 +117,12 @@ for pair in $pairs; do
   [ "$code" = "404" ] || echo "::warning::crates.io probe for ${name} ${ver} answered ${code}; publishing anyway"
   if [ "$dry_run" = "true" ]; then
     extra=()
-    # A new fno-mail or fno-proto version is not on crates.io until the
-    # upload above lands, so the dry runs of the crates that depend on
-    # them resolve them through the tree. A dry run uploads nothing; the
-    # real publish needs no patch, because cargo waits for the index
-    # after that upload.
-    for sib in fno-mail fno-proto; do
+    # A new fno-mail, fno-proto or fno-agent version is not on crates.io
+    # until the upload above lands, so the dry runs of the crates that
+    # depend on them resolve them through the tree. A dry run uploads
+    # nothing; the real publish needs no patch, because cargo waits for
+    # the index after that upload.
+    for sib in fno-mail fno-proto fno-agent; do
       # Only what this crate depends on: an unused patch rewrites the
       # lockfile and the dry run refuses a dirty tree.
       grep -qE "^${sib} *=" "${dir}/Cargo.toml" || continue
