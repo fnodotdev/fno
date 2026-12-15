@@ -34,6 +34,28 @@ fn auto_wire_pure_contracts_hold() {
         outcome_line("pi", &Outcome::Failed("no door".into())),
         "  pi: FAILED (no door)"
     );
+    // A failure detail of warnings then the error renders as one line: the
+    // exit status plus the last line, never the warning wall, and never the
+    // command echo (a wrapped argv alone fills the cap).
+    assert_eq!(
+        outcome_line(
+            "OpenCode",
+            &Outcome::Failed(
+                "`sh -c \"$@\" sh env X=/a/b fno-agent x` exited 1: warn a\nwarn b\n\nboom: no config\n"
+                    .into()
+            )
+        ),
+        "  OpenCode: FAILED (exited 1: boom: no config)"
+    );
+    assert_eq!(one_line("`a b` exited 2: nope"), "exited 2: nope");
+    assert_eq!(one_line(&"x".repeat(300)).chars().count(), 243);
+    assert_eq!(
+        claude_fno_version(
+            r#"[{"id": "fno@fno-dev", "version": "9"}, {"id": "fno@fno", "version": "0.4.5"}]"#
+        ),
+        Some("0.4.5".into())
+    );
+    assert_eq!(claude_fno_version(r#"[{"id": "fno@skills-dir"}]"#), None);
     assert_eq!(
         outcome_line(
             "Codex CLI",
@@ -64,7 +86,7 @@ fn auto_wire_pure_contracts_hold() {
     std::fs::create_dir_all(dest.join(".claude-plugin")).unwrap();
     std::fs::write(dest.join(".claude-plugin").join("plugin.json"), "{}").unwrap();
     assert_eq!(
-        claude_wire(&home, &|argv| {
+        claude_wire(&home, "0.0.19", &|argv| {
             let _ = argv;
             Err("spawned during test".into())
         }),
@@ -81,9 +103,54 @@ fn auto_wire_pure_contracts_hold() {
         }
     };
     assert_eq!(
-        claude_wire(&home, &run),
+        claude_wire(&home, "0.0.19", &run),
         Outcome::Installed("skills-dir; no `claude plugin update`".into())
     );
+    // A listed fno@fno at another version is stale: the leg refreshes the
+    // catalog, updates, and re-reads. A matching version changes nothing,
+    // and an update that leaves the old version fails naming the fix.
+    let listed = std::cell::Cell::new("0.4.5");
+    let calls = std::cell::RefCell::new(Vec::<String>::new());
+    let upgrading = |argv: &[&str]| {
+        calls.borrow_mut().push(argv.join(" "));
+        match argv {
+            [_, _, "list", "--json"] => Ok(format!(
+                r#"[{{"id": "fno@fno", "version": "{}"}}]"#,
+                listed.get()
+            )),
+            [_, _, "update", "fno@fno"] => {
+                listed.set("0.0.19");
+                Ok(String::new())
+            }
+            _ => Ok(String::new()),
+        }
+    };
+    assert_eq!(
+        claude_wire(&home, "0.0.19", &upgrading),
+        Outcome::Installed("upgraded 0.4.5 -> 0.0.19; restart Claude Code".into())
+    );
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [
+            "claude plugin list --json",
+            "claude plugin marketplace update fno",
+            "claude plugin update fno@fno",
+            "claude plugin list --json"
+        ]
+    );
+    assert_eq!(
+        claude_wire(&home, "0.0.19", &upgrading),
+        Outcome::Already(String::new())
+    );
+    listed.set("0.4.5");
+    let stuck = |argv: &[&str]| match argv {
+        [_, _, "list", "--json"] => Ok(r#"[{"id": "fno@fno", "version": "0.4.5"}]"#.to_string()),
+        _ => Ok(String::new()),
+    };
+    assert!(matches!(
+        claude_wire(&home, "0.0.19", &stuck),
+        Outcome::Failed(m) if m.contains("still 0.4.5") && m.contains("claude plugin update fno@fno")
+    ));
     std::fs::remove_dir_all(&home).ok();
 
     // The gemini and opencode legs install from the tree the Claude leg left:
@@ -130,11 +197,15 @@ fn auto_wire_pure_contracts_hold() {
         tree_home.display()
     ))));
     assert!(at(3, &|r| r.ends_with("https://github.com/fnodotdev/fno")));
-    assert!(at(5, &|r| r.starts_with(
-        "env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install --json opencode"
-    )));
-    assert!(at(7, &|r| r
-        .starts_with("fno-agent plugin-install --json opencode")));
+    // The install rides a wrapper that reads the door's exit 3 (partial: the
+    // person's edited files kept) as success, so the receipt decides.
+    let wrap = "sh -c \"$@\"; s=$?; [ \"$s\" -eq 3 ] && exit 0; exit \"$s\" sh ";
+    assert!(at(5, &|r| r.starts_with(&format!(
+        "{wrap}env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install --json opencode"
+    ))));
+    assert!(at(7, &|r| r.starts_with(&format!(
+        "{wrap}fno-agent plugin-install --json opencode"
+    ))));
     std::fs::remove_dir_all(&tree_home).ok();
 
     // The footnote receipt line names the link; a failed install stays failed.
@@ -154,6 +225,14 @@ fn auto_wire_pure_contracts_hold() {
     assert_eq!(
         parse_codex_receipt(r#"{"status": "installed", "note": "n1"}"#),
         Outcome::Installed("n1".into())
+    );
+    // A success that prints the hook-trust line ahead of its receipt is
+    // still a success: the receipt is the last JSON-object line.
+    assert_eq!(
+        parse_codex_receipt(
+            "codex hook trust: ok (3 fno hooks trusted)\n{\"status\": \"installed\", \"note\": \"n2\"}\n"
+        ),
+        Outcome::Installed("n2".into())
     );
     assert_eq!(
         parse_codex_receipt(r#"{"status": "already-installed"}"#),
