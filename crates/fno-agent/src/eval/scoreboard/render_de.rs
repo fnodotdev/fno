@@ -9,7 +9,9 @@
 //! verdict table, the per-class cost map, the distribution metrics) stay
 //! `Value` with the FIELD typed. docs/rust-style.md R1.
 
-use crate::lenient_de::{opt_bool, opt_f64, opt_i64, opt_string, opt_value_present};
+use crate::lenient_de::{
+    opt_bool, opt_f64, opt_i64, opt_string, opt_struct, opt_value_present, opt_vec_lenient,
+};
 use serde::Deserialize;
 use serde_json::Value;
 

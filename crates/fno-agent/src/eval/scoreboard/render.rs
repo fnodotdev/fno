@@ -730,7 +730,7 @@ fn report_coverage(cov: Option<&de::PlanReportCoverage>) {
 fn report_creation(creation: Option<&de::CreationView>) {
     let none = de::CreationView::default();
     let c = creation.unwrap_or(&none);
-    let counts = |name: &str, v: Option<&Value>| -> String {
+    let counts = |v: Option<&Value>| -> String {
         match v.and_then(Value::as_object) {
             Some(m) if !m.is_empty() => m
                 .iter()
@@ -746,11 +746,8 @@ fn report_creation(creation: Option<&de::CreationView>) {
         fmt(c.plans.as_ref()),
         fmt(c.under_epic.as_ref()),
     );
-    print!("    model: {}\n", counts("by_model", c.by_model.as_ref()));
-    print!(
-        "    harness: {}\n",
-        counts("by_harness", c.by_harness.as_ref())
-    );
+    print!("    model: {}\n", counts(c.by_model.as_ref()));
+    print!("    harness: {}\n", counts(c.by_harness.as_ref()));
     match c.duration_minutes.as_ref() {
         Some(d) if d.median.is_some() => print!(
             "    blueprint length: median {} min over {} plans\n",
@@ -871,11 +868,9 @@ fn print_plan_row(r: &de::PlanRowView) {
         _ => "n/a".to_string(),
     };
     let probes = match r.full_plan.as_ref().and_then(|f| f.probes.as_ref()) {
-        Some(p) if p.declared.is_some() => format!(
-            "{}/{}",
-            fmt(p.passed.as_ref()),
-            p.declared.unwrap_or(0).to_string(),
-        ),
+        Some(p) if p.declared.is_some() => {
+            format!("{}/{}", fmt(p.passed.as_ref()), p.declared.unwrap_or(0))
+        }
         _ => "n/a".to_string(),
     };
     print!(

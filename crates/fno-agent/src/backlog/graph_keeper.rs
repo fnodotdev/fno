@@ -1555,7 +1555,7 @@ fn overlay_work_claim_statuses(entries: &mut [Value]) {
         return;
     };
     for entry in entries.iter_mut() {
-        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+        let Some(id) = RowFacts::id_of(entry) else {
             continue;
         };
         let Some(claim) = claims.get(id) else {

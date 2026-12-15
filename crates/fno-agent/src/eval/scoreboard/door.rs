@@ -247,17 +247,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // keeper op; the view reads its own trace-journal set here: the run
         // journals, the project log, each shipped row's root_path journal,
         // and every canonical salvage journal.
-        let trace_paths = trace_journal_paths(&inputs);
-        let (trace_events, coverage) = super::readers::read_events_with_coverage(
-            &trace_paths,
-            &super::context_trace::CONTEXT_TRACE_EVENT_KINDS,
-        );
-        let trace_events: Vec<Value> = trace_events.into_iter().filter(|e| in_scope(e)).collect();
-        let loop_events: Vec<Value> = trace_events
-            .iter()
-            .filter(|e| e.get("type").and_then(Value::as_str) == Some("loop_check"))
-            .cloned()
-            .collect();
+        let (trace_events, loop_events, coverage) = plan_traces(&inputs, &in_scope);
         let mut pf = match super::plan_join::build_plan_fidelity(
             &inputs,
             parsed.since_days,
@@ -281,17 +271,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // so a probe-passed count never disagrees between the two views. The
         // stale-plan helps ride a separate, cheaper read: the run journals
         // only, help_route kind.
-        let trace_paths = trace_journal_paths(&inputs);
-        let (trace_events, coverage) = super::readers::read_events_with_coverage(
-            &trace_paths,
-            &super::context_trace::CONTEXT_TRACE_EVENT_KINDS,
-        );
-        let trace_events: Vec<Value> = trace_events.into_iter().filter(|e| in_scope(e)).collect();
-        let loop_events: Vec<Value> = trace_events
-            .iter()
-            .filter(|e| e.get("type").and_then(Value::as_str) == Some("loop_check"))
-            .cloned()
-            .collect();
+        let (_, loop_events, coverage) = plan_traces(&inputs, &in_scope);
         let (help_events, _) = read(&["help_route"]);
         let mut report = match super::plan_report::build_plan_report(
             &inputs,
@@ -307,7 +287,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
             }
         };
         if let Some(map) = report.as_object_mut() {
-            map.insert("event_coverage", coverage);
+            map.insert("event_coverage".to_string(), coverage);
         }
         return finish(&mut report, R::Report);
     }
@@ -338,6 +318,25 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
     sb["event_coverage"] = coverage;
     sb["emission_failures"] = emission_failures_snapshot();
     return finish(&mut sb, R::Main);
+}
+
+/// The scoped trace events both plan views fold, their loop_check subset,
+/// and the journal coverage, read once over `trace_journal_paths`.
+fn plan_traces(
+    inputs: &super::views::RunInputs,
+    in_scope: &dyn Fn(&Value) -> bool,
+) -> (Vec<Value>, Vec<Value>, Value) {
+    let (events, coverage) = super::readers::read_events_with_coverage(
+        &trace_journal_paths(inputs),
+        &super::context_trace::CONTEXT_TRACE_EVENT_KINDS,
+    );
+    let events: Vec<Value> = events.into_iter().filter(|e| in_scope(e)).collect();
+    let loops: Vec<Value> = events
+        .iter()
+        .filter(|e| e.get("type").and_then(Value::as_str) == Some("loop_check"))
+        .cloned()
+        .collect();
+    (events, loops, coverage)
 }
 
 /// The trace-journal set both plan views read: the run journals, the

@@ -37,6 +37,7 @@ const BUCKETS: [&str; 4] = ["under_1h", "h1_24", "over_24h", "never_executed"];
 pub(crate) struct NodeRow {
     pub(crate) id: Option<Value>,
     pub(crate) slug: Option<Value>,
+    #[serde(rename = "type")]
     pub(crate) kind: Option<Value>,
     pub(crate) parent: Option<Value>,
     pub(crate) vision_path: Option<Value>,
@@ -65,6 +66,23 @@ pub(crate) struct SessionRow {
 struct ExtrasRow {
     lane: Option<Value>,
     plan_sha256: Option<Value>,
+}
+
+/// The slice of `score_fidelity`'s output this report reads. A null metric
+/// reads as `None`, the same unmeasured answer the fidelity view gives.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FidelityOut {
+    scope_drift: Option<ScopeDrift>,
+    data_model_surprise: Option<Value>,
+    ac_coverage: Option<Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ScopeDrift {
+    unplanned: Vec<Value>,
+    untouched: Vec<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -413,7 +431,7 @@ pub(crate) fn build_plan_report(
     now: Local,
     loop_events: &[Value],
     help_events: &[Value],
-) -> Result<Value, String> {
+) -> Result<Value, serde_json::Error> {
     let cutoff = now - chrono::Duration::days(since_days);
     let maps = node_maps(&inputs.graph_nodes);
     // One typed pass at the boundary (docs/rust-style.md R1). The raw row
@@ -457,7 +475,6 @@ pub(crate) fn build_plan_report(
             &bp,
             cutoff,
             now,
-            inputs,
             &maps,
             &by_id,
             &helps,
@@ -465,7 +482,7 @@ pub(crate) fn build_plan_report(
         ));
     }
     let report = aggregate(rows, since_days);
-    serde_json::to_value(&report).map_err(|e| e.to_string())
+    serde_json::to_value(&report)
 }
 
 /// One node's report row. `latest` blueprint row wins for the how-it-ran
@@ -479,7 +496,6 @@ fn plan_row(
     bp: &[&SessionRow],
     cutoff: Local,
     now: Local,
-    inputs: &RunInputs,
     maps: &super::views::NodeMaps<'_>,
     by_id: &BTreeMap<String, NodeRow>,
     helps: &[HelpEvent],
@@ -506,42 +522,9 @@ fn plan_row(
         ),
         None => (unmeasured("plan unreadable"), unmeasured("plan unreadable")),
     };
-    let close_hash = latest
-        .extras
-        .as_ref()
-        .and_then(|e| e.plan_sha256.as_ref())
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let changed_after_close = match (close_hash, doc.as_deref()) {
-        (Some(hash), Some(d)) => json!(sha256_hex(d.as_bytes()) != hash),
-        (Some(_), None) => unmeasured("plan unreadable"),
-        (None, _) => unmeasured("no close hash"),
-    };
+    let changed_after_close = plan_moved_since_close(latest, doc.as_deref());
     let (gap, exec_before) = timing_row(ran.bp_end, &node.sessions, cutoff, now);
-    let pr_truthy = truthy_pr(node.pr_number.as_ref()).is_some();
-    let additional = node
-        .additional_prs
-        .as_ref()
-        .and_then(Value::as_array)
-        .map_or(0, |a| a.len() as i64);
-    let surfaces = match &diff {
-        Some(files) => {
-            let set: BTreeSet<String> = files
-                .iter()
-                .filter_map(|f| f.split('/').next().map(str::to_string))
-                .collect();
-            json!(set)
-        }
-        None => unmeasured("no diff"),
-    };
-    let child_nodes = by_id
-        .values()
-        .filter(|n| n.parent.as_ref().and_then(Value::as_str) == Some(nid))
-        .count() as i64;
-    let outcome = match parse_ts(node.completed_at.as_ref()) {
-        Some(shipped) => json!(node_outcome(nid, Some(shipped), &maps.by_id, &maps.fixes)),
-        None => json!("unshipped"),
-    };
+    let came_out = came_out_block(node, nid, diff.as_deref(), by_id, maps);
     let helps_count = helps
         .iter()
         .filter(|e| {
@@ -571,16 +554,7 @@ fn plan_row(
         session_batch_size: unmeasured("no writer records it"),
         duration_minutes: ran.duration,
         expected,
-        came_out: CameOut {
-            merged_prs: if pr_truthy {
-                1 + additional
-            } else {
-                additional
-            },
-            surfaces,
-            child_nodes,
-            outcome,
-        },
+        came_out,
         full_plan: FullPlan {
             untouched: fidelity.untouched,
             probes,
@@ -599,6 +573,67 @@ fn plan_row(
             routes_chosen,
         },
         timing: TimingRow { gap_hours: gap },
+    }
+}
+
+/// Whether the plan file moved after the blueprint closed: its hash now
+/// against the hash the close stamped.
+fn plan_moved_since_close(latest: &SessionRow, doc: Option<&str>) -> Value {
+    let close_hash = latest
+        .extras
+        .as_ref()
+        .and_then(|e| e.plan_sha256.as_ref())
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    match (close_hash, doc) {
+        (Some(hash), Some(d)) => json!(sha256_hex(d.as_bytes()) != hash),
+        (Some(_), None) => unmeasured("plan unreadable"),
+        (None, _) => unmeasured("no close hash"),
+    }
+}
+
+/// What came out of the plan: PR count, touched surfaces, child nodes and
+/// the shipped outcome.
+fn came_out_block(
+    node: &NodeRow,
+    nid: &str,
+    diff: Option<&[String]>,
+    by_id: &BTreeMap<String, NodeRow>,
+    maps: &super::views::NodeMaps<'_>,
+) -> CameOut {
+    let pr_truthy = truthy_pr(node.pr_number.as_ref()).is_some();
+    let additional = node
+        .additional_prs
+        .as_ref()
+        .and_then(Value::as_array)
+        .map_or(0, |a| a.len() as i64);
+    let surfaces = match diff {
+        Some(files) => {
+            let set: BTreeSet<String> = files
+                .iter()
+                .filter_map(|f| f.split('/').next().map(str::to_string))
+                .collect();
+            json!(set)
+        }
+        None => unmeasured("no diff"),
+    };
+    let child_nodes = by_id
+        .values()
+        .filter(|n| n.parent.as_ref().and_then(Value::as_str) == Some(nid))
+        .count() as i64;
+    let outcome = match parse_ts(node.completed_at.as_ref()) {
+        Some(shipped) => json!(node_outcome(nid, Some(shipped), &maps.by_id, &maps.fixes)),
+        None => json!("unshipped"),
+    };
+    CameOut {
+        merged_prs: if pr_truthy {
+            1 + additional
+        } else {
+            additional
+        },
+        surfaces,
+        child_nodes,
+        outcome,
     }
 }
 
@@ -638,10 +673,8 @@ fn how_it_ran(latest: &SessionRow) -> HowItRan {
     }
 }
 
-/// Reads `score_fidelity`'s output subtree. These reads stay on the `Value`
-/// face on purpose: the subtree's shape belongs to plan_join, which scores
-/// it for the fidelity view too, so this report borrows that contract
-/// rather than forking a second declaration of it.
+/// Reads `score_fidelity`'s output through `FidelityOut`; plan_join owns
+/// the scoring, this report only counts what it returned.
 fn fidelity_blocks(
     readable: bool,
     diff_present: bool,
@@ -656,29 +689,21 @@ fn fidelity_blocks(
     } else {
         "no file table"
     };
-    let fidelity = score_fidelity(doc, summary, diff);
-    let scope = fidelity.get("scope_drift").filter(|v| !v.is_null());
-    let (untouched, unplanned) = match scope {
+    let fidelity: FidelityOut =
+        serde_json::from_value(score_fidelity(doc, summary, diff)).unwrap_or_default();
+    let (untouched, unplanned) = match fidelity.scope_drift {
         Some(s) => (
-            json!(s
-                .get("untouched")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len) as i64),
-            json!(s
-                .get("unplanned")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len) as i64),
+            json!(s.untouched.len() as i64),
+            json!(s.unplanned.len() as i64),
         ),
         None => (unmeasured(scope_reason), unmeasured(scope_reason)),
     };
     let dm = fidelity
-        .get("data_model_surprise")
-        .filter(|v| !v.is_null())
-        .cloned()
+        .data_model_surprise
         .unwrap_or_else(|| unmeasured(scope_reason));
-    let ac = match fidelity.get("ac_coverage") {
-        Some(v) if !v.is_null() => v.clone(),
-        _ => {
+    let ac = match fidelity.ac_coverage {
+        Some(v) => v,
+        None => {
             if !readable {
                 unmeasured("plan unreadable")
             } else if summary.is_none() {

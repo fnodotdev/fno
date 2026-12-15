@@ -643,7 +643,7 @@ pass --harness/--session-id or run inside a session."
     let extras = if phase == "blueprint" {
         let node_row = rows
             .iter()
-            .find(|r| r.get("id").and_then(Value::as_str) == Some(node_id.as_str()));
+            .find(|r| RowFacts::id_of(r) == Some(node_id.as_str()));
         Some(blueprint_extras(
             &claim_holder,
             blueprint_held,
@@ -775,8 +775,8 @@ fn blueprint_extras(
         .map(Value::String)
         .unwrap_or(Value::Null);
     let plan_sha256 = node
-        .and_then(|n| n.get("plan_path"))
-        .and_then(Value::as_str)
+        .and_then(RowFacts::of)
+        .and_then(|n| n.plan_path().as_str())
         .filter(|p| !p.is_empty())
         .and_then(|p| std::fs::read(p).ok())
         .map(|bytes| Value::String(format!("{:x}", Sha256::digest(&bytes))))
