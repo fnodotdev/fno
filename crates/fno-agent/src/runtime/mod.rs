@@ -121,6 +121,7 @@ pub mod interrupt_classify;
 pub mod journal_text_cli;
 pub mod keep_mark;
 pub(crate) mod keeper_revival;
+pub(crate) mod launch_cost;
 pub mod lead_checkin;
 pub(crate) mod lead_checkin_batch;
 pub(crate) mod lead_checkin_beat_budget;
