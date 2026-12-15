@@ -231,6 +231,7 @@ fn provenance_rows() {
             &|_| HashMap::new(),
             crate::daemon::now_epoch_secs(),
             &|_| CascadeOutcome::NotApplicable,
+            &|_| None,
         );
         assert!(
             summary.retired.is_empty(),
