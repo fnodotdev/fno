@@ -5,6 +5,8 @@
 //!
 //! Every case runs the client binary on its own temp root under the freeze capture's env block (style enforcement off, the other harness markers blanked, `FNO_AGENT_BIN` pinned to this test binary so spawned children are the same build). Normalization mirrors the freeze pipeline exactly: drop setup noise, rstrip, a sorted-compact JSON re-dump, then the time / 8-hex / root scrubs. The git pins (`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` on /dev/null) replicate the capture's effective no-user-config git environment and keep the repo fixture hermetic.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden, Golden};

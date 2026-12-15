@@ -18,9 +18,7 @@
     ],
     "exit": 78,
     "journal": null,
-    "stderr": [
-      "fno agent spawn: slot skip agents.profiles.target.lanes[0] capacity=exhausted window=7d age=3h source=usage"
-    ],
+    "stderr": [],
     "stdout": "{\"status\": \"refused\", \"reason\": \"slot_exhausted\", \"command\": \"target\", \"lanes\": [{\"name\": \"agents.profiles.target.lanes[0]\", \"reason\": \"capacity=exhausted window=7d age=3h source=usage\"}], \"retry_at\": 1893456000.0}\n"
   },
   "facts": {

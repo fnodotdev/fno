@@ -296,6 +296,31 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 3e. Text between a section heading and its opening marker survives the
+# refresh, in a known section and in an unowned one, exactly once per fire.
+# ---------------------------------------------------------------------------
+PRE_DOC="$TMP/preamble-canon.md"
+run_hook "{\"trigger\":\"manual\",\"custom_instructions\":\"$PRE_DOC\"}" >/dev/null 2>&1
+python3 - "$PRE_DOC" <<'PYX'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+h = "## Merge order and why (session)\n"
+assert h in s
+s = s.replace(h, h + "SENTINEL_PRE_KNOWN note above the marker\n", 1)
+m = "## User notes"
+s = s.replace(m, "## HANDOFF (session)\nSENTINEL_PRE_UNOWNED note above the marker\n<!-- fno:session -->\nbody\n<!-- /fno:session -->\n\n" + m, 1)
+open(p, "w").write(s)
+PYX
+run_hook "{\"trigger\":\"manual\",\"custom_instructions\":\"$PRE_DOC\"}" >/dev/null 2>&1
+run_hook "{\"trigger\":\"manual\",\"custom_instructions\":\"$PRE_DOC\"}" >/dev/null 2>&1
+if [[ "$(grep -c SENTINEL_PRE_KNOWN "$PRE_DOC")" == "1" && "$(grep -c SENTINEL_PRE_UNOWNED "$PRE_DOC")" == "1" ]]; then
+  pass "text between heading and opening marker survives two refreshes exactly once"
+else
+  fail "heading-to-marker text lost or duplicated"
+fi
+
+# ---------------------------------------------------------------------------
 # 4. PR section omitted when gh is absent (degrade, never a failed hook).
 # ---------------------------------------------------------------------------
 rm -f "$DOC"

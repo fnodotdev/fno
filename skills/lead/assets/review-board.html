@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>__TITLE__</title>
+<style>
+:root { --bg:#f3f4f1; --surface:#fff; --fg:#1c201c; --muted:#5d665e; --line:#d6dbd4; --accent:#2f7d55; --warn:#b5651d; --bad:#a83232; --term:#141414;
+  --sans:system-ui,sans-serif; --mono:ui-monospace,Menlo,monospace; color-scheme:light; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111412; --surface:#1a1e1b; --fg:#e4e8e3; --muted:#9aa39b; --line:#2d332e; --accent:#5fbf8a; --warn:#e09a52; --bad:#e07070; --term:#0b0b0b; color-scheme:dark; } }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 var(--sans); }
+.wrap { max-width:1100px; margin:0 auto; display:grid; gap:32px; padding:28px 16px 56px; }
+.eyebrow { font:12px var(--mono); letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+h1 { margin:0; font-size:clamp(24px,4vw,34px); line-height:1.15; font-weight:600; }
+h2 { margin:0; font-size:21px; font-weight:600; }
+.lede, .empty { margin:0; color:var(--muted); max-width:65ch; }
+article.entry { display:grid; gap:16px; padding-top:24px; border-top:1px solid var(--line); }
+.meta { font:13px var(--mono); color:var(--muted); }
+p.note { margin:0; max-width:70ch; }
+.views { display:grid; gap:14px; }
+figure { margin:0; display:grid; gap:4px; }
+.frame { background:var(--term); border:1px solid var(--line); border-radius:10px; padding:6px; }
+.frame img { display:block; width:100%; height:auto; border-radius:6px; }
+figcaption { font:600 12px var(--mono); color:var(--muted); }
+.verdict { display:grid; gap:8px; background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+.verdict .row { display:flex; flex-wrap:wrap; gap:8px; }
+.verdict button { font:600 14px var(--sans); padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); cursor:pointer; min-height:40px; }
+.verdict button.on[data-v="approve"] { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+.verdict button.on[data-v="change"] { background:var(--warn); border-color:var(--warn); color:var(--bg); }
+.verdict button.on[data-v="reject"] { background:var(--bad); border-color:var(--bad); color:var(--bg); }
+.verdict button:disabled { opacity:.5; cursor:default; }
+.verdict textarea { font:14px var(--sans); width:100%; box-sizing:border-box; min-height:72px; padding:8px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
+.state { font:13px var(--mono); color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="eyebrow">__EYEBROW__</div>
+  <h1>__TITLE__</h1>
+  <p class="lede">Every entry takes a verdict: Approve, Request changes or Reject. The notes box saves with any of the three. The fleet reader records each row.</p>
+</header>
+<main id="board"></main>
+</div>
+<script>
+/* Entries, newest first. pr, node, head (full sha), title, note, views: [{title, src, alt}]. */
+const ENTRIES = [
+];
+/* ENTRIES-END */
+const VERDICTS = [["approve", "Approve"], ["change", "Request changes"], ["reject", "Reject"]];
+const $ = (t, a = {}, text) => { const n = document.createElement(t); for (const k in a) n.setAttribute(k, a[k]); if (text != null) n.textContent = text; return n; };
+const board = document.getElementById("board");
+const idOf = e => e.pr + "-" + String(e.head).slice(0, 12);
+let db = null, me = null;
+if (!ENTRIES.length) board.append($("p", { class: "empty" }, "No PR is waiting for a verdict."));
+ENTRIES.forEach(e => {
+  const a = $("article", { class: "entry" });
+  a.append($("h2", {}, "PR " + e.pr + " · " + e.node + " · " + e.title));
+  a.append($("div", { class: "meta" }, "head " + String(e.head).slice(0, 10)));
+  if (e.note) a.append($("p", { class: "note" }, e.note));
+  const views = $("div", { class: "views" });
+  (e.views || []).forEach(v => { const f = $("figure"); const fr = $("div", { class: "frame" }); fr.append($("img", { src: v.src, alt: v.alt || v.title, loading: "lazy" })); f.append(fr, $("figcaption", {}, v.title)); views.append(f); });
+  a.append(views);
+  const box = $("div", { class: "verdict" });
+  const row = $("div", { class: "row" });
+  const ta = $("textarea", { placeholder: "Notes (optional for Approve, say what to fix otherwise)", "aria-label": "Notes" });
+  const st = $("div", { class: "state", role: "status" }, "No verdict yet.");
+  const btns = VERDICTS.map(([v, label]) => { const b = $("button", { type: "button", "data-v": v }, label); b.disabled = true; row.append(b); return b; });
+  box.append(row, ta, st);
+  a.append(box);
+  board.append(a);
+  const ref = () => db.doc("verdicts/" + idOf(e));
+  btns.forEach(b => b.onclick = async () => {
+    const verdict = b.getAttribute("data-v"), note = ta.value.trim();
+    if (verdict !== "approve" && !note) { st.textContent = "Add a note saying what to change, then tap again."; return; }
+    btns.forEach(x => x.disabled = true); st.textContent = "Saving…";
+    try { await ref().set({ at: new Date().toISOString(), by: me, entry: idOf(e), head: e.head, node: e.node, pr: e.pr, verdict, note }); }
+    catch (err) { st.textContent = "Not saved: " + (err && err.message || err) + ". Say it in chat instead."; }
+    btns.forEach(x => x.disabled = false);
+  });
+  e._ui = { btns, ta, st, ref };
+});
+(async () => {
+  let d = null, u = null;
+  try { d = await claude.use("db"); u = await claude.use("user"); } catch (_) {}
+  const off = m => ENTRIES.forEach(e => { e._ui.st.textContent = m; });
+  if (!d || !u) { off("Saving is off in this view. Say it in chat instead."); return; }
+  db = d;
+  try { me = await u.id(); } catch (_) {}
+  if (!me) { off("Sign in to answer."); return; }
+  ENTRIES.forEach(e => {
+    e._ui.btns.forEach(b => b.disabled = false);
+    e._ui.ref().onSnapshot(s => {
+      const v = s && (typeof s.data === "function" ? s.data() : s.data);
+      e._ui.btns.forEach(b => b.classList.toggle("on", !!v && v.verdict === b.getAttribute("data-v")));
+      if (!v) return;
+      if (document.activeElement !== e._ui.ta) e._ui.ta.value = v.note || "";
+      const ack = v.reader_ack;
+      e._ui.st.textContent = !ack ? "Waiting: sent " + v.at + ". The reader checks every 15 minutes."
+        : ack.state === "recorded" ? "Recorded " + ack.at + ": " + v.verdict + "."
+        : ack.state + ": " + (ack.detail || "not recorded") + ".";
+    }, () => {});
+  });
+})();
+</script>
+</body>
+</html>

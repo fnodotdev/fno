@@ -1,5 +1,6 @@
 {
  "agents_calls": [
+  "attest identity --json",
   "pr-watch uninstall --unload-only"
  ],
  "claims": [],

@@ -52,6 +52,8 @@ fn a_question_crosses_machines_and_its_close_follows() {
         (first.copied, first.peer_hosts),
         (1, vec!["hostb".to_string()])
     );
+    // A quiet beat folds the journal once; a beat that wrote it refolds.
+    FOLDS.with(|n| n.set(0));
     assert_eq!(
         beat(remote, &a).unwrap(),
         Beat {
@@ -59,6 +61,7 @@ fn a_question_crosses_machines_and_its_close_follows() {
             ..Beat::default()
         }
     );
+    assert_eq!(FOLDS.with(|n| n.get()), 1);
     let copy = fold(&a.index()).asked["q-1@hostb"].clone();
     assert_eq!(
         (copy["data"]["host"].as_str(), peer_origin(&copy)),

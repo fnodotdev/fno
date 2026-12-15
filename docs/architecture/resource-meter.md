@@ -6,7 +6,7 @@ The operator ask behind this feature was a live monitor. It must say how the mac
 
 You ask whether the machine can take more workers, or why a dispatch held instead of spawning. This page owns the meter, the lane advisor, and their surfaces. Misreading it reads a stale or switched-off meter as a full machine, or spawns onto a saturated one.
 
-Not for: process-level facts about one worker (is it alive, what holds its pane). Those are the roster and [reaping-faq.md](reaping-faq.md). The meter measures the machine, not the worker.
+Not for: process-level facts about one worker (is it alive, what holds its pane). Those are the roster and [reaping-faq.md](../reaping-faq.md). The meter measures the machine, not the worker.
 
 ## The feature is conditional
 
@@ -24,7 +24,7 @@ Two arms still work, because they read fno's own numbers. The cpu-admission arm 
 
 ## Which memory signal is authoritative, and which state is dark
 
-Swap is the pressure signal, but only for a machine that has a swap file. On the machine this feature was specified against, `ram_usage` read 81.5 GB of 103 GB. `swap_usage` and `swap_total` were both 0, and `sysctl vm.swapusage` confirmed no swap file exists. A swap-only rule reports infinite headroom there. A free-RAM rule is no better: `memory_pressure` called that same machine 87 percent free while the compressor held 7.3 GB. So the memory arm reads `swap_usage` for a machine with a swap file. On a machine without one, `memory_pressure` is the arm, and a machine where neither sensor answers gets no reading at all. Neither number alone is the answer.
+Swap is the pressure signal, but only for a machine that has a swap file. On the machine this feature was specified against, `ram_usage` read 81.5 GB of 103 GB. `swap_usage` and `swap_total` were both 0, and `sysctl vm.swapusage` confirmed no swap file exists. A swap-only rule reports infinite headroom there. A free-RAM rule is no better: `memory_pressure` called that same machine 87 percent free while the compressor held 7.3 GB. So the memory arm reads `swap_usage` for a machine with a swap file. Without one, `vm_stat` used (Activity Monitor's Memory Used) is the arm. A machine where neither sensor answers gets no reading. Neither number alone is the answer.
 
 ## The two verdicts are different alarms
 

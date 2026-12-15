@@ -283,3 +283,15 @@ fn ac4_ac9_a_held_lock_skips_the_cap_defers_and_each_corrector_names_itself() {
         by("user", "correct");
     }
 }
+
+#[test]
+fn a_delivered_header_names_its_fmail_id_and_a_nameless_sender_reads_unmeasured() {
+    assert_eq!(
+        header_fmail_id("`@Rebecca · fmail-6c9c61a5af49`\nno, wrong"),
+        Some("fmail-6c9c61a5af49".to_string())
+    );
+    assert_eq!(header_fmail_id("`@Rebecca · fmail-12`\nbody"), None);
+    let facts = corrector_facts("no, wrong", None, "2026-12-09T00:00:00Z");
+    assert_eq!(facts["corrected_by_model"]["basis"], "unmeasured");
+    assert_eq!(facts["corrected_by_session"], Value::Null);
+}

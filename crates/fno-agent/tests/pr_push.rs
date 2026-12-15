@@ -3,6 +3,8 @@
 //! flight, refusals name their door. Process-level so the receipt line and
 //! refusal text are asserted on real stdout/stderr.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,7 +35,8 @@ fn log_of(dir: &Path, name: &str) -> String {
 /// reads as a no-op. `rev-list --count` answers 3 until the fold merge
 /// touches `counted` (the integration happened), so the receipt reads
 /// behind-before=3 behind-after=0 on an integrating push and 3/3 on one that
-/// integrates nothing.
+/// integrates nothing. Write `docs-diff` to make `diff --name-only` report one
+/// path under `docs/`, so the push door owes its doc gates.
 fn stub_git(dir: &Path) {
     write_exec(
         dir,
@@ -82,7 +85,7 @@ case "$1" in
       exit 1
     fi
     exit 0 ;;
-  diff) if [ -f "$D/conflict" ]; then printf "src/a.rs\nsrc/b.rs\n"; fi; exit 0 ;;
+  diff) if [ -f "$D/docs-diff" ]; then printf "docs/guide.md\n"; elif [ -f "$D/conflict" ]; then printf "src/a.rs\nsrc/b.rs\n"; fi; exit 0 ;;
   log)
     case "$*" in
       *--merges*)
@@ -224,6 +227,33 @@ fn tmpdir() -> (tempfile::TempDir, PathBuf) {
     let d = t.path().to_path_buf();
     write_stubs(&d);
     (t, d)
+}
+
+/// A push whose diff touches `docs/` owes the two shipped-text guards, and a
+/// red one refuses the push naming the file and the line each printed.
+#[test]
+fn docs_gates_refuse_a_docs_diff() {
+    let (_t, d) = tmpdir();
+    let ci = d.join("scripts").join("ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    write_exec(
+        &ci,
+        "check-skill-decision-ids.sh",
+        "#!/bin/sh\necho 'docs/guide.md:3:see d-1a2b3c4d' >&2\nexit 1\n",
+    );
+    write_exec(
+        &ci,
+        "check-no-internal-refs.sh",
+        "#!/bin/sh\necho 'docs/guide.md:9:internal path leak' >&2\nexit 1\n",
+    );
+    std::fs::write(d.join("docs-diff"), "").unwrap();
+
+    let (code, out, err) = run_command(&d, &[]);
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(err.contains("the doc gates are red"), "{err}");
+    assert!(err.contains("docs/guide.md:3"), "{err}");
+    assert!(err.contains("docs/guide.md:9"), "{err}");
+    assert_eq!(log_of(&d, "git.log").matches("git push").count(), 0);
 }
 
 #[test]

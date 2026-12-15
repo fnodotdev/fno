@@ -19,6 +19,7 @@
 //!   .orphaned/<short_id>-<ts>/   archived orphan state dirs
 //! ```
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 
 /// Environment variable that redirects the entire agents tree (used by tests
@@ -342,6 +343,13 @@ impl AgentsHome {
     /// The mux reads this file as a contract - see [`crate::team_names`].
     pub fn team_names_json(&self) -> PathBuf {
         self.root.join("team_names.json")
+    }
+
+    /// Harness-title pushes a busy row could not take yet (`title_push_pending.json`),
+    /// a `{harness_session_id: label}` map the daemon sweep drains at the
+    /// row's next quiet. See [`crate::rename::retry_pending_title_pushes`].
+    pub fn title_push_pending_json(&self) -> PathBuf {
+        self.root.join("title_push_pending.json")
     }
 
     /// Machine-wide fleet incident breaker (`fleet-stop.json`), next
@@ -877,7 +885,7 @@ pub fn worktree_toplevel(cwd: &Path) -> Option<PathBuf> {
         .arg("-C")
         .arg(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())

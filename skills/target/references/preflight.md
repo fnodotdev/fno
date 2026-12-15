@@ -1,6 +1,6 @@
 # Preflight check catalog
 
-Reference for target's environment audit step. Run from `skills/target/SKILL.md` step 3g at the start of every run. Read-only, fast, fail-fast.
+Reference for target's environment audit step. Run from `skills/target/references/init-state.md` step 3g at the start of every run. Read-only, fast, fail-fast.
 
 **3-second environment check before target spends 20 minutes hitting an avoidable blocker.**
 

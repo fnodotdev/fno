@@ -153,9 +153,21 @@ fn raw_inject_audit_records_unwrapped_and_skips_envelope() {
 #[test]
 fn inject_with_submit_refuses_unsafe_envelope_and_writes_nothing() {
     let mut t = Fake { sent: Vec::new() };
-    let err = inject_with_submit(&mut t, DETACH_SENTINELS[0], Duration::ZERO);
+    let err = inject_with_submit(&mut t, DETACH_SENTINELS[0], "\u{1}", Duration::ZERO);
     assert!(matches!(err, Err(DriveError::UnsafeText)));
     assert!(t.sent.is_empty(), "unsafe envelope must not paste or CR");
+}
+
+#[test]
+fn inject_with_submit_clears_the_composer_first_only_when_keys_are_declared() {
+    let mut t = Fake { sent: Vec::new() };
+    inject_with_submit(&mut t, "hi", "\u{1}\u{b}", Duration::ZERO).unwrap();
+    assert_eq!(t.sent, vec!["\u{1}\u{b}", "hi", "\r"]);
+    let mut t = Fake { sent: Vec::new() };
+    inject_with_submit(&mut t, "hi", "", Duration::ZERO).unwrap();
+    assert_eq!(t.sent, vec!["hi", "\r"]);
+    assert_eq!(composer_clear_keys("codex"), "\u{1}\u{b}");
+    assert_eq!(composer_clear_keys("claude"), "");
 }
 
 #[test]

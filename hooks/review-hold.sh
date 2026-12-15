@@ -40,7 +40,9 @@
 set -uo pipefail
 
 # Survive a caller env with no usable PATH (see worktree-write-protect.sh).
-PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
+# A hook env with only system dirs hides fno (~/.local/bin) and jq (homebrew),
+# and the command -v guards below then exit 0 with no review_invocation row.
+PATH="${PATH:+$PATH:}${HOME:+$HOME/.local/bin:$HOME/.cargo/bin:}/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
 
 action="${1:-}"
@@ -48,8 +50,8 @@ action="${1:-}"
 # FNO overrides the binary, matching emit-attestation.sh: tests point it at a
 # stub so an assertion reads a file the test owns.
 FNO_BIN="${FNO:-fno}"
-command -v jq >/dev/null 2>&1 || exit 0
-command -v "$FNO_BIN" >/dev/null 2>&1 || exit 0
+command -v jq >/dev/null 2>&1 || { echo "review-hold: jq not found, no hold taken" >&2; exit 0; }
+command -v "$FNO_BIN" >/dev/null 2>&1 || { echo "review-hold: $FNO_BIN not found, no hold taken" >&2; exit 0; }
 
 input="$(cat 2>/dev/null || true)"
 [[ -n "$input" ]] || exit 0

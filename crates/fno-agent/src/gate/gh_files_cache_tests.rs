@@ -35,3 +35,25 @@ fn failed_reads_store_nothing_and_hits_need_a_remember() {
     remember(&args, (true, "rows".into()));
     assert_eq!(answer(&args), Some((true, "rows".to_string())));
 }
+
+#[test]
+fn view_reads_memoize_only_while_a_walk_window_is_open() {
+    let args = pr_view_args(7, "labels");
+    remember(&args, (true, "[]".into()));
+    assert_eq!(answer(&args), None, "no walk open: nothing is memoized");
+    {
+        let _walk = Window::open(7);
+        remember(&args, (true, "[]".into()));
+        assert_eq!(answer(&args), Some((true, "[]".to_string())));
+        assert_eq!(
+            answer(&pr_view_args(7, "title")),
+            None,
+            "files and labels only"
+        );
+    }
+    assert_eq!(
+        answer(&args),
+        None,
+        "closing the window purges the view answers"
+    );
+}

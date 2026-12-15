@@ -85,6 +85,7 @@ fn a_dispatcher_writes_a_record_the_child_claims() {
                 node: explicit.map(str::to_string),
                 slot: Some("g2".into()),
                 provider: None,
+                model: None,
                 cwd: cwd.clone(),
             },
             "lead-9",
@@ -282,6 +283,7 @@ fn an_amended_record_binds_only_the_launched_session() {
                 node: None,
                 slot: None,
                 provider: None,
+                model: None,
                 cwd: cwd.to_string(),
             },
             "lead-1",
@@ -325,6 +327,117 @@ fn an_amended_record_binds_only_the_launched_session() {
     );
 }
 
+/// The session head names the launch outright, so a child that reports no
+/// name yet (the title lands after the first turn) or a stale one still
+/// claims the record its own head amended. Without the claim the handover
+/// window has no launch record to join, and the worker is refused its own
+/// claim.
+#[test]
+fn an_amended_record_binds_by_head_whatever_name_the_child_reports() {
+    for reported in [None, Some("a-stale-label")] {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().to_string_lossy().into_owned();
+        write_record(
+            home.path(),
+            Launch {
+                harness: "claude".into(),
+                resume: None,
+                name: Some("w-bg".into()),
+                node: Some("x-ab12".into()),
+                slot: None,
+                provider: None,
+                model: None,
+                cwd: cwd.clone(),
+            },
+            "lead-1",
+            Some("claude"),
+            &cwd,
+            1_000_000,
+        )
+        .unwrap();
+        assert!(amend_launch_short_id(home.path(), "w-bg", "2ee23622"));
+        let own = child(
+            "2ee23622-0000-4000-8000-00000000000a",
+            "claude",
+            &cwd,
+            reported,
+            1_001_000,
+        );
+        let got = claim(home.path(), &own).expect("the head names the launch");
+        assert_eq!(got.launch.node.as_deref(), Some("x-ab12"), "{reported:?}");
+        assert_eq!(got.child_session.as_deref(), Some(own.session_id.as_str()));
+    }
+}
+
+/// Two spawns from one shell in one cwd, seconds apart: every child claims
+/// its own record, whichever child reports first and whatever name it has
+/// reported by then.
+#[test]
+fn back_to_back_spawns_each_claim_their_own_record() {
+    for (first_name, second_name) in [
+        (Some("w-a"), Some("w-b")),
+        (None, None),
+        (Some("w-a"), None),
+        (None, Some("w-b")),
+    ] {
+        for second_reports_first in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let cwd = home.path().to_string_lossy().into_owned();
+            for (i, (name, node)) in [("w-a", "x-aaaa"), ("w-b", "x-bbbb")].iter().enumerate() {
+                write_record(
+                    home.path(),
+                    Launch {
+                        harness: "claude".into(),
+                        resume: None,
+                        name: Some((*name).into()),
+                        node: Some((*node).into()),
+                        slot: None,
+                        provider: None,
+                        model: None,
+                        cwd: cwd.clone(),
+                    },
+                    "lead-1",
+                    Some("claude"),
+                    &cwd,
+                    1_000_000 + 14_000 * i as i64,
+                )
+                .unwrap();
+            }
+            // Each launcher amends its record with the head claude printed.
+            assert!(amend_launch_short_id(home.path(), "w-a", "aaaa1111"));
+            assert!(amend_launch_short_id(home.path(), "w-b", "bbbb2222"));
+            let a = child(
+                "aaaa1111-0000-4000-8000-00000000000a",
+                "claude",
+                &cwd,
+                first_name,
+                1_020_000,
+            );
+            let b = child(
+                "bbbb2222-0000-4000-8000-00000000000b",
+                "claude",
+                &cwd,
+                second_name,
+                1_021_000,
+            );
+            let (one, two) = if second_reports_first {
+                (&b, &a)
+            } else {
+                (&a, &b)
+            };
+            let got_one = claim(home.path(), one).expect("first reporter claims");
+            let got_two = claim(home.path(), two).expect("second reporter claims");
+            let (got_a, got_b) = if second_reports_first {
+                (got_two, got_one)
+            } else {
+                (got_one, got_two)
+            };
+            assert_eq!(got_a.launch.node.as_deref(), Some("x-aaaa"));
+            assert_eq!(got_b.launch.node.as_deref(), Some("x-bbbb"));
+        }
+    }
+}
+
 /// A claude bg child whose own job head disagrees with its reported
 /// session head carries a leaked marker (the daemon and its spare pass a
 /// dead worker's env down the process tree). It claims nothing - not the
@@ -343,6 +456,7 @@ fn a_claude_child_whose_job_head_disagrees_claims_nothing() {
             node: None,
             slot: None,
             provider: None,
+            model: None,
             cwd: cwd.clone(),
         },
         "lead-1",

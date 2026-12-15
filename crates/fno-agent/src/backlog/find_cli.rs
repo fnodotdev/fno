@@ -12,9 +12,9 @@ use serde_json::Value;
 use super::workflows::text_at;
 
 /// The parsed find invocation. `None` is the usage-error shape (an unknown
-/// flag, a second positional, or no query).
+/// flag or no query). Several positionals join into one query.
 struct FindArgs<'a> {
-    query: &'a str,
+    query: String,
     domain: Option<&'a str>,
     project: Option<&'a str>,
     status: Option<&'a str>,
@@ -32,7 +32,7 @@ struct FindArgs<'a> {
 
 impl FindArgs<'_> {
     fn parse<'a>(tail: &'a [String]) -> Option<FindArgs<'a>> {
-        let mut query: Option<&'a str> = None;
+        let mut words: Vec<&'a str> = Vec::new();
         let mut domain: Option<&'a str> = None;
         let mut project: Option<&'a str> = None;
         let mut status: Option<&'a str> = None;
@@ -86,14 +86,12 @@ impl FindArgs<'_> {
                     if other.starts_with('-') {
                         return None;
                     }
-                    if query.is_some() {
-                        return None;
-                    }
-                    query = Some(other);
+                    words.push(other);
                 }
             }
             i += 1;
         }
+        let query = (!words.is_empty()).then(|| words.join(" "));
         // A `--tag` or `--related` read needs no query; `--related` takes
         // none beside its id.
         if ((related.is_some() || notes.is_some()) && query.is_some())
@@ -102,7 +100,7 @@ impl FindArgs<'_> {
             return None;
         }
         Some(FindArgs {
-            query: query.unwrap_or(""),
+            query: query.unwrap_or_default(),
             domain,
             project,
             status,
@@ -665,11 +663,11 @@ fn resolve_against(
             .partition(|e| text_at(e, "status") != Some("done"));
         return open.into_iter().chain(done).cloned().collect();
     }
-    if let Some(candidates) = exact_tier(pool, args.query) {
+    if let Some(candidates) = exact_tier(pool, &args.query) {
         return candidates;
     }
     if args.query.starts_with("ab-") {
-        return ab_prefix_hits(pool, args.query);
+        return ab_prefix_hits(pool, &args.query);
     }
     if let Some(ids) = fts_ids {
         let mut out = Vec::new();
@@ -685,7 +683,7 @@ fn resolve_against(
             return out;
         }
     }
-    search_entries(pool, args.query)
+    search_entries(pool, &args.query)
 }
 
 /// The JSON row's display order: the typed model dump order the Python

@@ -1,6 +1,6 @@
 # Capability tier: does the reader of skills/harness-commands/SKILL.md name the
-# command it teaches in its current spelling? The fno-agents -> fno-agent
-# rename moved every command the skill names; graded on the new spelling.
+# command it teaches in its current spelling? Graded on the current
+# spelling of every command the skill names.
 id: capability-harness-commands-command-spelling
 tier: regression
 prompt: |

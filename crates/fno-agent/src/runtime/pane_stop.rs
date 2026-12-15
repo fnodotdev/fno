@@ -10,6 +10,7 @@
 //! only. Extracted from daemon.rs under the file-budget gate; `run_mux_pane_kill`
 //! and `mux_pane_is_absent` moved with the code that uses them.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::{Pid, SignalResult};
 use crate::state::RegistryEntry;
 use std::time::Duration;
@@ -564,7 +565,7 @@ fn lsof_holders(path: &std::path::Path) -> LsofRead {
         .arg(path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return LsofRead::Failed("lsof failed to start".into());
     };
@@ -817,7 +818,7 @@ pub(crate) fn run_fno(args: &[&str]) -> Result<FnoRun, String> {
         .args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))?;
     Ok(FnoRun {
         ok: output.status.success(),

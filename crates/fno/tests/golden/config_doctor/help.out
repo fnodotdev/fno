@@ -15,5 +15,10 @@ Options:
   --review      Report whether every config.review.reviewers entry can actually
                 run in this session (read-only). Diagnostic twin of the refusal
                 `fno do target init` performs.
-  -J, --json    With --post-merge, emit the verdict as a single JSON object.
+  --local       Probe every declared local inference server: reachable,
+                protocols, auth, models, window, lane cap, load (read-only).
+                A down server is a row with its declared start command.
+                Two flat records on one host with different protocols print
+                the fold: the folded TOML and the `fno config set` lines.
+  -J, --json    With --post-merge or --local, emit the verdict as a single JSON object.
   --help        Show this message and exit.

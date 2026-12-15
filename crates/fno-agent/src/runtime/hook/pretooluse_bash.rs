@@ -43,6 +43,18 @@ fn run_chain() -> i32 {
         refusals.extend(bin_refusal.map(|r| Refusal::new(super::refusal::Guard::BinInstall, r)));
     }
 
+    if crate::agents_config::preset_runs(preset, "git-identity") {
+        let identity_refusal = super::git_identity_guard::judge(&payload);
+        super::emit_guard_decision(
+            &cwd,
+            "git-identity-guard",
+            "Bash",
+            identity_refusal.is_some(),
+        );
+        refusals
+            .extend(identity_refusal.map(|r| Refusal::new(super::refusal::Guard::GitIdentity, r)));
+    }
+
     if crate::agents_config::preset_runs(preset, "git-protection") {
         // Git reads and the guard's state run in the process cwd, never the
         // payload cwd. A pacing notice warns and proceeds; only a refusal

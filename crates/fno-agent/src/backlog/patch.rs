@@ -728,6 +728,11 @@ fn stamp_deferred(
             "refused: {id} deferred_reason cannot be blank. Supply it with: --set deferred_reason=<why>"
         )));
     }
+    let kind_now = super::workflows::text_at(entry, "deferred_kind");
+    let reason_now = super::workflows::text_at(entry, "deferred_reason").unwrap_or("");
+    if let Some(message) = resolved_reason_refusal(id, reason_now, kind_now) {
+        return Err(PatchRefusal::refused(message));
+    }
     let obj = entry.as_object_mut().unwrap();
     put_key(obj, changes, id, "locked_by", Value::Null);
     put_key(obj, changes, id, "locked_at", Value::Null);
@@ -736,6 +741,36 @@ fn stamp_deferred(
     put_key(obj, changes, id, "completed_at", Value::Null);
     put_key(obj, changes, id, "deferred_at", json!(now_isoformat()));
     Ok(())
+}
+
+/// Words that say the work is finished or void. A node whose defer reason
+/// says so is resolved, so it closes; deferred rows are never dispatched, so
+/// a fixed node parked there only hides from the next reader.
+const RESOLVED_REASON_WORDS: &[&str] = &["done", "fixed", "moot", "void", "duplicate"];
+
+/// The refusal for a defer reason that says the work is resolved, else None.
+/// A `blocked` or `retracted` kind names its own state, so a reason such as
+/// "waits until x-1 is done" or "premise void" passes under it.
+pub(crate) fn resolved_reason_refusal(
+    node_id: &str,
+    reason: &str,
+    kind: Option<&str>,
+) -> Option<String> {
+    if matches!(kind, Some("blocked" | "retracted")) {
+        return None;
+    }
+    // The circuit breaker's sentinel carries free-text error detail, which
+    // can hold any of these words; the machine stamp is not a judgment.
+    if reason.starts_with("auto-failure:") {
+        return None;
+    }
+    let lowered = reason.to_lowercase();
+    let word = lowered
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| RESOLVED_REASON_WORDS.contains(w))?;
+    Some(format!(
+        "refused: {node_id} deferred_reason says the work is {word}. A resolved node closes, it does not wait: run `fno backlog update {node_id} --status done` (or `--status superseded` with the superseding node). Defer only work that is still owed."
+    ))
 }
 
 /// The done door's fact, not the derived column: `status: done` is also a
@@ -1009,11 +1044,11 @@ pub fn apply_with_timeout(
 ) -> Result<PatchReceipt, PatchRefusal> {
     const ATTEMPTS: usize = 3;
     for attempt in 0..ATTEMPTS {
-        let version =
-            graph_store::base_version(graph).map_err(|e| PatchRefusal::error(e.to_string()))?;
-        let rows = graph_store::read_rows(graph)
+        // One read transaction returns the stamp and the rows, so the plan and
+        // its pre-image come from the same instant.
+        let (version, snapshot) = graph_store::read_snapshot(graph)
             .map_err(|e| PatchRefusal::error(format!("graph read failed: {e}")))?;
-        let planned = plan(rows, req)?;
+        let planned = plan(snapshot.rows.clone(), req)?;
         if planned.changes.is_empty() {
             return Ok(PatchReceipt {
                 node: planned.node_id,
@@ -1026,16 +1061,29 @@ pub fn apply_with_timeout(
                 unchanged: true,
             });
         }
-        match graph_store::locked_mutate(
-            graph,
-            MutateInput {
-                entries: planned.working,
-                canonical_path: None,
-                base_version: version,
-                plan_rungs: Some(planned.rungs),
-            },
-            lock_timeout,
-        ) {
+        // The first attempt keeps the whole-graph version check, so an
+        // uncontended patch lands as the goldens pin it. Only a retry after a
+        // conflict publishes over its snapshot, and not a parent or type
+        // change: its cycle and epic-depth checks read rows the write does
+        // not touch.
+        let reads_other_rows = attempt == 0
+            || super::update_cli::reparents_or_retypes(
+                &snapshot.rows,
+                &planned.working,
+                &planned.node_id,
+            );
+        let input = MutateInput {
+            entries: planned.working,
+            canonical_path: None,
+            base_version: version,
+            plan_rungs: Some(planned.rungs),
+        };
+        let published = if reads_other_rows {
+            graph_store::locked_mutate(graph, input, lock_timeout)
+        } else {
+            graph_store::locked_mutate_snapshot(graph, input, snapshot, lock_timeout)
+        };
+        match published {
             Ok(outcome) => {
                 // The receipt comes from the READBACK, never the intent: the
                 // store's own recompute had the last word on status.
@@ -1107,6 +1155,9 @@ pub fn defer_facts(
                 DEFERRED_KINDS.join(", ")
             )));
         }
+    }
+    if let Some(message) = resolved_reason_refusal(node_id, reason, kind) {
+        return Err(StoreError::Invalid(message));
     }
     let obj = entries[idx].as_object_mut().unwrap();
     obj.insert("locked_by".to_string(), Value::Null);

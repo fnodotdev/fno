@@ -1,1 +1,1 @@
-{"infra":false,"reason":"no ledger at <CASE>/ledger.json","sessions":[]}
+{"infra":false,"reason":"no run history at <CASE>/events.db","sessions":[]}

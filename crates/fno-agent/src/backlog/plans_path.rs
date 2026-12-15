@@ -15,6 +15,7 @@
 //!   4. `plans_filename` renders the doc name: strftime codes plus
 //!      `{slug}`/`{node}`, then the dash cleanup the Python leg applies.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone, Utc};
@@ -472,7 +473,7 @@ fn read_git_remote_slug(root: &Path) -> Option<String> {
             "--get",
             "remote.origin.url",
         ])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

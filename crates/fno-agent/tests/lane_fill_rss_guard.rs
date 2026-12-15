@@ -5,6 +5,8 @@
 //! sampler here fails the door above the stated peak, so any runaway in the
 //! fill path fails this test instead of a CI runner.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 

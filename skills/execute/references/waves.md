@@ -519,7 +519,7 @@ Before reporting completion:
 3. Wait for verification result
 4. Only report "done" if verification PASSES
 
-Each task's verification runs only the tests covering the files it changed (`fno doctor test <test files>`), never the whole suite locally. CI runs every suite on every PR. When a whole-suite local run is truly needed, start it as a background task: it queues on `test:suite` and the turn never blocks.
+A task's verification runs no local cargo build or test. D3837 ruled D3323 over D1518. The cargo doors refuse an agent's compile and test with exit 86. CI builds and tests the pushed head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
 
 If verification FAILS, report issues and do not claim done.
 

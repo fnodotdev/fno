@@ -49,7 +49,7 @@ graph TB
         direction TB
         WF["Workflow Skills<br/>target, plan, execute, operator"]
         DS["Design Skills<br/>think, what-if, audit"]
-        EX["Execution Skills<br/>tdd, fix, debug, speculate"]
+        EX["Execution Skills<br/>tdd, fix, debug"]
         RV["Review Skills<br/>review, create-pr,<br/>check-pr"]
         UT["Utility Skills<br/>setup, ship-docs,<br/>git-worktrees"]
     end

@@ -26,6 +26,7 @@
 //! ssh destination. Off by default; the shared store stays the only
 //! required transport.
 
+use crate::bounded_cmd::OutputBounded;
 use crate::mail_remote::SSH_FAST_OPTIONS;
 use crate::store_remote::{Remote, SqlValue};
 use serde_json::{json, Value};
@@ -348,7 +349,7 @@ fn ssh_cat(alias: &str, remote_path: &str) -> Result<String, PlanCarryError> {
     let out = Command::new("ssh")
         .args(SSH_FAST_OPTIONS)
         .args([alias, "cat", &shell_quote(remote_path)])
-        .output()
+        .output_bounded(crate::bounded_cmd::NET_SECS)
         .map_err(|e| PlanCarryError::Ssh {
             alias: alias.to_string(),
             message: e.to_string(),

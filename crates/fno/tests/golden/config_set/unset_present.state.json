@@ -1,5 +1,7 @@
 {
- "agents_calls": [],
+ "agents_calls": [
+  "attest identity --json"
+ ],
  "claims": [],
  "global": {
   "review": {
@@ -18,7 +20,7 @@
    "old_value": 3,
    "present_after": false,
    "present_before": true,
-   "root_kind": "operator",
+   "root_kind": "project",
    "scope": "project"
   }
  ],

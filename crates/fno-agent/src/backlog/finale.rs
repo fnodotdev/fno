@@ -2,6 +2,7 @@
 //! wave-4 cutover. Each arm mirrors the wheel body's exits and renders (the
 //! parity is the Python file this PR deletes), served with no compat forward.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 
 use super::node_ref::{
@@ -1284,7 +1285,7 @@ pub fn run_pick(tail: &[String]) -> i32 {
         .arg(&awk_path)
         .arg(&pend_path)
         .arg(&cand_path)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let initial_rows = match initial {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => String::new(),

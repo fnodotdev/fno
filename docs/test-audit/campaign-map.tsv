@@ -1322,7 +1322,6 @@ G3	crates/fno-agent/tests/scoreboard_parity.rs	rs	1
 G1	crates/fno-agent/tests/session_truth_parity.rs	rs	2
 G2	crates/fno-agent/tests/skill_diff_parity.rs	rs	9
 G2	crates/fno-agent/tests/spawn_compose_parity.rs	rs	1
-G2	crates/fno-agent/tests/spawn_contract_journey.rs	rs	5
 G2	crates/fno-agent/tests/spawn_lane_journey.rs	rs	2
 G2	crates/fno-agent/tests/spawn_parent_edge.rs	rs	1
 G2	crates/fno-agent/tests/spawn_phase_table.rs	rs	1

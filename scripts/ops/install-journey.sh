@@ -113,7 +113,7 @@ step_meta() {
 }
 step_dry() {
     case $1 in
-        0) echo 'pgrep -f -U <uid> fno-agent-daemon; launchctl list | grep -i fno; ls -la <home>; env -i ... command -v curl shasum git gh claude codex opencode' ;;
+        0) echo 'pgrep -f -U <uid> fno-agent-daemon; launchctl list | grep -i fno; ls -la <home>; env -i ... command -v curl shasum git gh claude codex opencode; shasum -a 256 over the system gh positions into <run>/baseline/system-gh.txt' ;;
         1) echo 'curl -fsSL https://fno.sh -o <run>/fno.sh; shasum -a 256; gh api repos/fnodotdev/fno/contents/scripts/install/fno.sh?ref=v<ver> | base64 -d | shasum -a 256; curl the release tarball + .sha256 and compare' ;;
         2) echo 'sh -c '"'"'curl -fsSL fno.sh | sh'"'"'   (the exact README line)' ;;
         3) echo 'zsh -ic '\''command -v fno fno-agent'\''; grep "added by fno.sh" <home>/.zshrc' ;;
@@ -131,7 +131,7 @@ step_dry() {
         15) echo 'grep -rl "outside the working directories" <home>/.claude/projects' ;;
         16) echo 'gh pr close <n> --delete-branch -R fnodotdev/fno-demo; fno agent session stop <worker>' ;;
         17) echo 'fno uninstall --dry-run; every listed path must sit under <home>' ;;
-        18) echo 'fno uninstall --yes (scoped to the fresh home; fleet daemons must survive); ls diff, plugin-cache check, launchd check' ;;
+        18) echo 'fno uninstall --yes (scoped to the fresh home; fleet daemons must survive); ls diff, plugin-cache check, launchd check; system-gh sha re-compare vs baseline/system-gh.txt (drift = defect system-gh-replaced)' ;;
     esac
 }
 
@@ -173,9 +173,18 @@ step_0() {
         [ -n "$tools" ] || EV="${EV}WARN fresh PATH has no $t
 "
     done
+    # The system gh must survive the run byte-for-byte: baseline the system
+    # positions (never the fresh home's own gh; fleet churn moves that) so
+    # step 18 can prove the installer never touched them.
+    : > "$BASE/system-gh.txt"
+    for t in /usr/local/bin/gh /opt/homebrew/bin/gh /usr/bin/gh /bin/gh; do
+        [ -f "$t" ] || continue
+        printf '%s\t%s\n' "$t" "$(shasum -a 256 "$t" | awk '{print $1}')" >> "$BASE/system-gh.txt"
+    done
     EV="${EV}daemon pids of this uid at start: $(printf '%s' "$pids" | grep -c . ) (file: baseline/daemon-pids.txt)
 fresh-tool probe: baseline/fresh-tools.txt
-launchd baseline: $(printf '%s' "$BASE_LABELS" | grep -c . ) fno labels"
+launchd baseline: $(printf '%s' "$BASE_LABELS" | grep -c . ) fno labels
+system gh baselines: $(grep -c . "$BASE/system-gh.txt" 2>/dev/null) (file: baseline/system-gh.txt)"
     if [ -f "$BASE/daemon-pids.txt" ]; then ST=pass; else ST=fail; DF="baseline-incomplete"; fi
 }
 
@@ -461,7 +470,7 @@ paths under the real home: $(clean "${danger:-none}")"
 }
 
 step_18() {
-    local pids rc now_cache now_labels left lost gone_before bp artifacts failed
+    local pids rc now_cache now_labels left lost gone_before bp artifacts failed gh_drift gh_path gh_sha now_sha
     # Scoped signals landed: the uninstall stops only daemons whose --home
     # sits under the fresh HOME's state root, so the live run is safe with
     # the real fleet up. A daemon already gone before the run cannot prove
@@ -486,6 +495,20 @@ step_18() {
     for label in $now_labels; do
         [ -f "$JHOME/Library/LaunchAgents/$label.plist" ] && left="$left $label"
     done
+    # The baselined system gh positions must read back byte-for-byte: a
+    # rehearsal that shadowed one of them is the defect this run exists to
+    # catch. Only the baselined list is compared, by sha alone; a position
+    # the run never baselined is not the run's doing.
+    gh_drift=""
+    while IFS=$'\t' read -r gh_path gh_sha; do
+        [ -n "$gh_path" ] || continue
+        if [ ! -f "$gh_path" ]; then
+            gh_drift="$gh_drift $gh_path missing"
+        else
+            now_sha=$(shasum -a 256 "$gh_path" | awk '{print $1}')
+            [ "$now_sha" = "$gh_sha" ] || gh_drift="$gh_drift $gh_path changed"
+        fi
+    done < "$BASE/system-gh.txt"
     failed=$(grep -c FAILED "$RUN_DIR/step18.out" || true)
     # Residue noise from the operator's fleet (foreign-home daemons are
     # already scoped out; bare commands like authorized-merge are not) is
@@ -501,11 +524,14 @@ FAILED actions: $failed
 residue naming the fresh home:${residue_bad:+ $(clean "$(printf '%s' "$residue_bad" | tr '\n' ' ')")}
 plugin cache fno dir: ${now_cache:-absent}
 launchd labels still pointing into the fresh home:${left:- none}
+system gh drift vs baseline:${gh_drift:- none}
 home leftovers vs step 0: $(diff <(grep -v total "$BASE/home-listing.txt" 2>/dev/null) <(ls -la "$JHOME" 2>/dev/null) 2>/dev/null | grep -c '^>')"
-    if [ "$rc" -le 1 ] && [ -z "$lost" ] && [ "$failed" = 0 ] && [ -z "$residue_bad" ] && [ -z "$now_cache" ] && [ -z "$(printf '%s' "$left" | tr -d ' ')" ]; then
+    if [ "$rc" -le 1 ] && [ -z "$lost" ] && [ "$failed" = 0 ] && [ -z "$residue_bad" ] && [ -z "$now_cache" ] && [ -z "$gh_drift" ] && [ -z "$(printf '%s' "$left" | tr -d ' ')" ]; then
         ST=pass
     elif [ -n "$lost" ]; then
         ST=fail; DF="fleet-daemon-lost"
+    elif [ -n "$gh_drift" ]; then
+        ST=fail; DF="system-gh-replaced"
     else
         ST=fail; DF="uninstall-residue"
     fi

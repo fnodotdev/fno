@@ -38,7 +38,9 @@ setup_sandbox() {
     (
         cd "$tmp" || exit 1
         git init -q
-        git -c user.email=t@t -c user.name=t commit --allow-empty -m init -q
+        git config user.name t
+        git config user.email t@t
+        git commit --allow-empty -m init -q
         mkdir -p .fno
         git worktree add -q test-wt
     )

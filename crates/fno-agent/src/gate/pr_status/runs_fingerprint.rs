@@ -1,8 +1,9 @@
 //! The runs fingerprint the settled-plateau serve re-checks: the newest
-//! Actions run at a head, recorded beside a settled green verdict so a
-//! same-head re-fire busts the row. The cache key sees the head sha, the
-//! PR state and the hold word, none of which a body-edit re-trigger
-//! changes, so the row must carry its own run identity and the serve
+//! Actions run id at a head and the latest run start, recorded beside a
+//! settled green verdict so a same-head re-fire or re-run busts the row.
+//! The cache key sees the head sha, the PR state and the hold word, none
+//! of which a body-edit re-trigger or a re-run changes, so the row must
+//! carry its own run identity and the serve
 //! compares it against the live listing (the PR 799 specimen: three
 //! `--until settled` waits exited 0 from cache with 0 gh calls while the
 //! re-fired guards ran pending).
@@ -10,10 +11,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The newest Actions run at a head: the run id, plus its started clock
-/// when the source carried it. A body edit or a re-trigger mints a newer
-/// run id; a re-run keeps the run id and restarts the clock. Either breaks
-/// a match.
+/// The Actions runs at a head: the newest run id, plus the latest started
+/// clock across the runs when the source carried one. A body edit or a
+/// re-trigger mints a newer run id; a re-run of any run keeps its id and
+/// restarts its clock. Either breaks a match.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RunsFingerprint {
     pub(crate) run_id: i64,
@@ -54,10 +55,12 @@ pub(crate) fn from_projection(listing: &Value, rollup: Option<&Value>) -> Option
     from_runs(listing).or_else(|| rollup.and_then(from_rollup))
 }
 
-/// The newest run in a runs listing: the response body
+/// The fingerprint of a runs listing: the response body
 /// (`{workflow_runs: [...]}`, what the listing read answers) or the bare
 /// row array the projection stores. Ids are monotonic, so the max id is
-/// the newest run.
+/// the newest run. The clock is the latest start across every run, not
+/// the max-id run's own: a re-run of an older run keeps its lower id and
+/// restarts only its clock, and that re-run must bust a settled row too.
 pub(crate) fn from_runs(v: &Value) -> Option<RunsFingerprint> {
     #[derive(Deserialize)]
     struct Row {
@@ -78,12 +81,14 @@ pub(crate) fn from_runs(v: &Value) -> Option<RunsFingerprint> {
                 .workflow_runs
         }
     };
-    rows.into_iter()
-        .max_by_key(|row| row.id)
-        .map(|row| RunsFingerprint {
-            run_id: row.id,
-            run_started_at: row.run_started_at,
-        })
+    let run_id = rows.iter().map(|row| row.id).max()?;
+    // GitHub stamps `run_started_at` as ISO-8601 UTC with a `Z` suffix, so
+    // the string order is the time order.
+    let run_started_at = rows.into_iter().filter_map(|row| row.run_started_at).max();
+    Some(RunsFingerprint {
+        run_id,
+        run_started_at,
+    })
 }
 
 /// The fingerprint off the rollup alone: the Actions run ids the check

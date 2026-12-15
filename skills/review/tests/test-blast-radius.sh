@@ -28,14 +28,14 @@ trap 'rm -rf "$TMP"' EXIT
 
 mkrepo() {
   git -c init.templateDir= init -q -b main "$1"
-  git -C "$1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  git -C "$1" commit -q --allow-empty -m init
 }
 
 mkrepo "$TMP/fnh"
 mkdir -p "$TMP/fnh/src/tui"
 printf '//! footnote on a terminal opens a ratatui client of footnote acp.\n' > "$TMP/fnh/src/tui/mod.rs"
 git -C "$TMP/fnh" add -A
-git -C "$TMP/fnh" -c user.email=t@t -c user.name=t commit -q -m 'feat(tui): footnote on a terminal opens a ratatui client'
+git -C "$TMP/fnh" commit -q -m 'feat(tui): footnote on a terminal opens a ratatui client'
 git -C "$TMP/fnh" worktree add -q "$TMP/fnh-wt" -b review-wt
 
 mkrepo "$TMP/fno"
@@ -48,7 +48,7 @@ supported = false
 kind = "unsupported"
 TOML
 git -C "$TMP/fno" add -A
-git -C "$TMP/fno" -c user.email=t@t -c user.name=t commit -q -m 'harness rows'
+git -C "$TMP/fno" commit -q -m 'harness rows'
 # The checkout moves on without the claim; the committed ref still carries it.
 rm "$TMP/fno/harness_capabilities.toml"
 

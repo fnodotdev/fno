@@ -7,6 +7,8 @@
 //! read two different transcripts. This module adds only the CLI shape: the
 //! single and `--handles` batch forms, the human line, and the exit codes.
 
+mod explain;
+
 use crate::session_truth::{cursor, resolve_payload_with, ReadMode, Stores};
 use crate::wake_read::python_json_default;
 use serde_json::{Map, Value};
@@ -24,6 +26,8 @@ Usage: fno agent truth [OPTIONS] [HANDLE]
 
 Options:
   --handles TEXT  Comma-separated handles, answered in ONE process.
+  --explain       Name each reading behind the state: transcript, process,
+                  claim, pr, mail. Single handle only.
   -J, --json      Emit a single JSON object instead of a line.
   --help          Show this message and exit.
 ";
@@ -199,6 +203,7 @@ struct Args {
     handle: Option<String>,
     handles: Option<String>,
     json: bool,
+    explain: bool,
 }
 
 fn parse(args: &[String]) -> Result<Args, i32> {
@@ -207,6 +212,7 @@ fn parse(args: &[String]) -> Result<Args, i32> {
         handle: None,
         handles: None,
         json: false,
+        explain: false,
     };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -216,6 +222,7 @@ fn parse(args: &[String]) -> Result<Args, i32> {
                 return Err(0);
             }
             "--json" | "-J" => out.json = true,
+            "--explain" => out.explain = true,
             "--handles" => match it.next() {
                 Some(v) => out.handles = Some(v),
                 None => {
@@ -247,6 +254,10 @@ fn run_truth_at(args: &[String], now_s: f64) -> i32 {
         Ok(a) => a,
         Err(code) => return code,
     };
+    if args.explain && (args.handles.is_some() || args.json) {
+        eprintln!("fno agent truth: --explain takes one handle and no --json");
+        return 2;
+    }
     let out = match (args.handle, args.handles) {
         (None, Some(list)) => {
             let names: Vec<String> = list
@@ -270,6 +281,11 @@ fn run_truth_at(args: &[String], now_s: f64) -> i32 {
             let (_, payload) = truth_payloads_at(&[handle], now_s).remove(0);
             let text = if args.json {
                 python_json_default(&payload)
+            } else if args.explain {
+                let facts = explain::gather(&payload);
+                let mut lines = vec![truth_line(&payload)];
+                lines.extend(explain::lines(&payload, &facts));
+                lines.join("\n")
             } else {
                 truth_line(&payload)
             };

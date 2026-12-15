@@ -216,6 +216,14 @@ fn procargs2_env_region(buf: &[u8]) -> Option<Vec<u8>> {
     (consumed == argc).then(|| buf[i..].to_vec())
 }
 
+/// Whether `pid`'s own environment holds `needle` anywhere, `false` when the
+/// env is unreadable. Finds a process that carries a path only in its env.
+pub fn environment_contains(pid: u32, needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && process_environment(pid)
+            .is_some_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+}
+
 /// The full owner lease carried in `pid`'s own environment, `None` when the
 /// env names no lease. The shape-agnostic orphan sweep's read leg: any tagged
 /// process, any argv shape, both platforms.

@@ -208,3 +208,6 @@ graphify-out/
 # Generated asciinema casts: the runner regenerates them
 # (docs/recording/run.sh), so the repo carries the rig, never the media.
 docs/recording/casts/
+
+# Execution-state file a run writes beside its plan; never a repo-root file.
+/SUMMARY.md

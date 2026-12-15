@@ -178,7 +178,9 @@ got=$(decision_of "$GUARD" "$NOFNO_PATH" \
 CANON="$TMP/canon"
 mkdir -p "$CANON/src"
 git init -q -b main "$CANON" 2>/dev/null
-git -C "$CANON" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init 2>/dev/null
+git -C "$CANON" config user.name t
+git -C "$CANON" config user.email t@t
+git -C "$CANON" commit -q --allow-empty -m init 2>/dev/null
 CANON_BRANCH="$(git -C "$CANON" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
 # A linked worktree of the SAME repo. The guard protects one root - the canonical
 # worktree of the session's own git common dir - so this is the cwd that is safe
@@ -257,7 +259,7 @@ else
     mkdir -p "$CANON/docs/plans" "$CANON/sub"
     : > "$CANON/docs/plans/keep.md"
     git -C "$CANON" add -A >/dev/null 2>&1
-    git -C "$CANON" -c user.email=t@t -c user.name=t commit -q -m plans >/dev/null 2>&1
+    git -C "$CANON" commit -q -m plans >/dev/null 2>&1
     write_fake_fno "$CANON/docs/plans"
     expect_wp "F2: tracked in-repo plans dir does not carve out" block \
       "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$CANON/docs/plans/20260730-p.md\"}}"
@@ -274,7 +276,7 @@ else
     mkdir -p "$CANON/.fno/plans"
     printf '.fno/\nfno/\n' > "$CANON/.gitignore"
     git -C "$CANON" add .gitignore >/dev/null 2>&1
-    git -C "$CANON" -c user.email=t@t -c user.name=t commit -q -m ignore >/dev/null 2>&1
+    git -C "$CANON" commit -q -m ignore >/dev/null 2>&1
     write_fake_fno "$CANON/.fno/plans"
     expect_wp "F3: git-ignored in-repo plans dir still carves out" approve \
       "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$CANON/.fno/plans/20260730-p.md\"}}"

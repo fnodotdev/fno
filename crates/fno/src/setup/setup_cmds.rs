@@ -13,6 +13,7 @@
 //! one validator decides every value. A rejected value (exit 2) asks again; a
 //! structural refusal (exit 1) stops, because a new value cannot fix it.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -260,7 +261,7 @@ impl Terminal {
             .current_dir(&self.root)
             .env("FNO_REPO_ROOT", &self.root)
             .stdin(std::process::Stdio::null())
-            .output()
+            .output_bounded(LOCAL_SECS)
     }
 }
 

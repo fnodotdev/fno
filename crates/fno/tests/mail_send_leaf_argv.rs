@@ -20,7 +20,8 @@
 //! plain-name route as the Python forward.
 
 #![cfg(unix)]
-
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;

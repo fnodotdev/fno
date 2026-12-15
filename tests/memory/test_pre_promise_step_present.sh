@@ -119,7 +119,7 @@ fi
 # every contributor except Jason; `git rev-parse --show-toplevel` returns the
 # worktree path, which encodes to a different dir and splits memory when
 # run from a conductor worktree. The recipe must derive the canonical root from
-# the common git-dir and encode it, matching skills/ship/references/check.md.
+# the common git-dir and encode it.
 # -----------------------------------------------------------------------
 if grep -qE 'MEMORY_DIR="[^"]*projects/-Users-[a-z0-9-]+/memory"' "$PRE_PROMISE"; then
     fail "AC8: MEMORY_DIR appears hardcoded to a literal slash-encoded path; derive it dynamically"
@@ -130,30 +130,14 @@ else
 fi
 
 # -----------------------------------------------------------------------
-# Check 9: pre-promise MEMORY_DIR scheme matches check-pr SKILL.md scheme.
-# Both checkpoints MUST land entries in the same dir, and both must resolve the
-# CANONICAL root - drift here (or one using --show-toplevel from a worktree)
-# means pre-promise writes to project-A while post-merge writes to project-B,
-# silently splitting the index.
-# -----------------------------------------------------------------------
-CHECK_PR="$(cd "$(dirname "$0")/../.." && pwd)/skills/ship/references/check.md"
-if [[ -f "$CHECK_PR" ]]; then
-    if grep -q -- '--git-common-dir' "$CHECK_PR" && grep -qF "LC_ALL=C tr -c '[:alnum:]' '-'" "$CHECK_PR"; then
-        pass "AC9: check-pr SKILL.md uses the same canonical MEMORY_DIR scheme"
-    else
-        fail "AC9: check-pr SKILL.md does not use the same canonical MEMORY_DIR scheme; the two checkpoints will write to different directories"
-    fi
-fi
-
-# -----------------------------------------------------------------------
 # Check 10: the evidence TRANSCRIPT path encodes dots as well as slashes.
 # Claude keys ~/.claude/projects by every non-alphanumeric byte, so a
 # worktree cwd (/x/.fno/w -> -x--fno-w) misses under a slash-only sed and
-# the evidence pointer silently stamps offset 0. Both checkpoint recipes
+# the evidence pointer silently stamps offset 0. The recipe
 # must use the non-alphanumeric encoder for $PWD.
 # -----------------------------------------------------------------------
 Q="'"
-for doc in "$PRE_PROMISE" "$CHECK_PR"; do
+for doc in "$PRE_PROMISE"; do
     if grep -qF "TRANSCRIPT=\"\${HOME}/.claude/projects/\$(printf ${Q}%s${Q} \"\$PWD\" | LC_ALL=C tr -c ${Q}[:alnum:]${Q} ${Q}-${Q})/\${SESSION_ID}.jsonl\"" "$doc"; then
         pass "AC10: $(basename "$doc") TRANSCRIPT uses the non-alphanumeric path encoder"
     else

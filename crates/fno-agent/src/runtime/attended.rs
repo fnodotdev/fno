@@ -13,7 +13,7 @@ use crate::provenance::{
 use crate::state::RegistryEntry;
 use serde_json::Value;
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How recent a typed turn must be to hold a session: 15 minutes.
 pub(crate) const WINDOW_SECS: i64 = 15 * 60;
@@ -87,6 +87,20 @@ fn bus_for(home: &crate::paths::AgentsHome) -> BusIndex {
     ))
 }
 
+/// True when the mux witnessed a human Enter for `session` within the bind
+/// window of the turn at `turn_epoch`: an `operator_submit` row from
+/// `SUBMIT_WINDOW_AFTER_MS` before the turn to `SUBMIT_WINDOW_BEFORE_MS`
+/// after it. The same window the intel fold binds a turn to its submit with.
+fn witnessed_submit(journal: &Path, session: &str, turn_epoch: f64) -> bool {
+    let turn_ms = (turn_epoch * 1000.0) as i64;
+    crate::operator_witness::submitted_since(
+        journal,
+        session,
+        turn_ms - crate::operator_witness::SUBMIT_WINDOW_AFTER_MS,
+        turn_ms,
+    )
+}
+
 /// The newest typed turn in ONE transcript, as an age in seconds; `None`
 /// when the file holds none. A row without a parseable timestamp cannot
 /// testify; a future stamp reads as now. This is the RECENCY read the
@@ -98,6 +112,7 @@ fn typed_age_in_file(
     session: &str,
     now: i64,
     spawn_payload: Option<&str>,
+    witness: Option<&Path>,
 ) -> Option<i64> {
     let Ok(file) = std::fs::File::open(path) else {
         return None;
@@ -125,6 +140,13 @@ fn typed_age_in_file(
         let Some(ts) = turn_ts_epoch(&obj) else {
             continue;
         };
+        // A row footnote minted counts only turns the mux witnessed. Its
+        // first turn is a spawn payload no recorded seed need match (enriched
+        // after the row was written, or a lead's own wording), and a person
+        // typing into a worker pane always leaves an operator_submit row.
+        if witness.is_some_and(|journal| !witnessed_submit(journal, session, ts)) {
+            continue;
+        }
         let age = (now - ts as i64).max(0);
         newest = Some(newest.map_or(age, |n: i64| n.min(age)));
     }
@@ -135,13 +157,16 @@ fn typed_age_in_file(
 /// when no transcript holds one. A row without a parseable timestamp
 /// cannot testify; a future stamp reads as now. `spawn_payload` is the
 /// row's recorded seed: a typed turn matching it is the machine's spawn
-/// payload, never a person, and never holds.
+/// payload, never a person, and never holds. `witness` is the events journal
+/// a footnote-minted row must find an `operator_submit` in; `None` keeps the
+/// unwitnessed read for rows a person started by hand.
 pub(crate) fn newest_typed_turn_age_s(
     paths: &[PathBuf],
     bus: &BusIndex,
     session: &str,
     now: i64,
     spawn_payload: Option<&str>,
+    witness: Option<&Path>,
 ) -> Option<i64> {
     let mut newest: Option<i64> = None;
     for path in paths {
@@ -156,11 +181,17 @@ pub(crate) fn newest_typed_turn_age_s(
                 continue;
             }
         }
-        if let Some(age) = typed_age_in_file(path, bus, session, now, spawn_payload) {
+        if let Some(age) = typed_age_in_file(path, bus, session, now, spawn_payload, witness) {
             newest = Some(newest.map_or(age, |n: i64| n.min(age)));
         }
     }
     newest
+}
+
+/// The journal a row's typed turns must be witnessed in: footnote minted a
+/// `spawn` row, so only a witnessed human Enter can be a person's turn.
+fn witness_journal(home: &crate::paths::AgentsHome, origin: Option<&str>) -> Option<PathBuf> {
+    (origin == Some("spawn")).then(|| home.events_jsonl())
 }
 
 /// The sweep's one-row gate: `Some(hold)` when the row's transcript
@@ -179,13 +210,21 @@ pub(crate) fn sweep_hold(
     hold_age_s: Option<i64>,
     hold_age_basis: &'static str,
     spawn_payload: Option<&str>,
+    origin: Option<&str>,
 ) -> Option<crate::gc_sweep::Hold> {
     if quiet {
         return None;
     }
     let hits = hits?;
     let bus = bus.get_or_init(|| bus_for(home));
-    let typed_age = newest_typed_turn_age_s(&hits, bus, sid, now, spawn_payload)?;
+    let typed_age = newest_typed_turn_age_s(
+        &hits,
+        bus,
+        sid,
+        now,
+        spawn_payload,
+        witness_journal(home, origin).as_deref(),
+    )?;
     (typed_age <= WINDOW_SECS).then(|| crate::gc_sweep::Hold {
         id: id.to_string(),
         reason: "attended",
@@ -206,7 +245,14 @@ pub(crate) fn stop_refusal(home: &crate::paths::AgentsHome, e: &RegistryEntry) -
     let now = crate::daemon::now_epoch_secs();
     let sid = e.harness_session_id.as_deref().unwrap_or("");
     let bus = bus_for(home);
-    let typed_age = newest_typed_turn_age_s(&hits, &bus, sid, now, e.spawn_payload.as_deref())?;
+    let typed_age = newest_typed_turn_age_s(
+        &hits,
+        &bus,
+        sid,
+        now,
+        e.spawn_payload.as_deref(),
+        witness_journal(home, e.origin.as_deref()).as_deref(),
+    )?;
     (typed_age <= WINDOW_SECS).then(|| format!("typed user turn {typed_age}s ago"))
 }
 

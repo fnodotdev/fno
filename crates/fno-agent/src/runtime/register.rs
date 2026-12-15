@@ -148,6 +148,15 @@ session '{session_id}'; use the full session id directly"
         .flatten();
     // Read before the lock, like the census walk above.
     let print_run = crate::claude_ask::hand_typed_print_run(Some(harness.as_str()));
+    // A relaunched claude daemon keeps the `FNO_PANE` it inherited, so a
+    // refresh can find a mux ref whose pane is gone. The probe shells out to
+    // the mux, so it runs before the registry lock.
+    let dead_mux = crate::client_commands::dead_mux_ref_for(
+        &crate::paths::AgentsHome::shared_registry_json(),
+        &harness,
+        &session_id,
+        &crate::daemon::run_mux_pane_probe,
+    );
     let outcome = update_registry(
         &crate::paths::AgentsHome::shared_registry_json(),
         |registry| {
@@ -160,6 +169,10 @@ session '{session_id}'; use the full session id directly"
                 // unconditional: a hand-started session is never live-transport.
                 row.status = crate::AgentStatus::Idle;
                 row.cwd = cwd.clone();
+                if dead_mux.is_some() && row.mux == dead_mux {
+                    row.mux = None;
+                    row.substrate = Some("thread".to_string());
+                }
                 stamp_codex_rollout_source(row, codex_rollout_source.as_deref());
                 // Origin is WRITE-ONCE: a refresh fills an empty origin and may
                 // upgrade `adopted` to `operator` (the one transition with no

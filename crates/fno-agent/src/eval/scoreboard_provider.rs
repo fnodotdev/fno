@@ -15,30 +15,20 @@ const UNKNOWN: &str = "unknown";
 /// window bounces the node; an un-time-boundable fix counts against it.
 const FOLLOWUP_DAYS: i64 = 14;
 
-/// The native ledger read at the configured ledger path - the same
-/// resolution the register and the backfill write through - `entries`
-/// wrapper or root array, empty on any read failure. One loader for the
-/// escalation view and the by-lane scorecard, so the file shape and the
-/// path have one reader. A present-but-unparseable file warns instead of
-/// reading silently as empty.
+/// The run rows the machine journal's store holds, empty when no store
+/// exists. One loader for the escalation view and the by-lane scorecard. A
+/// store that fails its read warns instead of reading silently as empty.
 pub(crate) fn ledger_rows() -> Vec<Value> {
-    let path = crate::paths_cli::ledger_json(&std::env::current_dir().unwrap_or_default());
-    let raw = std::fs::read_to_string(&path).unwrap_or_default();
-    match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => v
-            .get("entries")
-            .cloned()
-            .or_else(|| Some(v))
-            .and_then(|e| e.as_array().cloned())
-            .unwrap_or_default(),
+    let journal =
+        crate::paths_cli::global_events_json(&std::env::current_dir().unwrap_or_default());
+    match crate::scoreboard::readers::load_ledger_rows(&journal) {
+        Ok(rows) => rows,
         Err(err) => {
-            if !raw.trim().is_empty() {
-                eprintln!(
-                    "fno-agent: {} is present but unreadable ({err}); lane and \
-escalation reads see no ledger rows rather than a partial parse.",
-                    path.display()
-                );
-            }
+            eprintln!(
+                "fno-agent: the run rows beside {} are unreadable ({err}); lane and \
+escalation reads see no run rows rather than a partial read.",
+                journal.display()
+            );
             Vec::new()
         }
     }

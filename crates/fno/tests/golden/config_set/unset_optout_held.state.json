@@ -1,5 +1,7 @@
 {
- "agents_calls": [],
+ "agents_calls": [
+  "attest identity --json"
+ ],
  "claims": [
   "config-optout__review.self_review_required.json"
  ],

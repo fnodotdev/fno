@@ -214,6 +214,22 @@ pub(crate) fn live_child_ids(entries: &[Value], owner_id: &str) -> Vec<String> {
     live
 }
 
+/// The live children that hold `owner_id` open against `done`. A superseded
+/// child never does: its work lives on the successor node, and the supersede
+/// door writes `verified_at: null` until a covering PR merges, so counting it
+/// would refuse every epic with a freshly superseded child.
+pub(crate) fn blocking_child_ids(entries: &[Value], owner_id: &str) -> Vec<String> {
+    live_child_ids(entries, owner_id)
+        .into_iter()
+        .filter(|id| {
+            entries
+                .iter()
+                .find(|e| text_at(e, "id") == Some(id.as_str()))
+                .is_some_and(|e| text_at(e, "superseded_by").is_none())
+        })
+        .collect()
+}
+
 /// Re-parent each live membership child of `dead_id` onto the nearest live
 /// ancestor (the _reparent_live_children twin). Returns the moved pairs.
 pub(crate) fn reparent_live_children(
@@ -841,6 +857,10 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
         return 0;
     }
 
+    if let Some(msg) = super::think_close::refusal(node, &rows, args.note.as_deref()) {
+        eprintln!("{msg}");
+        return 3;
+    }
     let cwd = text_at(&node, "cwd").map(String::from);
     let refs = node_pr_refs(&node);
     let evidence_pr_url = match super::done_rich::gate_pipeline(
@@ -863,8 +883,8 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
         super::done_rich::warm_parent_promises(&rows, task_id)
     };
 
-    // Cost stamp: the ledger's per-plan cost the node never captured.
-    let rollup = rollup_from_ledger(&node);
+    // Cost stamp: the run rows' per-plan cost the node never captured.
+    let rollup = rollup_from_runs(&node);
     let env_session = crate::identity::claude_env_session_id();
 
     // Holding-lead stamp: the live team record at this instant IS the record
@@ -895,12 +915,12 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
             raced.replace(true);
             return Ok(false);
         }
-        let kids = live_child_ids(rows, &task);
-        if !kids.is_empty() && !force {
-            live_kids.replace(Some(kids));
+        let blocking = blocking_child_ids(rows, &task);
+        if !blocking.is_empty() && !force {
+            live_kids.replace(Some(blocking));
             return Ok(false);
         }
-        if !kids.is_empty() {
+        if !live_child_ids(rows, &task).is_empty() {
             let moved = reparent_live_children(rows, &task);
             reparented.replace(moved);
         }
@@ -1609,7 +1629,7 @@ pub(crate) fn active_backend_name() -> String {
     crate::tracker::backend_name(None)
 }
 
-/// Aggregate session_id / cost_usd / cost_sessions / points from the ledger
+/// Aggregate session_id / cost_usd / cost_sessions / points from the run rows
 /// (the _rollup_from rung). A contained node is suppressed empty-handed: the
 /// delivery unit carries the whole figure.
 pub(crate) struct Rollup {
@@ -1619,7 +1639,7 @@ pub(crate) struct Rollup {
     pub points: Option<Value>,
 }
 
-pub(crate) fn rollup_from_ledger(node: &Value) -> Rollup {
+pub(crate) fn rollup_from_runs(node: &Value) -> Rollup {
     let empty = Rollup {
         session_id: None,
         cost_usd: None,
@@ -1632,33 +1652,27 @@ pub(crate) fn rollup_from_ledger(node: &Value) -> Rollup {
     if text_at(node, "contained_in").is_some_and(|c| !c.is_empty()) {
         return empty;
     }
-    let Some(plan_path) = text_at(node, "plan_path").filter(|p| !p.is_empty()) else {
+    let target = text_at(node, "plan_path")
+        .filter(|p| !p.is_empty())
+        .map(normalize_plan_path);
+    let node_id = text_at(node, "id").filter(|id| !id.is_empty());
+    if target.is_none() && node_id.is_none() {
         return empty;
-    };
-    let target = normalize_plan_path(plan_path);
-    // The resolver every ledger writer uses, so a paths.ledger_json override
-    // reads back the rows it wrote.
+    }
     let cwd = std::path::Path::new(text_at(node, "cwd").unwrap_or("."));
-    let Ok(text) = std::fs::read_to_string(crate::paths_cli::ledger_json(cwd)) else {
-        return empty;
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&text) else {
-        return empty;
-    };
-    let entries: Vec<Value> = if data.is_array() {
-        data.as_array().unwrap().clone()
-    } else if let Some(list) = data.get("entries").and_then(Value::as_array) {
-        list.clone()
-    } else {
-        return empty;
-    };
+    let entries = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
+    // A row is this node's by its plan, or by the node id it ran against.
     let matching: Vec<&Value> = entries
         .iter()
         .filter(|e| {
-            e.get("plan_path")
-                .and_then(Value::as_str)
-                .map(|p| normalize_plan_path(p) == target)
-                .unwrap_or(false)
+            let by_plan = target.as_deref().is_some_and(|t| {
+                e.get("plan_path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| normalize_plan_path(p) == t)
+            });
+            let by_node =
+                node_id.is_some() && e.get("graph_node_id").and_then(Value::as_str) == node_id;
+            by_plan || by_node
         })
         .collect();
     if matching.is_empty() {
@@ -2164,6 +2178,20 @@ fn would_create_cycle(rows: &[Value], node_id: &str, proposed_parent: &str) -> b
     false
 }
 
+/// Refuse an epic as the contain owner. An epic never ships its own PR, so a
+/// node folded into it never dispatches and closes on the epic's merge unfixed.
+fn refuse_epic_owner(owner: &Value, owner_id: &str) -> Option<String> {
+    if text_at(owner, "type") != Some("epic") {
+        return None;
+    }
+    Some(format!(
+        "Error: owner {owner_id} is an epic; an epic ships no PR of its own, so a \
+         node contained in it would never dispatch and would close on the epic's \
+         merge without its fix. Name a feature node as the owner, or keep the node \
+         dispatchable under the epic with `fno backlog update <id> parent={owner_id}`"
+    ))
+}
+
 /// Refuse a deferred or superseded owner: a dead delivery unit cannot own
 /// containment (the refuse_dead_owner twin, message for message).
 fn refuse_dead_owner(owner: &Value, context: &str) -> Option<String> {
@@ -2392,6 +2420,10 @@ fn contain_write(graph: &Path, owner_arg: &str, ids: &[String], surfaces: &[Stri
         return 2;
     }
     if let Some(message) = refuse_dead_owner(owner_node, owner_arg) {
+        eprintln!("{message}");
+        return 2;
+    }
+    if let Some(message) = refuse_epic_owner(owner_node, &owner_id) {
         eprintln!("{message}");
         return 2;
     }

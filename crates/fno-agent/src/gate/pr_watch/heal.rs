@@ -1,7 +1,6 @@
 //! The `heal` command: revive an enabled-but-dead watcher. Ported from the
-//! `fno do pr watch heal` leaf in `cli/src/fno/pr_watch/cli.py` (the
-//! SessionStart self-heal entrypoint) and doctor's `heal_watcher` dead-cure
-//! in `cli/src/fno/pr_watch/_install.py`, whose bodies this change deletes.
+//! `fno do pr watch heal` leaf (the SessionStart self-heal entrypoint) and
+//! doctor's `heal_watcher` dead-cure, whose Python bodies are gone.
 //! The gates are the leaf's own: the disabled skip, the bounce-pending guard
 //! (healing over a bounce that has not ticked yet re-arms the grace over the
 //! same fault), and the `pr-watch:heal` single-flight. The cure rides

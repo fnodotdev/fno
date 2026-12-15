@@ -656,6 +656,15 @@ pub(crate) fn message_sender(id: &str) -> Option<String> {
     message_sender_at(&chats_dir(), &index_path(), id)
 }
 
+/// The sender session the store row for `id` carries. `None` when no row
+/// holds the id or the row names no session.
+pub(crate) fn message_from_session(id: &str) -> Option<String> {
+    let v = message_row(id)?;
+    parse::<de::BusLineTail>(&v)
+        .from_session
+        .filter(|s| !s.is_empty())
+}
+
 /// The answered message's raw `from` address, with no registry
 /// substitution: the value the cross-host reply parses for
 /// `<user>:<host>/<name>`. `None` when no row holds the id or the row

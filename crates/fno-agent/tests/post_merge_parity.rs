@@ -7,8 +7,13 @@
 //! no oracle run), drives the pr-watch subcommands through the production argv
 //! door, and compares masked streams against the frozen goldens. A golden can
 //! only be re-frozen by running the driver against the Python leg, never from
-//! this binary.
+//! this binary. The pr-sessions goldens are the exception: the join moved off
+//! ledger.json onto the event store's run rows, so its reason strings
+//! (`no run history at`, `run history unreadable`, `no run row for`) were
+//! rewritten by hand and the case rows reach the binary as seeded run rows.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -21,7 +26,7 @@ mod common;
 const SUBJECT: &str = "pr-sessions";
 
 /// Paths that vary per run mask to <CASE>, matching the capture driver's
-/// mask(); the unreadable-ledger exception text is machine-specific, so it
+/// mask(); the unreadable-store error text is machine-specific, so it
 /// masks the same way the freeze did.
 fn mask(text: &str, case_dir: &PathBuf) -> String {
     let mut text = text.to_string();
@@ -34,14 +39,13 @@ fn mask(text: &str, case_dir: &PathBuf) -> String {
     if !real.is_empty() {
         text = text.replace(&real, "<CASE>");
     }
-    // The unreadable-ledger reason carries the language's own JSON error
-    // prose (msg-twin per the reachable-paths baseline): the golden pins
-    // the prefix and masks the exception, the way the capture froze it.
+    // The unreadable-store reason carries SQLite's own error prose: the
+    // golden pins the prefix and masks the error.
     let mut out = String::new();
     for line in text.split_inclusive('\n') {
-        match line.find("ledger unreadable: ") {
+        match line.find("run history unreadable: ") {
             Some(start) => {
-                let from = start + "ledger unreadable: ".len();
+                let from = start + "run history unreadable: ".len();
                 let tail = &line[from..];
                 match tail.find('"') {
                     Some(end) => out.push_str(&format!("{}<ERR>{}", &line[..from], &tail[end..])),
@@ -52,6 +56,55 @@ fn mask(text: &str, case_dir: &PathBuf) -> String {
         }
     }
     out
+}
+
+/// The join reads run rows from the event store, so the case's ledger rows
+/// seed a journal beside it as run_recorded carriers (a keyless row gets an
+/// `fno_id` so the run fold keeps it), and a corrupt case's bytes become the
+/// store itself. Returns the stdin payload naming that journal.
+fn seed_runs_payload(case_dir: &std::path::Path) -> String {
+    let case: Value =
+        serde_json::from_str(&fs::read_to_string(case_dir.join("case.json")).expect("case.json"))
+            .expect("case.json parses");
+    let journal = case_dir.join("events.jsonl");
+    match case.get("ledger_kind").and_then(Value::as_str) {
+        Some("corrupt") => {
+            let bytes = fs::read(case_dir.join("ledger.json")).expect("corrupt fixture");
+            fs::write(fno_agent::event_store::store_path(&journal), bytes).expect("corrupt store");
+        }
+        Some(_) => {}
+        None => {
+            for (index, row) in case
+                .get("ledger")
+                .and_then(Value::as_array)
+                .expect("ledger rows")
+                .iter()
+                .enumerate()
+            {
+                let mut run = row.clone();
+                if let Some(obj) = run.as_object_mut() {
+                    if !obj.contains_key("fno_id") && !obj.contains_key("session_id") {
+                        obj.insert("fno_id".into(), Value::from(format!("case-run-{index}")));
+                    }
+                }
+                let line = serde_json::json!({
+                    "ts": "2026-01-01T00:00:00Z",
+                    "type": "run_recorded",
+                    "source": "target",
+                    "data": {"run": run},
+                })
+                .to_string();
+                fno_agent::event_store::append_envelope(&journal, &line, None)
+                    .expect("seed run row");
+            }
+        }
+    }
+    serde_json::json!({
+        "runs_journal": journal.to_string_lossy(),
+        "pr": case.get("pr"),
+        "repo_slug": case.get("slug"),
+    })
+    .to_string()
 }
 
 fn golden(key: &str, ext: &str) -> Option<String> {
@@ -108,7 +161,7 @@ fn pr_sessions_matches_python_goldens() {
 
     for (slug, entry) in &cases {
         let case_dir = PathBuf::from(entry["dir"].as_str().expect("case dir"));
-        let payload = fs::read_to_string(case_dir.join("payload.json")).expect("payload");
+        let payload = seed_runs_payload(&case_dir);
         let out = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
             .args(["pr-watch", SUBJECT])
             .envs(fno_agent::test_run::self_owner_env())

@@ -100,13 +100,20 @@ fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
     assert!(reason.contains("#3708"), "{reason}");
     assert!(reason.contains("--force --reason"), "{reason}");
 
-    // CLOSED unmerged waits too: the split is not delivered.
+    // A PR closed unmerged beside a merged sibling is superseded (a stack
+    // collapsed into one PR): the hold lifts.
     let v = resolve_promise_evidence_with(&node, None, &[], None, &|pr, _, _| {
         if pr == 3658 {
             Ok(("MERGED".into(), None))
         } else {
             Ok(("CLOSED".into(), None))
         }
+    });
+    assert!(v.satisfied(), "{:?}", v.reason);
+
+    // Nothing merged: closed PRs still hold, the split is not delivered.
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &|_, _, _| {
+        Ok(("CLOSED".into(), None))
     });
     assert!(!v.satisfied());
     assert!(v.reason.as_deref().unwrap_or_default().contains("#3708"));
@@ -153,5 +160,32 @@ fn named_repo_fills_a_urlless_split_before_the_hold_reads() {
                 _ => Err(PrReadError::new("PR not found in that repo", "not_found")),
             }
         });
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
+#[test]
+fn split_with_a_foreign_org_docs_pr_reads_that_org_as_recorded() {
+    // x-d945's shape: a code PR in this repo plus a docs twin recorded at
+    // footnote-sh/fno-web. The stub answers like GitHub: only that exact
+    // slug has PR 351, so a gate that rewrote the org (to the old
+    // fnodotdev/fno-web, which 404s) would hold the node open.
+    let gh = |pr: i64, repo: Option<&str>, _cwd: Option<&str>| match (pr, repo) {
+        (777, Some("fnodotdev/fno")) | (351, Some("footnote-sh/fno-web")) => {
+            Ok(("MERGED".into(), None))
+        }
+        _ => Err(PrReadError::new("Not Found", "not_found")),
+    };
+    let node = serde_json::json!({
+        "id": "x-d945",
+        "status": "in_progress",
+        "pr_number": 777,
+        "pr_url": "https://github.com/fnodotdev/fno/pull/777",
+        "additional_prs": [{
+            "number": 351,
+            "url": "https://github.com/footnote-sh/fno-web/pull/351",
+            "note": "docs",
+        }],
+    });
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &gh);
     assert!(v.satisfied(), "{:?}", v.reason);
 }

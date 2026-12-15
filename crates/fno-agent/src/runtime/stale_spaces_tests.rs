@@ -100,26 +100,31 @@ fn dead_source_space_is_reaped_and_live_source_is_kept() {
 }
 
 #[test]
-fn entries_that_are_not_path_slugs_are_kept() {
+fn scratch_dirs_are_swept_after_the_grace_and_other_unminted_names_are_kept() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = temp_spaces_root("shape");
     let _pin = SpacesPin::new(&root);
     let now = SystemTime::now();
 
-    let latch = root.join(".tmpXXXX-4cfa15a4");
-    std::fs::create_dir_all(&latch).unwrap();
-    age(&latch, 25 * 60);
+    let stale = root.join(".tmpXXXX-4cfa15a4");
+    std::fs::create_dir_all(&stale).unwrap();
+    age(&stale, 25 * 60);
+    let fresh = root.join(".tmpYYYY-9d1e0b27");
+    std::fs::create_dir_all(&fresh).unwrap();
+    age(&fresh, 5);
     let project = root.join("project-b82ad7cd");
     std::fs::create_dir_all(&project).unwrap();
     age(&project, 25 * 60);
 
     let dry = sweep(false, now);
-    assert!(!dry.reaped.contains(&latch) && !dry.reaped.contains(&project));
+    assert!(dry.reaped.contains(&stale), "a quiet scratch dir is listed");
+    assert!(!dry.reaped.contains(&fresh) && !dry.reaped.contains(&project));
+    assert!(stale.exists(), "a dry run removes nothing");
     let applied = sweep(true, now);
-    assert!(!applied.reaped.contains(&latch) && !applied.reaped.contains(&project));
+    assert!(!stale.exists(), "apply removes the quiet scratch dir");
     assert!(
-        latch.exists() && project.exists(),
-        "unminted names are never judged"
+        fresh.exists() && project.exists(),
+        "a scratch dir inside the grace and an unminted name are kept"
     );
     assert!(
         applied.note.contains("not slugs"),

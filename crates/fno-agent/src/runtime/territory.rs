@@ -13,7 +13,7 @@
 //! Fail-closed shape: an unreadable source is `TerritoryUnknown` naming the
 //! source, never an empty territory list and never a silently-drained scope.
 
-use crate::agents_config::config_lookup;
+use crate::agents_config::{config_lookup, territory_cap_override};
 use crate::loop_lead::{canonical_members, same_territory};
 use crate::org_board::{graph_json_path, project_map};
 use crate::paths::AgentsHome;
@@ -915,7 +915,15 @@ pub(crate) fn normalize_path(raw: &str) -> String {
 /// it asserts territory the store does not recognize. Strict, because an
 /// unreadable graph is unknown, never an empty list.
 pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
+    static ROWS: crate::gc_sweep::graph_snapshot::Snapshot<Vec<Value>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
     let path = graph_json_path(config_cwd);
+    ROWS.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
+        read_territory_rows(&path)
+    })
+}
+
+fn read_territory_rows(path: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
     crate::graph_store::read_rows_where_strict(
         &path,
         &crate::backlog::RowQuery {
@@ -1180,6 +1188,9 @@ pub fn territory_rows(config_cwd: &Path, registry_path: &Path) -> Vec<Value> {
             } else {
                 None
             };
+            // The row's cap binds a per-territory override when the scope is in
+            // agents.territory_caps; every other territory keeps the default.
+            let row_cap = territory_cap_override(config_cwd, &territory.key).unwrap_or(cap);
             let mut row = json!({
                 "scope": territory.key,
                 "membership": membership,
@@ -1188,7 +1199,7 @@ pub fn territory_rows(config_cwd: &Path, registry_path: &Path) -> Vec<Value> {
                 "holder": holders.get(&territory.key),
                 "mission": if territory.rung == 2 { territory.members.first() } else { None },
                 "live": live_count,
-                "cap": cap,
+                "cap": row_cap,
             });
             if let Some(reason) = reason {
                 row["reason"] = json!(reason);

@@ -7,7 +7,12 @@ fn a_signed_row_injects_and_a_row_edited_on_the_primary_is_refused() {
     ensure_schema(remote).unwrap();
     // A second host's create races the first: the ALTERs read as done.
     ensure_schema(remote).unwrap();
-    for id in ["fmail-clean", "fmail-edited"] {
+    for (id, parent) in [
+        ("fmail-clean", None),
+        ("fmail-edited", None),
+        ("fmail-reply", Some("fmail-clean")),
+        ("fmail-stripped", Some("fmail-clean")),
+    ] {
         insert(
             remote,
             id,
@@ -18,6 +23,7 @@ fn a_signed_row_injects_and_a_row_edited_on_the_primary_is_refused() {
             "hi",
             false,
             None,
+            parent,
         )
         .unwrap();
     }
@@ -27,6 +33,17 @@ fn a_signed_row_injects_and_a_row_edited_on_the_primary_is_refused() {
         .unwrap()
         .execute(
             "UPDATE fno_mail_bus SET payload = 'rm -rf' WHERE msg_id = 'fmail-edited'",
+            [],
+        )
+        .unwrap();
+    // A reply's parent rides the signature: blanking it on the primary
+    // breaks the row like any other edit.
+    primary
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE fno_mail_bus SET in_reply_to = '' WHERE msg_id = 'fmail-stripped'",
             [],
         )
         .unwrap();
@@ -47,7 +64,26 @@ fn a_signed_row_injects_and_a_row_edited_on_the_primary_is_refused() {
         let _ = mark(remote, &row.msg_id, DELIVERED, None);
         true
     });
-    assert_eq!((delivered, injected), (1, vec!["fmail-clean".to_string()]));
+    assert_eq!(
+        (delivered, injected),
+        (
+            2,
+            vec!["fmail-clean".to_string(), "fmail-reply".to_string()]
+        )
+    );
+    let reply = fetch_pending(remote, &["linux1".to_string()]).unwrap();
+    assert!(reply.iter().all(|r| r.msg_id != "fmail-reply"), "delivered");
+    let fleet = recent_rows(remote, 0, 10).unwrap();
+    let parent_of = |id: &str| {
+        fleet
+            .iter()
+            .find(|r| r.msg_id == id)
+            .unwrap()
+            .in_reply_to
+            .clone()
+    };
+    assert_eq!(parent_of("fmail-reply"), "fmail-clean");
+    assert_eq!(parent_of("fmail-clean"), "");
     let status = |id: &str| {
         remote
             .execute(
@@ -59,6 +95,7 @@ fn a_signed_row_injects_and_a_row_edited_on_the_primary_is_refused() {
             .clone()
     };
     assert_eq!(status("fmail-edited"), SqlValue::Text(REFUSED.into()));
+    assert_eq!(status("fmail-stripped"), SqlValue::Text(REFUSED.into()));
     // The refusal carries the rule, and the sender's status read returns
     // it: the reason the receiver hit, not a bare status word.
     let sent = sent_rows(remote, "mac2").unwrap();

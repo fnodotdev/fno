@@ -17,6 +17,7 @@
 //! `_print_orientation_report` post-step) because the golden scenarios print
 //! it after a stub helper succeeded, where no bash hook could carry it.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -511,7 +512,7 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
         let out = std::process::Command::new("git")
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(cwd)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
             return None;
@@ -533,7 +534,7 @@ fn resolve_init_script() -> PathBuf {
         let out = std::process::Command::new("git")
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
             return None;
@@ -622,7 +623,7 @@ fn run_helper(
     // Asymmetric on purpose: --no-merge SETS the refusal but never clears an
     // inherited one, so a stray flag omission cannot upgrade a run to
     // mergeable.
-    if args.no_merge {
+    if args.no_merge || spawn_carried_no_merge() {
         cmd.env("TARGET_NO_MERGE", "1");
     }
     // Advisory removes a PR obligation, so only the explicit flag grants it.
@@ -643,6 +644,18 @@ fn run_helper(
             script_path.display()
         ))),
     }
+}
+
+/// A native-lane worker is a pool spare that inherits none of the launcher's
+/// env, so a spawn-carried `--no-merge` reaches it only on the launch record
+/// its session claimed.
+fn spawn_carried_no_merge() -> bool {
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return false;
+    };
+    crate::claims::ambient_session_candidates()
+        .iter()
+        .any(|session| crate::launch_record::claimed_no_merge(home.root(), session))
 }
 
 /// The substrate read `env_marks_unattended` spells: a spawn stamp (FNO_AGENT_SELF
@@ -681,7 +694,7 @@ pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1067,7 +1080,7 @@ fn repo_root_of(cwd: &Path) -> Option<PathBuf> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1123,7 +1136,7 @@ fn bind_node_plan_path(node: &serde_json::Value, plan_path: &str) {
             &format!("plan_path={plan_path}"),
         ])
         .stdin(Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     match result {
         Ok(out) if out.status.success() => {
             eprintln!("fno do target init: bound graph node {node_id} to {plan_path}");

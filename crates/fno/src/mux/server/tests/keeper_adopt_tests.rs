@@ -2,6 +2,8 @@
 //! birth id, the fresh-id fallback, and the dead-socket unlink.
 //! Moved verbatim out of server.rs (file budget shrink). Parent helpers
 //! resolve through the glob.
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use super::*;
 
 /// The sibling keeper binary when both crates are built side by side

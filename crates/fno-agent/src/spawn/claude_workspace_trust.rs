@@ -110,7 +110,12 @@ fn skip_reason(provider: &str, substrate: &str) -> Option<Skip> {
 #[derive(Debug)]
 pub enum Verdict {
     Trusted,
-    Untrusted { config_json: String },
+    /// `dir` is the directory judged, resolved against the caller when the
+    /// spawn named none, so the remedy names a real path.
+    Untrusted {
+        config_json: String,
+        dir: String,
+    },
 }
 
 /// Read the trust flag for `cwd` out of `root/.claude.json`. Both the path as
@@ -141,6 +146,7 @@ pub fn check(root: &Path, cwd: &Path) -> Verdict {
     }
     Verdict::Untrusted {
         config_json: config_json.display().to_string(),
+        dir: cwd.display().to_string(),
     }
 }
 
@@ -186,7 +192,7 @@ pub fn spawn_preflight_refuses(params: &serde_json::Value, substrate: &str) -> b
         .get("provider")
         .and_then(|v| v.as_str())
         .unwrap_or("codex");
-    let Ok(Verdict::Untrusted { config_json }) = preflight(
+    let Ok(Verdict::Untrusted { config_json, dir }) = preflight(
         provider,
         substrate,
         params.get("account").and_then(|v| v.as_str()),
@@ -198,13 +204,8 @@ pub fn spawn_preflight_refuses(params: &serde_json::Value, substrate: &str) -> b
         return false;
     };
     eprintln!(
-        "Workspace not trusted. Run claude in {} once and accept the trust prompt, then retry. \
-         (trust read from {config_json})",
-        params
-            .get("cwd")
-            .and_then(|v| v.as_str())
-            .filter(|c| !c.is_empty())
-            .unwrap_or(".")
+        "Workspace not trusted. Run claude in {dir} once and accept the trust prompt, then retry. \
+         (trust read from {config_json})"
     );
     true
 }

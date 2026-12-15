@@ -38,7 +38,7 @@ cd "$ROOT" || exit 2
 FILES="$(git ls-files -- hooks skills plugins/buddy \
     scripts/validate-plan.sh 'scripts/lib/worktree-*.sh' scripts/lib/worktree_occupancy.py \
     scripts/lib/skill_discovery.py scripts/setup.sh 'scripts/memory/*.sh' \
-    scripts/speculate-compare.sh scripts/save-session.py 2>/dev/null \
+    scripts/save-session.py 2>/dev/null \
     | grep -v -E '(^|/)(tests?|evals)/|\.test\.[a-z]+$|\.(md|ya?ml|tsv)$')" || FILES=""
 
 # One hit per line: "path<TAB>line". A .py file is one hit at line 0.

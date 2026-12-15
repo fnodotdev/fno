@@ -3,6 +3,8 @@
 //! server binary. No TTY anywhere; winsize truths come from `stty size`
 //! typed into the panes themselves.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::path::{Path, PathBuf};

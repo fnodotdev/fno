@@ -215,6 +215,35 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Env vars that pick a class home or the config file. launchd starts the
+/// daemon with none of the installing shell's environment, so each one set
+/// at install time is carried into the plist: the daemon's mover and the
+/// shell writers must resolve the same homes.
+const FORWARDED_ENV: [&str; 7] = [
+    "FNO_CACHE_HOME",
+    "FNO_STATE_HOME",
+    "FNO_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "FNO_CONFIG",
+];
+
+/// The plist `<key>`/`<string>` pairs for every [`FORWARDED_ENV`] name the
+/// lookup answers non-empty.
+fn forwarded_env_xml(lookup: impl Fn(&str) -> Option<String>) -> String {
+    FORWARDED_ENV
+        .iter()
+        .filter_map(|key| {
+            let value = lookup(key).filter(|v| !v.is_empty())?;
+            Some(format!(
+                "    <key>{key}</key>\n    <string>{}</string>\n",
+                xml_escape(&value)
+            ))
+        })
+        .collect()
+}
+
 /// Render the daemon LaunchAgent plist. No filesystem writes.
 fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     let home = home();
@@ -256,7 +285,7 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     <string>{agents_home}</string>
     <key>FNO_MUX_DIR</key>
     <string>{mux_dir}</string>
-  </dict>
+{forwarded}  </dict>
 
   <key>RunAtLoad</key>
   <true/>
@@ -285,6 +314,7 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
         daemon_bin = esc(daemon_bin),
         agents_home = esc(agents_home),
         mux_dir = esc(&crate::proto::mux_dir().display().to_string()),
+        forwarded = forwarded_env_xml(|k| std::env::var(k).ok()),
         path = esc(&launchd_path(daemon_bin)),
         home = esc(&home.display().to_string()),
         log_out = esc(&logs.join("daemon-agent.out.log").display().to_string()),
@@ -442,6 +472,21 @@ mod tests {
         assert!(rendered.contains("<key>FNO_AGENT_HOME</key>"));
         assert!(rendered.contains("<key>FNO_MUX_DIR</key>"));
         assert!(rendered.contains("/Users/u/.fno/agents"));
+    }
+
+    #[test]
+    fn set_class_home_env_reaches_the_plist_and_unset_does_not() {
+        let set = |k: &str| match k {
+            "FNO_CACHE_HOME" => Some("/pin/cache&x".to_string()),
+            "FNO_CONFIG" => Some(String::new()),
+            _ => None,
+        };
+        let xml = forwarded_env_xml(set);
+        assert_eq!(
+            xml,
+            "    <key>FNO_CACHE_HOME</key>\n    <string>/pin/cache&amp;x</string>\n"
+        );
+        assert_eq!(forwarded_env_xml(|_| None), "");
     }
 
     #[cfg(target_os = "macos")]

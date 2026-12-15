@@ -243,7 +243,8 @@ fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
     let mut out = Vec::new();
     let mut declared = false;
     let mut in_block = false;
-    for line in after_first[..end].lines() {
+    let mut lines = after_first[..end].lines().peekable();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
         if !in_block {
             let Some(rest) = trimmed.strip_prefix(&key_prefix) else {
@@ -298,7 +299,21 @@ fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
         let Some(item) = trimmed.strip_prefix("- ") else {
             break; // the next frontmatter key ends the block
         };
-        let item = unquote_scalar(item);
+        let item = if item.starts_with('|') || item.starts_with('>') {
+            // A list item written as a YAML block scalar (`- |` + indented
+            // body): the command is the body, never the indicator.
+            let dash_indent = line.len() - line.trim_start().len();
+            let mut body = Vec::new();
+            while let Some(next) =
+                lines.next_if(|l| l.trim().is_empty() || indent_of(l) > dash_indent)
+            {
+                body.push(next.trim());
+            }
+            let sep = if item.starts_with('|') { "\n" } else { " " };
+            body.join(sep).trim().to_string()
+        } else {
+            unquote_scalar(item)
+        };
         if !item.is_empty() {
             out.push(item);
         }
@@ -309,6 +324,10 @@ fn scan_probes(content: &str, key: &str) -> Option<ProbeDecl> {
         (true, true) => Some(ProbeDecl::Unparseable),
         (true, false) => Some(ProbeDecl::Probes(out)),
     }
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
 }
 
 /// Keep at most the LAST `cap` bytes, without splitting a UTF-8 character.
@@ -762,6 +781,9 @@ pub(crate) fn evaluate_done_probes(
     let mut results = serde_json::Map::new();
     let mut failures = Vec::new();
     let mut plan_outcomes: Vec<(String, String)> = Vec::new();
+    // A hook that fires from the canonical checkout after the merge would
+    // read a tree behind origin; the probe root reads the merged tree.
+    let probe_root = crate::gate::probe_root::resolve(cwd);
     for (source, cmd) in project
         .iter()
         .map(|c| ("project", c))
@@ -769,7 +791,7 @@ pub(crate) fn evaluate_done_probes(
     {
         let outcome = match crate::sandbox::origin() {
             Some(origin) => run_probe_inside(cmd, origin, timeout),
-            None => run_probe(cmd, cwd, timeout),
+            None => run_probe(cmd, probe_root.path(), timeout),
         };
         // Keyed by the BARE command: cli/src/fno/scoreboard/fold.py joins this
         // map back to the plan's frontmatter by exact command string, so the
@@ -1227,7 +1249,11 @@ pub(crate) fn decide_probe_run(args: &[String]) -> (i32, String) {
         None => (false, &[][..]),
     };
 
-    let work_dir = std::path::Path::new(cwd.as_deref().unwrap_or("."));
+    // A close list runs after the merge, when a canonical checkout may sit
+    // behind origin; its probe root reads the merged tree instead.
+    let given_dir = std::path::Path::new(cwd.as_deref().unwrap_or("."));
+    let probe_root = crate::gate::probe_root::resolve(given_dir);
+    let work_dir = probe_root.path();
     let mut results: Vec<Value> = Vec::new();
     let mut outcomes: Vec<(String, String)> = Vec::new();
     let mut failed_reason: Option<String> = None;

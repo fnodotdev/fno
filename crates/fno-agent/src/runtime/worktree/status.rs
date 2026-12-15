@@ -5,6 +5,7 @@
 //! `status_*` and `list_*` goldens.
 
 use super::{git_out, resolve_lenient, sorted_json};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::AgentStatus;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ fn last_commit_age(path: &str) -> String {
     match Command::new("git")
         .args(["log", "-1", "--format=%cr"])
         .current_dir(path)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout).trim().to_string();

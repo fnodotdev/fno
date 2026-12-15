@@ -37,7 +37,7 @@ Any batched member returning FAILED/BLOCKED, or a batch PR that cannot open, **a
 | Daemon batched dispatch + close trigger + breaker | `crates/fno-agent/src/backlog/active_backlog.rs` |
 | `DoneBatched` terminal | `crates/fno-agent/src/gate/loopcheck.rs`, `loop_target.rs` |
 | `batched` manifest flag | `hooks/helpers/init-target-state.sh` |
-| Batched member run | `skills/target/SKILL.md` (§0c) |
+| Batched member run | `skills/target/references/bg-and-batched-modes.md` |
 | Per-repo enable in daemon config | `crates/fno-agent/src/runtime/status_sinks.rs` |
 
 ## Acceptance

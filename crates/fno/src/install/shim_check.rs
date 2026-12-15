@@ -10,8 +10,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// Every gh read and every fno command dies when one of these is missing.
-const REQUIRED_SHIMS: &[&str] = &["fno", "fno-gh-proxy"];
+/// Every fno command dies when one of these is missing. `fno-gh-proxy` is
+/// retired: the gh shim execs fno-agent by absolute path, so its absence is
+/// the normal state.
+const REQUIRED_SHIMS: &[&str] = &["fno"];
 
 const USAGE: &str = "usage: fno config setup shim-check [--repair] [--bin-dir DIR]";
 
@@ -26,8 +28,7 @@ pub struct Roots {
     pub temp_root: PathBuf,
     /// The uv tools copy of the fno venv bin.
     pub uv_bin: PathBuf,
-    /// `fno doctor update` lands the Rust binaries here, fno-gh-proxy among
-    /// them. The wheel does not ship that one.
+    /// `fno doctor update` lands the Rust binaries here.
     pub cargo_bin: PathBuf,
 }
 

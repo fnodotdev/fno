@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use crate::dispatch_launch::{
     decode_launch_outcome, launch_spawn_argv, refusal_report, run_fno_captured,
-    run_fno_captured_with_stdin_full, DispatchKind, DispatchReport, LaunchOutcome,
+    run_fno_captured_with_stdin_full, CaptureFailure, DispatchKind, DispatchReport, LaunchOutcome,
 };
 use crate::proto::agent_launch::{AgentLaunchRequest, AgentLaunchUpdate, LaunchState};
 use crate::proto::{PanePlacement, PaneTarget, ServerMsg, TabSel};
@@ -87,11 +87,15 @@ pub(crate) async fn run_dispatch_one(
     // captured - the door's refusal receipt lives on stderr.
     match crate::dispatch_launch::run_fno_captured_full(&borrowed, dispatch_timeout, deadline).await
     {
-        None => DispatchReport {
+        Err(CaptureFailure::TimedOut) => DispatchReport {
             outcome: LaunchOutcome::Unknown("the spawn timed out".into()),
             notice: "grab work: timed out; check sessions before retrying".into(),
         },
-        Some((exit_ok, out, err, code)) => {
+        Err(CaptureFailure::Spawn(why)) => DispatchReport {
+            outcome: LaunchOutcome::Unknown(why.clone()),
+            notice: format!("grab work: {why}"),
+        },
+        Ok((exit_ok, out, err, code)) => {
             crate::dispatch_launch::note_spawn_refused(&borrowed, code, &out, &err);
             crate::dispatch_launch::dispatch_report(
                 exit_ok,
@@ -395,7 +399,7 @@ async fn resolve_launch_workdir(req: &mut AgentLaunchRequest) -> Result<(), Stri
         vec![bin, "launch-workdir".into()]
     };
     let borrowed: Vec<&str> = argv.iter().map(String::as_str).collect();
-    match crate::dispatch_launch::run_fno_captured_with_stdin(
+    match run_fno_captured_with_stdin_full(
         &borrowed,
         payload.to_string().as_bytes(),
         WORKDIR_TIMEOUT,
@@ -403,14 +407,15 @@ async fn resolve_launch_workdir(req: &mut AgentLaunchRequest) -> Result<(), Stri
     )
     .await
     {
-        None => Err("launch-workdir timed out".to_string()),
-        Some((false, _, stderr)) => Err(stderr
+        Err(CaptureFailure::TimedOut) => Err("launch-workdir timed out".to_string()),
+        Err(CaptureFailure::Spawn(why)) => Err(format!("launch-workdir: {why}")),
+        Ok((false, _, stderr, _)) => Err(stderr
             .lines()
             .next()
             .unwrap_or("launch-workdir failed")
             .trim()
             .to_string()),
-        Some((true, stdout, _)) => {
+        Ok((true, stdout, _, _)) => {
             let answer: serde_json::Value = serde_json::from_str(stdout.trim())
                 .map_err(|e| format!("launch-workdir answered unparseable json: {e}"))?;
             if let Some(hold) = answer.get("hold").and_then(|v| v.as_str()) {
@@ -616,10 +621,11 @@ impl super::Core {
                 // running, so a follow-up registry read settles whether a
                 // worker was born during the window. A clean read with no
                 // birth says so; an unreadable registry stays unresolved.
-                None if req.host.is_some() => LaunchState::Unknown {
+                Err(CaptureFailure::Spawn(why)) => LaunchState::Unknown { reason: why },
+                Err(CaptureFailure::TimedOut) if req.host.is_some() => LaunchState::Unknown {
                     reason: "remote launch timed out; check the target machine before retrying".into(),
                 },
-                None => match registry_birth_since(&cwd, attempt_started).await {
+                Err(CaptureFailure::TimedOut) => match registry_birth_since(&cwd, attempt_started).await {
                     BirthCheck::Yes(name) => LaunchState::Launched {
                         name,
                         pane: None,
@@ -634,10 +640,10 @@ impl super::Core {
                             .to_string(),
                     },
                 },
-                Some((_, _, err, 255)) if req.host.is_some() => LaunchState::Unknown {
+                Ok((_, _, err, 255)) if req.host.is_some() => LaunchState::Unknown {
                     reason: format!("remote connection failed; check the target machine before retrying: {}", err.trim()),
                 },
-                Some((ok, out, err, code)) => {
+                Ok((ok, out, err, code)) => {
                     crate::dispatch_launch::note_spawn_refused(&borrowed, code, &out, &err);
                     match decode_launch_outcome(ok, &out, &err) {
                         LaunchOutcome::Launched {

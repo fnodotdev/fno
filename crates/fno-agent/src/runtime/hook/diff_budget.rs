@@ -15,6 +15,7 @@
 //! manifest, no resolvable budget, or an empty branch diff (a commit on the
 //! base branch) all print nothing. Shell shim: `hooks/diff-budget-commit.sh`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -225,7 +226,7 @@ pub(super) fn git_out(cwd: &Path, args: &[&str]) -> String {
     Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|o| {
             if o.status.success() {
                 String::from_utf8_lossy(&o.stdout).trim().to_string()

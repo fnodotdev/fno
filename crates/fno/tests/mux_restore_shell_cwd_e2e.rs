@@ -10,6 +10,8 @@
 //! from the store: a store-level assertion would only prove capture wrote
 //! the field, not that restore actually spawned there.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{screen_has_line, spawn_server, strip_prompts, FakeClient, Scratch};

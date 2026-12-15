@@ -14,6 +14,8 @@
 //! the counter is the discriminator. Past grace the pane stops counting, which
 //! is the assertion that changed.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{spawn_server, FakeClient, Scratch};

@@ -9,7 +9,7 @@
 # The backlog CLI locks its own graph writes.
 # This wrapper serializes shell-initiated mutations.
 
-TASK_LOCK_DIR="/tmp/fno-ledger.lock.d"
+TASK_LOCK_DIR="/tmp/fno-task.lock.d"
 TASK_LOCK_TIMEOUT=30  # seconds
 
 with_task_lock() {

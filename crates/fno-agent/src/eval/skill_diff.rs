@@ -11,6 +11,7 @@
 //! on the top failure dimension, and emits `skill_diff_eval_closed`.
 //! All coordination routes through the event store - no new state files.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::os::unix::process::CommandExt;
@@ -913,7 +914,7 @@ fn blob_hash(repo_root: &Path, rel_path: &str) -> String {
     match Command::new("git")
         .args(["hash-object", rel_path])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1131,7 +1132,7 @@ fn file_no_diff_node(
     let out = Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(repo_root)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let out = match out {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
@@ -1188,7 +1189,7 @@ fn file_no_diff_node(
                 let out2 = Command::new(&argv2[0])
                     .args(&argv2[1..])
                     .current_dir(repo_root)
-                    .output();
+                    .output_bounded(LOCAL_SECS);
                 let out2 = match out2 {
                     Ok(o) if o.status.success() => o,
                     Ok(o) => {
@@ -1222,7 +1223,7 @@ fn file_no_diff_node(
                 let out2 = Command::new(&separate[0])
                     .args(&separate[1..])
                     .current_dir(repo_root)
-                    .output();
+                    .output_bounded(LOCAL_SECS);
                 let out2 = match out2 {
                     Ok(o) if o.status.success() => o,
                     Ok(o) => {
@@ -1357,7 +1358,7 @@ fn apply_and_open_pr(args: &OpenArgs) -> Result<(Option<i64>, String), OpenError
         let out = Command::new("git")
             .args(git_args)
             .current_dir(repo_root)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .map_err(|e| OpenError::Transient(e.to_string()))?;
         if !out.status.success() {
             return Err(OpenError::Transient(format!(

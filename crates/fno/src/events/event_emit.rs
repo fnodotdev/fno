@@ -179,7 +179,8 @@ fn blocked_marker(parent: &str, node: &str) -> Option<PathBuf> {
 }
 
 /// True when the lead already got this exact (parent, node, reason) notice and no
-/// lifting event cleared it.
+/// lifting event cleared it. A notice with no node (a PR hold, a filed ask)
+/// keys on the parent alone, so a second run id never re-sends it.
 fn blocked_already_sent(parent: &str, node: &str, reason: &str) -> bool {
     blocked_marker(parent, node)
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -209,15 +210,10 @@ fn push(
     node: Option<&str>,
     reason: Option<&str>,
 ) -> bool {
-    if kind == "blocked" {
-        if let Some(node) = node.filter(|v| !v.is_empty()) {
-            if blocked_already_sent(parent, node, reason.unwrap_or("")) {
-                eprintln!(
-                    "push: note: blocked notice already sent for this node and reason; skipped"
-                );
-                return false;
-            }
-        }
+    let hold_key = node.unwrap_or("");
+    if kind == "blocked" && blocked_already_sent(parent, hold_key, reason.unwrap_or("")) {
+        eprintln!("push: note: blocked notice already sent for this hold and reason; skipped");
+        return false;
     }
     let mut msg = format!(
         "[fno:{kind}] run={}",
@@ -252,9 +248,7 @@ fn push(
                 eprintln!("push: note: {}", err.trim());
             }
             if kind == "blocked" {
-                if let Some(node) = node.filter(|v| !v.is_empty()) {
-                    blocked_record(parent, node, reason.unwrap_or(""));
-                }
+                blocked_record(parent, hold_key, reason.unwrap_or(""));
             }
             true
         }

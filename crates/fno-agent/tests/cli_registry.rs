@@ -4,6 +4,8 @@
 //! helper, drops a help string, or breaks the Python adapter's exact argv
 //! fails here before CI's heavy suites run.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use clap::CommandFactory;
 
 use fno_agent::cli_args::{RestartArgs, ReviewSummaryArgs, ScratchArgs};

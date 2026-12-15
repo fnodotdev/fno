@@ -2,11 +2,15 @@ use super::*;
 
 use crate::loopcheck::budget::AccountCap;
 
-/// One check_budget account-arm case: a manifest and a one-entry ledger, answering the trip.
-fn account_cap_case(session: &str, ledger: &str, c: Option<AccountCap>) -> Option<BudgetTrip> {
+/// One check_budget account-arm case: a manifest and one run row, answering the trip.
+fn account_cap_case(
+    session: &str,
+    run: serde_json::Value,
+    c: Option<AccountCap>,
+) -> Option<BudgetTrip> {
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("ledger.json");
-    std::fs::write(&path, ledger).unwrap();
+    let path = tmp.path().join("events.jsonl");
+    crate::loopcheck::seed_run_rows(&path, &[run]);
     let manifest = Manifest {
         session_id: Some(session.into()),
         ..Default::default()
@@ -24,7 +28,7 @@ fn check_budget_account_cost_cap_trips_per_account() {
     });
     let trip = account_cap_case(
         "acct-s",
-        r#"{"entries":[{"session_id":"acct-s","cost_usd":6.0}]}"#,
+        serde_json::json!({"session_id":"acct-s","cost_usd":6.0}),
         c,
     );
     assert_eq!(
@@ -47,7 +51,7 @@ fn check_budget_malformed_account_cap_trips_fail_closed() {
     });
     let trip = account_cap_case(
         "acct-s",
-        r#"{"entries":[{"session_id":"acct-s","cost_usd":0.0}]}"#,
+        serde_json::json!({"session_id":"acct-s","cost_usd":0.0}),
         c,
     );
     assert_eq!(

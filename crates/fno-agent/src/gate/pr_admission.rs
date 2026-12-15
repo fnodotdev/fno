@@ -5,6 +5,7 @@
 //! recorded act over any PR is the per-PR hold, an operator law row.
 
 use crate::authorized_merge::{PrFacts, ProbeOutcome};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -436,7 +437,7 @@ pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
             let spawned = std::process::Command::new(crate::scrape::fno_bin())
                 .args(&args)
                 .current_dir(cwd)
-                .output();
+                .output_bounded(LOCAL_SECS);
             match spawned {
                 Ok(o) if o.status.success() => Some(o.stdout),
                 Ok(o) => {

@@ -17,7 +17,6 @@ fn lead_decide_holds_the_drain_reserve_on_entry() {
         events_path: Some(dir.path().join("events.jsonl")),
         global_events_path: Some(dir.path().join("global-events.jsonl")),
         settings_path: None,
-        ledger_path: None,
         gh_budget_ledger: None,
         now_override: None,
         gh_bin: "/nonexistent-gh".into(),

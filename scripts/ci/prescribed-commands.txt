@@ -446,7 +446,6 @@ worktree-status
 agent
 audit
 blueprint
-cache-keepalive
 cancel-target
 command
 decide
@@ -458,19 +457,16 @@ fno-me
 groom
 growth-launch
 harness-commands
-harness-verbs # verb-wording: allow (the shipped slash skill name)
 intel
 lead
 mail
 panel
-persona-new-user
 persona-review
 pr
 review
 setup
 ship
 ship-docs
-speculate
 target
 talk
 tdd

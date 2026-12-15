@@ -44,6 +44,7 @@ pub enum Kind {
     Anchor,
     Append,
     Overwrite,
+    Union,
     Marker,
     Page,
     Lock,
@@ -59,6 +60,7 @@ impl Kind {
             "anchor" => Self::Anchor,
             "append" => Self::Append,
             "overwrite" => Self::Overwrite,
+            "union" => Self::Union,
             "marker" => Self::Marker,
             "page" => Self::Page,
             "lock" => Self::Lock,
@@ -721,6 +723,18 @@ fn migrate_entry(root: &Path, row: &Row, apply: bool, stamp: &str) -> Status {
                 park_file(root, stamp, &legacy)
             }
         }
+        // A JSON id set only grows: neither file's ids may drop, so the
+        // newer mtime decides nothing.
+        Kind::Union if legacy_exists && new_exists => match union_merge(&legacy, &new) {
+            Ok(()) => match park_file(root, stamp, &legacy) {
+                Status::Parked => {
+                    crate::state_layout_undo::record(root, stamp, Action::Merged, &legacy, &new);
+                    Status::Merged
+                }
+                other => other,
+            },
+            Err(e) => Status::Refused(format!("merge failed: {e}")),
+        },
         // Rename keeps open writers on the same inode (launchd fds), so an
         // append merge must copy bytes, never re-open through the old name.
         Kind::Append if legacy_exists && new_exists => match append_merge(&legacy, &new) {
@@ -1098,6 +1112,28 @@ fn append_merge(legacy: &Path, new: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(&tmp, perms)?;
     std::fs::rename(&tmp, new)?;
     Ok(())
+}
+
+/// Rewrite `new` as the sorted union of two JSON string arrays. A file that
+/// does not parse refuses the merge and leaves both inputs in place.
+fn union_merge(legacy: &Path, new: &Path) -> std::io::Result<()> {
+    let read = |p: &Path| -> std::io::Result<Vec<String>> {
+        serde_json::from_slice(&std::fs::read(p)?).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a JSON array of strings", p.display()),
+            )
+        })
+    };
+    let ids: std::collections::BTreeSet<String> =
+        read(legacy)?.into_iter().chain(read(new)?).collect();
+    let perms = std::fs::metadata(new)?.permissions();
+    let tmp = new.with_extension(format!("migrating.{}", std::process::id()));
+    let mut dst = std::fs::File::create(&tmp)?;
+    serde_json::to_writer(&mut dst, &ids)?;
+    dst.sync_all()?;
+    std::fs::set_permissions(&tmp, perms)?;
+    std::fs::rename(&tmp, new)
 }
 
 fn mtime_of(p: &Path) -> std::time::SystemTime {

@@ -10,6 +10,7 @@
 //! for this: the transfer dials the public magic-wormhole transit directly.
 
 use crate::harness::{AsHarness, Harness};
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::session_origin::{read_beside, write_record_beside, SessionOrigin};
 use crate::transcript_tail;
 use magic_wormhole::{transfer, transit, Code, MailboxConnection, Wormhole};
@@ -135,7 +136,7 @@ fn safe_rel(rel: &str) -> Option<PathBuf> {
 fn current_branch() -> String {
     std::process::Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default()

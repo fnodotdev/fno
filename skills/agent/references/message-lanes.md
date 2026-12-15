@@ -165,8 +165,4 @@ STOP without stopping the worker.
 
 ## Multi-CLI
 
-This skill is Claude-Code primary. It needs `fno agent` (the daemon for
-codex/gemini `spawn`/`host` and the bus) and `claude --bg` (the claude
-subscription-lane spawn). On a CLI without them, the helpers report the failure
-and the node stays re-dispatchable - they degrade honestly, never fake a launch.
-See [docs/SKILL-COMPAT-MATRIX.md](../../../docs/SKILL-COMPAT-MATRIX.md).
+This skill is Claude-Code primary. It needs `fno agent` (the daemon for codex/gemini `spawn` and the bus) and `claude --bg` (the claude subscription-lane spawn). On a CLI without them, the helpers report the failure and the node stays re-dispatchable - they degrade honestly, never fake a launch. See [docs/SKILL-COMPAT-MATRIX.md](../../../docs/SKILL-COMPAT-MATRIX.md).

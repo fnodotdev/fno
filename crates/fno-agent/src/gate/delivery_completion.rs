@@ -1,5 +1,6 @@
 //! Strict process boundary for explicitly activated generic delivery.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -119,7 +120,7 @@ pub fn evaluate(fno_bin: &str, cwd: &Path, plan_path: &Path, events: &Path) -> D
         .arg("--events")
         .arg(events)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(output) if output.status.success() => output,
         Ok(output) => {

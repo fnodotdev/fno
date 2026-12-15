@@ -381,8 +381,8 @@ mod tests {
             "3"
         );
         let idp = rows.iter().find(|r| r.key == "backlog.id_prefix").unwrap();
-        assert_eq!(idp.default, "unset");
-        assert_eq!(idp.value, "unset");
+        assert_eq!(idp.default, "x");
+        assert_eq!(idp.value, "x");
         // A global override answers global with both values visible.
         let dir = tempdir("global");
         let path = dir.join("config.toml");

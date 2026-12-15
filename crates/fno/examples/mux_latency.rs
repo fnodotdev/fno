@@ -13,6 +13,8 @@
 //! Exit codes: 0 measured, 1 harness failure, 2 the 10 ms control missed, so
 //! the run is void and prints no mux numbers.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};

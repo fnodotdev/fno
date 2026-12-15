@@ -73,9 +73,11 @@ pub(crate) struct CheckRunTail {
 }
 
 /// The row shape `read_checks_rows` builds, cut to the hold gate's fields:
-/// the verdict bucket and the workflow file that keys the aggregate.
+/// the verdict bucket, the job name and the workflow file that key the aggregate.
 #[derive(Deserialize, Default)]
 pub(crate) struct RowTail {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) name: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) bucket: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -173,6 +175,8 @@ pub(crate) struct StatusParkTail {
     pub(crate) pr_state: Option<String>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) draft: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) title: Option<String>,
 }
 
 /// The assembled pr_json projection every downstream reader consumes. The

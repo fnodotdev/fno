@@ -29,6 +29,7 @@
 //! logic of the bash line-for-line; see the per-fn comments for the exact bash
 //! site each mirrors.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -109,7 +110,7 @@ struct RunOutput {
 fn git_root(git_bin: &str) -> PathBuf {
     let out = Command::new(git_bin)
         .args(["rev-parse", "--show-toplevel"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => {
             let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -932,7 +933,7 @@ fn has_double_ext(base: &str, mids: &[&str], exts: &[&str]) -> bool {
 fn git_show_toplevel(git_bin: &str) -> Option<PathBuf> {
     let out = Command::new(git_bin)
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -950,7 +951,7 @@ fn resolve_baseline(git_bin: &str, root: &Path) -> Option<String> {
     let upstream = Command::new(git_bin)
         .current_dir(root)
         .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -975,7 +976,7 @@ fn git_merge_base(git_bin: &str, root: &Path, a: &str, b: &str) -> Option<String
     let out = Command::new(git_bin)
         .current_dir(root)
         .args(["merge-base", a, b])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -989,7 +990,10 @@ fn git_merge_base(git_bin: &str, root: &Path, a: &str, b: &str) -> Option<String
 }
 
 fn git_diff_name_only(git_bin: &str, root: &Path, args: &[&str]) -> String {
-    let out = Command::new(git_bin).current_dir(root).args(args).output();
+    let out = Command::new(git_bin)
+        .current_dir(root)
+        .args(args)
+        .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -1006,7 +1010,7 @@ fn git_status_porcelain(git_bin: &str, root: &Path) -> String {
     let out = Command::new(git_bin)
         .current_dir(root)
         .args(["status", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
         Err(_) => String::new(),

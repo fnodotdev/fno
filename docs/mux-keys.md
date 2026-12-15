@@ -104,7 +104,7 @@ The overlay owns every keystroke, so bare arrows are free there.
 
 ## Setting the prefix
 
-Set `mux.prefix` in config. It takes a control key (`ctrl+a`), a single printable key, or an Alt key:
+Set `mux.prefix` in config. It takes a control key (`ctrl+a`), a single printable key, `space`, or an Alt key (`alt+space` works):
 
 ```toml
 [mux]

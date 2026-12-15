@@ -113,6 +113,45 @@ fn fresh_reads_when_the_binary_matches_the_source() {
     );
 }
 
+/// One reading of `binary` against the checkout at `root`.
+fn read_with_remote(root: &Path, binary: String) -> Drift {
+    drift_of(
+        &reading_from(
+            Some(binary),
+            root,
+            Some("/nonexistent/install/source-path".into()),
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn stale_when_the_local_checkout_lags_origin_main() {
+    let (_guard, root, first) = source_repo("lagging-repo");
+    let second = commit_crates(&root, "c2");
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    // The local checkout stopped pulling: HEAD is back at c1 while origin/main holds c2.
+    git_in(&root, &["reset", "-q", "--hard", &first]);
+    let bin_dir = tempfile::tempdir().unwrap();
+    let drift = read_with_remote(&root, fake_binary(bin_dir.path(), &first));
+    assert_eq!(drift.status.as_deref(), Some("stale"), "{drift:?}");
+    assert_eq!(drift.behind_n, Some(1), "{drift:?}");
+    assert_eq!(drift.source_rev.as_deref(), Some(second.as_str()));
+}
+
+#[test]
+fn local_work_ahead_of_origin_main_is_the_measured_tip() {
+    let (_guard, root, first) = source_repo("ahead-repo");
+    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let local = commit_crates(&root, "c2");
+    let bin_dir = tempfile::tempdir().unwrap();
+    let drift = read_with_remote(&root, fake_binary(bin_dir.path(), &local));
+    assert_eq!(drift.status.as_deref(), Some("fresh"), "{drift:?}");
+    let older = tempfile::tempdir().unwrap();
+    let drift = read_with_remote(&root, fake_binary(older.path(), &first));
+    assert_eq!(drift.source_rev.as_deref(), Some(local.as_str()));
+}
+
 #[test]
 fn diverged_reads_when_the_binary_is_not_an_ancestor() {
     let (_guard, root, base) = source_repo("diverged-repo");

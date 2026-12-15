@@ -118,3 +118,39 @@ fn a_new_head_a_closed_pr_or_a_degraded_serve_never_cancels() {
         Verdict::Green
     );
 }
+
+#[test]
+fn a_body_hold_only_red_wakes_with_the_closure_remedy_and_a_code_failure_stays_real() {
+    // The body remedy must pass mail send: one line, house style.
+    let names = ["check-pr-node-closure"];
+    let text = body_hold_wake_text(42, SHA, 900, &names);
+    assert!(
+        !text.contains('\n')
+            && text.contains("closure-trailer")
+            && text.contains("Nothing was cancelled")
+    );
+    assert!(crate::backlog::style_check::check(&text, "mail", None).is_empty());
+    // The classification: a body-hold-only failing set, bare or matrix-leg
+    // rendered, reads BodyHold. One code failure beside the guard is a
+    // mixed red: Real, the verdict whose arm cancels the head's in-flight
+    // runs.
+    let none: HashSet<String> = HashSet::new();
+    let bare = vec![("check-pr-node-closure".to_string(), Some(7))];
+    assert_eq!(
+        decide(SHA, &red(), &bare, true, &none, false),
+        Verdict::BodyHold
+    );
+    let leg = vec![("check-pr-node-closure (pull_request)".to_string(), Some(7))];
+    assert_eq!(
+        decide(SHA, &red(), &leg, true, &none, false),
+        Verdict::BodyHold
+    );
+    let mixed = vec![
+        ("check-pr-node-closure".to_string(), Some(7)),
+        ("rust-ci".to_string(), Some(8)),
+    ];
+    assert_eq!(
+        decide(SHA, &red(), &mixed, true, &none, false),
+        Verdict::Real
+    );
+}

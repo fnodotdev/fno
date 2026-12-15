@@ -7,10 +7,7 @@ use std::process::Command;
 /// server exits 0, and both clients attach to the winner (AC4-EDGE).
 pub(super) fn spawn_server(path: &Path, attaching: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find own binary: {e}"))?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(super::log_path(path))
+    let log = crate::mux_log::open_capped(&super::log_path(path))
         .map_err(|e| format!("cannot open server log: {e}"))?;
     let mut cmd = crate::process_admission::std_command(exe);
     cmd.arg("--server")

@@ -1,4 +1,6 @@
 #![allow(unused_variables)]
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 
 /// Integration tests for loop_target.rs (TargetQueue, run_loop_command) and
 /// loop_dispatch.rs (ShelloutDispatcher, preflight, driver_default_max).

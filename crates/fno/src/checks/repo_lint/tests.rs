@@ -32,17 +32,17 @@ fn state_roots_rule_a_fires_on_a_hand_built_path_and_both_directions_hold() {
     write(
         &dir,
         "cli/src/fno/bad.py",
-        "from pathlib import Path\n\ndef bad(root):\n    return root / '.fno' / 'ledger.json'\n",
+        "from pathlib import Path\n\ndef bad(root):\n    return root / '.fno' / 'registry.json'\n",
     );
     let hits = state_roots::rule_a_violations(&dir);
     assert_eq!(hits.len(), 1, "{hits:?}");
     let (filename, rel, _msg) = &hits[0];
-    assert_eq!(filename, "ledger.json");
+    assert_eq!(filename, "registry.json");
     assert_eq!(rel, "cli/src/fno/bad.py");
     // The stale direction: a baselined site that no longer matches fails.
     let baseline = dir.join("scripts/ci/state-roots-baseline.txt");
     std::fs::create_dir_all(baseline.parent().unwrap()).unwrap();
-    std::fs::write(&baseline, "A\tcli/src/fno/fixed.py\tledger.json\n").unwrap();
+    std::fs::write(&baseline, "A\tcli/src/fno/fixed.py\tregistry.json\n").unwrap();
     let inv = Invocation {
         check: "state-roots".into(),
         root: dir.clone(),
@@ -189,4 +189,30 @@ fn door_prefix_answers_the_documented_default() {
         .collect();
     assert!(allowlist.contains("x"));
     assert!(allowlist.contains("ab"));
+}
+
+#[test]
+fn seam_crossings_update_keeps_ownership_comments_on_their_site() {
+    let row = |p: &str| format!("crossing\t{p}\tlaunch()");
+    let prior = format!(
+        "{}# The Rundown arm owns draining this site\n{}\n# orphaned: its site is gone\n{}\n",
+        seam_crossings::baseline_header(),
+        row("a.rs"),
+        row("gone.rs"),
+    );
+    let rows = [row("a.rs"), row("b.rs")];
+    let out = seam_crossings::render_baseline(&rows, &prior);
+    assert!(
+        out.contains(&format!(
+            "# The Rundown arm owns draining this site\n{}\n",
+            row("a.rs")
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("orphaned"), "{out}");
+    assert_eq!(
+        seam_crossings::render_baseline(&rows, &out),
+        out,
+        "a second regeneration is byte-identical"
+    );
 }

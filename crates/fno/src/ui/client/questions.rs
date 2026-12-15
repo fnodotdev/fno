@@ -170,6 +170,12 @@ fn section(s: &mut String, heading: &str, body: Option<&str>) {
     }
 }
 
+/// The label before the first dot (`imac2d2.GT-AXE16000` reads `imac2d2`):
+/// a router's DNS suffix tells the reader nothing; the stored host stays whole.
+fn short_host(host: &str) -> &str {
+    host.split_once('.').map_or(host, |(head, _)| head)
+}
+
 /// The question page as markdown, the shape the backlog board's renderer
 /// turns into the detail pane's lines: title and meta, the context sections,
 /// the numbered options (the recommended one marked), and the answer line.
@@ -216,7 +222,7 @@ fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64
         None => who,
     };
     if let Some(host) = origin.and_then(|o| o.host.as_deref()) {
-        head.push_str(&format!(" on {host}"));
+        head.push_str(&format!(" on {}", short_host(host)));
     }
     if let Some(class) = item.class.as_deref() {
         head.push_str(&format!(" \u{b7} class {class}"));
@@ -1684,6 +1690,17 @@ mod tests {
         let response: crate::needs_overlay::QuestionsResponse =
             serde_json::from_str(STORED_ROW).unwrap();
         fold_with(response.items)
+    }
+
+    #[test]
+    fn short_host_takes_the_label_before_the_first_dot() {
+        for (host, want) in [
+            ("imac2d2.GT-AXE16000", "imac2d2"),
+            ("imac2d2", "imac2d2"),
+            ("", ""),
+        ] {
+            assert_eq!(short_host(host), want, "short_host({host:?})");
+        }
     }
 
     #[test]

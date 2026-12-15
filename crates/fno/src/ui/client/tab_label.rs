@@ -183,17 +183,6 @@ pub(super) const TAB_LABEL_W: usize = 14;
 /// `{ordinal}:{name}` with the name truncated to [`TAB_LABEL_W`] chars. The
 /// ordinal stays visible in every span because the `1-9 select tab` keys
 /// key off it (Locked 5).
-/// The mux's home workspace surfaces the bare brand `fno` in the tab strip
-/// (: derived from the cwd basename); render it bracketed as `F[no]`.
-/// Any other workspace name passes through unchanged.
-pub(super) fn brand_label(name: &str) -> String {
-    if name == "fno" {
-        "F[no]".to_string()
-    } else {
-        name.to_string()
-    }
-}
-
 pub fn tab_label_text(name: &str, i: usize, named: bool) -> String {
     let ordinal = (i + 1).to_string();
     // Collapse (AC7): a name equal to its own ordinal renders as

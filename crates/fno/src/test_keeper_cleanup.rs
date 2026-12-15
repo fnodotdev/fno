@@ -1,4 +1,5 @@
 use crate::pid::Pid;
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ fn names_test_dir(command: &str, root: &Path) -> bool {
 fn keeper_and_child_pids(root: &Path) -> Option<(Vec<i32>, Vec<i32>)> {
     let output = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,command="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !output.status.success() {
         return None;

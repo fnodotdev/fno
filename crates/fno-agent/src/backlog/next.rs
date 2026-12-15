@@ -171,6 +171,20 @@ pub(crate) fn container_ids(entries: &[Value]) -> BTreeSet<String> {
     out
 }
 
+/// The receipt word for a selection-guard reason. Only the stale-ready
+/// quarantine reads `quarantined`; every other guard names itself, so a
+/// reader never takes a user-only or held node for a stale drain.
+fn guard_receipt_label(guard: &str) -> String {
+    match guard {
+        g if g.starts_with("contained") => "contained",
+        "design-stage" => "design",
+        "idea-stage" => "idea",
+        "stale-quarantine" => "quarantined",
+        other => other,
+    }
+    .to_string()
+}
+
 /// Why each ready-ish in-scope node was NOT selected: the G1 receipts. The
 /// reason ladder is the python classifier's, decision for decision.
 #[allow(clippy::too_many_arguments)]
@@ -257,10 +271,7 @@ fn starvation_receipts(
         } else {
             match hold_guard.as_deref() {
                 None => continue,
-                Some(g) if g.starts_with("contained") => Some("contained".to_string()),
-                Some("design-stage") => Some("design".to_string()),
-                Some("idea-stage") => Some("idea".to_string()),
-                Some(_) => Some("quarantined".to_string()),
+                Some(g) => Some(guard_receipt_label(g)),
             }
         };
         if let Some(reason) = reason {
@@ -800,3 +811,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     0
 }
+
+#[cfg(test)]
+#[path = "next_tests.rs"]
+mod tests;

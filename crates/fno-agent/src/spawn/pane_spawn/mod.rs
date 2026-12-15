@@ -32,6 +32,7 @@ pub mod placement;
 pub mod readiness;
 pub mod simple;
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -845,7 +846,7 @@ impl MuxCli for FsMux {
         Command::new(fno_bin())
             .args(args)
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .output()
+            .output_bounded(LOCAL_SECS)
     }
 }
 

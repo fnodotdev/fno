@@ -4,6 +4,7 @@
 //! three-token prefix and execs here, so the shared parse, sidecar and mint
 //! have one owner (`fno::review_invocation`) and one subprocess surface.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -226,7 +227,7 @@ fn settle_head_pin(cwd: Option<&Path>) -> (String, String) {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        match command.output() {
+        match command.output_bounded(LOCAL_SECS) {
             Ok(output) if output.status.success() => {
                 String::from_utf8_lossy(&output.stdout).trim().to_string()
             }

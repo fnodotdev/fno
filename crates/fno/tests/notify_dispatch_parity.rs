@@ -1,8 +1,9 @@
 //! Parity for the deleted Python leg `cli/src/fno/notify/_impl.py` ported to
 //! `fno::notify_dispatch`. The goldens freeze the Python decision records:
 //! `{code, msg, title, message, pointer, local_tool, mux_clients,
-//! journal_ok, sink_routes}` as sort-keys compact JSON (out = record,
-//! err = msg, exit = code), plus the two front-door CLI bytes.
+//! journal_ok, sink_routes}` as sort-keys JSON with Python's default `, ` and
+//! `: ` separators (out = record, err = msg, exit = code), plus the two
+//! front-door CLI bytes.
 //!
 //! parity-stage: characterization
 //! parity-oracle: cli/src/fno/notify/_impl.py
@@ -23,7 +24,8 @@ use fno::notify_dispatch::send_notification_seams;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-/// Sort-keys compact JSON, the capture record's serializer. The records hold
+/// Sort-keys JSON with Python's default `, ` and `: ` separators, the
+/// capture record's serializer. The records hold
 /// only ASCII strings, small ints, and null, so serde's string escaping
 /// matches Python's byte for byte on these values.
 fn py_json(v: &Value) -> String {
@@ -34,15 +36,15 @@ fn py_json(v: &Value) -> String {
         Value::String(s) => serde_json::to_string(s).unwrap(),
         Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(py_json).collect();
-            format!("[{}]", parts.join(","))
+            format!("[{}]", parts.join(", "))
         }
         Value::Object(map) => {
             let keys: BTreeMap<&String, &Value> = map.iter().collect();
             let parts: Vec<String> = keys
                 .into_iter()
-                .map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap(), py_json(v)))
+                .map(|(k, v)| format!("{}: {}", serde_json::to_string(k).unwrap(), py_json(v)))
                 .collect();
-            format!("{{{}}}", parts.join(","))
+            format!("{{{}}}", parts.join(", "))
         }
     }
 }

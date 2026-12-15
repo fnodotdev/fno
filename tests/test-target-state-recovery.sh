@@ -149,7 +149,9 @@ ADOPT_NODE="x-b424242"
 ADOPT_MAIN="$TMP_DIR/adopt-main"
 ADOPT_HOLDS_WT="$TMP_DIR/adopt-holds-wt"
 git init -q "$ADOPT_MAIN"
-git -C "$ADOPT_MAIN" -c user.email=fno@test -c user.name=fno commit -q --allow-empty -m init
+git -C "$ADOPT_MAIN" config user.name fno
+git -C "$ADOPT_MAIN" config user.email fno@test
+git -C "$ADOPT_MAIN" commit -q --allow-empty -m init
 git -C "$ADOPT_MAIN" worktree add -q -b feature/adopt-holds "$ADOPT_HOLDS_WT"
 mkdir -p "$ADOPT_HOLDS_WT/space"
 

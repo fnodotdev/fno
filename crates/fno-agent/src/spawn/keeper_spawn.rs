@@ -1,4 +1,4 @@
-//! The keeper-thread spawn arm: `spawn <name> -H <keeper harness> --substrate
+//! The keeper-thread spawn arm: `spawn --name <name> -H <keeper harness> --substrate
 //! thread` for the harnesses whose `[harness.<h>.keeper]` row exists (pi,
 //! cursor-agent, grok, agy).
 //!

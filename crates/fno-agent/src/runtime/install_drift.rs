@@ -1,5 +1,6 @@
 //! install-drift: one lead-beat reading that flags a deployed fno-agent
-//! binary whose build predates crates/ commits the source checkout carries.
+//! binary whose build predates crates/ commits on origin/main (or on the
+//! source checkout, when that is ahead of it).
 //!
 //! The specimen (lead-cf20 retro, w11 08:04:03): gate fixes merged while this
 //! machine's deployed binary predated them, and nothing surfaced the gap
@@ -70,7 +71,7 @@ fn reading_from(binary: Option<String>, cwd: &Path, cache: Option<String>) -> Re
             "no fno source checkout resolved",
         ));
     };
-    let Some(source_rev) = subtree_rev(&root) else {
+    let Some(source_rev) = source_tip_rev(&root) else {
         return Ok(unknown(
             &binary,
             Some(&binary_rev),
@@ -343,10 +344,11 @@ fn git_out(root: &Path, args: &[&str]) -> Option<std::process::Output> {
     crate::bounded_cmd::output_with_timeout(cmd, PROBE_BUDGET_S)
 }
 
-/// The last commit that touched crates/ (doctor's `rust_subtree_rev`
-/// probe: Python-era commits never flag the rust bins stale).
-fn subtree_rev(root: &Path) -> Option<String> {
-    let out = git_out(root, &["log", "-1", "--format=%H", "--", "crates/"])?;
+/// The last commit at `at` that touched crates/ (doctor's
+/// `rust_subtree_rev` probe: Python-era commits never flag the rust bins
+/// stale). `at` is a rev or ref name; `HEAD` reads the checked-out tree.
+fn subtree_rev(root: &Path, at: &str) -> Option<String> {
+    let out = git_out(root, &["log", "-1", "--format=%H", at, "--", "crates/"])?;
     if !out.status.success() {
         return None;
     }
@@ -355,6 +357,26 @@ fn subtree_rev(root: &Path) -> Option<String> {
         None
     } else {
         Some(rev)
+    }
+}
+
+/// The crates/ rev the binary is measured against. A local checkout that
+/// stopped pulling reads its own HEAD as current, so a binary built there
+/// read `fresh` while origin/main carried 66 newer commits. The remote
+/// tip wins when `origin/main` resolves; the local HEAD wins only when it
+/// is strictly ahead of that tip (unpushed work), and is the fallback
+/// when there is no `origin/main` ref at all. No fetch runs here: the
+/// beat reads the ref as other sessions last left it.
+fn source_tip_rev(root: &Path) -> Option<String> {
+    let local = subtree_rev(root, "HEAD");
+    let Some(remote) = subtree_rev(root, "origin/main") else {
+        return local;
+    };
+    match local {
+        Some(local) if local != remote && is_ancestor(root, &remote, &local) == Some(true) => {
+            Some(local)
+        }
+        _ => Some(remote),
     }
 }
 

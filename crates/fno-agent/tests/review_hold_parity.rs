@@ -8,6 +8,8 @@
 //! additionally asserts the `review_hold_expired` event the Rust reader
 //! now emits (the one measured divergence this port fixes).
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::Golden;
@@ -279,18 +281,10 @@ fn force_stale(fx: &Fixture) {
     .unwrap();
 }
 
-/// The claims SQLite store under the pinned spaces root, keyed by the
-/// canonical repo path with slashes swapped for dashes (the same slug
-/// `paths.space_slug` mints).
+/// The claims SQLite store: every key lives in the one global store under the
+/// fixture's HOME, never in a per-space store.
 fn claims_db(fx: &Fixture) -> PathBuf {
-    let resolved = fs::canonicalize(&fx.repo).unwrap();
-    let slug = resolved.to_string_lossy().replace('/', "-");
-    fx.root
-        .join("state")
-        .join("spaces")
-        .join(slug)
-        .join("db")
-        .join("graph.db")
+    fx.home.join(".fno").join("db").join("graph.db")
 }
 
 /// The project journal the port reads: the repo's space on the pinned spaces

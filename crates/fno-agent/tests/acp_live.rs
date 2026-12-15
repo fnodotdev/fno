@@ -1,3 +1,5 @@
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::acp_stdio::{
     dsh_acp_argv, grok_acp_argv, kimi_acp_argv, session_new_params, AcpError, AcpSession,
     PermissionPolicy, DSH_PROFILE, GROK_PROFILE, KIMI_PROFILE,

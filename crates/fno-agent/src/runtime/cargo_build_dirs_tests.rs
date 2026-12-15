@@ -172,12 +172,12 @@ fn default_base_uses_cache_layout_manages_legacy_and_copies_marker() {
     std::env::remove_var("FNO_CARGO_TARGETS_BASE");
     std::env::remove_var("CARGO_BUILD_BUILD_DIR");
     std::env::set_var("FNO_TEST_LIVE_CARGO_CWDS", "/tmp/no-live-cargo");
-    // The default base is the class cache home; pin it to the
-    // sandbox so the test never reads the operator's Library/Caches.
+    // A non-default root keeps its cache inside itself, the same answer
+    // `fno config build-dir` gives, whatever the machine cache home is.
     std::env::set_var("FNO_CACHE_HOME", state.join("cache-home"));
     init_git_repo(&root);
 
-    let new_base = state.join("cache-home").join("cargo-build");
+    let new_base = state.join("cache").join("cargo-build");
     let legacy_base = state.join("cargo-build");
     std::env::set_var("CBD_FNO_ANSWER", new_base.join("00/aaaa11"));
     assert_eq!(fno_build_base(&root), new_base);

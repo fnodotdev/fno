@@ -564,6 +564,7 @@ pub(crate) fn evals_summary() -> Option<Value> {
     Some(json!({
         "gate_main": gate_main,
         "regression_pass_rate": pv.regression_pass_rate.clone(),
+        "regression_rows": pv.regression_rows,
         "flake_count": pv.flake_count.clone(),
         "regression_alarm": pv.regression_alarm.clone(),
         "regressed": pv.regressed.clone(),

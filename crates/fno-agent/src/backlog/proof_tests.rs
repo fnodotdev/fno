@@ -117,3 +117,36 @@ fn one_lane_map_reads_old_role_spellings_and_answers_end_with_their_subject() {
     drop_expired(&mut index, Path::new("/nonexistent/graph.db"));
     assert_eq!(index.rows.len(), 1, "a passed date drops; never stays");
 }
+
+#[test]
+fn drop_expired_in_answers_from_rows_in_hand() {
+    let decision = |id: &str, node: &str| {
+        json!({
+            "decision_id": id, "subject": node,
+            "expiry_ref": {"kind": "node", "node_id": node},
+        })
+    };
+    let mut index = Index {
+        rows: vec![
+            decision("d-done", "x-aaaa"),
+            decision("d-open", "x-bbbb"),
+            decision("d-absent", "x-cccc"),
+        ],
+        damaged: 0,
+    };
+    let rows = vec![
+        json!({"id": "x-aaaa", "status": "done", "completed_at": "2026-12-01T00:00:00Z"}),
+        json!({"id": "x-bbbb", "status": "ready"}),
+    ];
+    drop_expired_in(&mut index, &rows);
+    let kept: Vec<_> = index
+        .rows
+        .iter()
+        .map(|r| r["decision_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kept,
+        ["d-open", "d-absent"],
+        "a done node drops; open and absent stay"
+    );
+}

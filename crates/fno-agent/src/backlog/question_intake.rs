@@ -361,6 +361,21 @@ fn is_reversible_word(word: &str) -> bool {
     matches!(word, "yes" | "costly" | "no")
 }
 
+/// A node whose `dispatch_hold` the user set: only the user's ruling lifts
+/// it, so a gate-override question about it is the user's to answer.
+pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
+    let raw = crate::gate::merge_hold::run(
+        "hold-verdict",
+        &json!({"node": node, "graph": graph.display().to_string()}),
+    );
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Verdict {
+        set_by: String,
+    }
+    serde_json::from_str::<Verdict>(&raw).is_ok_and(|v| v.set_by.eq_ignore_ascii_case("user"))
+}
+
 /// A question that would clear a visual-approval hold: the gate's own
 /// subject (`visual approval PR <n> at <head>`), or a title that names a PR
 /// and the visual hold, the shape a lead writes by hand.
@@ -510,12 +525,7 @@ fn run_append(req: &IntakeRequest) -> IntakeAnswer {
         answer.exit_code = 2;
         return answer;
     };
-    let Some(qid) = event
-        .get("data")
-        .and_then(|d| d.get("question_id"))
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-    else {
+    let Some(qid) = str_field(event, "question_id").filter(|v| !v.is_empty()) else {
         answer.lines.push(
             "outstanding: failed to record question: question event has no question_id".to_string(),
         );
@@ -596,6 +606,21 @@ pub(crate) fn append_question_event(
     journal_path: &Path,
     index: &Path,
 ) -> Result<(), (bool, String)> {
+    // Machine writers meet the same rule as the ask door: an incomplete
+    // question never lands. A close passes; it carries no card.
+    if event.get("type").and_then(Value::as_str) == Some("operator_question") {
+        let defects = crate::attention::envelope_problems(event);
+        if !defects.is_empty() {
+            return Err((
+                false,
+                format!(
+                    "outstanding: refused: an incomplete question never reaches the board ({}); \
+a status with no decision is an operator notice",
+                    defects.join(", ")
+                ),
+            ));
+        }
+    }
     let line = serde_json::to_string(event).map_err(|e| {
         (
             false,
@@ -777,6 +802,36 @@ with --question-file and --node together."
     // recommendation with its reason. One action with no choice is a pin
     // and passes.
     let is_pin = !has_options && req.ask.as_deref().is_some_and(|a| !a.trim().is_empty());
+    // Every row the board shows carries who asked, its node, why it blocks
+    // and what was not thought through (attention::problems); a pin is a
+    // question with one action, never a notice with the fields left out.
+    let mut missing_card: Vec<&str> = Vec::new();
+    if req.asker.as_deref().is_none_or(|a| a.trim().is_empty()) {
+        missing_card.push("an asker (ask from a harness session)");
+    }
+    if is_pin {
+        if node.is_none() {
+            missing_card.push("--node");
+        }
+        if parsed.blocked_because.trim().is_empty() {
+            missing_card.push("## Blocked because");
+        }
+        if parsed.unknowns.trim().is_empty() {
+            missing_card.push("## Not thought through");
+        }
+    }
+    if !missing_card.is_empty() {
+        answer.lines.push(format!(
+            "outstanding: refused: a question is filed only with every field filled; this \
+one needs {}. Write a question file (docs/architecture/attention-items.md, \"Asking \
+with context\") and pass --question-file with --node. A status or warning with no \
+decision is a notice, not a question: fno inbox notify.",
+            missing_card.join(", ")
+        ));
+        answer.refusal = Some("context".to_string());
+        answer.exit_code = 2;
+        return answer;
+    }
     if !is_pin {
         let mut missing: Vec<&str> = Vec::new();
         if title_of(&req.question, &parsed.title).trim().is_empty() {
@@ -871,7 +926,11 @@ choice starts>'.",
         };
         let class = parsed.class.trim();
         let user_only = crate::question_ladder::class_word(&parsed.why_user)
-            .is_some_and(|c| rules.user_only(c));
+            .is_some_and(|c| rules.user_only(c))
+            || (class == "gate-override"
+                && node.is_some_and(|n| {
+                    holds_set_by_user(n, &crate::graph_get::default_graph_path())
+                }));
         let reversible = parsed.reversible.trim().eq_ignore_ascii_case("yes");
         if !user_only && (rules.asker_decides(class) || reversible) && !retraction_ask {
             let decide = match node {
@@ -1375,6 +1434,19 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         "source": "target",
         "data": Value::Object(data),
     });
+    // The board's own readiness read, so the door and the board never
+    // disagree on what a complete question is.
+    let defects = crate::attention::envelope_problems(&event);
+    if !defects.is_empty() {
+        answer.lines.push(format!(
+            "outstanding: refused: the question would reach the board incomplete ({}). \
+Fill every section of the question file and ask again.",
+            defects.join(", ")
+        ));
+        answer.refusal = Some("context".to_string());
+        answer.exit_code = 2;
+        return answer;
+    }
     let Some(qid) = qid else {
         let queued = crate::numbers::mint::Queued::Question {
             event,

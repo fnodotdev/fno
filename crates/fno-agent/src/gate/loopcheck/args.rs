@@ -16,7 +16,6 @@ pub(crate) struct LoopCheckArgs {
     pub(super) events_path: Option<PathBuf>,
     pub(super) global_events_path: Option<PathBuf>,
     pub(super) settings_path: Option<PathBuf>,
-    pub(super) ledger_path: Option<PathBuf>,
     /// Override for the fleet GitHub request budget ledger (default: the
     /// machine locks folder's `github-request-budget.json`). Same
     /// hermeticity door as `--global-events`: tests pin it so a fire never
@@ -70,7 +69,6 @@ pub(crate) fn parse_args(args: &[String]) -> Result<LoopCheckArgs, String> {
     let mut events_path: Option<PathBuf> = None;
     let mut global_events_path: Option<PathBuf> = None;
     let mut settings_path: Option<PathBuf> = None;
-    let mut ledger_path: Option<PathBuf> = None;
     let mut gh_budget_ledger: Option<PathBuf> = None;
     let mut now_override: Option<String> = None;
     let mut gh_bin =
@@ -113,8 +111,6 @@ pub(crate) fn parse_args(args: &[String]) -> Result<LoopCheckArgs, String> {
             settings_path = Some(PathBuf::from(val));
         } else if let Some(val) = try_flag_value(arg, "--global-settings", args, &mut i) {
             global_settings_path = Some(PathBuf::from(val));
-        } else if let Some(val) = try_flag_value(arg, "--ledger", args, &mut i) {
-            ledger_path = Some(PathBuf::from(val));
         } else if let Some(val) = try_flag_value(arg, "--gh-budget-ledger", args, &mut i) {
             gh_budget_ledger = Some(PathBuf::from(val));
         } else if let Some(val) = try_flag_value(arg, "--now", args, &mut i) {
@@ -132,7 +128,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<LoopCheckArgs, String> {
         } else if let Some(val) = try_flag_value(arg, "--author-harness", args, &mut i) {
             author_harness_override = Some(val);
         } else if let Some(val) = try_flag_value(arg, "--driver", args, &mut i) {
-            driver = val;
+            driver = canonical_driver(&val);
         } else if let Some(val) = try_flag_value(arg, "--fno-bin", args, &mut i) {
             fno_bin = val;
         } else if let Some(val) = try_flag_value(arg, "--harness", args, &mut i) {
@@ -169,7 +165,6 @@ pub(crate) fn parse_args(args: &[String]) -> Result<LoopCheckArgs, String> {
         events_path,
         global_events_path,
         settings_path,
-        ledger_path,
         gh_budget_ledger,
         now_override,
         gh_bin,

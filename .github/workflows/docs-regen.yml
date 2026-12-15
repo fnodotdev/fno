@@ -1,0 +1,102 @@
+name: docs-regen
+
+# Some generated docs render from a compiled binary: the routing page, the
+# harness matrices and launch pages, the loops table, the config guide and the
+# config examples. An agent worker may not run cargo, and the write guard
+# refuses a hand edit to those files, so a source edit that moves one used to
+# park the worker.
+#
+# This job builds the PR head, regenerates those docs with
+# scripts/ci/regen-generated-docs.sh, and commits the result to the PR branch.
+# The worker edits the source, pushes, and CI writes the page.
+#
+# It needs a DOCS_REGEN_TOKEN secret with contents write. A push made with the
+# default token triggers no workflow, so the regenerated head would never get
+# its CI run. Without the secret the job exits with a notice and does nothing;
+# the drift checks in cli-ci.yml and sandbox-e2e.yml still fail on stale
+# files, as before. Fork PRs are skipped: they hold no write token.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - crates/fno-agent/src/help_router.rs
+      - crates/fno-agent/src/eval/tick_ledger.rs
+      - crates/fno-agent/src/harness_capabilities.toml
+      - crates/fno-agent/src/spawn/launch_flags.rs
+      - crates/fno/config_schema.json
+      - docs/harnesses/help/**
+      - docs/harnesses/launch/**
+      - skills/*/SKILL.md
+      - scripts/ci/regen-generated-docs.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-regen-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regen:
+    name: regenerate compiled-binary docs
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      REGEN_TOKEN: ${{ secrets.DOCS_REGEN_TOKEN }}
+    steps:
+      - name: Token present
+        id: token
+        run: |
+          if [ -z "$REGEN_TOKEN" ]; then
+            echo "::notice::DOCS_REGEN_TOKEN is not set; compiled-binary docs are not regenerated here"
+            echo "have=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the PR branch
+        if: steps.token.outputs.have == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.DOCS_REGEN_TOKEN }}
+
+      - name: Install stable Rust toolchain
+        if: steps.token.outputs.have == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        if: steps.token.outputs.have == 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/fno-agent/target
+            crates/fno/target
+          key: ${{ runner.os }}-docs-regen-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
+
+      - name: Regenerate
+        if: steps.token.outputs.have == 'true'
+        run: bash scripts/ci/regen-generated-docs.sh
+
+      - name: Commit and push when anything moved
+        if: steps.token.outputs.have == 'true'
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # Staged first: a new launch page is untracked, which neither
+          # `git diff` nor `commit -a` sees.
+          git add -A -- docs skills/agent/references crates/fno/config.example.toml crates/fno/tests/golden/config_schema
+          if git diff --cached --quiet; then
+            echo "generated docs already match"
+            exit 0
+          fi
+          git config user.name "fno-docs-regen"
+          git config user.email "fno-docs-regen@users.noreply.github.com"
+          git commit -m "chore(docs): regenerate compiled-binary docs"
+          # Plain push: a head that moved meanwhile refuses it, and the next
+          # synchronize run regenerates against the new head.
+          git push origin "HEAD:refs/heads/$HEAD_REF"

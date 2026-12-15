@@ -13,7 +13,9 @@ trap 'rm -rf "$SCRATCH"' EXIT
 REPO="$SCRATCH/repo"
 mkdir -p "$REPO"
 git -C "$REPO" init -q
-git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$REPO" config user.name t
+git -C "$REPO" config user.email t@t
+git -C "$REPO" commit -q --allow-empty -m init
 
 LIVE_WT="$SCRATCH/live-wt"
 BUSY_WT="$SCRATCH/busy-wt"
@@ -32,6 +34,12 @@ cat > "$REGISTRY" <<JSON
 JSON
 
 export WORKTREE_STATUS_REGISTRY="$REGISTRY"
+
+# The status command is native; use the repo's debug build when no binary is on PATH.
+DEBUG_BIN="$LIB_DIR/../../crates/fno-agent/target/debug/fno-agent"
+if [[ -z "${FNO_AGENT_BIN:-}" && -x "$DEBUG_BIN" ]]; then
+    export FNO_AGENT_BIN="$DEBUG_BIN"
+fi
 
 TEXT_OUT=$(cd "$REPO" && bash "$LIB_DIR/worktree-lifecycle.sh" status)
 echo "$TEXT_OUT" | grep -q "live-branch.*live:test-live" \

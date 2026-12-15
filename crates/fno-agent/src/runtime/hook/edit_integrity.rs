@@ -9,6 +9,7 @@
 //! additionalContext.
 //! Shell shim: `hooks/edit-integrity.sh`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use regex::Regex;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -129,7 +130,7 @@ fn baseline_for(
         .arg(root)
         .arg("show")
         .arg(format!("{base}:{rel}"))
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -282,7 +283,7 @@ fn repo_root(dir: &Path) -> Option<PathBuf> {
         .arg(dir)
         .arg("rev-parse")
         .arg("--show-toplevel")
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -525,7 +526,7 @@ fn grep_dotted(root: &Path, dotted: &str) -> Vec<(String, usize, String)> {
         .arg("-z")
         .arg("--")
         .arg("*.py")
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
         _ => return Vec::new(),

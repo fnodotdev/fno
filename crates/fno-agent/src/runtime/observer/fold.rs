@@ -28,6 +28,7 @@
 //! facts of a correction ruling, and `skill_drift.rs` lists the skills a lead
 //! session called since its last compaction.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::runtime::attended::xml_block;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use serde_json::{json, Map, Value};
@@ -291,7 +292,7 @@ pub(crate) fn ci_reds_from_fires(ci_ordered: &[Option<&str>]) -> (Option<u64>, u
 }
 
 /// `_PHASE_TO_SKILL` (scoreboard/fold.py:584). "do" is the phase's retired
-/// spelling: ledger.json history rows still carry it, so its key stays until
+/// spelling: imported run-history rows still carry it, so its key stays until
 /// those rows age out.
 fn phase_to_skill(phase: &str) -> Option<&'static str> {
     match phase {
@@ -1994,7 +1995,7 @@ pub(crate) fn skill_version_history(
     let Ok(out) = std::process::Command::new("git")
         .args(["log", "--follow", "--format=%h %aI", "--", &rel])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return Vec::new();
     };

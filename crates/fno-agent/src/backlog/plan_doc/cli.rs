@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 const USAGE: &str = "usage: fno do plan <command> [args]
   stamp|graduate|set-expected <flags>   plan-doc writer commands
+        (graduate exits 3 and names why when the plan is not done)
   path --slug S [--node N] [--name-only]
   brief <plan> --task ID [--include-failure-modes all|relevant|none]
         [--include-locked-decisions all|relevant|none] [--format markdown|json]

@@ -1,17 +1,7 @@
 use super::*;
 
-// Tests 1-3 touch the shared /tmp ledger lock the production stamp path
-// holds, and the lib suite runs multithreaded: a sibling stamp would
-// race the busy-lock expectation. Serialize the lock-touching tests.
-static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn lock_guard() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 #[test]
 fn run_records_prior_event_and_backfills_global() {
-    let _g = lock_guard();
     let tmp = tempfile::TempDir::new().unwrap();
     let project = tmp.path().join("project-events.jsonl");
     fs::write(
@@ -23,7 +13,6 @@ fn run_records_prior_event_and_backfills_global() {
         )
         .unwrap();
     let global = tmp.path().join("global-events.jsonl");
-    let ledger = tmp.path().join("ledger.json");
     let cwd = tmp.path().join("cwd");
     fs::create_dir_all(&cwd).unwrap();
     let never_spawn =
@@ -38,7 +27,6 @@ fn run_records_prior_event_and_backfills_global() {
         cwd: cwd.clone(),
         project_events: project.clone(),
         global_events: global.clone(),
-        ledger: ledger.clone(),
     };
     let verdict = run(&args, &never_spawn);
     assert_eq!(verdict, "pass");
@@ -51,38 +39,11 @@ fn run_records_prior_event_and_backfills_global() {
     assert!(backfilled.contains(r#""verdict":"pass""#));
     assert!(backfilled.contains(r#""source":"ship-gate""#));
     assert_eq!(fs::read_to_string(&project).unwrap().lines().count(), 1);
-    assert!(!ledger.exists());
     let _ = run(&args, &never_spawn);
     let after = crate::event_store::query_events(&global, &q).unwrap();
     assert_eq!(after.len(), rows.len(), "second run must not re-backfill");
     assert_eq!(after[0].line, backfilled);
     assert_eq!(fs::read_to_string(&project).unwrap().lines().count(), 1);
-}
-
-#[test]
-fn stamp_ledger_refuses_when_lock_busy() {
-    let _g = lock_guard();
-    use std::os::fd::AsRawFd;
-    let tmp = tempfile::TempDir::new().unwrap();
-    let ledger = tmp.path().join("ledger.json");
-    fs::write(&ledger, r#"{"entries":[{"session_id":"S1"}]}"#).unwrap();
-    let blocker = fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(crate::ledger_axes::LOCK_PATH)
-        .unwrap();
-    unsafe {
-        assert_eq!(
-            libc::flock(blocker.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB),
-            0
-        );
-    }
-    let started = std::time::Instant::now();
-    assert!(!stamp_ledger("S1", "pass", &ledger));
-    assert!(started.elapsed() >= std::time::Duration::from_secs(4));
-    drop(blocker); // closing the fd releases the flock
-    assert!(stamp_ledger("S1", "pass", &ledger));
 }
 
 #[test]

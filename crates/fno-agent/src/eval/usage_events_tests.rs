@@ -154,10 +154,11 @@ fn each_kind_ships_from_its_home_with_only_allowlisted_fields() {
             .cloned()
             .unwrap_or(Value::Null)
     };
-    let cli = named("fno_cli_command");
-    assert_eq!(cli.len(), 1);
-    assert_eq!(first(&cli, "command"), "backlog get");
-    assert_eq!(first(&cli, "duration_ms"), 41);
+    assert_eq!(
+        named("fno_cli_command").len(),
+        0,
+        "cli_command is journaled, not shipped: its row must stay home"
+    );
     let merges = named("fno_merge_cleanup_requested");
     assert_eq!(merges.len(), 1, "a re-mint ships once");
     assert_eq!(first(&merges, "node_ids"), json!(["x-aaaa"]));

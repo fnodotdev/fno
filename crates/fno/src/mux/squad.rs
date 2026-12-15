@@ -217,6 +217,17 @@ impl Session {
         None
     }
 
+    /// Pane leaves across every tab, the count a Layout frame reports. The
+    /// server's pane map gains a pane only when its off-loop spawn lands, so
+    /// it can read 0 after a client already saw pane 1.
+    pub fn layout_pane_count(&self) -> usize {
+        self.squads
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .map(|t| tree::leaves(&t.root).len())
+            .sum()
+    }
+
     pub fn squad(&self, id: u64) -> Option<&Squad> {
         self.squads.iter().find(|s| s.id == id)
     }

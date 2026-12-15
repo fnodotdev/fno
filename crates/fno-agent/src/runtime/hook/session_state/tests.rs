@@ -207,6 +207,64 @@ fn the_stop_gate_block_report_sends_working_and_marks_the_record() {
     let _ = std::fs::remove_dir_all(&rt);
 }
 
+/// A session nobody pointed at fno leaves no transition record and sends no
+/// report. The same fire from a joined session, or a spawned worker, reports.
+#[test]
+fn a_session_outside_fno_reports_nothing_until_it_joins() {
+    let _g = env_lock();
+    let rt = runtime_dir("foreign-session");
+    let home = rt.join("agents-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("XDG_RUNTIME_DIR", &rt);
+    let saved_agents_home = std::env::var_os("FNO_AGENT_HOME");
+    std::env::set_var("FNO_AGENT_HOME", &home);
+    let saved_self = std::env::var_os("FNO_AGENT_SELF");
+    std::env::remove_var("FNO_AGENT_SELF");
+    let saved_harness_name = std::env::var_os("FNO_HARNESS_NAME");
+    std::env::remove_var("FNO_HARNESS_NAME");
+    let record = |sid: &str| runtime_pin_dir().unwrap().join(format!("state-{sid}"));
+    let fire = |sid: &str| {
+        process(
+            "claude",
+            "PermissionRequest",
+            &json!({"session_id": sid, "hook_event_name": "PermissionRequest"}),
+        )
+    };
+
+    fire("sess-foreign");
+    assert!(
+        !record("sess-foreign").exists(),
+        "an unjoined session reported"
+    );
+
+    crate::join_marker::write_marker(&home, "claude", "sess-joined", "command").unwrap();
+    fire("sess-joined");
+    assert!(
+        record("sess-joined").exists(),
+        "a joined session did not report"
+    );
+
+    std::env::set_var("FNO_AGENT_SELF", "worker-1");
+    fire("sess-worker");
+    assert!(
+        record("sess-worker").exists(),
+        "a spawned worker did not report"
+    );
+
+    for (key, saved) in [
+        ("FNO_AGENT_HOME", saved_agents_home),
+        ("FNO_AGENT_SELF", saved_self),
+        ("FNO_HARNESS_NAME", saved_harness_name),
+    ] {
+        match saved {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+    std::env::remove_var("XDG_RUNTIME_DIR");
+    let _ = std::fs::remove_dir_all(&rt);
+}
+
 /// The turn end on a harness with no `hook stop` (pi here; agy, opencode and
 /// omp share the door) shortens a live conversation hold to the grace, the
 /// same point a claude Stop does. A working fire leaves it alone.

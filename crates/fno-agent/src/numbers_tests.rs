@@ -352,6 +352,24 @@ fn the_projection_stamps_the_served_store_and_leaves_the_unnumbered_alone() {
 }
 
 #[test]
+fn the_node_pool_keeps_the_id_of_a_node_removed_from_the_store() {
+    let (_dir, graph, conn) = conn();
+    conn.execute_batch("CREATE TABLE nodes AS SELECT 'x-2' AS id")
+        .unwrap();
+    assert_eq!(
+        sweep(&graph, None, vec!["n:x-aaaa".into()], "peer").unwrap(),
+        1
+    );
+    conn.execute_batch("DELETE FROM nodes").unwrap();
+    let pool = numbered_node_pool_in(&conn);
+    assert!(
+        pool.contains("x-aaaa"),
+        "the removed node's id left the pool"
+    );
+    assert!(pool.contains("x-1"), "the node's number left the pool");
+}
+
+#[test]
 fn a_sequential_reserve_counts_up_skips_a_held_id_and_reads_as_its_own_number() {
     let (_dir, graph, conn) = conn();
     // A hex-era node already numbered t-1, and a node whose id is t-3.

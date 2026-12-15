@@ -7,6 +7,8 @@
 //! parity-stage: characterization
 //! parity-oracle: fno.mail.cli.cmd_seed_provenance
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden, Golden};

@@ -467,6 +467,15 @@ pub(super) fn set_pinned_state(base_url: &str, port: Option<u16>, pid: Option<u3
 }
 
 #[cfg(test)]
+pub(super) fn set_pinned_api(api: Option<&str>) {
+    STATE_OVERRIDE.with(|p| {
+        if let Some(Some(state)) = p.borrow_mut().as_mut() {
+            state.api = api.map(str::to_string);
+        }
+    });
+}
+
+#[cfg(test)]
 pub(super) fn clear_pinned_state() {
     STATE_OVERRIDE.with(|p| *p.borrow_mut() = Some(None));
 }

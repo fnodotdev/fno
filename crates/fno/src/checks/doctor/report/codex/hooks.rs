@@ -1,6 +1,7 @@
 //! The codex user-level hook-layer inspection, ported from
 //! `fno/setup/cli_hooks.py::inspect_codex_hooks` (read-only, no mutation).
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
@@ -287,7 +288,7 @@ fn plugin_hooks_block() -> Option<Value> {
             "--check",
             "--json",
         ])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let line = String::from_utf8_lossy(&output.stdout)
         .lines()

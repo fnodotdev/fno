@@ -113,6 +113,15 @@ fn run_slug_cmd(argv: &[&str], cwd: Option<&str>) -> (i32, String) {
     }
 }
 
+/// `gh repo view` answers from gh's own default-repo and remote preferences,
+/// so it may name a repo other than this checkout's origin. It is consulted
+/// only when git read cleanly: origin parsed to no GitHub slug (0), or no
+/// origin exists (2, "No such remote"). Any other code (128 dubious
+/// ownership, a spawn failure) means origin is unread, not absent.
+fn origin_read_allows_gh_fallback(rc: i32) -> bool {
+    rc == 0 || rc == 2
+}
+
 /// Best-effort `owner/repo` for the checkout at `cwd`: git origin first (no
 /// network, no auth), then `gh repo view` for the checkout whose remote is
 /// not named `origin`. None on every failure - the caller degrades to
@@ -123,6 +132,9 @@ pub fn resolve_current_repo_slug(cwd: Option<&str>) -> Option<String> {
         if let Some(slug) = slug_from_remote(out.trim()) {
             return Some(slug);
         }
+    }
+    if !origin_read_allows_gh_fallback(rc) {
+        return None;
     }
     let (rc, out) = run_slug_cmd(
         &[
@@ -175,6 +187,42 @@ pub fn pr_url_for_repo(pr: i64, cwd: Option<&str>) -> Option<String> {
         None => resolve_current_repo_slug(None),
     };
     slug.map(|slug| pr_url_from_slug(&slug, pr))
+}
+
+/// Whether PR `pr` exists in `slug`: `Some(false)` only on an HTTP 404 from
+/// `gh api -i`; an unauthenticated, rate-limited or unreachable read is `None`,
+/// so a flaky network never refuses a stamp.
+pub fn pr_exists_in_repo(slug: &str, pr: i64, cwd: Option<&str>) -> Option<bool> {
+    let path = format!("repos/{slug}/pulls/{pr}");
+    let (rc, out) = run_slug_cmd(&["gh", "api", "-i", &path], cwd);
+    pr_probe_verdict(rc, &out)
+}
+
+fn pr_probe_verdict(rc: i32, out: &str) -> Option<bool> {
+    if rc == 0 {
+        return Some(true);
+    }
+    let status = out.lines().next().unwrap_or_default();
+    if status.starts_with("HTTP/") && status.split_whitespace().nth(1) == Some("404") {
+        return Some(false);
+    }
+    None
+}
+
+#[cfg(test)]
+mod pr_probe_tests {
+    use super::pr_probe_verdict;
+
+    #[test]
+    fn only_a_404_status_line_reads_as_missing() {
+        assert_eq!(pr_probe_verdict(0, "HTTP/2.0 200 OK\n"), Some(true));
+        assert_eq!(
+            pr_probe_verdict(1, "HTTP/2.0 404 Not Found\n\n{}"),
+            Some(false)
+        );
+        assert_eq!(pr_probe_verdict(1, "HTTP/2.0 403 Forbidden\n"), None);
+        assert_eq!(pr_probe_verdict(75, ""), None);
+    }
 }
 
 /// True for a bare `owner/repo` slug, the shape `--repo` accepts.
@@ -307,6 +355,19 @@ pub fn repo_alias_map(cwd: Option<&Path>) -> BTreeMap<String, String> {
 pub fn canonical_repo_slug(slug: &str, aliases: &BTreeMap<String, String>) -> String {
     let lower = slug.trim().to_lowercase();
     aliases.get(&lower).cloned().unwrap_or(lower)
+}
+
+/// `url` with its repo moved to the aliased slug when the rename map names
+/// one; any other url, and a url that is no GitHub PR, comes back verbatim.
+pub fn canonical_pr_url(url: &str, aliases: &BTreeMap<String, String>) -> String {
+    let (Some(slug), Some(number)) = (repo_slug_from_url(Some(url)), pr_number_from_url(Some(url)))
+    else {
+        return url.to_string();
+    };
+    match aliases.get(&slug.to_lowercase()) {
+        Some(new) => pr_url_from_slug(new, number),
+        None => url.to_string(),
+    }
 }
 
 /// [`canonical_repo_slug`] with the alias map read from `cwd`'s config and

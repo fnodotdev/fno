@@ -5,6 +5,8 @@
 //! started). The line rides as its own argv element and is never spliced
 //! into a script, so quotes, pipes and redirects pass through intact.
 
+#[allow(unused_imports)]
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
 use std::time::Duration;
 
@@ -302,7 +304,7 @@ mod tests {
             .args(&argv[1..])
             .stdin(std::process::Stdio::null())
             .current_dir(&dir)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.starts_with("hi"), "line ran: {stdout:?}");

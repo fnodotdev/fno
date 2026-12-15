@@ -20,7 +20,6 @@ use std::time::Duration;
 
 fn main() {
     nano_zone_off();
-    fno_agent::legacy_env::adopt();
     fno_agent::chokepoint_events::install();
     // `version [--json]`: report the baked-in build rev so `fno doctor update` can
     // verify this bin is the SAME build as its triad siblings, not just present.

@@ -165,3 +165,56 @@ fn window_keeps_only_records_near_created_at() {
     assert!(text.contains("node born"));
     assert!(!text.contains("much later chatter"));
 }
+
+fn lead_team(scope: &str, level: u8, sid: &str) -> crate::territory::Team {
+    crate::territory::Team {
+        scope: scope.to_string(),
+        level,
+        holder: format!("lead-{scope}"),
+        holder_session: Some(sid.to_string()),
+    }
+}
+
+fn lead_world(teams: Vec<crate::territory::Team>) -> crate::owner_ladder::World {
+    let mut projects = std::collections::HashMap::new();
+    projects.insert("fno-books".to_string(), "fno-books".to_string());
+    crate::owner_ladder::World {
+        teams,
+        entries: vec![serde_json::json!({"id": "fb-4908", "project": "fno-books"})],
+        projects: Ok(projects),
+        beats: Default::default(),
+        load: Default::default(),
+        now: 0,
+    }
+}
+
+#[test]
+fn an_unknown_handle_routes_to_the_project_lead_not_the_head_lead() {
+    let w = lead_world(vec![
+        lead_team("fnh,fno", 0, "sid-head"),
+        lead_team("fno-books", 1, "sid-books"),
+    ]);
+    assert_eq!(
+        node_lead_session("fb-4908", &w),
+        Some(("sid-books".to_string(), "fno-books".to_string()))
+    );
+}
+
+#[test]
+fn a_node_with_no_project_lead_never_climbs_to_the_head_lead() {
+    let w = lead_world(vec![lead_team("fnh,fno", 0, "sid-head")]);
+    assert_eq!(node_lead_session("fb-4908", &w), None);
+}
+
+#[test]
+fn handle_known_matches_name_short_id_and_session() {
+    let row = crate::state::RegistryEntry {
+        name: "twain".into(),
+        short_id: "a75c0825".into(),
+        ..Default::default()
+    };
+    let rows = [row];
+    assert!(handle_known(&rows, "twain"));
+    assert!(handle_known(&rows, "a75c0825"));
+    assert!(!handle_known(&rows, "8e0f05fb"));
+}

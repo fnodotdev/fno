@@ -533,3 +533,26 @@ fn an_inherited_take_over_var_refuses_the_spawn() {
         answer.stderr
     );
 }
+
+/// Routing detail prints under `--verbose` only; a route that did not apply
+/// and an unverified bundle always print.
+#[test]
+fn routing_detail_rides_verbose_and_billing_notes_always_print() {
+    let lines = [
+        "fno agent spawn: slot skip lane capacity=low",
+        "fno agent spawn: route skipped (why); x.route r NOT applied - tail",
+        "fno agent spawn: bundle rung applied unverified (confirm)",
+    ];
+    let run = |verbose: bool| {
+        let mut seam = Seam {
+            verbose,
+            ..Default::default()
+        };
+        for line in lines {
+            seam.axes_message(line.to_string());
+        }
+        seam.stderr
+    };
+    assert_eq!(run(false), vec![lines[1].to_string(), lines[2].to_string()]);
+    assert_eq!(run(true), lines.map(str::to_string).to_vec());
+}

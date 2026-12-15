@@ -125,3 +125,15 @@ fn folded_markers_alone_end_the_run_before_it_takes_the_lock() {
     assert!(!dir.join("role-vocabulary-v2.lock").exists());
     assert!(!tmp.path().join("migrations").exists());
 }
+
+#[test]
+fn a_retired_flag_driver_or_config_root_reads_as_its_current_spelling() {
+    assert_eq!(current_spelling("--to-king").as_deref(), Some("--to-lead"));
+    assert_eq!(current_spelling("king").as_deref(), Some("lead"));
+    assert_eq!(
+        current_spelling("king.enabled").as_deref(),
+        Some("lead.enabled")
+    );
+    assert_eq!(current_spelling("--to-lead"), None);
+    assert_eq!(current_spelling("target"), None);
+}

@@ -4,6 +4,7 @@
 //! only when every fail-to-pass (f2p) and pass-to-pass (p2p) id reads ok. An
 //! id with no result line is a failure, never a pass. No model is involved.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,7 @@ pub fn grade(check: &GradeCheck, workdir: &Path, timeout_s: i64) -> CheckResult 
     let has_ref = std::process::Command::new("git")
         .args(["cat-file", "-e", &format!("{}^{{commit}}", spec.tests_ref)])
         .current_dir(&repo)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .is_ok_and(|o| o.status.success());
     if !has_ref {
         return fail("repo for tests_ref unavailable".into());

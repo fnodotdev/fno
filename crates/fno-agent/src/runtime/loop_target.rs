@@ -456,7 +456,9 @@ fn run_loop_command_inner(args: &[String]) -> Result<i32, Box<dyn std::error::Er
         let flag = args[i].as_str();
         match flag {
             "--driver" => {
-                driver = Some(require_value!("--driver", args, i).to_string());
+                driver = Some(crate::loopcheck::canonical_driver(require_value!(
+                    "--driver", args, i
+                )));
             }
             "--dispatcher" => {
                 dispatcher_name = require_value!("--dispatcher", args, i).to_string();

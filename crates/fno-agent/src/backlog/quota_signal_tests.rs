@@ -109,3 +109,16 @@ fn unreadable_state_stays_unknown_and_eligible() {
     assert!(!sig.defer && !sig.cutover);
     assert_eq!(sig.reason, "probe-unavailable-native");
 }
+
+/// Observation alone never defers and never leaves a lane it has no
+/// fallback for: a LOW lane with no failover destination stays.
+#[test]
+fn a_low_lane_without_a_fallback_stays_under_observation() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = state_file(dir.path(), 95.0, NOW + 7200.0);
+    let _env = EnvPin::pin(&quota_config(true, false), Some(&state));
+    let route = select_autonomous_route("p1", None, false, None, None, NOW);
+    assert_eq!(route.action, "stay");
+    assert_eq!(route.window.as_deref(), Some("low"));
+}

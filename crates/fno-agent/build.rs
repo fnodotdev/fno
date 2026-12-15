@@ -56,6 +56,7 @@ fn main() {
     sync_module_copy("backlog/keeper_wire");
     sync_module_copy("gate/chokepoint");
     sync_module_copy("runtime/pid");
+    sync_module_copy("runtime/claude_otel_env");
     sync_module_copy("eval/otel_read");
     sync_module_copy("runtime/registry_read");
     sync_module_copy("gate/effect_map");
@@ -64,7 +65,6 @@ fn main() {
     sync_module_copy("runtime/repo_identity");
     sync_module_copy("glob");
     sync_module_copy("lenient_de");
-    sync_module_copy("legacy_env");
     sync_module_copy("trusted_config");
     sync_module_copy("debug_log");
     sync_module_copy("spawn/harness");

@@ -164,12 +164,14 @@ struct SamplePoint {
 /// One pass over every journal lead rows can sit in (the resolver also
 /// carries the rostered space journals). Dedup by exact line text across
 /// the set: every daemon tick is mirrored to the global file, so the
-/// second sight of a line is the same row, not a new measurement.
-fn read_events(home: &AgentsHome) -> EventPass {
+/// second sight of a line is the same row, not a new measurement. Rows older
+/// than `since_ms` never answer: the report windows every series anyway, so
+/// the read stays a bounded index seek as the store grows.
+fn read_events(home: &AgentsHome, since_ms: i64) -> EventPass {
     let mut pass = EventPass::default();
     let mut seen: HashSet<String> = HashSet::new();
     for journal in crate::lead_eval::checkin_journals(home) {
-        let text = crate::event_store::journal_text(&journal, EVENT_TYPES);
+        let text = crate::event_store::journal_text_since(&journal, EVENT_TYPES, since_ms);
         for line in text.lines() {
             if !seen.insert(line.to_string()) {
                 continue;
@@ -402,7 +404,9 @@ pub(crate) struct Inputs {
 
 /// The engine: events + the incremental fold, assembled into the report.
 pub(crate) fn analyze(inputs: &Inputs) -> FleetReport {
-    let pass = read_events(&inputs.home);
+    let since_ms =
+        (inputs.now - chrono::Duration::days(inputs.window_days as i64)).timestamp_millis();
+    let pass = read_events(&inputs.home, since_ms);
     let cache = crate::state_layout::adopt(&inputs.state_dir, "fleet", "activity.json");
     let (activity, receipt) = crate::transcript_activity::fold(
         &cache,

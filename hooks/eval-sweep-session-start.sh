@@ -3,7 +3,7 @@
 # SessionStart hook: kick off a daily-throttled eval-loop ignition in the
 # background (observer sweep -> skill-diff tick), then exit instantly.
 #
-# The eval corpus (.fno/events.jsonl, ~/.fno/ledger.json) is per-machine
+# The eval corpus (.fno/events.jsonl, the event store's run rows) is per-machine
 # gitignored state, so the sweep must run where the data lives - the developer's
 # machine, at session start - not in a stateless CI runner that would sweep an
 # empty corpus forever. Fire-only, no render step: unlike reconcile, eval output

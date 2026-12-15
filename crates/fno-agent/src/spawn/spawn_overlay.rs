@@ -61,7 +61,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 /// The fields an overlay block may legally carry.
-const OVERLAY_FIELDS: [&str; 4] = ["permission_mode", "effort", "substrate", "args"];
+const OVERLAY_FIELDS: [&str; 5] = ["permission_mode", "effort", "as", "substrate", "args"];
 /// Ranking fields are lane business; an overlay carrying one refuses.
 const LANE_FIELD_NAMES: [&str; 4] = ["provider", "model", "route", "account"];
 /// The failover chain's size keys.
@@ -386,9 +386,20 @@ fn block_map<'a>(owner: &'a Value, key: &str) -> Option<&'a Map<String, Value>> 
 }
 
 fn overlay_scalar(block: &Value, name: &str) -> String {
-    match block.get(name) {
+    let read = |key: &str| match block.get(key) {
         Some(Value::String(s)) => s.trim().to_string(),
         _ => String::new(),
+    };
+    if name != "substrate" {
+        return read(name);
+    }
+    // The lane word is `as` in config. A YAML file keeps the pre-rename
+    // `substrate` key, and a block that sets both takes `as`.
+    let lane = read("as");
+    if lane.is_empty() {
+        read("substrate")
+    } else {
+        lane
     }
 }
 

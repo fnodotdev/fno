@@ -59,11 +59,61 @@ export function extractAssistantText(parts: Array<{ type?: string; text?: string
 }
 
 // ---------------------------------------------------------------------------
-// Agent loading
+// Restriction gate
 // ---------------------------------------------------------------------------
 
-/** Read + translate every `agents/*.md` under the project. Returns the
- * registerable defs and, separately, the named refusals the config hook
+/** Which frontmatter field declares a restriction, or undefined. Only the
+ * inline-list spelling the installer also reads counts. */
+function declaredField(md: string): "tools" | "disallowedTools" | undefined {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(md)?.[1] ?? ""
+  for (const field of ["tools", "disallowedTools"] as const) {
+    if (new RegExp(`^${field}:\\s*\\[`, "m").test(front)) return field
+  }
+  return undefined
+}
+
+/** The agents whose `agents/*.md` declare a tool restriction, keyed by the
+ * installed name (`fno:<stem>`), valued by the declaring field. The
+ * installer owns the translation into OpenCode's permission vocabulary; the
+ * plugin only needs to know which agents must arrive carrying a record. */
+export function declaredRestrictions(projectDir: string): Map<string, string> {
+  const out = new Map<string, string>()
+  const dir = join(projectDir, "agents")
+  if (!existsSync(dir)) return out
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".md")) continue
+    let field: string | undefined
+    try {
+      field = declaredField(readFileSync(join(dir, f), "utf8"))
+    } catch {
+      continue
+    }
+    if (field) out.set(`fno:${basename(f, ".md")}`, field)
+  }
+  return out
+}
+
+/** A named refusal when `agent` declares a restriction but OpenCode holds no
+ * permission record for it (not registered, or registered bare), else
+ * undefined. A delegation to such an agent would run unrestricted, so the
+ * caller creates no child. */
+export function restrictionRefusal(
+  agent: string,
+  declared: Map<string, string>,
+  merged: Map<string, unknown>,
+): string | undefined {
+  const field = declared.get(agent)
+  if (!field) return undefined
+  const entry = merged.get(agent) as { permission?: unknown; permissions?: unknown } | undefined
+  const fix = "Run `fno config plugin install opencode`, then restart opencode."
+  if (!entry) {
+    return `error: refused: agent "${agent}" declares ${field} in agents/${agent.replace(/^fno:/, "")}.md but is not registered with OpenCode, so no restriction can be checked. No child created. ${fix}`
+  }
+  if (!entry.permission && !entry.permissions) {
+    return `error: refused: agent "${agent}" declares ${field} in agents/${agent.replace(/^fno:/, "")}.md but OpenCode holds no permission record for it, so it would run unrestricted. No child created. ${fix}`
+  }
+  return undefined
+}
 
 
 type SessionClient = {
@@ -171,6 +221,8 @@ type TaskDeps = {
   client: SessionClient
   directory: string
   knownAgents: () => Set<string>
+  /** A named refusal for an agent that must carry a restriction and does not. */
+  restrictionRefusal?: (agent: string) => string | undefined
   timeoutMs?: number
 }
 
@@ -263,6 +315,8 @@ export function createTaskTool(deps: TaskDeps): ToolDefinition {
         const available = [...deps.knownAgents()].sort().join(", ")
         return `error: unknown agent "${args.subagent_type}". Available: ${available}`
       }
+      const refused = deps.restrictionRefusal?.(agent)
+      if (refused) return refused
 
       // Reserve synchronously, BEFORE any await: two concurrent callers can
       // never both read a pre-increment count (AC4-HP).
@@ -468,6 +522,8 @@ const plugin = async (input) => {
   // (captured read-only here - the installer writes the agent files) plus
   // this repo's .opencode/agents/*.md.
   const mergedAgents = new Set()
+  const mergedConfigs = new Map<string, unknown>()
+  const declared = declaredRestrictions(projectDir)
   const nativeAgents = new Set()
   const nativeDir = join(projectDir, ".opencode", "agents")
   if (existsSync(nativeDir)) {
@@ -475,14 +531,24 @@ const plugin = async (input) => {
   }
   const knownAgents = () => new Set([...mergedAgents, ...nativeAgents])
 
-  const taskTool = createTaskTool({ client, directory: projectDir, knownAgents })
+  const taskTool = createTaskTool({
+    client,
+    directory: projectDir,
+    knownAgents,
+    restrictionRefusal: (agent) => restrictionRefusal(agent, declared, mergedConfigs),
+  })
   const taskResultTool = createTaskResultTool({ client })
 
   return {
     async config(config) {
-      // Read-only: record the agent names opencode merged (footnote's own
-      // installed agents among them) so delegation can validate names.
-      for (const name of Object.keys((config.agent ?? {}))) mergedAgents.add(name)
+      // Read-only: record the agents opencode merged (footnote's own
+      // installed agents among them) so delegation can validate names and
+      // refuse a restricted agent that arrived without its permission record.
+      mergedConfigs.clear()
+      for (const [name, entry] of Object.entries(config.agent ?? {})) {
+        mergedAgents.add(name)
+        mergedConfigs.set(name, entry)
+      }
     },
     async "experimental.chat.system.transform"(input, output) {
       output.system.unshift(orchestratorPrompt)

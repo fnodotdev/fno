@@ -1,15 +1,11 @@
-//! The target terminal's ledger row writer (the ported `fno.cost._register`).
+//! The target terminal's run row writer (the ported `fno.cost._register`).
 //!
 //! `finalize` calls [`register_target_entry`] in-process on every terminal
 //! exit: parse the manifest, build the row from target-state + git + the
-//! native session-cost leg, append it under the shared `/tmp/fno-ledger.lock`
-//! (the lock [`crate::ledger_axes`] holds too), then emit the
-//! `ledger_updated` gate transition event and the row's durable
-//! `run_recorded` carrier. The append keeps the Python
-//! writer's recovery contract: a corrupt ledger is backed up to `.json.bak`
-//! and reset - a raised error on the stop-hook completion path is exactly the
-//! silent-skip-registration failure this writer exists to remove.
+//! native session-cost leg, then emit it as a durable `run_recorded` event.
+//! The event store is the only record of a run; no file carries it.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,27 +71,6 @@ fn py_str(v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         _ => String::new(),
     }
-}
-
-/// The delivered-terminal vocabulary, answered by the one owner
-/// (`TerminationReason::is_delivered`): parse the reason string back into the
-/// enum and ask it. An unparseable reason is not a delivered terminal.
-fn reason_is_delivered(reason: &str) -> bool {
-    serde_json::from_str::<crate::loopcheck::TerminationReason>(&format!("\"{reason}\""))
-        .map(|r| r.is_delivered())
-        .unwrap_or(false)
-}
-
-/// The scalar a ledger row dedups on: `fno_id` first, `session_id` fallback.
-fn scalar_id(row: &Value) -> Option<&str> {
-    row.get("fno_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            row.get("session_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
 }
 
 /// Parse target-state.md YAML frontmatter into a map, the ported
@@ -196,7 +171,7 @@ fn git_cmd(cwd: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(cwd)
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -342,7 +317,7 @@ pub(crate) fn probe_harness_version(harness: &str) -> Option<String> {
     let version = Command::new(harness)
         .arg("--version")
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -568,7 +543,7 @@ fn pr_url_for(cwd: &Path, pr_number: Option<i64>, remote_url: &str) -> Option<St
     slug.map(|s| format!("https://github.com/{s}/pull/{n}"))
 }
 
-/// Build a ledger.json entry from target-state and git (the ported
+/// Build a run row from target-state and git (the ported
 /// `build_entry`). `termination_reason` records WHY the session ended;
 /// `cost_json` carries the native session-cost output so cost lands without
 /// the immutable manifest holding it. Both optional.
@@ -834,6 +809,27 @@ pub(crate) fn build_entry(
             .map(|f| json!(crate::session_cost::py_round(f, 2)))
             .unwrap_or(Value::Null),
     );
+    // Provenance rides only with a measured cost: a null cost has no price
+    // to attribute and no basis to sum under.
+    let priced = cost_usd.is_some();
+    for key in ["pricing_source", "pricing_version"] {
+        e.insert(
+            key.into(),
+            state_str(cj, key)
+                .filter(|_| priced)
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null),
+        );
+    }
+    e.insert(
+        "usage_basis".into(),
+        if priced {
+            json!(state_str(cj, "usage_basis")
+                .unwrap_or_else(|| crate::model_price::USAGE_PER_RUN.to_string()))
+        } else {
+            Value::Null
+        },
+    );
     e.insert(
         "tokens_total".into(),
         tokens_total.map(|f| json!(f as i64)).unwrap_or(Value::Null),
@@ -964,251 +960,8 @@ fn bench_fields(
     }
 }
 
-/// Load a ledger.json into the canonical `{"entries": [...]}` shape (the
-/// ported `_load_ledger_data`). A missing file yields an empty ledger; a
-/// corrupt file or a shape that cannot satisfy the append contract is backed
-/// up to `.json.bak` and reset. A bare-list legacy ledger is normalized into
-/// the wrapper.
-fn load_ledger(tasks_path: &Path) -> Result<Value, String> {
-    if !tasks_path.exists() {
-        return Ok(json!({ "entries": [] }));
-    }
-    let text = std::fs::read_to_string(tasks_path)
-        .map_err(|e| format!("{} unreadable: {e}", tasks_path.display()))?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Array(entries)) => Ok(json!({ "entries": entries })),
-        Ok(v @ Value::Object(_)) => {
-            if v.get("entries").is_some_and(Value::is_array) {
-                Ok(v)
-            } else {
-                eprintln!(
-                    "Warning: {} unexpected shape, creating backup",
-                    tasks_path.display()
-                );
-                Ok(backup_and_reset(tasks_path))
-            }
-        }
-        Ok(_) => {
-            eprintln!(
-                "Warning: {} unexpected shape, creating backup",
-                tasks_path.display()
-            );
-            Ok(backup_and_reset(tasks_path))
-        }
-        Err(_) => {
-            eprintln!("Warning: {} corrupt, creating backup", tasks_path.display());
-            Ok(backup_and_reset(tasks_path))
-        }
-    }
-}
-
-fn backup_and_reset(tasks_path: &Path) -> Value {
-    let stem = tasks_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "ledger".to_string());
-    let bak = tasks_path.with_file_name(format!("{stem}.json.bak"));
-    let _ = std::fs::rename(tasks_path, bak);
-    json!({ "entries": [] })
-}
-
-fn drop_backstop_row(row: &Value, node: &str) -> bool {
-    truthy(row.get("backstop")) && row.get("graph_node_id").and_then(Value::as_str) == Some(node)
-}
-
-/// A started-species row: the init-time journal entry. Species decides the
-/// append contract: a started row never overwrites anything, a terminal row
-/// supersedes it.
-fn is_started_row(row: &Value) -> bool {
-    value_str(row, "status").as_deref() == Some("started")
-}
-
-/// Append entry to a ledger.json file atomically under the ledger flock (the
-/// ported `append_to_tasks_json`): same-session dedup with delivered-terminal
-/// promotion, and the collapse rule that keeps a node's backstop row from
-/// coexisting with a full-fidelity row.
-fn append_to_tasks_json(tasks_path: &Path, entry: &Value) -> Result<(), String> {
-    if let Some(parent) = tasks_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let lock = crate::chokepoint::take(
-        &crate::chokepoint::LEDGER,
-        Path::new(crate::ledger_axes::LOCK_PATH),
-    )
-    .map_err(|e| e.to_string())?;
-    let result = append_locked(tasks_path, entry);
-    drop(lock);
-    result
-}
-
-fn append_locked(tasks_path: &Path, entry: &Value) -> Result<(), String> {
-    let mut data = load_ledger(tasks_path)?;
-    let entries = data
-        .get_mut("entries")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| format!("{}: no entries list", tasks_path.display()))?;
-
-    // Same-session race dedupe under flock: reject a second write from the
-    // SAME target session that raced past the caller's pre-check. Promotion
-    // applies when the new reason is a delivered terminal and the old is not.
-    if let Some(scalar) = scalar_id(entry).map(str::to_string) {
-        let entry_started = is_started_row(entry);
-        let mut stale_started = false;
-        for index in 0..entries.len() {
-            if scalar_id(&entries[index]) != Some(scalar.as_str()) {
-                continue;
-            }
-            if entry_started {
-                eprintln!("Skipping duplicate started entry for target fno_id: {scalar}");
-                return Ok(());
-            }
-            if entries.get(index).is_some_and(is_started_row) {
-                stale_started = true;
-                continue;
-            }
-            // Copied out before the &mut promote: the reason strings are
-            // read off the old row, which promote_entry replaces. A missing
-            // or non-string reason reads "None", which parses as no terminal.
-            let old_disp = entries[index]
-                .get("termination_reason")
-                .and_then(Value::as_str)
-                .unwrap_or("None")
-                .to_string();
-            let new_disp = entry
-                .get("termination_reason")
-                .and_then(Value::as_str)
-                .unwrap_or("None")
-                .to_string();
-            let new_delivered = reason_is_delivered(&new_disp);
-            let old_delivered = reason_is_delivered(&old_disp);
-            if new_delivered && !old_delivered {
-                promote_entry(entries, index, entry);
-                crate::ledger_axes::write_ledger(tasks_path, &data)?;
-                eprintln!("Promoted target fno_id {scalar} from {old_disp} to {new_disp}");
-                return Ok(());
-            }
-            eprintln!("Skipping duplicate entry for target fno_id: {scalar}");
-            return Ok(());
-        }
-        if stale_started {
-            entries.retain(|e| !(is_started_row(e) && scalar_id(e) == Some(scalar.as_str())));
-        }
-    }
-
-    // Collapse rule: a full-fidelity row supersedes reconcile's backstop floor
-    // for the same node - the backstop has no fno_id, so the scalar dedup
-    // above cannot catch it and this drop is the only guard against a
-    // double-counted cost rollup.
-    if let Some(node) = value_str(entry, "graph_node_id") {
-        entries.retain(|e| !drop_backstop_row(e, &node));
-    }
-    entries.push(entry.clone());
-    let count = entries.len();
-    crate::ledger_axes::write_ledger(tasks_path, &data)?;
-    eprintln!("Appended entry #{count} to {}", tasks_path.display());
-    Ok(())
-}
-
-/// Replace `entries[index]` with the promoted row: existing fields kept, the
-/// new entry's non-null fields layered on, `sessions` unioned, and any
-/// backstop row for the same node dropped (a promoted full-fidelity row must
-/// never coexist with the node's backstop row).
-fn promote_entry(entries: &mut Vec<Value>, index: usize, entry: &Value) {
-    let mut promoted = entries[index].clone();
-    if let (Some(dst), Some(src)) = (promoted.as_object_mut(), entry.as_object()) {
-        for (k, v) in src {
-            if !v.is_null() {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    let mut aliases: Vec<Value> = Vec::new();
-    for source in [promoted.get("sessions"), entry.get("sessions")] {
-        if let Some(Value::Array(vals)) = source {
-            for v in vals {
-                if !aliases.contains(v) {
-                    aliases.push(v.clone());
-                }
-            }
-        }
-    }
-    let promoted_node = value_str(&promoted, "graph_node_id");
-    if !aliases.is_empty() {
-        if let Some(dst) = promoted.as_object_mut() {
-            dst.insert("sessions".into(), Value::Array(aliases));
-        }
-    }
-    entries[index] = promoted;
-    if let Some(node) = &promoted_node {
-        let mut kept: Vec<Value> = Vec::new();
-        for (j, e) in entries.iter().enumerate() {
-            if j != index && drop_backstop_row(e, node) {
-                continue;
-            }
-            kept.push(e.clone());
-        }
-        *entries = kept;
-    }
-}
-
-/// Emit a phase_transition event for the ledger_updated gate (the ported
-/// `_emit_ledger_transition`): read the provenance_nonce from the session's
-/// state file via the entry's root_path and commit the event through the
-/// store. Silent no-op when anything is missing - the ledger write itself
-/// already succeeded, so missing telemetry never fails the caller.
-fn emit_ledger_transition(entry: &Value) {
-    let Some(root_path) = value_str(entry, "root_path") else {
-        return;
-    };
-    let state_path = Path::new(&root_path).join(".fno").join("target-state.md");
-    if !state_path.is_file() {
-        return;
-    }
-    let Ok(content) = std::fs::read_to_string(&state_path) else {
-        return;
-    };
-    let nonce = content
-        .lines()
-        .find(|l| l.starts_with("provenance_nonce:"))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, v)| v.trim().to_string());
-    let Some(nonce) = nonce.filter(|n| !n.is_empty() && n != "null") else {
-        return;
-    };
-    // The target session_id (scalar), never sessions[0]: the stop hook's
-    // verify_provenance greps events.jsonl by the target session_id read from
-    // target-state.md, so emitting with the transcript UUID makes the event
-    // invisible to the ledger_updated gate.
-    let Some(session_id) = value_str(entry, "session_id") else {
-        eprintln!(
-            "Warning: _emit_ledger_transition skipped - entry missing target session_id; ledger_updated gate event NOT emitted"
-        );
-        return;
-    };
-    let data = json!({
-        "gate_bearing": true,
-        "phase": "register",
-        "nonce": nonce,
-        "session_id": session_id,
-        "gate": "ledger_updated",
-    });
-    let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let event = json!({
-        "ts": ts,
-        "type": "phase_transition",
-        "source": "target",
-        "data": data,
-    });
-    let events = Path::new(&root_path).join(".fno").join("events.jsonl");
-    // Best-effort: the ledger append already succeeded.
-    let _ = crate::event_store::append_envelope(&events, &event.to_string(), None);
-}
-
-/// Emit the run row as a durable `run_recorded` carrier event: the row's
-/// ride out of the ledger file, so the event store is the record once every
-/// reader folds this kind. Best-effort, like the file append's own
-/// transition event; a missed emit is re-carried by the writer's next fire.
+/// The run row as a durable `run_recorded` carrier event. The event store is
+/// the only record of a run.
 fn run_recorded_envelope(source: &str, run: &Value) -> Value {
     json!({
         "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
@@ -1222,29 +975,33 @@ fn run_recorded_envelope(source: &str, run: &Value) -> Value {
 /// in the events schema; any other value refuses the append.
 const STARTED_ROW_SOURCE: &str = "target";
 
-pub(crate) fn emit_run_recorded(cwd: &Path, source: &str, run: &Value) {
+/// Append the carrier to the project journal and the global one. True when
+/// every append landed.
+pub(crate) fn emit_run_recorded(cwd: &Path, source: &str, run: &Value) -> bool {
     let project_events = crate::paths::space_dir(cwd).join("events.jsonl");
     let global_events = crate::paths_cli::global_events_json(cwd);
     let line = serde_json::to_string(&run_recorded_envelope(source, run)).unwrap_or_default();
     if line.is_empty() {
-        eprintln!("run_recorded: serialize failed; row stays file-only");
-        return;
+        eprintln!("run_recorded: serialize failed; the row was not recorded");
+        return false;
     }
     let mut paths: Vec<&Path> = vec![project_events.as_path()];
     if global_events != project_events {
         paths.push(global_events.as_path());
     }
+    let mut landed = true;
     for path in paths {
         if let Err(e) = crate::event_store::append_envelope(path, &line, None) {
             eprintln!("run_recorded: emit to {} failed: {e}", path.display());
+            landed = false;
         }
     }
+    landed
 }
 
-/// Write the entry to the global ledger.json and emit the gate transition
-/// (the ported `register_entry`). The ledger is cross-project by definition
-/// (one row per terminal session across every repo), so the single writer
-/// path is the global `paths.ledger_json()` answer.
+/// Record the terminal run row as a `run_recorded` event (the ported
+/// `register_entry`). The row is cross-project by definition, so the global
+/// journal carries it too.
 pub(crate) fn register_target_entry(
     cwd: &Path,
     manifest: &Path,
@@ -1264,10 +1021,9 @@ pub(crate) fn register_target_entry(
     if let Some(verdict) = verifier_verdict {
         entry["verifier_verdict"] = json!(verdict);
     }
-    let ledger = crate::paths_cli::ledger_json(cwd);
-    append_to_tasks_json(&ledger, &entry)?;
-    emit_ledger_transition(&entry);
-    emit_run_recorded(cwd, "target", &entry);
+    if !emit_run_recorded(cwd, "target", &entry) {
+        return Err("the run row was not recorded in the event store".to_string());
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&entry).unwrap_or_default()
@@ -1429,15 +1185,7 @@ pub(crate) fn register_target_started(cwd: &Path, manifest: &Path) -> bool {
             state_str(&state, "harness").as_deref(),
         );
     }
-    match append_to_tasks_json(&crate::paths_cli::ledger_json(cwd), &entry) {
-        Ok(()) => {}
-        Err(why) => {
-            eprintln!("target: started row not recorded: {why}");
-            return false;
-        }
-    }
-    emit_run_recorded(cwd, STARTED_ROW_SOURCE, &entry);
-    true
+    emit_run_recorded(cwd, STARTED_ROW_SOURCE, &entry)
 }
 
 #[cfg(test)]

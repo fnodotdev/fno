@@ -15,7 +15,9 @@
 //!
 //! Gates: on Linux the tests require an idle runner (`/proc/stat` admission,
 //! three consecutive 2-second readings under 10% CPU busy within 120s) and
-//! capture real execs through `strace -f -qq -e trace=execve`. On macOS the
+//! capture real execs through `strace -f --seccomp-bpf -qq -e trace=execve`
+//! (seccomp filtering keeps the tracer off every non-exec syscall, so the
+//! timed hook is not taxed per syscall). On macOS the
 //! same fixtures run WITHOUT idle admission, exec capture goes through a PATH
 //! shim directory (partial: it only sees PATH-mediated calls), and the
 //! budgets are reported but not enforced: `not gated: macOS run is advisory`.
@@ -25,6 +27,8 @@
 //! `--ignored --test-threads=1`. `FNO_HOOK_LATENCY_SAMPLES` overrides the
 //! recorded-sample count (10 warmups always excluded) for local runs.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -247,13 +251,12 @@ fn build_bench() -> Bench {
     executable(
         &shim,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"loop-check\" ]; then\n  exec {:?} \"$@\" --events {:?} --global-events {:?} --settings {:?} --global-settings {:?} --ledger {:?} --gh-budget-ledger {:?}\nfi\nif [ \"$1\" = \"manifest-for-session\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path target-state\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path events\" ] && [ -n \"$FNO_EVENTS_PATH\" ]; then\n  echo \"$FNO_EVENTS_PATH\"\n  exit 0\nfi\nexec {:?} \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = \"loop-check\" ]; then\n  exec {:?} \"$@\" --events {:?} --global-events {:?} --settings {:?} --global-settings {:?} --gh-budget-ledger {:?}\nfi\nif [ \"$1\" = \"manifest-for-session\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path target-state\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path events\" ] && [ -n \"$FNO_EVENTS_PATH\" ]; then\n  echo \"$FNO_EVENTS_PATH\"\n  exit 0\nfi\nexec {:?} \"$@\"\n",
             real,
             events,
             global,
             config,
             config,
-            space.join("ledger.json"),
             space.join("gh-budget.json"),
             real
         ),
@@ -481,8 +484,13 @@ fn sample_once(
 ) -> (f64, i32, String, String) {
     let start = Instant::now();
     let mut command = if let Some(trace) = trace {
+        // `--seccomp-bpf` makes the kernel filter every syscall but execve
+        // before strace sees it. Without it each syscall of the timed hook
+        // is ptrace-stopped twice, so a payload that makes thousands of
+        // stat calls (the 294-target large script) pays tracer time that
+        // grows with runner contention, which no spawn control prices.
         let mut c = Command::new("strace");
-        c.args(["-f", "-qq", "-e", "trace=execve", "-o"]);
+        c.args(["-f", "--seccomp-bpf", "-qq", "-e", "trace=execve", "-o"]);
         c.arg(trace);
         c.args(args);
         c
@@ -620,6 +628,11 @@ struct FixtureSpec<'a> {
     /// a hook that itself grows still grows the adjusted tail, so the gate
     /// keeps catching real regressions.
     normalize_runner: bool,
+    /// Replace the `fno-agent --version` control with the same hook script run
+    /// on this payload. The hook's own exec shape (bash, fno-agent, git) then
+    /// prices spawn noise on every exec it pays, so the adjusted tail is the
+    /// marginal cost of the fixture payload over the control payload.
+    control_payload: Option<Value>,
 }
 
 /// Stop payload for a session with a transcript in the fixture base.
@@ -738,7 +751,10 @@ fn run_fixture(name: &str, script: &str, spec: &FixtureSpec<'_>, verify: impl Fn
         None
     };
     let control_script = b.base.join("lead-guard-control.sh");
-    let control_args = if normalize_runner {
+    let control_payload = spec.control_payload.as_ref().unwrap_or(&spec.payload);
+    let control_args = if normalize_runner && spec.control_payload.is_some() {
+        Some(args.clone())
+    } else if normalize_runner {
         write(
             &control_script,
             "#!/usr/bin/env bash\nstdin=$(cat)\nerrfile=$(mktemp -t kgd-stderr.XXXXXX) || errfile=/dev/null\ntrap 'rm -f \"$errfile\"' EXIT\nout=\"$(\"$FNO_AGENT_BIN\" --version 2>\"$errfile\")\" || { cat \"$errfile\" >&2; exit 1; }\ncat \"$errfile\" >&2\nprintf '%s\\n' \"$out\"\n",
@@ -772,7 +788,7 @@ fn run_fixture(name: &str, script: &str, spec: &FixtureSpec<'_>, verify: impl Fn
                 control_args.as_ref().map(|args| {
                     let (ms, code, _stdout, stderr) = sample_once(
                         args,
-                        Some(&spec.payload),
+                        Some(control_payload),
                         &env,
                         &b.repo,
                         control_trace_path.as_deref(),
@@ -797,7 +813,7 @@ fn run_fixture(name: &str, script: &str, spec: &FixtureSpec<'_>, verify: impl Fn
             let control_after = control_args.as_ref().map(|args| {
                 let (ms, code, _stdout, stderr) = sample_once(
                     args,
-                    Some(&spec.payload),
+                    Some(control_payload),
                     &env,
                     &b.repo,
                     control_trace_path.as_deref(),
@@ -995,6 +1011,7 @@ fn latency_stop_visitor_claude() {
             // (delivery-pending scan) + 1x final worktree list.
             max_git: Some(5),
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "visitor exit: {stderr}");
@@ -1025,6 +1042,7 @@ fn latency_stop_visitor_no_message() {
             // Same inventory as the with-message visitor above.
             max_git: Some(5),
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "visitor exit: {stderr}");
@@ -1058,6 +1076,7 @@ fn latency_stop_target_working() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |_code, stdout, stderr| {
             let v: Value = serde_json::from_str(stdout)
@@ -1146,6 +1165,7 @@ fn latency_stop_target_working_large_state() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |_code, stdout, stderr| {
             let v: Value = serde_json::from_str(stdout)
@@ -1191,6 +1211,7 @@ fn latency_stop_target_watching() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |_code, stdout, stderr| {
             // Lease-only idle: the wrapper allows with an empty payload and
@@ -1250,6 +1271,7 @@ fn latency_stop_target_promise_green() {
             ],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, _stdout, stderr| {
             assert_eq!(code, 0, "terminal allow exits 0: {stderr}");
@@ -1319,6 +1341,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "cat", "fno-agent", "git", "mktemp", "rm"],
             max_git: None,
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1354,6 +1377,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             ],
             max_git: Some(5),
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1386,6 +1410,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1410,6 +1435,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1438,6 +1464,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1481,6 +1508,7 @@ fn hook_budget_claude_pretool_gate() {
                 allowed_execs: &["bash", "fno-agent", "git"],
                 max_git: Some(5),
                 normalize_runner: true,
+                control_payload: None,
             },
             |code, stdout, stderr| {
                 assert_eq!(code, 0, "{stderr}");
@@ -1558,6 +1586,14 @@ fn hook_budget_pretool_gate_large_script() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: Some(json!({
+                "session_id": VISITOR_SID,
+                "cwd": base.display().to_string(),
+                "transcript_path": "",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": { "command": "true" }
+            })),
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1656,6 +1692,7 @@ fn assert_bash_pretooluse_dispatch_order() {
         "bin-install-guard",
         "broad-kill-guard",
         "effect-guard",
+        "git-identity-guard",
         "git-protection",
         "recursive-grep-guard",
         "refusal-streak",
@@ -1702,6 +1739,7 @@ fn latency_guard_unpromoted_edit() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1734,6 +1772,7 @@ fn latency_guard_org_edit_deny() {
             allowed_execs: &["bash", "fno-agent", "git", "fno", "python3", "python", "jq"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1777,6 +1816,7 @@ fn latency_guard_org_plan_allow() {
             allowed_execs: &["bash", "fno-agent", "git", "fno", "python3", "python", "jq"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");

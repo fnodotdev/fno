@@ -8,6 +8,8 @@
 //! command). The board itself is read in process, so the canned-payload mocks
 //! are gone; a spec names the graph the fixture writes instead.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -33,7 +35,7 @@ fn event_text(path: &Path) -> String {
 // A lead has no PR, so none of the target conjuncts above apply. These drive
 // the same command with `--driver lead` over a lead manifest and a mocked board.
 
-/// A `created_at` inside every default `span:96h` term, so a fixture that
+/// A `created_at` inside every default `span:72h` term, so a fixture that
 /// declares no term of its own never trips the Stop-hook term gate: these
 /// tests exercise the board/bound machinery downstream of that gate, not the
 /// term itself (`lead_term_gate.rs`-equivalent coverage lives in

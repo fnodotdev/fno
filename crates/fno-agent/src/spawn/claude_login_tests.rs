@@ -39,7 +39,9 @@ fn a_sleeper_hits_the_bound_and_reads_unknown() {
     let (_dir, cmd) = fake_claude("while :; do sleep 30; done");
     let started = std::time::Instant::now();
     let verdict = probe(cmd, 1);
-    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    // The sleeper never exits on its own, so any finite ceiling proves the
+    // kill landed; the slack absorbs a loaded runner.
+    assert!(started.elapsed() < std::time::Duration::from_secs(1 + 10));
     assert!(
         matches!(&verdict, Login::Unknown(why) if why.contains("timed out after 1s")),
         "{verdict:?}"

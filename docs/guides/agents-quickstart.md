@@ -13,7 +13,7 @@ footnote can launch a worker agent on Claude, Codex, OpenCode, or agy and coordi
 fno agent spawn "find why tests/test_login.py is flaky" --name helper -H codex
 ```
 
-`spawn <name> "<initial message>" -H <harness>` creates a named, persistent peer and hands it the first message. A Claude peer runs as a `claude --bg` thread. A Codex, OpenCode, or agy peer runs as a keeper-hosted worker under the `fno-agent` daemon. You get back one JSON receipt line carrying the peer's `short_id`:
+`spawn "<initial message>" --name <name> -H <harness>` creates a named, persistent peer and hands it the first message. A Claude peer runs as a `claude --bg` thread. A Codex, OpenCode, or agy peer runs as a keeper-hosted worker under the `fno-agent` daemon. You get back one JSON receipt line carrying the peer's `short_id`:
 
 ```json
 {"name": "helper", "short_id": "7c5dcf5d", "provider": "codex", "status": "live"}

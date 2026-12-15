@@ -8,6 +8,8 @@
 //! added. Case outputs embed the per-case base tempdir, normalized to
 //! `<TMP>` exactly as the capture driver normalized it.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden as assert_golden_common, Golden};

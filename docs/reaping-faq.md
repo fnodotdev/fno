@@ -95,7 +95,7 @@ These five move or remove state around sessions. None stops or removes a session
 
 - Claim reclaim: lazy, on a competing `acquire`. The old lockfile moves to `.expired/` (`claims.rs` `acquire`, `claims.rs` `classify`). No daemon arm reclaims claims.
 - The nudge ladder: keeps the row and sends input instead (`pr_nudge.rs` `run_ladder`). It fires on the daemon arm only. The manual dry run prints its plan as `would nudge {id} ({action})` and takes no effect.
-- The state-file sweep: removes expired claims, stale plan locks, agent locks, the pr-status cache, and claim tmp files (`gc.rs` `state_file_sweep`). No row is touched.
+- The state-file sweep removes expendable files and dirs (`gc.rs` `state_file_sweep`). It covers the lock families (plan, agent, and cursor), the pr-status cache, and claim tmp files. It also reaps aged eval projects dirs. No row is touched.
 - The liveness sweep: bands the machine and writes status. It removes nothing (`daemon.rs` `liveness_sweep`).
 - The daily janitor runs `cargo_build_dirs` and `codex_cache_quarantines`. The daemon also runs `cargo_build_dirs` alone every hour (`maybe_run_cargo_hourly`). A busy fleet can fill the build base in less than a day. It removes cargo artifacts and stale Codex backups under `<codex home>/footnote`, never sessions (`reclaim.rs` `maybe_run_daily`, `reclaim.rs` `cargo_build_dirs_lane`).
 
@@ -156,6 +156,8 @@ Each row then has one idle window (`gc.rs` `idle_window`). The clock is the tran
 
 A row whose every node is done waits at most 1800 s, whatever its origin (decision D1111, `gc.rs` `DONE_NODE_IDLE_RETIRE_SECS`). A shorter window above still wins. An `idea` or `deferred` node the session is also named on is not active work, so it never blocks this window (`graph_store.rs` `work_state`).
 
+Paused work takes the same 1800 s window and loses the open-PR keep (`gc.rs` `paused_reason`). Four facts pause work. The row's node reads `deferred` or `superseded`. The node's newest live ruling opens with "park". The newest live ruling on the node's project pauses it (D3862, subject `etl`). A pause ruling opens with "park" or "pause", or says the work "is paused". A newer ruling on the same subject lifts the pause. Last, a lead stopped the session and no newer activity row from it landed (`gc_sweep.rs` `lead_stopped_sessions`). The nudge ladder, quiet recovery and the Codex worker wake read the same rule. So a row a ruling stood down is neither kept for its PR nor woken to drive it. A retired row holds a reap receipt, and workspace restore refuses a receipted session.
+
 A row with no transcript wrote nothing a brainstorm keeps. The sweep reads it as a failed start, and it ages on the report clock.
 
 Measured on 2026-11-04 on the laptop: 63 stopped rows. 31 had no transcript jsonl, 4 ended in a promise, and 28 had no promise.
@@ -193,7 +195,7 @@ A kept open-PR row is a session that is not driving. The daemon's retire arm run
 1. **Reset.** Transcript activity newer than the last nudge clears the budget: the session answered.
 2. **Red head.** A settled red at a new head leaves exactly one nudge in the budget. The same head never re-arms it.
 3. **Wait.** The transcript is inside the grace window, or the last nudge is too young.
-4. **Pause.** A live merge order holds the session. The only allowed pause. A lead records it with `fno inbox decide "merge-order:<held-node>:after:<lead-node>" "<lead-node> merges first"`. The ladder waits while the lead node is not done.
+4. **Pause.** A live merge order holds the session. A lead records it with `fno inbox decide "merge-order:<held-node>:after:<lead-node>" "<lead-node> merges first"`. The ladder waits while the lead node is not done. Paused work also holds: a deferred or park-ruled node, a paused project, or a lead's stop.
 5. **Escalate.** After 3 nudges with no activity, one operator question is filed on the marker `pr-nudge:`. The ladder then waits for activity.
 6. **Mail.** A live session gets mail only for an open PR with readable, settled status. Red gives the worker a fix action. Green gives it a merge action. When the claude roster reads the session as `working`, a durable receipt stays queued and the next turn delivers it.
 7. **Resume.** A session without a live process resumes only for an open PR with readable, settled red or green status. The command is `fno agent session resume <full-session-id> --message "<text>"`.

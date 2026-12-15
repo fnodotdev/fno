@@ -156,7 +156,14 @@ struct Fold {
     failed: HashMap<String, String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn fold(index: &Path) -> Fold {
+    #[cfg(test)]
+    FOLDS.with(|n| n.set(n.get() + 1));
     let mut out = Fold {
         asked: HashMap::new(),
         closed: HashMap::new(),
@@ -262,12 +269,20 @@ pub(crate) fn beat(remote: &Remote, me: &Host) -> Result<Beat, String> {
     if me.machine.is_empty() {
         return Err("no machine id; the question bus needs one".into());
     }
-    let published = publish(remote, me)?;
-    let (images_published, images_missing) = publish_images(remote, me)?;
-    let (copied, closed, images_materialized, peer_hosts) = pull(remote, me)?;
-    let answers_published = publish_answers(remote, me)?;
-    let (answers_applied, refused_now) = apply_answers(remote, me)?;
-    let answers_refused = refused_now + refuse_failed_doors(remote, me)?;
+    let mut local = fold(&me.index());
+    let published = publish(remote, me, &local)?;
+    let (images_published, images_missing) = publish_images(remote, me, &local)?;
+    let (copied, closed, images_materialized, peer_hosts) = pull(remote, me, &local)?;
+    // Only a step that wrote the journal invalidates the fold.
+    if copied + closed > 0 {
+        local = fold(&me.index());
+    }
+    let answers_published = publish_answers(remote, me, &local)?;
+    let (answers_applied, refused_now) = apply_answers(remote, me, &local)?;
+    if answers_applied > 0 {
+        local = fold(&me.index());
+    }
+    let answers_refused = refused_now + refuse_failed_doors(remote, me, &local)?;
     let refusals_reported = report_refusals(remote, me)?;
     remote.execute(
         &format!("DELETE FROM fleet_question WHERE closed_at < {NOW} - ?"),
@@ -302,8 +317,7 @@ AND f.question_id = fleet_question_image.question_id)",
 
 /// One read of the primary's open rows for this machine decides the writes,
 /// so a quiet beat sends one statement; the writes ride one transaction.
-fn publish(remote: &Remote, me: &Host) -> Result<usize, String> {
-    let local = fold(&me.index());
+fn publish(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     let reply = remote.execute(
         &format!(
             "SELECT question_id, {CLIMBS_SQL} FROM fleet_question \
@@ -371,8 +385,7 @@ WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
 /// copies live only on this machine's disk, so a peer can never judge the
 /// paint until the primary holds the bytes. One metadata read decides the
 /// writes, so a quiet beat sends nothing. Returns (shipped, missing).
-fn publish_images(remote: &Remote, me: &Host) -> Result<(usize, usize), String> {
-    let local = fold(&me.index());
+fn publish_images(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, usize), String> {
     let reply = remote.execute(
         "SELECT question_id, seq FROM fleet_question_image WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
@@ -437,8 +450,7 @@ fn publish_images(remote: &Remote, me: &Host) -> Result<(usize, usize), String> 
 /// `fleet_question_answer` row per copy answer, written only by the machine
 /// that answered. One metadata read decides the writes, so a quiet beat
 /// sends nothing.
-fn publish_answers(remote: &Remote, me: &Host) -> Result<usize, String> {
-    let local = fold(&me.index());
+fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     let reply = remote.execute(
         "SELECT question_id FROM fleet_question_answer WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
@@ -555,7 +567,7 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
 /// applied exactly once. An answer that can never apply stamps `refused`
 /// instead, so the answering machine can tell the user. A failed write retries
 /// until `APPLY_PATIENCE_SECS`, then refuses. Returns (applied, refused).
-fn apply_answers(remote: &Remote, me: &Host) -> Result<(usize, usize), String> {
+fn apply_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, usize), String> {
     let reply = remote.execute(
         &format!(
             "SELECT machine_id, question_id, CAST({NOW} - created_at AS TEXT) \
@@ -567,7 +579,6 @@ WHERE origin_machine = ? AND applied_at IS NULL AND refused IS NULL"
     if reply.rows.is_empty() {
         return Ok((0, 0));
     }
-    let local = fold(&me.index());
     // A row addressed here means this machine asked, so an empty fold is a
     // failed read (the journal read degrades to empty), never a lost question.
     if local.asked.is_empty() {
@@ -591,7 +602,7 @@ WHERE origin_machine = ? AND applied_at IS NULL AND refused IS NULL"
             SqlValue::Text(answerer.to_string()),
             SqlValue::Text(copy_id.to_string()),
         ];
-        let why = match apply_one(me, &local, answerer, &record) {
+        let why = match apply_one(me, local, answerer, &record) {
             Applied::Done => {
                 applied += 1;
                 steps.push((
@@ -639,8 +650,7 @@ fn refusal_step(why: String, keys: Vec<SqlValue>) -> (String, Vec<SqlValue>) {
 /// open. That failed delivery row is the refusal the answering machine never
 /// sees on its own. A failure on a closed question is a failed wake, and the
 /// answer stands. Reads the primary only when such a ladder exists.
-fn refuse_failed_doors(remote: &Remote, me: &Host) -> Result<usize, String> {
-    let local = fold(&me.index());
+fn refuse_failed_doors(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     if local.failed.keys().all(|id| local.closed.contains_key(id)) {
         return Ok(0);
     }
@@ -760,7 +770,11 @@ pub(crate) fn copy_id(qid: &str, host: &str) -> String {
 /// copies whose origin row is gone (closed and aged out while this machine
 /// was away: an origin never deletes an open row). Returns (copied, closed,
 /// materialized shots, peer hosts seen).
-fn pull(remote: &Remote, me: &Host) -> Result<(usize, usize, usize, Vec<String>), String> {
+fn pull(
+    remote: &Remote,
+    me: &Host,
+    local: &Fold,
+) -> Result<(usize, usize, usize, Vec<String>), String> {
     let reply = remote.execute(
         &format!(
             "SELECT machine_id, question_id, host, closed_at, close_reason, {CLIMBS_SQL} \
@@ -769,7 +783,6 @@ FROM fleet_question WHERE machine_id != ?"
         &[SqlValue::Text(me.machine.clone())],
     )?;
     let index = me.index();
-    let local = fold(&index);
     let mut seen: HashSet<String> = HashSet::new();
     let mut hosts: Vec<String> = Vec::new();
     let (mut copied, mut closed) = (0, 0);

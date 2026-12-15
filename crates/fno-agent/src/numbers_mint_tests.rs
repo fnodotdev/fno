@@ -70,7 +70,9 @@ fn an_unreachable_primary_queues_with_no_id_and_the_next_beat_records_it() {
     let index = dir.path().join("questions.jsonl");
     let ask = |text: &str| Queued::Question {
         event: json!({"ts": "2026-11-21T00:00:00Z", "type": "operator_question", "source": "target",
-            "data": {"question": text, "subject": "release", "trace": {"trace_id": "none"}}}),
+            "data": {"question": text, "subject": "release", "trace": {"trace_id": "none"},
+                "ask": "cut the release", "asker": "worker-1", "node": "x-aaaa",
+                "context": {"blocked_because": "the tag waits", "unknowns": "none"}}}),
         journal: dir.path().join("events.jsonl"),
         index: index.clone(),
     };

@@ -104,11 +104,71 @@ fn lead_turn_rows() {
     let since = "2026-11-19T19:45:00.000Z";
     let nodes = undispatched_operator_nodes(&graph, &["lead-1"], since, "+0 hours");
     assert_eq!(nodes, vec![("x-bare".to_string(), "bare idea".to_string())]);
-    let reason = undispatched_reason(&nodes);
+    let reason = undispatched_reason(&nodes, Some(2));
     assert!(
         reason.contains("fno agent spawn \"/fno:target x-bare\""),
         "{reason}"
     );
     assert!(reason.contains("fno backlog defer x-bare"), "{reason}");
+    // A level 1 lead's org is epic leads: it routes, never dispatches.
+    let routed = undispatched_reason(&nodes, Some(1));
+    assert!(
+        routed.contains("fno agent mail send <epic-lead>"),
+        "{routed}"
+    );
+    assert!(routed.contains("--promote <epic>"), "{routed}");
+    assert!(!routed.contains("/fno:target"), "{routed}");
+    assert_eq!(undispatched_reason(&nodes, None), reason);
     assert!(undispatched_operator_nodes(&graph, &["other"], since, "+0 hours").is_empty());
+}
+
+#[test]
+fn a_footer_ask_said_twice_is_filed_not_typed_again() {
+    // Two earlier beats carried the ask. The third carries it again, with a
+    // live read, so only the repeat check can hold it.
+    let said = |ts: &str| {
+        [
+            prompt(ts, "beat"),
+            bash("gh pr view 9"),
+            reply("Merged PR 371. The v0.0.17 rc still waits for your approval."),
+        ]
+        .join("\n")
+    };
+    let history = [said("2026-11-19T18:00:00Z"), said("2026-11-19T19:00:00Z")].join("\n");
+    let next = [
+        history.clone(),
+        prompt("2026-11-19T20:00:00Z", "beat"),
+        bash("gh pr view 9"),
+    ];
+
+    let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
+    assert!(
+        unread_ask(ASK, &turn).is_none(),
+        "the live read clears the unread check"
+    );
+    let reason = repeated_ask(ASK, &turn).expect("a third statement blocks");
+    assert!(reason.contains("waits for your approval"), "{reason}");
+    assert!(
+        reason.contains("fno inbox outstanding ask --question-file"),
+        "{reason}"
+    );
+
+    // Said once before: the second statement still passes.
+    let once = [
+        said("2026-11-19T18:00:00Z"),
+        prompt("2026-11-19T19:00:00Z", "beat"),
+    ];
+    let turn = parse_turn(&once.join("\n"), ASK).expect("claude turn");
+    assert!(repeated_ask(ASK, &turn).is_none());
+
+    // A turn that files the ask on the board passes, as does a new ask.
+    let filed = [
+        history.clone(),
+        prompt("2026-11-19T20:00:00Z", "beat"),
+        bash("fno inbox outstanding ask --question-file q.md --node x-1"),
+    ];
+    let turn = parse_turn(&filed.join("\n"), ASK).expect("claude turn");
+    assert!(repeated_ask(ASK, &turn).is_none());
+    let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
+    assert!(repeated_ask("Release notes need your decision on the tag name.", &turn).is_none());
 }

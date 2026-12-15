@@ -81,3 +81,35 @@ fn args_round_trip_and_host_paths_rewrite_or_refuse() {
     let bad_node = ["--id", "w-1", "--node", "x-1 --force", "--", "c"].map(String::from);
     assert!(Args::parse(&bad_node).is_err());
 }
+
+/// A plain API key never reaches the guest env: the guest gets a token and a
+/// base URL at the key proxy. A lane with its own endpoint is left as it was.
+#[test]
+fn the_guest_env_holds_a_token_never_the_api_key() {
+    let a = Args::default();
+    let key = "sk-real-provider-key".to_string();
+    let mut env = vec![("ANTHROPIC_API_KEY".to_string(), Some(key.clone()))];
+    let proxy = swap_api_key(&a, &mut env).expect("a plain key is swapped");
+    assert!(env.iter().all(|(_, v)| v.as_deref() != Some(key.as_str())));
+    let token = env
+        .iter()
+        .find(|(k, _)| k == "ANTHROPIC_API_KEY")
+        .and_then(|(_, v)| v.clone())
+        .unwrap();
+    assert_ne!(token, key);
+    assert!(env.contains(&(
+        "ANTHROPIC_BASE_URL".to_string(),
+        Some(format!("http://{KEYPROXY_HOST}"))
+    )));
+    assert!(proxy.dial().is_ok());
+
+    let mut routed = vec![
+        ("ANTHROPIC_API_KEY".to_string(), Some(key)),
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            Some("https://x.test".into()),
+        ),
+    ];
+    assert!(swap_api_key(&a, &mut routed).is_none());
+    assert_eq!(routed.len(), 2);
+}

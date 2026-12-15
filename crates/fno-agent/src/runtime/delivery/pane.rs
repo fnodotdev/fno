@@ -151,12 +151,16 @@ pub(crate) fn deliver_via_pane_state(
     };
     let typed_since = now_ms();
     let marker = typed_marker(text);
-    inject_with_submit(&mut transport, text, Duration::from_millis(enter_delay_ms)).map_err(
-        |e| match e {
-            DriveError::UnsafeText => "unsafe-text",
-            _ => "io-error",
-        },
-    )?;
+    inject_with_submit(
+        &mut transport,
+        text,
+        &composer_clear_keys_for(&row_hosted, session),
+        Duration::from_millis(enter_delay_ms),
+    )
+    .map_err(|e| match e {
+        DriveError::UnsafeText => "unsafe-text",
+        _ => "io-error",
+    })?;
     let journal = AgentsHome::from_env().events_jsonl();
     let running = running_turn_of(&confirm_target);
     Ok(confirm_or_withdraw(

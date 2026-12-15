@@ -116,6 +116,7 @@ fn a_claimed_launch_record_parents_the_row() {
             );
             assert_eq!(e.node.as_deref(), Some("x-aaaa"), "{}", e.name);
             assert_eq!(e.provider.as_deref(), Some("zai"), "{}", e.name);
+            assert_eq!(e.substrate.as_deref(), Some("thread"), "{}", e.name);
         }
         assert!(registry.entries.iter().any(|e| e.name == "t-xaaaa-glm"));
 
@@ -128,8 +129,22 @@ fn a_claimed_launch_record_parents_the_row() {
         let raced = "cccccccc-0000-0000-0000-000000000003";
         let own = "dddddddd-0000-0000-0000-000000000004";
         let bare = "eeeeeeee-0000-0000-0000-000000000005";
+        // The spawn door can also birth the row first, parent already named:
+        // no lane, no transport key. The record still seats it as a thread.
+        let doored = "ffffffff-0000-0000-0000-000000000006";
         claim_record(home, raced);
+        claim_record(home, doored);
         crate::state::update_registry(&home.registry_json(), |r| {
+            r.entries.push(RegistryEntry {
+                name: "doored".to_string(),
+                harness: Some("claude".into()),
+                origin: Some("spawn".into()),
+                short_id: String::new(),
+                ..RegistryEntry::new(
+                    Some(doored.to_string()),
+                    Lineage::captured((Some("d7031e2c".to_string()), None, None)),
+                )
+            });
             for sid in [raced, own, bare] {
                 r.entries.push(RegistryEntry {
                     name: sid[..8].to_string(),
@@ -159,6 +174,11 @@ fn a_claimed_launch_record_parents_the_row() {
         assert_eq!(row(raced).origin.as_deref(), Some("spawn"));
         assert_eq!(row(raced).spawned_by_session.as_deref(), Some("d7031e2c"));
         assert_eq!(row(raced).node.as_deref(), Some("x-aaaa"));
+        assert_eq!(row(raced).substrate.as_deref(), Some("thread"));
+        assert_eq!(row(raced).short_id, "cccccccc");
+        assert_eq!(row(doored).substrate.as_deref(), Some("thread"));
+        assert_eq!(row(doored).short_id, "ffffffff");
+        assert_eq!(row(own).substrate, None);
         assert_eq!(row(own).origin, None);
         assert_eq!(row(own).spawned_by_session, None);
         assert_eq!(row(raced).name, "t-xaaaa-glm-2");
@@ -330,4 +350,30 @@ fn backfill_fills_node_on_a_later_beat() {
             None => {}
         }
     });
+}
+
+#[test]
+fn a_routed_launch_record_stamps_the_request_before_the_transcript_speaks() {
+    let record: crate::launch_record::Record = serde_json::from_value(serde_json::json!({
+        "harness": "claude", "cwd": "/tmp/proj", "provider": "babyspark",
+        "model": "qwen4-35b-a3b-infernix",
+        "launcher_session": "31be8129-beea-4a7d-95fa-3dd95f3ccf47", "launched_at_ms": 1,
+    }))
+    .unwrap();
+    let row = prepare_row(
+        &listing_row("t-short-host", "working"),
+        "492ccda4-63ff-4736-a02a-8818f63c8b46",
+        None,
+        None,
+        None,
+        Some(&record),
+    );
+    assert_eq!(row.provider.as_deref(), Some("babyspark"));
+    assert_eq!(row.requested_provider.as_deref(), Some("babyspark"));
+    assert_eq!(
+        row.requested_model.as_deref(),
+        Some("qwen4-35b-a3b-infernix")
+    );
+    assert_eq!(row.model.as_deref(), Some("qwen4-35b-a3b-infernix"));
+    assert_eq!(row.model_basis.as_deref(), Some("requested"));
 }

@@ -11,50 +11,17 @@
 //! live counts are gathered by the caller (Python input adapters over the
 //! attribution owners); this module never reads state files or the network.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use crate::lenient_de::{parse, parse_map};
+use fno_proto::slot_lane::{self, lane_fault, parse_utc_hours};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use std::sync::OnceLock;
 
 #[path = "route_slot_de.rs"]
 mod de;
 
-const SLOT_LANES_TABLE: &str = include_str!("../slot_lanes.toml");
-
-/// The inline slot-lane vocabulary, read once from the canonical table
-/// (`slot_lanes.toml`, this crate's owner).
-/// Lane fields are closed: every field has resolver code behind it. Slot
-/// COMMANDS are the open surface instead (`SLOT_COMMANDS` plus profiles keys).
-pub(crate) struct LaneVocabulary {
-    pub(crate) fields: Vec<String>,
-    pub(crate) passthrough: Vec<String>,
-}
-
-pub(crate) fn lane_vocabulary() -> &'static LaneVocabulary {
-    static CELL: OnceLock<LaneVocabulary> = OnceLock::new();
-    CELL.get_or_init(|| {
-        let raw: toml::Value =
-            toml::from_str(SLOT_LANES_TABLE).expect("slot_lanes.toml must parse");
-        let list = |key: &str| -> Vec<String> {
-            raw[key]
-                .as_array()
-                .unwrap_or_else(|| panic!("slot_lanes.toml {key} must be a list"))
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .expect("lane vocabulary entries must be strings")
-                        .to_string()
-                })
-                .collect()
-        };
-        LaneVocabulary {
-            fields: list("fields"),
-            passthrough: list("passthrough"),
-        }
-    })
-}
 const ON_EXHAUSTED: [&str; 3] = ["queue", "degrade", "refuse"];
 const ON_LOW: [&str; 3] = ["allow", "prefer_healthy", "skip"];
 const ON_UNKNOWN: [&str; 2] = ["allow", "skip"];
@@ -143,52 +110,16 @@ fn fold(
 
     for (index, raw) in lanes_raw.iter().enumerate() {
         let rung = format!("{rung_base}.lanes[{index}]");
+        if let Some(line) = lane_fault(&rung, raw) {
+            return Err(line);
+        }
         match raw {
             Value::String(name) => {
                 let name = name.trim();
-                if name.is_empty() {
-                    return Err(fault(&rung, "is an empty lane name".into()));
-                }
                 plan.push((rung, name.to_string()));
                 referenced.push(name.to_string());
             }
             Value::Object(table) => {
-                let lanes = lane_vocabulary();
-                let unknown: Vec<&String> = table
-                    .keys()
-                    .filter(|k| !lanes.fields.iter().any(|f| f == *k))
-                    .collect();
-                if let Some(first) = unknown.first() {
-                    return Err(fault(&rung, format!("has unknown field '{first}'")));
-                }
-                for (k, v) in table {
-                    if k == "args" {
-                        // the lane's native-bundle vector, opaque and
-                        // passed through verbatim; never a ranked field.
-                        match v.as_array() {
-                            Some(items)
-                                if !items.is_empty() && items.iter().all(Value::is_string) => {}
-                            _ => {
-                                return Err(fault(
-                                    &rung,
-                                    format!(".args must be a non-empty list of strings; got {v}"),
-                                ))
-                            }
-                        }
-                        continue;
-                    }
-                    if !v.is_string() {
-                        return Err(fault(&rung, format!(".{k} must be a string; got {v}")));
-                    }
-                    if k == "utc_hours" && v.as_str().and_then(parse_utc_hours).is_none() {
-                        return Err(fault(
-                            &rung,
-                            format!(
-                                ".utc_hours must be H-H with 0 <= H <= 23 and start != end; got {v}"
-                            ),
-                        ));
-                    }
-                }
                 let get = |k: &str| {
                     table
                         .get(k)
@@ -198,10 +129,14 @@ fn fold(
                         .to_string()
                 };
                 let mut fields = Map::new();
-                for k in lanes.fields.iter() {
+                for k in slot_lane::FIELDS {
                     let v = get(k);
                     if !v.is_empty() {
-                        fields.insert(k.to_string(), Value::String(v));
+                        // The lane word is `as` in config; the spawn payload
+                        // still calls it `substrate`. `as` follows `substrate`
+                        // in FIELDS, so a lane that sets both takes `as`.
+                        let key = if k == "as" { "substrate" } else { k };
+                        fields.insert(key.to_string(), Value::String(v));
                     }
                 }
                 // args is an array, not a string, so the loop above cannot
@@ -209,14 +144,11 @@ fn fold(
                 if let Some(args) = table.get("args").and_then(Value::as_array) {
                     fields.insert("args".into(), Value::Array(args.clone()));
                 }
-                if fields.is_empty() {
-                    return Err(fault(&rung, "is empty".into()));
-                }
                 let mut row = Map::new();
                 row.insert("name".into(), Value::String(rung.clone()));
-                for k in lanes.fields.iter() {
+                for k in slot_lane::FIELDS {
                     let v = get(k);
-                    if !v.is_empty() && !lanes.passthrough.iter().any(|f| f == k) {
+                    if !v.is_empty() && !slot_lane::PASSTHROUGH.contains(&k) {
                         let key = if k == "provider" { "harness" } else { k };
                         row.insert(key.to_string(), Value::String(v));
                     }
@@ -225,12 +157,7 @@ fn fold(
                 fields_by_rung.insert(rung.clone(), Value::Object(fields));
                 plan.push((rung.clone(), rung));
             }
-            _ => {
-                return Err(fault(
-                    &rung,
-                    "must be a table or a [[routing.models]] row name".into(),
-                ));
-            }
+            _ => unreachable!("lane_fault refuses every other shape"),
         }
     }
     for (name, row) in declared_rows {
@@ -423,17 +350,6 @@ fn allowed(value: &str, enum_values: &[&str]) -> bool {
 }
 
 const BAND_RANK_KEYS: [&str; 4] = ["low", "medium", "high", "max"];
-
-/// A lane's `utc_hours` window `H-H` in UTC hours; the end may wrap midnight
-/// (`15-01`). `start == end` refuses as empty: a lane that is always open
-/// omits the field.
-fn parse_utc_hours(spec: &str) -> Option<(u8, u8)> {
-    let (a, b) = spec.split_once('-')?;
-    let hour = |s: &str| s.trim().parse::<u8>().ok().filter(|h| *h <= 23);
-    let start = hour(a)?;
-    let end = hour(b)?;
-    (start != end).then_some((start, end))
-}
 
 fn utc_hour_now() -> u8 {
     ((slot_now() as u64) / 3600 % 24) as u8
@@ -1255,10 +1171,13 @@ fn vendor_maps(
     serde_json::Map<String, Value>,
     serde_json::Map<String, Value>,
     serde_json::Map<String, Value>,
+    serde_json::Map<String, Value>,
 ) {
     let vp: de::SlotPayload = parse(payload);
-    let explicit =
-        vp.vendor_caps.is_some() || vp.vendor_counts.is_some() || vp.vendor_count_errors.is_some();
+    let explicit = vp.vendor_caps.is_some()
+        || vp.vendor_counts.is_some()
+        || vp.vendor_count_errors.is_some()
+        || vp.server_states.is_some();
     let gathered = (!explicit).then(|| {
         let registry = crate::paths::AgentsHome::from_env_opt().map(|home| home.registry_json());
         crate::spawn_gate_lanes::vendor_lane_readings(&slot_cwd(), registry.as_deref())
@@ -1275,6 +1194,7 @@ fn vendor_maps(
         read("vendor_counts"),
         read("vendor_count_errors"),
         read("vendor_caps"),
+        read("server_states"),
     )
 }
 
@@ -1664,7 +1584,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
         names
     };
 
-    let (vendor_counts, vendor_count_errors, vendor_caps) = vendor_maps(payload);
+    let (vendor_counts, vendor_count_errors, vendor_caps, server_states) = vendor_maps(payload);
 
     let mut demoted: Vec<(usize, String, String, String, String)> = Vec::new();
     let mut identity_skips: Vec<String> = Vec::new();
@@ -1808,6 +1728,19 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                         )));
                         return none(chain);
                     }
+                }
+            }
+        }
+        if let Some(vendor_name) = vendor.as_deref() {
+            if let Some(state) = server_states.get(vendor_name) {
+                let label = lane_label(rung, row_name);
+                match crate::spawn::server_probe::walk_verdict(state, &label, vendor_name) {
+                    crate::spawn::server_probe::Verdict::Skip(line) => {
+                        chain.push(json!(line));
+                        continue;
+                    }
+                    crate::spawn::server_probe::Verdict::Note(line) => chain.push(json!(line)),
+                    crate::spawn::server_probe::Verdict::Clear => {}
                 }
             }
         }
@@ -2917,7 +2850,7 @@ fn inventory_command(project: &str) -> std::process::Command {
 /// incomplete terminal, never a pass.
 fn load_audit_snapshot(project: &str, node: &str, since: &str) -> Result<Value, String> {
     let inv = inventory_command(project)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("no fno front door for config facts: {e}"))?;
     if !inv.status.success() {
         return Err("inventory read failed for config facts".to_string());

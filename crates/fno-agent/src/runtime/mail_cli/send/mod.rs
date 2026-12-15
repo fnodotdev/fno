@@ -549,6 +549,10 @@ struct SendArgs {
     any_live: bool,
     kind: Option<String>,
     reply_to: Option<String>,
+    /// `--bus-id`: the cross-host bus id this delivery keeps as its own
+    /// msg id, so a reply on either machine names a parent both stores hold.
+    /// The daemon's pull arm passes it; a person never types it.
+    bus_id: Option<String>,
     body: Option<String>,
     body_file: Option<PathBuf>,
     raw: bool,
@@ -584,6 +588,7 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
         any_live: false,
         kind: None,
         reply_to: None,
+        bus_id: None,
         body: None,
         body_file: None,
         raw: false,
@@ -612,7 +617,11 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             index += 1;
             continue;
         }
-        match arg {
+        let current = arg
+            .starts_with("--")
+            .then(|| crate::spawn::role_migration::warn_retired(arg))
+            .flatten();
+        match current.as_deref().unwrap_or(arg) {
             "--harness" | "-H" => out.harness = Some(take_arg(args, &mut index, "--harness")?),
             "--provider" => {
                 out.provider_tombstone = Some(take_arg(args, &mut index, "--provider")?)
@@ -632,6 +641,14 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             "--any" => out.any_live = true,
             "--kind" | "-k" => out.kind = Some(take_arg(args, &mut index, "--kind")?),
             "--reply-to" => out.reply_to = Some(take_arg(args, &mut index, "--reply-to")?),
+            "--bus-id" => {
+                let value = take_arg(args, &mut index, "--bus-id")?;
+                if !crate::mail_bus::is_msg_id(&value) {
+                    eprintln!("error: --bus-id {value:?} is not a bus msg id (fmail-<12 hex>)");
+                    return Err(2);
+                }
+                out.bus_id = Some(value);
+            }
             "--body" | "-b" => out.body = Some(take_arg(args, &mut index, "--body")?),
             "--body-file" => {
                 out.body_file = Some(PathBuf::from(take_arg(args, &mut index, "--body-file")?));
@@ -1790,3 +1807,7 @@ mod style_gate_tests;
 #[cfg(test)]
 #[path = "system_arm_inbox_tests.rs"]
 mod system_arm_inbox_tests;
+
+#[cfg(test)]
+#[path = "node_lead_hint_tests.rs"]
+mod node_lead_hint_tests;

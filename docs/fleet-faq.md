@@ -158,7 +158,7 @@ The shapes, each measured:
 
 **A missing command reads as an empty list.** `fno inbox outstanding list` does not exist. The command printed a usage error, a grep filtered it to nothing, and the shell exited 0. When 283 questions were open, the read looked like none.
 
-**A path in an error is a path from somewhere.** CI reported `ERROR collecting tests/unit/test_lead_scope.py`. That path existed nowhere in the tree. The file was at `cli/tests/unit/test_lead_scope.py`, because CI reports relative to the root it runs pytest from. The pytest tree now lives at `tests/py`, and the same rule holds. A session nearly filed the check as stale.
+**A path in an error is a path from somewhere.** CI reported `ERROR collecting tests/unit/test_lead_scope.py`. That path existed nowhere in the tree. The file sat one level down, under the old `cli/` tree, because CI reports relative to the root it runs pytest from. The pytest tree now lives at `tests/py`, and the same rule holds. A session nearly filed the check as stale.
 
 **A refusal blames the reader that worked.** `fno agent session rm` refuses with `its harness row's presence in 'claude agents --json --all' could not be confirmed (the roster read failed)`. The same command seconds later in the same shell: exit 0, 32,578 bytes on stdout, 0 on stderr, 121 rows, target row present with `state: done`. The code folds "row still present" and "roster unreadable" into one condition and reports the second. Its printed remedy asks the caller to retry once the roster is readable, which names a condition already true.
 
@@ -265,7 +265,7 @@ What has no pair is the STATE. Every other side state is paired. The pairs: defe
 
 **Answer.** Several arms report the first line on stderr as the reason for an exit it did not cause. Read the code before you act on the blame.
 
-**Specimen.** `auto_continue` reported `skip=spawn-failed ... error=fno agent spawn exited 2: 1 live row(s) were minted without a provider stamp`. That sentence is a `_warn` at `cli/src/fno/agents/spawn_gate.py:577`, which is `print(msg, file=sys.stderr)` and nothing else. The function continues. Calling `provider_live_count` directly printed the warning and returned 0, 0 and 3 for claude, codex and zai, raising nothing. Second control: spawn's own usage error exits 78, not 2. Same shape twice more the same day: a normalize test error blamed a stale installed fno that was provably healthy, and the post-merge row above.
+**Specimen.** `auto_continue` reported `skip=spawn-failed ... error=fno agent spawn exited 2: 1 live row(s) were minted without a provider stamp`. That sentence was a `_warn` in the retired Python spawn gate, which was `print(msg, file=sys.stderr)` and nothing else. The function continues. Calling `provider_live_count` directly printed the warning and returned 0, 0 and 3 for claude, codex and zai, raising nothing. Second control: spawn's own usage error exits 78, not 2. Same shape twice more the same day: a normalize test error blamed a stale installed fno that was provably healthy, and the post-merge row above.
 
 *Graduates to:* Capture the failing call's own exit reason, not the last thing on stderr. A deduplicated warning is first in a fresh process, which is exactly why it keeps getting picked.
 
@@ -285,7 +285,9 @@ Do not change reap to agree with `top`. Reap holds the correct guards, and a cha
 
 **Specimen.** A queue of depth 3. The two oldest were `<task-notification> ... <summary>Monitor event: ...`, carrying that session's own monitor output. The third opened `This session is being continued from a previous conversation that ran out of context.` No person spoke in any of the three.
 
-*Graduates to:* both shapes in the synthetic-prefix list, with one test for each.
+A third shape hid the continuation line. When the summary held other people's artifact content, the harness put `<artifact-content-authored-by-others/>` and a notice line above it. A lead's stop hook then read that turn as an operator stand-down order.
+
+*Graduated:* all three shapes are in the synthetic-prefix list in `crates/fno-agent/src/runtime/provenance.rs`, and `ac8_machine_shapes_never_queue_and_are_counted` covers each.
 
 ## A check-run failed under a name that is not the rule that failed
 
@@ -387,7 +389,7 @@ Grep the name and you can still miss one. A third copy lived in `scripts/ci/chec
 
 **Answer.** Pass the node as a `--node` flag. The router reads the node id from `--node` or from `FNO_NODE`, and never from the payload text. An id that appears only inside the target payload is invisible to it.
 
-**Specimen.** `cli/src/fno/agents/spawn_defaults.py` derives the dispatch role from the node's `plan_path`. No node means no plan_path, so a planned node bills at the planning tier. On 2026-09-08 a spawn carrying the id only in its payload printed the note "planless target". It launched a Rust port on opus, against a standing rule that bars opus for implementation. The same spawn with the id passed as `--node` resolved the target lane and a flash model. The node had a 27.8K plan on disk throughout.
+**Specimen.** The retired Python spawn defaults derived the dispatch role from the node's `plan_path`. No node means no plan_path, so a planned node bills at the planning tier. On 2026-09-08 a spawn carrying the id only in its payload printed the note "planless target". It launched a Rust port on opus, against a standing rule that bars opus for implementation. The same spawn with the id passed as `--node` resolved the target lane and a flash model. The node had a 27.8K plan on disk throughout.
 
 *Graduates to:* the router parsing the node id out of the payload it already reads. A target command whose node the router cannot see must refuse rather than reroute.
 

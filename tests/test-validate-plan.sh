@@ -884,8 +884,10 @@ mkdir -p "$WALK_DIR/src" "$WALK_DIR/crates/x/src"
 printf 'def row_ref_valid(row):\n    return bool(row)\n' > "$WALK_DIR/src/reader.py"
 printf 'fn go(row: i32) -> bool {\n    row_ref_valid(row)\n}\n' > "$WALK_DIR/crates/x/src/reader.rs"
 git -C "$WALK_DIR" init -q
+git -C "$WALK_DIR" config user.name t
+git -C "$WALK_DIR" config user.email t@t
 git -C "$WALK_DIR" add .
-git -C "$WALK_DIR" -c user.name=t -c user.email=t@t commit -qm init
+git -C "$WALK_DIR" commit -qm init
 
 PLAN_WALK="$WALK_DIR/plan.md"
 cat > "$PLAN_WALK" <<'HEREDOC'
@@ -1281,6 +1283,8 @@ chmod +x "$CIA_STUB/fno"
 CIA_VAULT="$TMPDIR_BASE/cia-vault"
 mkdir -p "$CIA_VAULT"
 git -C "$CIA_VAULT" init -q
+git -C "$CIA_VAULT" config user.name t
+git -C "$CIA_VAULT" config user.email t@t
 CIA_NODE_REPO="$TMPDIR_BASE/cia-node-repo"
 mkdir -p "$CIA_NODE_REPO/.codegraph"
 printf 'stub\n' > "$CIA_NODE_REPO/.codegraph/db"

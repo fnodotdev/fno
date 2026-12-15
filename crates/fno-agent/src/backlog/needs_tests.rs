@@ -46,7 +46,7 @@ fn green_open_unreviewed_block_is_review_wedged() {
         false,
         5,
     );
-    let items = fold(&events, "", ALL, DEFAULT_FIRES_FLOOR);
+    let items = fold(&events, &[], ALL, DEFAULT_FIRES_FLOOR);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].kind, "review_wedged");
     assert_eq!(items[0].session_id, "s");
@@ -150,7 +150,7 @@ fn question_index_is_a_default_source_and_ask_is_folded_as_evidence() {
         .filter_map(|path| std::fs::read_to_string(path).ok())
         .collect::<Vec<_>>()
         .join("\n");
-    let items = fold(&events, "", ALL, DEFAULT_FIRES_FLOOR);
+    let items = fold(&events, &[], ALL, DEFAULT_FIRES_FLOOR);
 
     assert!(
         sources.contains(&index),
@@ -479,7 +479,6 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
         sink: Some("mux".to_string()),
         email: None,
         events_override: vec![],
-        ledger_override: None,
     };
     (dir, root, args)
 }

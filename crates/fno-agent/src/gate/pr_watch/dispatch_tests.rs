@@ -19,6 +19,7 @@ struct Fake {
     merge_receipt: Option<Value>,
     frozen: Option<String>,
     lock_refused: bool,
+    cut_at_pr: Option<i64>,
 }
 
 impl Seams for Fake {
@@ -82,7 +83,10 @@ impl Seams for Fake {
     fn ensure_merge_cleanup(&self, _: &Candidate, _: &str) -> Result<(), DoorError> {
         Ok(())
     }
-    fn freeze_refusal(&self, _: i64) -> Result<Option<String>, DoorError> {
+    fn freeze_refusal(&self, pr: i64) -> Result<Option<String>, DoorError> {
+        if self.cut_at_pr == Some(pr) {
+            return Err(DoorError::Cut);
+        }
         Ok(self.frozen.clone())
     }
     fn gh_backoff_left(&self) -> Result<f64, DoorError> {
@@ -352,4 +356,28 @@ fn a_fire_reads_the_envelope_and_not_only_the_exit() {
 #[test]
 fn a_pr_with_no_node_refuses_the_fire() {
     assert!(fire_argv(&Candidate::default(), Path::new("/")).is_none());
+}
+
+#[test]
+fn a_cut_mid_queue_keeps_the_counts_of_the_rows_already_handled() {
+    let rig = rig();
+    rig.seed(json!({KEY: {"retries": 0}}));
+    let fake = Fake {
+        frozen: Some("freeze".into()),
+        cut_at_pr: Some(8),
+        ..Default::default()
+    };
+    let mut second = queue_row(&rig);
+    second.cand.pr = 8;
+    let mut counts = QueueCounts::default();
+    let out = run_execute_queue(
+        &fake,
+        &[queue_row(&rig), second],
+        &rig.store(),
+        2,
+        "2026-11-05T00:00:00Z",
+        &mut counts,
+    );
+    assert_eq!(out, Err(DoorError::Cut));
+    assert_eq!(counts.held, 1);
 }

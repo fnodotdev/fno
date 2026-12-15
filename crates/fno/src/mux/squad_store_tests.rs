@@ -1988,3 +1988,13 @@ fn shot_pin_squad_needs_every_origin_under_a_pin_dir() {
         "/tmp"
     ])));
 }
+
+#[test]
+fn a_named_server_gets_its_own_squad_file() {
+    assert_eq!(super::squads_file_name(None), "squads.json");
+    assert_eq!(super::squads_file_name(Some("demo")), "squads.demo.json");
+    assert_eq!(
+        super::squads_file_name(Some("a/../b c")),
+        "squads.a_.._b_c.json"
+    );
+}

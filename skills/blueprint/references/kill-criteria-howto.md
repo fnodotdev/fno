@@ -144,13 +144,7 @@ grep -E 'iteration|status|abort_reason' \
   .fno/.aborted-archive/target-state.20260423T081234Z.md
 ```
 
-The archived file is the exact target-state.md at the moment of abort,
-with `status: ABORTED` and `abort_reason:` set. The ledger entry in
-`.fno/ledger.json` carries the same reason:
-
-```bash
-jq '.entries[] | select(.status == "aborted")' .fno/ledger.json
-```
+The archived file is the exact target-state.md at the moment of abort, with `status: ABORTED` and `abort_reason:` set. The ledger entry in the event store's run rows (`run_recorded`) carries the same reason. Read it with `fno agents history`.
 
 If the reason is `unspecified`, the engine emitted `<aborted>` without
 a `reason="..."` attribute - the stop hook logs a WARN for that case

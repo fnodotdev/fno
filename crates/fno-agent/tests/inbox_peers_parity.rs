@@ -10,6 +10,8 @@
 //! not a list, and a surface whose globs are not a list. A peer with no
 //! `surfaces` or no `project` drops silently.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::fs;
 use std::path::PathBuf;

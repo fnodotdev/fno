@@ -230,7 +230,7 @@ pub fn resolve_payload(payload: &Value) -> (Value, Vec<Value>) {
             resolve_row(row, &name, &catalog, &mut lines);
         }
     }
-    // Inline lane tables carry a closed vocabulary (slot_lanes.toml), so the
+    // Inline lane tables carry a closed vocabulary (fno_proto::slot_lane), so the
     // model value is replaced but no family key is added: fold would fault on
     // an unknown field.
     if let Some(lanes) = out.get_mut("lanes_raw").and_then(Value::as_array_mut) {

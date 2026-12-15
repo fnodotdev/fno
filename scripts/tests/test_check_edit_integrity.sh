@@ -39,6 +39,8 @@ trap 'rm -rf "$TMP"' EXIT
 REPO="$TMP/repo"
 mkdir -p "$REPO/docs"
 /usr/bin/git -C "$REPO" init -q
+/usr/bin/git -C "$REPO" config user.name t
+/usr/bin/git -C "$REPO" config user.email t@t
 cat > "$REPO/test_x.py" <<'PYEOF'
 def test_a():
     pass
@@ -51,7 +53,7 @@ def test_c():
 PYEOF
 printf 'hello\n' > "$REPO/docs/a.md"
 /usr/bin/git -C "$REPO" add .
-/usr/bin/git -C "$REPO" -c user.email=t@t -c user.name=t commit -qm base
+/usr/bin/git -C "$REPO" commit -qm base
 BASE_SHA="$(/usr/bin/git -C "$REPO" rev-parse HEAD)"
 
 # The second commit: one test gone, the .md's final newline gone.
@@ -64,7 +66,7 @@ def test_b():
 PYEOF
 printf 'hello' > "$REPO/docs/a.md"
 /usr/bin/git -C "$REPO" add .
-/usr/bin/git -C "$REPO" -c user.email=t@t -c user.name=t commit -qm cut
+/usr/bin/git -C "$REPO" commit -qm cut
 
 # T1: both findings print over the two-commit diff; advisory only, so 0.
 OUT="$(cd "$REPO" && EDIT_INTEGRITY_BASE="$BASE_SHA" bash "$SCRIPT")"
@@ -100,7 +102,7 @@ fi
 
 # T4: a deletion in the diff is judged as emptied content, not skipped.
 /usr/bin/git -C "$REPO" rm -q docs/a.md
-/usr/bin/git -C "$REPO" -c user.email=t@t -c user.name=t commit -qm drop-md
+/usr/bin/git -C "$REPO" commit -qm drop-md
 OUT="$(cd "$REPO" && EDIT_INTEGRITY_BASE="$BASE_SHA" bash "$SCRIPT" 2>/dev/null)"
 RC=$?
 if [[ $RC -eq 0 && "$OUT" == *"docs/a.md"*"file is now empty"* ]]; then

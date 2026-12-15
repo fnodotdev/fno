@@ -5,6 +5,7 @@
 //! goldens, which carry this report byte for byte on the states a fresh init
 //! lands in.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::gate::loopcheck::self_review_floor::EMIT_SHAPE;
 use crate::harness::{AsHarness, Harness};
 use crate::pid::Pid;
@@ -181,7 +182,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

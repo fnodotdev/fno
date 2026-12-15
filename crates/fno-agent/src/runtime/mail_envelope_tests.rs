@@ -33,7 +33,10 @@ fn envelopes_render_the_header_line_over_the_body() {
         &path,
     )
     .unwrap();
-    assert_eq!(rendered, "`@folio · msg-1`\nFix the gate. Then ship.");
+    assert_eq!(
+        rendered,
+        "`@folio · msg-1`\nFix the gate. Then ship.\nreply: fno mail reply --to msg-1"
+    );
     // The law form: no third field when a body is present, and the
     // body rides whole - the text never shows twice (AC10-HP).
     let body_once = render_at(
@@ -46,7 +49,7 @@ fn envelopes_render_the_header_line_over_the_body() {
     .unwrap();
     assert_eq!(
         body_once,
-        "`@folio · fmail-0123456789ab`\nFix the gate. Details follow."
+        "`@folio · fmail-0123456789ab`\nFix the gate. Details follow.\nreply: fno mail reply --to fmail-0123456789ab"
     );
     // A given subject drops when a body is present; it rides only a
     // header-only mail (the law).
@@ -60,7 +63,7 @@ fn envelopes_render_the_header_line_over_the_body() {
     .unwrap();
     assert_eq!(
         subject,
-        "`@folio · fmail-0123456789ab`\nFix the gate. Details follow."
+        "`@folio · fmail-0123456789ab`\nFix the gate. Details follow.\nreply: fno mail reply --to fmail-0123456789ab"
     );
     // The law drops a bodied mail's subject, so a subject that could
     // forge a header field no longer refuses the send: no header would
@@ -75,7 +78,7 @@ fn envelopes_render_the_header_line_over_the_body() {
     .unwrap();
     assert_eq!(
         dropped_bad_subject,
-        "`@folio · fmail-0123456789ab`\nFix the gate. Details follow."
+        "`@folio · fmail-0123456789ab`\nFix the gate. Details follow.\nreply: fno mail reply --to fmail-0123456789ab"
     );
     let plain = render_at(
         &json!({
@@ -84,13 +87,19 @@ fn envelopes_render_the_header_line_over_the_body() {
         &path,
     )
     .unwrap();
-    assert!(plain.starts_with("`folio · msg-2`\nhello"), "{plain}");
+    assert_eq!(
+        plain,
+        "`folio · msg-2`\nhello\nreply: fno mail reply --to msg-2"
+    );
     let header = render_at(
         &json!({"mode":"tag", "from":"quill-short", "id":"msg-3"}),
         &path,
     )
     .unwrap();
-    assert_eq!(header, "`@quill · msg-3 · (empty)`");
+    assert_eq!(
+        header,
+        "`@quill · msg-3 · (empty)`\nreply: fno mail reply --to msg-3"
+    );
     // The pane lane's fenced delivery (payload `fence`, or FNO_MAIL_FENCE=1
     // on the pane-prepare child): the body rides a backtick run one longer
     // than any run it holds; the header line stays readable.
@@ -104,7 +113,7 @@ fn envelopes_render_the_header_line_over_the_body() {
     .unwrap();
     assert_eq!(
         fenced,
-        "`@folio · msg-4`\n````fno-pane\nhi ```x``` there\n````",
+        "`@folio · msg-4`\n````fno-pane\nhi ```x``` there\n````\nreply: fno mail reply --to msg-4",
     );
     // The fence clears: a run one longer than anything the body holds.
     assert_eq!(fence_for("hi ```x``` there"), "````");
@@ -120,7 +129,12 @@ fn envelopes_render_the_header_line_over_the_body() {
         &path,
     )
     .unwrap();
-    assert_eq!(plain, "`@folio · msg-4`\nhi ```x``` there",);
+    assert_eq!(
+        plain,
+        "`@folio · msg-4`\nhi ```x``` there\nreply: fno mail reply --to msg-4",
+    );
+    // A reader sees the body as the sender wrote it: no reply line.
+    assert_eq!(crate::mail_header::display_body(&plain), "hi ```x``` there");
     // The Messages tab reads the fenced pane delivery as its plain body.
     assert_eq!(
         crate::mail_header::display_body(&fenced),

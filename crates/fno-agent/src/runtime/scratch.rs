@@ -20,6 +20,7 @@
 //! `insufficient: control failed`, so a broken classifier can never read as
 //! a quiet machine.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -414,7 +415,7 @@ pub fn repo_blob_set(repo_root: &Path) -> HashSet<String> {
     let Ok(out) = std::process::Command::new("git")
         .args(["cat-file", "--batch-all-objects", "--batch-check"])
         .current_dir(repo_root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return HashSet::new();
     };
@@ -1247,7 +1248,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             let mut fno = |argv: &[&str]| -> Result<String, String> {
                 let out = std::process::Command::new(crate::scrape::fno_bin())
                     .args(argv)
-                    .output();
+                    .output_bounded(LOCAL_SECS);
                 match out {
                     Ok(o) if o.status.success() => {
                         Ok(String::from_utf8_lossy(&o.stdout).into_owned())

@@ -7,6 +7,7 @@
 //! required + derived keys, where the Python leg read its own
 //! serialize_entry projection.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::paths::AgentsHome;
 use crate::session_truth::{resolve_session, session_transcript, Stores};
 use serde_json::{json, Value};
@@ -646,7 +647,7 @@ fn repo_root_for_lint() -> Option<std::path::PathBuf> {
         .arg("-C")
         .arg(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
         let top = String::from_utf8_lossy(&out.stdout).trim().to_string();

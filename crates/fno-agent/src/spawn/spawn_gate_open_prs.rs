@@ -6,6 +6,8 @@
 //! review, merge) is exempt: it shrinks the pile instead of growing it. A node
 //! holds a PR when its graph row links one, or when an open PR's head branch
 //! carries the node id (a worker that never recorded the link still owns it).
+//! A draft PR is parked work, so it does not count toward the cap; the
+//! refusal names how many drafts it skipped.
 
 use std::path::Path;
 
@@ -64,9 +66,11 @@ fn node_has_pr(node: &str) -> bool {
     node_has_pr_at(&crate::graph_get::default_graph_path(), node)
 }
 
-/// The open PR count plus each open PR's head branch.
+/// The ready (non-draft) open PR count, the draft count the cap skipped, and
+/// each open PR's head branch. A draft head still exempts its node.
 pub(crate) struct OpenPrs {
     count: usize,
+    drafts: usize,
     heads: Vec<String>,
 }
 
@@ -75,16 +79,20 @@ impl OpenPrs {
     fn counted(count: usize) -> Self {
         OpenPrs {
             count,
+            drafts: 0,
             heads: Vec::new(),
         }
     }
 
-    /// Any open head naming the node id segment carries it: `feat/x-1-slug`,
-    /// `feature/x-1-slug` and `bugfix/x-1-slug` all hold node x-1. The
-    /// trailing dash keeps `x-1` from matching `x-1d`.
+    /// Any open head with a path segment that starts with the node id carries
+    /// it: `feat/x-1-slug`, `feature/x-1-slug` and `bugfix/x-1-slug` all hold
+    /// node x-1. The trailing dash keeps `x-1` from matching `x-1d`, and the
+    /// segment start keeps it from matching `box-x-1-a`.
     fn holds_node(&self, node: &str) -> bool {
         let needle = format!("{node}-");
-        self.heads.iter().any(|h| h.contains(&needle))
+        self.heads
+            .iter()
+            .any(|h| h.split('/').any(|seg| seg.starts_with(&needle)))
     }
 }
 
@@ -100,8 +108,17 @@ fn count_open_prs(cwd: &Path) -> Result<OpenPrs, String> {
         .filter_map(|pr| pr.pointer("/head/ref").and_then(Value::as_str))
         .map(str::to_string)
         .collect();
+    let drafts = prs
+        .iter()
+        .filter(|pr| {
+            pr.pointer("/draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .count();
     Ok(OpenPrs {
-        count: prs.len(),
+        count: prs.len() - drafts,
+        drafts,
         heads,
     })
 }
@@ -146,11 +163,12 @@ fn gate_with(
         }
     }
     let open = prs.as_ref().map(|p| p.count);
+    let drafts = prs.as_ref().map_or(0, |p| p.drafts);
     let Some(term) = open_pr_term(open, cap) else {
         return Ok(());
     };
     eprintln!(
-        "spawn-gate: {term}; holding the new target seat. Merge or close PRs, then respawn; \
+        "spawn-gate: {term} ({drafts} draft PRs not counted); holding the new target seat. Merge or close PRs, then respawn; \
          fix, review and merge work on a node that already holds an open PR still runs. To change the limit: set \
          agents.max_open_prs in ~/.fno/config.toml (0 disables)."
     );
@@ -160,6 +178,7 @@ fn gate_with(
             "status": "refused",
             "reason": "open_pr_cap",
             "open_prs": open,
+            "draft_prs_skipped": drafts,
             "max_open_prs": cap,
             "remedy": "merge or close open PRs; a spawn for a node that already holds an open PR (graph pr link, or an open branch naming <node>-) is exempt",
         }),

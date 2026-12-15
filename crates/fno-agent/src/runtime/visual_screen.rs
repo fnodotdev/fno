@@ -16,6 +16,7 @@
 //! after shot then goes loose instead of pairing stale paint into a new
 //! critique.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -350,7 +351,7 @@ pub fn run_critique_prep(args: &[String]) -> i32 {
         None => match std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&cwd)
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
             _ => {

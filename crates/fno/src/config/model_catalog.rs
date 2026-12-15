@@ -291,8 +291,12 @@ pub(crate) fn merge_model_choices(base: &mut Vec<ModelChoice>, extra: &[ModelCho
 
 #[cfg(test)]
 pub(crate) fn state_env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    // One lock for every test that mutates process env. A second lock here let
+    // a state-env test reset FNO_CONFIG under a config-set test that held the
+    // other lock.
+    crate::digest_overlay::ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// The state root: `FNO_STATE_DIR` when set, else `$HOME/.fno`. The same

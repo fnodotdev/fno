@@ -25,6 +25,8 @@
 //! env block. Only stderr is filtered, dropping the first-run setup noise;
 //! stdout stays raw, so a stray banner would fail the byte compare loudly.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden, Golden};

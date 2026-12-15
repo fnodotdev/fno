@@ -35,6 +35,18 @@ pub(crate) const SKIP_RULES: &[(&str, &str)] = &[
         "This session is being continued from a previous conversation",
         "compaction_preamble",
     ),
+    // When the summarized context held other people's artifact content, the
+    // harness puts this tag and notice line ABOVE the continuation line, so
+    // the rule above never sees its prefix. Measured: all 332 notice lines
+    // across transcripts were followed by the continuation line.
+    (
+        "<artifact-content-authored-by-others/>",
+        "compaction_preamble",
+    ),
+    (
+        "The summarized conversation included Artifact content written by people other than you",
+        "compaction_preamble",
+    ),
     ("Another Claude session sent a message:", "teammate_message"),
     // The two provenance rules the queue never met: a cross-session message
     // is a teammate shape by another transport, and a keepalive ping is the

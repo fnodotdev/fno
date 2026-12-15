@@ -3,6 +3,7 @@
 //! `fno-agent wave check|fork|join` is a transport-only door used by plan
 //! validation and `/execute waves`; it is not an advertised `fno` command.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_yaml_ng::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
@@ -208,7 +209,7 @@ fn git(cwd: &Path, args: &[&OsStr]) -> Result<Output, String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("could not run git: {e}"))
 }
 
@@ -940,7 +941,7 @@ fn run_verify(root: &Path, task: &Task) -> Result<(), String> {
         .arg("-c")
         .arg(&task.verify)
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("task {} verify could not start: {e}", task.id))?;
     if !output.status.success() {
         return Err(format!("task {} verify failed: {}", task.id, task.verify));
@@ -1050,7 +1051,7 @@ fn run_join_at(
             .arg("-C")
             .arg(&cwd)
             .args(["merge", "--no-ff", "--no-edit", branch.as_str()])
-            .output()
+            .output_bounded(LOCAL_SECS)
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
             let conflict = git_text(&cwd, &["diff", "--name-only", "--diff-filter=U"])

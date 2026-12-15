@@ -228,6 +228,76 @@ fn concurrent_cursor_writers_keep_every_insert() {
         ids.len(),
         "a concurrent save dropped an id: {seen:?}"
     );
+    let dir = cursor_path(&root, "rules-seen", "sess")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(dir.join(".lock").exists(), "one dir lock per cursor dir");
+    assert!(
+        !dir.join("sess.json.lock").exists(),
+        "no per-session lock file"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The sweep reaps an aged dir lock; the next writer must not care.
+#[test]
+fn a_reaped_dir_lock_is_recreated_by_the_next_writer() {
+    let root = std::env::temp_dir().join(format!(
+        "fno-announce-cursor-relock-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    update_cursor(&root, "rules-seen", "sess", |seen| {
+        seen.insert("one".to_string());
+        true
+    });
+    let lock = cursor_path(&root, "rules-seen", "sess")
+        .parent()
+        .unwrap()
+        .join(".lock");
+    assert!(lock.exists());
+    std::fs::remove_file(&lock).unwrap();
+    update_cursor(&root, "rules-seen", "sess", |seen| {
+        seen.insert("two".to_string());
+        true
+    });
+    assert!(lock.exists(), "the next writer recreates a reaped dir lock");
+    assert_eq!(load_cursor(&root, "rules-seen", "sess").len(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// gc_sweep keeps in-window files, so an acquired lock must move its own
+/// mtime forward or the reap would delete a lock a live writer holds.
+#[test]
+fn an_acquired_dir_lock_refreshes_its_mtime() {
+    let root = std::env::temp_dir().join(format!(
+        "fno-announce-cursor-mtime-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    update_cursor(&root, "rules-seen", "sess", |seen| {
+        seen.insert("one".to_string());
+        true
+    });
+    let lock = cursor_path(&root, "rules-seen", "sess")
+        .parent()
+        .unwrap()
+        .join(".lock");
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let f = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+    f.set_modified(old).unwrap();
+    drop(f);
+    let before = std::fs::metadata(&lock).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    update_cursor(&root, "rules-seen", "sess", |_| false);
+    let after = std::fs::metadata(&lock).unwrap().modified().unwrap();
+    assert!(
+        after > before,
+        "the acquired lock's mtime must move forward"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

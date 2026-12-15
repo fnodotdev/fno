@@ -48,6 +48,25 @@ if [ "$mode" = "stable" ]; then
   # probe below and strand that change off the registry. It runs after the
   # stamp, so fno reads its release number here.
   bash scripts/release/check-publish-freshness.sh --include-fno
+
+  # Matching pins: fno-agent and fno publish against the sub-crate versions
+  # this release uploads. A pin that differs from the sub-crate's manifest
+  # (a stale one, or a loose `0.0`) would resolve an older registry copy,
+  # so the stable leg refuses before any upload.
+  pin_bad=""
+  for dep in fno-agent fno; do
+    for sib in fno-mail fno-proto; do
+      line="$(grep -E "^${sib} *=" "crates/${dep}/Cargo.toml" || true)"
+      [ -n "$line" ] || continue
+      pin="$(printf '%s' "$line" | perl -ne 'if(/version\s*=\s*"([^"]*)"/ || /^\S+\s*=\s*"([^"]*)"/){print $1; exit}')"
+      want="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "crates/${sib}/Cargo.toml")"
+      if [ "$pin" != "$want" ]; then
+        echo "::error::${dep} pins ${sib} ${pin:-<no version>} but crates/${sib} reads ${want}; set the pin to ${want} before the stable publish"
+        pin_bad=1
+      fi
+    done
+  done
+  [ -z "$pin_bad" ] || exit 1
 else
   # The leaf preflight keeps PR mode: the changed-tree-on-published-version
   # refusal covers the self-versioned crates, and fno is out of scope.

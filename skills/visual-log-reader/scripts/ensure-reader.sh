@@ -60,6 +60,12 @@ fi
 # verdict line on stdout and returns the check exit code.
 do_check() {
     local age_read
+    # An empty body means the registry read itself failed (jq exits 0 on no
+    # input), so presence is unknown: never say the reader is present.
+    if [[ -z "${BLOB//[[:space:]]/}" ]]; then
+        echo "registry unreadable: empty read; check with: fno agent session list"
+        return 1
+    fi
     # Count first, then read: binding syntax (`as $r`) skips its body when
     # the row is absent, and an empty read would compare as 0 and read fresh.
     # The read's failure must land in a verdict, never abort the probe: under

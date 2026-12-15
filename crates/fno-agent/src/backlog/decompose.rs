@@ -8,6 +8,7 @@
 //! a bad spec leaves the graph exactly as it was.
 
 use super::workflows::text_at;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::plans_path::PinnedTimestamp;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -152,8 +153,9 @@ fn plan_base(plan_path: Option<&str>) -> Result<String, DecomposeErr> {
     match plan_path {
         Some(pp) if !pp.is_empty() => Ok(pp.split('#').next().unwrap_or(pp).to_string()),
         _ => Err(DecomposeErr::new(
-            "epic has no plan_path; cannot address group fragments. To fold \
-             existing nodes into a plan-less epic run: fno backlog contain <epic> <id>...",
+            "epic has no plan_path; cannot address group fragments. Blueprint \
+             the epic first. To fold existing nodes into one delivery unit, name \
+             a feature node as the owner: fno backlog contain <feature> <id>...",
             1,
         )),
     }
@@ -2792,7 +2794,7 @@ fn fanout_spawn_think(child: &Value, why_digest: &str, lane: &'static str) -> Fa
     }
     cmd.args(["--name", &name, "--", &prompt]);
     cmd.env("FNO_SPAWN_TRIGGER", format!("think_spawn:birth"));
-    let out = cmd.output();
+    let out = cmd.output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => FanoutRow {
             id: node_id,

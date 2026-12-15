@@ -741,6 +741,9 @@ pub(super) async fn mouse_pre_pass(
         if view.sideline_drag.is_some() {
             match rep.kind {
                 MouseKind::Drag(MouseButton::Left) => {
+                    if let Some(d) = view.sideline_drag.as_mut() {
+                        d.moved = true;
+                    }
                     if view.drag_sideline_to(rep.col, Instant::now()) {
                         let (r, c) = view.content_dims();
                         write_msg(sock_w, &ClientMsg::Resize { rows: r, cols: c })
@@ -750,7 +753,15 @@ pub(super) async fn mouse_pre_pass(
                     continue;
                 }
                 MouseKind::Release(MouseButton::Left) => {
+                    let tap = view.sideline_drag.is_some_and(|d| !d.moved);
                     view.end_sideline_drag(rep.row, rep.col);
+                    if tap {
+                        view.tap_sideline_border();
+                        let (r, c) = view.content_dims();
+                        write_msg(sock_w, &ClientMsg::Resize { rows: r, cols: c })
+                            .await
+                            .map_err(|e| format!("sideline resize send failed: {e}"))?;
+                    }
                     continue;
                 }
                 // A non-left termination (a wheel, another button) ends the drag.
@@ -926,6 +937,7 @@ pub(super) async fn mouse_pre_pass(
                 view.sideline_drag = Some(SidelineDrag {
                     start_width: view.sideline_width,
                     last_at: Instant::now(),
+                    moved: false,
                 });
                 continue;
             }

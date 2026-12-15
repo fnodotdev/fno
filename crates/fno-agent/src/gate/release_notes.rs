@@ -8,6 +8,7 @@
 //! payload (Locked Decision 6, installed-fno-staleness.md): it reads these
 //! rows out of `fno doctor update --check`'s JSON, never git.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -41,7 +42,7 @@ fn git(source: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(source)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !output.status.success() {
         return None;

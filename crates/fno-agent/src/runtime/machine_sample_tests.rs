@@ -132,3 +132,60 @@ fn working_counts_each_session_once_inside_the_window() {
     };
     assert_eq!(working_count(&refs, &age), 2);
 }
+
+#[test]
+fn pane_count_sums_the_newest_event_per_session_and_none_when_no_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("events.jsonl");
+    // A missing journal reads None, never Some(0).
+    assert!(pane_count_from_journal(&journal).is_none());
+    let line = |session: &str, panes: usize| {
+        serde_json::json!({
+            "ts": "2026-12-08T00:00:00Z",
+            "type": "mux_pane_counters",
+            "source": "daemon",
+            "data": {"session": session, "panes": vec![0u64; panes]},
+        })
+        .to_string()
+    };
+    // main emits 3 then 5; other emits 2. The newest event per session wins:
+    // 5 + 2 = 7, and main's older 3-pane event must not overwrite its 5.
+    std::fs::write(
+        &journal,
+        format!(
+            "{}\n{}\n{}\n",
+            line("main", 3),
+            line("other", 2),
+            line("main", 5)
+        ),
+    )
+    .unwrap();
+    assert_eq!(pane_count_from_journal(&journal), Some(7));
+    // A journal with no mux_pane_counters row reads None, not Some(0).
+    std::fs::write(&journal, "{\"type\":\"machine_sample\",\"data\":{}}\n").unwrap();
+    assert!(pane_count_from_journal(&journal).is_none());
+}
+
+#[test]
+fn largest_transcript_bytes_reports_the_max_statable_and_none_when_no_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = dir.path().join("big.jsonl");
+    let small = dir.path().join("small.jsonl");
+    std::fs::write(&big, vec![b'x'; 250]).unwrap();
+    std::fs::write(&small, vec![b'x'; 100]).unwrap();
+    let row = |path: Option<&str>| crate::state::RegistryEntry {
+        transcript_path: path.map(str::to_string),
+        ..Default::default()
+    };
+    let rows = vec![
+        row(Some(big.to_str().unwrap())),
+        row(Some(small.to_str().unwrap())),
+    ];
+    let refs: Vec<_> = rows.iter().collect();
+    assert_eq!(largest_transcript_bytes(&refs), Some(250));
+    // A row whose transcript is gone contributes nothing; no live row -> None.
+    let missing = vec![row(Some("/nonexistent/transcript.jsonl"))];
+    let missing_refs: Vec<_> = missing.iter().collect();
+    assert!(largest_transcript_bytes(&missing_refs).is_none());
+    assert!(largest_transcript_bytes(&[]).is_none());
+}

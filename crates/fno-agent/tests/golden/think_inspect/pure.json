@@ -657,8 +657,7 @@
         "plans": [
           "20260725-retro-synthesis-x-abcd.md",
           "plain.md"
-        ],
-        "lessons": "{}\n{}\n"
+        ]
       },
       "output": {
         "source": "AGENTS.md",
@@ -667,36 +666,31 @@
         ],
         "retro_syntheses": [
           "<TMP>/plans/20260725-retro-synthesis-x-abcd.md"
-        ],
-        "lesson_candidates": 2
+        ]
       }
     },
     {
       "fn": "pitfalls",
       "input": {
         "files": {},
-        "plans": null,
-        "lessons": null
+        "plans": null
       },
       "output": {
         "source": "missing",
         "entries": [],
-        "retro_syntheses": [],
-        "lesson_candidates": 0
+        "retro_syntheses": []
       }
     },
     {
       "fn": "pitfalls",
       "input": {
         "files": {},
-        "plans": [],
-        "lessons": "\n  \n{}\n"
+        "plans": []
       },
       "output": {
         "source": "missing",
         "entries": [],
-        "retro_syntheses": [],
-        "lesson_candidates": 1
+        "retro_syntheses": []
       }
     },
     {
@@ -713,8 +707,7 @@
           "retro-synthesis.md",
           "retro-synthesis.txt",
           "my-retro-synthesis-notes.md"
-        ],
-        "lessons": "{}\r\n{}\r\n\r\n"
+        ]
       },
       "output": {
         "source": "missing",
@@ -725,8 +718,7 @@
           "<TMP>/plans/20260601-retro-synthesis-f.md",
           "<TMP>/plans/20260501-retro-synthesis-e.md",
           "<TMP>/plans/20260401-retro-synthesis-d.md"
-        ],
-        "lesson_candidates": 2
+        ]
       }
     },
     {
@@ -4625,7 +4617,6 @@
         "plans": {
           "20260725-retro-synthesis-x-abcd.md": "# Retro\n"
         },
-        "lessons": "{}\n{}\n",
         "commands": {
           "git rev-parse --abbrev-ref": [
             "feature/x-4007\n",
@@ -4761,8 +4752,7 @@
             ],
             "retro_syntheses": [
               "<TMP>/plans/20260725-retro-synthesis-x-abcd.md"
-            ],
-            "lesson_candidates": 2
+            ]
           },
           "warnings": [
             "duplicate recall ran without the fts lane: graph entries were injected without the graph file; the fts lane is unavailable"
@@ -4785,7 +4775,6 @@
           "drizzle.config.ts": "export default {}\n"
         },
         "plans": null,
-        "lessons": null,
         "commands": {
           "git rev-parse --abbrev-ref": [
             null,
@@ -4855,8 +4844,7 @@
           "pitfalls": {
             "source": "missing",
             "entries": [],
-            "retro_syntheses": [],
-            "lesson_candidates": 0
+            "retro_syntheses": []
           },
           "warnings": [
             "repository evidence is incomplete",
@@ -4892,7 +4880,6 @@
           "other.md": "---\ntitle: x-bbbb only\n---\n",
           "broken.md": "---\nx-bbbb: [unclosed\n---\n"
         },
-        "lessons": null,
         "commands": {
           "git rev-parse --abbrev-ref": [
             "feature/x-4007\n",
@@ -5013,8 +5000,7 @@
           "pitfalls": {
             "source": "missing",
             "entries": [],
-            "retro_syntheses": [],
-            "lesson_candidates": 0
+            "retro_syntheses": []
           },
           "warnings": [
             "duplicate recall ran without the fts lane: graph entries were injected without the graph file; the fts lane is unavailable"
@@ -5050,7 +5036,6 @@
         "archive": [],
         "repo_files": {},
         "plans": null,
-        "lessons": null,
         "commands": {
           "git rev-parse --abbrev-ref": [
             null,
@@ -5138,8 +5123,7 @@
           "pitfalls": {
             "source": "missing",
             "entries": [],
-            "retro_syntheses": [],
-            "lesson_candidates": 0
+            "retro_syntheses": []
           },
           "warnings": [
             "repository evidence is incomplete",
@@ -5207,7 +5191,6 @@
           "supabase/migrations/1.sql": "x"
         },
         "plans": {},
-        "lessons": "",
         "commands": {
           "git rev-parse --abbrev-ref": [
             "feature/x-4007\n",
@@ -5352,8 +5335,7 @@
           "pitfalls": {
             "source": "missing",
             "entries": [],
-            "retro_syntheses": [],
-            "lesson_candidates": 0
+            "retro_syntheses": []
           },
           "warnings": [
             "pull request evidence is unavailable",
@@ -5402,7 +5384,6 @@
         "archive": [],
         "repo_files": {},
         "plans": {},
-        "lessons": null,
         "commands": {
           "git rev-parse --abbrev-ref": [
             "feature/x-4007\n",
@@ -5484,8 +5465,7 @@
           "pitfalls": {
             "source": "missing",
             "entries": [],
-            "retro_syntheses": [],
-            "lesson_candidates": 0
+            "retro_syntheses": []
           },
           "warnings": [
             "seed lane returned no candidates; this is not a measured absence. Widen the seed to the design body, or run: fno backlog find '<2-3 salient terms>'",
@@ -5546,8 +5526,7 @@
           "entries": [
             "a"
           ],
-          "retro_syntheses": [],
-          "lesson_candidates": 3
+          "retro_syntheses": []
         },
         "warnings": []
       },
@@ -5595,8 +5574,7 @@
           "entries": [
             "a"
           ],
-          "retro_syntheses": [],
-          "lesson_candidates": 3
+          "retro_syntheses": []
         },
         "warnings": [
           "one",
@@ -5653,8 +5631,7 @@
           "entries": [
             "a"
           ],
-          "retro_syntheses": [],
-          "lesson_candidates": 3
+          "retro_syntheses": []
         },
         "warnings": []
       },
@@ -5710,8 +5687,7 @@
           "entries": [
             "a"
           ],
-          "retro_syntheses": [],
-          "lesson_candidates": 3
+          "retro_syntheses": []
         },
         "warnings": []
       },

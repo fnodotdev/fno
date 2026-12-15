@@ -109,6 +109,8 @@ pub(crate) struct MemberRowTail {
 pub(crate) struct PayloadTail {
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) row_count: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) regression_rows: Option<i64>,
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) regression_pass_rate: Option<Value>,
     #[serde(default, deserialize_with = "opt_value_present")]

@@ -217,6 +217,23 @@ fn a_fenced_permission_mode_rides_the_launch_spec() {
     assert!(bare_spec["permission_mode"].is_null());
 }
 
+/// The thread door resolves its mode through the same helper as the headless
+/// door, so a fenced `--permission-mode` is honored and an explicit param wins.
+#[test]
+fn a_fenced_permission_mode_resolves_for_both_doors() {
+    let fenced = serde_json::json!({"harness_args": ["--permission-mode=plan"]});
+    let both = serde_json::json!({
+        "permission_mode": "acceptEdits",
+        "harness_args": ["--permission-mode", "plan"],
+    });
+    assert_eq!(requested_permission_mode(&fenced).as_deref(), Some("plan"));
+    assert_eq!(
+        requested_permission_mode(&both).as_deref(),
+        Some("acceptEdits")
+    );
+    assert_eq!(requested_permission_mode(&serde_json::json!({})), None);
+}
+
 /// The pane spec is the launch spec in a file only its owner reads, because
 /// it carries the endpoint key. A missing model refuses before any write. A
 /// caller-assigned id names the TUI's first session, so the spec carries it and

@@ -4,6 +4,8 @@
 //! the built binary against real temp git repos because the nudge is a
 //! stderr side effect of the command entry point.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::process::Command;
 
 fn git(cwd: &std::path::Path, args: &[&str]) {

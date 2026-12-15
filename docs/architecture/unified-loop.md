@@ -356,7 +356,7 @@ Every worktree resolves its local journal from the worktree root, and setup syml
 The project symlink removes the former cross-worktree visibility dependency. The global `~/.fno/events.jsonl` stays a cross-project mirror, not the mechanism that makes sibling worktrees agree.
 
 Two sibling worktrees on the same exact HEAD share attestations by design. Session identity records whether the coverage came from the author or another reviewer.
-`finalize.rs` reads the project log alone (`coverage_satisfied_in_latest_event`, `covered_head_from_event`) because finalize is invoked by the loop-check that just wrote the event, in that same directory; if finalize ever gains a caller that can stand elsewhere, those two become the same bug.
+`finalize.rs` reads the project log alone (`coverage_satisfied_in_latest_event`) because finalize is invoked by the loop-check that just wrote the event, in that same directory; if finalize ever gains a caller that can stand elsewhere, that read becomes the same bug.
 
 There is no environment override.
 A probe that cannot pass here is fixed by editing the plan, which is visible in git; a wedged one falls to the existing `NoProgress` and `Budget` backstops.
@@ -560,7 +560,7 @@ The `/megawalk` skill launched `fno agent loop run --driver megawalk` in the bac
 
 ## The megatron driver (removed)
 
-The megatron fleet-orchestration driver (`loop_megatron.rs`, `cli/src/fno/megatron/`, the `/megatron` skill, and the `--driver megatron` arm) was removed in the cutlist. `-C` spawn-into-project plus auto-worktree now covers multi-repo work. A multi-repo feature is one backlog node per project linked by `blocked_by`, each shipping its own PR. The megawalk arm is also removed (above). The unified loop's live driver is `target`. The `lead` and `term` walk arms joined later in their own loop files.
+The megatron fleet-orchestration driver (`loop_megatron.rs`, the Python megatron package, the `/megatron` skill, and the `--driver megatron` arm) was removed in the cutlist. `-C` spawn-into-project plus auto-worktree now covers multi-repo work. A multi-repo feature is one backlog node per project linked by `blocked_by`, each shipping its own PR. The megawalk arm is also removed (above). The unified loop's live driver is `target`. The `lead` and `term` walk arms joined later in their own loop files.
 
 ### Batch-queue deprecation (task 3.2)
 

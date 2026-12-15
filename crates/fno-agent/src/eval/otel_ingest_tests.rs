@@ -120,7 +120,7 @@ async fn post_oversized(port: u16) -> u16 {
 /// declaration: the suite is shrink-only (CI test-delta cap), so the
 /// receiver roundtrip and dedupe (AC1), the malformed and oversized
 /// refusals (AC2), the otel_env decision (AC5, AC6), and the exact-cost
-/// reads with the ledger fallback (AC7, AC8) all live here.
+/// reads with the run-row fallback (AC7, AC8) all live here.
 #[tokio::test]
 async fn session_meter_unmetered_cost_stays_unknown() {
     // AC5: a port file and a clean ambient env produce the six pairs.
@@ -381,62 +381,60 @@ async fn session_meter_unmetered_cost_stays_unknown() {
         .unwrap();
 
     // AC7 + AC8: the exact-cost read prefers OTel rows, falls back to the
-    // ledger, and an absent db reads None.
-    let ledger = home.root().join("ledger.json");
-    std::fs::write(
-            &ledger,
-            r#"{"entries": [{"session_id": "sess-1", "cost_usd": 9.99}, {"session_id": "sess-4", "cost_usd": 3.5}]}"#,
-        )
-        .unwrap();
+    // run rows, and an absent db reads None.
+    let runs = home.root().join("events.jsonl");
+    crate::loopcheck::seed_run_rows(
+        &runs,
+        &[
+            json!({"session_id": "sess-1", "cost_usd": 9.99}),
+            json!({"session_id": "sess-4", "cost_usd": 3.5}),
+        ],
+    );
     assert_eq!(
-        crate::burn_watch::session_cost_exact(&home.otel_dir().join("otel.db"), &ledger, "sess-1"),
+        crate::burn_watch::session_cost_exact(&home.otel_dir().join("otel.db"), &runs, "sess-1"),
         Some(0.004)
     );
     assert_eq!(
         crate::team_spend::session_meter(
             &home.otel_dir().join("otel.db"),
-            &ledger,
+            &runs,
             None,
             Some("sess-1")
         ),
         crate::team_spend::SessionMeter::Exact(0.004)
     );
-    // sess-2 holds an OTel row, so the ledger never answers for it; a
-    // session with no rows reads the ledger estimate.
+    // sess-2 holds an OTel row, so the run rows never answer for it; a
+    // session with no OTel rows reads the run-row estimate.
     assert_eq!(
-        crate::burn_watch::session_cost_exact(&home.otel_dir().join("otel.db"), &ledger, "sess-4"),
+        crate::burn_watch::session_cost_exact(&home.otel_dir().join("otel.db"), &runs, "sess-4"),
         Some(3.5)
     );
     assert_eq!(
         crate::team_spend::session_meter(
             &home.otel_dir().join("otel.db"),
-            &ledger,
+            &runs,
             None,
             Some("sess-4")
         ),
         crate::team_spend::SessionMeter::Estimated(3.5)
     );
     assert_eq!(
-        crate::burn_watch::session_cost_exact(
-            &home.otel_dir().join("absent.db"),
-            &ledger,
-            "sess-4"
-        ),
+        crate::burn_watch::session_cost_exact(&home.otel_dir().join("absent.db"), &runs, "sess-4"),
         Some(3.5)
     );
     assert_eq!(
         crate::burn_watch::session_cost_exact(
             &home.otel_dir().join("absent.db"),
-            &ledger,
+            &runs,
             "sess-unmetered"
         ),
         None,
-        "a session with no OTel or numeric ledger cost stays unknown"
+        "a session with no OTel or numeric run-row cost stays unknown"
     );
     assert_eq!(
         crate::team_spend::session_meter(
             &home.otel_dir().join("absent.db"),
-            &ledger,
+            &runs,
             None,
             Some("sess-unmetered")
         ),

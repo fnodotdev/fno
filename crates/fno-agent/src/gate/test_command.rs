@@ -21,6 +21,7 @@
 //! fresh worktree with no local `.venv` still runs. (The Python leg fell back to
 //! `sys.executable`, the interpreter running the CLI; a native binary has none,
 //! so the native leg falls to PATH's `python3`.)
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -119,7 +120,7 @@ fn canonical_root(root: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--git-common-dir"])
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;

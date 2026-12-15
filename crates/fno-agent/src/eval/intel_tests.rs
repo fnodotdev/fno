@@ -23,7 +23,7 @@ fn user_row(text: &str) -> Value {
 }
 
 /// One env-pinned fixture: a claude transcript, a codex rollout, a bus
-/// log, a ledger, and an events file.
+/// log, and an events file carrying a run row.
 struct Fixture {
     dir: PathBuf,
     cwd: PathBuf,
@@ -96,14 +96,6 @@ fn build_fixture(tag: &str) -> Fixture {
     ];
     write_lines(&dir.join("bus").join("messages.jsonl"), &bus_rows);
 
-    // Ledger: the claude session joins to test-node / PR 1234.
-    let ledger = serde_json::json!({"entries": [{
-        "session_id": "20260916T120000Z-fno-run",
-        "graph_node_id": "test-node", "pr_number": 1234,
-        "sessions": [CLAUDE_SID, "20260916T120000Z-fno-run"]
-    }]});
-    write_lines(&dir.join("ledger.json"), &[ledger]);
-
     // Events: two loop_check fingerprints for the run id -> one commit.
     let events = vec![
         serde_json::json!({
@@ -118,6 +110,17 @@ fn build_fixture(tag: &str) -> Fixture {
         }),
     ];
     write_lines(&dir.join("events.jsonl"), &events);
+    // The store answers once it exists, so the raw rows import first; the
+    // run row then joins the claude session to test-node / PR 1234.
+    crate::event_store::import_all(&dir.join("events.jsonl")).unwrap();
+    crate::loopcheck::seed_run_rows(
+        &dir.join("events.jsonl"),
+        &[serde_json::json!({
+            "session_id": "20260916T120000Z-fno-run",
+            "graph_node_id": "test-node", "pr_number": 1234,
+            "sessions": [CLAUDE_SID, "20260916T120000Z-fno-run"]
+        })],
+    );
 
     // The witness journal: two operator_submit rows 1.1s and 0.4s before
     // the fixture's typed turns, so both bind (AC3-HP).

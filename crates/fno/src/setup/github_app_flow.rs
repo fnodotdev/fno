@@ -190,6 +190,7 @@ pub(crate) fn exchange(code: &str) -> Result<Conversion, FlowFault> {
         .ok_or_else(|| FlowFault::Curl("stdin unavailable".into()))?
         .write_all(config.as_bytes())
         .map_err(|e| FlowFault::Curl(e.to_string()))?;
+    // unbounded wait is safe: the stdin config carries max-time
     let out = child
         .wait_with_output()
         .map_err(|e| FlowFault::Curl(e.to_string()))?;

@@ -160,6 +160,19 @@ fn ac1_attributes_transitive_build_descendants() {
     assert_eq!(out.descendant_process_count, 3);
     assert_eq!(out.direct_process_count, 1);
     assert_eq!(out.process_count, 4);
+    let named: Vec<u32> = out.non_roster_direct.iter().map(|r| r.pid).collect();
+    assert_eq!(named, vec![100], "the one direct row no roster root owns");
+    let owned = parse_footprint(
+        &rows,
+        &BTreeSet::new(),
+        &BTreeSet::from([100]),
+        &BTreeSet::new(),
+        30,
+    );
+    assert!(
+        owned.non_roster_direct.is_empty(),
+        "a roster root is explained"
+    );
     let tops: Vec<&str> = out.top.iter().map(|(_, c)| c.as_str()).collect();
     assert_eq!(
         tops,

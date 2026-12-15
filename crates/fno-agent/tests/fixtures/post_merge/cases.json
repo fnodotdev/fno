@@ -74,13 +74,6 @@
     "slug": "o/r"
   },
   {
-    "label": "dict_without_entries",
-    "subject": "pr-sessions",
-    "ledger_kind": "dict-no-entries",
-    "pr": 507,
-    "slug": "o/r"
-  },
-  {
     "label": "no_slug",
     "subject": "pr-sessions",
     "ledger_kind": "missing",

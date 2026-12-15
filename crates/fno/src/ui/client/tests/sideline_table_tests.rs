@@ -979,7 +979,7 @@ fn group_by_axes_build_labelled_bands_with_rollups() {
     assert_eq!(labels, vec!["claude", "(no harness)"], "harness bands");
     assert_eq!(
         crate::client::agent_group::band_spend(&v, "claude").as_deref(),
-        Some("~$2.50 · 3M tok"),
+        Some("~$2.50 · 3M tk"),
         "the band sums its rows' spend"
     );
     assert_eq!(
@@ -1044,6 +1044,56 @@ fn group_by_axes_build_labelled_bands_with_rollups() {
     assert_eq!(remote_rows, [("boss@mac2", 0), ("w@mac2", 1)]);
     v.agent_group = AgentGroup::Flat;
     assert_eq!(headers(&v), [here.as_str(), "mac2 · ready · 9s"]);
+}
+
+#[test]
+fn same_named_rows_keep_their_own_band_and_manual_seat() {
+    // Two leads share a registry name. Their bands stay two, each worker
+    // rides its own lead, and the persisted order seats the pair by id, so a
+    // reversed order reads reversed.
+    let mk = |name: &str, pane: u64, sid: &str| {
+        let mut r = agent_row(name, pane, Some(AgentBadge::Working), false);
+        r.harness_session_id = Some(sid.into());
+        r
+    };
+    let (mut lead1, mut lead2) = (mk("lead", 4, "sess-1"), mk("lead", 5, "sess-2"));
+    lead1.role_level = Some(2);
+    lead2.role_level = Some(2);
+    let mut w1 = mk("w1", 6, "sess-w1");
+    w1.lineage_kind = Some("child".into());
+    w1.spawned_by_session = Some("sess-2".into());
+    let mut v = wide_view(vec![lead1, lead2, w1]);
+
+    v.agent_group = AgentGroup::Team;
+    let rows = v.display_rows();
+    let bands: Vec<(&str, usize)> = {
+        let mut out: Vec<(&str, usize)> = Vec::new();
+        for r in &rows {
+            match r {
+                DisplayRow::Header { label, .. } => out.push((label.as_str(), 0)),
+                DisplayRow::Agent(_) => out.last_mut().expect("a header leads").1 += 1,
+                _ => {}
+            }
+        }
+        out
+    };
+    assert_eq!(bands, vec![("lead", 1), ("lead", 2)], "two bands, not one");
+
+    v.agent_group = AgentGroup::Flat;
+    v.manual_order = vec!["sess-w1".into(), "sess-2".into(), "sess-1".into()];
+    v.agent_sort = AgentSort {
+        column: AgentSortColumn::Manual,
+        direction: SortDirection::Ascending,
+    };
+    let ids: Vec<String> = v
+        .display_rows()
+        .iter()
+        .filter_map(|r| match r {
+            DisplayRow::Agent(a) => Some(a.row_id()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec!["sess-w1", "sess-2", "sess-1"]);
 }
 
 #[test]

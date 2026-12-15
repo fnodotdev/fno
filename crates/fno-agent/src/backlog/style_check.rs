@@ -8,6 +8,7 @@
 //! contract: sentence splitting, the condition keyword, flag masking, and the
 //! thematic-break line shape.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -182,6 +183,9 @@ static_re!(code_double_re, r"``([^`]+)``");
 static_re!(code_single_re, r"`([^`]+)`");
 static_re!(link_re, r"\[([^\]]+)\]\([^)]*\)");
 static_re!(quote_re, r#""[^"]*""#);
+// The CI wording gate spares these single-quoted keys, so the authoring lint
+// does too; a general single-quote mask would swallow contractions.
+static_re!(quote_key_re, r"'(?:verbs?|verb_source|verb_hint)'"); // verb-wording: allow
 static_re!(url_re, r"[A-Za-z][A-Za-z0-9_.+-]*://\S*");
 static_re!(
     path_re,
@@ -331,7 +335,7 @@ pub fn mask(text: &str) -> String {
 fn mask_inline(line: &str) -> String {
     // None of the patterns can match a line without punctuation or marker
     // characters; the fast path keeps long plain bodies linear.
-    if !line.contains(['<', '`', '[', '"', '-', '/', ':', '_', '.']) {
+    if !line.contains(['<', '`', '[', '"', '\'', '-', '/', ':', '_', '.']) {
         return line.to_string();
     }
     let mut line = comment_span_re().replace_all(line, "").into_owned();
@@ -343,6 +347,7 @@ fn mask_inline(line: &str) -> String {
         .into_owned();
     line = link_re().replace_all(&line, "${1}").into_owned();
     line = quote_re().replace_all(&line, PLACEHOLDER).into_owned();
+    line = quote_key_re().replace_all(&line, PLACEHOLDER).into_owned();
     line = flag_re().replace_all(&line, "${1}x").into_owned();
     line = url_re().replace_all(&line, PLACEHOLDER).into_owned();
     line = path_re().replace_all(&line, PLACEHOLDER).into_owned();
@@ -1073,6 +1078,13 @@ pub fn check(text: &str, surface: &str, word_cap: Option<usize>) -> Vec<Violatio
     violations
 }
 
+/// Rule 13 alone. A PR title or a commit subject is a label, not a sentence,
+/// so the length and mood rules do not govern it, but the word "verb" still
+/// does. Quoted and backticked mentions mask out as they do in prose.
+pub fn wording_violations(text: &str) -> Vec<Violation> {
+    run(text).into_iter().filter(|v| v.rule == 13).collect()
+}
+
 /// `check` with the store's number map armed. On the pr-body surface the map
 /// turns a bare, standalone hash that holds a number into a rule-10
 /// violation, so prose prefers the readable short form. The base `check`
@@ -1334,7 +1346,7 @@ pub(crate) fn repo_root() -> PathBuf {
     }
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1372,7 +1384,7 @@ fn run_git(argv: &[String], repo: &std::path::Path, label: &str) -> Result<(Stri
     let out = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(repo)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Err(e) => {
             eprintln!("style: {label} failed: {e}");
@@ -1480,7 +1492,7 @@ fn existed_at_base(rel: &str, diff_base: &str, repo: &std::path::Path) -> bool {
         .args(["-C"])
         .arg(repo)
         .args(["cat-file", "-e", &format!("{diff_base}:{rel}")])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|o| o.status.success())
         .unwrap_or(false)
 }

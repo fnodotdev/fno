@@ -55,7 +55,6 @@ use fno_agent::stream_worker::{self, SessionClaim, StreamWorkerConfig};
 use std::path::PathBuf;
 
 fn main() {
-    fno_agent::legacy_env::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Defensively ignore SIGHUP (both lanes): the worker must outlive the daemon

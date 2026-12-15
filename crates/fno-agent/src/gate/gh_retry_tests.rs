@@ -13,6 +13,9 @@ fn github_failing_retries_github_refusing_does_not() {
     ));
     assert!(!transient("gh: Not Found (HTTP 404)"));
     assert!(!transient("(HTTP 404) and (HTTP 422)"));
+    assert!(!transient(
+        "To get started with GitHub CLI, please run:  gh auth login"
+    ));
 }
 
 #[test]

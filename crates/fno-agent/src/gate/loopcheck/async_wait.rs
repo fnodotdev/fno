@@ -222,14 +222,18 @@ pub(super) fn arm_watch_hint(pr_number: i64, blocker: &str) -> String {
         format!(
             "background Bash `fno do pr wait {pr_number} --until settled --expect-head HEAD --timeout=15m` (wakes when the hold clears and CI settles green, or after ~15m; the hold frees outside this PR, so the bound is the heartbeat)"
         )
-    } else if blocker == "merge_slot" || blocker == "merge_hold" {
+    } else if blocker == "merge_slot" {
+        // A local claims read wakes the instant the slot frees; the 15m
+        // bound only covers a read that never answers.
+        format!(
+            "background Bash `fno do pr wait {pr_number} --until slot --timeout=15m` (wakes the moment the merge slot and the merge lock are free, or after ~15m)"
+        )
+    } else if blocker == "merge_hold" {
         // No checks are pending on THIS PR, so a settled watcher would exit
         // instantly and the session would just re-block (codex P2, the same
-        // trap the review arm dodges). The hold frees OUTSIDE this PR - a
-        // slot holder merges, closes, goes red, or its lease ends; a freeze
-        // lifts by a user ruling - so the review watcher's 15m bound is the
-        // honest heartbeat: each wake re-evaluates the hold and re-arms
-        // while it lasts.
+        // trap the review arm dodges). A freeze lifts by a user ruling, so
+        // the review watcher's 15m bound is the honest heartbeat: each wake
+        // re-evaluates the hold and re-arms while it lasts.
         format!(
             "background Bash `fno do pr wait {pr_number} --until review --timeout=15m` (wakes when a new review posts, or after ~15m; the hold frees outside this PR, so the bound is the heartbeat)"
         )

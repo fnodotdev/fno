@@ -667,9 +667,13 @@ fn render_receipt(reading: Value) -> i32 {
 /// strings.
 fn call_binary_json(command: &str) -> (Option<String>, Option<Value>) {
     let binary = crate::digest_overlay::fno_agent_bin();
-    let output = Command::new(&binary).arg(command).output();
-    let Ok(output) = output else {
-        return (Some("fno-agent binary not found".to_string()), None);
+    let output = crate::process_admission::output_bounded(Command::new(&binary).arg(command), 30);
+    let output = match output {
+        Ok(output) => output,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            return (Some(format!("{command} timed out: {e}")), None);
+        }
+        Err(_) => return (Some("fno-agent binary not found".to_string()), None),
     };
     if !output.status.success() {
         let detail = if output.stderr.is_empty() {

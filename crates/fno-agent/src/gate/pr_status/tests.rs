@@ -558,6 +558,38 @@ fn the_pinned_read_refuses_any_answer_about_another_head() {
     assert!(note.contains("names no head"), "{note}");
 }
 
+/// A secondary refusal on a REST read opens the fleet backoff, so the other
+/// sessions on the bucket park. The local `gh budget:` line carries no HTTP
+/// marker and opens nothing.
+#[test]
+fn a_secondary_refusal_opens_the_fleet_backoff() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("FNO_GH_BUDGET_TEST_ARMED", "1");
+    let healthy = r#"{"resources":{"core":{"limit":5000,"remaining":4900,"reset":1794300000}}}"#;
+    let read = |stderr: &str| {
+        let state = tempfile::tempdir().unwrap();
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        let probe = FakeGh::refusing(healthy);
+        let reason = crate::pr_status::rest_reason(&probe, Path::new("/tmp"), stderr);
+        let snap = crate::gh_budget::snapshot(
+            &crate::gh_budget::ledger_path(),
+            crate::gh_budget::now_ms(),
+        );
+        std::env::remove_var("FNO_STATE_DIR");
+        (reason, snap)
+    };
+    let (reason, snap) = read("gh: You have exceeded a secondary rate limit. (HTTP 403)");
+    let (local, local_snap) = read("gh budget: rate limit hold, retry later");
+    std::env::remove_var("FNO_GH_BUDGET_TEST_ARMED");
+    assert_eq!(reason.rate_limit_class, "secondary");
+    assert!(snap.backoff_remaining_s > 0, "the refusal opens a backoff");
+    assert_eq!(snap.refusal_kind, "secondary");
+    assert_eq!(local.rate_limit_class, "secondary");
+    assert_eq!(local_snap.backoff_remaining_s, 0, "no HTTP marker, no hold");
+}
+
 /// A rate-limited REST read answers through the GraphQL route inside the
 /// same call: the rollup query maps to the pr_json shape and the verdict
 /// reads off it. Tonight's specimen: `pr status` printed a backoff stale

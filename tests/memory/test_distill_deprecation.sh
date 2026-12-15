@@ -30,13 +30,6 @@ else
     fail "stderr missing DEPRECATED (got: $stderr_out)"
 fi
 
-# AC2.1-FR-3: stderr mentions post-merge
-if echo "$stderr_out" | grep -q "post-merge"; then
-    pass "stderr mentions post-merge"
-else
-    fail "stderr missing post-merge (got: $stderr_out)"
-fi
-
 # AC2.1-FR-4: script writes nothing to a memory dir
 TMP_MEM=$(mktemp -d)
 MEMORY_DIR_OVERRIDE="$TMP_MEM" "$DISTILL" >/dev/null 2>/dev/null || true

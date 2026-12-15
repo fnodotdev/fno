@@ -170,6 +170,8 @@ check_eq "T4: canonical is untouched" \
 SBX5="$(mktemp -d)"
 make_canonical "$SBX5/canonical"
 /usr/bin/git -C "$SBX5/canonical" init -q
+/usr/bin/git -C "$SBX5/canonical" config user.name test
+/usr/bin/git -C "$SBX5/canonical" config user.email test@test
 printf 'LOCAL-PERMS\n' > "$SBX5/canonical/.claude/settings.local.json"
 CRATE="$SBX5/canonical/crates/fno-agent"
 mkdir -p "$CRATE"
@@ -210,7 +212,9 @@ fi
 SBX6="$(mktemp -d)"
 make_canonical "$SBX6/canonical"
 /usr/bin/git -C "$SBX6/canonical" init -q
-/usr/bin/git -C "$SBX6/canonical" -c user.email=test@test -c user.name=test commit -q --allow-empty -m seed
+/usr/bin/git -C "$SBX6/canonical" config user.name test
+/usr/bin/git -C "$SBX6/canonical" config user.email test@test
+/usr/bin/git -C "$SBX6/canonical" commit -q --allow-empty -m seed
 /usr/bin/git -C "$SBX6/canonical" worktree add -q -b side "$SBX6/wt"
 printf 'LOCAL-PERMS\n' > "$SBX6/canonical/.claude/settings.local.json"
 OUT6="$(PATH="/usr/bin:/bin:/usr/sbin:/sbin" CANONICAL="$SBX6/canonical" WORKTREE="$SBX6/wt" bash "$SETUP" 2>&1)"
@@ -242,7 +246,9 @@ fi
 SBX7="$(mktemp -d)"
 make_canonical "$SBX7/canonical"
 /usr/bin/git -C "$SBX7/canonical" init -q
-/usr/bin/git -C "$SBX7/canonical" -c user.email=test@test -c user.name=test commit -q --allow-empty -m seed
+/usr/bin/git -C "$SBX7/canonical" config user.name test
+/usr/bin/git -C "$SBX7/canonical" config user.email test@test
+/usr/bin/git -C "$SBX7/canonical" commit -q --allow-empty -m seed
 mkdir -p "$SBX7/canonical/.claude/worktrees"
 /usr/bin/git -C "$SBX7/canonical" worktree add -q -b w1 "$SBX7/canonical/.claude/worktrees/w1"
 printf 'LOCAL-PERMS\n' > "$SBX7/canonical/.claude/settings.local.json"

@@ -6,6 +6,8 @@
 //! full uuid the short id prefixes - with NO sessions-dir record, the shape
 //! that used to read `transcript-not-found` while the lane walled.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::Value;
 use std::process::Command;
 

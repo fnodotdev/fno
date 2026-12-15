@@ -25,6 +25,7 @@
 //! Python `%s` renders them (`None`, `True`, raw strings) so a message quoted
 //! in a test or review survives the port unchanged.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -552,7 +553,7 @@ fn cross_language_walk(plan_path: &str, repo: Option<&str>, base: Option<&str>, 
     }
     let mut cmd = Command::new(git_bin_for_walk());
     cmd.current_dir(&repo_dir).args(&cmd_args);
-    let grep = match cmd.output() {
+    let grep = match cmd.output_bounded(LOCAL_SECS) {
         Ok(g) => g,
         Err(_) => {
             warn_no_symbol(out, &no_symbol);
@@ -913,7 +914,7 @@ fn git_output(args: &[&str], cwd: Option<&std::path::Path>) -> Option<String> {
         cmd.current_dir(dir);
     }
     cmd.args(args);
-    let out = cmd.output().ok()?;
+    let out = cmd.output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }

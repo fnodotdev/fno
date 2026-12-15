@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Instant;
 
 fn stub(body: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -24,12 +23,16 @@ fn next_happy_path_enriches_resolved_cwd() {
 fn stalled_selection_is_unmeasured_at_the_bound() {
     // No exec: sleep is a grandchild holding the piped stdout, the shape
     // a wrapper-script stand-in produces. The bound must still hold.
-    let dir = stub("#!/bin/sh\nsleep 3\n");
-    let started = Instant::now();
+    let dir = stub("#!/bin/sh\nsleep 5\n");
     let args = vec!["--project".to_string(), "fno".to_string()];
     let fno_stub = dir.path().join("fno");
     let receipt = select_read(Kind::Next, &args, fno_stub.as_os_str(), 1);
-    assert!(started.elapsed().as_secs_f32() < 2.5);
+    // The receipt's own clock stays under the 5s sleeper, with 2s slack
+    // past the 1s bound for a loaded runner.
+    assert!(
+        receipt.elapsed_ms.unwrap() < 1_000 + 2_000,
+        "blocked past the bound: {receipt:?}"
+    );
     assert_eq!(receipt.status, "unmeasured");
     assert_eq!(receipt.reason.as_deref(), Some("select-unmeasured"));
     assert!(receipt

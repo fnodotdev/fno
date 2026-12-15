@@ -59,6 +59,10 @@ fn the_unknown_key_walk_reads_map_keys_as_data_and_names_near_misses() {
     // A legacy spelling the loader lifts is honored, never unknown.
     let honored = json!({"recovery": {"retire_grace_s": 60}});
     assert!(schema_walk::unknown_key_problems(schema, &leaves, &layer(honored)).is_empty());
+    // The flat work.projects map the project readers honor is never unknown.
+    let flat =
+        json!({"work": {"projects": {"fno": {"path": "/r/fno"}, "web": {"path": "/r/web"}}}});
+    assert!(schema_walk::unknown_key_problems(schema, &leaves, &layer(flat)).is_empty());
 }
 
 /// `build.sccache` is read by the rustc wrapper straight from the TOML. The

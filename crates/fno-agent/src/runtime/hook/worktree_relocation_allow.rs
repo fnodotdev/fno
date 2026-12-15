@@ -26,8 +26,11 @@
 //! id>` on every run, so a redirected or respawned worker - whose registry
 //! row names a stale node and whose manifest id the owned-identity
 //! collision refused to `null` - still resolves its own tree, including one
-//! the record round-trip cannot yet verify. A sibling, an outside dir, or a
-//! session no source names keeps its ask.
+//! the record round-trip cannot yet verify. An earlier source that names
+//! another tree does not stop the search, so a stale registry row whose old
+//! worktree still exists cannot shadow the claim. `fno do target start` also
+//! rebinds the row to the new node. A sibling, an outside dir, or a session
+//! no source names keeps its ask.
 //!
 //! Paths are canonicalized before the compare, so a symlink cannot point the
 //! session elsewhere.
@@ -67,8 +70,9 @@ pub fn run(_args: &[String]) -> i32 {
     let payload: Payload = serde_json::from_str(raw.trim()).unwrap_or_default();
     let cwd = payload_cwd(&payload);
     let started = std::time::Instant::now();
-    let own = own_worktree(&payload.session_id, &cwd)
-        .or_else(|| claims_leg(&payload.session_id, &cwd, &payload.tool_input.path));
+    let own = resolve_own(&payload, own_worktree(&payload.session_id, &cwd), || {
+        claims_leg(&payload.session_id, &cwd, &payload.tool_input.path)
+    });
     let expired = started.elapsed() >= RESOLVE_BUDGET;
     let own_ref = own.as_ref().map(|(p, s)| (p.as_path(), *s));
     let Some((decision, reason)) = classify(&payload, own_ref, expired) else {
@@ -135,6 +139,22 @@ fn own_worktree(session: &str, cwd: &Path) -> Option<(PathBuf, &'static str)> {
     registry_claim(session, cwd)
         .map(|p| (p, "own_worktree"))
         .or_else(|| manifest_claim(session, cwd).map(|p| (p, "own_manifest")))
+}
+
+/// The claim that answers this call. A registry or manifest claim that names
+/// another tree does not end the search: a redirected worker's row can still
+/// name its first node, whose worktree exists, so the claims leg runs
+/// whenever the earlier sources do not allow the target. The stale claim is
+/// kept when no claim allows, so the deny message still names a worktree.
+fn resolve_own(
+    payload: &Payload,
+    own: Option<(PathBuf, &'static str)>,
+    claims: impl FnOnce() -> Option<(PathBuf, &'static str)>,
+) -> Option<(PathBuf, &'static str)> {
+    match own {
+        Some(own) if allows(payload, &own.0) => Some(own),
+        other => claims().or(other),
+    }
 }
 
 /// The claims-store leg: the live `node:<id>` claim whose holder names this
@@ -236,14 +256,17 @@ fn manifest_claim_in(session: &str, dir: &Path, bases: &[PathBuf], repo: &Path) 
     None
 }
 
-fn claimed_node(registry: &crate::state::Registry, session: &str) -> Option<String> {
+/// True when the registry row is this session's: the one row join the hook
+/// reads and `fno do target start` rebinds.
+pub(crate) fn row_names_session(e: &crate::state::RegistryEntry, session: &str) -> bool {
+    e.harness_session_id.as_deref() == Some(session) || e.session_id.as_deref() == Some(session)
+}
+
+pub(crate) fn claimed_node(registry: &crate::state::Registry, session: &str) -> Option<String> {
     registry
         .entries
         .iter()
-        .find(|e| {
-            e.harness_session_id.as_deref() == Some(session)
-                || e.session_id.as_deref() == Some(session)
-        })
+        .find(|e| row_names_session(e, session))
         .and_then(|e| e.node.clone())
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }

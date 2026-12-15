@@ -5,7 +5,7 @@
 #   source "${CLAUDE_PLUGIN_ROOT}/scripts/lib/target-guard.sh"
 #
 # The goal: before PR #136, any stale target-state.md in any project would
-# activate six separate hooks (cache-keepalive, postcompact-reinject,
+# activate six separate hooks (postcompact-reinject,
 # subagent-guard, etc.) in unrelated sessions. PR #136 closed the recreation
 # vector; this library closes the consumption vector by gating every read on
 # a liveness check.

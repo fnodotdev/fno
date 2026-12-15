@@ -24,6 +24,7 @@
 //! row to train, holdout or unlabelled; the manifest's `leaks` re-reads the
 //! written files to prove it. Nothing leaves the machine.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::correction_detect::{email_rx, reaction_rule, scrub_row, sensitive_rx, ScrubCounts};
 use crate::harness::{AsHarness, Harness};
 use crate::provenance::TranscriptSource;
@@ -1377,7 +1378,7 @@ pub(crate) fn export(
 pub(crate) fn host_name() -> String {
     std::process::Command::new("hostname")
         .arg("-s")
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())

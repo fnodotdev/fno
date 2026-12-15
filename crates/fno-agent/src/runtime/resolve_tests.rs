@@ -224,6 +224,30 @@ fn territory_rows_project_the_ac7_row_shape() {
     assert_eq!(teamed["live"], 1, "w-1 works e-1a inside the team scope");
 }
 
+/// The row's cap binds a per-territory override when the scope is in
+/// agents.territory_caps; a territory not in the map keeps the default.
+#[test]
+fn territory_rows_bind_a_per_territory_override() {
+    let _env = env_guard();
+    let (tmp, cwd, registry) = fixture_env();
+    let config_path = tmp.path().join("config.toml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str("\n[agents.territory_caps]\nalpha = 2\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    let rows = territory_rows(&cwd, &registry);
+    let alpha = rows.iter().find(|r| r["scope"] == "alpha").unwrap();
+    assert_eq!(
+        alpha["cap"], 2,
+        "the override binds the alpha loose territory"
+    );
+    let teamed = rows.iter().find(|r| r["scope"] == "e-1").unwrap();
+    assert_eq!(
+        teamed["cap"], 4,
+        "a territory not in the map keeps the default"
+    );
+}
+
 fn acquire_node_claim(
     root: &Path,
     node: &str,

@@ -86,6 +86,35 @@ fn stamp_then_graduate_contract() {
 }
 
 #[test]
+fn graduate_cli_exits_3_naming_why_it_did_not_move() {
+    let dir = tmp_dir("grad-cli");
+    let doc = dir.join("plan.md");
+    std::fs::write(
+        &doc,
+        "---\nstatus: in_review\nexpected_url_count: 2\n---\n# b\n",
+    )
+    .unwrap();
+    let r = cmd_graduate_cli(&doc, false, None);
+    assert_eq!(r.exit, 3, "{}", r.message);
+    assert!(
+        r.message.contains("0 URL(s) present; 2 required"),
+        "{}",
+        r.message
+    );
+    assert_eq!(cmd_graduate(&doc, false, None).exit, 0);
+
+    let draft = dir.join("draft.md");
+    std::fs::write(&draft, "---\nstatus: draft\n---\n# b\n").unwrap();
+    let r = cmd_graduate_cli(&draft, false, None);
+    assert_eq!(r.exit, 3, "{}", r.message);
+    assert!(r.message.contains("status is draft"), "{}", r.message);
+
+    let done = dir.join("done.md");
+    std::fs::write(&done, "---\nstatus: done\n---\n# b\n").unwrap();
+    assert_eq!(cmd_graduate_cli(&done, false, None).exit, 0);
+}
+
+#[test]
 fn set_expected_contract_and_guards() {
     let dir = tmp_dir("setexp");
     let doc = dir.join("design.md");

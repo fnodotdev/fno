@@ -12,6 +12,7 @@
 //!
 //! The Python leg lived at `cli/src/fno/reclaim.py` until this port; the
 //! lanes are characterised in the in-module tests below.
+use crate::bounded_cmd::LOCAL_SECS;
 use serde_json::json;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::bounded_cmd::OutputBounded;
 use crate::paths::{canonical_repo_root, dirs_home, AgentsHome};
 
 /// A running test keeps its own fake HOME; two hours means nobody is using it.
@@ -370,7 +372,7 @@ fn stale_test_scratch() -> Vec<PathBuf> {
 fn registered_worktrees() -> Vec<String> {
     let out = Command::new("git")
         .args(["worktree", "list", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     let Ok(out) = out else {
         return Vec::new();
     };
@@ -489,7 +491,7 @@ fn done_node_worktree_targets() -> (Vec<PathBuf>, String) {
 fn uv_cache_dir() -> Option<PathBuf> {
     let out = Command::new("uv")
         .args(["cache", "dir", "--color", "never"])
-        .output()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1445,9 +1447,6 @@ fn build_lanes(
         report(&lane);
         lanes.push(lane);
     };
-    push("cargo_build_dirs", &|| {
-        cargo_build_dirs_lane(home, apply, include_cwd_root, budget)
-    });
     push("claude_config_tmp", &|| claude_config_tmp_lane(apply));
     push("stale_spaces", &|| stale_spaces_lane(apply));
     push("backups_retention", &|| backups_retention_lane(home, apply));
@@ -1458,6 +1457,12 @@ fn build_lanes(
     push("gh_facts_retention", &|| gh_facts_lane(apply));
     push("pr_status_retention", &|| pr_status_lane(apply));
     push("install_retired", &|| install_retired_lane(apply));
+    // Last on purpose: measured at 55s of the 60s budget on one install, so
+    // anywhere earlier it starved every lane behind it, stale_spaces included.
+    // The daemon re-runs this lane alone hourly (CARGO_LANE_SECS).
+    push("cargo_build_dirs", &|| {
+        cargo_build_dirs_lane(home, apply, include_cwd_root, budget)
+    });
     lanes
 }
 

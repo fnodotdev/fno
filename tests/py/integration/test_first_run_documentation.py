@@ -45,7 +45,7 @@ CONFIG_PROMISES = {
     "config.target.defaults.max_iterations": "40",
     "config.obsidian.enabled": "false",
     "config.project.vision": "none",
-    "config.backlog.id_prefix": "none",
+    "config.backlog.id_prefix": "x",
 }
 
 pytestmark = pytest.mark.skipif(
@@ -134,8 +134,11 @@ def _probe(argv):
 
 
 def _schema_rows():
+    # The same resolver the probes use: this checkout's build first. A lagging
+    # installed fno renders its own baked-in table, and `config schema` now
+    # refuses that mismatch instead of writing the wrong rows.
     run = subprocess.run(
-        ["fno", "config", "schema", "--markdown"],
+        [_fno_on_path(), "config", "schema", "--markdown"],
         capture_output=True, text=True, timeout=60,
     )
     assert run.returncode == 0, f"config schema --markdown failed: {run.stderr[:200]}"

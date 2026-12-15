@@ -264,6 +264,14 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "merged_not_live",
+        default_interval_s: crate::runtime::merged_not_live::MERGED_NOT_LIVE_INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "merge_close",
         default_interval_s: crate::merge_close::MERGE_CLOSE_INTERVAL_S,
         scheduler: SCHED_DAEMON,
@@ -978,7 +986,15 @@ fn mark_starved_rows(values: &[Value], rows: &mut [ArmStatus], now_unix: u64, th
 /// row's unarmed verdict reflects the config the reader actually runs.
 pub fn fill_arm_values(rows: &mut [ArmStatus], cwd: &Path) {
     let watcher_on = crate::agents_config::pr_watch_enabled(cwd);
+    let watcher_interval = crate::agents_config::pr_watch_interval_s(cwd);
     for row in rows.iter_mut() {
+        // A row with no receipt carries the spec default, so the configured
+        // cadence is the only evidence of how often its receipt should land.
+        if row.producer_evidence == ProducerEvidence::Unobserved
+            && row.scheduler.as_deref() == Some(SCHED_LAUNCHD)
+        {
+            row.interval_s = row.interval_s.max(watcher_interval);
+        }
         if let Some(key) = row.arm_key.as_deref() {
             row.arm_value = Some(arm_key_value(cwd, key));
         }
@@ -1584,7 +1600,15 @@ pub fn needs_attention(row: &ArmStatus) -> bool {
         // tick is the noise this table exists to remove.
         return false;
     }
-    row.producer_evidence == ProducerEvidence::Unobserved || row.stale || row.failing
+    unobserved_is_evidence(row) || row.stale || row.failing
+}
+
+/// An UNOBSERVED row with an interval longer than the arms window is silent
+/// because its receipt aged out of the telemetry store, not because the
+/// emitter died: the store holds nothing older to judge it against.
+pub fn unobserved_is_evidence(row: &ArmStatus) -> bool {
+    row.producer_evidence == ProducerEvidence::Unobserved
+        && row.interval_s.saturating_mul(cadence_of(&row.arm)) <= ARM_WINDOW_FLOOR_S
 }
 
 /// Skip reasons that mean the arm ran and its run failed - not that it chose

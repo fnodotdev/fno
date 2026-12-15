@@ -11,9 +11,10 @@ use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::backlog::pr_link::slug_from_remote;
 use crate::operator_notice::{
-    forget_at, mark_once, notify_operator_confirmed, notify_signal_via, run_captured,
-    slug_from_remote, stored_token, verdict_label,
+    forget_at, mark_once, notify_operator_confirmed, notify_signal_via, run_captured, stored_token,
+    verdict_label,
 };
 
 const WORKFLOW: &str = "release.yml";
@@ -109,10 +110,7 @@ fn gh_json(root: &Path, path: &str) -> Option<Value> {
 fn sample(root: &Path) -> Option<(String, Verdict)> {
     let remote = ["remote", "get-url", "origin"];
     let url = run_captured("git", &remote, root, Duration::from_secs(10))?;
-    let slug = slug_from_remote(url.trim());
-    if slug.is_empty() {
-        return None;
-    }
+    let slug = slug_from_remote(url.trim())?;
     let runs = gh_json(
         root,
         &format!("repos/{slug}/actions/workflows/{WORKFLOW}/runs?status=completed&per_page=20"),

@@ -224,3 +224,25 @@ pub fn answer(
         error,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_list_crosses_the_pipe_as_bare_numbers_and_round_trips() {
+        let slots = vec![
+            Slot::Header {
+                key: "k".into(),
+                label: "L".into(),
+                count: 2,
+                collapsed: false,
+            },
+            Slot::Item(65365),
+            Slot::Item(7),
+        ];
+        let wire = serde_json::to_string(&slots).unwrap();
+        assert!(wire.ends_with(",65365,7]"), "{wire}");
+        assert_eq!(serde_json::from_str::<Vec<Slot>>(&wire).unwrap(), slots);
+    }
+}

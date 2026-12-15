@@ -15,6 +15,9 @@ const DEFAULT_SERVER: &str = "https://ntfy.sh";
 
 /// The default web-bridge port the serve route maps.
 const BRIDGE_PORT: u16 = 8722;
+/// The most a `tailscale` call may take: a daemon that is down would otherwise
+/// park the wizard.
+const TAILSCALE_SECS: u64 = 30;
 
 /// The ways the remote step fails: a tailnet read, or a config write.
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +78,8 @@ struct ViewSinkRow {
 #[derive(serde::Deserialize)]
 struct InviteRow {
     email: String,
+    #[serde(default)]
+    role: String,
 }
 
 /// The real seam: two `tailscale` child processes through the spawn seam the crate gates on.
@@ -82,13 +87,9 @@ pub struct CmdTailscale;
 
 impl Tailscale for CmdTailscale {
     fn status(&mut self) -> Result<(String, String), RemoteError> {
-        let out = std::process::Command::new("tailscale")
-            .arg("status")
-            .arg("--json")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|child| child.wait_with_output())
+        let mut status_cmd = std::process::Command::new("tailscale");
+        status_cmd.arg("status").arg("--json");
+        let out = crate::process_admission::output_bounded(&mut status_cmd, TAILSCALE_SECS)
             .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
         if !out.status.success() {
             return Err(RemoteError::Tailscale(
@@ -107,14 +108,12 @@ impl Tailscale for CmdTailscale {
     }
 
     fn serve(&mut self, port: u16) -> Result<String, RemoteError> {
-        let out = std::process::Command::new("tailscale")
+        let mut serve = std::process::Command::new("tailscale");
+        serve
             .arg("serve")
             .arg("--bg")
-            .arg(format!("http://127.0.0.1:{port}"))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|child| child.wait_with_output())
+            .arg(format!("http://127.0.0.1:{port}"));
+        let out = crate::process_admission::output_bounded(&mut serve, TAILSCALE_SECS)
             .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
         if !out.status.success() {
             return Err(RemoteError::Tailscale(
@@ -216,6 +215,19 @@ fn sink_rows_next(
     }
 }
 
+/// The HQ link line. A live bridge's token makes the link open as is; with no live bridge the line names where the token will live and the command that prints a ready link. The token belongs to one bridge start, so a restart makes this link answer 401 and `fno mux serve --web` prints a new one.
+fn hq_link_line(view_base: &str, bridge_token: Option<&str>) -> String {
+    match bridge_token.filter(|t| !t.is_empty()) {
+        Some(token) => format!(
+            "attention-remote: HQ link {} (this token belongs to the running bridge; after a bridge restart, `fno mux serve --web` prints a fresh link)",
+            crate::web_core::bridge_url(view_base, "/hq", "", token)
+        ),
+        None => format!(
+            "attention-remote: HQ link {view_base}/hq#t=<bridge token> (no live bridge to read the token from; start one with `fno mux serve --web`, which prints a ready link)"
+        ),
+    }
+}
+
 /// The prompting step. `rows` are the current `attention.sinks` rows, `invites` the current `web.invites` rows; `set_sinks` and `set_invites` are the validated `fno config set` doors; `tailscale` carries the status and serve seams.
 pub fn step(
     rows: Vec<Value>,
@@ -225,6 +237,7 @@ pub fn step(
     set_invites: &dyn Fn(&str) -> Result<PathBuf, RemoteError>,
     tailscale: &mut dyn Tailscale,
     home: &Path,
+    bridge_token: Option<&str>,
 ) -> Outcome {
     let mut out = Outcome::default();
     let me = machine();
@@ -242,19 +255,39 @@ pub fn step(
         Some(next) => next,
         None => return out,
     };
-    // Fill the invites owner row: the tailnet login answers the HQ door.
-    let parse_invite = |r: &Value| {
+    // Fill the invites owner row: the tailnet login answers the HQ door. A row
+    // the login already holds below editor cannot answer, so it is lifted.
+    let mut next_invites = invites.clone();
+    let mine = next_invites.iter().position(|r| {
         serde_json::from_value::<InviteRow>(r.clone())
             .map(|s| s.email == login)
             .unwrap_or(false)
-    };
-    let mut next_invites = invites.clone();
-    if !next_invites.iter().any(|r| parse_invite(r)) {
-        next_invites.push(json!({
-            "email": login,
-            "scope": "*",
-            "role": "owner",
-        }));
+    });
+    let owner_row = json!({
+        "email": login,
+        "scope": "*",
+        "role": "owner",
+    });
+    match mine {
+        None => next_invites.push(owner_row),
+        Some(i) => {
+            let role = next_invites
+                .get(i)
+                .and_then(|r| serde_json::from_value::<InviteRow>(r.clone()).ok())
+                .map(|r| r.role)
+                .unwrap_or_default();
+            if !matches!(
+                role.trim().to_ascii_lowercase().as_str(),
+                "owner" | "editor"
+            ) {
+                if let Some(slot) = next_invites.get_mut(i) {
+                    *slot = owner_row;
+                }
+                out.done.push(format!(
+                    "attention-remote: invite for {login} was role \"{role}\" and cannot answer; set to owner"
+                ));
+            }
+        }
     }
     // The serve route: the bridge port mapped at the tailnet root.
     match tailscale.serve(BRIDGE_PORT) {
@@ -279,9 +312,7 @@ pub fn step(
             "attention-remote: subscribe to {url}/{topic} in the ntfy app",
             url = url.trim_end_matches('/'),
         ));
-        out.done.push(format!(
-            "attention-remote: HQ link {view_base}/hq (open a question at {view_base}/hq?question=<id>)"
-        ));
+        out.done.push(hq_link_line(&view_base, bridge_token));
     }
     if let Err(e) = set_invites(&Value::Array(next_invites).to_string()) {
         out.needs_human.push(format!(
@@ -298,5 +329,21 @@ pub fn summary_line(rows: &[Value]) -> String {
         "attention-remote: configured".to_string()
     } else {
         format!("attention-remote: skipped - set it up later with `{REENTER}`")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hq_link_line;
+
+    #[test]
+    fn the_hq_link_carries_the_live_token_or_names_the_start_command() {
+        let live = hq_link_line("https://m.tail.ts.net", Some("tok123"));
+        assert!(live.contains("https://m.tail.ts.net/hq#t=tok123"), "{live}");
+        for none in [None, Some("")] {
+            let line = hq_link_line("https://m.tail.ts.net", none);
+            assert!(line.contains("/hq#t=<bridge token>"), "{line}");
+            assert!(line.contains("fno mux serve --web"), "{line}");
+        }
     }
 }

@@ -287,14 +287,8 @@ pub fn gates(out: &mut String) {
 }
 
 /// One state class: file, root class, selector and its resolved root.
-fn state_rows(settings: &Settings) -> [(&'static str, &'static str, &'static str, PathBuf); 7] {
+fn state_rows(settings: &Settings) -> [(&'static str, &'static str, &'static str, PathBuf); 6] {
     [
-        (
-            "ledger.json",
-            "OPERATOR",
-            "config.paths.ledger_json, else config.state_dir",
-            super::ledger_json(settings),
-        ),
         (
             "registry.json",
             "OPERATOR",

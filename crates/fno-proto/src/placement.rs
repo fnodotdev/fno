@@ -174,7 +174,7 @@ pub struct PanePlacement {
     pub from: Option<String>,
 }
 
-/// (v135) Who asks a thread reach. It resolves the workspace of a worker that
+/// (v136) Who asks a thread reach. It resolves the workspace of a worker that
 /// has no row in this registry: one that is not born yet, or one that runs on
 /// another machine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

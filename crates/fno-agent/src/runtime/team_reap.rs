@@ -174,7 +174,7 @@ pub fn sweep(
     transcript_age_s: &dyn Fn(&str) -> Option<i64>,
     now: DateTime<Utc>,
 ) -> TeamReap {
-    // The window a lead is already judged by: three check-in intervals.
+    // Three check-in intervals: the reap window, apart from the verdict close window.
     let window_s = 3 * crate::lead_verdict_inputs::checkin_interval_secs(cwd);
     let live = match crate::territory::live_teams(registry_path) {
         Ok(live) => live,

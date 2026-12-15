@@ -37,6 +37,8 @@ pub(super) struct SeamDrag {
 pub(super) struct SidelineDrag {
     pub(super) start_width: u16,
     pub(super) last_at: Instant,
+    /// A Drag report arrived. A press+release with none is a tap.
+    pub(super) moved: bool,
 }
 
 /// Where a drop would put the dragged pane: adjacent to `target` on

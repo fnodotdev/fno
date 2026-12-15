@@ -1,5 +1,6 @@
 {
  "agents_calls": [
+  "attest identity --json",
   "claim acquire config-optout:review.self_review_required --holder sess-fixture --ttl-ms 3600000 --reason merge-gating opt-out --metadata {\"config_key\":\"review.self_review_required\",\"config_path\":\"<FIXTURE>/fake_home/.fno/config.toml\",\"scope\":\"global\",\"prior_present\":false,\"prior_value\":null} --pid <PID> --json"
  ],
  "claims": [

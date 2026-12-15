@@ -50,6 +50,7 @@
 //! global mirror best-effort): `active_backlog_dispatched` / `_parked` /
 //! `_skip` / `_mission_retired`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -222,7 +223,7 @@ fn defer_node(fno_bin: &str, cwd: &Path, node: &str, reason: &str) -> bool {
         fno_cmd(fno_bin)
             .current_dir(cwd)
             .args(["backlog", "defer", node, "--reason", reason])
-            .output()
+            .output_bounded(LOCAL_SECS)
     }) {
         Ok(out) if out.status.success() => true,
         Ok(out) => {
@@ -252,7 +253,7 @@ fn node_has_pr_ref(cfg: &DrainConfig, node_id: &str) -> bool {
         fno_cmd(&cfg.fno_bin)
             .args(["backlog", "get", node_id])
             .current_dir(&cfg.cwd)
-            .output()
+            .output_bounded(LOCAL_SECS)
     }) else {
         return true;
     };
@@ -602,7 +603,7 @@ fn resolve_dispatch(
             fno_cmd(&cfg.fno_bin)
                 .args(&args)
                 .current_dir(&cfg.cwd)
-                .output()
+                .output_bounded(LOCAL_SECS)
         }) {
             Ok(o) if o.status.success() => CloseOutcome::Closed,
             Ok(o) if o.status.code() == Some(5) => CloseOutcome::AwaitingMerge,
@@ -675,7 +676,7 @@ fn sync_child_completed(cfg: &DrainConfig, node_id: &str) -> bool {
             fno_cmd(&cfg.fno_bin)
                 .args(["backlog", "get", node_id])
                 .current_dir(&cfg.cwd)
-                .output()
+                .output_bounded(LOCAL_SECS)
         })
         .ok()?;
         if !out.status.success() {
@@ -844,7 +845,7 @@ fn undispatched_count(cfg: &DrainConfig) -> Result<usize, String> {
         fno_cmd(&cfg.fno_bin)
             .args(["backlog", "undispatched", "--json"])
             .current_dir(&cfg.cwd)
-            .output()
+            .output_bounded(LOCAL_SECS)
     })
     .map_err(|error| error.to_string())?;
     if !out.status.success() {

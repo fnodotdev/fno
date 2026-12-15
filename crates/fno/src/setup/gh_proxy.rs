@@ -1,13 +1,14 @@
 //! The worker-only `gh` proxy installer. The proxy is a two-line shim,
-//! `exec <fno-agent> gh "$@"`, and `fno doctor update` writes it over the
-//! machine's first-PATH `gh` (the real binary backed up beside it as
-//! `gh.pre-fno`), so plain `gh` on every caller's PATH runs the quota
-//! broker: reads carry the GitHub App token, a stale answer costs an ETag
-//! revalidation instead of core quota, and the fleet budget stays the only
-//! admission layer. A dir the installer cannot write falls back to the
-//! state root's `install/bin/github-cli`, and doctor names the shadow.
-//! The shim names fno-agent by absolute path: a reinstall that dropped
-//! the old `fno-gh-proxy` helper once broke gh in every session.
+//! `exec <fno-agent> gh "$@"`. Plain `gh` runs the quota broker when the
+//! shim sits ahead of the real binary on PATH: reads carry the GitHub App
+//! token, a stale answer costs an ETag revalidation instead of core quota,
+//! and the fleet budget stays the only admission layer. The installer
+//! shadows in place only inside the caller's HOME, or over a shim it wrote
+//! itself; a system `gh` outside HOME is never replaced, and the shim
+//! lands in the state root's `install/bin/github-cli` instead, with the
+//! report naming the PATH export that still stands between it and plain
+//! `gh`. The shim names fno-agent by absolute path: a reinstall that
+//! dropped the old `fno-gh-proxy` helper once broke gh in every session.
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -153,6 +154,19 @@ pub(crate) fn in_temp(path: &Path) -> bool {
     })
 }
 
+/// A dir under `home`, the caller's HOME, raw or resolved on both sides:
+/// the only ground where an in-place shadow of a foreign gh is allowed. A
+/// `None` home puts nothing under HOME, so every foreign gh reads as a
+/// system install.
+pub(crate) fn dir_is_under_home(dir: &Path, home: Option<&std::ffi::OsStr>) -> bool {
+    let Some(home) = home else { return false };
+    let home = PathBuf::from(home);
+    let resolved_home = resolve(&home);
+    [dir.to_path_buf(), resolve(dir)]
+        .iter()
+        .any(|d| d.starts_with(&home) || d.starts_with(&resolved_home))
+}
+
 /// The fno-agent a shim names. A cargo build dir is swept with its
 /// worktree, so an installed copy on PATH wins over it.
 fn shim_binary(path: &str) -> Option<PathBuf> {
@@ -259,10 +273,11 @@ impl std::fmt::Display for InstallRefusal {
 
 /// The one install entry: shadow the machine's first-PATH `gh` with the
 /// proxy shim, so plain `gh` on every caller's PATH runs the quota broker.
-/// A dir the installer cannot write falls back to the state root's
-/// `install/bin/github-cli`; the returned line names where the shim sits
-/// and whether a PATH export still stands between it and plain gh. An
-/// `Err` names the blocker (no gh on PATH, no fno-agent to exec).
+/// The in-place shadow is HOME-scoped: a system gh outside the caller's
+/// HOME is never replaced, and the shim lands in the state root's
+/// `install/bin/github-cli` instead. The returned line names where the
+/// shim sits and whether a PATH export still stands between it and plain
+/// gh. An `Err` names the blocker (no gh on PATH, no fno-agent to exec).
 pub fn install_for_path() -> Result<String, InstallRefusal> {
     install_for_path_in(&std::env::var("PATH").unwrap_or_default())
 }
@@ -270,6 +285,17 @@ pub fn install_for_path() -> Result<String, InstallRefusal> {
 /// [`install_for_path`] over a given PATH string, so a test never swaps the
 /// process-wide PATH that every parallel test's spawns resolve through.
 pub(crate) fn install_for_path_in(path: &str) -> Result<String, InstallRefusal> {
+    install_for_path_in_with_home(path, std::env::var_os("HOME").as_deref())
+}
+
+/// [`install_for_path_in`] over a given HOME too, for the same reason the
+/// PATH is one: the HOME boundary decides where an in-place shadow is
+/// legal, and a test pins it by argument, never by mutating the process
+/// env every parallel test's spawns read.
+pub(crate) fn install_for_path_in_with_home(
+    path: &str,
+    home: Option<&std::ffi::OsStr>,
+) -> Result<String, InstallRefusal> {
     let Some(delegate) = which("gh", path) else {
         return Err(InstallRefusal::NoGh);
     };
@@ -280,20 +306,24 @@ pub(crate) fn install_for_path_in(path: &str) -> Result<String, InstallRefusal> 
         .parent()
         .ok_or(InstallRefusal::NoParentDir)?
         .to_path_buf();
-    let action = if is_wrapper(&delegate) {
-        "refreshed"
-    } else {
-        "installed"
-    };
-    if install_shim(&dir, &binary).is_ok() {
-        return Ok(format!(
-            "gh proxy shim {action} at {}; plain gh runs the proxy",
-            dir.display()
-        ));
+    let ours = is_wrapper(&delegate);
+    let action = if ours { "refreshed" } else { "installed" };
+    // An fno shim re-points wherever it sits. A foreign gh may only be
+    // replaced inside the caller's HOME: the installer once wrote over the
+    // system /usr/local/bin/gh from a rehearsal sandbox, so a foreign gh
+    // outside HOME falls back to the state root untouched.
+    if ours || dir_is_under_home(&dir, home) {
+        if install_shim(&dir, &binary).is_ok() {
+            return Ok(format!(
+                "gh proxy shim {action} at {}; plain gh runs the proxy",
+                dir.display()
+            ));
+        }
     }
-    // The first-PATH dir refused the write (unwritable, or the loop
-    // guard): fall back to the state root's durable home and report the
-    // shadow honestly. Doctor's report reads the same verdict.
+    // The first-PATH dir refused the write (unwritable, the loop guard, or
+    // a system gh outside HOME): fall back to the state root's durable home
+    // and report the shadow honestly. Doctor's report reads the same
+    // verdict.
     let root = ensure_proxy(None, path)
         .map_err(InstallRefusal::NoStateRoot)?
         .ok_or(InstallRefusal::NoAgents)?;

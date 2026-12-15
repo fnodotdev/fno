@@ -192,6 +192,6 @@ def test_nudge_markdown_is_rejected() -> None:
     crates/fno-agent/src/runtime/hook/front/stop.rs."""
     markdown = (
         "## Operator capture\n\ncould not be read "
-        "(fno inbox operator status exit 1). Run it directly.\n"
+        "(no resolvable session identity). Run `fno inbox operator status` directly.\n"
     )
     assert codex_stop_accepts(0, markdown, "") == CODEX_INVALID_JSON

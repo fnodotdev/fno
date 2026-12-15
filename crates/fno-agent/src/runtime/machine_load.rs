@@ -1,6 +1,7 @@
 //! Load attribution for the machine arm: the fleet-vs-outside split, the
 //! outside-load ask, and the concurrency budget guess.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
@@ -316,7 +317,7 @@ pub fn apply_answer(answer: &str, pending: &mut PendingAsk) -> String {
                 let script = format!("tell application \"{}\" to quit", name);
                 let _ = std::process::Command::new("osascript")
                     .args(["-e", &script])
-                    .output();
+                    .output_bounded(LOCAL_SECS);
             } else {
                 for pid in pids {
                     if let Some(pid) = Pid::new(pid) {

@@ -8,7 +8,7 @@ A cell is a projection of two sources, never a hand-filled claim. The harness si
 
 The states are the features vocabulary. `native` means fno drives it through a wired lane. `capable` means real on the harness with no wired arm. `absent` is measured not to exist. `unmeasured` means nobody has looked. A harness with no capability row reads `unmeasured` on every command, which is the honest default: hermes and openclaw read that way today. A harness whose dispatch surface is refused reads `absent` on every command. Gemini is that harness.
 
-A row covers the skill's default lane. `execute` runs flat, `review` runs inline, `think` researches inline, so those rows declare no needs. Their sub-modes (`execute waves`, `review peer`, `think subagent`) need subagent dispatch and are not rows. A skill tied to one harness names it. `cache-keepalive` declares `claude` and reads `absent` everywhere else.
+A row covers the skill's default lane. `execute` runs flat, `review` runs inline, `think` researches inline, so those rows declare no needs. Their sub-modes (`execute waves`, `review peer`, `think subagent`) need subagent dispatch and are not rows. A skill tied to one harness names it.
 
 ## Loop participation: which harnesses can close the loop
 

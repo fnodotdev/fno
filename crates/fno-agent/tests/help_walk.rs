@@ -1,7 +1,6 @@
 //! The help walk: `fno-agent --help` and one `--help` per help-displayed
-//! routable command exit 0. Binary-direct machine doors are not
-//! help-listed; the follow-up node widens this walk to the full committed
-//! leaf inventory.
+//! routable command exit 0, and so does every binary-direct door committed
+//! in direct-doors.txt.
 
 use std::process::{Command, Stdio};
 
@@ -35,14 +34,50 @@ fn fno_agent_answers_help_on_every_routable_command() {
     );
     // One command word may carry several usage rows (rename's label and
     // --from-journal forms); the walk probes each word once.
-    let commands: std::collections::BTreeSet<&str> = rows.into_iter().collect();
+    let mut commands: std::collections::BTreeSet<&str> = rows.into_iter().collect();
+    commands.extend(
+        include_str!("direct-doors.txt")
+            .lines()
+            .filter(|l| !l.is_empty()),
+    );
+    let mut failures = Vec::new();
     for command in &commands {
         let out = run(bin, &[command, "--help"]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{command} --help must exit 0; stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        if out.status.code() != Some(0) {
+            failures.push(format!(
+                "{command} --help exited {:?}; stderr: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "every door must answer --help with exit 0:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn outstanding_leaves_print_their_own_usage() {
+    let bin = env!("CARGO_BIN_EXE_fno-agent");
+    let rows: [(&[&str], &str); 2] = [
+        (
+            &["compaction", "outstanding", "--help"],
+            "usage: fno inbox outstanding [--json",
+        ),
+        (
+            &["compaction", "outstanding", "ask", "--help"],
+            "usage: fno inbox outstanding ask",
+        ),
+    ];
+    for (args, needle) in rows {
+        let out = run(bin, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(stdout.contains(needle), "{args:?} printed: {stdout}");
     }
 }

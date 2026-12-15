@@ -41,7 +41,7 @@ the agent panel, and selecting it resumes the session through its own harness. E
 runs keeper-hosted, so any pane outlives its server and a fresh server re-adopts it in place \
 (`fno mux pane keeper list` reads them); a keeper that cannot start falls back to an inline pane \
 marked unkept, and `fno mux kill-server` refuses while one is live. A run without --worker \
-records no member. pane run --size 144x40 sets the pane's columns and rows; a client that views \
+records no member. pane run --size 144x40, or --width 144 --height 40, sets the pane's columns and rows; a client that views \
 its tab later fits it to that screen. pane run --shot <out.png> [--rect x,y,w,h | --window-id <n>] \
 [--timeout <secs>] takes one screen capture and prints its path: the pane runs under the mux \
 server's terminal app, which holds Screen Recording when your own shell does not. The capture is \
@@ -180,6 +180,8 @@ pub fn parse_pane_args(
         let mut at_current = false;
         let mut max_panes = None;
         let mut size = None;
+        let mut width: Option<u16> = None;
+        let mut height: Option<u16> = None;
         let mut shot: Option<String> = None;
         let mut shot_area: Option<pane_shot::Area> = None;
         let mut shot_timeout: Option<std::time::Duration> = None;
@@ -327,6 +329,20 @@ pub fn parse_pane_args(
                     size = Some(parse_size(v)?);
                     i += 1;
                 }
+                "--width" | "--height" => {
+                    let Some(v) = sargs.get(i + 1) else {
+                        return Err(format!("{tok} needs a value"));
+                    };
+                    let Some(n) = parse_dim(v) else {
+                        return Err(format!("{tok} needs an integer from 1 to 1000, got {v:?}"));
+                    };
+                    if tok == "--width" {
+                        width = Some(n);
+                    } else {
+                        height = Some(n);
+                    }
+                    i += 1;
+                }
                 "--shot" | "--rect" | "--window-id" | "--timeout" => {
                     let Some(v) = sargs.get(i + 1) else {
                         return Err(format!("{tok} needs a value"));
@@ -408,6 +424,12 @@ pub fn parse_pane_args(
             max_panes,
             fit,
             ..Default::default()
+        };
+        let size = match (size, width, height) {
+            (s, None, None) => s,
+            (None, Some(w), Some(h)) => Some((w, h)),
+            (Some(_), _, _) => return Err("--size and --width/--height are one choice".into()),
+            _ => return Err("--width and --height go together".into()),
         };
         if let Some((_, msg)) = crate::server::placement_fit::refuse_fit_with_geometry(&placement) {
             return Err(msg);
@@ -727,11 +749,14 @@ pub(crate) fn resolve_run_cwd(
     }
 }
 
+fn parse_dim(s: &str) -> Option<u16> {
+    s.parse::<u16>().ok().filter(|n| (1..=1000).contains(n))
+}
+
 /// `--size 144x40`: columns, then rows, each 1..=1000.
 pub(crate) fn parse_size(v: &str) -> Result<(u16, u16), String> {
-    let dim = |s: &str| s.parse::<u16>().ok().filter(|n| (1..=1000).contains(n));
     v.split_once('x')
-        .and_then(|(c, r)| Some((dim(c)?, dim(r)?)))
+        .and_then(|(c, r)| Some((parse_dim(c)?, parse_dim(r)?)))
         .ok_or_else(|| format!("--size needs <cols>x<rows> like 144x40, got {v:?}"))
 }
 
@@ -800,6 +825,18 @@ mod tests {
         // The `--` is optional: the first bare token begins the argv.
         assert_eq!(parse_size("144x40"), Ok((144, 40)));
         assert!(parse_pane_args(&op_of("run"), &os(&["--size", "144", "sh"])).is_err());
+        let run_size = |a: &[&str]| match parse_pane_args(&op_of("run"), &os(a)).map(|p| p.cmd) {
+            Ok(PaneCmd::Run { size, .. }) => Ok(size),
+            Ok(_) => unreachable!(),
+            Err(e) => Err(e),
+        };
+        assert_eq!(
+            run_size(&["--width", "144", "--height", "40", "sh"]),
+            Ok(Some((144, 40)))
+        );
+        assert!(run_size(&["--width", "144", "sh"]).is_err());
+        assert!(run_size(&["--width", "0", "--height", "40", "sh"]).is_err());
+        assert!(run_size(&["--size", "9x9", "--width", "1", "--height", "1", "sh"]).is_err());
         let p = parse_pane_args(&op_of("run"), &os(&["echo", "marker"])).unwrap();
         assert!(
             matches!(p.cmd, PaneCmd::Run { argv, .. } if argv == vec!["echo".to_string(), "marker".into()])

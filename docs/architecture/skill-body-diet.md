@@ -4,7 +4,7 @@ A structural pattern for keeping `SKILL.md` files lean by extracting per-topic d
 
 ## Measured in payload bytes, never lines
 
-The unit of measure is the **UTF-8 payload byte count** of the always-loaded body. Add to it the **selected-reference payload** of a representative run (the references its triggers fire). Physical line counts are the wrong instrument in both directions. One dense 900-byte prose line carries more instruction than ten sparse list lines. A 400-line file of long paragraphs can outweigh a 600-line file of short ones. A diet that moved 12 KB out of the root but left the reference loading on every run moved nothing. The diet is finished at two marks: the bytes a representative run reads went down, and the behavior receipts still hold.
+The unit of measure is the **UTF-8 payload byte count** of the always-loaded body (`scripts/lint/check-skill-reach.sh` check 5 gates the target body). Add to it the **selected-reference payload** of a representative run (the references its triggers fire). Physical line counts are the wrong instrument in both directions. One dense 900-byte prose line carries more instruction than ten sparse list lines. A 400-line file of long paragraphs can outweigh a 600-line file of short ones. A diet that moved 12 KB out of the root but left the reference loading on every run moved nothing. The diet is finished at two marks: the bytes a representative run reads went down, and the behavior receipts still hold.
 
 Compaction preserves authority statements and positive receipts: a moved block's specimens, refusal quotes, and measured numbers travel with it verbatim. The root keeps the invariant, the reference keeps the evidence.
 
@@ -139,6 +139,12 @@ When SKILL.md serves LLM + humans + contributors, splitting by audience is the s
 | **Total** | **2549 lines** | **686 lines** | **73%** | **20 new references** |
 
 Behavior parity verified by smoke test (silent-failure-hunter + code-reviewer agents both returned no findings >= 80 confidence).
+
+## Diet results (2026-12)
+
+| Skill | Before | After | Reduction | Gate |
+|-------|--------|-------|-----------|------|
+| `skills/target/SKILL.md` | 61,531 bytes (463 lines) | 17,951 bytes | 71% | `scripts/lint/check-skill-reach.sh` check 5 holds the byte ceiling and a 2,048-byte band; check 4 maps each phase in the Phase loads table to its references and anchors |
 
 ## File map
 

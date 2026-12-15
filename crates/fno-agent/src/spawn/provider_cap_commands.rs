@@ -7,6 +7,7 @@
 //! unarmed tick row reads `provider_cap_off`, a live measurement of why the
 //! actor held.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -479,7 +480,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
             cmd.arg(&prompt);
             let out = cmd
                 .stdin(Stdio::null())
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map_err(|e| format!("spawn exec failed: {e}"))?;
             if !out.status.success() {
                 return Err(format!(

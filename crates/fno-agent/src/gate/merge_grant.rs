@@ -808,6 +808,9 @@ pub(crate) fn read_bound_manifest(wt: &Path) -> BoundRead {
     let Some(resolved) = crate::state_path::resolve("target-state", wt) else {
         return BoundRead::None;
     };
+    if resolved.symlink_metadata().is_ok() && !resolved.exists() {
+        return BoundRead::Unreadable(format!("{} is a dangling symlink", resolved.display()));
+    }
     if resolved.exists() && !resolved.is_file() {
         return BoundRead::Unreadable(format!("{} is not a regular file", resolved.display()));
     }
@@ -842,7 +845,7 @@ pub(crate) fn read_bound_manifest(wt: &Path) -> BoundRead {
                 .unwrap_or(false)
         }));
     }
-    hits.sort();
+    hits.sort_by_key(|p| archive_order_key(p));
     hits.dedup();
     if let Some(path) = hits.last() {
         match std::fs::read_to_string(path) {
@@ -853,6 +856,20 @@ pub(crate) fn read_bound_manifest(wt: &Path) -> BoundRead {
         }
     }
     BoundRead::None
+}
+
+/// Order key for an archived manifest: the UTC stamp in its file name, then
+/// the whole name. The directory never takes part, so the space dir and the
+/// legacy `.fno` dir cannot let one side win, and the two archive spellings
+/// compare by recorded time instead of by their differing prefixes.
+fn archive_order_key(path: &Path) -> (String, String) {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let stamp = name
+        .strip_prefix("target-state.terminal.")
+        .or_else(|| name.strip_prefix("target-state.md.archived."))
+        .and_then(|rest| rest.strip_suffix(".md"))
+        .unwrap_or(name);
+    (stamp.to_string(), name.to_string())
 }
 
 /// Parse one manifest's text into the bound reading. `session` rides the

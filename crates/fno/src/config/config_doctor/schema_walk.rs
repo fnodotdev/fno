@@ -19,6 +19,8 @@ const REFUSAL_ERROR_CAP: usize = 5;
 const UNMODELED_BLOCKS: [&str; 2] = ["kanban", "providers"];
 /// Legacy spellings the loader still lifts, and keys only the Rust leg reads.
 const HONORED_KEYS: [&str; 2] = ["recovery.retire_grace_s", "merge.visual_paint_paths"];
+/// The flat `work.projects.<name>.path` shape the project readers still honor.
+const HONORED_BLOCKS: [&str; 1] = ["work.projects"];
 /// Top-level blocks retired with the md attention arm.
 const RETIRED_BLOCKS: [&str; 1] = ["reach_me"];
 
@@ -178,6 +180,11 @@ pub fn unknown_key_problems(
         let unknown: Vec<String> = unknown_in(schema, &filtered, root_model(schema), "")
             .into_iter()
             .filter(|k| !HONORED_KEYS.contains(&k.as_str()))
+            .filter(|k| {
+                !HONORED_BLOCKS
+                    .iter()
+                    .any(|b| k == b || k.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+            })
             .collect();
         if map.get("attention").map(|a| a.is_array()).unwrap_or(false) {
             problems.push(retired_rows("attention", path));

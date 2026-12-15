@@ -12,8 +12,7 @@ takes the JSON `.short_id` family below, not a bare 8-hex line):
   (`codex exec` / `gemini -p`). stdout is the model REPLY verbatim, not a
   short-id. Success = exit 0 AND a non-empty reply; an empty reply (even on
   exit 0) is FAILED, never a fabricated answer.
-- **`spawn` / `host`**: stdout is JSON
-  carrying `{"short_id",...}` (compact or pretty depending on runtime and
+- **`spawn`**: stdout is JSON carrying `{"short_id",...}` (compact or pretty depending on runtime and
   substrate). `.short_id` is parsed with `jq`; `thread` uses a session-shaped
   handle: Claude receipts use an 8-hex id, Codex receipts use a full UUID,
   OpenCode receipts use `ses_*`, and keeper-lane receipts use their full session

@@ -7,6 +7,7 @@
 //! acceptance gate is an old-vs-new JSON diff on the live store, so a
 //! "cleaner" rule here is a parity bug.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -220,7 +221,7 @@ pub(crate) fn read_graph_entries() -> Result<Vec<Value>, String> {
 /// The whole-graph soft read over one store: the full store on success,
 /// None (literal matching, the note on stderr) on a failed read. The read
 /// every subject query took before the scoped fast path existed.
-fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
+pub(crate) fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
     match crate::backlog::api::rows(&crate::backlog::api::Store::new(graph)).map_err(|e| e.0) {
         Ok(rows) if !rows.is_empty() => Some(rows),
         Ok(_) => None,
@@ -246,10 +247,26 @@ fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
 /// subject row cannot answer for. Both legs read the store the caller
 /// handed in, so a test seam scopes the whole answer.
 fn soft_entries_at(graph: &Path, subject: &str, lane: Option<&str>) -> Option<Vec<Value>> {
+    match soft_scope_at(graph, subject, lane) {
+        SoftScope::Row(row) => Some(vec![row]),
+        SoftScope::Whole => read_entries_soft_at(graph),
+        SoftScope::Nothing => None,
+    }
+}
+
+/// How much of the graph a subject query reads. `Whole` is the only shape a
+/// caller may serve from a shared snapshot instead of a fresh read.
+pub(crate) enum SoftScope {
+    Row(Value),
+    Whole,
+    Nothing,
+}
+
+fn soft_scope_at(graph: &Path, subject: &str, lane: Option<&str>) -> SoftScope {
     let subject = subject.trim();
     if lane.is_some_and(|l| l != "coord" && l != "agent") && is_wellformed_node_id(subject) {
         if let Ok(Some(row)) = crate::graph_store::read_one(graph, subject) {
-            return Some(vec![row]);
+            return SoftScope::Row(row);
         }
     }
     // A scheme-shaped subject (`pr-hold:`, `merge-grant:`, waiver) is no
@@ -257,9 +274,14 @@ fn soft_entries_at(graph: &Path, subject: &str, lane: Option<&str>) -> Option<Ve
     // graph read below resolves nothing the exact match does not (measured:
     // the full read was most of the subject-query cost).
     if lane.is_some_and(|l| l != "coord" && l != "agent") && subject.contains(':') {
-        return None;
+        return SoftScope::Nothing;
     }
-    read_entries_soft_at(graph)
+    SoftScope::Whole
+}
+
+/// `soft_scope_at` over the machine's default store.
+pub(crate) fn soft_scope(subject: &str, lane: Option<&str>) -> SoftScope {
+    soft_scope_at(&crate::graph_get::default_graph_path(), subject, lane)
 }
 
 /// `soft_entries_at` over the machine's default store.
@@ -1534,7 +1556,7 @@ pub(crate) fn plans_dir_for_listing_from(anchor: &Path) -> Result<PathBuf, Strin
     let output = std::process::Command::new(crate::scrape::fno_bin())
         .args(["do", "plan", "path", "--slug", "_plans_dir_probe"])
         .current_dir(anchor)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("probe failed ({e})"))?;
     if !output.status.success() {
         return Err(format!(
@@ -2550,7 +2572,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         // The graph path is a DIRECTORY: the store read fails, the listing
         // degrades to UNKNOWN with the reason, never silently unscoped.
-        let graph_dir = dir.path().join("graph.json");
+        let graph_dir = crate::state_layout::graph_anchor(dir.path());
         std::fs::create_dir_all(&graph_dir).unwrap();
         let saved_home = std::env::var_os("FNO_HOME");
         std::env::set_var("FNO_HOME", dir.path());
@@ -2783,6 +2805,19 @@ mod tests {
             soft_entries_at(&graph, "x-aaaa1111", Some("unattributed")).is_none(),
             "an unreadable store is the soft read's None, never an error"
         );
+    }
+
+    #[test]
+    fn a_laneless_scheme_subject_reads_the_whole_graph_and_a_laned_one_none() {
+        let graph = Path::new("absent-graph.json");
+        assert!(matches!(
+            soft_scope_at(graph, "pr-hold:o/r#7", None),
+            SoftScope::Whole
+        ));
+        assert!(matches!(
+            soft_scope_at(graph, "pr-hold:o/r#7", Some("law")),
+            SoftScope::Nothing
+        ));
     }
 
     /// AC2-HP: the scan reads consolidation.rejected from the ## Gate records
