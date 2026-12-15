@@ -696,18 +696,18 @@ fn a_hand_off_promote_derives_the_successor_portal_placement() {
         other => panic!("the hand-off did not plan: {other:?}"),
     }
     assert_eq!(
-        params["split"],
-        json!("right"),
+        params.get("split"),
+        Some(&json!("right")),
         "the successor splits right"
     );
     assert_eq!(
-        params["from"],
-        json!("kara"),
+        params.get("from"),
+        Some(&json!("kara")),
         "the anchor names the vacating holder"
     );
     assert_eq!(
-        params["hand_off_placement"],
-        json!(true),
+        params.get("hand_off_placement"),
+        Some(&json!(true)),
         "the derived placement is marked"
     );
     assert!(
@@ -715,17 +715,18 @@ fn a_hand_off_promote_derives_the_successor_portal_placement() {
         "the derive invents no typed portal index"
     );
     assert_eq!(
-        params["portal_new"],
-        json!(true),
+        params.get("portal_new"),
+        Some(&json!(true)),
         "the derive carries its own portal word: admit already ran"
     );
 }
 
 #[test]
-fn a_typed_placement_or_plain_spawn_derives_nothing() {
-    // AC2-EDGE + AC4-HP: the derive stays in its lane. A typed placement
-    // wins untouched, a plain spawn derives nothing, and a pane-lane
-    // hand-off derives nothing (the pane hosts its own geometry).
+fn a_typed_placement_or_pane_lane_hand_off_derives_nothing() {
+    // AC2-EDGE: the derive stays in its lane. A typed placement wins
+    // untouched, and a pane-lane hand-off derives nothing (the pane hosts
+    // its own geometry). A plain spawn never reaches the derive: its guard
+    // reads `hand_off` first.
     let guard = PlanEnvGuard::take();
     guard.clear_identity();
     let _tmp = hand_off_home_stage("alpha", "kara", "hand-off-uuid-1");
@@ -743,12 +744,6 @@ fn a_typed_placement_or_plain_spawn_derives_nothing() {
             "bg",
             String::new(),
             "typed from",
-        ),
-        (
-            json!({"promote": ["alpha"]}),
-            "bg",
-            "w-plain".to_string(),
-            "plain spawn",
         ),
         (
             json!({"promote": ["alpha"], "hand_off": true}),
@@ -774,8 +769,8 @@ fn a_typed_placement_or_plain_spawn_derives_nothing() {
         );
         if why == "typed split" {
             assert_eq!(
-                params["split"],
-                json!("down"),
+                params.get("split"),
+                Some(&json!("down")),
                 "{case}: the typed split was clobbered"
             );
             assert!(
@@ -784,8 +779,8 @@ fn a_typed_placement_or_plain_spawn_derives_nothing() {
             );
         } else if why == "typed from" {
             assert_eq!(
-                params["from"],
-                json!("magnus"),
+                params.get("from"),
+                Some(&json!("magnus")),
                 "{case}: the typed from was clobbered"
             );
             assert!(
@@ -834,12 +829,12 @@ fn an_operator_driven_hand_off_derives_from_the_vacating_holder() {
         Ok(Some(_)) => {}
         other => panic!("the operator-driven hand-off did not plan: {other:?}"),
     }
-    assert_eq!(params["split"], json!("right"));
+    assert_eq!(params.get("split"), Some(&json!("right")));
     assert_eq!(
-        params["from"],
-        json!("kara"),
+        params.get("from"),
+        Some(&json!("kara")),
         "the anchor names the vacating holder row"
     );
-    assert_eq!(params["portal_new"], json!(true));
-    assert_eq!(params["hand_off_placement"], json!(true));
+    assert_eq!(params.get("portal_new"), Some(&json!(true)));
+    assert_eq!(params.get("hand_off_placement"), Some(&json!(true)));
 }

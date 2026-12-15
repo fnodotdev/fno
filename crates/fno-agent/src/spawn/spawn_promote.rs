@@ -520,8 +520,9 @@ pub fn plan(
     // view demotes to a plain spawn instead of failing the succession.
     if hand_off && substrate == "bg" && !crate::spawn_portal::has_typed_placement(params) {
         let predecessor = caller_name.clone().or_else(|| {
-            occupancy["holder_ids"][0]["name"]
-                .as_str()
+            occupancy
+                .pointer("/holder_ids/0/name")
+                .and_then(Value::as_str)
                 .map(str::to_string)
         });
         match predecessor {

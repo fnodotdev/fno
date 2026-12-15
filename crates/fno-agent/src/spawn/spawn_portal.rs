@@ -61,6 +61,7 @@ struct Placement {
     cwd: Option<String>,
     here: Option<bool>,
     spawned_by_session: Option<String>,
+    hand_off_placement: Option<bool>,
 }
 
 impl Placement {
@@ -218,7 +219,7 @@ pub enum Demoted {
 /// portal falls back to none. The marker guards the step, so params a
 /// spawner typed are never touched: `None` means there was nothing to demote.
 pub fn demote_derived_placement(params: &mut Value) -> Option<Demoted> {
-    if params.get("hand_off_placement") != Some(&Value::Bool(true)) {
+    if params.pointer("/hand_off_placement") != Some(&Value::Bool(true)) {
         return None;
     }
     let map = params.as_object_mut()?;
