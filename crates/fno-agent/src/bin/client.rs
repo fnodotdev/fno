@@ -1540,7 +1540,7 @@ fn client_spawn(
             route.as_ref(),
             sandbox_settings.as_deref(),
             params.pointer("/role").and_then(Value::as_str),
-            model_basis,
+            model_basis.as_deref(),
         ),
         output_format: output_format.as_deref(),
     };
