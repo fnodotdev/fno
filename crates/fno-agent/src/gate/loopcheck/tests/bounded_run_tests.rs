@@ -91,6 +91,14 @@ fn no_direct_external_read_bypasses_bounded_runner() {
     );
 }
 
+/// One declaration under the G3 net cap; both rows below still run,
+/// byte-identical (the house fold pattern).
+#[test]
+fn all_in_process_arm_contracts_in_one_declaration() {
+    a_bare_coverage_helper_name_reads_in_process();
+    an_in_process_read_times_out_at_its_bound();
+}
+
 /// A bare helper name is served by the in-process adapter arm, and the
 /// answer is indistinguishable from the child shape. The fake gh's PPID row
 /// is the route proof: the in-process arm execs it under this test process,
@@ -98,7 +106,6 @@ fn no_direct_external_read_bypasses_bounded_runner() {
 /// argv row proves the metadata routing went to the REST pulls fetch, and
 /// the payload proves the REST body maps onto the gh metadata keys the
 /// consumer parses.
-#[test]
 fn a_bare_coverage_helper_name_reads_in_process() {
     let _env = crate::claims::test_env_lock()
         .lock()
@@ -162,7 +169,6 @@ fn a_bare_coverage_helper_name_reads_in_process() {
 /// under its own per-spawn bound. The empty tail is the deliberate trade,
 /// pinned here against drift: the child path carried the pre-kill stderr,
 /// and this arm has no kill, so it has no pre-kill stderr to keep.
-#[test]
 fn an_in_process_read_times_out_at_its_bound() {
     let _env = crate::claims::test_env_lock()
         .lock()
