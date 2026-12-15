@@ -183,6 +183,42 @@ pub fn admit(params: &mut Value, substrate: &str) -> Result<(), PlacementRefusal
     Ok(())
 }
 
+/// Whether the spawn params carry a placement a spawner typed: any
+/// geometry flag or a portal word. The marker a hand-off derive inserts is
+/// no `Placement` field, so the read never counts it.
+pub fn has_typed_placement(params: &Value) -> bool {
+    let placement = Placement::read(params);
+    placement.names_geometry() || placement.portal_word().is_some()
+}
+
+/// The keys a hand-off derive inserts beside the typed params.
+const DERIVED_PLACEMENT_KEYS: [&str; 8] = [
+    "squad",
+    "split",
+    "at",
+    "tab",
+    "from",
+    "portal",
+    "portal_new",
+    "hand_off_placement",
+];
+
+/// Remove a hand-off's derived placement, after the mux refused it, so the
+/// succession launches as a plain spawn instead of failing. The marker
+/// guards the strip, so params a spawner typed are never touched. Answers
+/// whether a derived placement was stripped.
+pub fn strip_derived_placement(params: &mut Value) -> bool {
+    if params.get("hand_off_placement") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    if let Some(map) = params.as_object_mut() {
+        for key in DERIVED_PLACEMENT_KEYS {
+            map.remove(key);
+        }
+    }
+    true
+}
+
 /// Ask the mux whether the placement would land, before a worker starts.
 /// `host` is the machine a relay picked, pinned or least-loaded, and `None`
 /// is this one. Only a refusal from the mux stops the spawn: with no server,
@@ -337,5 +373,41 @@ mod tests {
         assert_eq!(refusal_of(Some(2), "unexpected argument '--check'"), None);
         assert_eq!(refusal_of(Some(24), "no live mux server"), None);
         assert_eq!(refusal_of(None, ""), None);
+    }
+
+    #[test]
+    fn a_derived_placement_demotes_and_a_typed_one_does_not() {
+        // The client's demotion seam: a refused hand-off placement strips
+        // the derived keys and the marker, a typed placement survives the
+        // pass untouched, and the marker alone is no typed geometry.
+        let mut derived = json!({
+            "promote": ["alpha"], "hand_off": true, "name": "tide",
+            "split": "right", "from": "kara", "hand_off_placement": true,
+        });
+        assert!(strip_derived_placement(&mut derived));
+        assert_eq!(
+            derived,
+            json!({"promote": ["alpha"], "hand_off": true, "name": "tide"}),
+            "the strip removed the derived placement and the marker"
+        );
+        assert!(
+            !strip_derived_placement(&mut derived),
+            "a second strip found no marker"
+        );
+        let mut typed = json!({"split": "down", "from": "magnus"});
+        assert!(!strip_derived_placement(&mut typed));
+        assert_eq!(
+            typed,
+            json!({"split": "down", "from": "magnus"}),
+            "a typed placement survived the strip pass"
+        );
+        assert!(!has_typed_placement(
+            &json!({"promote": ["alpha"], "hand_off": true})
+        ));
+        assert!(has_typed_placement(
+            &json!({"split": "right", "from": "kara"})
+        ));
+        assert!(has_typed_placement(&json!({"portal_new": true})));
+        assert!(!has_typed_placement(&json!({"hand_off_placement": true})));
     }
 }

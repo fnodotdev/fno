@@ -851,7 +851,6 @@ fn run_client_spawn(
         Err(code) => return Some(code),
     };
     let substrate = substrate.as_str();
-    let params: &Value = params;
     let agent_name: &str = agent_name;
     if let Some(code) = relay_client_spawn(home, args, params, agent_name, substrate, lease) {
         return Some(code);
@@ -860,13 +859,24 @@ fn run_client_spawn(
     if substrate == "bg" {
         if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
         {
-            eprintln!("{refusal}");
-            return Some(2);
+            // A hand-off's derived placement demotes: strip it, name why,
+            // and let the succession launch as a plain spawn. Typed
+            // placements keep today's refusal.
+            if fno_agent::spawn_portal::strip_derived_placement(params) {
+                eprintln!("hand-off placement refused, spawning without one: {refusal}");
+            } else {
+                eprintln!("{refusal}");
+                return Some(2);
+            }
         }
     }
+    let params: &Value = params;
     // A DEFAULT never opens a view: a bare spawn is a paneless thread,
     // inside a mux or out. Only an explicit placement flag opens
-    // anything, and it opens through spawn_portal::place_after_birth.
+    // anything, and it opens through spawn_portal::place_after_birth. A
+    // bare hand-off is the one derived exception: the successor splits
+    // beside the predecessor's cell, and a mux that refuses the derived
+    // view demotes it above rather than failing the succession.
     if substrate == "pane" {
         // 4a-G2: the `pane` substrate (the default) is mux-hosted, and
         // the pane spine answers every harness arm itself - the Python
@@ -975,7 +985,7 @@ fn admit_client_spawn(
 fn relay_client_spawn(
     home: &AgentsHome,
     args: &[String],
-    params: &Value,
+    params: &mut Value,
     agent_name: &str,
     substrate: &str,
     lease: &SpawnLease,
@@ -1047,8 +1057,15 @@ fn relay_client_spawn(
         if let Err(refusal) =
             fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
         {
-            eprintln!("{refusal}");
-            return Some(2);
+            // The remote's mux refused the placement. A derived hand-off
+            // placement demotes here too; the leg relays a plain spawn,
+            // whose own client-side derive re-checks on the far side.
+            if fno_agent::spawn_portal::strip_derived_placement(params) {
+                eprintln!("hand-off placement refused, spawning without one: {refusal}");
+            } else {
+                eprintln!("{refusal}");
+                return Some(2);
+            }
         }
     }
     let strip = if substrate == "pane" {
