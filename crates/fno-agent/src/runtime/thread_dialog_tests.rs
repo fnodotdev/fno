@@ -4,6 +4,8 @@ const TWO: &str = "Bash command\n\n  rm -rf build\n  Remove the build directory\
 const THREE: &str = "Bash command\n\n  git push\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for git push commands in /w\n   3. No, and tell Claude what to do differently (esc)";
 // Captured off a live claude 2.1.341 thread (paths shortened): the command
 // sits between dashed rules nine lines up, outside the 8-line menu region.
+// `rm -rf` on a project subdir and on a home child both show this ordinary
+// menu; the dangerous-removal safety check did not fire for either.
 const LIVE: &str = "  ⎿  $ rm -rf /w/sub\n──────────\n Bash command\n Remove probe subdirectory\n╌╌╌╌╌╌╌╌╌╌\n rm -rf /w/sub\n╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /w/sub from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n────── probe ─";
 const WRAPPED: &str = " Do you want to proceed?\n   1. Yes\n   2. Yes, and don't ask again for\n      Bash(cargo test:*)\n      Bash(git status:*)\n   3. No";
 
