@@ -5,8 +5,9 @@
 //! plan folder, because the worker writes its plan there. When
 //! `user.auto_approve_routine` is on in the global config, it also gets rules
 //! for its own worktree. Both come with `permissions.ask` rules for the
-//! names that hold secrets or settings. fno's must-enable command rules ride every spawn regardless
-//! (user ruling D3653), overridable per role under `[allow_rules]`. The
+//! names that hold secrets or settings. fno's must-enable command rules ride
+//! every spawn regardless (user ruling D3653), overridable per role under
+//! `[allow_rules]`. The
 //! rules ride the spawn's own settings file, never a file the worker can
 //! edit. Claude Code then applies its own order across every settings
 //! source it loads: deny beats ask, and ask beats allow. fno reads no
