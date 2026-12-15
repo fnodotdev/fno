@@ -536,7 +536,7 @@ fn aggregate(rows: Vec<Value>, since_days: i64) -> Value {
         .count() as i64;
     let with_lane = rows
         .iter()
-        .filter(|r| r["lane"].and_then(Value::as_str).is_some())
+        .filter(|r| r.get("lane").and_then(Value::as_str).is_some())
         .count() as i64;
     let no_close_hash = rows
         .iter()
