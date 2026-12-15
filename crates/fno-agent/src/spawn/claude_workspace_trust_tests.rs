@@ -89,3 +89,145 @@ fn resolved_config_root_ordering() {
     assert_eq!(got, PathBuf::from(cfg_dir), "record config_dir wins");
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn check_dirs_refuses_an_untrusted_grant_alongside_a_trusted_cwd() {
+    // The x-39b3 defect: every bg argv carries --add-dir for the state root,
+    // and claude 2.1.340+ trust-checks each added folder, so a trusted cwd
+    // alone no longer means the spawn starts.
+    let root = std::env::temp_dir().join("claude-trust-grant-refusal");
+    let workdir = root.join("w");
+    let grant = root.join("grants").join("state");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&grant).unwrap();
+    let canon_w = fs::canonicalize(&workdir)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    fs::write(
+        root.join(".claude.json"),
+        format!(r#"{{"projects":{{"{canon_w}":{{"hasTrustDialogAccepted":true}}}}}}"#),
+    )
+    .unwrap();
+    let grant_str = grant.to_string_lossy().to_string();
+    let verdict = check_dirs(&root, &workdir, &[grant_str.clone()]);
+    let Verdict::Untrusted { dirs, .. } = verdict else {
+        panic!("expected Untrusted, got {verdict:?}");
+    };
+    assert_eq!(dirs, vec![grant_str], "names exactly the untrusted grant");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn check_dirs_admits_when_cwd_and_grants_are_all_trusted() {
+    // The admit arm: every judged spelling flagged true passes.
+    let root = std::env::temp_dir().join("claude-trust-grant-admit");
+    let workdir = root.join("w");
+    let grant = root.join("grants").join("state");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&grant).unwrap();
+    let canon_w = fs::canonicalize(&workdir)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let canon_g = fs::canonicalize(&grant)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    fs::write(
+        root.join(".claude.json"),
+        format!(
+            r#"{{"projects":{{"{canon_w}":{{"hasTrustDialogAccepted":true}},"{canon_g}":{{"hasTrustDialogAccepted":true}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let verdict = check_dirs(&root, &workdir, &[grant.to_string_lossy().to_string()]);
+    assert!(matches!(verdict, Verdict::Trusted), "{verdict:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn check_dirs_names_the_cwd_and_every_untrusted_grant() {
+    // No config at all: every judged directory misses, cwd first, then the
+    // grants in the order the seam publishes them.
+    let root = std::env::temp_dir().join("claude-trust-grant-both");
+    let workdir = root.join("w");
+    let grant_a = root.join("grants").join("state");
+    let grant_b = root.join("grants").join("plans");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&grant_a).unwrap();
+    fs::create_dir_all(&grant_b).unwrap();
+    let grants = vec![
+        grant_a.to_string_lossy().to_string(),
+        grant_b.to_string_lossy().to_string(),
+    ];
+    let verdict = check_dirs(&root, &workdir, &grants);
+    let Verdict::Untrusted { dirs, .. } = verdict else {
+        panic!("expected Untrusted, got {verdict:?}");
+    };
+    assert_eq!(
+        dirs,
+        vec![workdir.to_string_lossy().to_string()]
+            .into_iter()
+            .chain(grants)
+            .collect::<Vec<_>>()
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sealed_preflight_judges_only_the_cwd() {
+    // FNO_EVALS_SEALED=1 publishes no grant set, so the preflight judges the
+    // cwd alone even where the machine has grants to publish. Both arms run
+    // under the crate env lock: the sealed and config pins are process-global.
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let root = std::env::temp_dir().join("claude-trust-sealed-preflight");
+    let workdir = root.join("w");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&workdir).unwrap();
+    let canon_w = fs::canonicalize(&workdir)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let entry = |flag: &str| {
+        format!(r#"{{"projects":{{"{canon_w}":{{"hasTrustDialogAccepted":{flag}}}}}}}"#)
+    };
+    let prev_sealed = std::env::var_os("FNO_EVALS_SEALED");
+    let prev_cfg = std::env::var_os("CLAUDE_CONFIG_DIR");
+    std::env::set_var("FNO_EVALS_SEALED", "1");
+    std::env::set_var("CLAUDE_CONFIG_DIR", &root);
+    for (flag, expect_trusted) in [("true", true), ("false", false)] {
+        fs::write(root.join(".claude.json"), entry(flag)).unwrap();
+        let verdict = preflight("claude", "bg", None, &workdir.to_string_lossy());
+        match verdict {
+            Ok(Verdict::Trusted) => assert!(expect_trusted, "flag {flag}"),
+            Ok(Verdict::Untrusted { dirs, .. }) => {
+                assert!(!expect_trusted, "flag {flag}");
+                assert_eq!(
+                    dirs,
+                    vec![workdir.to_string_lossy().to_string()],
+                    "sealed: only the cwd is judged"
+                );
+            }
+            Err(skip) => panic!("unexpected skip {skip:?}"),
+        }
+    }
+    match prev_sealed {
+        Some(v) => std::env::set_var("FNO_EVALS_SEALED", v),
+        None => {
+            let _ = std::env::remove_var("FNO_EVALS_SEALED");
+        }
+    }
+    match prev_cfg {
+        Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
+        None => {
+            let _ = std::env::remove_var("CLAUDE_CONFIG_DIR");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
