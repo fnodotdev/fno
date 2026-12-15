@@ -637,3 +637,64 @@ fn a_stray_codex_companion_var_keeps_the_claude_session_an_agent() {
         "a stray codex companion var read {calling:?}, not Agent"
     );
 }
+
+#[test]
+fn a_hand_off_refuses_stale_entry() {
+    // A dated entry predating this session's term start refuses and names
+    // the doc, the section to write and the stale entry it found.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let text = "## Session\n<!-- fno:session -->\n- 2026-12-13 12:4xZ: move the fleet to m5max\n<!-- /fno:session -->\n";
+    let term = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(0, 0, 1)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let err = hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).unwrap_err();
+    assert!(err.contains("canon-role-alpha.md"), "{err}");
+    assert!(err.contains("Session"), "{err}");
+    assert!(err.contains("2026-12-13"), "{err}");
+}
+
+#[test]
+fn a_hand_off_allows_fresh_entry() {
+    // A same-day entry with the writer's masked minutes reads at day
+    // granularity and passes; a precise same-day entry passes on its
+    // instant; an undated prose bullet is never refused on.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let term = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(8, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let text = "## Session\n<!-- fno:session -->\n- 2026-12-14 09:30:00Z: decided the wave split and lifted D3863\n- 2026-12-14 12:4xZ: masked minutes read at day granularity\n- Installed fno-agent and pinned the release tags\n<!-- /fno:session -->\n";
+    assert!(
+        hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).is_ok(),
+        "a same-day entry written this term must pass"
+    );
+}
+
+#[test]
+fn a_hand_off_refuses_missing_doc() {
+    // A missing or blank canon doc refuses on every blank-text arm.
+    let doc = std::path::Path::new("/tmp/canon-role-gone.md");
+    for text in [None, Some(""), Some("   \n")] {
+        let err = hand_off_gate_checked(doc, text, 0, 0).unwrap_err();
+        assert!(err.contains("canon-role-gone.md"), "{err}");
+    }
+}
+
+#[test]
+fn a_hand_off_refuses_placeholder_only_block() {
+    // Every session block still the writer's placeholder: the gate refuses
+    // and names the doc and the placeholder section to fill.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let placeholder = "_Merge order and the reason for it. Nothing external knows this. The session fills it at full context._";
+    let text = format!(
+        "## Merge order and why\n<!-- fno:session -->\n{placeholder}\n<!-- /fno:session -->\n"
+    );
+    let err = hand_off_gate_checked(doc, Some(&text), 0, 0).unwrap_err();
+    assert!(err.contains("canon-role-alpha.md"), "{err}");
+    assert!(err.contains("Merge order"), "{err}");
+}
