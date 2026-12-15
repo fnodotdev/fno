@@ -403,10 +403,7 @@ pub(crate) fn previous_beat_with_source(
             // still hold it.
             let Some(row) = payload["events"].as_array().and_then(|events| {
                 events.iter().find(|r| {
-                    r.get("data")
-                        .and_then(|d| d.get("holder_session"))
-                        .and_then(Value::as_str)
-                        == Some(session)
+                    names_holder_session(r, session)
                         && (!loop_only || s_str(r, "source") == Some("loop"))
                 })
             }) else {
@@ -434,6 +431,15 @@ pub(crate) fn previous_beat_with_source(
     Ok(BeatSource { row, journal })
 }
 
+/// True when the beat's `data.holder_session` names `session`: the one
+/// read shape the holder lookup and the term-start scan share.
+fn names_holder_session(row: &Value, session: &str) -> bool {
+    row.get("data")
+        .and_then(|d| d.get("holder_session"))
+        .and_then(Value::as_str)
+        == Some(session)
+}
+
 /// The oldest `lead_checkin` beat whose `data.holder_session` names this
 /// session, as epoch millis: the outgoing session's term start. The
 /// hand-off freshness gate refuses until the canon doc carries a dated
@@ -454,12 +460,7 @@ pub(crate) fn term_start_for_session(events_paths: &[PathBuf], session: &str) ->
             .map(Vec::as_slice)
             .unwrap_or(&[])
         {
-            let names_session = row
-                .get("data")
-                .and_then(|d| d.get("holder_session"))
-                .and_then(Value::as_str)
-                == Some(session);
-            if !names_session {
+            if !names_holder_session(row, session) {
                 continue;
             }
             if let Some(ts) = row_ts(row).map(|dt| dt.timestamp_millis()) {
