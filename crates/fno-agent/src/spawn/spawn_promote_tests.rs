@@ -133,6 +133,20 @@ fn a_bare_hand_off_draws_the_successor_name_at_plan() {
     std::env::set_var("FNO_HARNESS_SESSION_ID", "hand-off-uuid-1");
     std::env::set_var("CLAUDE_CODE_SESSION_ID", "hand-off-uuid-1");
 
+    // The freshness gate reads the canon doc at the resolved handoffs dir.
+    // No journal beats exist in the temp env, so the term start falls back
+    // to today 00:00Z, and a today-dated entry passes.
+    let doc_dir = crate::paths_cli::handoffs_dir(&std::env::current_dir().unwrap());
+    std::fs::create_dir_all(&doc_dir).unwrap();
+    let today = chrono::Utc::now().date_naive();
+    std::fs::write(
+        doc_dir.join("canon-role-alpha.md"),
+        format!(
+            "## Merge order and why\n<!-- fno:session -->\n- {today} 12:00Z: handed the fleet to kara; parked the open threads.\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
+
     // The exact params the client parse yields for the bare argv.
     let mut params = json!({"promote": ["alpha"], "hand_off": true});
     let mut name = String::new();

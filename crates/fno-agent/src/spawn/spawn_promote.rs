@@ -463,12 +463,16 @@ fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
     let rest = line.strip_prefix("- ")?.trim_start();
     let date = rest.get(..10)?;
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if date.as_bytes()[4] != b'-'
-        || date.as_bytes()[7] != b'-'
-        || !digits(&date[..4])
-        || !digits(&date[5..7])
-        || !digits(&date[8..10])
-    {
+    // splitn keeps the shape check free of slice indexing: the clippy
+    // ratchet fails any line the baseline lacks.
+    let mut fields = date.splitn(3, '-');
+    let shaped = match (fields.next(), fields.next(), fields.next()) {
+        (Some(y), Some(m), Some(d)) => {
+            y.len() == 4 && m.len() == 2 && d.len() == 2 && digits(y) && digits(m) && digits(d)
+        }
+        _ => false,
+    };
+    if !shaped {
         return None;
     }
     let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
@@ -503,8 +507,8 @@ fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
     {
         return Some(EntryStamp::Day(day));
     }
-    let h: u32 = parts[0].parse().ok()?;
-    let m: u32 = parts[1].parse().ok()?;
+    let h: u32 = parts.first()?.parse().ok()?;
+    let m: u32 = parts.get(1)?.parse().ok()?;
     let s: u32 = parts.get(2).map(|p| p.parse().ok()).unwrap_or(Some(0))?;
     // and_hms_opt refuses an out-of-range hour, minute or second.
     let t = day.and_hms_opt(h, m, s)?;
