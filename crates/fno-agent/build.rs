@@ -65,7 +65,6 @@ fn main() {
     sync_module_copy("runtime/repo_identity");
     sync_module_copy("glob");
     sync_module_copy("lenient_de");
-    sync_module_copy("legacy_env");
     sync_module_copy("trusted_config");
     sync_module_copy("debug_log");
     sync_module_copy("spawn/harness");
