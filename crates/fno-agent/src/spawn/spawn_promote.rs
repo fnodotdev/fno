@@ -513,6 +513,33 @@ pub fn plan(
     params["message"] = seeded["message"].clone();
     params["role_level"] = level.clone();
     params["role_scope"] = json!(scope);
+    // The bare hand-off on the thread lane derives the successor's
+    // placement: split right of the cell the predecessor holds, or a fresh
+    // portal when nobody names a pane to split. A spawner who typed a
+    // placement keeps it, and the derived keys carry a marker so a refused
+    // view demotes to a plain spawn instead of failing the succession.
+    if hand_off && substrate == "bg" && !crate::spawn_portal::has_typed_placement(params) {
+        let predecessor = caller_name.clone().or_else(|| {
+            occupancy
+                .pointer("/holder_ids/0/name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        match predecessor {
+            Some(holder) => {
+                params["split"] = json!("right");
+                params["from"] = json!(holder);
+                // admit already ran, so the derive carries its own portal
+                // word: geometry with no index reads as `--portal new`.
+                params["portal_new"] = json!(true);
+                params["hand_off_placement"] = json!(true);
+            }
+            None => {
+                params["portal_new"] = json!(true);
+                params["hand_off_placement"] = json!(true);
+            }
+        }
+    }
     Ok(Some(Promotion {
         ask: json!({"plan": occupancy, "caller": caller_name, "level": level, "scope": scope,
             "typed": seeded["typed"], "harness": harness}),

@@ -89,6 +89,10 @@ Before you forward visual work, set the worker's shot beside the user's referenc
 
 A report of a fix names the process that must restart before the user sees it. Name the holder (the daemon, the installed plugin, the shell, a pane) and the step that restarts it. Without that line, a merged fix reads as still happening, and the user re-reports it.
 
+Before you post to the board, the visual log, or the user, run the claim checklist. Check each claim against its source in this turn. A column cell against the code or docs it describes. A worker done claim against the PR diff or the board state. A count or price against the page it names. One verified line does not carry the rest of the post. A claim you did not read this turn does not post.
+
+To post a PR for a look, add a visual log entry first. The entry shape, the publish steps, and the required judge and unchecked lists: [add an entry](references/visual-log-taps.md#add-an-entry).
+
 The `skill_use:` line counts the target sessions this window that loaded `fno:verify-footnotes` and `fno:review`. When verify-footnotes trails the target count, name the workers whose plan has no `## Premises` section in the beat report and mail each one. Every spawn prompt you write for a target worker names the skill: "load /fno:verify-footnotes before the first edit and write its verdicts under ## Premises".
 
 Then run `fno agent hq checkin` (bare from the titled session, or `--scope <scope>` elsewhere). The `held:` line lists this role's due questions. A node-named question carries its `fno backlog decide <node> "<ruling>" --question-id <id>` closer. A question this role asked clears with `fno inbox outstanding clear <qid> --answer "<answer>" --authority role`.

@@ -20,8 +20,6 @@ pub(crate) mod downgrade_guard;
 #[path = "downgrade_guard_tests.rs"]
 mod downgrade_guard_tests;
 #[cfg(feature = "app")]
-pub(crate) mod legacy_links;
-#[cfg(feature = "app")]
 pub(crate) mod release_install;
 #[cfg(feature = "app")]
 pub mod shim_check;

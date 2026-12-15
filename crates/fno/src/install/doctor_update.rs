@@ -754,10 +754,6 @@ pub(crate) fn write_marker(path: &Path, rev: &str) -> std::io::Result<()> {
 /// pip, not cargo.
 pub(crate) fn cargo_installed_bin() -> Option<PathBuf> {
     cargo_bin(&format!("fno-agent{}", exe_suffix()))
-        // A machine that last installed before the rename holds only the old
-        // name. It is the same install: the leg replaces it and the legacy
-        // links keep the old name answering.
-        .or_else(|| cargo_bin(&format!("fno-agents{}", exe_suffix())))
 }
 
 /// The cargo-installed mux front door (`fno`), same `$CARGO_HOME/bin`.
@@ -1548,12 +1544,28 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
         );
     }
     if !dry_run {
-        let mut dirs = vec![cargo_bin_dir.to_path_buf(), install_dir().join("bin")];
-        dirs.extend(triad_install_dirs());
-        crate::install::legacy_links::retarget_all(&dirs);
-        crate::install::legacy_links::refresh_claude_rules();
+        refresh_claude_rules();
     }
     Ok(())
+}
+
+/// Rewrite footnote's own auto-mode rules in the user's Claude settings when
+/// an older wording is installed there: the rules now name `fno agent`. A
+/// settings file that never took the rules is left alone.
+fn refresh_claude_rules() {
+    let path = crate::cli_hooks::user_claude_settings_path();
+    let installed =
+        std::fs::read_to_string(&path).is_ok_and(|text| text.contains("Footnote State Writes:"));
+    if !installed || crate::cli_hooks::claude_auto_mode_allow_status(&path) != Ok(false) {
+        return;
+    }
+    let result = crate::cli_hooks::install_claude_auto_mode_allow(&path);
+    if result.changed {
+        println!(
+            "fno update: rewrote footnote's auto-mode rules in {}",
+            path.display()
+        );
+    }
 }
 
 /// True when the member at `dest_member` needs the fresh bytes at `fresh`:
@@ -2473,15 +2485,9 @@ fn post_install_steps(
         );
         failed.push("post-install groom agent refresh".into());
     }
-    // The gh proxy shim: an in-place shadow only under the caller's HOME or
-    // over a shim already ours; a system gh outside HOME stays raw and the
-    // shim lands at the state root. Best-effort: doctor names absence at
-    // read time, and the update's exit never rides on a PATH nicety.
-    match crate::gh_proxy::install_for_path() {
-        Ok(line) => println!("fno doctor update: {line}"),
-        Err(reason) => {
-            eprintln!("fno doctor update: WARNING: gh proxy shim not installed: {reason}")
-        }
+    // fno never replaces gh: a shim an older install left on PATH goes.
+    for line in crate::gh_proxy::remove_shims() {
+        println!("fno doctor update: {line}");
     }
     restage_plugin(resolved, failed, phases)
 }

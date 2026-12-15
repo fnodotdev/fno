@@ -136,7 +136,6 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
 ];
 
 fn main() {
-    fno_agent::legacy_env::adopt();
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -840,6 +839,39 @@ fn ask_target(home: &AgentsHome, agent_name: &str) -> Result<bool, i32> {
     ))
 }
 
+/// One demote policy for both spawn checks: a refused derived placement
+/// steps down a rung and re-checks (split, then new portal, then none); a
+/// typed placement still refuses the birth. `Some` is the exit code the
+/// caller returns.
+fn demote_derived_or_fail(
+    params: &mut Value,
+    agent_name: &str,
+    host: Option<&str>,
+    refusal: &impl std::fmt::Display,
+) -> Option<i32> {
+    use fno_agent::spawn_portal::{check_before_birth, demote_derived_placement, Demoted};
+    let mut refusal = refusal.to_string();
+    loop {
+        match demote_derived_placement(params) {
+            None => {
+                eprintln!("{refusal}");
+                return Some(2);
+            }
+            Some(Demoted::Plain) => {
+                eprintln!("hand-off placement refused, spawning without one: {refusal}");
+                return None;
+            }
+            Some(Demoted::NewPortal) => {
+                eprintln!("hand-off split refused, opening a new portal instead: {refusal}");
+                match check_before_birth(params, agent_name, host) {
+                    Ok(()) => return None,
+                    Err(next) => refusal = next.to_string(),
+                }
+            }
+        }
+    }
+}
+
 /// The client-side `spawn`: `Some(exit)` when a client lane took the spawn,
 /// `None` when it falls through to the daemon RPC.
 fn run_client_spawn(
@@ -855,7 +887,6 @@ fn run_client_spawn(
         Err(code) => return Some(code),
     };
     let substrate = substrate.as_str();
-    let params: &Value = params;
     let agent_name: &str = agent_name;
     if let Some(code) = relay_client_spawn(home, args, params, agent_name, substrate, lease) {
         return Some(code);
@@ -864,20 +895,29 @@ fn run_client_spawn(
     if substrate == "bg" {
         if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
         {
-            eprintln!("{refusal}");
-            return Some(2);
+            // A hand-off's derived placement demotes: strip it, name why,
+            // and let the succession launch as a plain spawn. Typed
+            // placements keep today's refusal.
+            if let Some(code) = demote_derived_or_fail(params, agent_name, None, &refusal) {
+                return Some(code);
+            }
         }
     }
+    let params: &Value = params;
     // A DEFAULT never opens a view: a bare spawn is a paneless thread,
     // inside a mux or out. Only an explicit placement flag opens
-    // anything, and it opens through spawn_portal::place_after_birth.
+    // anything, and it opens through spawn_portal::place_after_birth. A
+    // bare hand-off is the one derived exception: the successor splits
+    // beside the predecessor's cell, and a mux that refuses the derived
+    // view demotes it above rather than failing the succession.
+    let mut thread_params: Option<Value> = None;
     if substrate == "pane" {
         // 4a-G2: the `pane` substrate (the default) is mux-hosted, and
         // the pane spine answers every harness arm itself - the Python
         // bounce this branch kept for unseated shapes is deleted.
         let promotion = lease.promotion.as_ref();
         let caller_session = fno_agent::spawn_promote::gate_input(promotion).caller_session;
-        return Some(fno_agent::spawn_guard::run_guarded_pane(
+        let code = fno_agent::spawn_guard::run_guarded_pane(
             params,
             agent_name,
             caller_session.as_deref(),
@@ -895,8 +935,20 @@ fn run_client_spawn(
                 );
                 fno_agent::spawn_promote::settle(promotion, code, agent_name)
             },
-        ));
+        );
+        // An automated pane the mux refused at the tab cap leaves no pane
+        // behind: the same worker spawns as a thread below.
+        if code != fno_agent::pane_spawn::EXIT_PANE_TAB_FULL {
+            return Some(code);
+        }
+        let mut thread = params.clone();
+        if let Some(map) = thread.as_object_mut() {
+            map.insert("substrate".into(), Value::String("thread".into()));
+            map.remove("bounded_placement");
+        }
+        thread_params = Some(thread);
     }
+    let params: &Value = thread_params.as_ref().unwrap_or(params);
     // An --account spawn is decided inside maybe_run_spawn: the seam's
     // stamp names the account it applied; a spawn no arm takes falls
     // through to the daemon RPC.
@@ -989,7 +1041,7 @@ fn admit_client_spawn(
 fn relay_client_spawn(
     home: &AgentsHome,
     args: &[String],
-    params: &Value,
+    params: &mut Value,
     agent_name: &str,
     substrate: &str,
     lease: &SpawnLease,
@@ -1061,8 +1113,12 @@ fn relay_client_spawn(
         if let Err(refusal) =
             fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
         {
-            eprintln!("{refusal}");
-            return Some(2);
+            // The remote's mux refused the placement. A derived hand-off
+            // placement demotes here too, re-checking each rung there.
+            if let Some(code) = demote_derived_or_fail(params, agent_name, Some(&t.host), &refusal)
+            {
+                return Some(code);
+            }
         }
     }
     let strip = if substrate == "pane" {

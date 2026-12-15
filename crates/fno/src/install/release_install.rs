@@ -549,7 +549,6 @@ fn link_binaries(bin: &Path, dir: &Path) -> Result<(), String> {
     for name in update_prebuilt::BINARIES {
         link_one(bin, dir, name).map_err(|e| format!("{}: {e}", dir.join(name).display()))?;
     }
-    crate::install::legacy_links::retarget(dir);
     Ok(())
 }
 
@@ -755,11 +754,9 @@ pub(crate) fn update(channel: &InstallChannel, dry_run: bool, force: bool) -> i3
     if let Err(e) = result {
         return failed("install", &e);
     }
-    // The gh proxy shim: the same install the source door runs; the
-    // update's exit never rides on a PATH nicety.
-    match crate::gh_proxy::install_for_path() {
-        Ok(line) => println!("fno update: {line}"),
-        Err(why) => eprintln!("fno update: WARNING: gh proxy shim not installed: {why}"),
+    // fno never replaces gh: a shim an older install left on PATH goes.
+    for line in crate::gh_proxy::remove_shims() {
+        println!("fno update: {line}");
     }
     sync_plugin(&want);
     println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno agent session restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());

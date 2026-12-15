@@ -12,8 +12,7 @@ The build compiles Metal shaders, so it needs Xcode and its Metal toolchain. If 
 cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app
 T="$(cargo metadata --format-version 1 --no-deps --manifest-path crates/fno-app/Cargo.toml | jq -r .target_directory)/release/fno-app"
 codesign -s - "$T"
-fno mux            # in another terminal: the app needs a running mux server
-"$T"
+"$T"               # with no mux server running, the app offers to start one
 ```
 
 The `codesign -s -` step gives the binary an ad-hoc signature. No developer account is needed. An agent session declares the build: prefix `FNO_BUILD_WHY="<why>"` (mux shots, a bug repro). A human terminal builds freely.
@@ -125,7 +124,7 @@ Look holds the theme pin, the terminal font, the font size and the first view. T
 
 When an agent turns blocked or done outside the window, the app fires three signals. Alerts holds their switches: the sound, the macOS notification and the Dock badge. They are the `app.alert_*` keys, separate from the daemon's `mux.notify_*` knobs, which govern the TUI.
 
-Machines lists the fleet's hosts read-only: add or connect a host from the mux. Keys restates the key sheet read-only: keys are fixed. Updates shows the app's version. Updates arrive with the release.
+Machines lists the fleet's hosts read-only: add or connect a host from the mux. Keys restates the key sheet read-only: keys are fixed. Updates shows the app's version and what the updater does for this build. A Developer ID bundle checks the release feed and offers Restart. An ad-hoc bundle or a dev run never checks. See [Updates](#updates).
 
 Rows write through the same door `fno config set` runs, into the per-user global file, because a Finder-launched app has no project to pin to. A key a project-local file decides already dims with its path. The global write cannot beat it. A refused write shows the CLI's first line under the row and keeps the old value.
 

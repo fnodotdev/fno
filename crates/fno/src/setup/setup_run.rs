@@ -823,10 +823,16 @@ const TOOL_PROBE_TIMEOUT_SECS: u64 = 30;
 
 /// Fold one auto-wire outcome line into the report. The command's lines are
 /// stable human text pinned by its own tests: `Label: installed`,
-/// `Label: already installed`, `needs a manual finish`, `FAILED`.
+/// `Label: already installed`, `needs a manual finish`, `FAILED`. The
+/// progress lines (`found:`, `Label: wiring...`, the failure-log pointer)
+/// carry no outcome.
 fn fold_wire_line(line: &str, rep: &mut Report) {
     let t = line.trim();
-    if t.is_empty() || t.starts_with("wired the fno plugin") {
+    if t.is_empty()
+        || t.starts_with("found:")
+        || t.ends_with(": wiring...")
+        || t.starts_with("full failure output:")
+    {
         return;
     }
     if t.contains("FAILED") || t.contains("needs a manual finish") {
@@ -851,8 +857,12 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
 }
 
 /// The gh login probe: authenticated is skipped, otherwise the step is the
-/// report's one needs-human row, because login opens a browser.
+/// report's one needs-human row, because login opens a browser. A gh shim an
+/// older install left on PATH goes first, so the probe asks the real gh.
 fn step_gh_auth(rep: &mut Report) {
+    for line in crate::gh_proxy::remove_shims() {
+        rep.done.push(format!("gh-shim: {line}"));
+    }
     let mut cmd = std::process::Command::new("gh");
     cmd.arg("auth").arg("status");
     let read = output_with_timeout(&mut cmd, GH_PROBE_TIMEOUT_SECS);

@@ -7,6 +7,7 @@
     "hooks/inject-mail-notify.sh",
     "hooks/inside-leg-report.sh",
     "hooks/lead-postcompact-reinject.sh",
+    "hooks/permission-relay.sh",
     "hooks/register-session-start.sh",
     "hooks/session-state.sh",
     "hooks/spawn-seed-provenance-session-start.sh",

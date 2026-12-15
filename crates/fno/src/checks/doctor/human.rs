@@ -383,49 +383,17 @@ fn emit_daemon_drift(view: &de::DoctorReport, err: bool) {
     }
 }
 
-/// The gh proxy shim line, the read-side of guard diet: plain `gh` on
-/// every caller's PATH should resolve to the transparent proxy shim, so a
-/// read carries the App token and a stale answer costs an ETag revalida-
-/// tion instead of core quota. Shadowed is the mac1 finding: the shim
-/// exists but a raw gh resolves first.
+/// The gh shim line: fno never replaces gh, so a shim an older install
+/// left behind is named with the command that removes it.
 fn emit_gh_proxy(view: &de::DoctorReport, err: bool) {
-    let shim = view.gh_proxy_shim.as_deref();
-    let path_gh = view.path_gh.as_deref();
-    match view.gh_proxy.as_deref() {
-        Some("dangling") => emit(
+    if view.gh_proxy.as_deref() == Some("shim-present") {
+        emit(
             err,
             &format!(
-                "fno doctor: gh proxy: {} execs a binary that is gone; every plain gh call fails until it is restored. Run `fno doctor update` to re-point or remove the shim.",
-                path_gh.unwrap_or("?")
+                "fno doctor: gh: fno shim at {} stands in for the real GitHub CLI; fno never replaces gh. Run `fno doctor update` to remove it. fno's wrapper runs by name: `fno-agent gh`.",
+                view.gh_proxy_shim.as_deref().unwrap_or("?")
             ),
-        ),
-        Some("active") => emit(
-            err,
-            &format!(
-                "fno doctor: gh proxy: {} resolves first on PATH (active); plain gh reads carry the App token.",
-                shim.unwrap_or("?")
-            ),
-        ),
-        Some("shadowed") => emit(
-            err,
-            &format!(
-                "fno doctor: gh proxy: shim at {} is shadowed by {}; plain gh skips it. Put the shim dir ahead: export PATH=\"<shim-dir>:$PATH\".",
-                shim.unwrap_or("?"),
-                path_gh.unwrap_or("nothing on PATH")
-            ),
-        ),
-        Some("stale-shim") => emit(
-            err,
-            &format!(
-                "fno doctor: gh proxy: {} is not an fno wrapper; a raw gh or a stale copy sits in the shim dir. Run `fno doctor update` to install or refresh the shim.",
-                shim.unwrap_or("?")
-            ),
-        ),
-        Some("not-installed") => emit(
-            err,
-            "fno doctor: gh proxy: shim not installed; plain gh runs raw. Run `fno doctor update`; it installs the proxy shim beside your own gh, or at the fno state root when the first gh is a system binary.",
-        ),
-        _ => {}
+        );
     }
 }
 

@@ -1146,7 +1146,7 @@ pub fn run_report(journal: &Path, window_days: i64, json_out: bool) -> String {
 // ---------------------------------------------------------------------------
 
 /// Default jobs dir: `$CLAUDE_CONFIG_DIR/jobs`, else `~/.claude/jobs`.
-fn default_jobs_dir() -> Option<PathBuf> {
+pub(crate) fn default_jobs_dir() -> Option<PathBuf> {
     if let Some(cfg) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(cfg).join("jobs"));
     }

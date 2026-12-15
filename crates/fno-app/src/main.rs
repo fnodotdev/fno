@@ -1,4 +1,4 @@
-//! The macOS desktop app. Needs a running mux server (`fno mux` starts one).
+//! The macOS desktop app. With no mux server running, it offers to start one.
 
 use clap::Parser;
 
@@ -59,8 +59,9 @@ struct Args {
     /// Settings-panel state --shot paints: `panel` opens the panel,
     /// `filter` types `alert` through the real field, `page` opens the
     /// Theme choice page through real Enter, `machines` rests on the
-    /// Machines section, `add` opens its empty Add field, and
-    /// `add-refused` submits a host the section already lists.
+    /// Machines section, `add` opens its empty Add field,
+    /// `add-refused` submits a host the section already lists, and
+    /// `updates` rests on the Updates section.
     #[arg(long = "shot-settings", value_enum)]
     shot_settings: Option<ShotSettings>,
     /// Update card state --shot paints: `ready` is the Restart card,
@@ -195,6 +196,9 @@ enum ShotSettings {
     Add,
     /// The Add field refusing a host already listed.
     AddRefused,
+    /// The Updates section: the version row and what this build's
+    /// updater does.
+    Updates,
 }
 
 fn main() {
@@ -234,6 +238,7 @@ fn main() {
                 ShotSettings::Machines => fno_app::SettingsShot::Machines,
                 ShotSettings::Add => fno_app::SettingsShot::Add,
                 ShotSettings::AddRefused => fno_app::SettingsShot::AddRefused,
+                ShotSettings::Updates => fno_app::SettingsShot::Updates,
             }),
             update: args.shot_update.map(|u| match u {
                 ShotUpdate::Ready => fno_app::UpdateShot::Ready,

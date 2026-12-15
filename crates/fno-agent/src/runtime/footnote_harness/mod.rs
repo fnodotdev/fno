@@ -237,11 +237,14 @@ fn execution_row(records: &[Value], spec: &LaunchSpec, reported: Option<&str>) -
         .node
         .clone()
         .or_else(|| header["node"].as_str().map(str::to_string));
-    // The merge backstop stamps a PR only onto a row outside NON_DELIVERY.
+    // The merge backstop stamps a PR only onto a delivered row: the Done*
+    // reasons of TerminationReason::is_delivered. Interrupted never reads
+    // as delivered.
     let reason = match end.state.as_str() {
         "done" => "Done",
         "budget" => "Budget",
         "interrupted" => "Interrupted",
+        "stopped" => "Interrupted",
         _ => "Aborted",
     };
     Some(serde_json::json!({

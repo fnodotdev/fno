@@ -1136,6 +1136,21 @@ fn handover_launch_record_names_node(
     })
 }
 
+/// True when `holder` is a launch-window handover and claude's job record
+/// for `sid` names its worker. A fresh thread has no registry row, manifest
+/// or claimed launch record at its first tool call, so the job record is
+/// the one identity it can already show.
+pub(crate) fn handover_job_names_holder(
+    claude: &crate::claude_ask::ClaudeHome,
+    holder: &str,
+    sid: &str,
+) -> bool {
+    holder
+        .strip_prefix(crate::claim_commands::HANDOVER_HOLDER_PREFIX)
+        .filter(|worker| !worker.is_empty())
+        .is_some_and(|worker| handover_claude_job_names_worker(claude, worker, Some(sid)))
+}
+
 /// True when the claude job record for `sid`'s own 8-character head names
 /// `worker` as the `--name` the session was launched with. The job dir is
 /// keyed by this session's head, so a spawner's id reads the spawner's job and
