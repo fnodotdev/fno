@@ -3498,11 +3498,12 @@ pub fn dispatch_claude_headless(
     // the --bg launch timeout); with no --timeout the wait is unbounded, as the
     // user asked for no bound. The reader threads above keep the pipes drained.
     // `wait_result` is Some(exit_code) on a real exit, None on a timeout kill.
-    let wait_result: Result<Option<i32>, String> = if let Some(limit) = timeout {
+    let wait_result: Result<Option<std::process::ExitStatus>, String> = if let Some(limit) = timeout
+    {
         let deadline = Instant::now() + limit;
         loop {
             match child.try_wait() {
-                Ok(Some(st)) => break Ok(Some(st.code().unwrap_or(1))),
+                Ok(Some(st)) => break Ok(Some(st)),
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
@@ -3517,9 +3518,16 @@ pub fn dispatch_claude_headless(
     } else {
         child
             .wait()
-            .map(|st| Some(st.code().unwrap_or(1)))
+            .map(Some)
             .map_err(|e| format!("claude -p wait failed: {}", e))
     };
+    use crate::runtime::headless_exit_notice::{self as exit_notice, HeadlessExit};
+    let exit = match &wait_result {
+        Ok(Some(status)) => Some(HeadlessExit::from_status(*status)),
+        Ok(None) => Some(HeadlessExit::TimedOut),
+        Err(_) => None,
+    };
+    let wait_result = wait_result.map(|status| status.map(|st| st.code().unwrap_or(1)));
 
     // Collect output by JOINING the reader/writer threads ONLY on a clean exit.
     // On a timeout-kill we must NOT join: SIGKILL'ing `claude` does not reap a
@@ -3571,6 +3579,9 @@ pub fn dispatch_claude_headless(
     // stamp rides: the sweep settles the row instead.
     if keep_row {
         crate::runtime::headless_row::stamp_exit(home, name, observed);
+    }
+    if let Some(exit) = exit {
+        exit_notice::notify(from_name, name, exit, &outcome.stdout, &outcome.stderr);
     }
     outcome
 }
