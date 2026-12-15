@@ -480,12 +480,13 @@ fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
     if after.starts_with(':') {
         return Some(EntryStamp::Day(day));
     }
-    // The time token runs to the stamp's colon: `HH:MM[:SS]` with an
-    // optional trailing Z. The time itself carries inner colons, so the
-    // token stops at whitespace and the stamp colon is stripped after. A
-    // non-time run (`- 2026-12-13 and then: ...`) is no dated entry; a
-    // masked digit anywhere in the time reads at day granularity.
-    let token = after.trim_end();
+    // The time token is the first whitespace run after the date:
+    // `HH:MM[:SS]` with an optional trailing stamp colon and Z. The time
+    // itself carries inner colons, so the run stops at the first space and
+    // the stamp colon is stripped after. A non-time run (`- 2026-12-13 and
+    // then: ...`) is no dated entry; a masked digit anywhere in the time
+    // reads at day granularity.
+    let token = after.split_whitespace().next()?;
     let token = token.strip_suffix(':').unwrap_or(token);
     let token = token
         .strip_suffix('Z')
