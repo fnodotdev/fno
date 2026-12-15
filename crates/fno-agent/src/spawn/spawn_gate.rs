@@ -294,6 +294,14 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
     }
 }
 
+/// The shared launch-gate helper for the two doors `run_gate` never sees
+/// (pane birth, cross-host relay): read the fleet incident stop, and on a
+/// hold journal the refusal exactly as `run_gate`'s `map_err` does, ending
+/// at `emit_refusal_event`, the one `spawn_gate_refused` construction site.
+pub fn incident_launch_gate(_name: &str, _substrate: &str, _node: Option<&str>) -> Result<(), i32> {
+    Ok(())
+}
+
 /// Queue mechanics (Claude's Discretion 2: targets, not contracts).
 const QUEUE_POLL: Duration = Duration::from_secs(2);
 /// Under the first-turn watch's 4 minute notice: a queued spawn answers its

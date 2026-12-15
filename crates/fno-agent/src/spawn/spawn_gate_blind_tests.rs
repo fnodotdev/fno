@@ -404,3 +404,109 @@ fn a_fleet_stop_refusal_emits_spawn_gate_refused() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The pane birth and the cross-host relay share one launch-gate helper:
+/// under a stopped fleet record it refuses before launch and journals the
+/// same row the gated lanes emit, so the lead stop gate reads every lane.
+/// Without worker identity markers it is the human's typed command and
+/// admits. Guard: scripts/ci/check-gate-refusals-emit.sh.
+#[test]
+fn incident_launch_gate_refuses_a_stopped_record_and_journals() {
+    let _g = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("fno-gate-launch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prior_home = std::env::var_os("FNO_AGENT_HOME");
+    std::env::set_var("FNO_AGENT_HOME", &dir);
+    let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
+    std::env::remove_var("FNO_SPAWN_GATE");
+    let prior_config = std::env::var_os("FNO_CONFIG");
+    std::env::remove_var("FNO_CONFIG");
+    std::fs::write(
+        crate::paths::AgentsHome::from_env().fleet_stop_json(),
+        r#"{"version":1,"state":"stopped","generation":1,"changed_at":"2026-12-11T00:00:00Z","changed_by":"launch-gate-test","reason":"launch-gate-test","holds":["spawns"]}"#,
+    )
+    .unwrap();
+
+    let got = {
+        let _id = AgentSelfFixture::set();
+        incident_launch_gate("t-launch-gate", "pane", None)
+    };
+
+    assert_eq!(
+        got,
+        Err(EXIT_FLEET_STOP),
+        "a stopped record refuses the launch before any worker starts"
+    );
+    // The store commit is the acknowledgement boundary: rows live in the
+    // SQLite store beside the journal anchor, never a plain file.
+    let rows = crate::event_store::query_events(
+        &dir.join("events.jsonl"),
+        &crate::event_store::EventQuery {
+            types: vec!["spawn_gate_refused".into()],
+            ..Default::default()
+        },
+    )
+    .expect("read the event store");
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one spawn_gate_refused row: {:?}",
+        rows.iter().map(|r| &r.line).collect::<Vec<_>>()
+    );
+    let line = rows
+        .first()
+        .map(|r| r.line.as_str())
+        .expect("query_events returned the refused row");
+    assert!(
+        line.contains("\"substrate\":\"pane\"") && line.contains("\"gate\":\"rust\""),
+        "the row must name the lane and the leg: {line}"
+    );
+
+    // Admit arm: no worker identity marker is the human's typed command.
+    // All three markers come down: this suite can run under a session that
+    // carries the unattended-claude pair.
+    let admit = {
+        let prior_self = std::env::var_os("FNO_AGENT_SELF");
+        std::env::remove_var("FNO_AGENT_SELF");
+        let prior_claudecode = std::env::var_os("CLAUDECODE");
+        std::env::remove_var("CLAUDECODE");
+        let prior_attended = std::env::var_os("CLAUDE_CODE_SESSION_ATTENDED");
+        std::env::remove_var("CLAUDE_CODE_SESSION_ATTENDED");
+        let got = incident_launch_gate("t-launch-gate", "pane", None);
+        match prior_self {
+            Some(value) => std::env::set_var("FNO_AGENT_SELF", value),
+            None => std::env::remove_var("FNO_AGENT_SELF"),
+        }
+        match prior_claudecode {
+            Some(value) => std::env::set_var("CLAUDECODE", value),
+            None => std::env::remove_var("CLAUDECODE"),
+        }
+        match prior_attended {
+            Some(value) => std::env::set_var("CLAUDE_CODE_SESSION_ATTENDED", value),
+            None => std::env::remove_var("CLAUDE_CODE_SESSION_ATTENDED"),
+        }
+        got
+    };
+    assert_eq!(
+        admit,
+        Ok(()),
+        "no identity markers: the human recovery path admits"
+    );
+
+    match prior_home {
+        Some(value) => std::env::set_var("FNO_AGENT_HOME", value),
+        None => std::env::remove_var("FNO_AGENT_HOME"),
+    }
+    match prior_spawn_gate {
+        Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
+        None => std::env::remove_var("FNO_SPAWN_GATE"),
+    }
+    match prior_config {
+        Some(value) => std::env::set_var("FNO_CONFIG", value),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
