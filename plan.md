@@ -24,7 +24,7 @@ Chosen: an in-process arm in the bounded transport for bare internal-adapter nam
 
 Rejected: raising the standalone bound (fails P6). Defaulting `gh_bin` to real gh loses the REST routing, purpose labeling and quota-broker fallback the adapter exists for, and it breaks the `pr_info_rest` ledger classification. Translating to `gh api` in the parent by hand is a second implementation of routing the adapter already owns, against the one-leg rule. Diverting `bounded_read_forced`/`bounded_read_without` loses their user-bucket stamping contracts (bounded_run.rs:131-136). Those contracts are posture-specific, and the probe path keeps its spawn.
 
-Trades accepted: the timeout arm cannot kill a thread, so a timed-out read finishes in the background under its own per-leg bounds. Each inner gh exec is a bounded, killed spawn. The timeout error row carries an empty stderr tail where the child path carried the pre-kill tail. Both are noted in code comments.
+Trades accepted: the timeout arm cannot kill a thread, so a timed-out read finishes in the background under its own per-leg bounds. Each inner gh exec is a bounded, killed spawn. The timeout error row carries an empty stderr tail where the child path carried the pre-kill tail. The in-process arm carries no environment override. A `bounded_read_env` caller that needs extra env keeps the spawn path, and no caller passes one today. All are noted in code comments.
 
 ## Tasks
 

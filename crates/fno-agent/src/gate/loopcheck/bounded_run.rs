@@ -603,8 +603,10 @@ fn finish_bounded_read(read_name: &str, out: BoundedOutput) -> Result<BoundedOut
 /// the same binary that is already running: a full process launch for
 /// routing logic that lives in this crate. On a host whose per-launch toll
 /// is seconds, one `pr_info_rest` read paid that launch plus the inner gh
-/// launch and crossed its 30s bound at 17-25s wall while spending 0.1s of
-/// CPU. This arm runs `adapter::execute` here under the caller's bound and
+/// launch and reached 17-25s of its 30s bound in three measured runs while
+/// spending 0.1s of CPU; production reads crossed the bound under
+/// concurrent load, one launch away from these samples. This arm runs
+/// `adapter::execute` here under the caller's bound and
 /// maps the `RunResult` onto `BoundedOutput`, so every consumer's
 /// status/parse/error vocabulary is the child shape. Auth and the ledger
 /// are per-Command at the gh exec (`gh_run::run`, `RealGhProbe::bounded_gh`),
@@ -617,6 +619,10 @@ fn finish_bounded_read(read_name: &str, out: BoundedOutput) -> Result<BoundedOut
 /// (`quota::helper_command`), so a test's staged fake helper still wins.
 /// `fno-gh-proxy` keeps the spawned shape too: its door writes the streams
 /// itself, and the child's pipes are what capture them.
+///
+/// Unlike the child spawn, this arm carries no environment override: the
+/// adapter entry takes none, and no `bounded_read_env` caller passes one
+/// today. A caller that needs extra env must take the spawn path.
 ///
 /// The bound cannot kill a thread, so a timed-out read finishes in the
 /// background under its own per-leg bounds (every inner gh exec is a
