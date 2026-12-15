@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Bounds,
-    ClipboardEntry, ClipboardItem, Context, Div, ElementInputHandler, Entity, EntityInputHandler,
+    ClipboardEntry, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Size,
     Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowOptions,
@@ -4664,6 +4664,29 @@ impl Root {
 }
 
 /// Open the window and run the app until it quits.
+/// The app's key bindings and menus: the first menu is the app menu; Help
+/// lists the keys.
+fn install_menus(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
+    cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
+    cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
+    cx.set_menus(vec![
+        Menu {
+            name: "fno".into(),
+            items: vec![MenuItem::action("Settings…", OpenSettings)],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Go to…", GoTo),
+                MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
+            ],
+            disabled: false,
+        },
+    ]);
+}
+
 pub fn run(
     session: String,
     main: MainView,
@@ -4673,25 +4696,7 @@ pub fn run(
     restored: Option<super::app_state::AppState>,
 ) {
     gpui_platform::application().run(move |cx: &mut App| {
-        cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
-        cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
-        cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
-        // The first menu is the app menu; Help lists the keys.
-        cx.set_menus(vec![
-            Menu {
-                name: "fno".into(),
-                items: vec![MenuItem::action("Settings…", OpenSettings)],
-                disabled: false,
-            },
-            Menu {
-                name: "Help".into(),
-                items: vec![
-                    MenuItem::action("Go to…", GoTo),
-                    MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
-                ],
-                disabled: false,
-            },
-        ]);
+        install_menus(cx);
         let window_bounds = initial_window_bounds(restored.as_ref(), cx);
         // The fold a quit left behind seeds the left pane; the exit paths
         // read the rest from the UiState global.
