@@ -179,22 +179,28 @@ fn the_journal_readers_answer_one_format_across_both_crates() {
     use fno_agent::runtime::event_store as runtime_store;
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("journal.jsonl");
-    let envelope = serde_json::json!({
-        "ts": "2026-12-14T00:00:00.000Z",
-        "type": "review_invocation",
-        "source": "daemon",
-        "data": {"invocation_id": "ri-twin", "stage": "sent", "verb": "/code-review",
-                 "transport": "mail_send_raw", "receipt": "delivered (hosted)"},
-    })
-    .to_string();
-    front::append_envelope(&journal, &envelope, None).expect("front writer commits");
+    let envelope = |invocation_id: &str| {
+        serde_json::json!({
+            "ts": "2026-12-14T00:00:00.000Z",
+            "type": "review_invocation",
+            "source": "daemon",
+            "data": {"invocation_id": invocation_id, "stage": "sent", "verb": "/code-review",
+                     "transport": "mail_send_raw", "receipt": "delivered (hosted)"},
+        })
+        .to_string()
+    };
+    front::append_envelope(&journal, &envelope("ri-twin"), None).expect("front writer commits");
     let via_runtime = runtime_store::query_events(
         &journal,
         &runtime_store::EventQuery::of_types(&["review_invocation"]),
     )
     .expect("runtime reader parses the front crate's write");
     assert_eq!(via_runtime.len(), 1, "runtime reader sees the row");
-    runtime_store::append_envelope(&journal, &envelope, None).expect("runtime writer commits");
+    // A distinct envelope, not a replay: the store dedupes identical lines
+    // (the event id is the line's sha256, INSERT OR IGNORE), so a replayed
+    // write lands no second row for the front reader to parse.
+    runtime_store::append_envelope(&journal, &envelope("ri-twin-2"), None)
+        .expect("runtime writer commits");
     let via_front = front::query_events(
         &journal,
         &front::EventQuery::of_types(&["review_invocation"]),

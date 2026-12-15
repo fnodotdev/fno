@@ -3,11 +3,11 @@
 //! passes it to every keeper it launches, so the keeper reaps when the test
 //! run ends instead of orphaning as a ppid-1 pane keeper for hours.
 //!
-//! This is the boundary-forced twin of fno-agent' `test_run::self_owner_env`
-//! + `daemon::process_start_time`: the product boundary (the mux never links
-//! the runtime, not even as a dev dependency - proven by
-//! `the_mux_never_links_the_runtime`) forbids calling the original, so this
-//! twin must stay behavior-identical to it. The UNITS are load-bearing: the
+//! This is the staged twin of fno-agent' `test_run::self_owner_env` +
+//! `daemon::process_start_time`: it predates the twin-pinned edge (proven by
+//! `the_mux_links_the_runtime_on_a_twin_pinned_edge`) and retires when its
+//! callers fold onto the edge, so until then it stays behavior-identical to
+//! the original. The UNITS are load-bearing: the
 //! worker compares this value against its own `process_start_time` read, and
 //! a mismatch reads as a dead owner that reaps the pane instantly.
 //!
