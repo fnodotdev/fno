@@ -38,6 +38,7 @@ mod tabs;
 mod ui;
 mod update;
 mod window;
+mod window_state;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

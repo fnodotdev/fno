@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Bounds,
     ClipboardEntry, ClipboardItem, Context, Div, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Global, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, Size, Subscription, Task, TitlebarOptions, UTF16Selection, Window,
-    WindowBounds, WindowOptions,
+    FocusHandle, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Size,
+    Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowOptions,
 };
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +38,7 @@ use super::link::{Event, Layout, Link};
 use super::mouse::{self, Hit};
 use super::mux_modes::{self, MenuAct, MenuKey, Step};
 use super::palette::Palette;
+use super::window_state::{initial_window_bounds, persist_window_state, record_ui_state, UiState};
 use super::{
     find, hosts, left_pane, mods, orchestration, pane_seam, pr_sheet, right_pane, settings, sheet,
     tabs, ui,
@@ -3150,62 +3150,6 @@ impl Root {
         self.open_settings_with(fonts, cx);
     }
 
-    /// The footer's host button: open the connect-a-host step, or close
-    /// it. The connect work itself runs in the mux; this step picks a
-    /// known host or names the join line a new machine runs.
-    fn show_hosts(&mut self, _: &ShowHosts, _: &mut Window, cx: &mut Context<Self>) {
-        if self.hosts.take().is_some() {
-            cx.notify();
-            return;
-        }
-        self.open_hosts(cx);
-    }
-
-    /// The open half, shared with the shot path: every other overlay
-    /// closes, one step shows.
-    pub(super) fn open_hosts(&mut self, cx: &mut Context<Self>) {
-        fno::ui_usage::click("app", "hosts_open");
-        self.sheet = false;
-        self.goto = None;
-        self.settings = None;
-        self.hosts = Some(hosts::HostsState { note: None });
-        cx.notify();
-    }
-
-    pub(super) fn close_hosts(&mut self, cx: &mut Context<Self>) {
-        self.hosts = None;
-        cx.notify();
-    }
-
-    /// The connect-a-host step's keys: esc closes it; anything else falls
-    /// through to the shortcuts. True consumes the key.
-    fn hosts_key(&mut self, key: &keys::Key, cx: &mut Context<Self>) -> bool {
-        if self.hosts.is_none() || key.key != "escape" {
-            return false;
-        }
-        self.hosts = None;
-        cx.stop_propagation();
-        cx.notify();
-        true
-    }
-
-    /// A picked fleet host: its seats lead the list, grouped by machine.
-    pub(super) fn pick_host(&mut self, name: String, cx: &mut Context<Self>) {
-        self.hosts = None;
-        self.group_by = GroupBy::Machine;
-        self.say(format!("Picked {name}; the list groups by machine"), cx);
-        cx.notify();
-    }
-
-    /// Copy the join line a new machine runs into the clipboard.
-    pub(super) fn copy_join(&mut self, line: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line));
-        if let Some(st) = self.hosts.as_mut() {
-            st.note = Some("Copied".into());
-        }
-        cx.notify();
-    }
-
     /// The open half: rows from the live config, fleet and the given
     /// faces. The shot path calls it with pre-measured faces.
     pub(super) fn open_settings_with(&mut self, fonts: Vec<String>, cx: &mut Context<Self>) {
@@ -4716,150 +4660,6 @@ impl Root {
         .when(self.workspace_confirm.is_some(), |d| {
             d.child(left_pane::confirm_sheet(self, cx))
         })
-    }
-
-    /// The corner toast. A closed link and a failed notice use the error
-    /// color; a notice is muted and expires. Neither takes a row: the
-    /// toast floats over the corner. In chat mode a closed stream's bar
-    /// already carries the exit reason, so the corner toast would repeat
-    /// it - unless a sheet covers that bar, where the toast is the only
-    /// visible signal.
-    fn corner_toast(&self) -> Option<Div> {
-        let bar_shows_reason =
-            self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
-        let (status, status_color) = match (&self.closed, &self.notice) {
-            (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
-            (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
-            (_, n) if self.notice_failed => (n.clone(), self.palette.error),
-            (_, n) => (n.clone(), self.palette.muted),
-        };
-        status.map(|text| {
-            div()
-                .absolute()
-                .right(px(12.0))
-                // Stacked above the chat status row (the empty-state line sits
-                // in the bottom 40px); a corner pin cut that line off.
-                .bottom(px(44.0))
-                .max_w(px(520.0))
-                .px_3()
-                .py_1()
-                .rounded(px(4.0))
-                .bg(rgb(self.palette.raised))
-                .text_color(rgb(status_color))
-                .font_family(ui::MONO)
-                .text_size(px(ui::BODY))
-                .child(text)
-        })
-    }
-}
-
-/// The UI state the exit paths persist. The mutation sites below keep it
-/// current, and both quit paths, the quit shortcut and the red close
-/// button, write it beside the window's live frame to the state file.
-struct UiState {
-    view: MainView,
-    folds: HashSet<String>,
-    group_by: GroupBy,
-    left_w: f32,
-    board_next_w: f32,
-    board_feed_w: f32,
-    chat_key: Option<SessionKey>,
-    right: right_pane::Saved,
-    path: Option<PathBuf>,
-}
-
-impl Global for UiState {}
-
-/// Copy the live UI state into the global the exit paths read.
-fn record_ui_state(root: &Root, cx: &mut App) {
-    // The global is set when the window opens in the attach path, and
-    // every mutation site runs after that. The shot window sets none,
-    // so its chat mutations skip the snapshot: nothing persists a
-    // shot's state.
-    if cx.try_global::<UiState>().is_none() {
-        return;
-    }
-    let ui = cx.global_mut::<UiState>();
-    ui.view = root.main;
-    ui.folds = root.folds.clone();
-    ui.group_by = root.group_by;
-    ui.left_w = root.left_w;
-    ui.board_next_w = root.board_next_w;
-    ui.board_feed_w = root.board_feed_w;
-    ui.chat_key = root.chat.key.clone();
-    ui.right = root.right.saved.clone();
-}
-
-/// Write the state file from the global plus the window's live frame.
-/// Best-effort: a failed write never blocks quitting.
-fn persist_window_state(window: &Window, cx: &mut App) {
-    let Some(ui) = cx.try_global::<UiState>() else {
-        return;
-    };
-    let Some(path) = ui.path.as_ref() else {
-        return;
-    };
-    let (mode, bounds) = match window.window_bounds() {
-        WindowBounds::Windowed(b) => (super::app_state::SavedMode::Windowed, b),
-        WindowBounds::Maximized(b) => (super::app_state::SavedMode::Maximized, b),
-        WindowBounds::Fullscreen(b) => (super::app_state::SavedMode::Fullscreen, b),
-    };
-    let state = super::app_state::AppState {
-        version: super::app_state::STATE_VERSION,
-        view: ui.view,
-        bounds: super::app_state::SavedBounds {
-            mode,
-            x: f32::from(bounds.origin.x),
-            y: f32::from(bounds.origin.y),
-            w: f32::from(bounds.size.width),
-            h: f32::from(bounds.size.height),
-        },
-        pinned: ui.chat_key.clone(),
-        folds: ui.folds.clone(),
-        group_by: ui.group_by,
-        right: ui.right.clone(),
-        left_w: Some(ui.left_w),
-        board_next_w: Some(ui.board_next_w),
-        board_feed_w: Some(ui.board_feed_w),
-    };
-    if let Err(e) = super::app_state::save(path, &state) {
-        eprintln!("fno-app: window state save failed: {e}");
-    }
-}
-
-/// The frame the window opens at: the saved frame when it still intersects
-/// a display, else the centered default. A monitor unplugged since the last
-/// quit cannot park the window off-screen.
-fn initial_window_bounds(
-    restored: Option<&super::app_state::AppState>,
-    cx: &mut App,
-) -> WindowBounds {
-    let displays: Vec<(f32, f32, f32, f32)> = cx
-        .displays()
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            )
-        })
-        .collect();
-    let restored_frame =
-        restored.and_then(|s| super::app_state::clamp_to_displays(&s.bounds, &displays));
-    let bounds = match restored_frame {
-        Some(b) => Bounds {
-            origin: point(px(b.x), px(b.y)),
-            size: size(px(b.w), px(b.h)),
-        },
-        None => Bounds::centered(None, size(px(1360.0), px(840.0)), cx),
-    };
-    match restored_frame.map(|b| b.mode) {
-        Some(super::app_state::SavedMode::Maximized) => WindowBounds::Maximized(bounds),
-        Some(super::app_state::SavedMode::Fullscreen) => WindowBounds::Fullscreen(bounds),
-        _ => WindowBounds::Windowed(bounds),
     }
 }
 
