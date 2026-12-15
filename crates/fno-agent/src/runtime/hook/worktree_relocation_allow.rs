@@ -164,14 +164,28 @@ fn resolve_own(
 /// verify, and that construction site is exactly what a re-run worker must
 /// enter. A sibling, an outside dir, or another session's claim keeps its
 /// ask.
+///
+/// The dispatch's `spawn-handover:<worker>` claim also admits the worker
+/// the spawn named in `FNO_WORKER_NAME`, even past its TTL. Under launch
+/// delay `fno do target start` can outrun its bound before init swaps in the
+/// session claim, and the worker still enters the tree start built; the
+/// handover stays the newest word on the node until another holder takes
+/// it. A handover older than [`HANDOVER_ADMIT_MS`] admits nobody, so a reused
+/// worker name cannot reach a node an earlier spawn of that name held.
 fn claims_leg(session: &str, cwd: &Path, raw: &str) -> Option<(PathBuf, &'static str)> {
-    claims_leg_in(session, cwd, raw, None)
+    let worker = std::env::var("FNO_WORKER_NAME").ok();
+    let now = chrono::Utc::now().timestamp_millis();
+    claims_leg_in(session, worker.as_deref(), now, cwd, raw, None)
 }
 
-/// [`claims_leg`] with the claims root as a parameter, so the tests seed a
-/// private store instead of the ambient one.
+const HANDOVER_ADMIT_MS: i64 = 2 * 60 * 60 * 1000;
+
+/// [`claims_leg`] with the worker name, the clock and the claims root as
+/// parameters, so the tests seed a private store instead of the ambient one.
 fn claims_leg_in(
     session: &str,
+    worker: Option<&str>,
+    now_ms: i64,
     cwd: &Path,
     raw: &str,
     root: Option<&Path>,
@@ -183,14 +197,19 @@ fn claims_leg_in(
     let (candidate, node) = candidate_under(&bases(cwd), &real)?;
     let key = format!("node:{node}");
     let (state, record) = crate::claims::status(&key, root);
-    if !matches!(
-        state,
-        crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
-    ) {
-        return None;
+    let record = record?;
+    use crate::claims::ClaimState::{Live, Stale, Suspect};
+    let held = matches!(state, Live | Suspect);
+    if held && record.holder == format!("target-session:{session}") {
+        return Some((candidate, "own_claim"));
     }
-    let holder = record?.holder;
-    (holder == format!("target-session:{session}")).then_some((candidate, "own_claim"))
+    let worker = worker.map(str::trim).filter(|w| !w.is_empty())?;
+    let handed = record
+        .holder
+        .strip_prefix(crate::claim_commands::HANDOVER_HOLDER_PREFIX);
+    let fresh = now_ms.saturating_sub(record.acquired_at) < HANDOVER_ADMIT_MS;
+    (matches!(state, Live | Suspect | Stale) && handed == Some(worker) && fresh)
+        .then_some((candidate, "own_handover"))
 }
 
 /// The ask row names the session and the target, so the next parked worker is
