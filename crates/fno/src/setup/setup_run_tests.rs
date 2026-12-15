@@ -250,7 +250,9 @@ fn the_report_shape_and_wire_fold_hold() {
     // restart ask, already-installed is done without one, and a manual
     // finish or failure blocks on a human.
     let mut rep = Report::default();
-    fold_wire_line("wired the fno plugin into your agent CLIs:", &mut rep);
+    fold_wire_line("found: Claude Code, Codex CLI, pi, agy", &mut rep);
+    fold_wire_line("  Claude Code: wiring...", &mut rep);
+    fold_wire_line("  full failure output: /x/auto-wire-failures.log", &mut rep);
     fold_wire_line("  Claude Code: installed", &mut rep);
     fold_wire_line("  Codex CLI: already installed", &mut rep);
     fold_wire_line(

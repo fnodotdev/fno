@@ -502,7 +502,6 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
     }
     remove_installed_stub(bin_dir);
     remove_stray_archives(bin_dir);
-    crate::install::legacy_links::retarget(bin_dir);
     Ok(())
 }
 

@@ -136,7 +136,6 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
 ];
 
 fn main() {
-    fno_agent::legacy_env::adopt();
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
