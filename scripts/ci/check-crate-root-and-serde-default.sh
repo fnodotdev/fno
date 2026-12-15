@@ -48,6 +48,11 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FINDINGS=0
 
+# Every crate manifest at head, newline-fenced, read once: crate_dir_of walks
+# ancestors against this string, so a changed file costs no process spawn. On
+# a machine that throttles process starts, spawn count is the whole runtime.
+CARGOS=$'\n'"$(git ls-tree -r --name-only "$head" 2>/dev/null | grep '/Cargo\.toml$')"$'\n'
+
 report() {
     FINDINGS=$((FINDINGS + 1))
     printf '%s\n' "$1" >&2
@@ -56,14 +61,15 @@ report() {
 # crate_dir_of <file>: nearest ancestor holding a Cargo.toml at head.
 crate_dir_of() {
     local d
-    d="$(dirname "$1")"
-    while [ "$d" != "." ] && [ "$d" != "/" ]; do
-        if git cat-file -e "$head:$d/Cargo.toml" 2>/dev/null; then
-            printf '%s' "$d"; return 0
-        fi
-        d="$(dirname "$d")"
+    [[ "$1" == */* ]] || return 1
+    d="${1%/*}"
+    while :; do
+        case "$CARGOS" in
+            *$'\n'"$d/Cargo.toml"$'\n'*) printf '%s' "$d"; return 0 ;;
+        esac
+        [[ "$d" == */* ]] || return 1
+        d="${d%/*}"
     done
-    return 1
 }
 
 # root_text <crate_dir>: lib.rs and main.rs flattened to one line, cached.
@@ -163,15 +169,32 @@ serde_candidates() {
 
 # check_paths <file> <crate_dir> <flat root file> <added-lines file>
 check_paths() {
-    local f="$1" dir="$2" flat="$3" added="$4" rec n text x
-    grep -F 'crate::' "$added" > "$TMP/paths.$$" || true
-    while IFS= read -r rec; do
-        n="${rec%%:*}"; text="${rec#*:}"
-        printf '%s\n' "$text" | sed -e 's/"[^"]*"//g' -e 's#//.*##' | grep -oE '(^|[^$A-Za-z0-9_:])crate::[A-Za-z_][A-Za-z0-9_]*' | sed 's/.*crate:://' > "$TMP/names.$$" || true
-        while IFS= read -r x; do
-            root_declares "$flat" "$dir" "$x" || report "$f:$n: crate::$x names nothing the crate root declares. Add 'mod $x;' or a 'pub use' re-export in $dir/src/lib.rs, or write the path from the module that owns it."
-        done < "$TMP/names.$$"
-    done < "$TMP/paths.$$"
+    local f="$1" dir="$2" flat="$3" added="$4" n x bad=$'\n'
+    # One awk reads every added line and prints "<line>\t<name>" per crate::
+    # path, with strings and comments stripped. Each distinct name is judged
+    # once; an undeclared name still reports at every line that uses it.
+    awk -F: '
+        index($0, "crate::") == 0 { next }
+        {
+            n = $1; s = substr($0, length($1) + 2)
+            gsub(/"[^"]*"/, "", s); sub(/\/\/.*$/, "", s)
+            while (match(s, /(^|[^$A-Za-z0-9_:])crate::[A-Za-z_][A-Za-z0-9_]*/)) {
+                p = substr(s, RSTART, RLENGTH); sub(/.*crate::/, "", p)
+                print n "\t" p
+                s = substr(s, RSTART + RLENGTH)
+            }
+        }' "$added" > "$TMP/occ.$$"
+    [ -s "$TMP/occ.$$" ] || return 0
+    while IFS= read -r x; do
+        root_declares "$flat" "$dir" "$x" || bad="$bad$x"$'\n'
+    done < <(cut -f2 "$TMP/occ.$$" | sort -u)
+    [ "$bad" != $'\n' ] || return 0
+    while IFS=$'\t' read -r n x; do
+        case "$bad" in
+            *$'\n'"$x"$'\n'*)
+                report "$f:$n: crate::$x names nothing the crate root declares. Add 'mod $x;' or a 'pub use' re-export in $dir/src/lib.rs, or write the path from the module that owns it." ;;
+        esac
+    done < "$TMP/occ.$$"
 }
 
 # check_serde <file> <crate_dir> <added-lines file>
