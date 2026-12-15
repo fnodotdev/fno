@@ -61,8 +61,35 @@ pub fn outcome_line(label: &str, outcome: &Outcome) -> String {
         Outcome::Already(note) if note.is_empty() => format!("  {label}: already installed"),
         Outcome::Already(note) => format!("  {label}: already installed ({note})"),
         Outcome::Manual(note) => format!("  {label}: needs a manual finish - {note}"),
-        Outcome::Failed(note) => format!("  {label}: FAILED ({note})"),
+        Outcome::Failed(note) => format!("  {label}: FAILED ({})", one_line(note)),
     }
+}
+
+/// The longest reason a FAILED line carries; the full detail goes to the log.
+const REASON_MAX: usize = 240;
+
+/// One plain line out of a failure detail. A captured run's detail is its
+/// "`cmd` exited N" header plus the whole stderr, warnings first, so the
+/// last line is the one that names the failure.
+pub fn one_line(detail: &str) -> String {
+    let lines: Vec<&str> = detail
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let line = match lines.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [first, .., last] => match first.split_once(": ") {
+            Some((head, _)) if head.contains(" exited ") => format!("{head}: {last}"),
+            _ => (*last).to_string(),
+        },
+    };
+    if line.chars().count() <= REASON_MAX {
+        return line;
+    }
+    let cut: String = line.chars().take(REASON_MAX).collect();
+    format!("{cut}...")
 }
 
 /// A captured subprocess: exit code plus both streams, lossy-UTF-8. `Err`
@@ -137,6 +164,22 @@ pub fn claude_list_has_fno(list_json: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The version of the release-marketplace `fno@fno` row, when one is listed.
+pub fn claude_fno_version(list_json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        version: Option<String>,
+    }
+    serde_json::from_str::<Vec<Row>>(list_json)
+        .ok()?
+        .into_iter()
+        .find(|row| row.id == "fno@fno")?
+        .version
+}
+
 fn id_starts_fno(row: &Value) -> bool {
     row.get("id")
         .and_then(Value::as_str)
@@ -144,7 +187,10 @@ fn id_starts_fno(row: &Value) -> bool {
         .unwrap_or(false)
 }
 
-pub fn claude_wire(home: &Path, run: Run) -> Outcome {
+/// `want` is this binary's version: the release plugin ships with the same
+/// number, so any other `fno@fno` version is stale, older or not (the
+/// version scheme was reset once, so 0.4.x predates 0.0.x).
+pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
     // The skills-dir fallback drop loads as fno@skills-dir; detect it by the
     // plugin manifest it lands.
     let dest = home.join(".claude").join("skills").join(SKILLS_DROP);
@@ -153,7 +199,10 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
     }
     if let Ok(list) = run(&["claude", "plugin", "list", "--json"]) {
         if claude_list_has_fno(&list) {
-            return Outcome::Already(String::new());
+            return match claude_fno_version(&list) {
+                Some(old) if old != want => claude_upgrade(&old, want, run),
+                _ => Outcome::Already(String::new()),
+            };
         }
     }
     // Preferred path: marketplace add + plugin install. An old `claude`
@@ -180,6 +229,35 @@ pub fn claude_wire(home: &Path, run: Run) -> Outcome {
     ]) {
         Ok(_) => Outcome::Installed("skills-dir; no `claude plugin update`".into()),
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Refresh the catalog, update the plugin, and re-read the version: a run
+/// that leaves the old version names the command that finishes it.
+fn claude_upgrade(old: &str, want: &str, run: Run) -> Outcome {
+    const FIX: &str = "claude plugin marketplace update fno && claude plugin update fno@fno";
+    for argv in [
+        &["claude", "plugin", "marketplace", "update", "fno"][..],
+        &["claude", "plugin", "update", "fno@fno"][..],
+    ] {
+        if let Err(e) = run(argv) {
+            return Outcome::Failed(format!(
+                "the fno plugin is {old} but this fno is {want}; run `{FIX}`; the update failed: {}",
+                one_line(&e)
+            ));
+        }
+    }
+    match run(&["claude", "plugin", "list", "--json"])
+        .ok()
+        .and_then(|list| claude_fno_version(&list))
+    {
+        Some(now) if now == want => {
+            Outcome::Installed(format!("upgraded {old} -> {want}; restart Claude Code"))
+        }
+        now => Outcome::Failed(format!(
+            "the fno plugin is still {} after `claude plugin update` but this fno is {want}; run `{FIX}`",
+            now.as_deref().unwrap_or("unreadable")
+        )),
     }
 }
 
@@ -333,7 +411,14 @@ pub fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
     // A CLI-only install has no stage and no checkout; the door's plugin-root hint
     // names the Claude leg's copy instead of refusing with nothing to read.
     let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
-    let mut argv: Vec<&str> = Vec::new();
+    // Exit 3 is the door's `partial`: installed, with the person's edited
+    // files kept and named. The receipt on stdout decides, not the exit.
+    let mut argv: Vec<&str> = vec![
+        "sh",
+        "-c",
+        "\"$@\"; s=$?; [ \"$s\" -eq 3 ] && exit 0; exit \"$s\"",
+        "sh",
+    ];
     if let Some(h) = hint.as_deref() {
         argv.extend(["env", h]);
     }
@@ -604,21 +689,32 @@ pub fn run() -> i32 {
     let agents_ok = std::fs::metadata(&agents)
         .map(|m| m.is_file())
         .unwrap_or(false);
-    let mut lines: Vec<String> = Vec::new();
-    let mut skipped: Vec<&str> = Vec::new();
+    let list: &'static [Harness] = &HARNESS_LIST;
+    let (found, skipped): (Vec<&Harness>, Vec<&Harness>) =
+        list.iter().partition(|h| on_path(h.name));
+    fn labels(hs: &[&Harness]) -> String {
+        hs.iter().map(|h| h.label).collect::<Vec<_>>().join(", ")
+    }
+    if found.is_empty() {
+        println!("  no agent CLIs detected on PATH - nothing to wire.");
+        return 0;
+    }
+    println!("found: {}", labels(&found));
+    if !skipped.is_empty() {
+        println!("  skipped (not on PATH): {}", labels(&skipped));
+    }
+    let want = env!("CARGO_PKG_VERSION");
+    let mut failures: Vec<String> = Vec::new();
     // An unset HOME would resolve the claude/agy config paths against the
     // working directory; refuse those two rather than wire into the CWD.
     let home_missing = home.as_os_str().is_empty();
     let no_home =
         || Outcome::Failed("HOME is not set; cannot resolve the harness config dir".into());
-    for h in HARNESS_LIST {
-        if !on_path(h.name) {
-            skipped.push(h.label);
-            continue;
-        }
+    for h in found {
+        println!("  {}: wiring...", h.label);
         let outcome = match h.name {
             "claude" if home_missing => no_home(),
-            "claude" => claude_wire(&home, &real_run),
+            "claude" => claude_wire(&home, want, &real_run),
             "gemini" => gemini_wire(claude_tree(&home).as_deref(), &real_run),
             "codex" if !agents_ok => {
                 Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
@@ -660,18 +756,27 @@ pub fn run() -> i32 {
                 }
             }
         };
-        lines.push(outcome_line(h.label, &outcome));
+        if let Outcome::Failed(detail) = &outcome {
+            failures.push(format!("== {} ==\n{detail}\n", h.label));
+        }
+        println!("{}", outcome_line(h.label, &outcome));
     }
-    if !skipped.is_empty() {
-        lines.push(format!("  skipped (not on PATH): {}", skipped.join(", ")));
-    }
-    if lines.iter().all(|l| l.starts_with("  skipped")) {
-        println!("  no agent CLIs detected on PATH - nothing to wire.");
-        return 0;
-    }
-    println!("wired the fno plugin into your agent CLIs:");
-    for line in &lines {
-        println!("{line}");
+    if !failures.is_empty() {
+        let log = failure_log();
+        let written = log
+            .parent()
+            .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::write(&log, failures.concat()).is_ok();
+        if written {
+            println!("  full failure output: {}", log.display());
+        }
     }
     0
+}
+
+/// Where the last auto-wire run keeps each failure's whole output, beside
+/// the wizard's report.
+fn failure_log() -> PathBuf {
+    crate::state_layout::place(&crate::model_catalog::state_dir(), "sidecar")
+        .join("auto-wire-failures.log")
 }

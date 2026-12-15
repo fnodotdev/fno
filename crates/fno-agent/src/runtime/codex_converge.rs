@@ -904,15 +904,14 @@ fn validate_candidate(
         .iter()
         .filter(|row| row.get("pluginId").and_then(Value::as_str) == Some(PLUGIN_ID))
         .collect();
-    let versioned = matches.len() == 1
-        && matches[0]
-            .get("version")
-            .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
-    if !versioned {
+    // The available row's version is not required: some Codex releases list a
+    // git-sourced plugin with a null version until it is added. The version
+    // the cache check needs is read after the add.
+    if matches.len() != 1 {
         return Err(ConvergeError::new(
             "candidate-plugin-list",
             format!(
-                "expected one available {PLUGIN_ID}; found {}",
+                "Codex lists {} {PLUGIN_ID} plugins in the {MARKETPLACE} marketplace; it needs exactly one",
                 matches.len()
             ),
         ));
@@ -945,6 +944,12 @@ fn validate_candidate(
         ));
     };
     let version = selected[0].version.clone();
+    if version.is_empty() {
+        return Err(ConvergeError::new(
+            "candidate-final-verify",
+            format!("Codex added {PLUGIN_ID} but reports no version for it, so its cache cannot be checked; update Codex and run `fno config setup auto-wire` again"),
+        ));
+    }
     let cache = version_cache(home, &version);
     let digest = payload_digest(Path::new(&market.root))?;
     if !cache.is_dir() || digest != payload_digest(&cache)? {
