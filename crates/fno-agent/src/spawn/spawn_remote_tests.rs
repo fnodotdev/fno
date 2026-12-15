@@ -174,3 +174,84 @@ fn the_relay_carries_a_resolved_parent_edge_over_the_hop() {
     // An empty or whitespace session is no edge.
     assert!(parent_edge_args(Some("  ")).is_empty());
 }
+
+/// The relay crosses the shared launch-gate helper before it plans the
+/// hop: a held fleet stop answers the fleet-stop code where the plan
+/// validation's usage error stood. Both pins keep every arm off the
+/// network: the pre-gate run dies at plan validation (exit 2, no ssh
+/// command built), and the post-gate run refuses at the helper first.
+/// The admit arm proves the helper is not a blanket refusal: the same
+/// usage error answers with no worker identity.
+#[test]
+fn run_refuses_a_held_stop_before_the_hop() {
+    let _g = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("fno-gate-relay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prior_home = std::env::var_os("FNO_AGENT_HOME");
+    std::env::set_var("FNO_AGENT_HOME", &dir);
+    let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
+    std::env::remove_var("FNO_SPAWN_GATE");
+    let prior_config = std::env::var_os("FNO_CONFIG");
+    std::env::remove_var("FNO_CONFIG");
+    std::fs::write(
+        crate::paths::AgentsHome::from_env().fleet_stop_json(),
+        r#"{"version":1,"state":"stopped","generation":1,"changed_at":"2026-12-11T00:00:00Z","changed_by":"relay-gate-test","reason":"relay-gate-test","holds":["spawns"]}"#,
+    )
+    .unwrap();
+
+    let args: Vec<String> = [
+        "--machine",
+        "far-host",
+        "--name",
+        "t-relay@far-host",
+        "--",
+        "echo",
+    ]
+    .iter()
+    .map(|word| word.to_string())
+    .collect();
+    let relay_run = |self_set: bool| -> i32 {
+        let prior_self = std::env::var_os("FNO_AGENT_SELF");
+        if self_set {
+            std::env::set_var("FNO_AGENT_SELF", "gate-fixture-worker");
+        } else {
+            std::env::remove_var("FNO_AGENT_SELF");
+        }
+        let got = run(&args);
+        match prior_self {
+            Some(value) => std::env::set_var("FNO_AGENT_SELF", value),
+            None => std::env::remove_var("FNO_AGENT_SELF"),
+        }
+        got
+    };
+
+    let refused = relay_run(true);
+    assert_eq!(
+        refused,
+        crate::spawn::spawn_gate::EXIT_FLEET_STOP,
+        "a held fleet stop refuses the relay before the hop"
+    );
+    let admitted = relay_run(false);
+    assert_eq!(
+        admitted,
+        crate::spawn::pane_spawn::EXIT_REFUSAL,
+        "no identity markers: the usage error answers, and no hop runs"
+    );
+
+    match prior_home {
+        Some(value) => std::env::set_var("FNO_AGENT_HOME", value),
+        None => std::env::remove_var("FNO_AGENT_HOME"),
+    }
+    match prior_spawn_gate {
+        Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
+        None => std::env::remove_var("FNO_SPAWN_GATE"),
+    }
+    match prior_config {
+        Some(value) => std::env::set_var("FNO_CONFIG", value),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

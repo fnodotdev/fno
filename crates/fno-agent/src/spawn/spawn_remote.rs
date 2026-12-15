@@ -7,9 +7,11 @@
 //! queue: a spawn is a command execution, not a payload; an unreachable
 //! host fails loudly and the caller retries.
 //!
-//! The sending machine's spawn gate admits the caller before the claim. A
-//! `--cwd` or `--add-dir` value names a path ON THE TARGET HOST: the relay
-//! forwards byte-verbatim and the remote command validates.
+//! The sending machine's spawn gate admits the caller before the claim,
+//! and a held fleet incident stop refuses the relay before the hop,
+//! journaling the same row every lane emits. A `--cwd` or `--add-dir`
+//! value names a path ON THE TARGET HOST: the relay forwards
+//! byte-verbatim and the remote command validates.
 
 use crate::mail_remote::fno_binary;
 use fno_mail::address::normalize_host;
@@ -180,8 +182,39 @@ fn thread_placement_flag(args: &[String]) -> Option<&str> {
     found
 }
 
+/// The launch-gate identity of a relay spawn, read before any validation:
+/// the tail's cross-host name's local half and placement substrate, with
+/// the background defaults. The scan never reaches a host; it only names
+/// the refusal row.
+fn relay_identity(args: &[String]) -> (String, String) {
+    let mut name = "spawn-remote".to_string();
+    let mut substrate = "bg".to_string();
+    let mut words = args.iter().map(String::as_str).take_while(|w| *w != "--");
+    while let Some(word) = words.next() {
+        let (flag, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(flag, value)| (flag, Some(value)));
+        if flag == "--name" {
+            let value = inline.or_else(|| words.next()).unwrap_or("");
+            if let Some(local) = value.split('@').next().filter(|l| !l.is_empty()) {
+                name = local.to_string();
+            }
+        } else if matches!(flag, "--as" | "--substrate") {
+            let value = inline.or_else(|| words.next()).unwrap_or("");
+            if !value.is_empty() {
+                substrate = value.to_string();
+            }
+        }
+    }
+    (name, substrate)
+}
+
 /// The relay itself, also the client's after it stripped the placement.
 pub fn run(args: &[String]) -> i32 {
+    let (name, substrate) = relay_identity(args);
+    if let Err(code) = crate::spawn_gate::incident_launch_gate(&name, &substrate, None) {
+        return code;
+    }
     let local_host = crate::name_ledger::local_bus_host();
     let plan = match spawn_plan(args, &local_host) {
         Ok(plan) => plan,
