@@ -585,5 +585,8 @@ fn a_hook_stopped_terminal_files_under_interrupted() {
         }}),
     ];
     let row = execution_row(&records, &spec, None).expect("a stopped run writes a row");
-    assert_eq!(row["termination_reason"], serde_json::json!("Interrupted"));
+    assert_eq!(
+        row.pointer("/termination_reason"),
+        Some(&serde_json::json!("Interrupted"))
+    );
 }
