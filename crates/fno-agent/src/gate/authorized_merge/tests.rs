@@ -2602,3 +2602,36 @@ fn pin_graph_env(tmp: &Path) -> (std::sync::MutexGuard<'static, ()>, GraphEnvRes
     std::env::set_var("FNO_HOME", tmp);
     (lock, GraphEnvRestore(prior_spaces, prior_home))
 }
+
+/// Clears the merge flow's `--gh-read-secs` pin on every exit path, so an
+/// assertion failure cannot leave the pin poisoning later tests in this
+/// binary.
+struct GhReadFlagRestore;
+impl Drop for GhReadFlagRestore {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_gh_read_flag(0);
+    }
+}
+
+/// The merge gate's status-read request carries the flow's gh-read bound as
+/// `deadline_s`, the field the status door bounds its read with (absent or
+/// zero reads unbounded there). The payload once carried no bound, so a
+/// stalled cache read held the decide hop past the parent's own kill window
+/// and stalled the whole merge flow silently.
+#[test]
+fn status_read_request_carries_the_gh_read_bound() {
+    let _lock = crate::pr_status::cache_env_lock();
+    let _restore = GhReadFlagRestore;
+    // The flag is the bound's strongest source and a process atomic, so the
+    // assertion needs no config file or env state a parallel test could
+    // flip.
+    crate::agents_config::set_merge_gh_read_flag(11);
+    let payload = status_read_payload(Path::new("/nonexistent"), 7);
+    let still = crate::agents_config::merge_gh_read_flag();
+    assert_eq!(still, 11, "the gh-read flag raced a parallel test");
+    assert_eq!(
+        payload["deadline_s"],
+        json!(11),
+        "the status read must carry the flow's gh-read bound, not run unbounded"
+    );
+}
