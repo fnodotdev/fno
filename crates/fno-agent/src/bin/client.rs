@@ -836,15 +836,35 @@ fn ask_target(home: &AgentsHome, agent_name: &str) -> Result<bool, i32> {
 }
 
 /// One demote policy for both spawn checks: a refused derived placement
-/// strips and launches plain; a typed placement still refuses the birth.
-/// `Some` is the exit code the caller returns.
-fn demote_derived_or_fail(params: &mut Value, refusal: &impl std::fmt::Display) -> Option<i32> {
-    if fno_agent::spawn_portal::strip_derived_placement(params) {
-        eprintln!("hand-off placement refused, spawning without one: {refusal}");
-        None
-    } else {
-        eprintln!("{refusal}");
-        Some(2)
+/// steps down a rung and re-checks (split, then new portal, then none); a
+/// typed placement still refuses the birth. `Some` is the exit code the
+/// caller returns.
+fn demote_derived_or_fail(
+    params: &mut Value,
+    agent_name: &str,
+    host: Option<&str>,
+    refusal: &impl std::fmt::Display,
+) -> Option<i32> {
+    use fno_agent::spawn_portal::{check_before_birth, demote_derived_placement, Demoted};
+    let mut refusal = refusal.to_string();
+    loop {
+        match demote_derived_placement(params) {
+            None => {
+                eprintln!("{refusal}");
+                return Some(2);
+            }
+            Some(Demoted::Plain) => {
+                eprintln!("hand-off placement refused, spawning without one: {refusal}");
+                return None;
+            }
+            Some(Demoted::NewPortal) => {
+                eprintln!("hand-off split refused, opening a new portal instead: {refusal}");
+                match check_before_birth(params, agent_name, host) {
+                    Ok(()) => return None,
+                    Err(next) => refusal = next.to_string(),
+                }
+            }
+        }
     }
 }
 
@@ -874,7 +894,7 @@ fn run_client_spawn(
             // A hand-off's derived placement demotes: strip it, name why,
             // and let the succession launch as a plain spawn. Typed
             // placements keep today's refusal.
-            if let Some(code) = demote_derived_or_fail(params, &refusal) {
+            if let Some(code) = demote_derived_or_fail(params, agent_name, None, &refusal) {
                 return Some(code);
             }
         }
@@ -1067,9 +1087,9 @@ fn relay_client_spawn(
             fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
         {
             // The remote's mux refused the placement. A derived hand-off
-            // placement demotes here too; the leg relays a plain spawn,
-            // whose own client-side derive re-checks on the far side.
-            if let Some(code) = demote_derived_or_fail(params, &refusal) {
+            // placement demotes here too, re-checking each rung there.
+            if let Some(code) = demote_derived_or_fail(params, agent_name, Some(&t.host), &refusal)
+            {
                 return Some(code);
             }
         }

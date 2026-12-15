@@ -203,20 +203,34 @@ const DERIVED_PLACEMENT_KEYS: [&str; 8] = [
     "hand_off_placement",
 ];
 
-/// Remove a hand-off's derived placement, after the mux refused it, so the
-/// succession launches as a plain spawn instead of failing. The marker
-/// guards the strip, so params a spawner typed are never touched. Answers
-/// whether a derived placement was stripped.
-pub fn strip_derived_placement(params: &mut Value) -> bool {
+/// One rung down a refused hand-off placement.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Demoted {
+    /// The split beside the holder is gone; the derived `--portal new` stays.
+    NewPortal,
+    /// Every derived key is gone: the succession launches as a plain spawn.
+    Plain,
+}
+
+/// Step a hand-off's derived placement down one rung after the mux refused
+/// it, so the succession launches instead of failing. A split beside a
+/// holder that hosts no pane falls back to a new portal, and a refused new
+/// portal falls back to none. The marker guards the step, so params a
+/// spawner typed are never touched: `None` means there was nothing to demote.
+pub fn demote_derived_placement(params: &mut Value) -> Option<Demoted> {
     if params.get("hand_off_placement") != Some(&Value::Bool(true)) {
-        return false;
+        return None;
     }
-    if let Some(map) = params.as_object_mut() {
-        for key in DERIVED_PLACEMENT_KEYS {
-            map.remove(key);
-        }
+    let map = params.as_object_mut()?;
+    if map.contains_key("split") || map.contains_key("from") {
+        map.remove("split");
+        map.remove("from");
+        return Some(Demoted::NewPortal);
     }
-    true
+    for key in DERIVED_PLACEMENT_KEYS {
+        map.remove(key);
+    }
+    Some(Demoted::Plain)
 }
 
 /// Ask the mux whether the placement would land, before a worker starts.
@@ -376,30 +390,43 @@ mod tests {
     }
 
     #[test]
-    fn a_derived_placement_demotes_and_a_typed_one_does_not() {
-        // The client's demotion seam: a refused hand-off placement strips
-        // the derived keys and the marker, a typed placement survives the
-        // pass untouched, and the marker alone is no typed geometry.
+    fn a_derived_placement_demotes_a_rung_at_a_time_and_a_typed_one_does_not() {
+        // The client's demotion ladder: a refused derived split falls back
+        // to the derived new portal, a refused new portal to a plain spawn,
+        // and a typed placement is never touched. The marker alone is no
+        // typed geometry.
         let mut derived = json!({
             "promote": ["alpha"], "hand_off": true, "name": "tide",
-            "split": "right", "from": "kara", "hand_off_placement": true,
+            "split": "right", "from": "kara", "portal_new": true,
+            "hand_off_placement": true,
         });
-        assert!(strip_derived_placement(&mut derived));
+        assert_eq!(
+            demote_derived_placement(&mut derived),
+            Some(Demoted::NewPortal)
+        );
+        assert_eq!(
+            derived,
+            json!({"promote": ["alpha"], "hand_off": true, "name": "tide",
+                   "portal_new": true, "hand_off_placement": true}),
+            "a paneless holder still leaves the successor a new portal"
+        );
+        assert_eq!(demote_derived_placement(&mut derived), Some(Demoted::Plain));
         assert_eq!(
             derived,
             json!({"promote": ["alpha"], "hand_off": true, "name": "tide"}),
-            "the strip removed the derived placement and the marker"
+            "the last rung removed the derived placement and the marker"
         );
-        assert!(
-            !strip_derived_placement(&mut derived),
-            "a second strip found no marker"
+        assert_eq!(
+            demote_derived_placement(&mut derived),
+            None,
+            "a plain spawn has nothing left to demote"
         );
         let mut typed = json!({"split": "down", "from": "magnus"});
-        assert!(!strip_derived_placement(&mut typed));
+        assert_eq!(demote_derived_placement(&mut typed), None);
         assert_eq!(
             typed,
             json!({"split": "down", "from": "magnus"}),
-            "a typed placement survived the strip pass"
+            "a typed placement survived the demote pass"
         );
         assert!(!has_typed_placement(
             &json!({"promote": ["alpha"], "hand_off": true})
