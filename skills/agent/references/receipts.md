@@ -8,7 +8,7 @@ How `spawn.sh` parses a launch receipt, and the node-claim gap on non-claude bui
 sniffing output (Group 1 put claude creation on `spawn`, so claude
 takes the JSON `.short_id` family below, not a bare 8-hex line):
 
-- **`spawn --once` / `--as headless`**: a **client-side one-shot** (`codex exec` / `gemini -p`). stdout is the model REPLY verbatim, not a short-id. Success = exit 0 AND a non-empty reply; an empty reply (even on exit 0) is FAILED, never a fabricated answer. When a claude headless run ends with no return (no `RESULT:` line, JSON result, or `<promise>`), the lane also mails the spawner its exit code or signal and the stderr tail. An abnormal end always mails. When a `spawn-handover:<name>` node claim names the worker, a clean exit mails too.
+- **`spawn --once` / `--as headless`**: a **client-side one-shot** (`codex exec` / `gemini -p`). stdout is the model REPLY verbatim, not a short-id. Success = exit 0 AND a non-empty reply. An empty reply (even on exit 0) is FAILED, never a fabricated answer. When a claude headless run ends with no return (no `RESULT:` line, JSON result, or `<promise>`), the lane also mails the spawner its exit code or signal and the stderr tail. An abnormal end always mails. When a `spawn-handover:<name>` node claim names the worker, a clean exit mails too.
 - **`spawn`**: stdout is JSON carrying `{"short_id",...}` (compact or pretty depending on runtime and
   substrate). `.short_id` is parsed with `jq`; `thread` uses a session-shaped
   handle: Claude receipts use an 8-hex id, Codex receipts use a full UUID,
