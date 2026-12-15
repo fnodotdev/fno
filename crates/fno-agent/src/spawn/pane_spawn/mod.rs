@@ -390,6 +390,10 @@ pub fn pane_refusal_for(provider: &str) -> Option<String> {
 /// fire on a DIRECT binary call; a routed explicit-pane spawn without -H
 /// resolves to claude. Pass -H when the invoking seat is not claude.
 pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[String]) -> i32 {
+    let node = crate::spawn::spawn_gate_command::opt_str_of(params, "node");
+    if let Err(code) = crate::spawn_gate::incident_launch_gate(name, "pane", node.as_deref()) {
+        return code;
+    }
     let mut params = params.clone();
     let provider = params
         .get("provider")
