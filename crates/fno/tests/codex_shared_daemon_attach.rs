@@ -189,7 +189,11 @@ async fn a_driver_thread_is_registered_on_the_shared_daemon() {
             continue;
         };
         if value.get("id") == Some(&serde_json::json!("list")) {
-            listed = value["result"]["data"].as_array().cloned();
+            listed = value
+                .get("result")
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_array())
+                .cloned();
             break;
         }
     }

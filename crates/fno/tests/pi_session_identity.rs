@@ -25,7 +25,10 @@ fn the_pi_attach_argv_is_identical_in_both_crates() {
 #[test]
 fn the_attach_argv_is_the_tui_with_provider_and_model_pinned() {
     let argv = pi_attach_argv("fno-tui-0001");
-    assert_eq!(argv[..3], ["pi", "--session-id", "fno-tui-0001"]);
+    assert_eq!(
+        argv.iter().take(3).map(String::as_str).collect::<Vec<_>>(),
+        ["pi", "--session-id", "fno-tui-0001"]
+    );
     assert!(!argv.contains(&"--mode".to_string()), "{argv:?}");
     assert!(!argv.contains(&"rpc".to_string()), "{argv:?}");
     // Trap 2: `--provider openai-codex` without `--model` falls through to a

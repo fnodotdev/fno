@@ -34,7 +34,7 @@ const CASES: [Case; 7] = [
 ];
 
 fn answer(abs: Option<&str>, plain: Option<&str>, args: &[&str]) -> Option<String> {
-    let out = if args[0] == "--path-format=absolute" {
+    let out = if args.first() == Some(&"--path-format=absolute") {
         abs
     } else {
         plain
