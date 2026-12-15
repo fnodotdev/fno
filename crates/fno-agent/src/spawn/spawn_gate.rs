@@ -298,8 +298,31 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
 /// (pane birth, cross-host relay): read the fleet incident stop, and on a
 /// hold journal the refusal exactly as `run_gate`'s `map_err` does, ending
 /// at `emit_refusal_event`, the one `spawn_gate_refused` construction site.
-pub fn incident_launch_gate(_name: &str, _substrate: &str, _node: Option<&str>) -> Result<(), i32> {
-    Ok(())
+pub fn incident_launch_gate(name: &str, substrate: &str, node: Option<&str>) -> Result<(), i32> {
+    let Err(r) = fleet_incident_gate() else {
+        return Ok(());
+    };
+    let home = crate::paths::AgentsHome::from_env();
+    crate::friction::record_gate_refusal(
+        &home.events_jsonl(),
+        "spawn",
+        node,
+        &format!("{} {}", refusal_axis(&r), refusal_reason(&r)),
+        &verdict_line(&r),
+    );
+    let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon").emit(
+        "agent_spawn_refused",
+        &serde_json::json!({
+            "argv": std::env::args().skip(1).collect::<Vec<String>>(),
+            "exit_code": r.exit_code,
+            "node": node,
+            "reason": verdict_line(&r),
+        }),
+    );
+    let r = crate::machine_sample::stamp_refusal(r, &home.events_jsonl(), chrono::Utc::now());
+    emit_refusal_event(&r, name, substrate, node);
+    eprintln!("{}", verdict_line(&r));
+    Err(r.exit_code)
 }
 
 /// Queue mechanics (Claude's Discretion 2: targets, not contracts).
