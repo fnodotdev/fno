@@ -98,6 +98,12 @@ It does feed one. The flood returned on 2026-12-02 at 23:05Z in the same process
 
 When the alarm fires, restart the daemon with `sudo kill <pid>`. The restart frees the swap it holds. launchd relaunches fseventsd on demand. The 2026-11-30 restart dropped swap from 94 GB to 10 GB. No client saw harm. Under the same fleet load the fresh process read 24 to 27 MB of RSS across a full 24-hour window. A reading over 1 GB means the flood returned. It does not mean the machine aged into it.
 
+## Launch cost
+
+`fno doctor footprint` times one no-op launch (`--version`) of `fno`, `fno-agent` and `gh` beside `/bin/echo`. It also names the CPU of `syspolicyd` and `trustd`, the daemons that assess a launch. Any launch over 1000 ms prints `SLOW EXEC` with three remedies. The first restarts syspolicyd: `sudo kill <pid>`, and launchd relaunches it. The second adds the terminal to System Settings > Privacy & Security > Developer Tools, so what it launches skips the assessment. The third stops local cargo builds. The row rides `--json` as `launch_cost`: the threshold, the baseline, each launch's path and ms, `slow`, the `assessors` rows and the `remedies`. It reads null under `--cause-only`, and nothing gates on it. Each probe is bounded at 30 s. A system binary such as `/bin/echo` or `ps` skips the assessment, so the baseline and the assessor read stay fast while the probes crawl. The assessor CPU is `ps` pcpu, a decaying average, which is enough to name a daemon pinned for minutes.
+
+The row exists because of one incident. On 2026-12-14 every non-system binary took 7 to 19 seconds to start while syspolicyd sat near 75 percent CPU. `fno-agent --version` read 19.28 s wall and 0.00 s CPU. Hooks, `gh` and PR reads hit their 30 s limits, and a target cold start, which launches `fno` more than 20 times, passed its 540 s bound. No process-table reading named it: the cost is the exec, not the program. Fresh executables feed the daemon. Every new test binary and build script from a local cargo build is assessed on its first launch, which is one more reason the fleet leaves building and testing to CI.
+
 ## Session costs
 
 The Rust `machine_watch` arm writes one `machine_sample` row every 300 seconds. It bands host busy from user, nice and system CPU ticks over the beat. It records one-minute and 15-minute load per core, the ten parent PIDs with the most children and each parent's command. Spawn admission never reads this machine load. The summed per-process CPU figure was dropped after the 2026-09-21 reading showed 48.7% while `top` showed 0.0% idle.
