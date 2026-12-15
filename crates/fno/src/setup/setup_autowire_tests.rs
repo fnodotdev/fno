@@ -35,14 +35,19 @@ fn auto_wire_pure_contracts_hold() {
         "  pi: FAILED (no door)"
     );
     // A failure detail of warnings then the error renders as one line: the
-    // command header plus the last line, never the warning wall.
+    // exit status plus the last line, never the warning wall, and never the
+    // command echo (a wrapped argv alone fills the cap).
     assert_eq!(
         outcome_line(
             "OpenCode",
-            &Outcome::Failed("`fno-agent x` exited 1: warn a\nwarn b\n\nboom: no config\n".into())
+            &Outcome::Failed(
+                "`sh -c \"$@\" sh env X=/a/b fno-agent x` exited 1: warn a\nwarn b\n\nboom: no config\n"
+                    .into()
+            )
         ),
-        "  OpenCode: FAILED (`fno-agent x` exited 1: boom: no config)"
+        "  OpenCode: FAILED (exited 1: boom: no config)"
     );
+    assert_eq!(one_line("`a b` exited 2: nope"), "exited 2: nope");
     assert_eq!(one_line(&"x".repeat(300)).chars().count(), 243);
     assert_eq!(
         claude_fno_version(
@@ -220,6 +225,14 @@ fn auto_wire_pure_contracts_hold() {
     assert_eq!(
         parse_codex_receipt(r#"{"status": "installed", "note": "n1"}"#),
         Outcome::Installed("n1".into())
+    );
+    // A success that prints the hook-trust line ahead of its receipt is
+    // still a success: the receipt is the last JSON-object line.
+    assert_eq!(
+        parse_codex_receipt(
+            "codex hook trust: ok (3 fno hooks trusted)\n{\"status\": \"installed\", \"note\": \"n2\"}\n"
+        ),
+        Outcome::Installed("n2".into())
     );
     assert_eq!(
         parse_codex_receipt(r#"{"status": "already-installed"}"#),

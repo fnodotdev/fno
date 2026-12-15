@@ -70,7 +70,9 @@ const REASON_MAX: usize = 240;
 
 /// One plain line out of a failure detail. A captured run's detail is its
 /// "`cmd` exited N" header plus the whole stderr, warnings first, so the
-/// last line is the one that names the failure.
+/// last line is the one that names the failure. The command echo is
+/// dropped: the label already names the harness, a wrapped argv runs past
+/// the cap, and the full command stays in the failure log.
 pub fn one_line(detail: &str) -> String {
     let lines: Vec<&str> = detail
         .lines()
@@ -79,9 +81,9 @@ pub fn one_line(detail: &str) -> String {
         .collect();
     let line = match lines.as_slice() {
         [] => String::new(),
-        [only] => (*only).to_string(),
-        [first, .., last] => match first.split_once(": ") {
-            Some((head, _)) if head.contains(" exited ") => format!("{head}: {last}"),
+        [only] => drop_command(only).to_string(),
+        [first, .., last] => match drop_command(first).split_once(": ") {
+            Some((head, _)) if head.starts_with("exited ") => format!("{head}: {last}"),
             _ => (*last).to_string(),
         },
     };
@@ -90,6 +92,29 @@ pub fn one_line(detail: &str) -> String {
     }
     let cut: String = line.chars().take(REASON_MAX).collect();
     format!("{cut}...")
+}
+
+/// "`cmd` exited N: why" -> "exited N: why"; any other line is unchanged.
+fn drop_command(line: &str) -> &str {
+    line.strip_prefix('`')
+        .and_then(|rest| rest.find("` exited ").and_then(|i| rest.get(i + 2..)))
+        .unwrap_or(line)
+}
+
+/// The receipt in a `--json` door's stdout: the last line that parses as a
+/// JSON object. A door can print human lines (hook trust, warnings) ahead
+/// of its receipt, and whole-stdout parsing read those runs as failures.
+fn receipt_json(out: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(out.trim())
+        .ok()
+        .filter(Value::is_object)
+        .or_else(|| {
+            out.lines().rev().find_map(|l| {
+                serde_json::from_str::<Value>(l.trim())
+                    .ok()
+                    .filter(Value::is_object)
+            })
+        })
 }
 
 /// A captured subprocess: exit code plus both streams, lossy-UTF-8. `Err`
@@ -341,7 +366,7 @@ pub fn gemini_wire(tree: Option<&Path>, run: Run) -> Outcome {
 
 /// Map the codex arm's `--json` receipt to an outcome. Pure.
 pub fn parse_codex_receipt(out: &str) -> Outcome {
-    let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
+    let Some(v) = receipt_json(out) else {
         return Outcome::Failed("unreadable receipt from the codex arm".into());
     };
     let note = v
@@ -376,7 +401,7 @@ fn codex_wire(agents: &Path, run: Run) -> Outcome {
 /// The opencode receipt's `status` decides: installed/partial count as
 /// installed. Pure.
 pub fn parse_opencode_receipt(out: &str) -> Outcome {
-    let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
+    let Some(v) = receipt_json(out) else {
         return Outcome::Failed("unreadable install receipt".into());
     };
     let note = format!(
@@ -402,7 +427,7 @@ pub fn opencode_wire(agents: &Path, tree: Option<&Path>, run: Run) -> Outcome {
         "--json",
         "opencode",
     ]) {
-        if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
+        if let Some(v) = receipt_json(&out) {
             if v.get("status").and_then(Value::as_str) == Some("installed") {
                 return Outcome::Already(String::new());
             }
