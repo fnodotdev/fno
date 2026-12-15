@@ -5,8 +5,9 @@
 //! spawn has paid the `max_live` queue and the routing, and the bg wrapper
 //! then reports exit 0 over the harness's EXIT=1, so the refusal is easy to
 //! miss twice. This preflight reads
-//! `projects[<cwd>].hasTrustDialogAccepted` from the claude config the spawn
-//! resolves and refuses BEFORE the gate queue.
+//! `projects[...]` trust flags from the claude config the spawn resolves -
+//! the cwd, its canonical form, a linked worktree's main checkout, and the
+//! nearest accepted ancestor - and refuses BEFORE the gate queue.
 //!
 //! Read-only by contract: fno never flips the flag. Trust is the user's to
 //! accept.
@@ -118,9 +119,35 @@ pub enum Verdict {
     },
 }
 
+/// The main checkout of a git linked worktree: `<cwd>/.git` is a regular
+/// file whose line reads `gitdir: <main>/.git/worktrees/<name>`, so the
+/// main repo is string surgery on that line, no git subprocess. A plain
+/// checkout (`.git` is a directory) or a missing file yields None.
+fn worktree_main_repo(cwd: &Path) -> Option<PathBuf> {
+    let gitfile = cwd.join(".git");
+    if !gitfile.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&gitfile).ok()?;
+    let line = content.lines().next()?.trim();
+    let target = line.strip_prefix("gitdir:")?.trim();
+    let idx = target.find("/.git/worktrees/")?;
+    let main = &target[..idx];
+    if main.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(main))
+}
+
 /// Read the trust flag for `cwd` out of `root/.claude.json`. Both the path as
 /// given and its canonicalized form are accepted: claude stores the resolved
 /// absolute path, and the caller may have passed a symlinked spelling.
+///
+/// The candidate list mirrors claude's own coverage resolution: a linked
+/// worktree is judged against its main checkout (worktrees whose main repo
+/// was accepted open with no prompt of their own), and a subdirectory is
+/// judged against its nearest accepted ancestor. The first explicit flag
+/// decides: `true` admits, `false` refuses, absence defers outward.
 pub fn check(root: &Path, cwd: &Path) -> Verdict {
     let config_json = root.join(".claude.json");
     // One read, one parse: the candidates below retest keys, not the file.
@@ -139,9 +166,26 @@ pub fn check(root: &Path, cwd: &Path) -> Verdict {
     if let Ok(canon) = std::fs::canonicalize(cwd) {
         candidates.push(canon.to_string_lossy().to_string());
     }
+    if let Some(main) = worktree_main_repo(cwd) {
+        candidates.push(main.to_string_lossy().to_string());
+        if let Ok(main_canon) = std::fs::canonicalize(&main) {
+            candidates.push(main_canon.to_string_lossy().to_string());
+        }
+    }
+    let base = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut ancestor = base.as_path();
+    while let Some(parent) = ancestor.parent() {
+        candidates.push(parent.to_string_lossy().to_string());
+        ancestor = parent;
+    }
     for key in &candidates {
-        if trusted(key) == Some(true) {
-            return Verdict::Trusted;
+        match trusted(key) {
+            Some(true) => return Verdict::Trusted,
+            // An explicit deny is decisive: a nearer false must beat a
+            // farther grant, or a walk past it would admit a worktree the
+            // store itself records as unaccepted.
+            Some(false) => break,
+            None => {}
         }
     }
     Verdict::Untrusted {
