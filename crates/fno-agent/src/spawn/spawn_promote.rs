@@ -549,7 +549,7 @@ pub(crate) fn hand_off_gate_checked(
         .unwrap_or("a `<!-- fno:session -->` section");
     let working: Vec<&String> = blocks
         .iter()
-        .filter(|b| !is_session_placeholder(b))
+        .filter(|b| !crate::lead_checkin_orders::is_session_placeholder(b))
         .collect();
     if working.is_empty() && !blocks.is_empty() {
         return Err(format!(
