@@ -1,14 +1,14 @@
-use super::{FNO_ARGVS, MERGE_CLOSE_RECONCILE};
 use fno::agents_menu::{classify, Agents};
+use fno_agent::door_argv::{FNO_ARGVS, MERGE_CLOSE_RECONCILE};
 use std::ffi::OsString;
 
 /// Law D3141 (command must exist): every door argv row resolves to a
-/// real command. The runtime spawns `crate::scrape::fno_bin()` with a
-/// row of [`FNO_ARGVS`] - daemon arms, the check-in reader, the lead
-/// loop - and those run for months unwatched, so a rename that drops a
-/// word fails this test instead of failing a tick log. agents rows walk
-/// the front crate's live menu - the surface the org->hq rename broke
-/// for team_ledger and the check-in drain. mux rows hold against the
+/// real command. The fno-agent runtime spawns `fno` with a row of
+/// [`FNO_ARGVS`] - daemon arms, the check-in reader, the lead loop - and
+/// those run for months unwatched, so a rename that drops a word fails
+/// this test instead of failing a tick log. agents rows walk this
+/// crate's live menu - the surface the org->hq rename broke for
+/// team_ledger and the check-in drain. mux rows hold against the
 /// generated native tree. Rows on other roots (the merge-close arm's
 /// `backlog reconcile`) stay covered end to end by their arm's own
 /// tests plus the baseline ratchet, and are asserted here to stay on

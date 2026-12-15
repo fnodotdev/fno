@@ -1,7 +1,7 @@
 //! `fno::node_row` and `fno_agent::backlog` each name the node status
-//! words and the board columns (this crate links `fno` as a dev-dependency
-//! only). The mux reader classifies rows the keeper wrote, so a word or a
-//! column that one side adds alone is a row the two boards read apart.
+//! words and the board columns. The mux reader classifies rows the
+//! keeper wrote, so a word or a column that one side adds alone is a row
+//! the two boards read apart.
 
 use fno::node_row::{KanbanColumn, NodeRow, Status as MuxStatus};
 use fno_agent::backlog::model::Status;

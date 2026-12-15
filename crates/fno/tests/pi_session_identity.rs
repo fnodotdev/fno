@@ -1,11 +1,12 @@
-//! pi's session identity across the two crates that build its attach argv
-//! (x-c198).
+//! pi's session identity across the two crates that build its attach argv.
 //!
-//! `fno` never links `fno-agent` (it shells the binary at runtime), so the
-//! argv that opens pi's own TUI exists twice. This test links both and pins
-//! them byte-for-byte, the way `codex_shared_daemon_attach.rs` already does for
-//! codex, so a change to either fails here rather than drifting into a viewport
-//! that opens a different session from the one `fno agent attach` opens.
+//! The argv that opens pi's own TUI exists twice: `fno` links the
+//! `fno-agent` library, but its viewport and the agent's own attach
+//! command still each build the argv until the attach callers share one
+//! implementation. This test pins the two copies byte-for-byte, the way
+//! `codex_shared_daemon_attach.rs` already does for codex, so a change to
+//! either fails here rather than drifting into a viewport that opens a
+//! different session from the one `fno agent attach` opens.
 
 use fno_agent::pi::{duplicate_resume_refusal, encode_cwd, pi_attach_argv, SessionLookup};
 use std::path::{Path, PathBuf};

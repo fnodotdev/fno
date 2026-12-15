@@ -97,6 +97,10 @@ fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # unconditional now, because its base (serde + serde_json) already sits in
 # the light set a contract build carries.
 fno-proto = { path = "../fno-proto", version = "0.0.6" }
+# The agent runtime library. The daemon and worker lanes keep their library
+# entries here; the two binaries retire as their callers move onto this edge.
+# Twin pin like fno-mail: the caret range rides one exact 0.0.x release.
+fno-agent = { path = "../fno-agent", version = "0.0.20" }
 # `fno mux serve --web`: the read-only web bridge's HTTP + WebSocket
 # surface. axum handles the untrusted-input HTTP parsing and WS handshake so
 # the web-facing bridge does not hand-roll that security-sensitive code.
