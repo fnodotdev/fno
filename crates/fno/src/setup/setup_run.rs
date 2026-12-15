@@ -857,8 +857,12 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
 }
 
 /// The gh login probe: authenticated is skipped, otherwise the step is the
-/// report's one needs-human row, because login opens a browser.
+/// report's one needs-human row, because login opens a browser. A gh shim an
+/// older install left on PATH goes first, so the probe asks the real gh.
 fn step_gh_auth(rep: &mut Report) {
+    for line in crate::gh_proxy::remove_shims() {
+        rep.done.push(format!("gh-shim: {line}"));
+    }
     let mut cmd = std::process::Command::new("gh");
     cmd.arg("auth").arg("status");
     let read = output_with_timeout(&mut cmd, GH_PROBE_TIMEOUT_SECS);

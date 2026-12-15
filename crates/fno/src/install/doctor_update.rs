@@ -2485,15 +2485,9 @@ fn post_install_steps(
         );
         failed.push("post-install groom agent refresh".into());
     }
-    // The gh proxy shim: an in-place shadow only under the caller's HOME or
-    // over a shim already ours; a system gh outside HOME stays raw and the
-    // shim lands at the state root. Best-effort: doctor names absence at
-    // read time, and the update's exit never rides on a PATH nicety.
-    match crate::gh_proxy::install_for_path() {
-        Ok(line) => println!("fno doctor update: {line}"),
-        Err(reason) => {
-            eprintln!("fno doctor update: WARNING: gh proxy shim not installed: {reason}")
-        }
+    // fno never replaces gh: a shim an older install left on PATH goes.
+    for line in crate::gh_proxy::remove_shims() {
+        println!("fno doctor update: {line}");
     }
     restage_plugin(resolved, failed, phases)
 }
