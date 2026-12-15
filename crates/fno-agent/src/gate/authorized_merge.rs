@@ -2999,13 +2999,10 @@ fn verdict_word(v: &Value) -> String {
     .to_string()
 }
 
-/// Parse one `fno do pr status` stdout into both facts the door needs. An
-/// unreadable read claims neither: `unknown` holds under `require_checks`
-/// exactly as before, and no GitHub hold is asserted from output that never
-/// named one.
 /// The status-read request `checks_read` issues through the status door.
 /// `deadline_s` bounds the door's live read; absent or zero reads unbounded
 /// there, which is why the bound must ride every request the gate sends.
+#[allow(dead_code)] // no production caller until the GREEN half wires checks_read onto this builder
 fn status_read_payload(cwd: &Path, pr: u64) -> Value {
     serde_json::json!({
         "cwd": cwd.display().to_string(),
@@ -3013,6 +3010,10 @@ fn status_read_payload(cwd: &Path, pr: u64) -> Value {
     })
 }
 
+/// Parse one `fno do pr status` stdout into both facts the door needs. An
+/// unreadable read claims neither: `unknown` holds under `require_checks`
+/// exactly as before, and no GitHub hold is asserted from output that never
+/// named one.
 fn parse_checks_read(stdout: &[u8]) -> ChecksRead {
     let unknown = ChecksRead {
         verdict: "unknown".to_string(),

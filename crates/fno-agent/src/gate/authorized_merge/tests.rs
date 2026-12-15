@@ -2629,9 +2629,15 @@ fn status_read_request_carries_the_gh_read_bound() {
     let payload = status_read_payload(Path::new("/nonexistent"), 7);
     let still = crate::agents_config::merge_gh_read_flag();
     assert_eq!(still, 11, "the gh-read flag raced a parallel test");
+    // Whole-object equality: a missing deadline_s fails the diff directly,
+    // and the clippy ratchet bars new Value indexing.
     assert_eq!(
-        payload["deadline_s"],
-        json!(11),
+        payload,
+        json!({
+            "cwd": "/nonexistent",
+            "pr": 7,
+            "deadline_s": 11,
+        }),
         "the status read must carry the flow's gh-read bound, not run unbounded"
     );
 }
