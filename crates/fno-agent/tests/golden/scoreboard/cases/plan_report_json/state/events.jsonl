@@ -28,3 +28,4 @@
 {"ts": "2026-01-01T00:00:00Z", "type": "run_recorded", "source": "target", "data": {"run": {"session_id": "s-delegated", "type": "target", "completed": "2026-06-09T10:00:00", "termination_reason": "delegated", "cost_usd": 0.25}}}
 {"ts": "2026-12-10T11:05:00Z", "type": "loop_check", "data": {"session_id": "s-b1", "done_probes": {"fno doctor test crates/fno-agent": "pass"}}}
 {"ts": "2026-12-10T11:06:00Z", "v": 1, "type": "help_route", "source": "target", "data": {"class": "stale-plan", "route": "question", "to": "lead", "ladder": 0, "turn": 1}, "node": "x-4"}
+{"ts": "2026-12-10T11:45:00Z", "type": "loop_check", "data": {"session_id": "s-e4", "done_probes": {"fno backlog get x-4": "pass"}}}

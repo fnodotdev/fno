@@ -328,7 +328,7 @@
         "untouched": 0,
         "probes": {
           "declared": 1,
-          "passed": 0
+          "passed": 1
         },
         "ac_coverage": {
           "unmeasured": "no summary"

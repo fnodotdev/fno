@@ -4,9 +4,9 @@
 //! field that cannot be read says `{"unmeasured": "<reason>"}` rather than a
 //! zero. The four aggregates answer the epic's questions with their
 //! denominators; the timing fold buckets the blueprint-to-execute gap and
-//! counts a node whose blueprint closed with no later execute start under
-//! `never_executed`, the same bucket AC7 gives a node with no execute row at
-//! all.
+//! counts under `never_executed` every node a gap number cannot come from:
+//! no execute row at all or no later execute start (AC7), and a blueprint
+//! row with no end stamp, whose gap reads `no blueprint end`.
 
 use super::plan_join::{
     declared_list, parse_ac_ids, parse_ownership_files, probe_evidence, read_plan_doc,
@@ -178,8 +178,7 @@ fn count_lines(section: &str, prefix: &str) -> i64 {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Nearest `vision_path` walking up the parent chain, self first; `none`
@@ -396,10 +395,18 @@ fn plan_row(
         })
     } else {
         let declared = declared_list(doc.as_deref(), "done_probes");
-        let evidence = probe_evidence(
-            loop_events,
-            latest.get("session_id").and_then(Value::as_str),
-        );
+        // loop_check stamps the manifest's target session id, and a spawned
+        // blueprint ships through a later session than its own row, so the
+        // evidence folds over every session of the node; last fire wins.
+        let mut folded = Map::new();
+        for s in sessions {
+            if let Value::Object(found) =
+                probe_evidence(loop_events, s.get("session_id").and_then(Value::as_str))
+            {
+                folded.extend(found);
+            }
+        }
+        let evidence = Value::Object(folded);
         let passed = declared
             .iter()
             .filter(|c| evidence.get(c.as_str()) == Some(&json!("pass")))
@@ -440,11 +447,7 @@ fn plan_row(
             .any(|s| parse_ts(s.get("started_at")).is_some_and(|t| t < end))),
         (None, false) => unmeasured("no blueprint end"),
     };
-    let pr_truthy = match node.get("pr_number") {
-        Some(Value::Number(n)) => n.as_i64().map(|i| i != 0).unwrap_or(true),
-        Some(Value::String(s)) => !s.is_empty(),
-        _ => false,
-    };
+    let pr_truthy = truthy_pr(node).is_some();
     let additional = node
         .get("additional_prs")
         .and_then(Value::as_array)
