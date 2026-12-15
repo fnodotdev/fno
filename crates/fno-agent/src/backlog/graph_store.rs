@@ -3033,8 +3033,8 @@ fn prepare_mutate(
     // late join, not the child's older created_at.
     let now_iso = now_isoformat();
     stamp_parent_edges(&raw, &mut entries, &now_iso);
-    crate::wave::stamp_waves_declared(&raw, &mut entries);
     recompute_statuses_with_plan_rungs(&mut entries, plan_rungs.as_ref());
+    crate::wave::stamp_waves_declared(&raw, &mut entries);
 
     // touched_at stamp: a curation-field change vs the pre-image. The
     // pre-image is defaulted, so the compare reads the defaulted view too:

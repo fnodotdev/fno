@@ -480,7 +480,12 @@ fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
     let adv = root.adv;
     let mut out = div().flex().flex_col().child(ui::section("Planning", &p));
     if let Some(e) = root.board.plans_error() {
-        out = out.children(error_line(e, root));
+        let line = if root.board.plans().is_empty() {
+            format!("plans not read: {e}")
+        } else {
+            format!("plans not read: {e}; showing the last read")
+        };
+        out = out.children(error_line(&line, root));
     }
     if !root.board.read_yet() {
         return out.child(ui::quiet("reading…", &p));

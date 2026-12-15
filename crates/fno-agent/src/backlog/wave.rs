@@ -1228,15 +1228,18 @@ pub fn run(args: &[String]) -> i32 {
 const WAVES_BACKFILL_PER_WRITE: usize = 50;
 
 /// Stamp `waves_declared`, the bound plan's declared wave count, for the HQ
-/// planning column. A bind or rebind parses at once; a live row still
-/// missing the field backfills a bounded few per write; a done or superseded
-/// row is never backfilled. A plan that declares no waves stamps 0, so it is
-/// not parsed again; a row with no plan drops the field.
+/// planning column. A bind, a rebind or a status move parses at once: a
+/// blueprint often writes the strategy after the bind, and its move to ready
+/// re-reads it. A live row still missing the field backfills a bounded few
+/// per write; a done or superseded row is never backfilled. A plan that
+/// declares no waves stamps 0, so it is not parsed again; a row with no plan
+/// drops the field.
 pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [serde_json::Value]) {
     use serde_json::Value as Json;
-    let bound_before: BTreeMap<&str, &str> = raw
+    let text = |e: &Json, key: &str| e.get(key).and_then(Json::as_str).map(str::to_string);
+    let before: BTreeMap<String, (Option<String>, Option<String>)> = raw
         .iter()
-        .filter_map(|e| Some((e.get("id")?.as_str()?, e.get("plan_path")?.as_str()?)))
+        .filter_map(|e| Some((text(e, "id")?, (text(e, "plan_path"), text(e, "status")))))
         .collect();
     let mut backfill = WAVES_BACKFILL_PER_WRITE;
     for entry in entries.iter_mut() {
@@ -1250,14 +1253,15 @@ pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [ser
             }
             continue;
         };
-        let id = entry.get("id").and_then(Json::as_str).unwrap_or_default();
-        let rebound = bound_before.get(id) != Some(&plan);
+        let now = (Some(plan.to_string()), text(&*entry, "status"));
+        let id = text(&*entry, "id").unwrap_or_default();
+        let moved = before.get(&id) != Some(&now);
         let missing = entry.get("waves_declared").is_none();
         let live = !crate::graph_store::is_terminal_entry(entry);
-        if !rebound && !(missing && live && backfill > 0) {
+        if !moved && !(missing && live && backfill > 0) {
             continue;
         }
-        if !rebound {
+        if !moved {
             backfill -= 1;
         }
         let count = crate::backlog_ready::resolve_plan_probe(entry)

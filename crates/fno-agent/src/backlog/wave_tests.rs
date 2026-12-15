@@ -313,16 +313,19 @@ fn waves_declared_stamps_on_bind_backfills_live_rows_and_drops_on_unbind() {
         json!({"id": "x-3", "status": "in_progress", "plan_path": three}),
         json!({"id": "x-4", "status": "done", "plan_path": three}),
         json!({"id": "x-5", "status": "ready", "plan_path": three, "waves_declared": 3}),
+        json!({"id": "x-6", "status": "design", "plan_path": three, "waves_declared": 0}),
     ];
     let mut entries = raw.clone();
     entries[0]["plan_path"] = json!(three);
     entries[1]["plan_path"] = json!(flat);
     entries[4].as_object_mut().unwrap().remove("plan_path");
+    entries[5]["status"] = json!("ready");
     stamp_waves_declared(&raw, &mut entries);
     let stamped: Vec<&serde_json::Value> = entries.iter().map(|e| &e["waves_declared"]).collect();
     // A fresh bind and a rebind parse at once; a flat plan stamps 0 so it is
     // never parsed again; a live row missing the field backfills; a done row
-    // waits; an unbound row drops the field.
+    // waits; an unbound row drops the field; a status move re-reads a plan
+    // whose strategy was written after the bind.
     assert_eq!(
         stamped,
         [
@@ -330,7 +333,8 @@ fn waves_declared_stamps_on_bind_backfills_live_rows_and_drops_on_unbind() {
             &json!(0),
             &json!(3),
             &serde_json::Value::Null,
-            &serde_json::Value::Null
+            &serde_json::Value::Null,
+            &json!(3)
         ]
     );
     assert!(entries[4].get("waves_declared").is_none());
