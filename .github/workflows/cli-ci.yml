@@ -954,10 +954,10 @@ jobs:
           bash scripts/ci/check-provider-vocabulary-parity.sh
 
       - name: Product boundary gate
-        # The boundary inventory's claims against the real manifests: the
-        # dev-only compile edge, one availability classifier, one PATH walk,
-        # and the recorded duplicate-decision debt. Doc + gate + module move
-        # together; the paths filter above carries all three.
+        # The boundary inventory's claims against the real manifests: one
+        # twin-pinned real compile edge, one availability classifier, one
+        # PATH walk, and the recorded duplicate-decision debt. Doc + gate +
+        # module move together; the paths filter above carries all three.
         run: bash scripts/ci/check-product-boundaries.sh
 
       - name: Static source guards (fno-agent)
