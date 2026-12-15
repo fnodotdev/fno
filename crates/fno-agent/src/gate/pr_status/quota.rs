@@ -131,7 +131,7 @@ pub(crate) fn proxy_dirs() -> Result<Vec<PathBuf>, ProxyIdentityError> {
 /// the logical spawn targets (budget, spend and probe logic read them), but
 /// no file carries them: a reinstall that dropped the helper binaries once
 /// broke gh in every session, the stop hook and every review read.
-fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static str]> {
+pub(crate) fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static str]> {
     match program.to_str()? {
         "fno-gh-proxy" => Some(&["gh"][..]),
         "fno-gh-loopcheck" => Some(&["gh-adapter", "discretionary"][..]),

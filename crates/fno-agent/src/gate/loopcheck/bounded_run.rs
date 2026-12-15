@@ -568,25 +568,115 @@ pub(crate) fn bounded_read_env(
     if let Some(line) = crate::gh_budget::admit_spawn_app(bin, args, cwd) {
         return Err(GhReadError::budget_refused_with_detail(read_name, line));
     }
-    let out = bounded_read_env_unadmitted(bin, args, cwd, read_name, timeout, env)?;
-    // With the transport stood down for a consulting child, the child is
-    // where a budget refusal surfaces. The transport's own refusal exits 75;
-    // a child that refused on a caller's behalf can surface at its own exit
-    // code instead (the conditional-door path exits 1 with the same ledger
-    // line). Only footnote machinery prints `gh budget:`, so the marker on
-    // a nonzero exit is the contract, and the outcome word and waited_on()
-    // read unchanged. The drain keeps stderr as bytes; the marker check and
-    // the error row both read it as UTF-8 with lossy replacement.
+    if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
+        return answer.and_then(|out| finish_bounded_read(read_name, out));
+    }
+    bounded_read_env_unadmitted(bin, args, cwd, read_name, timeout, env)
+        .and_then(|out| finish_bounded_read(read_name, out))
+}
+
+/// The post-run budget refusal scan both transports share. With the
+/// transport stood down for a consulting child, the child is where a budget
+/// refusal surfaces. The transport's own refusal exits 75; a child that
+/// refused on a caller's behalf can surface at its own exit code instead
+/// (the conditional-door path exits 1 with the same ledger line). Only
+/// footnote machinery prints `gh budget:`, so the marker on a nonzero exit
+/// is the contract, and the outcome word and waited_on() read unchanged.
+/// The drain keeps stderr as bytes; the marker check and the error row both
+/// read it as UTF-8 with lossy replacement. The `gh budget:` prefix also
+/// carries admit notices ("ledger unavailable, admitting", "refusal not
+/// recorded"), which are not refusals. Every refusal line says "held
+/// locally", or "refusing while" in the reader-killed form; those two
+/// phrases are the marker.
+fn finish_bounded_read(read_name: &str, out: BoundedOutput) -> Result<BoundedOutput, GhReadError> {
     let tail = String::from_utf8_lossy(&out.stderr_tail).into_owned();
-    // The `gh budget:` prefix also carries admit notices ("ledger
-    // unavailable, admitting", "refusal not recorded"), which are not
-    // refusals. Every refusal line says "held locally", or "refusing while"
-    // in the reader-killed form; those two phrases are the marker.
     let refused_line = tail.contains("held locally") || tail.contains("refusing while");
     if matches!(out.status.code(), Some(code) if code != 0) && refused_line {
         return Err(GhReadError::budget_refused_with_detail(read_name, tail));
     }
     Ok(out)
+}
+
+/// One bare internal-adapter read served in this process instead of a
+/// spawned child. The helper door (`quota::helper_subcommand`) maps a bare
+/// helper name to an `fno-agent` subcommand, so the transport's child was
+/// the same binary that is already running: a full process launch for
+/// routing logic that lives in this crate. On a host whose per-launch toll
+/// is seconds, one `pr_info_rest` read paid that launch plus the inner gh
+/// launch and crossed its 30s bound at 17-25s wall while spending 0.1s of
+/// CPU. This arm runs `adapter::execute` here under the caller's bound and
+/// maps the `RunResult` onto `BoundedOutput`, so every consumer's
+/// status/parse/error vocabulary is the child shape. Auth and the ledger
+/// are per-Command at the gh exec (`gh_run::run`, `RealGhProbe::bounded_gh`),
+/// not inherited from an intermediate process, so the posture is the child
+/// path's.
+///
+/// The mapping comes from `helper_subcommand` itself, so the bare names stay
+/// the single spawn-target vocabulary, and the exact-string match is the
+/// staged-fake contract: a path form is spawned as given
+/// (`quota::helper_command`), so a test's staged fake helper still wins.
+/// `fno-gh-proxy` keeps the spawned shape too: its door writes the streams
+/// itself, and the child's pipes are what capture them.
+///
+/// The bound cannot kill a thread, so a timed-out read finishes in the
+/// background under its own per-leg bounds (every inner gh exec is a
+/// bounded, killed spawn); the timeout row names the read and the elapsed
+/// time and carries an empty tail where the child path carried the pre-kill
+/// tail.
+fn in_process_helper_read(
+    bin: &OsStr,
+    args: &[&str],
+    cwd: &Path,
+    read_name: &str,
+    timeout: std::time::Duration,
+) -> Option<Result<BoundedOutput, GhReadError>> {
+    let purpose = match crate::pr_status::quota::helper_subcommand(bin)? {
+        ["gh-adapter", purpose] => *purpose,
+        _ => return None,
+    };
+    // The spawn path refuses at the same line (run_bounded_attempt), so the
+    // in-process arm refuses identically.
+    if timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND {
+        return Some(Err(GhReadError::budget_refused(read_name)));
+    }
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    let cwd = cwd.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::time::Instant::now();
+    let handle = std::thread::Builder::new()
+        .name("stopgate-inproc-read".to_string())
+        .spawn(move || {
+            let _ = tx.send(crate::pr_status::adapter::execute(
+                purpose,
+                &args,
+                Some(&cwd),
+                None,
+            ));
+        })
+        .ok()?;
+    match rx.recv_timeout(timeout) {
+        Ok(result) => {
+            let _ = handle.join();
+            let status = std::os::unix::process::ExitStatusExt::from_raw(result.returncode << 8);
+            Some(Ok(BoundedOutput {
+                status,
+                stdout: result.stdout.into_bytes(),
+                stderr_tail: result.stderr.into_bytes(),
+            }))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(Err(GhReadError::timed_out(
+            read_name,
+            started.elapsed(),
+            String::new(),
+        ))),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = handle.join();
+            Some(Err(GhReadError::unrunnable(
+                read_name,
+                "the in-process adapter thread died before answering",
+            )))
+        }
+    }
 }
 
 /// `bounded_read` without the budget admission, for a caller that already
