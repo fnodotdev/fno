@@ -481,16 +481,16 @@ fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
         return Some(EntryStamp::Day(day));
     }
     // The time token runs to the stamp's colon: `HH:MM[:SS]` with an
-    // optional trailing Z. A non-time run (`- 2026-12-13 and then: ...`)
-    // is no dated entry; the x mask reads at day granularity.
-    let token: String = after
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != ':')
-        .collect();
+    // optional trailing Z. The time itself carries inner colons, so the
+    // token stops at whitespace and the stamp colon is stripped after. A
+    // non-time run (`- 2026-12-13 and then: ...`) is no dated entry; a
+    // masked digit anywhere in the time reads at day granularity.
+    let token = after.trim_end();
+    let token = token.strip_suffix(':').unwrap_or(token);
     let token = token
         .strip_suffix('Z')
         .or_else(|| token.strip_suffix('z'))
-        .unwrap_or(&token);
+        .unwrap_or(token);
     let parts: Vec<&str> = token.split(':').collect();
     let stamped = (2..=3).contains(&parts.len())
         && parts.iter().all(|p| {
@@ -503,7 +503,7 @@ fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
     }
     if parts
         .iter()
-        .any(|p| p.bytes().all(|b| b == b'x' || b == b'X'))
+        .any(|p| p.bytes().any(|b| b == b'x' || b == b'X'))
     {
         return Some(EntryStamp::Day(day));
     }
