@@ -866,13 +866,14 @@ fn run_client_spawn(
     // A DEFAULT never opens a view: a bare spawn is a paneless thread,
     // inside a mux or out. Only an explicit placement flag opens
     // anything, and it opens through spawn_portal::place_after_birth.
+    let mut thread_params: Option<Value> = None;
     if substrate == "pane" {
         // 4a-G2: the `pane` substrate (the default) is mux-hosted, and
         // the pane spine answers every harness arm itself - the Python
         // bounce this branch kept for unseated shapes is deleted.
         let promotion = lease.promotion.as_ref();
         let caller_session = fno_agent::spawn_promote::gate_input(promotion).caller_session;
-        return Some(fno_agent::spawn_guard::run_guarded_pane(
+        let code = fno_agent::spawn_guard::run_guarded_pane(
             params,
             agent_name,
             caller_session.as_deref(),
@@ -880,8 +881,20 @@ fn run_client_spawn(
                 let code = fno_agent::pane_spawn::run_pane_spawn(home, params, agent_name, args);
                 fno_agent::spawn_promote::settle(promotion, code, agent_name)
             },
-        ));
+        );
+        // An automated pane the mux refused at the tab cap leaves no pane
+        // behind: the same worker spawns as a thread below.
+        if code != fno_agent::pane_spawn::EXIT_PANE_TAB_FULL {
+            return Some(code);
+        }
+        let mut thread = params.clone();
+        if let Some(map) = thread.as_object_mut() {
+            map.insert("substrate".into(), Value::String("thread".into()));
+            map.remove("bounded_placement");
+        }
+        thread_params = Some(thread);
     }
+    let params: &Value = thread_params.as_ref().unwrap_or(params);
     // An --account spawn is decided inside maybe_run_spawn: the seam's
     // stamp names the account it applied; a spawn no arm takes falls
     // through to the daemon RPC.
