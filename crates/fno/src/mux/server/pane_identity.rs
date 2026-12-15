@@ -205,7 +205,7 @@ impl Core {
         self.panes
             .get(&pane)
             .and_then(|entry| entry.name.as_deref())
-            .is_some_and(|name| name.contains('@'))
+            .is_some_and(crate::proto::is_remote_address)
     }
 
     /// The live-argv half: the pane's current child, read at gate time.
