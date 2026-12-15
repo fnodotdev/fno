@@ -161,7 +161,7 @@ fno agent team-orphans|fno agent hq chart vacancies|the agents fold
 fno agent term-ledger|fno agent hq chart rundown|the agents fold
 # The setup dead-code deletion: the old wizard stub and the gh-proxy command.
 config setup wizard|fno do wizard|the setup dead-code deletion
-config setup github-cli|nothing: fno never replaces gh; call the wrapper by name, fno-agent gh|the setup dead-code deletion
+config setup github-cli|nothing: fno never replaces gh; plain gh is the real GitHub CLI|the setup dead-code deletion
 # The two one-shot migrations: the loader converts settings.yaml and first run writes config.toml.
 config setup migrate-config|nothing: the config loader converts a legacy settings.yaml on first read|the setup migrate retirement
 config setup migrate-paths|fno do wizard|the setup migrate retirement
