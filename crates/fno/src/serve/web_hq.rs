@@ -520,8 +520,11 @@ fn active_plans(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg)
             "holder": holder,
             "waves": row.waves_declared,
         });
-        if let Some((key, link)) = plan_link_json(row.plan_path.as_deref(), obsidian) {
-            out[key] = json!(link);
+        if let (Some((key, link)), Some(obj)) = (
+            plan_link_json(row.plan_path.as_deref(), obsidian),
+            out.as_object_mut(),
+        ) {
+            obj.insert(key.into(), json!(link));
         }
         out
     })

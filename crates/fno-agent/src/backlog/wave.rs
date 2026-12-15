@@ -1235,28 +1235,31 @@ const WAVES_BACKFILL_PER_WRITE: usize = 50;
 /// declares no waves stamps 0, so it is not parsed again; a row with no plan
 /// drops the field.
 pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [serde_json::Value]) {
+    use crate::backlog::row_facts::str_field;
     use serde_json::Value as Json;
-    let text = |e: &Json, key: &str| e.get(key).and_then(Json::as_str).map(str::to_string);
+    let text = |e: &Json, k: &str| str_field(e, k).map(str::to_string);
     let before: BTreeMap<String, (Option<String>, Option<String>)> = raw
         .iter()
-        .filter_map(|e| Some((text(e, "id")?, (text(e, "plan_path"), text(e, "status")))))
+        .filter_map(|e| {
+            Some((
+                text(e, key::ID)?,
+                (text(e, key::PLAN_PATH), text(e, key::STATUS)),
+            ))
+        })
         .collect();
     let mut backfill = WAVES_BACKFILL_PER_WRITE;
     for entry in entries.iter_mut() {
-        let plan = entry
-            .get("plan_path")
-            .and_then(Json::as_str)
-            .filter(|p| !p.is_empty());
+        let plan = text(&*entry, key::PLAN_PATH).filter(|p| !p.is_empty());
         let Some(plan) = plan else {
             if let Some(obj) = entry.as_object_mut() {
-                obj.remove("waves_declared");
+                obj.remove(key::WAVES_DECLARED);
             }
             continue;
         };
-        let now = (Some(plan.to_string()), text(&*entry, "status"));
-        let id = text(&*entry, "id").unwrap_or_default();
+        let now = (Some(plan), text(&*entry, key::STATUS));
+        let id = text(&*entry, key::ID).unwrap_or_default();
         let moved = before.get(&id) != Some(&now);
-        let missing = entry.get("waves_declared").is_none();
+        let missing = entry.get(key::WAVES_DECLARED).is_none();
         let live = !crate::graph_store::is_terminal_entry(entry);
         if !moved && !(missing && live && backfill > 0) {
             continue;
@@ -1268,7 +1271,7 @@ pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [ser
             .and_then(|p| declared_wave_count(&p))
             .unwrap_or(0);
         if let Some(obj) = entry.as_object_mut() {
-            obj.insert("waves_declared".into(), Json::from(count));
+            obj.insert(key::WAVES_DECLARED.into(), Json::from(count));
         }
     }
 }
