@@ -97,15 +97,18 @@ fn stderr_tail(stderr: &str) -> Option<String> {
     if lines.is_empty() {
         return None;
     }
-    let tail = lines[lines.len().saturating_sub(STDERR_TAIL_LINES)..].join("\n");
+    let skip = lines.len().saturating_sub(STDERR_TAIL_LINES);
+    let tail = lines.into_iter().skip(skip).collect::<Vec<_>>().join("\n");
     if tail.len() <= STDERR_TAIL_BYTES {
         return Some(tail);
     }
-    let mut cut = tail.len() - STDERR_TAIL_BYTES;
-    while !tail.is_char_boundary(cut) {
-        cut += 1;
-    }
-    Some(format!("...{}", &tail[cut..]))
+    let floor = tail.len() - STDERR_TAIL_BYTES;
+    let kept: String = tail
+        .char_indices()
+        .skip_while(|(at, _)| *at < floor)
+        .map(|(_, c)| c)
+        .collect();
+    Some(format!("...{kept}"))
 }
 
 /// The node a `spawn-handover:<name>` claim holds for this worker, live or
