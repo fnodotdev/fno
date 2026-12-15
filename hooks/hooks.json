@@ -80,6 +80,11 @@
             "type": "command",
             "command": "PYTHONDONTWRITEBYTECODE=1 FNO_HOOK_CONTEXT=1 \"${CLAUDE_PLUGIN_ROOT}/hooks/session-state.sh\" claude PermissionRequest",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "PYTHONDONTWRITEBYTECODE=1 FNO_HOOK_CONTEXT=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/permission-relay.sh\"",
+            "timeout": 600
           }
         ]
       }

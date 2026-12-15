@@ -150,6 +150,15 @@ fn overlay_for(ctx: &PaneContext, route: Option<Target>) -> Vec<(String, String)
         .collect()
 }
 
+/// The `--permission-mode` tokens a routed server's declared mode adds:
+/// none while the spawn's own passthrough names a posture, the same rule
+/// the thread and headless lanes follow.
+pub(crate) fn declared_mode_tokens(passthrough: &[String], declared: Option<&str>) -> Vec<String> {
+    crate::claude_ask::route_default_permission_mode(passthrough, declared)
+        .and_then(|mode| crate::codex_posture::permission_pane_tokens("claude", mode).ok())
+        .unwrap_or_default()
+}
+
 /// The claude argv before the monitor, route and happy legs: the declared
 /// `interactive_create` head (`claude --session-id <uuid>`), `--name`, the
 /// `--add-dir` grant, the passthrough tail, then the seed fence. Token order
@@ -159,6 +168,7 @@ pub(crate) fn claude_core_argv(
     ctx: &PaneContext,
     seed: &str,
     uuid: Option<&str>,
+    declared_mode: Option<&str>,
 ) -> Result<Vec<String>, PaneRefusal> {
     let contract =
         crate::harness_capabilities::HarnessContract::packaged().expect("embedded contract");
@@ -176,6 +186,7 @@ pub(crate) fn claude_core_argv(
     ));
     argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
     argv.extend(merge_authority_tokens(&ctx.passthrough));
+    argv.extend(declared_mode_tokens(&ctx.passthrough, declared_mode));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
@@ -403,7 +414,10 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
         )
     };
     let route = resolve_route(ctx)?;
-    let mut argv = claude_core_argv(ctx, &seed, uuid.as_deref())?;
+    let declared_mode = route
+        .as_ref()
+        .and_then(|r| crate::spawn_route::declared_permission_mode(&ctx.cwd, &r.provider));
+    let mut argv = claude_core_argv(ctx, &seed, uuid.as_deref(), declared_mode.as_deref())?;
     // The billing guard reads the COMPOSED argv, so a passthrough token faces
     // the identical check an fno-emitted one would (mux_spawn.py:3541-3544).
     if argv.iter().any(|tok| tok == "-p" || tok == "--print") {

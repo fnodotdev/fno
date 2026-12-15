@@ -79,6 +79,13 @@ pub struct AppState {
     /// from before the panel opens it with the default cards.
     #[serde(default)]
     pub right: crate::right_pane::Saved,
+    /// Pane widths the user dragged; None reads as the built-in default.
+    #[serde(default)]
+    pub left_w: Option<f32>,
+    #[serde(default)]
+    pub board_next_w: Option<f32>,
+    #[serde(default)]
+    pub board_feed_w: Option<f32>,
 }
 
 /// The ways a save can fail. Best-effort callers drop the error.
@@ -160,6 +167,9 @@ mod tests {
                 open: false,
                 ..crate::right_pane::Saved::default()
             },
+            left_w: Some(480.0),
+            board_next_w: Some(360.0),
+            board_feed_w: Some(500.0),
         }
     }
 
@@ -204,6 +214,9 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let state = load(&path).expect("a pre-folds file loads");
         assert_eq!(state.folds, HashSet::new());
+        assert_eq!(state.left_w, None);
+        assert_eq!(state.board_next_w, None);
+        assert_eq!(state.board_feed_w, None);
         // Nor does it carry the session panel: it opens with the default cards.
         assert_eq!(state.right, crate::right_pane::Saved::default());
         assert!(state.right.open);

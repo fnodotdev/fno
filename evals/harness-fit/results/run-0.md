@@ -97,6 +97,65 @@ Each row compares two arms on the tasks both graded. The difference is the first
 - 18:29Z on 2026-10-02: unused task images were removed to free disk. Later arms pulled them again during environment setup, before the agent timer (Amendment 11).
 - The appendix lists every timeout in the record with the highest 1-minute load during it (Amendment 5).
 
+## Footnote arm, 2026-12-14 (thinking off, not board-comparable)
+
+This arm ran after the other four, on the same iMac, through the same Harbor job settings. It fires no rule. The other arms ran glm-5.3-flash at effort high with thinking on. This arm ran with thinking off, so it is not comparable with them.
+
+Thinking is off because of a footnote defect. z.ai ignores `budget_tokens`. With thinking on, the model spent the whole output cap on one thinking block, at both 8,192 and 32,000 tokens. Headless footnote then ends the run at the cut reply, with no tool call. The smoke trials before this run showed it three times. The adapter now sends `FOOTNOTE_THINKING=off` by default. `FOOTNOTE_THINKING_ARM` sets another value.
+
+- Binary: fno-sh/footnote at `aba6b8cfb8ce20dd9d898b8eae3fb5adb129519d`, built for `x86_64-unknown-linux-musl`. The run's `agent_info.version` reads `a307cc92`, because the manifest pin moved after the run. The binary was `aba6b8c`.
+- Adapter changes in `run/footnote_agent.py`: the launch spec names the session's own directory, the host CA bundle goes into the container as `SSL_CERT_FILE`, and the zai output cap is 32,000 tokens.
+- Run: 2026-12-14, 3 h 43 min, 4 trials at once. Compute time was 14.0 hours.
+
+| Arm | Trials | Graded | Passed | Rate | 95% interval | Excluded (1302) | Other errors among graded | Compute hours | Median trial minutes |
+|---|---|---|---|---|---|---|---|---|---|
+| footnote (thinking off) | 89 | 89 | 47 | 52.8% | 42.5% to 62.8% | 0 | AgentTimeoutError 15 | 14.0 | 4.1 |
+
+The median agent time was 2.6 minutes. No agent log carries z.ai's rate-limit message.
+
+| Arm | Input | Cache read | Output | Dollars | Dollars per pass | Unmeasured trials |
+|---|---|---|---|---|---|---|
+| footnote (thinking off) | 31,966,298 | 27,192,896 | 699,219 | 1.88 | 0.040 | 15 |
+
+The 15 unmeasured trials are the 15 timeouts. A timed-out trial records no usage, so the dollars are a floor. Per trial, the floor is 0.021 USD.
+
+### Paired with the Run 0 arms
+
+Same method as [Paired by task](#paired-by-task): footnote's pass rate minus the other arm's, in points, over the tasks both graded. The other arms ran with thinking on.
+
+| Arm vs arm | Tasks both graded | First only passed | Second only passed | Difference | 95% interval |
+|---|---|---|---|---|---|
+| footnote vs opencode | 88 | 7 | 16 | -10.2 | -20.5 to 0.0 |
+| footnote vs claude-code | 89 | 8 | 12 | -4.5 | -14.6 to +5.6 |
+| footnote vs terminus-2 | 89 | 10 | 11 | -1.1 | -11.2 to +9.0 |
+| footnote vs pi | 89 | 13 | 11 | +2.2 | -9.0 to +12.4 |
+
+Every interval holds zero. The opencode interval touches it.
+
+### The 15 timeouts
+
+Each task keeps its own agent timeout (Amendment 1). The last column counts the Run 0 arms that passed the same task, out of four.
+
+| Task | Agent timeout (s) | Run 0 arms that passed |
+|---|---|---|
+| caffe-cifar-10 | 1200 | 0 |
+| extract-moves-from-video | 1800 | 0 |
+| feal-linear-cryptanalysis | 1800 | 1 |
+| gcode-to-text | 900 | 1 |
+| gpt2-codegolf | 900 | 0 |
+| make-doom-for-mips | 900 | 0 |
+| make-mips-interpreter | 1800 | 0 |
+| model-extraction-relu-logits | 900 | 1 |
+| path-tracing | 1800 | 2 |
+| path-tracing-reverse | 1800 | 0 |
+| qemu-alpine-ssh | 900 | 0 |
+| rstan-to-pystan | 1800 | 4 |
+| train-fasttext | 3600 | 0 |
+| tune-mjcf | 900 | 0 |
+| write-compressor | 900 | 0 |
+
+Timeouts are 15 of 89 tasks, 17%. Five of them were passed by at least one Run 0 arm. All four Run 0 arms passed rstan-to-pystan.
+
 ## Second results, after Amendment 12 (substring test)
 
 These tables were published at commit 2a139fc2b8. They read any `1302` as a rate limit. `HARNESS_FIT_LEGACY_1302=1 run/report_run0.py retried` reproduces them.

@@ -111,6 +111,14 @@ struct HeaderFacts {
     machine: Option<String>,
 }
 
+/// This machine's name in the fleet fold, once the board has read it.
+pub(super) fn local_machine(root: &Root) -> Option<String> {
+    root.board
+        .fleet()
+        .and_then(|f| f.machines.iter().find(|m| m.local))
+        .map(|m| m.display_name.clone().unwrap_or_else(|| m.host.clone()))
+}
+
 fn header_facts(root: &Root) -> HeaderFacts {
     let l = &root.launch.state;
     let project = base_name(l.project());
@@ -122,11 +130,7 @@ fn header_facts(root: &Root) -> HeaderFacts {
         .min_by_key(|a| a.last_activity_age_s.unwrap_or(u64::MAX))
         .and_then(|a| branch_of(a, &project))
         .map(str::to_string);
-    let machine = root
-        .board
-        .fleet()
-        .and_then(|f| f.machines.iter().find(|m| m.local))
-        .map(|m| m.display_name.clone().unwrap_or_else(|| m.host.clone()));
+    let machine = local_machine(root);
     HeaderFacts {
         path: launch::short_project(l.project()),
         project,

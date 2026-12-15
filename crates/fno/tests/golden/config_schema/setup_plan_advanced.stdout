@@ -1096,7 +1096,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Days to retain inactive lock files before state cleanup removes them (default 7)."
+      "doc": "Days to retain stale lock files and aged eval projects dirs before state cleanup removes them (default 7). The window covers the machine and agent locks, the announce and rules-seen cursor locks, and the eval claude-config projects dirs."
     },
     {
       "path": "agents.state_reap.expired_claims_retain_days",
@@ -1282,6 +1282,15 @@
       "question": "",
       "default_source": "default",
       "doc": "Absolute override for the doctor footprint sustained-CPU threshold, in cores. Unset, the threshold derives from measured CPU capacity (a fraction per core) instead of an absolute constant that asked a 12-core machine's fleet to idle at 8%."
+    },
+    {
+      "path": "agents.footprint_vault_root",
+      "type": "str (optional)",
+      "default": null,
+      "tier": "advanced",
+      "question": "",
+      "default_source": "default",
+      "doc": "Root the doctor footprint disk-write meter walks for churn. Unset, the meter reports the churn section as skipped unless --vault names a root on the command."
     },
     {
       "path": "process_admission.max_processes",

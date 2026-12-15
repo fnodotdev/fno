@@ -539,11 +539,19 @@ fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
 /// Every trial worktree is a fresh cwd, so claude keeps one projects dir
 /// per trial and they pile up in its session list; the history row is the
 /// record. Best-effort: the cleanup never masks the run's verdict.
-fn forget_trial_transcript(workdir: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(trial_transcript_dir(workdir));
+fn forget_trial_transcript(workdir: &std::path::Path, is_claude: bool) {
+    std::fs::remove_dir_all(trial_transcript_dir(workdir, is_claude)).ok();
 }
 
-fn trial_transcript_dir(workdir: &std::path::Path) -> std::path::PathBuf {
+/// The projects dir a trial's transcript lands in: the sandbox root for a
+/// claude attempt (the worker's `CLAUDE_CONFIG_DIR` pin sends its state
+/// writes there), the ambient root for every other harness.
+fn trial_transcript_dir(workdir: &std::path::Path, is_claude: bool) -> std::path::PathBuf {
+    if is_claude {
+        if let Some(root) = crate::spawn_seam::evals_claude_projects_dir() {
+            return root.join(crate::claude_ask::claude_cwd_slug(workdir));
+        }
+    }
     crate::claude_drive::claude_projects_dir().join(crate::claude_ask::claude_cwd_slug(workdir))
 }
 
@@ -572,20 +580,20 @@ fn prune_kept_transcripts(projects: &std::path::Path, base_slug: &str, max_age_d
 }
 
 /// Prune leftover eval worktrees whose owning run is gone. Best-effort; a
-/// sweep failure never blocks a fresh run.
+/// sweep failure never blocks a fresh run. Kept transcripts age out of both
+/// roots: the ambient one every harness writes, and the sandbox one the
+/// claude pin writes.
 pub fn sweep_orphans(repo_root: &std::path::Path) -> usize {
-    prune_kept_transcripts(
-        &crate::claude_drive::claude_projects_dir(),
-        &crate::claude_ask::claude_cwd_slug(&evals_worktree_base()),
-        KEPT_TRANSCRIPT_DAYS,
-    );
+    let base_slug = crate::claude_ask::claude_cwd_slug(&evals_worktree_base());
+    for projects in crate::claude_drive::claude_projects_dirs() {
+        prune_kept_transcripts(&projects, &base_slug, KEPT_TRANSCRIPT_DAYS);
+    }
     let swept = sealed_base(&std::env::temp_dir(), &home_dir())
         .map(|base| {
-            prune_kept_transcripts(
-                &crate::claude_drive::claude_projects_dir(),
-                &crate::claude_ask::claude_cwd_slug(&base),
-                KEPT_TRANSCRIPT_DAYS,
-            );
+            let sealed_slug = crate::claude_ask::claude_cwd_slug(&base);
+            for projects in crate::claude_drive::claude_projects_dirs() {
+                prune_kept_transcripts(&projects, &sealed_slug, KEPT_TRANSCRIPT_DAYS);
+            }
             sweep_sealed_trees(&base)
         })
         .unwrap_or(0);
@@ -1326,6 +1334,10 @@ pub fn run_task(
     let mut results: Vec<RunResult> = Vec::new();
     let run_id = uuid_v4();
     let spawn_harness = seat_harness(lane, worker_provider);
+    // The same claude test the spawn pin applies: a claude seat's transcript
+    // cleanup must aim at the sandbox root the pin creates, every other
+    // harness's at the ambient root.
+    let is_claude = spawn_harness.is_some_and(|h| Harness::parse(h) == Harness::Claude);
     // One probe per run: every attempt row of this run carries the same
     // harness version, so a pinned-version read never guesses.
     let harness_version =
@@ -1494,7 +1506,7 @@ pub fn run_task(
             if task.prompt.is_some()
                 && !persisted
                 && !spawned
-                && !trial_transcript_dir(dir).exists()
+                && !trial_transcript_dir(dir, is_claude).exists()
                 && untouched_tree(dir, &grade_base)
             {
                 spare = Some((dir.clone(), grade_base.clone()));
@@ -1502,9 +1514,9 @@ pub fn run_task(
                 drop_trial_tree(repo_root, dir, golden, persisted);
             }
             if outcome.as_ref().is_some_and(|o| o.passed) {
-                forget_trial_transcript(dir);
+                forget_trial_transcript(dir, is_claude);
             } else {
-                kept_transcript = Some(trial_transcript_dir(dir));
+                kept_transcript = Some(trial_transcript_dir(dir, is_claude));
             }
         }
         let duration = started.elapsed().as_secs_f64().round_ties_even();

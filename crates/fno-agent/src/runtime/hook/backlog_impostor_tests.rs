@@ -38,9 +38,9 @@ fn prefixed_and_prose_backlog_allows() {
 
 #[test]
 fn backlog_path_in_a_for_list_allows() {
-    allowed("for p in cli/src/fno/backlog crates/fno-agents/src/backlog; do ls $p; done");
+    allowed("for p in cli/src/fno/backlog crates/fno-agent/src/backlog; do ls $p; done");
     allowed(
-        "for p in \\\n  cli/src/fno/backlog \\\n  crates/fno-agents/src/backlog; do ls $p; done",
+        "for p in \\\n  cli/src/fno/backlog \\\n  crates/fno-agent/src/backlog; do ls $p; done",
     );
     allowed("for p in a \\\n  backlog; do ls $p; done");
     denied("for p in a; do backlog init; done");

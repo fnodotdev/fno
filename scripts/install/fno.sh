@@ -39,9 +39,11 @@
 #                        print a manual PATH hint instead
 #   FNO_NO_WIRE          set to any non-empty value to skip the plugin wiring step
 #                        (every agent CLI on PATH gets the fno plugin otherwise;
-#                        `fno do wizard` still chooses by hand) and the
-#                        end-of-install wizard; the non-interactive setup is
-#                        skipped with it
+#                        `fno do wizard` still chooses by hand); the
+#                        non-interactive setup is skipped with it. A person on
+#                        a terminal of a machine fno has not set up gets no
+#                        wiring here: their first `fno` opens the wizard,
+#                        which wires every found CLI
 #
 # The channel is read from the TREE this script sits in: the nightly tag stamps
 # a dev version into .claude-plugin/plugin.json, so an install run from inside a
@@ -159,12 +161,6 @@ release_url() {
 	fi
 }
 
-# The same release asset under its pre-rename spelling: releases before the
-# binary rename shipped fno-agents-<platform>.tar.gz.
-legacy_url() {
-	printf '%s\n' "$1" | sed 's|/fno-agent-|/fno-agents-|'
-}
-
 # api_digest <platform>: the sha256 GitHub recorded for this tag's asset. A
 # release published before the .sha256 files shipped beside the archives still
 # verifies against it. Prints nothing when the read fails or the digest is null.
@@ -176,11 +172,6 @@ api_digest() {
 	fi
 	fetch_to "$_api" "$_stage/release.json" || return 0
 	_digest=$(awk -v n="\"name\": \"fno-agent-$1.tar.gz\"" '
-		index($0, n) { hit = 1; next }
-		hit && /"browser_download_url":/ { exit }
-		hit && /"digest": "sha256:[0-9a-f]+"/ { sub(/.*"sha256:/, ""); sub(/".*/, ""); if (length($0) == 64) print; exit }
-	' "$_stage/release.json")
-	[ -n "$_digest" ] || _digest=$(awk -v n="\"name\": \"fno-agents-$1.tar.gz\"" '
 		index($0, n) { hit = 1; next }
 		hit && /"browser_download_url":/ { exit }
 		hit && /"digest": "sha256:[0-9a-f]+"/ { sub(/.*"sha256:/, ""); sub(/".*/, ""); if (length($0) == 64) print; exit }
@@ -205,19 +196,9 @@ install_tarball() {
 		*://*)
 			say "fetching the release binaries: $_src"
 			_url="$_src"
-			if ! fetch_to "$_url" "$_tar"; then
-				case "$_url" in
-					*fno-agent-*) _url=$(legacy_url "$_url"); say "retrying the pre-rename asset name: $_url" ;;
-				esac
-				fetch_to "$_url" "$_tar" || { rm -rf "$_stage"; die "the release tarball fetch failed (offline, or the release does not exist yet): $_url"; }
-			fi
+			fetch_to "$_url" "$_tar" || { rm -rf "$_stage"; die "the release tarball fetch failed (offline, or the release does not exist yet): $_url"; }
 			_name=${_url##*/}; _name=${_name%.tar.gz}
-			if ! fetch_to "$_url.sha256" "$_tar.sha256"; then
-				rm -f "$_tar.sha256"
-				case "$_url" in
-					*fno-agent-*) _url=$(legacy_url "$_url"); fetch_to "$_url.sha256" "$_tar.sha256" || rm -f "$_tar.sha256" ;;
-				esac
-			fi
+			fetch_to "$_url.sha256" "$_tar.sha256" || rm -f "$_tar.sha256"
 			if [ ! -f "$_tar.sha256" ]; then
 				_digest=$(api_digest "$2")
 				[ -n "$_digest" ] || { rm -rf "$_stage"; die "the .sha256 fetch failed and the release records no digest: $_url.sha256"; }
@@ -262,25 +243,11 @@ install_tarball() {
 # over the old one, then the channel marker reads binary.
 place_binaries() {
 	mkdir -p "$FNO_BIN" "$FNO_LINK_DIR" || return 1
-	if [ -x "$1/fno-agent" ]; then
-		_set="fno fno-agent fno-agent-daemon fno-agent-worker"
-	else
-		_set="fno fno-agents fno-agents-daemon fno-agents-worker"
-	fi
-	for _b in $_set; do
+	for _b in fno fno-agent fno-agent-daemon fno-agent-worker; do
 		[ -x "$1/$_b" ] || { say "the tarball carries no $_b."; return 1; }
 		cp "$1/$_b" "$FNO_BIN/.$_b.new" && chmod 755 "$FNO_BIN/.$_b.new" && mv -f "$FNO_BIN/.$_b.new" "$FNO_BIN/$_b" || return 1
 		ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_b.new" && mv -f "$FNO_LINK_DIR/.$_b.new" "$FNO_LINK_DIR/$_b" || return 1
 	done
-	# The old fno-agents names answer for one release after the rename.
-	case $_set in
-		*fno-agent-*)
-			for _b in fno-agent fno-agent-daemon fno-agent-worker; do
-				_old="fno-agents${_b#fno-agent}"
-				ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_old.new" && mv -f "$FNO_LINK_DIR/.$_old.new" "$FNO_LINK_DIR/$_old" || return 1
-			done
-			;;
-	esac
 	printf 'binary\n' >"$FNO_STATE/install/channel"
 }
 
@@ -289,8 +256,7 @@ verify_install() {
 	_out=$("$FNO_BIN/fno" version --json 2>&1) || die "INCOMPLETE install: '$FNO_BIN/fno version --json' failed: $(printf '%s' "$_out" | head -n 1)"
 	FNO_VERIFIED_VERSION=$(printf '%s' "$_out" | sed -n -E 's/.*"package"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
 	"$FNO_BIN/fno-agent" --version >/dev/null 2>&1 ||
-		"$FNO_BIN/fno-agents" --version >/dev/null 2>&1 ||
-		die "INCOMPLETE install: neither '$FNO_BIN/fno-agent --version' nor '$FNO_BIN/fno-agents --version' answered."
+		die "INCOMPLETE install: '$FNO_BIN/fno-agent --version' did not answer."
 }
 
 # The post-install shim sweep: repair any fno* shim in the link dir that is
@@ -307,35 +273,45 @@ shim_sweep() {
 # names every outcome. Best-effort: the CLI is already installed.
 wire_harnesses() {
 	[ -n "${FNO_NO_WIRE:-}" ] && return 0
+	# A person on a fresh machine wires from the wizard's first screen on
+	# their first `fno`, so the install itself stays quick.
+	wizard_pending && return 0
 	say "wiring the fno plugin into detected agent CLIs (set FNO_NO_WIRE to skip this)..."
 	if ! "$FNO_BIN/fno" config setup auto-wire >&2; then
 		say "plugin wiring did not finish; run 'fno do wizard' to wire by hand."
 	fi
 }
 
-# The one run-once setup (config + wiring), best effort. A person on a
-# terminal gets the wizard in place of the silent setup: the wizard's stdin
-# is /dev/tty, because under `curl | sh` the script's own stdin is the pipe,
-# and a wizard that already finished on this machine (its marker) is never
-# offered twice. FNO_YES, FNO_NO_WIRE and a machine with no controlling
-# terminal (agents, CI) keep the non-interactive setup. Either way the
-# install stays successful: a wizard that fails or is cancelled prints the
-# one command that finishes setup later.
+# A machine fno already set up: the same test the bare-`fno` first-run gate
+# applies (wizard_term.rs first_run_needed): a wizard or setup marker in
+# either sidecar home (the folded db/sidecar or the legacy sidecar), or a
+# global config.toml that sets any key.
+fno_configured() {
+	for _dir in "$FNO_STATE/db/sidecar" "$FNO_STATE/sidecar"; do
+		for _f in wizard-done setup-done setup-profile.toml; do
+			[ -f "$_dir/$_f" ] && return 0
+		done
+	done
+	[ -f "$FNO_STATE/config.toml" ] \
+		&& grep -qv -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$FNO_STATE/config.toml"
+}
+
+# A person on a terminal of a machine fno has not set up: their first bare
+# `fno` opens the wizard, whose first screen wires every agent CLI it finds.
+# FNO_YES and a machine with no controlling terminal (agents, CI) never get
+# that first launch, so they keep the non-interactive setup.
+wizard_pending() {
+	[ -z "${FNO_YES:-}" ] && ! fno_configured && ( : </dev/tty ) 2>/dev/null
+}
+
+# The one run-once setup (config + wiring), best effort. The install stays
+# quick for a person: setup waits for their first `fno`.
 run_setup_once() {
 	[ -n "${FNO_NO_WIRE:-}" ] && return 0
 	_yes=""
 	[ -n "${FNO_YES:-}" ] && _yes="--yes"
-	if [ -z "$_yes" ] \
-		&& [ ! -f "$FNO_STATE/sidecar/wizard-done" ] \
-		&& ( : </dev/tty ) 2>/dev/null; then
-		say "opening the setup wizard; Ctrl-X skips it and keeps the install; Ctrl-C cancels it."
-		# Quoted words, not style: shellcheck reads a bare `do` argument as
-		# the loop keyword (SC1010), so the quoted spelling keeps the gate
-		# quiet and the argv identical.
-		if "$FNO_BIN/fno" "do" "wizard" </dev/tty; then
-			return 0
-		fi
-		say "the wizard did not finish. run fno to finish setup."
+	if wizard_pending; then
+		say "next: run fno. Its first screen wires every agent CLI it finds (Claude Code, Codex, OpenCode, ...) with one keypress."
 		return 0
 	fi
 	if _out=$("$FNO_BIN/fno" config setup run --once $_yes --json 2>&1); then

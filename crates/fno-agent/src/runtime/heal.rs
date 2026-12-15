@@ -325,7 +325,7 @@ const SIGNATURES: &[Signature] = &[
         plan: "edit-body: write ONE Fixes line naming every node the branch names",
         matches: |c| {
             c.check.contains("check-pr-node-closure")
-                && c.log.contains("the exact trailer claims none")
+                && c.log.contains("the exact closure line claims none")
         },
         resolve: |c| Remedy::EditBody {
             nodes: closure_nodes(c.log),
@@ -559,7 +559,7 @@ fn default_fmt_crates() -> Vec<String> {
 }
 
 /// The node ids `check-pr-node-closure` said the branch names. Its refusal
-/// reads `... names x-aaaa, and the exact trailer claims none of them.`
+/// reads `... names x-aaaa, and the exact closure line claims none of them.`
 ///
 /// Several candidates are joined with commas and NO space (`IFS=,` in the
 /// guard), so a `[^,]+` capture cannot cross them: on a two-node branch it
@@ -567,7 +567,8 @@ fn default_fmt_crates() -> Vec<String> {
 /// remedy was a silent no-op. The capture is lazy across commas instead, and
 /// the split takes both separators.
 fn closure_nodes(log: &str) -> Vec<String> {
-    let re = Regex::new(r"names (.+?), and the exact trailer claims none").expect("static regex");
+    let re =
+        Regex::new(r"names (.+?), and the exact closure line claims none").expect("static regex");
     match re.captures(log) {
         Some(caps) => caps[1]
             .split([',', ' '])

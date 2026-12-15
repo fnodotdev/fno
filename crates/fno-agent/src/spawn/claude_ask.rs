@@ -2739,6 +2739,32 @@ fn answer_thread_prompt(
             2,
         ));
     }
+    // The holder's own once-answer goes to a waiting PermissionRequest hook
+    // first, so no key reaches the pane; with no hook to take it, the key
+    // path below answers as before.
+    let relayed = caller.human_proof
+        && matches!(answer, "allow_once" | "deny")
+        && entry.harness_session_id.as_deref().is_some_and(|sid| {
+            crate::runtime::hook::permission_relay::hand_answer(home, sid, answer)
+        });
+    if relayed {
+        emit_event(
+            &home.events_jsonl(),
+            "agent_prompt_answered",
+            &[
+                ("name", name.into()),
+                ("answer", answer.into()),
+                ("short_id", short.as_str().into()),
+                ("caller", caller.stamp().into()),
+                ("via", "permission-relay".into()),
+            ],
+        );
+        return Some(AskOutcome {
+            stdout: format!("answered: {answer} through the permission-relay hook on claude thread {short}; no key was typed\n"),
+            stderr: String::new(),
+            exit_code: 0,
+        });
+    }
     Some(answer_shown_prompt(
         home,
         name,

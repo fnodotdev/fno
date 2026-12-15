@@ -7,6 +7,7 @@ pub mod authorized_merge;
 pub mod autonomy_policy;
 pub mod autonomy_status;
 pub mod bank_pr;
+pub mod body_holds;
 pub(crate) mod build_marks;
 pub(crate) mod cancel_sentinel;
 pub mod canonical_check;
