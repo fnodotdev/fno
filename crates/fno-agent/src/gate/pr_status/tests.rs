@@ -293,6 +293,75 @@ fn composer_replays_the_goldens() {
     }
 }
 
+/// The ci-required aggregate is GitHub's own AND of the required set, so a
+/// settled-success aggregate anchors green while a sibling row still reads
+/// pending. The REST-shaped rows carry the workflow key and the GraphQL-shaped
+/// rows do not (premise P5): the anchor keys on the name arm either way.
+/// Absent, pending, or failed aggregates keep today's verdict, and a failing
+/// sibling still reads red.
+#[test]
+fn the_ci_required_aggregate_anchors_green_over_pending_siblings() {
+    let rest_aggregate = json!({
+        "name": "ci-required",
+        "workflow": ".github/workflows/ci-required.yml",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-09T23:41:53Z",
+    });
+    let graphql_aggregate = json!({
+        "name": "ci",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-09T23:41:53Z",
+        "detailsUrl": "https://github.com/fnodotdev/fno/actions/runs/1",
+    });
+    let pending_sibling = json!({
+        "name": "docs",
+        "workflow": ".github/workflows/docs.yml",
+        "status": "IN_PROGRESS",
+        "startedAt": "2026-12-09T23:40:00Z",
+    });
+    let graphql_sibling = json!({
+        "name": "docs",
+        "status": "QUEUED",
+        "startedAt": "2026-12-09T23:40:00Z",
+    });
+    for (rollup, expected) in [
+        (
+            vec![rest_aggregate.clone(), pending_sibling.clone()],
+            ("green", 0, true),
+        ),
+        (vec![pending_sibling.clone()], ("pending", 2, false)),
+        (
+            vec![
+                rest_aggregate.clone(),
+                json!({"name": "docs", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-09T23:39:00Z"}),
+            ],
+            ("red", 1, false),
+        ),
+        (
+            vec![
+                json!({"name": "ci-required", "status": "IN_PROGRESS", "startedAt": "2026-12-09T23:41:00Z"}),
+                pending_sibling.clone(),
+            ],
+            ("pending", 2, false),
+        ),
+        (vec![graphql_aggregate, graphql_sibling], ("green", 0, true)),
+    ] {
+        let (verdict, code, counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            (expected.0, expected.1),
+            "aggregate anchor verdict"
+        );
+        assert_eq!(
+            counts["aggregate_anchored"].as_bool(),
+            Some(expected.2),
+            "aggregate anchor flag"
+        );
+    }
+}
+
 /// A cancelled run whose jobs started after the passing run's jobs must not
 /// flip the read: the passing row keeps the slot (check_supersession keeps a
 /// settled row over a newer taken-away), the verdict is green, and the

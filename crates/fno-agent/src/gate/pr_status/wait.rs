@@ -728,9 +728,6 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
-/// The aggregate's job name, which is also its check-run name.
-const AGGREGATE_JOB: &str = "ci-required";
-
 /// Whether every failed row is the ci-required aggregate itself. The row
 /// matches by its workflow file or by its job name. The aggregate fails
 /// seconds after a hold label lands, and the runs listing can lag the
@@ -744,7 +741,7 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .collect();
     !failed.is_empty()
         && failed.iter().all(|row| {
-            row.name.as_deref() == Some(AGGREGATE_JOB)
+            row.name.as_deref() == Some(super::AGGREGATE_JOB)
                 || row
                     .workflow
                     .as_deref()
