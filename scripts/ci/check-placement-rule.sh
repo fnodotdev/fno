@@ -514,7 +514,6 @@ crates/fno-agent/src/runtime/resume_reroute_tests.rs
 crates/fno-agent/src/runtime/mail_cli/reply_tests.rs
 crates/fno-agent/src/runtime/scratch_tests.rs
 crates/fno-agent/src/runtime/orphans_tests.rs
-crates/fno-agent/src/runtime/hook/worktree_relocation_allow_tests.rs
 crates/fno-agent/src/runtime/signed_out_tail_tests.rs
 crates/fno-agent/src/runtime/session_start_bytes_tests.rs
 crates/fno-agent/src/spawn/occupancy_classify_tests.rs
