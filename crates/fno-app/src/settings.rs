@@ -973,7 +973,12 @@ fn rows_body(root: &Root, cx: &mut Context<Root>) -> Div {
             children.extend(add_field_elements(state, &p));
             continue;
         }
-        let line = row_line(row, i == state.selected, &p, cx);
+        let head_says_why = state
+            .rows
+            .get(*si)
+            .and_then(|(_, rows)| section_reason(rows))
+            .is_some();
+        let line = row_line(row, i == state.selected, head_says_why, &p, cx);
         children.push(match head {
             Some(h) => div()
                 .flex_none()
@@ -1013,8 +1018,15 @@ fn section_reason(rows: &[Row]) -> Option<&str> {
 }
 
 /// One row: label left, value right, the mode glyph leading, a locked
-/// row's reason dimmed under it while the row is selected.
-fn row_line(row: &Row, selected: bool, p: &Palette, cx: &mut Context<Root>) -> Div {
+/// row's reason dimmed under it while the row is selected, unless its
+/// section head already states that reason.
+fn row_line(
+    row: &Row,
+    selected: bool,
+    head_says_why: bool,
+    p: &Palette,
+    cx: &mut Context<Root>,
+) -> Div {
     let _ = cx;
     let locked = matches!(row.mode, Mode::Locked { .. });
     let (glyph, value) = match &row.mode {
@@ -1035,7 +1047,7 @@ fn row_line(row: &Row, selected: bool, p: &Palette, cx: &mut Context<Root>) -> D
         .child(div().flex_1())
         .child(ui::role(div(), Role::Meta, p).child(value));
     match &row.mode {
-        Mode::Locked { reason } if selected => div()
+        Mode::Locked { reason } if selected && !head_says_why => div()
             .flex_none()
             .min_w_0()
             .child(line)
