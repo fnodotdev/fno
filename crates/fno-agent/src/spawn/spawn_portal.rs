@@ -61,7 +61,6 @@ struct Placement {
     cwd: Option<String>,
     here: Option<bool>,
     spawned_by_session: Option<String>,
-    hand_off_placement: Option<bool>,
 }
 
 impl Placement {
