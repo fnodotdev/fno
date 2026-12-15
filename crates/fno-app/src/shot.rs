@@ -261,7 +261,44 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
         THEME_DARK
     };
     let pin = format!("[mux]\ntheme = \"{name}\"\n");
-    std::fs::write(dir.join(".fno/config.toml"), pin)
+    std::fs::write(dir.join(".fno/config.toml"), pin)?;
+    seed_repo(dir);
+    Ok(())
+}
+
+/// The demo pane runs in the pin dir, and the session panel's header names
+/// the demo branch, so the dir is a repo on that branch with uncommitted
+/// edits for the Changes card to count. The host's git config and hooks
+/// stay out, so every shot paints the same counts. A failure leaves the
+/// card reading "not a git repository" and the shot goes on.
+fn seed_repo(dir: &std::path::Path) {
+    let git = |args: &[&str]| {
+        fno::process_admission::std_output(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
+                .args(["-c", "user.email=demo@example.invalid"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+        )
+        .is_ok_and(|o| o.status.success())
+    };
+    let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).is_ok();
+    let seeded = git(&["init", "-q", "-b", "feat/session-panel"])
+        && write("panel.rs", "fn panel() {}\n")
+        && write("README.md", "# demo\n")
+        && git(&["add", "panel.rs", "README.md"])
+        && git(&["commit", "-q", "-m", "demo"])
+        && write(
+            "panel.rs",
+            "fn panel() {\n    cards();\n}\n\nfn cards() {}\n",
+        )
+        && write("README.md", "# demo\n\nThe session panel.\n");
+    if !seeded {
+        eprintln!("fno-app --shot: the demo repo seed failed; Changes reads no repo");
+    }
 }
 
 /// Write the pin in a temp dir the process then chdirs into. A pin beats
