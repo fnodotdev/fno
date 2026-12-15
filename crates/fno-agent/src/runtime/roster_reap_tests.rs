@@ -116,6 +116,7 @@ fn provenance_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert!(summary.retired.is_empty(), "{summary:?}");
     assert!(
@@ -142,6 +143,7 @@ fn provenance_rows() {
         &|_| HashMap::new(),
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert_eq!(summary.kept_owned, 1);
     assert!(summary.retired.is_empty());
@@ -172,6 +174,7 @@ fn provenance_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert_eq!(summary.kept_owned, 0, "{summary:?}");
     assert_eq!(summary.retired.len(), 1, "{summary:?}");
@@ -206,6 +209,7 @@ fn provenance_rows() {
         &|_| HashMap::new(),
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert_eq!(summary.kept_owned, 1, "{summary:?}");
     assert!(summary.retired.is_empty(), "{summary:?}");
@@ -253,6 +257,7 @@ fn provenance_rows() {
         &|_| HashMap::new(),
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert!(summary.retired.is_empty());
     assert!(
@@ -275,6 +280,7 @@ fn provenance_rows() {
         &|_| HashMap::new(),
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert!(summary.retired.is_empty());
     assert!(summary.kept[0].reason.contains("open work"), "{summary:?}");
@@ -324,6 +330,7 @@ fn terminal_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert_eq!(summary.retired.len(), 1, "{summary:?}");
     assert!(
@@ -367,6 +374,7 @@ fn terminal_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert!(summary.retired.is_empty(), "{summary:?}");
     let kept = &summary.kept[0];
@@ -400,6 +408,7 @@ fn terminal_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert!(summary.retired.is_empty(), "{summary:?}");
     let kept = summary
@@ -436,6 +445,7 @@ fn terminal_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert_eq!(summary.retired.len(), 1, "{summary:?}");
     assert!(
@@ -466,6 +476,7 @@ fn terminal_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert_eq!(summary.retired.len(), 1, "{summary:?}");
     assert!(
@@ -498,6 +509,7 @@ fn terminal_rows() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
     );
     assert!(summary.retired.is_empty(), "{summary:?}");
     assert!(
@@ -604,6 +616,7 @@ fn a_session_a_lead_manifest_names_is_kept_and_held() {
         },
         crate::daemon::now_epoch_secs(),
         &|_| panic!("a lead holder must never reach the removal cascade"),
+        &|_| None,
     );
     match saved {
         Some(v) => std::env::set_var("FNO_SPACES_DIR", v),
@@ -613,4 +626,285 @@ fn a_session_a_lead_manifest_names_is_kept_and_held() {
     assert_eq!(summary.holds.len(), 1, "{summary:?}");
     assert_eq!(summary.holds[0].reason, "live_lead_role");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// --- Stopped copies. A stopped row owned only by NAME no longer keeps
+// by that name alone: the sweep's own gates judge it, and two fno-launch
+// marks can retire it past its own stopped report - a saved `--settings`
+// path under the agents home's route-settings dir (only fno's launcher
+// writes those), or a name shared with a LIVE fno row. An original that
+// is itself stopped keeps: a mass stop is indistinguishable from a
+// paused original by name alone. ---
+
+/// A stopped twin of `row`'s default shape.
+fn stopped(short_id: &str, session_id: Option<&str>, name: Option<&str>) -> ClaudeAgentRow {
+    let mut r = row(short_id, session_id, name);
+    r.state = Some("stopped".into());
+    r
+}
+
+/// The age seam as a hand map: every candidate reads `age` seconds old,
+/// so a test names the clock it means instead of staging transcript
+/// files no gate of this arm reads.
+fn hand_ages(entries: &[&RegistryEntry], age: i64) -> HashMap<String, Option<i64>> {
+    entries
+        .iter()
+        .map(|e| (crate::gc::row_handle(e), Some(age)))
+        .collect()
+}
+
+// AC1-HP: a stopped copy whose saved launch replays a `--settings` file
+// under the agents home's route-settings dir retires. The transcript is
+// FRESH on purpose: the stopped report is the early-fire witness, the
+// same one a done row rides, so a marked copy does not wait out the
+// grace an unmarked row owes.
+#[test]
+fn stopped_copy_with_route_settings_mark_retires() {
+    let home_dir = tmpdir("stopped-home-a");
+    let home = crate::paths::AgentsHome::at(&home_dir);
+    std::fs::create_dir_all(home_dir.join("route-settings")).unwrap();
+    let saved = home_dir.join("route-settings").join("abc123.json");
+    std::fs::write(&saved, "{}\n").unwrap();
+    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("wand-op"));
+    let summary = run(
+        &home,
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![copy]),
+        &[],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|entries| hand_ages(entries, 5),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|r| {
+            if r.short_id == "ab12cd34" {
+                Some(saved.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        },
+    );
+    assert_eq!(summary.retired.len(), 1, "{summary:?}");
+    assert!(
+        summary.retired[0]
+            .reason
+            .contains("stopped copy: route-settings launch mark"),
+        "{summary:?}"
+    );
+    assert!(
+        summary.retired[0]
+            .reason
+            .contains("session terminal: harness state stopped"),
+        "{summary:?}"
+    );
+    std::fs::remove_dir_all(&home_dir).ok();
+}
+
+// AC4-EDGE: the saved settings path must sit INSIDE the agents home's
+// route-settings dir. A sibling dir (`route-settings-evil`) shares every
+// byte of the prefix except the path component, so the mark must read
+// components, not strings.
+#[test]
+fn stopped_copy_with_settings_outside_route_settings_keeps() {
+    let home_dir = tmpdir("stopped-home-a-off");
+    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("wand-op"));
+    let saved = crate::paths::AgentsHome::at(&home_dir)
+        .root()
+        .join("route-settings-evil")
+        .join("lane.json")
+        .to_string_lossy()
+        .into_owned();
+    let summary = run(
+        &crate::paths::AgentsHome::at(&home_dir),
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![copy]),
+        &[],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|_| HashMap::new(),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|r| {
+            if r.short_id == "ab12cd34" {
+                Some(saved.clone())
+            } else {
+                None
+            }
+        },
+    );
+    assert!(summary.retired.is_empty(), "{summary:?}");
+    assert!(
+        summary.kept[0].reason.contains("no provenance"),
+        "{summary:?}"
+    );
+    std::fs::remove_dir_all(&home_dir).ok();
+}
+
+// AC2-HP: a stopped copy whose NAME belongs to a fno row whose own
+// session is listed and non-terminal retires: it is a stopped twin of a
+// session still running. The live original itself still shields through
+// its session id (kept_owned stays 1), which also proves the copy left
+// the owned keep instead of being counted there.
+#[test]
+fn stopped_copy_named_after_live_fno_row_retires() {
+    let mut entry = RegistryEntry::default();
+    entry.name = "wand-op".into();
+    entry.origin = Some("spawn".into());
+    entry.harness_session_id = Some("sid-live-x7aae".into());
+    let mut live = row("ff09ee01", Some("sid-live-x7aae"), Some("wand-op"));
+    live.state = Some("working".into());
+    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("wand-op"));
+    let summary = run(
+        &no_home(),
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![live, copy]),
+        &[entry],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|entries| hand_ages(entries, 10_000),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
+    );
+    assert_eq!(summary.kept_owned, 1, "{summary:?}");
+    assert_eq!(summary.retired.len(), 1, "{summary:?}");
+    assert!(
+        summary.retired[0]
+            .reason
+            .contains("stopped copy: name matches live fno row wand-op"),
+        "{summary:?}"
+    );
+}
+
+// AC3-ERR: the same name mark with an original that is ITSELF stopped
+// keeps: a mass stop cannot be told from a paused original by name
+// alone, so the mark carries no live-original witness and the row takes
+// the plain no-provenance keep, class unmarked - never the name shield.
+#[test]
+fn stopped_copy_named_after_stopped_fno_row_keeps() {
+    let mut entry = RegistryEntry::default();
+    entry.name = "wand-op".into();
+    entry.origin = Some("spawn".into());
+    entry.harness_session_id = Some("sid-live-x7aae".into());
+    let mut original = row("ff09ee01", Some("sid-live-x7aae"), Some("wand-op"));
+    original.state = Some("stopped".into());
+    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("wand-op"));
+    let summary = run(
+        &no_home(),
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![original, copy]),
+        &[entry],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|_| HashMap::new(),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
+    );
+    assert_eq!(summary.kept_owned, 1, "{summary:?}");
+    assert!(summary.retired.is_empty(), "{summary:?}");
+    let kept = summary
+        .kept
+        .iter()
+        .find(|j| j.short_id == "sid-copy-x7aae")
+        .expect("the copy is judged");
+    assert_eq!(kept.class, "unmarked", "{summary:?}");
+    assert!(kept.reason.contains("no provenance"), "{summary:?}");
+    assert!(!kept.reason.contains("owned"), "{summary:?}");
+}
+
+// AC3-HP: a stopped row with neither mark keeps. The settings seam
+// returning None IS the missing or unreadable state.json, and the name
+// names no fno row: the keep names no provenance, unmarked.
+#[test]
+fn stopped_row_without_marks_keeps() {
+    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("hand-typed-name"));
+    let summary = run(
+        &no_home(),
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![copy]),
+        &[],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|_| HashMap::new(),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
+    );
+    assert!(summary.retired.is_empty(), "{summary:?}");
+    assert!(
+        summary.kept[0].reason.contains("no provenance"),
+        "{summary:?}"
+    );
+    assert_eq!(summary.kept[0].class, "unmarked", "{summary:?}");
+}
+
+// The name release is exactly name-only AND stopped. A done row owned
+// only by name still keeps as owned, and a stopped row owned by SHORT
+// ID still keeps as owned: the id evidence is the registry sweep's
+// business whatever the state says.
+#[test]
+fn name_only_release_stops_at_stopped() {
+    let mut named_entry = RegistryEntry::default();
+    named_entry.name = "wand-op".into();
+    named_entry.origin = Some("spawn".into());
+    let mut id_entry = RegistryEntry::default();
+    id_entry.name = "other-worker".into();
+    id_entry.short_id = "cc33dd44".into();
+    id_entry.origin = Some("spawn".into());
+    id_entry.harness_session_id = Some("sid-i2-x7aae".into());
+    let done_named = row("aa11bb22", Some("sid-w-x7aae"), Some("wand-op"));
+    let stopped_id_owned = stopped("cc33dd44", Some("sid-i-x7aae"), Some("other-worker"));
+    let summary = run(
+        &no_home(),
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![done_named, stopped_id_owned]),
+        &[named_entry, id_entry],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|_| HashMap::new(),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|_| None,
+    );
+    assert_eq!(summary.kept_owned, 2, "{summary:?}");
+    assert!(summary.retired.is_empty(), "{summary:?}");
+}
+
+// AC4-ERR: scope off judges nothing, so even a marked stopped copy is
+// kept unjudged and the reason names the scope.
+#[test]
+fn scope_off_keeps_a_stopped_copy_unjudged() {
+    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), None);
+    let summary = run(
+        &no_home(),
+        900,
+        RosterScope::Off,
+        true,
+        &roster(vec![copy]),
+        &[],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|_| HashMap::new(),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|_| Some("/route-settings/abc.json".to_string()),
+    );
+    assert!(summary.retired.is_empty(), "{summary:?}");
+    assert!(
+        summary.kept[0].reason.contains("roster scope off"),
+        "{summary:?}"
+    );
 }
