@@ -1235,7 +1235,7 @@ const WAVES_BACKFILL_PER_WRITE: usize = 50;
 /// declares no waves stamps 0, so it is not parsed again; a row with no plan
 /// drops the field.
 pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [serde_json::Value]) {
-    use crate::backlog::row_facts::str_field;
+    use crate::backlog::row_facts::{key, str_field};
     use serde_json::Value as Json;
     let text = |e: &Json, k: &str| str_field(e, k).map(str::to_string);
     let before: BTreeMap<String, (Option<String>, Option<String>)> = raw
