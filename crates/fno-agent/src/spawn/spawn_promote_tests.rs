@@ -664,7 +664,7 @@ fn a_hand_off_refuses_stale_entry() {
         .unwrap()
         .and_utc()
         .timestamp_millis();
-    let err = hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).unwrap_err();
+    let err = hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).unwrap();
     assert!(err.contains("canon-role-alpha.md"), "{err}");
     assert!(err.contains("Session"), "{err}");
     assert!(err.contains("2026-12-13"), "{err}");
@@ -684,8 +684,8 @@ fn a_hand_off_allows_fresh_entry() {
         .timestamp_millis();
     let text = "## Session\n<!-- fno:session -->\n- 2026-12-14 09:30:00Z: decided the wave split and lifted D3863\n- 2026-12-14 12:4xZ: masked minutes read at day granularity\n- Installed fno-agent and pinned the release tags\n<!-- /fno:session -->\n";
     assert!(
-        hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).is_ok(),
-        "a same-day entry written this term must pass"
+        hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).is_none(),
+        "a same-day entry written now must pass"
     );
 }
 
@@ -694,7 +694,7 @@ fn a_hand_off_refuses_missing_doc() {
     // A missing or blank canon doc refuses on every blank-text arm.
     let doc = std::path::Path::new("/tmp/canon-role-gone.md");
     for text in [None, Some(""), Some("   \n")] {
-        let err = hand_off_gate_checked(doc, text, 0, 0).unwrap_err();
+        let err = hand_off_gate_checked(doc, text, 0, 0).unwrap();
         assert!(err.contains("canon-role-gone.md"), "{err}");
     }
 }
@@ -708,7 +708,7 @@ fn a_hand_off_refuses_placeholder_only_block() {
     let text = format!(
         "## Merge order and why\n<!-- fno:session -->\n{placeholder}\n<!-- /fno:session -->\n"
     );
-    let err = hand_off_gate_checked(doc, Some(&text), 0, 0).unwrap_err();
+    let err = hand_off_gate_checked(doc, Some(&text), 0, 0).unwrap();
     assert!(err.contains("canon-role-alpha.md"), "{err}");
     assert!(err.contains("Merge order"), "{err}");
 }

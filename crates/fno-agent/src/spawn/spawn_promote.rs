@@ -516,24 +516,24 @@ fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
 }
 
 /// The hand-off freshness gate's core, mirroring raw_role_pair_checked's
-/// testable-core shape: `Ok(())` when the canon doc carries a dated session
-/// entry written at or after the outgoing session's term start, `Err`
-/// naming the doc and the section to write when it does not. The tests
-/// drive this core; plan() drives the same one on the live doc through
+/// testable-core shape: `None` when the canon doc carries a dated session
+/// entry written at or after the outgoing session's term start, `Some`
+/// refusal naming the doc and the section to write when it does not. The
+/// tests drive this core; plan() drives the same one on the live doc through
 /// hand_off_freshness, which owns the term-start ladder.
 pub(crate) fn hand_off_gate_checked(
     doc: &std::path::Path,
     text: Option<&str>,
     term_start_ms: i64,
     now_ms: i64,
-) -> Result<(), String> {
+) -> Option<String> {
     let doc_name = doc.display().to_string();
     let form = "a dated entry (`- YYYY-MM-DD HH:MMZ: what this session decided`)";
     let today = chrono::DateTime::from_timestamp_millis(now_ms)
         .map(|dt| dt.date_naive().format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-        return Err(format!(
+        return Some(format!(
             "hand-off refuses: the canon handoff doc {doc_name} is missing or unreadable. \
              Write the doc with a `<!-- fno:session -->` fenced section under a `## ` heading \
              and {form} from this session first."
@@ -552,7 +552,7 @@ pub(crate) fn hand_off_gate_checked(
         .filter(|b| !crate::lead_checkin_orders::is_session_placeholder(b))
         .collect();
     if working.is_empty() && !blocks.is_empty() {
-        return Err(format!(
+        return Some(format!(
             "hand-off refuses: every `<!-- fno:session -->` section in {doc_name} is still \
              the writer's placeholder. Replace the placeholder in the `{heading}` section \
              with {form} from this session first."
@@ -564,7 +564,7 @@ pub(crate) fn hand_off_gate_checked(
         .filter_map(dated_entry_stamp)
         .collect();
     if stamps.iter().any(|s| s.passes(term_start_ms)) {
-        return Ok(());
+        return None;
     }
     let found = stamps
         .iter()
@@ -574,11 +574,11 @@ pub(crate) fn hand_off_gate_checked(
     let term = chrono::DateTime::from_timestamp_millis(term_start_ms)
         .map(|dt| dt.format("%Y-%m-%d %H:%MZ").to_string())
         .unwrap_or_else(|| term_start_ms.to_string());
-    return Err(format!(
+    Some(format!(
         "hand-off refuses: the newest dated entry in {doc_name} ({found}) predates this \
          session's term start ({term}). Append {form} (today is {today}) to the `{heading}` \
          section first."
-    ));
+    ))
 }
 
 /// The doc header's `refreshed <ISO ts>` line, when present: the term-start
@@ -612,14 +612,17 @@ fn hand_off_freshness(
     caller_session: Option<&str>,
     entries: &[crate::state::RegistryEntry],
     cwd: &std::path::Path,
-) -> Result<(), String> {
+) -> Option<String> {
     let handoffs_dir = crate::paths_cli::handoffs_dir(cwd);
-    let doc = crate::lead_checkin::team_handoff_doc(&handoffs_dir, scope).map_err(|e| {
-        format!(
-            "{e}; write the canon doc under {} first",
-            handoffs_dir.display()
-        )
-    })?;
+    let doc = match crate::lead_checkin::team_handoff_doc(&handoffs_dir, scope) {
+        Ok(doc) => doc,
+        Err(e) => {
+            return Some(format!(
+                "{e}; write the canon doc under {} first",
+                handoffs_dir.display()
+            ))
+        }
+    };
     let text = std::fs::read_to_string(&doc).ok();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let session = caller_session.map(str::to_string).or_else(|| {
@@ -715,7 +718,8 @@ pub fn plan(
         ))
     })?;
     if hand_off {
-        if let Err(msg) = hand_off_freshness(&scope, caller_session.as_deref(), &rows.entries, &cwd)
+        if let Some(msg) =
+            hand_off_freshness(&scope, caller_session.as_deref(), &rows.entries, &cwd)
         {
             return Err(refuse(&msg));
         }
