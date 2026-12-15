@@ -26,11 +26,14 @@
 //! id>` on every run, so a redirected or respawned worker - whose registry
 //! row names a stale node and whose manifest id the owned-identity
 //! collision refused to `null` - still resolves its own tree, including one
-//! the record round-trip cannot yet verify. An earlier source that names
-//! another tree does not stop the search, so a stale registry row whose old
-//! worktree still exists cannot shadow the claim. `fno do target start` also
-//! rebinds the row to the new node. A sibling, an outside dir, or a session
-//! no source names keeps its ask.
+//! the record round-trip cannot yet verify. A fresh spawn whose start has
+//! not swapped in the session claim still holds the dispatch's
+//! `spawn-handover:<worker>` window, which admits when `FNO_WORKER_NAME` or
+//! claude's job record for the session names that worker. An earlier source
+//! that names another tree does not stop the search, so a stale registry
+//! row whose old worktree still exists cannot shadow the claim. `fno do
+//! target start` also rebinds the row to the new node. A sibling, an outside
+//! dir, or a session no source names keeps its ask.
 //!
 //! Paths are canonicalized before the compare, so a symlink cannot point the
 //! session elsewhere.
@@ -166,8 +169,10 @@ fn resolve_own(
 /// ask.
 ///
 /// The dispatch's `spawn-handover:<worker>` claim also admits the worker
-/// the spawn named in `FNO_WORKER_NAME`, even past its TTL. Under launch
-/// delay `fno do target start` can outrun its bound before init swaps in the
+/// the spawn named, even past its TTL. Two proofs name it: `FNO_WORKER_NAME`
+/// in the hook's env, or claude's job record for the session, whose `--name`
+/// a thread spawn sets where the env var may not reach. Under launch delay
+/// `fno do target start` can outrun its bound before init swaps in the
 /// session claim, and the worker still enters the tree start built; the
 /// handover stays the newest word on the node until another holder takes
 /// it. A handover older than [`HANDOVER_ADMIT_MS`] admits nobody, so a reused
@@ -175,13 +180,15 @@ fn resolve_own(
 fn claims_leg(session: &str, cwd: &Path, raw: &str) -> Option<(PathBuf, &'static str)> {
     let worker = std::env::var("FNO_WORKER_NAME").ok();
     let now = chrono::Utc::now().timestamp_millis();
-    claims_leg_in(session, worker.as_deref(), now, cwd, raw, None)
+    let claude = crate::claude_ask::ClaudeHome::from_env();
+    claims_leg_in(session, worker.as_deref(), now, cwd, raw, None, &claude)
 }
 
 const HANDOVER_ADMIT_MS: i64 = 2 * 60 * 60 * 1000;
 
-/// [`claims_leg`] with the worker name, the clock and the claims root as
-/// parameters, so the tests seed a private store instead of the ambient one.
+/// [`claims_leg`] with the worker name, the clock, the claims root and the
+/// claude home as parameters, so the tests seed private stores instead of
+/// the ambient ones.
 fn claims_leg_in(
     session: &str,
     worker: Option<&str>,
@@ -189,6 +196,7 @@ fn claims_leg_in(
     cwd: &Path,
     raw: &str,
     root: Option<&Path>,
+    claude: &crate::claude_ask::ClaudeHome,
 ) -> Option<(PathBuf, &'static str)> {
     if session.is_empty() || raw.is_empty() {
         return None;
@@ -203,13 +211,17 @@ fn claims_leg_in(
     if held && record.holder == format!("target-session:{session}") {
         return Some((candidate, "own_claim"));
     }
-    let worker = worker.map(str::trim).filter(|w| !w.is_empty())?;
+    let fresh = now_ms.saturating_sub(record.acquired_at) < HANDOVER_ADMIT_MS;
+    if !(matches!(state, Live | Suspect | Stale) && fresh) {
+        return None;
+    }
+    let worker = worker.map(str::trim).filter(|w| !w.is_empty());
     let handed = record
         .holder
         .strip_prefix(crate::claim_commands::HANDOVER_HOLDER_PREFIX);
-    let fresh = now_ms.saturating_sub(record.acquired_at) < HANDOVER_ADMIT_MS;
-    (matches!(state, Live | Suspect | Stale) && handed == Some(worker) && fresh)
-        .then_some((candidate, "own_handover"))
+    let named = (handed.is_some() && handed == worker)
+        || crate::gate::target_start::handover_job_names_holder(claude, &record.holder, session);
+    named.then_some((candidate, "own_handover"))
 }
 
 /// The ask row names the session and the target, so the next parked worker is

@@ -845,13 +845,65 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    let (ok, _, err) =
-        crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, READ_TIMEOUT)
-            .unwrap_or_else(|error| (false, String::new(), error));
-    if ok {
-        Ok(())
-    } else {
-        Err(PushOutcome::PushFailed(err))
+    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, READ_TIMEOUT) {
+        Ok((true, _, _)) => Ok(()),
+        Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
+        // The read died (timeout, spawn failure, budget refusal) with no exit
+        // status, so the push may have landed. The remote tip decides.
+        Err(error) => landed_after_lost_push(ctx, target, &error),
+    }
+}
+
+/// Settle a push whose process gave no verdict by reading the remote tip.
+/// `Ok` when `origin/<target>` already holds the sha this push sent.
+fn landed_after_lost_push(
+    ctx: &PushCtx,
+    target: &str,
+    read_error: &str,
+) -> Result<(), PushOutcome> {
+    let sent = match &ctx.source {
+        Some(sha) => sha.clone(),
+        None => match run_labeled(
+            "pr-push",
+            &ctx.git_bin,
+            &["rev-parse", "HEAD"],
+            &ctx.cwd,
+            READ_TIMEOUT,
+        ) {
+            Ok((true, out, _)) => out.trim().to_string(),
+            _ => String::new(),
+        },
+    };
+    let refname = format!("refs/heads/{target}");
+    let tip = run_labeled(
+        "pr-push",
+        &ctx.git_bin,
+        &["ls-remote", "origin", refname.as_str()],
+        &ctx.cwd,
+        READ_TIMEOUT,
+    );
+    let short = |sha: &str| sha.chars().take(12).collect::<String>();
+    match tip {
+        Ok((true, out, _)) if !sent.is_empty() => {
+            let remote = out.split_whitespace().next().unwrap_or("");
+            if remote == sent {
+                Ok(())
+            } else if remote.is_empty() {
+                Err(PushOutcome::PushFailed(format!(
+                    "{read_error}; origin has no {refname}, so the push did not land"
+                )))
+            } else {
+                Err(PushOutcome::PushFailed(format!(
+                    "{read_error}; origin/{target} is at {} but this push sent {}, so it did not land",
+                    short(remote),
+                    short(&sent)
+                )))
+            }
+        }
+        _ => Err(PushOutcome::PushFailed(format!(
+            "{read_error}; whether the push landed is unknown (the remote tip was unreadable). \
+             Run `git ls-remote origin {refname}` before retrying"
+        ))),
     }
 }
 
