@@ -492,3 +492,32 @@ fn settle_prunes_rewires_and_holds_blocked_by_edges() {
         .unwrap()
         .contains("superseded by ab-done2"));
 }
+
+#[test]
+fn an_epic_with_unchanged_blocked_children_keeps_one_status_across_both_derivations() {
+    let status_of = |rows: &[Value], at: usize| {
+        rows.get(at)
+            .and_then(RowFacts::of)
+            .and_then(|f| f.status().as_str().map(str::to_string))
+    };
+    let mut rows = vec![
+        json!({"id": "epic", "type": "epic", "parent": null}),
+        json!({"id": "blocker", "parent": null, "status": "idea"}),
+        json!({"id": "kid", "parent": "epic", "status": "blocked",
+               "blocked_by": ["blocker"]}),
+        json!({"id": "done-kid", "parent": "epic",
+               "completed_at": "2026-01-01T00:00:00+00:00"}),
+    ];
+    recompute_statuses_with_plan_rungs(&mut rows, None);
+    let without_rungs = (status_of(&rows, 0), status_of(&rows, 2));
+    recompute_statuses_with_plan_rungs(&mut rows, Some(&BTreeMap::new()));
+    let with_rungs = (status_of(&rows, 0), status_of(&rows, 2));
+    recompute_statuses_with_plan_rungs(&mut rows, None);
+    let again = (status_of(&rows, 0), status_of(&rows, 2));
+    assert_eq!(without_rungs, with_rungs, "the two derivations disagree");
+    assert_eq!(
+        with_rungs, again,
+        "the status moved on a pass that changed nothing"
+    );
+    assert_eq!(without_rungs.1.as_deref(), Some("blocked"));
+}

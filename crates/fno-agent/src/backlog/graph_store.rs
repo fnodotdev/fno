@@ -1957,7 +1957,19 @@ pub fn recompute_statuses_with_plan_rungs(
             .any(|row| is_open_phase_facts(&row, "execute"));
         let node_id = facts.id().value().cloned().unwrap_or(Value::Null);
         let holder = facts.locked_by().value().cloned().unwrap_or(Value::Null);
-        let rung = if !locked && !open_do && !completed && !superseded && !deferred && !has_pr {
+        // A stored `blocked` that still names a blocker is a settled fact: the
+        // rung must not overwrite it, or the container rollup reads a
+        // different child set on each derivation form.
+        let holds_blocked = facts.status().as_str() == Some("blocked")
+            && facts.blocked_by().str_items().next().is_some();
+        let rung = if !locked
+            && !open_do
+            && !completed
+            && !superseded
+            && !deferred
+            && !has_pr
+            && !holds_blocked
+        {
             match plan_rungs {
                 Some(map) => Some(supplied_plan_rung(e, map)),
                 // No plan data supplied: the ladder write below is skipped and
