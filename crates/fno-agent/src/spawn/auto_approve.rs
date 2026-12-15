@@ -1,10 +1,11 @@
 //! Plain Claude Code permission rules for a worker's routine file work and
 //! fno's own commands.
 //!
-//! When `user.auto_approve_routine` is on in the global config, a spawn gets
-//! `permissions.allow` rules for its own worktree and its project's plan
-//! folder, and `permissions.ask` rules for the names that hold secrets or
-//! settings. fno's must-enable command rules ride every spawn regardless
+//! A worker's spawn always gets `permissions.allow` rules for its project's
+//! plan folder, because the worker writes its plan there. When
+//! `user.auto_approve_routine` is on in the global config, it also gets rules
+//! for its own worktree. Both come with `permissions.ask` rules for the
+//! names that hold secrets or settings. fno's must-enable command rules ride every spawn regardless
 //! (user ruling D3653), overridable per role under `[allow_rules]`. The
 //! rules ride the spawn's own settings file, never a file the worker can
 //! edit. Claude Code then applies its own order across every settings
@@ -65,16 +66,15 @@ pub(crate) fn rules_for(cwd: &Path, node: Option<&str>, role: Option<&str>) -> R
     rules
 }
 
-/// The file rules alone: none while the switch is off, or when `cwd` is not
-/// a worker's own worktree.
+/// The file rules alone: none when `cwd` is not a worker's own worktree. The
+/// plan folder rides every such worker, since the worker writes its plan
+/// there. The worktree rules wait on the switch.
 fn file_rules(cwd: &Path, node: Option<&str>) -> Rules {
-    if !switch_on(
+    let on = switch_on(
         crate::agents_config::config_lookup_global(&["user", "auto_approve_routine"]).as_ref(),
-    ) {
-        return Rules::default();
-    }
+    );
     rules_when(
-        true,
+        on,
         crate::hook::worktree_relocation_allow::verified_worktree(cwd, node),
         plan_root(cwd),
     )
@@ -181,13 +181,14 @@ fn override_on(default: Option<bool>, role: Option<bool>) -> bool {
     }
 }
 
-/// The gate itself: no rules while the switch is off, and none without a
-/// worktree that is really the worker's own.
+/// The gate itself: no rules without a worktree that is really the worker's
+/// own. The plan folder follows from that alone. The worktree itself needs
+/// the switch.
 fn rules_when(on: bool, own: Option<PathBuf>, plan: Option<PathBuf>) -> Rules {
-    let Some(own) = own.filter(|_| on) else {
+    let Some(own) = own else {
         return Rules::default();
     };
-    let mut roots = vec![own];
+    let mut roots: Vec<PathBuf> = on.then_some(own).into_iter().collect();
     roots.extend(plan);
     rules_from(&roots)
 }
