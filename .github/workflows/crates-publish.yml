@@ -159,7 +159,8 @@ jobs:
         run: |
           set -euo pipefail
           extra=()
-          # fno-mail, fno-proto and fno-agent version on their own. A
+          # The fno-mail, fno-proto and fno-agent versions bump on their
+          # own. A
           # version not on crates.io yet resolves through the tree, as
           # release publishes it first. A version already there is what
           # release will skip, so the dry run verifies against the registry

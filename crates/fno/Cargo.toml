@@ -201,3 +201,9 @@ tokio = { optional = true, version = "1", features = [
     # bounded, fail-open shell-out to `fno-agent digest` on attach.
     "process",
 ] }
+
+[dev-dependencies]
+# Twin tests in tests/ that moved over from fno-agent.
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = "0.29"

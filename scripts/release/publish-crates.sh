@@ -117,7 +117,7 @@ for pair in $pairs; do
   [ "$code" = "404" ] || echo "::warning::crates.io probe for ${name} ${ver} answered ${code}; publishing anyway"
   if [ "$dry_run" = "true" ]; then
     extra=()
-    # A new fno-mail, fno-proto or fno-agent version is not on crates.io
+    # A new version of fno-mail, fno-proto or fno-agent is not on crates.io
     # until the upload above lands, so the dry runs of the crates that
     # depend on them resolve them through the tree. A dry run uploads
     # nothing; the real publish needs no patch, because cargo waits for

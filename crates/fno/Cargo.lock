@@ -1439,6 +1439,7 @@ name = "fno"
 version = "0.0.19"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "blake3",
  "chrono",
  "clap",
@@ -1468,6 +1469,7 @@ dependencies = [
  "thiserror 2.0.18",
  "throbber-widgets-tui",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "toml_edit",
  "unicode-width",
