@@ -28,6 +28,9 @@ pub struct SpawnTiming {
     gate_ms: u64,
     guard_ms: u64,
     queued_ms: u64,
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The lane receipt and the registry row read it.
+    model_basis: Option<String>,
 }
 
 impl SpawnTiming {
@@ -38,6 +41,7 @@ impl SpawnTiming {
             gate_ms: 0,
             guard_ms: 0,
             queued_ms: 0,
+            model_basis: None,
         })
     }
 
@@ -54,6 +58,17 @@ impl SpawnTiming {
         self.guard_ms = self.guard_ms.saturating_add(duration_ms(guard));
     }
 
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The caller carries it to the lane's receipt and row
+    /// write.
+    pub fn record_model_basis(&mut self, basis: Option<String>) {
+        self.model_basis = basis;
+    }
+
+    pub fn model_basis(&self) -> Option<&str> {
+        self.model_basis.as_deref()
+    }
+
     pub fn client_stage_ms(&self) -> serde_json::Value {
         serde_json::json!({
             "seam": self.seam_ms,
@@ -68,11 +83,23 @@ fn duration_ms(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-/// Admit one argv. `Ok` is the argv to parse; `Err` is the exit code of a
+/// The seam's answer for one spawn argv: the argv to parse, and the basis
+/// string the compose answered for the model pin it applied, if any. A
+/// non-spawn argv carries no basis.
+pub struct SpawnAdmitted {
+    pub argv: Vec<String>,
+    pub model_basis: Option<String>,
+}
+
+/// Admit one argv. `Ok` is the admitted spawn (the argv to parse plus the
+/// model-pin basis the compose answered); `Err` is the exit code of a
 /// refusal whose lines are already printed.
-pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
+pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     if args.first().map(String::as_str) != Some("spawn") {
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     }
     // The positional boundary reads the CALLER's raw spelling, at the seam's
     // front, before any rewrite: resolve_prompt_file splices --message=<text>
@@ -82,7 +109,10 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     // prompt-file resolve, normalize and the parse unchanged.
     let Some(tail) = args.get(1..) else {
         // ["spawn"] alone: nothing to rewrite.
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     };
     // The + spelling folds before the boundary reads the line, so the
     // boundary, the parse and the daemon vocabulary answer one grammar
@@ -129,7 +159,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     // `--print` launches nothing, so it reserves nothing.
     let print = has_flag(&args[1..], "", &["--print"]);
     let admitted = loop {
-        let admitted = crate::spawn_admission::admit(&args, &here, &names);
+        let admitted = crate::spawn_admission::admit(&args, &here, &names, &home);
         let Some(name) = reservable_name(&admitted, print) else {
             break admitted;
         };
@@ -166,6 +196,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
         crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
     }
     let argv = admitted.argv;
+    let model_basis = admitted.model_basis;
     if let Some(refusal) = gate_seed(&argv)
         .and_then(|seed| crate::capability_leaves::loop_refusal(&spawn_harness(&argv), &seed, None))
     {
@@ -185,7 +216,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
         argv.splice(1..1, ["--harness".to_string(), harness]);
     }
     crate::claims::take_caller_identity(&crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV);
-    Ok(argv)
+    Ok(SpawnAdmitted { argv, model_basis })
 }
 
 /// The name an admitted spawn must reserve. A refusal carries an empty argv,

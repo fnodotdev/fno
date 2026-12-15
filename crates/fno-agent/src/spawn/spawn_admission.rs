@@ -891,6 +891,9 @@ pub struct Admission {
     pub exit: Option<i32>,
     pub stdout: Option<Value>,
     pub take_over: Option<String>,
+    /// The basis string the compose answered for the model pin it applied;
+    /// `None` for a plain spawn or a refusal.
+    pub model_basis: Option<String>,
     pub events: Vec<Value>,
 }
 
@@ -904,6 +907,7 @@ impl Admission {
             exit: Some(2),
             stdout: None,
             take_over: None,
+            model_basis: None,
             events: Vec::new(),
         }
     }
@@ -1099,7 +1103,12 @@ fn verbose_requested(argv: &[String]) -> bool {
 /// `existing_names` are the registry's live agent names (the caller loads the
 /// registry once for its own collision check and passes the names here, so
 /// admission never reads the registry twice).
-pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> Admission {
+pub fn admit(
+    args: &[String],
+    cwd: &Path,
+    existing_names: &HashSet<String>,
+    home: &crate::paths::AgentsHome,
+) -> Admission {
     let mut stderr: Vec<String> = Vec::new();
     if args.first().map(String::as_str) != Some("spawn") {
         return pass_through(args);
@@ -1141,6 +1150,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             exit: Some(code),
             stdout: None,
             take_over: None,
+            model_basis: None,
             events: Vec::new(),
         };
     }
@@ -1160,6 +1170,28 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             .filter(|r| PROTECTED_ROLES.contains(&r.as_str())),
     });
     let env_node = std::env::var("FNO_NODE").ok().filter(|v| !v.is_empty());
+    // The lead pin's predecessor tier: the calling session's own registry
+    // row, read the way the promote door reads it. Only a lead spawn pays
+    // the read.
+    let calling = if argv_has_team(out) || argv_has_hand_off(out) {
+        match crate::spawn_promote::calling_row(home) {
+            crate::spawn_promote::Calling::Agent(row, _) => Some(*row),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let predecessor_model = calling.as_ref().and_then(|row| {
+        row.model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .or_else(|| row.requested_model.as_deref().filter(|m| !m.is_empty()))
+            .map(str::to_string)
+    });
+    let predecessor_harness = calling
+        .as_ref()
+        .and_then(|row| row.harness.as_deref().filter(|h| !h.is_empty()))
+        .map(str::to_string);
     let payload = json!({
         "argv": out,
         "node_command": node_command,
@@ -1168,6 +1200,8 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         "scan": scan,
         "facts": facts,
         "verbose": verbose_requested(out),
+        "predecessor_model": predecessor_model,
+        "predecessor_harness": predecessor_harness,
     });
     let inputs = crate::spawn_compose::gather(&payload, cwd);
     let answer = crate::spawn_compose::compose(&inputs);
@@ -1179,6 +1213,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             exit: Some(answer.exit),
             stdout: answer.stdout.clone(),
             take_over: None,
+            model_basis: None,
             events: answer.events.clone(),
         };
     }
@@ -1205,6 +1240,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         exit: None,
         stdout: None,
         take_over: (!answer.take_over.is_empty()).then(|| answer.take_over.clone()),
+        model_basis: answer.model_basis.clone(),
         events: answer.events.clone(),
     }
 }
@@ -1221,6 +1257,7 @@ fn pass_through(args: &[String]) -> Admission {
         exit: None,
         stdout: None,
         take_over: None,
+        model_basis: None,
         events: Vec::new(),
     }
 }

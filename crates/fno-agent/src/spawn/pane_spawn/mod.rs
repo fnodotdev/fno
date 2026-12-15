@@ -142,6 +142,11 @@ pub struct PaneContext {
     /// cross-host relay): the mint stamps it, because the child's own adopt
     /// ambient-captures nothing over an ssh hop.
     pub spawned_by_session: Option<String>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn. The row stamps it
+    /// beside the pinned model the fence carried.
+    pub model_basis: Option<String>,
 }
 
 impl PaneContext {
@@ -171,6 +176,7 @@ impl PaneContext {
             promoted: false,
             account_env: Map::new(),
             spawned_by_session: None,
+            model_basis: None,
         }
     }
 
@@ -259,6 +265,7 @@ impl PaneContext {
                 .cloned()
                 .unwrap_or_default(),
             spawned_by_session: opt_str("spawned_by_session"),
+            model_basis: None,
         })
     }
 }
@@ -386,7 +393,13 @@ pub fn pane_refusal_for(provider: &str) -> Option<String> {
 /// ambient identity markers before the exec, so the inference half can only
 /// fire on a DIRECT binary call; a routed explicit-pane spawn without -H
 /// resolves to claude. Pass -H when the invoking seat is not claude.
-pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[String]) -> i32 {
+pub fn run_pane_spawn(
+    home: &AgentsHome,
+    params: &Value,
+    name: &str,
+    _args: &[String],
+    model_basis: Option<String>,
+) -> i32 {
     let mut params = params.clone();
     let provider = params
         .get("provider")
@@ -421,7 +434,10 @@ pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[St
         Ok(Some(applied)) => params["account_env"] = Value::Object(applied.env),
     }
     let ctx = match PaneContext::from_params(&params) {
-        Some(ctx) => ctx,
+        Some(mut ctx) => {
+            ctx.model_basis = model_basis;
+            ctx
+        }
         None => {
             eprintln!("run_pane_spawn reached with a non-pane substrate");
             return EXIT_REFUSAL;
@@ -1263,6 +1279,19 @@ pub fn write_pane_row(
         .route
         .as_deref()
         .and_then(|route| requested_model(route, &ctx.cwd));
+    // A compose pin's model rides the fence the route never names; the row
+    // records it with the tier that chose it, or it reads null while the
+    // pane runs that model.
+    let pinned = ctx
+        .model_basis
+        .as_deref()
+        .filter(|_| requested.is_none())
+        .and_then(|_| crate::claude_ask::passthrough_value(&ctx.passthrough, "--model", Some("-m")))
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    let basis = requested
+        .map(|_| "requested".to_string())
+        .or_else(|| pinned.clone().and(ctx.model_basis.clone()));
     let entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
@@ -1271,8 +1300,10 @@ pub fn write_pane_row(
         provider: (ctx.provider == "opencode")
             .then(|| opencode_pane_vendor(&ctx.passthrough))
             .flatten(),
-        model: requested.clone(),
-        model_basis: requested.map(|_| "requested".to_string()),
+        // A compose pin's model rides the fence the route never names; the
+        // row records it with the tier that chose it.
+        model: requested.clone().or(pinned),
+        model_basis: basis,
         effort: None,
         requested_model: None,
         requested_provider: None,
