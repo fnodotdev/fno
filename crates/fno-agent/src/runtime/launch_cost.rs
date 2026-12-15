@@ -251,7 +251,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("syspolicyd", 412), ("trustd", 98), ("trustd", 5120)]
         );
-        assert_eq!(rows[0].cpu_pct, 76.5);
+        assert_eq!(rows.first().map(|a| a.cpu_pct), Some(76.5));
         assert!(assessors_from_ps("").is_empty());
     }
 
@@ -285,7 +285,7 @@ mod tests {
             assert!(text.contains("sudo kill 412"), "{text}");
             assert!(text.contains("Developer Tools"), "{text}");
         }
-        assert_eq!(slow.to_json()["slow"], json!(true));
+        assert_eq!(slow.to_json().pointer("/slow"), Some(&json!(true)));
 
         let healthy = LaunchCost {
             baseline: launch(BASELINE, Some(4)),
