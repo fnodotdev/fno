@@ -631,10 +631,12 @@ fn a_session_a_lead_manifest_names_is_kept_and_held() {
 // --- Stopped copies. A stopped row owned only by NAME no longer keeps
 // by that name alone: the sweep's own gates judge it, and two fno-launch
 // marks can retire it past its own stopped report - a saved `--settings`
-// path under the agents home's route-settings dir (only fno's launcher
-// writes those), or a name shared with a LIVE fno row. An original that
-// is itself stopped keeps: a mass stop is indistinguishable from a
-// paused original by name alone. ---
+// path under either fno route-settings anchor (the state root's dir,
+// where the spawn floor writes, or the agents home's, where the
+// model-env scrub twins live; only fno's launcher writes those), or a
+// name shared with a LIVE fno row. An original that is itself stopped
+// keeps: a mass stop is indistinguishable from a paused original by name
+// alone. ---
 
 /// A stopped twin of `row`'s default shape.
 fn stopped(short_id: &str, session_id: Option<&str>, name: Option<&str>) -> ClaudeAgentRow {
@@ -654,24 +656,89 @@ fn hand_ages(entries: &[&RegistryEntry], age: i64) -> HashMap<String, Option<i64
 }
 
 // AC1-HP: a stopped copy whose saved launch replays a `--settings` file
-// under the agents home's route-settings dir retires. The transcript is
-// FRESH on purpose: the stopped report is the early-fire witness, the
-// same one a done row rides, so a marked copy does not wait out the
-// grace an unmarked row owes.
+// under EITHER fno route-settings anchor retires. The sweep resolves the
+// anchors the production way, so the test pins the state root's dir with
+// `FNO_STATE_DIR` (where the spawn floor writes) and the agents home's
+// dir with the `home` param (where the model-env scrub twins live). The
+// transcript is FRESH on purpose: the stopped report is the early-fire
+// witness, the same one a done row rides, so a marked copy does not wait
+// out the grace an unmarked row owes.
 #[test]
 fn stopped_copy_with_route_settings_mark_retires() {
     let home_dir = tmpdir("stopped-home-a");
     let home = crate::paths::AgentsHome::at(&home_dir);
-    std::fs::create_dir_all(home_dir.join("route-settings")).unwrap();
-    let saved = home_dir.join("route-settings").join("abc123.json");
-    std::fs::write(&saved, "{}\n").unwrap();
-    let copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("wand-op"));
+    let state_dir = tmpdir("stopped-state-a");
+    let saved_state = std::env::var("FNO_STATE_DIR").ok();
+    std::env::set_var("FNO_STATE_DIR", &state_dir);
+    let from_state_root = state_dir
+        .join("state")
+        .join("route-settings")
+        .join("9f2e1c4b.json");
+    let from_agents_home = home_dir
+        .join("route-settings")
+        .join("model-scrub-9f2e1c4b.json");
+    let state_copy = stopped("ab12cd34", Some("sid-copy-x7aae"), Some("wand-op"));
+    let scrub_copy = stopped("ee55ff66", Some("sid-scrub-x7aae"), Some("wand-tail"));
     let summary = run(
         &home,
         900,
         RosterScope::Provenanced,
         true,
-        &roster(vec![copy]),
+        &roster(vec![state_copy, scrub_copy]),
+        &[],
+        &|| Some(GraphRead::default()),
+        &|_| None,
+        &|entries| hand_ages(entries, 5),
+        crate::daemon::now_epoch_secs(),
+        &|_| CascadeOutcome::NotApplicable,
+        &|r| match r.short_id.as_str() {
+            "ab12cd34" => Some(from_state_root.to_string_lossy().into_owned()),
+            "ee55ff66" => Some(from_agents_home.to_string_lossy().into_owned()),
+            _ => None,
+        },
+    );
+    match saved_state {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
+    }
+    assert_eq!(summary.retired.len(), 2, "{summary:?}");
+    for retired in &summary.retired {
+        assert!(
+            retired
+                .reason
+                .contains("stopped copy: route-settings launch mark"),
+            "{summary:?}"
+        );
+        assert!(
+            retired
+                .reason
+                .contains("session terminal: harness state stopped"),
+            "{summary:?}"
+        );
+    }
+    std::fs::remove_dir_all(&home_dir).ok();
+    std::fs::remove_dir_all(&state_dir).ok();
+}
+
+// The route-settings mark ORs into the ownership marker, so the widened
+// no-provenance arm rides it too: a DONE unowned row with a saved
+// `--settings` path under either anchor retires as its own finished
+// report, the same early-fire a marked stopped copy takes. Without the
+// mark the same row keeps, which is the behavior this pin guards.
+#[test]
+fn done_unowned_row_with_route_settings_mark_retires_as_finished_report() {
+    let home_dir = tmpdir("stopped-home-done");
+    let home = crate::paths::AgentsHome::at(&home_dir);
+    let saved = home_dir
+        .join("route-settings")
+        .join("model-scrub-done.json");
+    let done = row("bb44cc55", Some("sid-done-x7aae"), Some("hand-typed-name"));
+    let summary = run(
+        &home,
+        900,
+        RosterScope::Provenanced,
+        true,
+        &roster(vec![done]),
         &[],
         &|| Some(GraphRead::default()),
         &|_| None,
@@ -679,7 +746,7 @@ fn stopped_copy_with_route_settings_mark_retires() {
         crate::daemon::now_epoch_secs(),
         &|_| CascadeOutcome::NotApplicable,
         &|r| {
-            if r.short_id == "ab12cd34" {
+            if r.short_id == "bb44cc55" {
                 Some(saved.to_string_lossy().into_owned())
             } else {
                 None
@@ -690,22 +757,17 @@ fn stopped_copy_with_route_settings_mark_retires() {
     assert!(
         summary.retired[0]
             .reason
-            .contains("stopped copy: route-settings launch mark"),
-        "{summary:?}"
-    );
-    assert!(
-        summary.retired[0]
-            .reason
-            .contains("session terminal: harness state stopped"),
+            .contains("is the row's own finished report"),
         "{summary:?}"
     );
     std::fs::remove_dir_all(&home_dir).ok();
 }
 
-// AC4-EDGE: the saved settings path must sit INSIDE the agents home's
-// route-settings dir. A sibling dir (`route-settings-evil`) shares every
-// byte of the prefix except the path component, so the mark must read
-// components, not strings.
+// AC4-EDGE: the saved settings path must sit INSIDE one of the two
+// route-settings anchors. A sibling dir (`route-settings-evil`) shares
+// every byte of the agents home anchor's prefix except the path
+// component, so the mark must read components, not strings; a sibling of
+// the state root anchor fails the same way.
 #[test]
 fn stopped_copy_with_settings_outside_route_settings_keeps() {
     let home_dir = tmpdir("stopped-home-a-off");

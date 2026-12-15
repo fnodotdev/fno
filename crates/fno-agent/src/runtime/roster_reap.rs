@@ -230,6 +230,31 @@ pub fn render(summary: &RosterReapSummary, json_out: bool, dry_run: bool) -> Str
     out
 }
 
+/// The two route-settings anchors a saved `--settings` path can name.
+/// Two writers keep the dirs apart: the spawn floor files under the state
+/// root's route-settings dir, and the model-env scrub twins live under
+/// the agents home's. A path under either names fno's own launcher. The
+/// state root resolves the way the spawn floor's own writer does, minus
+/// the project cwd a daemon sweep does not carry.
+fn route_settings_anchor_dirs(home: &crate::paths::AgentsHome) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(state) = crate::agents_config::state_dir(std::path::Path::new(".")) {
+        if let Some(dir) = crate::state_layout::place_dir(&state, "route-settings") {
+            dirs.push(dir);
+        }
+    }
+    dirs.push(home.root().join("route-settings"));
+    dirs
+}
+
+/// An adopted row with no role level mints no ownership: a healer or
+/// `fno agent adopt` wrote the row ABOUT a session, and the session's own
+/// gates judge it. One predicate for both readers, the owned-set builder
+/// and the stopped-copy basis.
+fn adopted_unpromoted(e: &RegistryEntry) -> bool {
+    e.origin.as_deref() == Some("adopted") && e.role_level.is_none()
+}
+
 /// The roster-side sweep. Every I/O seam is injected so a test stages the
 /// world; production wiring is [`roster_reap`].
 #[cfg(test)]
@@ -281,6 +306,7 @@ pub(crate) fn run_with_scope_workers(
     remove: &dyn Fn(&RegistryEntry) -> CascadeOutcome,
     job_settings: &dyn Fn(&ClaudeAgentRow) -> Option<String>,
 ) -> RosterReapSummary {
+    let route_settings_dirs = route_settings_anchor_dirs(home);
     let mut summary = RosterReapSummary::default();
     let rows: Vec<ClaudeAgentRow> = match roster {
         ClaudeAgentsSnapshot::Known { rows, .. } => rows.clone(),
@@ -348,7 +374,7 @@ pub(crate) fn run_with_scope_workers(
     // entry with no origin.
     let owned: BTreeSet<String> = registry
         .iter()
-        .filter(|e| !(e.origin.as_deref() == Some("adopted") && e.role_level.is_none()))
+        .filter(|e| !adopted_unpromoted(e))
         .flat_map(|e| {
             e.aliases
                 .iter()
@@ -560,11 +586,14 @@ pub(crate) fn run_with_scope_workers(
         );
         // Mark one of the stopped-copy pair, consulted wherever any other
         // ownership marker is: the saved job replays a `--settings` file
-        // under this agents home's route-settings dir, a launch flag only
-        // fno's own launcher writes. The prefix reads path components, so
-        // a sibling directory shares nothing.
+        // under one of fno's route-settings dirs (the spawn floor's under
+        // the state root, or the model-env scrub's under the agents
+        // home), a launch flag only fno's own launcher writes. The prefix
+        // reads path components, so a sibling directory shares nothing.
         let route_settings_mark = job_settings(row).is_some_and(|saved| {
-            std::path::Path::new(&saved).starts_with(home.root().join("route-settings"))
+            route_settings_dirs
+                .iter()
+                .any(|dir| std::path::Path::new(&saved).starts_with(dir))
         });
         let ownership_marker = || {
             route_settings_mark
@@ -670,7 +699,7 @@ pub(crate) fn run_with_scope_workers(
             }
             let name = row.name.as_deref()?;
             for e in registry {
-                if e.origin.as_deref() == Some("adopted") && e.role_level.is_none() {
+                if adopted_unpromoted(e) {
                     continue;
                 }
                 if e.name != name && !e.aliases.iter().any(|a| a == name) {
