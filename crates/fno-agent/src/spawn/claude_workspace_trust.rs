@@ -142,7 +142,7 @@ pub fn check_dirs(root: &Path, cwd: &Path, grants: &[String]) -> Verdict {
             .get("hasTrustDialogAccepted")
             .and_then(|v| v.as_bool())
     };
-    let mut judged: Vec<(String, Vec<String>)> = Vec::new();
+    let mut misses: Vec<String> = Vec::new();
     let mut canon_seen: Vec<String> = Vec::new();
     for dir in std::iter::once(cwd.to_string_lossy().to_string()).chain(grants.iter().cloned()) {
         let canon = std::fs::canonicalize(Path::new(&dir))
@@ -158,10 +158,6 @@ pub fn check_dirs(root: &Path, cwd: &Path, grants: &[String]) -> Verdict {
         if let Some(canon) = canon {
             keys.push(canon);
         }
-        judged.push((dir, keys));
-    }
-    let mut misses: Vec<String> = Vec::new();
-    for (dir, keys) in &judged {
         if !keys.iter().any(|key| trusted(key) == Some(true)) {
             misses.push(dir.clone());
         }
