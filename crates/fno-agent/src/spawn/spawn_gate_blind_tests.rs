@@ -542,7 +542,7 @@ fn run_pane_spawn_refuses_a_held_stop() {
         let _id = AgentSelfFixture::set();
         crate::spawn::pane_spawn::run_pane_spawn(
             &crate::paths::AgentsHome::from_env(),
-            &serde_json::json!({"provider": "not-a-real-provider"}),
+            &serde_json::json!({"provider": "not-a-real-provider", "node": "x-fix-node"}),
             "t-pane-gate",
             &[],
         )
@@ -551,6 +551,25 @@ fn run_pane_spawn_refuses_a_held_stop() {
     assert_eq!(
         got, EXIT_FLEET_STOP,
         "a held fleet stop refuses the pane birth before any pane starts"
+    );
+
+    // The params' node rides the refusal row, so the stop gate's
+    // per-node fold can cite the row as evidence for that node.
+    let rows = crate::event_store::query_events(
+        &dir.join("events.jsonl"),
+        &crate::event_store::EventQuery {
+            types: vec!["spawn_gate_refused".into()],
+            ..Default::default()
+        },
+    )
+    .expect("read the event store");
+    let line = rows
+        .first()
+        .map(|r| r.line.as_str())
+        .expect("query_events returned the refused row");
+    assert!(
+        line.contains("\"node\":\"x-fix-node\""),
+        "the pane row must name the params' node: {line}"
     );
 
     match prior_home {
