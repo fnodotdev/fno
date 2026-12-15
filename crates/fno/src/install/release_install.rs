@@ -549,7 +549,6 @@ fn link_binaries(bin: &Path, dir: &Path) -> Result<(), String> {
     for name in update_prebuilt::BINARIES {
         link_one(bin, dir, name).map_err(|e| format!("{}: {e}", dir.join(name).display()))?;
     }
-    crate::install::legacy_links::retarget(dir);
     Ok(())
 }
 

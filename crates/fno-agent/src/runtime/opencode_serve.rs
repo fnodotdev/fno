@@ -312,7 +312,18 @@ fn serve_port_from_log(text: &str) -> Option<u16> {
 /// serve running orphaned; a displaced unhealthy serve (recorded pid that no
 /// longer answers health) is SIGTERMed before the replacement boots.
 pub fn ensure_serve(home: &AgentsHome) -> Result<ServeHandle, String> {
-    let adapter = OpenCodeDaemonAdapter::new(home);
+    ensure_serve_in(home, None).map_err(String::from)
+}
+
+/// [`ensure_serve`] for a dispatch that knows its project: a fresh boot
+/// carries every server declared for `cwd` as a provider.
+pub fn ensure_serve_for(home: &AgentsHome, cwd: &Path) -> Result<ServeHandle, ServeError> {
+    ensure_serve_in(home, Some(cwd))
+}
+
+fn ensure_serve_in(home: &AgentsHome, cwd: Option<&Path>) -> Result<ServeHandle, ServeError> {
+    let mut adapter = OpenCodeDaemonAdapter::new(home);
+    adapter.cwd = cwd.map(Path::to_path_buf);
     let result = crate::harness_daemon::ensure_harness_daemon(&adapter)
         .map_err(|error| error.to_string())?;
     let record = &result.state.raw;
@@ -333,10 +344,154 @@ pub fn ensure_serve(home: &AgentsHome) -> Result<ServeHandle, String> {
     })
 }
 
+/// The declared-server names the recorded serve was booted with.
+fn recorded_providers(home: &AgentsHome) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Recorded {
+        #[serde(default)]
+        providers: Vec<String>,
+    }
+    std::fs::read_to_string(serve_state_path(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Recorded>(&raw).ok())
+        .map(|recorded| recorded.providers)
+        .unwrap_or_default()
+}
+
+/// How many directories hold a session the serve reports busy, or that the
+/// serve could not answer for. opencode keeps status per directory, so the
+/// read asks once per directory fno has an opencode worker in, plus `cwd`.
+/// An unanswered read counts as live: a restart must never guess.
+fn live_session_dirs(serve: &ServeHandle, registry: &crate::state::Registry, cwd: &Path) -> usize {
+    let mut dirs: std::collections::BTreeSet<String> = registry
+        .entries
+        .iter()
+        .filter(|entry| entry.harness.as_deref() == Some("opencode"))
+        .map(|entry| entry.cwd.clone())
+        .filter(|dir| !dir.is_empty())
+        .collect();
+    dirs.insert(cwd.to_string_lossy().into_owned());
+    dirs.iter()
+        .filter(|dir| {
+            let path = format!(
+                "/session/status?directory={}",
+                crate::opencode_permission::encode_query_path(dir)
+            );
+            match http_json(
+                &serve.base_url,
+                "GET",
+                &path,
+                None,
+                Some(&serve.token),
+                HEALTH_TIMEOUT,
+            ) {
+                Ok((200, body)) => status_body_is_live(&body),
+                _ => true,
+            }
+        })
+        .count()
+}
+
+/// The status body lists a session only while it works (`busy`, `retry`).
+/// A type this code does not know, and a body it cannot read, count as live.
+fn status_body_is_live(body: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct SessionStatus {
+        #[serde(rename = "type", default)]
+        kind: Option<String>,
+    }
+    serde_json::from_str::<std::collections::HashMap<String, SessionStatus>>(body)
+        .map(|sessions| sessions.values().any(|s| s.kind.as_deref() != Some("idle")))
+        .unwrap_or(true)
+}
+
+/// The shared serve for a dispatch whose model may sit on a declared local
+/// server. The serve's provider config is fixed when it boots, so a server
+/// declared after that needs a restart. A restart ends every session on the
+/// serve, so it happens only when none is live; otherwise the spawn refuses
+/// and names the way out. A provider the serve already carries never
+/// restarts it, whatever else changed.
+fn ensure_serve_with_provider(
+    home: &AgentsHome,
+    cwd: &Path,
+    model: Option<&str>,
+    registry: &crate::state::Registry,
+) -> Result<ServeHandle, ServeError> {
+    let serve = ensure_serve_for(home, cwd)?;
+    let Some(model) = model.filter(|m| !m.is_empty()) else {
+        return Ok(serve);
+    };
+    let local = crate::opencode_local::resolve(
+        cwd,
+        model,
+        crate::opencode_local::native_provider_ids().as_ref(),
+        &|k| std::env::var(k).ok(),
+    )
+    .map_err(|e| e.to_string())?;
+    let Some(local) = local else {
+        return Ok(serve);
+    };
+    if recorded_providers(home).contains(&local.provider) {
+        return Ok(serve);
+    }
+    let live = live_session_dirs(&serve, registry, cwd);
+    if live > 0 {
+        return Err(ServeError::Transport(format!(
+            "the shared opencode serve was booted without the declared server {:?}, and \
+             {live} director{} still hold live sessions on it; a restart would end them. \
+             Wait for those workers to finish, then spawn again (the serve restarts when it \
+             is idle), or run `fno agents restart`",
+            local.provider,
+            if live == 1 { "y" } else { "ies" },
+        )));
+    }
+    stop_recorded_serve(home, &serve)?;
+    let fresh = ensure_serve_for(home, cwd)?;
+    if recorded_providers(home).contains(&local.provider) {
+        Ok(fresh)
+    } else {
+        Err(ServeError::Transport(format!(
+            "the opencode serve restarted but carries no provider {:?}; declare it with an \
+             openai endpoint and at least one model under model_routing.providers",
+            local.provider
+        )))
+    }
+}
+
+/// Stop the recorded serve (only when its pid and start time still match)
+/// and clear its state so the next ensure boots a fresh one.
+fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), ServeError> {
+    if serve.pid > 0 && crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
+        if let Some(pid) = Pid::new(serve.pid) {
+            pid.signal_group(libc::SIGTERM);
+        }
+        for _ in 0..40 {
+            if !crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
+            return Err(ServeError::Transport(format!(
+                "the opencode serve (pid {}) did not stop within 10s; run `fno agents restart`",
+                serve.pid
+            )));
+        }
+    }
+    match std::fs::remove_file(serve_state_path(home)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ServeError::State(format!("clear serve state: {e}"))),
+    }
+}
+
 struct OpenCodeDaemonAdapter<'a> {
     home: &'a AgentsHome,
     state_path: PathBuf,
     lock_path: PathBuf,
+    /// The project whose declared servers a fresh boot carries. `None` reads
+    /// the process cwd.
+    cwd: Option<PathBuf>,
 }
 
 impl<'a> OpenCodeDaemonAdapter<'a> {
@@ -345,6 +500,7 @@ impl<'a> OpenCodeDaemonAdapter<'a> {
             home,
             state_path: serve_state_path(home),
             lock_path: home.root().join("opencode-serve.lock"),
+            cwd: None,
         }
     }
 }
@@ -448,6 +604,24 @@ impl crate::harness_daemon::HarnessDaemonAdapter for OpenCodeDaemonAdapter<'_> {
         // so an inherited OPENCODE_PASSWORD would beat the token: set both.
         // An inherited OPENCODE_CONFIG would put a foreign rule set over the
         // user's own, so the serve boots without one.
+        // The declared local servers ride the boot env: the serve's provider
+        // config is fixed when it starts. Each key rides its own env name and
+        // the document holds only `{env:NAME}`. An inherited document is
+        // dropped for the same reason `OPENCODE_CONFIG` is.
+        let boot_cwd = self
+            .cwd
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let providers =
+            crate::opencode_local::boot_providers(&boot_cwd, &|k| std::env::var(k).ok());
+        cmd.env_remove("OPENCODE_CONFIG_CONTENT");
+        if let Some(boot) = &providers {
+            cmd.env("OPENCODE_CONFIG_CONTENT", &boot.document);
+            for (key_env, key) in &boot.keys {
+                cmd.env(key_env, key);
+            }
+        }
         cmd.env_remove("OPENCODE_CONFIG")
             .env("OPENCODE_SERVER_PASSWORD", &token)
             .env("OPENCODE_PASSWORD", &token)
@@ -489,6 +663,7 @@ impl crate::harness_daemon::HarnessDaemonAdapter for OpenCodeDaemonAdapter<'_> {
                             "pid_start": pid_start,
                             "token": token,
                             "api": api.label(),
+                            "providers": providers.as_ref().map(|p| p.providers.clone()).unwrap_or_default(),
                         });
                         let incarnation = pid_start
                             .map(|start| format!("{pid}:{start}"))
@@ -800,9 +975,22 @@ fn dispatch_opencode_serve_inner(
         return AskOutcome::err("--effort must be non-empty", 2);
     }
 
-    let serve = match ensure_serve(home) {
+    // A provider that is neither declared nor opencode's own is a usage
+    // error, refused before any serve boots, as the pane and one-shot do.
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        if let Err(error) = crate::opencode_local::resolve(
+            cwd,
+            model,
+            crate::opencode_local::native_provider_ids().as_ref(),
+            &|k| std::env::var(k).ok(),
+        ) {
+            return AskOutcome::err(error.to_string(), 2);
+        }
+    }
+    let serve = match ensure_serve_with_provider(home, cwd, model, &registry) {
         Ok(s) => s,
-        Err(msg) => {
+        Err(error) => {
+            let msg = error.to_string();
             emit_event(
                 &events,
                 "agent_ask_failed",
