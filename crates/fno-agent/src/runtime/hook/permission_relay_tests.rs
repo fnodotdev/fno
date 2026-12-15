@@ -28,11 +28,12 @@ fn the_relay_hands_one_holder_answer_or_leaves_the_key_path() {
         let (handed, got) = relay(&dir, answer);
         assert!(handed, "{answer}: the hook took the answer");
         let out = decision(&got.unwrap()).unwrap();
-        let d = &out["hookSpecificOutput"]["decision"];
-        assert_eq!(d["behavior"], behavior);
+        let d = out.pointer("/hookSpecificOutput/decision").unwrap();
+        assert_eq!(d.get("behavior").and_then(|b| b.as_str()), Some(behavior));
         if behavior == "deny" {
-            assert!(d["message"]
-                .as_str()
+            assert!(d
+                .get("message")
+                .and_then(|m| m.as_str())
                 .unwrap()
                 .contains("session holder from fno"));
         }

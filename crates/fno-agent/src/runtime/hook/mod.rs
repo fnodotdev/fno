@@ -64,7 +64,7 @@ pub fn dispatch(args: &[String]) -> i32 {
         Some("git-protection") => git_protection::run(&args[1..]),
         Some("join-partition-guard") => join_partition_guard::run(&args[1..]),
         Some("lead-guard") => lead_guard::run(&args[1..]),
-        Some("permission-relay") => permission_relay::run(&args[1..]),
+        Some("permission-relay") => permission_relay::run(args.get(1..).unwrap_or(&[])),
         Some("pr-attribution") => pr_attribution::run(&args[1..]),
         Some("pretooluse-bash") => pretooluse_bash::run(&args[1..]),
         Some("prompt") => prompt::run(&args[1..]),

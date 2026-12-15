@@ -111,9 +111,9 @@ fn wait_answer(dir: &Path, id: u32, tool: &str, bound: Duration) -> Option<Strin
         }
         std::thread::sleep(POLL);
     };
-    let _ = std::fs::remove_file(&taken);
-    let _ = std::fs::remove_file(&request);
-    let _ = std::fs::remove_dir(dir);
+    std::fs::remove_file(&taken).ok();
+    std::fs::remove_file(&request).ok();
+    std::fs::remove_dir(dir).ok();
     got.map(|a| a.trim().to_string())
 }
 
@@ -135,7 +135,7 @@ fn hand_to(dir: &Path, answer: &str, take_wait: Duration) -> bool {
     }
     let back = dir.join(format!("{id}.back"));
     if std::fs::rename(&path, &back).is_ok() {
-        let _ = std::fs::remove_file(&back);
+        std::fs::remove_file(&back).ok();
         return false;
     }
     true
