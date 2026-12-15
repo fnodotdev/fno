@@ -399,3 +399,30 @@ fn done_node_with_pr_url_only_holds() {
         "a recorded url keeps the merge question open"
     );
 }
+
+/// The failures predicate reads every family the summary carries: the
+/// totals enumerate all eight, and a claim-tmp delete failure recorded by
+/// the same `delete failed` reason as any other family must fail the reap
+/// (it is the `reap --state-files-only` exit code). A healthy claim-tmp
+/// kept entry stays quiet, so the family is not simply always-fail.
+#[test]
+fn state_reap_has_failures_reads_the_claim_tmp_family() {
+    assert!(!state_reap_has_failures(&StateFilesReapSummary::default()));
+    let mut healthy = StateFilesReapSummary::default();
+    keep_state_file(
+        &mut healthy.claim_tmp,
+        "claims/target-init.lock.tmp".to_string(),
+        "within retention window",
+    );
+    assert!(!state_reap_has_failures(&healthy));
+    let mut failed = StateFilesReapSummary::default();
+    keep_state_file(
+        &mut failed.claim_tmp,
+        "claims/target-init.lock.tmp".to_string(),
+        "delete failed: Permission denied (os error 13)",
+    );
+    assert!(
+        state_reap_has_failures(&failed),
+        "a claim_tmp delete failure marks the sweep failed"
+    );
+}
