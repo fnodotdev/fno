@@ -104,7 +104,7 @@ A click refuses the known launchable types and executable files (`can_run_code` 
 
 The router is the one function that `Route::File` calls in `open_link::start`. It is pure: it takes the path, the line and the config and returns a target. Tests assert the target, and only the caller spawns. The client reads both keys with `config_str` (`crates/fno/src/ui/digest_overlay.rs:962`) and latches them at client start, like `mux.card_graph`.
 
-Both keys need two Python edits. One is a field on `MuxBlock` (`cli/src/fno/config/__init__.py:3633`), the schema that `fno config set` resolves against. The other is a row in `cli/src/fno/config/registry.py`, the presentation metadata. Without them, each config load warns about an unknown key, and `fno config set` refuses both keys. The user granted both edits, so the router ships with the keys that `fno config set` can set. The router lives in `crates/fno/src/ui/open_router.rs`, and `link::vault_file_uri` is the shared vault-relative step. The client reads `mux.open_with` and `mux.viewer` on each click, on the blocking thread that loads the file.
+Both keys live in the config schema that `fno config set` resolves against, `crates/fno/src/config/config_cli/model/fields.json`. The `mux` block holds their defaults (`open_with = "inmux"`, `viewer = "panel"`), and the key list names `mux.open_with` and `mux.viewer`. Without those rows, each config load warns about an unknown key, and `fno config set` refuses both keys. The router lives in `crates/fno/src/ui/open_router.rs`, and `link::vault_file_uri` is the shared vault-relative step. The client reads `mux.open_with` and `mux.viewer` on each click, on the blocking thread that loads the file.
 
 ## 7. Slices, in order
 
