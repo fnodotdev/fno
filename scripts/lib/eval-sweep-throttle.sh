@@ -128,6 +128,18 @@ _eval_sweep_run_stages() {
     # Stage five: the scratch-shape sweep files at most one node per
     # run, so a daily cadence drains a backlog of shapes one at a time.
     _eval_sweep_stage "$log" "$EVAL_SWEEP_STAGE_TIMEOUT" "$fno_cmd" doctor scratch sweep
+    # Stage six: the per-plan blueprint quality report as one dated JSON
+    # beside the other evals artifacts. The state-layout table homes the
+    # evals dir at db/evals, so the file lands at db/evals/plan-report/. The
+    # view rides the front-door scoreboard door on the resolved fno, so a
+    # deployed sibling without the flag fails fast and the stage logs the rc
+    # while the sweep moves on. The dated name replaces only on success: a
+    # failed run leaves its partial stdout in the .tmp for diagnosis and
+    # yesterday's report in place.
+    local state_root="${FNO_STATE_DIR:-$HOME/.fno}"
+    local report_dir="$state_root/db/evals/plan-report"
+    mkdir -p "$report_dir" 2>/dev/null || true
+    _eval_sweep_stage "$log" "$EVAL_SWEEP_STAGE_TIMEOUT" bash -c '"$1" whoami scoreboard --plan-report --since 28 --json > "$2.tmp" && mv -f "$2.tmp" "$2"' _ "$fno_cmd" "$report_dir/$(date -u +%Y-%m-%d).json"
     [[ -n "$claim_key" ]] && "$fno_cmd" agents claim release "$claim_key" --holder "$holder" >/dev/null 2>&1
     return 0
 }
