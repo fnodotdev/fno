@@ -47,7 +47,7 @@ These tables are read from the harness's own `--help`. The harness-launch-docs w
 
 ### `codex --help`
 
-Captured from `codex-cli 0.169.0`.
+Captured from `codex-cli 0.177.4`.
 
 #### Commands
 
@@ -67,7 +67,6 @@ Captured from `codex-cli 0.169.0`.
 | `doctor` | Diagnose local Codex installation, config, auth, and runtime health |
 | `sandbox` | Run commands within a Codex-provided sandbox |
 | `debug` | Debugging tools |
-| `apply` | Apply the latest diff produced by Codex agent as a `git apply` to your local working tree [aliases: a] |
 | `resume` | Resume a previous interactive session (picker by default; use --last to continue the most recent) |
 | `queue` | Queue a message for an existing session |
 | `archive` | Archive a saved session by id or session name |
@@ -76,7 +75,6 @@ Captured from `codex-cli 0.169.0`.
 | `migrate-nfs-db` | [experimental] Migrate configured SQLite databases to DELETE mode in place |
 | `unarchive` | Unarchive a saved session by id or session name |
 | `fork` | Fork a previous interactive session (picker by default; use --last to fork the most recent) |
-| `cloud` | [EXPERIMENTAL] Browse tasks from Codex Cloud and apply changes locally |
 | `exec-server` | [EXPERIMENTAL] Run the standalone exec-server service |
 | `features` | Inspect feature flags |
 | `help` | Print this message or the help of the given subcommand(s) |
@@ -85,19 +83,21 @@ Captured from `codex-cli 0.169.0`.
 
 | Flag | What it does |
 |---|---|
-| `-c, --config <key=value>` | Override a configuration value that would otherwise be loaded from `~/.codex/config.toml`. Use a dotted path (`foo.bar.baz`) to override nested values. The `value` portion is parsed as TOML. If it fails to parse as TOML, the raw string is used as a literal. Examples: - `-c model="o3"` - `-c 'sandbox_permissions=["disk-full-read-access"]'` - `-c shell_environment_policy.inherit=all` |
-| `--enable <FEATURE>` | Enable a feature (repeatable). Equivalent to `-c features.<name>=true` |
-| `--disable <FEATURE>` | Disable a feature (repeatable). Equivalent to `-c features.<name>=false` |
+| `-c, --config <key=value>` | Deprecated. Override a legacy configuration key. Prefer a dedicated flag or set the key in `config.toml`. Use dotted paths for nested keys. Values are parsed as TOML or, if parsing fails, as literal strings. |
+| `--enable <FEATURE>` | Enable a feature (repeatable) |
+| `--disable <FEATURE>` | Disable a feature (repeatable) |
 | `--remote <ADDR>` | Connect the TUI to a remote app server endpoint. Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`. |
 | `--remote-auth-token-env <ENV_VAR>` | Name of the environment variable containing the bearer token to send to a remote app server websocket |
 | `--strict-config` | Error out when config.toml contains fields that are not recognized by this version of Codex |
+| `--cloud` | Open the session on Codex Cloud |
+| `--env <ENV_ID>` | Use this saved Cloud environment when starting a thread with --cloud |
 | `-i, --image <FILE>...` | Optional image(s) to attach to the initial prompt |
 | `-m, --model <MODEL>` | Model the agent should use |
 | `--oss` | Use open-source provider |
 | `--local-provider <OSS_PROVIDER>` | Specify which local provider to use (lmstudio or ollama). If not specified with --oss, will use config default or show selection |
 | `-p, --profile <CONFIG_PROFILE_V2>` | Layer $CODEX_HOME/<name>.config.toml on top of the base user config |
 | `-s, --sandbox <SANDBOX_MODE>` | Select the sandbox policy to use when executing model-generated shell commands [possible values: read-only, workspace-write, danger-full-access] |
-| `--approve-for-me` | Route approval requests through automatic review using the workspace-write sandbox |
+| `--approve-for-me` | Route approval requests through automatic review using the workspace-write sandbox. Applies to the initial conversation only. With `codex agents`, applies throughout the session. |
 | `--dangerously-bypass-approvals-and-sandbox` | Skip all confirmation prompts and execute commands without sandboxing. EXTREMELY DANGEROUS. Intended solely for running in environments that are externally sandboxed |
 | `--dangerously-bypass-hook-trust` | Run enabled hooks without requiring persisted hook trust for this invocation. DANGEROUS. Intended only for automation that already vets hook sources |
 | `-C, --cd <DIR>` | Tell the agent to use the specified directory as its working root |
