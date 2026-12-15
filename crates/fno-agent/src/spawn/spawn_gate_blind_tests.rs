@@ -510,3 +510,60 @@ fn incident_launch_gate_refuses_a_stopped_record_and_journals() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The pane birth door crosses the shared launch-gate helper before any
+/// pane work: a held fleet stop answers the fleet-stop code ahead of the
+/// door's own provider validation. An unknown provider keeps the
+/// pre-gate run deterministic and side-effect free: the provider check
+/// answers where the launch gate should have, and no pane can start.
+/// The admit arm lives on the helper's own test: an admitted pane here
+/// would spawn a real pane process.
+#[test]
+fn run_pane_spawn_refuses_a_held_stop() {
+    let _g = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("fno-gate-pane-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prior_home = std::env::var_os("FNO_AGENT_HOME");
+    std::env::set_var("FNO_AGENT_HOME", &dir);
+    let prior_spawn_gate = std::env::var_os("FNO_SPAWN_GATE");
+    std::env::remove_var("FNO_SPAWN_GATE");
+    let prior_config = std::env::var_os("FNO_CONFIG");
+    std::env::remove_var("FNO_CONFIG");
+    std::fs::write(
+        crate::paths::AgentsHome::from_env().fleet_stop_json(),
+        r#"{"version":1,"state":"stopped","generation":1,"changed_at":"2026-12-11T00:00:00Z","changed_by":"pane-gate-test","reason":"pane-gate-test","holds":["spawns"]}"#,
+    )
+    .unwrap();
+
+    let got = {
+        let _id = AgentSelfFixture::set();
+        crate::spawn::pane_spawn::run_pane_spawn(
+            &crate::paths::AgentsHome::from_env(),
+            &serde_json::json!({"provider": "not-a-real-provider"}),
+            "t-pane-gate",
+            &[],
+        )
+    };
+
+    assert_eq!(
+        got, EXIT_FLEET_STOP,
+        "a held fleet stop refuses the pane birth before any pane starts"
+    );
+
+    match prior_home {
+        Some(value) => std::env::set_var("FNO_AGENT_HOME", value),
+        None => std::env::remove_var("FNO_AGENT_HOME"),
+    }
+    match prior_spawn_gate {
+        Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
+        None => std::env::remove_var("FNO_SPAWN_GATE"),
+    }
+    match prior_config {
+        Some(value) => std::env::set_var("FNO_CONFIG", value),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
