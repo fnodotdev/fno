@@ -52,11 +52,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             drift_base="$(git hash-object -t tree /dev/null)"
             rs_base=""
         elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
-            && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
-            # A rebased branch: remote_sha..local_sha spans every main commit
-            # since the old base, so judge only what the branch adds over main.
-            drift_base="$(git merge-base origin/main "$local_sha" 2>/dev/null)" || drift_base="$remote_sha"
-            rs_base="$drift_base"
+            && main_base="$(git merge-base origin/main "$local_sha" 2>/dev/null)" \
+            && ! git merge-base --is-ancestor "$main_base" "$remote_sha" 2>/dev/null; then
+            # A rebase or a fold of origin/main: remote_sha..local_sha spans
+            # every main commit since the old base, so judge only what the
+            # branch adds over main.
+            drift_base="$main_base"
+            rs_base="$main_base"
         else
             drift_base="$remote_sha"
         fi

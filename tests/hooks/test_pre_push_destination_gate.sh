@@ -278,6 +278,18 @@ else
     fail "case R3: expected exit 0 with no block, got rc=$rc out='$out'"
 fi
 
+# Case R4: a fold merge of origin/main into the old tip is judged the same way.
+git checkout -q -B folded "$RS_OLD"
+git merge -q --no-edit "$RS_BAD" >/dev/null
+RS_FOLD="$(git rev-parse HEAD)"
+out="$(run_hook "refs/heads/folded $RS_FOLD refs/heads/folded $RS_OLD
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case R4: fold of origin/main over the remote tip -> judged against main, exit 0"
+else
+    fail "case R4: expected exit 0 with no block, got rc=$rc out='$out'"
+fi
+
 # ---- Installer cases ----
 # Case 9: --check with no hook -> exit 1, names absent.
 R1="$(new_repo i-fresh)"
