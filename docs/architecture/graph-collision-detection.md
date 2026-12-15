@@ -35,6 +35,7 @@ this decision reads RETIRED: the Python engine that once mirrored it died
 when its last callers (the graph CLI's collisions sub-app and the Python
 triage health) went native.
 
+<!-- doc-claims-ok: the Python path is gone by the native port. It is cited to name the removal. -->
 The helpers are native too, all in `crates/fno-agent/src/backlog/collision.rs`. The last Python copies under `cli/src/fno/graph/collision.py` are gone. `cli/src/fno` now holds only setup assets and target data.
 
 | Symbol | Home | Purpose |
