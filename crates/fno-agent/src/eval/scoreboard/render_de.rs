@@ -428,3 +428,207 @@ pub(crate) struct ComparisonTail {
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) claim: Option<Value>,
 }
+
+/// The plan-report view (`--plan-report`). The creation counts maps and the
+/// timing tables are keyed dynamically (`by_model`, `buckets`, `by_kind`);
+/// they stay `Value` with the FIELD typed at the cell reads.
+#[derive(Deserialize, Default)]
+pub(crate) struct PlanReportView {
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) since_days: Option<i64>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) coverage: Option<PlanReportCoverage>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) questions: Option<PlanReportQuestions>,
+    #[serde(default, deserialize_with = "opt_vec_lenient")]
+    pub(crate) plans: Option<Vec<PlanRowView>>,
+}
+
+/// The coverage head of the plan report.
+#[derive(Deserialize, Default)]
+pub(crate) struct PlanReportCoverage {
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) planned: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) joined: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) joined_pct: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) with_lane: Option<i64>,
+}
+
+/// The four-questions block. Scalars passed to `fmt` stay presence-preserving
+/// `Value`: `fmt` prints a null exactly like an absent field, and only the
+/// readers that key on integrality (`declared`) type the scalar.
+#[derive(Deserialize, Default)]
+pub(crate) struct PlanReportQuestions {
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) creation: Option<CreationView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) outcome: Option<OutcomeView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) implementation: Option<ImplView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) timing: Option<TimingView>,
+}
+
+/// The creation question; `by_model`/`by_harness` are dynamic maps.
+#[derive(Deserialize, Default)]
+pub(crate) struct CreationView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) with_vision: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) plans: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) under_epic: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) by_model: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) by_harness: Option<Value>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) duration_minutes: Option<DurationView>,
+}
+
+/// The blueprint-length cell; presence of `median` gates the print line.
+#[derive(Deserialize, Default)]
+pub(crate) struct DurationView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) median: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) n: Option<Value>,
+}
+
+/// The outcome question.
+#[derive(Deserialize, Default)]
+pub(crate) struct OutcomeView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) merged_clean: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) reverted: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) bounced: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) unshipped: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) plans: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) never_executed: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) merged_prs: Option<Value>,
+}
+
+/// The weak-parts (implementation) question.
+#[derive(Deserialize, Default)]
+pub(crate) struct ImplView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) re_blueprinted: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) changed_after_close: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) execute_before_blueprint_end: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) stale_plan_helps: Option<Value>,
+}
+
+/// The timing question; both tables are dynamically keyed.
+#[derive(Deserialize, Default)]
+pub(crate) struct TimingView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) buckets: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) by_kind: Option<Value>,
+}
+
+/// One bucket cell of the timing table.
+#[derive(Deserialize, Default)]
+pub(crate) struct BucketCell {
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) n: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) merged_clean: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) reverted: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) bounced: Option<i64>,
+}
+
+/// One `by_kind` row: the four bucket counts under their fixed names.
+#[derive(Deserialize, Default)]
+pub(crate) struct KindCell {
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) under_1h: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) h1_24: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) over_24h: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) never_executed: Option<i64>,
+}
+
+/// One plan row of the per-plan table.
+#[derive(Deserialize, Default)]
+pub(crate) struct PlanRowView {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) node: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) slug: Option<String>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) timing: Option<RowTimingView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) came_out: Option<CameOutView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) ahead_of_plan: Option<AheadView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) full_plan: Option<RowFullPlanView>,
+}
+
+/// A row's timing cell. `gap_hours` keeps the raw Value: a present number
+/// prints `{n}h`, a present null prints `never`, anything else `n/a`.
+#[derive(Deserialize, Default)]
+pub(crate) struct RowTimingView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) gap_hours: Option<Value>,
+}
+
+/// A row's came-out cell.
+#[derive(Deserialize, Default)]
+pub(crate) struct CameOutView {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) outcome: Option<String>,
+}
+
+/// A row's ahead-of-plan cell.
+#[derive(Deserialize, Default)]
+pub(crate) struct AheadView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) unplanned: Option<Value>,
+}
+
+/// A row's full-plan cell.
+#[derive(Deserialize, Default)]
+pub(crate) struct RowFullPlanView {
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) ac_coverage: Option<AcView>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) probes: Option<RowProbesView>,
+}
+
+/// The AC-coverage cell; presence of `total` gates the `verified/total` print.
+#[derive(Deserialize, Default)]
+pub(crate) struct AcView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) verified: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) total: Option<Value>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) pct: Option<Value>,
+}
+
+/// The probes cell; the gate keys on `declared` reading as an integer.
+#[derive(Deserialize, Default)]
+pub(crate) struct RowProbesView {
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) passed: Option<Value>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) declared: Option<i64>,
+}

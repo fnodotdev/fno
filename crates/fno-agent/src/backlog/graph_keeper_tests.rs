@@ -342,10 +342,21 @@ fn extras_ride_the_row_and_a_re_stamp_replaces_the_prior_map() {
     let mut entries = vec![json!({"id": "x-1"})];
     super::session_append(&mut entries, "x-1", close("hash-1")).unwrap();
     super::session_append(&mut entries, "x-1", close("hash-2")).unwrap();
-    let sessions = entries[0]["sessions"].as_array().unwrap();
+    let sessions = entries
+        .first()
+        .and_then(|e| e.get("sessions"))
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0]["extras"]["lane"], "spawned");
-    assert_eq!(sessions[0]["extras"]["plan_sha256"], "hash-2");
+    let row = sessions.first().unwrap();
+    assert_eq!(
+        row.get("extras").and_then(|x| x.get("lane")),
+        Some(&json!("spawned"))
+    );
+    assert_eq!(
+        row.get("extras").and_then(|x| x.get("plan_sha256")),
+        Some(&json!("hash-2"))
+    );
     let bare = super::session_row(
         "blueprint",
         "claude",
@@ -359,7 +370,15 @@ fn extras_ride_the_row_and_a_re_stamp_replaces_the_prior_map() {
     )
     .unwrap();
     super::session_append(&mut entries, "x-1", bare).unwrap();
-    let sessions = entries[0]["sessions"].as_array().unwrap();
+    let sessions = entries
+        .first()
+        .and_then(|e| e.get("sessions"))
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0]["extras"]["plan_sha256"], "hash-2");
+    let row = sessions.first().unwrap();
+    assert_eq!(
+        row.get("extras").and_then(|x| x.get("plan_sha256")),
+        Some(&json!("hash-2"))
+    );
 }

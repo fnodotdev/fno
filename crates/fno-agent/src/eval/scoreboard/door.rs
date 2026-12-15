@@ -306,7 +306,9 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
                 return 1;
             }
         };
-        report["event_coverage"] = coverage;
+        if let Some(map) = report.as_object_mut() {
+            map.insert("event_coverage", coverage);
+        }
         return finish(&mut report, R::Report);
     }
 

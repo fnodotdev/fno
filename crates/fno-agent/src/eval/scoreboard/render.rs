@@ -698,22 +698,40 @@ pub(crate) fn render_plan_fidelity(pf: &Value) {
 /// print first with their denominators, then one line per plan. A field the
 /// fold refused to measure prints `n/a`, never a fake 0.
 pub(crate) fn render_plan_report(view: &Value) {
-    let win = view.get("since_days").and_then(Value::as_i64).unwrap_or(28);
+    let v: de::PlanReportView = parse(view);
+    let win = v.since_days.unwrap_or(28);
     print!("fno whoami scoreboard --plan-report (last {win}d)\n\n");
-    let cov = view.get("coverage").cloned().unwrap_or(Value::Null);
-    let planned = cov.get("planned").and_then(Value::as_i64).unwrap_or(0);
-    let joined = cov.get("joined").and_then(Value::as_i64).unwrap_or(0);
-    let with_lane = cov.get("with_lane").and_then(Value::as_i64).unwrap_or(0);
-    match cov.get("joined_pct").and_then(Value::as_i64) {
+    report_coverage(v.coverage.as_ref());
+    let q = v.questions.as_ref();
+    report_creation(q.and_then(|x| x.creation.as_ref()));
+    report_outcome(q.and_then(|x| x.outcome.as_ref()));
+    report_implementation(q.and_then(|x| x.implementation.as_ref()));
+    report_timing(q.and_then(|x| x.timing.as_ref()));
+    print!("\n");
+    for r in v.plans.iter().flatten() {
+        print_plan_row(r);
+    }
+}
+
+/// The coverage head: denominators first, the join percent only when the
+/// fold measured it.
+fn report_coverage(cov: Option<&de::PlanReportCoverage>) {
+    let planned = cov.and_then(|c| c.planned).unwrap_or(0);
+    let joined = cov.and_then(|c| c.joined).unwrap_or(0);
+    let with_lane = cov.and_then(|c| c.with_lane).unwrap_or(0);
+    match cov.and_then(|c| c.joined_pct) {
         Some(p) => {
             print!("  {planned} planned, {joined} joined ({p}%), {with_lane} with lane.\n\n")
         }
         None => print!("  {planned} planned, {joined} joined, {with_lane} with lane.\n\n"),
     }
-    let q = view.get("questions").cloned().unwrap_or(Value::Null);
-    let creation = q.get("creation").cloned().unwrap_or(Value::Null);
-    let counts = |name: &str, v: &Value| -> String {
-        match v.get(name).and_then(Value::as_object) {
+}
+
+fn report_creation(creation: Option<&de::CreationView>) {
+    let none = de::CreationView::default();
+    let c = creation.unwrap_or(&none);
+    let counts = |name: &str, v: Option<&Value>| -> String {
+        match v.and_then(Value::as_object) {
             Some(m) if !m.is_empty() => m
                 .iter()
                 .map(|(k, n)| format!("{k} {}", n.as_i64().unwrap_or(0)))
@@ -724,77 +742,98 @@ pub(crate) fn render_plan_report(view: &Value) {
     };
     print!(
         "  creation: {} of {} plans with a vision, {} under an epic.\n",
-        fmt(creation.get("with_vision")),
-        fmt(creation.get("plans")),
-        fmt(creation.get("under_epic")),
+        fmt(c.with_vision.as_ref()),
+        fmt(c.plans.as_ref()),
+        fmt(c.under_epic.as_ref()),
     );
-    print!("    model: {}\n", counts("by_model", &creation));
-    print!("    harness: {}\n", counts("by_harness", &creation));
-    match creation.get("duration_minutes") {
-        Some(d) if d.get("median").is_some() => print!(
+    print!("    model: {}\n", counts("by_model", c.by_model.as_ref()));
+    print!(
+        "    harness: {}\n",
+        counts("by_harness", c.by_harness.as_ref())
+    );
+    match c.duration_minutes.as_ref() {
+        Some(d) if d.median.is_some() => print!(
             "    blueprint length: median {} min over {} plans\n",
-            fmt(d.get("median")),
-            fmt(d.get("n")),
+            fmt(d.median.as_ref()),
+            fmt(d.n.as_ref()),
         ),
         _ => print!("    blueprint length: n/a\n"),
     }
-    let outcome = q.get("outcome").cloned().unwrap_or(Value::Null);
+}
+
+fn report_outcome(outcome: Option<&de::OutcomeView>) {
+    let none = de::OutcomeView::default();
+    let o = outcome.unwrap_or(&none);
     print!(
         "  outcome: {} merged clean, {} reverted, {} bounced, {} unshipped of {} plans ({} never executed, {} merged PR(s)).\n",
-        fmt(outcome.get("merged_clean")),
-        fmt(outcome.get("reverted")),
-        fmt(outcome.get("bounced")),
-        fmt(outcome.get("unshipped")),
-        fmt(outcome.get("plans")),
-        fmt(outcome.get("never_executed")),
-        fmt(outcome.get("merged_prs")),
+        fmt(o.merged_clean.as_ref()),
+        fmt(o.reverted.as_ref()),
+        fmt(o.bounced.as_ref()),
+        fmt(o.unshipped.as_ref()),
+        fmt(o.plans.as_ref()),
+        fmt(o.never_executed.as_ref()),
+        fmt(o.merged_prs.as_ref()),
     );
-    let imp = q.get("implementation").cloned().unwrap_or(Value::Null);
+}
+
+fn report_implementation(imp: Option<&de::ImplView>) {
+    let none = de::ImplView::default();
+    let i = imp.unwrap_or(&none);
     print!(
         "  weak parts: {} re-blueprinted, {} changed after close, {} executed before the blueprint ended; {} stale-plan help(s).\n",
-        fmt(imp.get("re_blueprinted")),
-        fmt(imp.get("changed_after_close")),
-        fmt(imp.get("execute_before_blueprint_end")),
-        fmt(imp.get("stale_plan_helps")),
+        fmt(i.re_blueprinted.as_ref()),
+        fmt(i.changed_after_close.as_ref()),
+        fmt(i.execute_before_blueprint_end.as_ref()),
+        fmt(i.stale_plan_helps.as_ref()),
     );
-    let timing = q.get("timing").cloned().unwrap_or(Value::Null);
-    let buckets = timing.get("buckets").cloned().unwrap_or(Value::Null);
-    let bc = |name: &str, field: &str| -> String {
-        buckets
-            .get(name)
-            .and_then(|b| b.get(field))
-            .and_then(Value::as_i64)
-            .map(|n| n.to_string())
+}
+
+fn report_timing(timing: Option<&de::TimingView>) {
+    let null = Value::Null;
+    let buckets = timing.and_then(|t| t.buckets.as_ref()).unwrap_or(&null);
+    let cell = |name: &str| -> de::BucketCell {
+        match buckets.get(name) {
+            Some(b) => parse(b),
+            None => de::BucketCell::default(),
+        }
+    };
+    let under = cell("under_1h");
+    let h1 = cell("h1_24");
+    let over = cell("over_24h");
+    let never = cell("never_executed");
+    let s = |v: Option<i64>| {
+        v.map(|n| n.to_string())
             .unwrap_or_else(|| "n/a".to_string())
     };
     print!(
         "  timing buckets (n, merged clean, reverted, bounced): under 1h {}/{}/{}/{}, 1-24h {}/{}/{}/{}, over 24h {}/{}/{}/{}, never executed {}.\n",
-        bc("under_1h", "n"),
-        bc("under_1h", "merged_clean"),
-        bc("under_1h", "reverted"),
-        bc("under_1h", "bounced"),
-        bc("h1_24", "n"),
-        bc("h1_24", "merged_clean"),
-        bc("h1_24", "reverted"),
-        bc("h1_24", "bounced"),
-        bc("over_24h", "n"),
-        bc("over_24h", "merged_clean"),
-        bc("over_24h", "reverted"),
-        bc("over_24h", "bounced"),
-        bc("never_executed", "n"),
+        s(under.n),
+        s(under.merged_clean),
+        s(under.reverted),
+        s(under.bounced),
+        s(h1.n),
+        s(h1.merged_clean),
+        s(h1.reverted),
+        s(h1.bounced),
+        s(over.n),
+        s(over.merged_clean),
+        s(over.reverted),
+        s(over.bounced),
+        s(never.n),
     );
-    let kinds = timing.get("by_kind").cloned().unwrap_or(Value::Null);
-    match kinds.as_object() {
+    let kinds = timing.and_then(|t| t.by_kind.as_ref());
+    match kinds.and_then(Value::as_object) {
         Some(m) if !m.is_empty() => {
             let cells = m
                 .iter()
                 .map(|(k, v)| {
+                    let c: de::KindCell = parse(v);
                     format!(
                         "{k} {}/{}/{}/{}",
-                        v.get("under_1h").and_then(Value::as_i64).unwrap_or(0),
-                        v.get("h1_24").and_then(Value::as_i64).unwrap_or(0),
-                        v.get("over_24h").and_then(Value::as_i64).unwrap_or(0),
-                        v.get("never_executed").and_then(Value::as_i64).unwrap_or(0),
+                        c.under_1h.unwrap_or(0),
+                        c.h1_24.unwrap_or(0),
+                        c.over_24h.unwrap_or(0),
+                        c.never_executed.unwrap_or(0),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -803,42 +842,43 @@ pub(crate) fn render_plan_report(view: &Value) {
         }
         _ => print!("  timing by kind: n/a\n"),
     }
-    print!("\n");
-    let plans = view.get("plans").cloned().unwrap_or(Value::Null);
-    let empty = Vec::new();
-    for r in plans.as_array().unwrap_or(&empty) {
-        let node = r.get("node").and_then(Value::as_str).unwrap_or("?");
-        let slug = r.get("slug").and_then(Value::as_str).unwrap_or("?");
-        let gap = match r.pointer("/timing/gap_hours") {
-            Some(g @ Value::Number(_)) => format!("{}h", fmt(Some(g))),
-            Some(Value::Null) => "never".to_string(),
-            _ => "n/a".to_string(),
-        };
-        let outcome = r
-            .pointer("/came_out/outcome")
-            .and_then(Value::as_str)
-            .unwrap_or("?");
-        let unplanned = match r.pointer("/ahead_of_plan/unplanned") {
-            Some(Value::Number(n)) => n.to_string(),
-            _ => "n/a".to_string(),
-        };
-        let ac = match r.pointer("/full_plan/ac_coverage") {
-            Some(a) if a.get("total").is_some() => format!(
-                "{}/{} ({}%)",
-                fmt(a.get("verified")),
-                fmt(a.get("total")),
-                fmt(a.get("pct")),
-            ),
-            _ => "n/a".to_string(),
-        };
-        let probes = match r.pointer("/full_plan/probes") {
-            Some(p) if p.get("declared").and_then(Value::as_i64).is_some() => {
-                format!("{}/{}", fmt(p.get("passed")), fmt(p.get("declared")))
-            }
-            _ => "n/a".to_string(),
-        };
-        print!(
-            "  {node:<10} {slug:<30} gap {gap:<7} {outcome:<14} unplanned {unplanned:<4} AC {ac:<12} probes {probes}\n",
-        );
-    }
+}
+
+fn print_plan_row(r: &de::PlanRowView) {
+    let node = r.node.as_deref().unwrap_or("?");
+    let slug = r.slug.as_deref().unwrap_or("?");
+    let gap = match r.timing.as_ref().and_then(|t| t.gap_hours.as_ref()) {
+        Some(g @ Value::Number(_)) => format!("{}h", fmt(Some(g))),
+        Some(Value::Null) => "never".to_string(),
+        _ => "n/a".to_string(),
+    };
+    let outcome = r
+        .came_out
+        .as_ref()
+        .and_then(|c| c.outcome.as_deref())
+        .unwrap_or("?");
+    let unplanned = match r.ahead_of_plan.as_ref().and_then(|a| a.unplanned.as_ref()) {
+        Some(Value::Number(n)) => n.to_string(),
+        _ => "n/a".to_string(),
+    };
+    let ac = match r.full_plan.as_ref().and_then(|f| f.ac_coverage.as_ref()) {
+        Some(a) if a.total.is_some() => format!(
+            "{}/{} ({}%)",
+            fmt(a.verified.as_ref()),
+            fmt(a.total.as_ref()),
+            fmt(a.pct.as_ref()),
+        ),
+        _ => "n/a".to_string(),
+    };
+    let probes = match r.full_plan.as_ref().and_then(|f| f.probes.as_ref()) {
+        Some(p) if p.declared.is_some() => format!(
+            "{}/{}",
+            fmt(p.passed.as_ref()),
+            p.declared.unwrap_or(0).to_string(),
+        ),
+        _ => "n/a".to_string(),
+    };
+    print!(
+        "  {node:<10} {slug:<30} gap {gap:<7} {outcome:<14} unplanned {unplanned:<4} AC {ac:<12} probes {probes}\n",
+    );
 }

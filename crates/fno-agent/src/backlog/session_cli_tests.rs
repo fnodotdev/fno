@@ -191,27 +191,36 @@ fn blueprint_lane_reads_inline_spawned_target_and_unknown() {
         Some(&own_blue),
         None,
     );
-    assert_eq!(got["lane"], "inline");
-    assert_eq!(got["holder_kind"], "blueprint-session:");
+    assert_eq!(got.get("lane"), Some(&serde_json::json!("inline")));
+    assert_eq!(
+        got.get("holder_kind"),
+        Some(&serde_json::json!("blueprint-session:"))
+    );
     // spawned: an env-carried handover window names the lane with no claim.
     let got = super::blueprint_extras("", false, "spawn-handover:t-1", "s1", None, None);
-    assert_eq!(got["lane"], "spawned");
-    assert_eq!(got["holder_kind"], serde_json::Value::Null);
+    assert_eq!(got.get("lane"), Some(&serde_json::json!("spawned")));
+    assert_eq!(got.get("holder_kind"), Some(&serde_json::Value::Null));
     // spawned: an own-handover claim record proves it too (AC1's arm); the
     // hash stays null while no node row carries a plan_path.
     std::env::set_var("FNO_WORKER_NAME", "t-1");
     let own = record("spawn-handover:t-1");
     let got = super::blueprint_extras("spawn-handover:t-1", false, "", "s1", Some(&own), None);
-    assert_eq!(got["lane"], "spawned");
-    assert_eq!(got["holder_kind"], "spawn-handover:");
-    assert_eq!(got["plan_sha256"], serde_json::Value::Null);
+    assert_eq!(got.get("lane"), Some(&serde_json::json!("spawned")));
+    assert_eq!(
+        got.get("holder_kind"),
+        Some(&serde_json::json!("spawn-handover:"))
+    );
+    assert_eq!(got.get("plan_sha256"), Some(&serde_json::Value::Null));
     std::env::remove_var("FNO_WORKER_NAME");
     // target: a target-session holder naming this session.
     let got = super::blueprint_extras("target-session:s1", false, "", "s1", None, None);
-    assert_eq!(got["lane"], "target");
-    assert_eq!(got["holder_kind"], "target-session:");
+    assert_eq!(got.get("lane"), Some(&serde_json::json!("target")));
+    assert_eq!(
+        got.get("holder_kind"),
+        Some(&serde_json::json!("target-session:"))
+    );
     // unknown: a free claim proves no lane (AC2's arm) and still builds.
     let got = super::blueprint_extras("", false, "", "s1", None, None);
-    assert_eq!(got["lane"], "unknown");
+    assert_eq!(got.get("lane"), Some(&serde_json::json!("unknown")));
     std::env::remove_var("FNO_AGENT_HOME");
 }
