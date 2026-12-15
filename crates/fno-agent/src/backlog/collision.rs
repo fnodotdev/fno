@@ -32,9 +32,9 @@ const FILE_HEADINGS: &[&str] = &[
     "files",
 ];
 
-/// Severity thresholds (v1 heuristics). The Pydantic
-/// `CollisionThresholdsBlock` defaults, verbatim; a config override rides the
-/// settings reader once the triage port moves this module's second caller.
+/// Severity thresholds (v1 heuristics), defaults verbatim from the
+/// pre-port settings model. A config override resolves through
+/// `super::cutover::collision_thresholds`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Thresholds {
     #[serde(default = "default_high_count")]

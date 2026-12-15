@@ -35,29 +35,19 @@ this decision reads RETIRED: the Python engine that once mirrored it died
 when its last callers (the graph CLI's collisions sub-app and the Python
 triage health) went native.
 
-What stays in Python is the plan-file parser and the task-grain partition,
-both under `cli/src/fno/graph/collision.py`, because the plugin skills
-(which sit outside cli/src) import them:
+The helpers are native too, all in `crates/fno-agent/src/backlog/collision.rs`. The last Python copies under `cli/src/fno/graph/collision.py` are gone. `cli/src/fno` now holds only setup assets and target data.
 
-| Symbol | Consumer | Purpose |
-|--------|----------|---------|
-| `parse_files_to_modify(plan_path)` | `has_file_surface` | Extract normalized paths from a plan's file table. Recognized headings: `Files to Modify`, `Files to Change`, `Files Touched`, `File Ownership Map`, `Files`. Handles single-file quick plans and folder plans (every `*.md` under the folder, so 00-INDEX.md plus each NN-* phase file). |
-| `has_file_surface(plan_path)` | `crates/fno-agent/src/backlog/collision.rs` | Whether the plan states a surface at all. False is UNEVALUATED, not clean: a caller that must tell "compared, no overlap" from "nothing to compare" asks here first. |
-| `match_shared_root(path, roots)` | `partition`, `fno agent internal target wave ready` | The generated-output root a normalized path falls under. |
-| `partition(items, shared_roots)` | `fno agent internal target wave ready` (`crates/fno-agent/src/backlog/wave_ready.rs`) | Union-find grouping of `(task id, paths)` pairs; overlap serializes, an empty path set is its own unevaluated verdict. |
-| `HIDDEN_SHARED_OUTPUT_ROOTS` | both skills | The shared-output root tuple, canonical home. |
+| Symbol | Home | Purpose |
+|--------|------|---------|
+| `parse_files_to_modify(plan_path)` (`collision.rs:202`) | `has_file_surface` (`collision.rs:227`) | Extract normalized paths from a plan's file table. Recognized headings: `Files to Modify`, `Files to Change`, `Files Touched`, `File Ownership Map`, `Files` (`collision.rs:27-33`). Handles single-file quick plans and folder plans (every `*.md` under the folder, so 00-INDEX.md plus each NN-* phase file). |
+| `has_file_surface(plan_path)` (`collision.rs:227`) | `fno backlog collisions check` (`script_door.rs:244`) and the dispatch fill gate (`advance_fill.rs:128`) | Whether the plan states a surface at all. False is UNEVALUATED, not clean: a caller that must tell "compared, no overlap" from "nothing to compare" asks here first. |
+| `match_shared_root(path, roots)` (`collision.rs:232`) | the collisions check door (`script_door.rs:130`) | The generated-output root a normalized path falls under. |
+| `partition(items, shared_roots)` (`collision.rs:409`) | `fno agent internal target wave ready` (`crates/fno-agent/src/backlog/wave_ready.rs:299`) | Union-find grouping of `(task id, paths)` pairs; overlap serializes, an empty path set is its own unevaluated verdict. |
+| `HIDDEN_SHARED_OUTPUT_ROOTS` (`collision.rs:16`) | the collisions check door (`script_door.rs:130`) | The shared-output root tuple, canonical home. |
 
 ## Severity and actions
 
-Thresholds live under `config.collision.severity_thresholds` in
-`~/.fno/config.toml` (or project-local `.fno/config.toml`); the defaults
-ride the pydantic `CollisionThresholdsBlock`, whose sanitizer drops
-non-numeric and negative values so a bad threshold degrades to the default
-instead of breaking the load. The `/setup` wizard exposes them under
-"advanced" and defaults to skip; most users never tune them. Severity
-bands and the recommended actions (`coordinate`, `absorb`, `supersede`)
-are the native engine's contract; their wording is pinned by the
-reachable-paths port-twin baseline rows.
+Thresholds live under `config.collision.severity_thresholds` in `~/.fno/config.toml` (or project-local `.fno/config.toml`). They resolve natively through `collision_thresholds()` (`crates/fno-agent/src/backlog/cutover.rs:990`). The sanitizer keeps only finite, non-negative values. A bad threshold degrades to the default instead of breaking the load (`:1003`). The `/setup` wizard exposes them under "advanced" and defaults to skip. Most users never tune them. Severity bands and the recommended actions (`coordinate`, `absorb`, `supersede`) are the native engine's contract. Their wording is pinned by the reachable-paths port-twin baseline rows.
 
 ## Empty surfaces: unevaluated is not clean
 
@@ -126,7 +116,7 @@ conflict gets a closing-the-loop nudge.
 
 ## Status derivation
 
-`statuses.py` adds a `superseded` derived state. Precedence ladder:
+The native backlog model carries `superseded` as a closed status beside `done` and `deferred` (`crates/fno-agent/src/backlog/backlog_ready.rs:39`). Precedence ladder:
 
 ```
 done > superseded > deferred > blocked > claimed > idea > ready
@@ -154,7 +144,5 @@ against ship history; the user opens a follow-up node instead.
 ## References
 
 - Native engine: `crates/fno-agent/src/backlog/collision.rs`
-- Python helpers: [cli/src/fno/graph/collision.py](../../cli/src/fno/graph/collision.py)
-- Tests: [cli/tests/integration/test_collision.py](../../cli/tests/integration/test_collision.py)
 - Dual inventory: [docs/architecture/dual-implementation-inventory.md](dual-implementation-inventory.md) (the file-collision row)
 - Spec wiring: [skills/blueprint/SKILL.md](../../skills/blueprint/SKILL.md) (Quick step 3a, Full step 11a)
