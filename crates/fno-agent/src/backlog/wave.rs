@@ -1222,6 +1222,53 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+/// How many live rows still missing `waves_declared` one write backfills.
+/// Each parse reads a plan file inside the graph lock, so the backfill
+/// spreads over the first writes instead of parsing every bound plan in one.
+const WAVES_BACKFILL_PER_WRITE: usize = 50;
+
+/// Stamp `waves_declared`, the bound plan's declared wave count, for the HQ
+/// planning column. A bind or rebind parses at once; a live row still
+/// missing the field backfills a bounded few per write; a done or superseded
+/// row is never backfilled. A plan that declares no waves stamps 0, so it is
+/// not parsed again; a row with no plan drops the field.
+pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [serde_json::Value]) {
+    use serde_json::Value as Json;
+    let bound_before: BTreeMap<&str, &str> = raw
+        .iter()
+        .filter_map(|e| Some((e.get("id")?.as_str()?, e.get("plan_path")?.as_str()?)))
+        .collect();
+    let mut backfill = WAVES_BACKFILL_PER_WRITE;
+    for entry in entries.iter_mut() {
+        let plan = entry
+            .get("plan_path")
+            .and_then(Json::as_str)
+            .filter(|p| !p.is_empty());
+        let Some(plan) = plan else {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("waves_declared");
+            }
+            continue;
+        };
+        let id = entry.get("id").and_then(Json::as_str).unwrap_or_default();
+        let rebound = bound_before.get(id) != Some(&plan);
+        let missing = entry.get("waves_declared").is_none();
+        let live = !crate::graph_store::is_terminal_entry(entry);
+        if !rebound && !(missing && live && backfill > 0) {
+            continue;
+        }
+        if !rebound {
+            backfill -= 1;
+        }
+        let count = crate::backlog_ready::resolve_plan_probe(entry)
+            .and_then(|p| declared_wave_count(&p))
+            .unwrap_or(0);
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("waves_declared".into(), Json::from(count));
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "wave_tests.rs"]
 mod tests;

@@ -295,3 +295,43 @@ fn wave_fork_join_two_task_wave() {
     );
     assert!(conflict_worktrees.iter().all(|path| path.exists()));
 }
+
+#[test]
+#[allow(clippy::indexing_slicing)]
+fn waves_declared_stamps_on_bind_backfills_live_rows_and_drops_on_unbind() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let three = dir.path().join("three.md");
+    let flat = dir.path().join("flat.md");
+    let waves = "waves:\n  - wave: 1\n    tasks: ['1.1']\n  - wave: 2\n    tasks: ['2.1']\n  - wave: 3\n    tasks: ['3.1']";
+    fs::write(&three, plan(waves)).unwrap();
+    fs::write(&flat, "---\nkind: quick-plan\n---\n\n## Changes\n").unwrap();
+    let (three, flat) = (three.to_str().unwrap(), flat.to_str().unwrap());
+    let raw = vec![
+        json!({"id": "x-1", "status": "ready"}),
+        json!({"id": "x-2", "status": "ready", "plan_path": three, "waves_declared": 9}),
+        json!({"id": "x-3", "status": "in_progress", "plan_path": three}),
+        json!({"id": "x-4", "status": "done", "plan_path": three}),
+        json!({"id": "x-5", "status": "ready", "plan_path": three, "waves_declared": 3}),
+    ];
+    let mut entries = raw.clone();
+    entries[0]["plan_path"] = json!(three);
+    entries[1]["plan_path"] = json!(flat);
+    entries[4].as_object_mut().unwrap().remove("plan_path");
+    stamp_waves_declared(&raw, &mut entries);
+    let stamped: Vec<&serde_json::Value> = entries.iter().map(|e| &e["waves_declared"]).collect();
+    // A fresh bind and a rebind parse at once; a flat plan stamps 0 so it is
+    // never parsed again; a live row missing the field backfills; a done row
+    // waits; an unbound row drops the field.
+    assert_eq!(
+        stamped,
+        [
+            &json!(3),
+            &json!(0),
+            &json!(3),
+            &serde_json::Value::Null,
+            &serde_json::Value::Null
+        ]
+    );
+    assert!(entries[4].get("waves_declared").is_none());
+}
