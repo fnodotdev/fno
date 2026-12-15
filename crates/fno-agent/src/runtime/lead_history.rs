@@ -434,6 +434,42 @@ pub(crate) fn previous_beat_with_source(
     Ok(BeatSource { row, journal })
 }
 
+/// The oldest `lead_checkin` beat whose `data.holder_session` names this
+/// session, as epoch millis: the outgoing session's term start. The
+/// hand-off freshness gate refuses until the canon doc carries a dated
+/// entry written at or after it, and "written this term" dates from when
+/// the outgoing session's term began, not from its last check-in. Journal
+/// scan errors read as no rows from that journal (best effort): the gate's
+/// ladder (doc header, today 00:00Z) covers a dead store, and a spawn must
+/// not hard-fail on a journal it reads for context.
+pub(crate) fn term_start_for_session(events_paths: &[PathBuf], session: &str) -> Option<i64> {
+    let mut oldest: Option<i64> = None;
+    for path in events_paths {
+        let payload = match scan_scopes(std::slice::from_ref(path), None) {
+            Ok(payload) => payload,
+            Err(_) => continue,
+        };
+        for row in payload["events"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let names_session = row
+                .get("data")
+                .and_then(|d| d.get("holder_session"))
+                .and_then(Value::as_str)
+                == Some(session);
+            if !names_session {
+                continue;
+            }
+            if let Some(ts) = row_ts(row).map(|dt| dt.timestamp_millis()) {
+                oldest = Some(oldest.map_or(ts, |best| best.min(ts)));
+            }
+        }
+    }
+    oldest
+}
+
 /// The pick counts over the rows a read returned. A row with no
 /// `pick_offered` key predates the pick line: it is unmeasured, never
 /// reactive. `taken` is the offered beats that were not reactive.

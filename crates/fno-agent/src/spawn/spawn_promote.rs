@@ -404,6 +404,239 @@ fn gate_refuse(text: &str) -> i32 {
     2
 }
 
+/// One dated-entry stamp a canon-doc bullet carries: exact millis when the
+/// time is fully numeric, day granularity when a digit is masked (`x`, the
+/// writer's minute redaction) or the time is absent. The entry form is
+/// `- YYYY-MM-DD[ HH:MM[:SS]][Z]:`.
+#[derive(Clone, Copy)]
+enum EntryStamp {
+    Precise(i64),
+    Day(chrono::NaiveDate),
+}
+
+impl EntryStamp {
+    /// The gate's decision: a day-granularity stamp passes when its day is
+    /// at or after the term-start day, so a same-day entry with masked
+    /// minutes never deadlocks the gate (the writer masks minute digits).
+    fn passes(&self, term_start_ms: i64) -> bool {
+        match *self {
+            EntryStamp::Precise(ms) => ms >= term_start_ms,
+            EntryStamp::Day(day) => {
+                let term_day = chrono::DateTime::from_timestamp_millis(term_start_ms)
+                    .map(|dt| dt.date_naive());
+                match term_day {
+                    Some(term_day) => day >= term_day,
+                    None => false,
+                }
+            }
+        }
+    }
+
+    /// The stamp as the refusal names it.
+    fn display(&self) -> String {
+        match *self {
+            EntryStamp::Precise(ms) => chrono::DateTime::from_timestamp_millis(ms)
+                .map(|dt| dt.format("%Y-%m-%d %H:%MZ").to_string())
+                .unwrap_or_else(|| ms.to_string()),
+            EntryStamp::Day(day) => day.format("%Y-%m-%d").to_string(),
+        }
+    }
+
+    /// The ordering key for the refusal's "newest entry" name: the instant
+    /// a day-granularity stamp stands for is its midnight.
+    fn sort_ms(&self) -> i64 {
+        match *self {
+            EntryStamp::Precise(ms) => ms,
+            EntryStamp::Day(day) => day
+                .and_hms_opt(0, 0, 0)
+                .map(|t| t.and_utc().timestamp_millis())
+                .unwrap_or(i64::MIN),
+        }
+    }
+}
+
+/// The stamp one bullet carries, when it opens with the dated-entry form
+/// (`- YYYY-MM-DD[ HH:MM[:SS]][Z]:`). A masked digit (`x`) in the time or
+/// an absent time reads at day granularity. Prose bullets (`- Installed
+/// fno-agent ...`) carry no stamp and are never refused on.
+fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
+    let rest = line.strip_prefix("- ")?.trim_start();
+    let date = rest.get(..10)?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if date.as_bytes()[4] != b'-'
+        || date.as_bytes()[7] != b'-'
+        || !digits(&date[..4])
+        || !digits(&date[5..7])
+        || !digits(&date[8..10])
+    {
+        return None;
+    }
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let after = rest.get(10..)?.trim_start_matches(' ');
+    if after.starts_with(':') {
+        return Some(EntryStamp::Day(day));
+    }
+    // The time token runs to the stamp's colon: `HH:MM[:SS]` with an
+    // optional trailing Z. A non-time run (`- 2026-12-13 and then: ...`)
+    // is no dated entry; the x mask reads at day granularity.
+    let token: String = after
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != ':')
+        .collect();
+    let token = token
+        .strip_suffix('Z')
+        .or_else(|| token.strip_suffix('z'))
+        .unwrap_or(&token);
+    let parts: Vec<&str> = token.split(':').collect();
+    let stamped = (2..=3).contains(&parts.len())
+        && parts.iter().all(|p| {
+            (1..=2).contains(&p.len())
+                && p.bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'x' || b == b'X')
+        });
+    if !stamped {
+        return None;
+    }
+    if parts
+        .iter()
+        .any(|p| p.bytes().all(|b| b == b'x' || b == b'X'))
+    {
+        return Some(EntryStamp::Day(day));
+    }
+    let h: u32 = parts[0].parse().ok()?;
+    let m: u32 = parts[1].parse().ok()?;
+    let s: u32 = parts.get(2).map(|p| p.parse().ok()).unwrap_or(Some(0))?;
+    // and_hms_opt refuses an out-of-range hour, minute or second.
+    let t = day.and_hms_opt(h, m, s)?;
+    Some(EntryStamp::Precise(t.and_utc().timestamp_millis()))
+}
+
+/// The hand-off freshness gate's core, mirroring raw_role_pair_checked's
+/// testable-core shape: `Ok(())` when the canon doc carries a dated session
+/// entry written at or after the outgoing session's term start, `Err`
+/// naming the doc and the section to write when it does not. The tests
+/// drive this core; plan() drives the same one on the live doc through
+/// hand_off_freshness, which owns the term-start ladder.
+pub(crate) fn hand_off_gate_checked(
+    doc: &std::path::Path,
+    text: Option<&str>,
+    term_start_ms: i64,
+    now_ms: i64,
+) -> Result<(), String> {
+    let doc_name = doc.display().to_string();
+    let form = "a dated entry (`- YYYY-MM-DD HH:MMZ: what this session decided`)";
+    let today = chrono::DateTime::from_timestamp_millis(now_ms)
+        .map(|dt| dt.date_naive().format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return Err(format!(
+            "hand-off refuses: the canon handoff doc {doc_name} is missing or unreadable. \
+             Write the doc with a `<!-- fno:session -->` fenced section under a `## ` heading \
+             and {form} from this session first."
+        ));
+    };
+    let blocks = crate::lead_checkin_orders::extract_session_blocks(text);
+    let heading = blocks
+        .iter()
+        .find_map(|b| {
+            b.strip_prefix("## ")
+                .map(|h| h.split_once('\n').map_or(h, |(t, _)| t))
+        })
+        .unwrap_or("a `<!-- fno:session -->` section");
+    let working: Vec<&String> = blocks
+        .iter()
+        .filter(|b| !is_session_placeholder(b))
+        .collect();
+    if working.is_empty() && !blocks.is_empty() {
+        return Err(format!(
+            "hand-off refuses: every `<!-- fno:session -->` section in {doc_name} is still \
+             the writer's placeholder. Replace the placeholder in the `{heading}` section \
+             with {form} from this session first."
+        ));
+    }
+    let stamps: Vec<EntryStamp> = working
+        .iter()
+        .flat_map(|b| b.lines())
+        .filter_map(dated_entry_stamp)
+        .collect();
+    if stamps.iter().any(|s| s.passes(term_start_ms)) {
+        return Ok(());
+    }
+    let found = stamps
+        .iter()
+        .max_by_key(|s| s.sort_ms())
+        .map(|s| s.display());
+    let found = found.as_deref().unwrap_or("none found");
+    let term = chrono::DateTime::from_timestamp_millis(term_start_ms)
+        .map(|dt| dt.format("%Y-%m-%d %H:%MZ").to_string())
+        .unwrap_or_else(|| term_start_ms.to_string());
+    return Err(format!(
+        "hand-off refuses: the newest dated entry in {doc_name} ({found}) predates this \
+         session's term start ({term}). Append {form} (today is {today}) to the `{heading}` \
+         section first."
+    ));
+}
+
+/// The doc header's `refreshed <ISO ts>` line, when present: the term-start
+/// ladder's second rung, read as the term start when no journal beat names
+/// the outgoing session (a human caller, or a journal the scan cannot read).
+fn refreshed_header_ms(text: &str) -> Option<i64> {
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("refreshed "))?;
+    let rest = line.trim().strip_prefix("refreshed ")?.trim();
+    crate::backlog_ready::parse_iso_str(rest)
+}
+
+/// Today 00:00 UTC: the ladder's last rung. An entry written now carries
+/// today's date, so it always passes against this rung and the hand-off can
+/// never deadlock, whatever the journals or the doc header say.
+fn today_start_ms(now_ms: i64) -> i64 {
+    chrono::DateTime::from_timestamp_millis(now_ms)
+        .and_then(|dt| dt.date_naive().and_hms_opt(0, 0, 0))
+        .map(|t| t.and_utc().timestamp_millis())
+        .unwrap_or(0)
+}
+
+/// The hand-off freshness gate on the live world: resolve the scope's canon
+/// doc, run the term-start ladder (oldest journal beat for the outgoing
+/// session, else the doc header's `refreshed` line, else today 00:00Z), then
+/// drive the same checked core the tests exercise. A human caller carries no
+/// session id, so the scope's current holder registry row names the term.
+fn hand_off_freshness(
+    scope: &str,
+    caller_session: Option<&str>,
+    entries: &[crate::state::RegistryEntry],
+    cwd: &std::path::Path,
+) -> Result<(), String> {
+    let handoffs_dir = crate::paths_cli::handoffs_dir(cwd);
+    let doc = crate::lead_checkin::team_handoff_doc(&handoffs_dir, scope).map_err(|e| {
+        format!(
+            "{e}; write the canon doc under {} first",
+            handoffs_dir.display()
+        )
+    })?;
+    let text = std::fs::read_to_string(&doc).ok();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session = caller_session.map(str::to_string).or_else(|| {
+        entries
+            .iter()
+            .find(|e| e.role_scope.as_deref() == Some(scope) && e.harness_session_id.is_some())
+            .and_then(|e| e.harness_session_id.clone())
+    });
+    let term_start_ms = session
+        .as_deref()
+        .and_then(|sid| {
+            crate::lead_history::term_start_for_session(
+                &crate::lead_history::default_journals(cwd),
+                sid,
+            )
+        })
+        .or_else(|| text.as_deref().and_then(refreshed_header_ms))
+        .unwrap_or_else(|| today_start_ms(now_ms));
+    hand_off_gate_checked(&doc, text.as_deref(), term_start_ms, now_ms)
+}
+
 /// Plan a `--promote` spawn before launch. Rewrites `params` (the seeded
 /// message, the drawn name, the role the codex lane stamps at mint) and
 /// `name`; a refusal prints the Python door's text and answers exit 2.
@@ -477,6 +710,12 @@ pub fn plan(
             "cannot decide role occupancy: the registry could not be read ({e})"
         ))
     })?;
+    if hand_off {
+        if let Err(msg) = hand_off_freshness(&scope, caller_session.as_deref(), &rows.entries, &cwd)
+        {
+            return Err(refuse(&msg));
+        }
+    }
     let redraw = name.trim().eq_ignore_ascii_case("redraw");
     let caller_name = caller["name"].as_str().map(str::to_string);
     let mut settle = json!({
