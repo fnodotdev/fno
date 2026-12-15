@@ -28,7 +28,7 @@ pub(crate) const PROXY_DEPTH_ENV: &str = "FNO_GH_PROXY_DEPTH";
 /// The exec line older installs wrote into the gh shim, when the proxy was
 /// its own binary. Still classified, so a stale shim reads as ours.
 pub(crate) const PROXY_EXEC_LINE: &str = "exec fno-gh-proxy \"$@\"";
-/// The tail of the exec line `ensure_proxy` writes now:
+/// The tail of the exec line older installs wrote into the shim:
 /// `exec <abs path>/fno-agent gh "$@"`.
 const PROXY_EXEC_TAIL: &str = " gh \"$@\"";
 /// The OTHER shape a shim takes: a pip/uv console script importing the entry
@@ -191,7 +191,7 @@ pub(crate) fn dispatch_helper(cmd: std::process::Command) -> std::process::Comma
 }
 
 /// The state-root's `bin/github-cli` dir (twin of `fno::gh_proxy::proxy_dir`,
-/// which installs the shim): `$HOME/.fno` or `$FNO_STATE_DIR`, never a settings load.
+/// where older installs left a shim the update now removes): `$HOME/.fno` or `$FNO_STATE_DIR`, never a settings load.
 fn machine_state_bin_github_cli() -> Option<PathBuf> {
     let root = non_empty_env("FNO_STATE_DIR")
         .map(PathBuf::from)
@@ -293,7 +293,7 @@ pub(crate) fn resolve_real_gh() -> Result<Option<String>, ProxyIdentityError> {
     Ok(None)
 }
 
-/// The backup name `fno::setup::gh_proxy::install_shim` gives the real gh.
+/// The backup name older installs gave the real gh they shadowed.
 const PRE_FNO_GH: &str = "gh.pre-fno";
 
 fn is_executable(path: &Path) -> bool {

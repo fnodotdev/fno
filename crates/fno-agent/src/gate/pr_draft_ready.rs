@@ -9,10 +9,10 @@
 //! open ready for review, never draft, unless the user asks in the moment -
 //! as a knob instead of rule text. Two consumers:
 //!
-//! - The gh proxy's delegate path refuses draft-intent argv (`gh pr create
-//!   --draft`, `gh pr ready <n> --draft`) from any Footnote-launched process;
-//!   the front door (`fno::gh_proxy`) puts the shim on every worker's PATH, so
-//!   this is the one door all six harnesses cross.
+//! - The gh proxy's delegate path (`fno-agent gh`, called by name) refuses
+//!   draft-intent argv (`gh pr create --draft`, `gh pr ready <n> --draft`)
+//!   from any Footnote-launched process. Plain `gh` is the real GitHub CLI
+//!   and never crosses it.
 //! - The pr-watch sweep flips an open fno-bound draft PR back to ready and
 //!   journals the flip as `pr_watch_draft_flip` (schema.yaml).
 //!

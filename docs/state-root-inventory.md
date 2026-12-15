@@ -257,7 +257,7 @@ One file per session, per day, or per throttle window.
 | `state/locks/github-request-budget.json` (+ `.lock`, `.fleet-hold`, `github-login.json`) | `crates/fno-agent/src/gate/gh_budget.rs` via the `fno-agent fleet-incident gh-budget` door; `gh_login.rs` writes `github-login.json` and `gh_budget.rs` writes `.fleet-hold` beside the ledger | rewritten per admitted request; stamps pruned past 60 s; the login cache lives 1 h (60 s on a failed read) |
 | `state/locks/github-request-spend.jsonl` (+ `.1`) | `crates/fno-agent/src/gate/gh_spend.rs` | one line per admitted or refused request: caller, shape, bucket, points, verdict; rotated at 8 MiB to one previous generation |
 | `state/locks/plan-<sha1>.lock` | `crates/fno-agent/src/backlog/plan_doc/lock.rs` (`PlanDocLock`), keyed on the plan doc's resolved path | advisory flock sidecar, one per plan doc the two writers rewrite; a held lock keeps the daemon's locks fold pending, and the takers re-resolve after the flock so the fold cannot split one; stale locks are reaped past `locks_retain_days` by the gc sweep |
-| `install/bin/github-cli/gh`, `gh.pre-fno` | `crates/fno/src/setup/gh_proxy.rs` via `proxy_dir()` | permanent proxy; one backup is retained only when an unrelated wrapper was present |
+| `install/bin/github-cli/gh`, `gh.pre-fno` | `crates/fno/src/setup/gh_proxy.rs` via `proxy_dir()` | retired: older installs wrote a gh shim here; `fno setup` and `fno doctor update` remove it and move a `gh.pre-fno` backup back to `gh` |
 
 `.preflight-receipt-locks/` is the shape to copy. It derives from `dirname "$GLOBAL_EVENTS_PATH"`, so it already follows the resolver, and it sits at the root because the events file does.
 
