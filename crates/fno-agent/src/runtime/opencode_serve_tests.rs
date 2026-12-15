@@ -247,10 +247,11 @@ fn a_missing_provider_on_a_serve_with_live_sessions_refuses_and_keeps_the_serve(
 
 #[test]
 fn only_an_idle_status_reads_as_not_live() {
-    assert!(is_live_status(&serde_json::json!({"type": "busy"})));
-    assert!(is_live_status(&serde_json::json!({"type": "retry"})));
-    assert!(is_live_status(&serde_json::json!("unknown shape")));
-    assert!(!is_live_status(&serde_json::json!({"type": "idle"})));
+    assert!(status_body_is_live(r#"{"s":{"type":"busy"}}"#));
+    assert!(status_body_is_live(r#"{"s":{"type":"retry"}}"#));
+    assert!(status_body_is_live(r#"{"s":"unknown shape"}"#));
+    assert!(!status_body_is_live(r#"{"s":{"type":"idle"}}"#));
+    assert!(!status_body_is_live("{}"));
 }
 
 #[test]

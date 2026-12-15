@@ -346,16 +346,15 @@ fn ensure_serve_in(home: &AgentsHome, cwd: Option<&Path>) -> Result<ServeHandle,
 
 /// The declared-server names the recorded serve was booted with.
 fn recorded_providers(home: &AgentsHome) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Recorded {
+        #[serde(default)]
+        providers: Vec<String>,
+    }
     std::fs::read_to_string(serve_state_path(home))
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|state| {
-            state.get("providers").and_then(|v| v.as_array()).map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-        })
+        .and_then(|raw| serde_json::from_str::<Recorded>(&raw).ok())
+        .map(|recorded| recorded.providers)
         .unwrap_or_default()
 }
 
@@ -386,20 +385,24 @@ fn live_session_dirs(serve: &ServeHandle, registry: &crate::state::Registry, cwd
                 Some(&serve.token),
                 HEALTH_TIMEOUT,
             ) {
-                Ok((200, body)) => serde_json::from_str::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|v| v.as_object().map(|m| m.values().any(is_live_status)))
-                    .unwrap_or(true),
+                Ok((200, body)) => status_body_is_live(&body),
                 _ => true,
             }
         })
         .count()
 }
 
-/// The status map lists a session only while it works (`busy`, `retry`); a
-/// type this code does not know counts as live.
-fn is_live_status(status: &serde_json::Value) -> bool {
-    status.get("type").and_then(|v| v.as_str()) != Some("idle")
+/// The status body lists a session only while it works (`busy`, `retry`).
+/// A type this code does not know, and a body it cannot read, count as live.
+fn status_body_is_live(body: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct SessionStatus {
+        #[serde(rename = "type", default)]
+        kind: Option<String>,
+    }
+    serde_json::from_str::<std::collections::HashMap<String, SessionStatus>>(body)
+        .map(|sessions| sessions.values().any(|s| s.kind.as_deref() != Some("idle")))
+        .unwrap_or(true)
 }
 
 /// The shared serve for a dispatch whose model may sit on a declared local
