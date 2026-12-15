@@ -39,9 +39,11 @@
 #                        print a manual PATH hint instead
 #   FNO_NO_WIRE          set to any non-empty value to skip the plugin wiring step
 #                        (every agent CLI on PATH gets the fno plugin otherwise;
-#                        `fno do wizard` still chooses by hand) and the
-#                        end-of-install wizard; the non-interactive setup is
-#                        skipped with it
+#                        `fno do wizard` still chooses by hand); the
+#                        non-interactive setup is skipped with it. A person on
+#                        a terminal of a machine fno has not set up gets no
+#                        wiring here: their first `fno` opens the wizard,
+#                        which wires every found CLI
 #
 # The channel is read from the TREE this script sits in: the nightly tag stamps
 # a dev version into .claude-plugin/plugin.json, so an install run from inside a

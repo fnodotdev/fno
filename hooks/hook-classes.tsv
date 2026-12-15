@@ -8,6 +8,7 @@ claude	PreToolUse	artifact-review-page-guard.sh	block	open
 claude	PreToolUse	review-hold.sh	block	open
 claude	PermissionRequest	worktree-relocation-allow.sh	block	closed
 claude	PermissionRequest	session-state.sh	wait	-
+claude	PermissionRequest	permission-relay.sh	block	open
 claude	Notification	session-state.sh	wait	-
 claude	UserPromptSubmit	hook-front.sh	wait	-
 claude	Stop	hook-front.sh	block	open
