@@ -919,7 +919,8 @@ fn stopped_copy_rows() {
             summary.kept[0].reason.contains("no provenance"),
             "{summary:?}"
         );
-        assert_eq!(summary.kept[0].class, "unmarked", "{summary:?}");
+        let kept = summary.kept.first().expect("scope off keeps the row");
+        assert_eq!(kept.class, "unmarked", "{summary:?}");
     }
 
     // Scenario: name_only_release_stops_at_stopped.
@@ -976,9 +977,7 @@ fn stopped_copy_rows() {
             &|_| Some("/route-settings/abc.json".to_string()),
         );
         assert!(summary.retired.is_empty(), "{summary:?}");
-        assert!(
-            summary.kept[0].reason.contains("roster scope off"),
-            "{summary:?}"
-        );
+        let kept = summary.kept.first().expect("scope off keeps the row");
+        assert!(kept.reason.contains("roster scope off"), "{summary:?}");
     }
 }
