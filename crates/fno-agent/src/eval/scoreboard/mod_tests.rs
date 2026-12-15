@@ -105,35 +105,23 @@ fn flow_buckets_confirmed_deliveries_by_local_week() {
     );
 }
 
-/// The quick template writes `Files to Modify`, not `File Ownership Map`;
-/// the scorer reads both headings, so quick plans score drift instead of
-/// freezing at null.
+/// One declaration under the scoreboard scope's net cap: the three report
+/// arms the parity golden cannot reach share it (the golden's window is
+/// wide, so no row is out of window, and its diff-less nodes never reach
+/// the no-file-table arm). Drift through a `Files to Modify` table itself
+/// is pinned by the golden (x-1: unplanned 3, untouched 2).
 #[test]
-fn files_to_modify_table_scores_drift() {
-    let plan =
-        "# Plan q\n\n## Files to Modify\n\n| File | Change |\n|---|---|\n| `src/a.rs` | Modify |\n";
-    let files = vec!["src/a.rs".to_string(), "src/b.rs".to_string()];
-    let out = plan_join::score_fidelity(Some(plan), Some("- done"), Some(&files));
-    assert_eq!(out["scope_drift"]["unplanned"], json!(["src/b.rs"]));
-    assert_eq!(out["scope_drift"]["untouched"], json!([]));
-}
-
-/// A plan declaring no file table cannot be measured: drift stays null
-/// rather than reading every diff file as unplanned.
-#[test]
-fn plan_without_file_tables_keeps_drift_null() {
+fn plan_report_folds_admit_only_measurable_rows() {
+    // A readable plan with a diff that declares no file table cannot be
+    // measured: drift stays null rather than reading every file unplanned.
     let plan = "# Plan p\n\n## Context\n\nNothing declared.\n";
     let files = vec!["src/a.rs".to_string()];
     let out = plan_join::score_fidelity(Some(plan), Some("- done"), Some(&files));
     assert_eq!(out["scope_drift"], Value::Null);
     assert_eq!(out["data_model_surprise"], Value::Null);
-}
-
-/// AC5's planned set: only in-window blueprint rows count. An execute row
-/// never joins, an unstamped row never joins, and an out-of-window
-/// blueprint row is excluded even when the node also has an in-window one.
-#[test]
-fn blueprint_rows_admit_only_in_window_blueprint_rows() {
+    // AC5's planned set: an execute row never joins, an unstamped row never
+    // joins, an out-of-window blueprint row is excluded even when the node
+    // also has an in-window one.
     let now = readers::parse_ts(Some(&json!("2026-12-14T12:00:00Z"))).unwrap();
     let cutoff = now - chrono::Duration::days(7);
     let sessions = vec![
@@ -163,14 +151,8 @@ fn blueprint_rows_admit_only_in_window_blueprint_rows() {
         bp[0].get("session_id").and_then(Value::as_str),
         Some("s-in")
     );
-}
-
-/// AC7's gap: only an execute starting LATER than the blueprint end counts.
-/// Earlier executes never yield a gap (the aggregate buckets such a node
-/// under never_executed), no executes never yield one, and the minimum
-/// later start wins.
-#[test]
-fn gap_hours_takes_the_first_later_execute_start() {
+    // AC7's gap: only a LATER execute start yields one, and the minimum
+    // later start wins.
     let bp_end = readers::parse_ts(Some(&json!("2026-12-10T12:00:00Z"))).unwrap();
     let before = vec![json!({"session_id": "s-e0", "started_at": "2026-12-10T10:00:00Z"})];
     let mixed = vec![
