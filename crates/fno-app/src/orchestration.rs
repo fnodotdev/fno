@@ -1,6 +1,7 @@
 //! Orchestration mode: the command center board. Seats lists every
 //! machine's seats and their nodes; Next lists the ready, unclaimed backlog
-//! rows; Questions lists what waits on the user, each option one click; the
+//! rows; Planning lists the live plans a node binds; Questions lists what
+//! waits on the user, each option one click; the
 //! composer routes a message to the owning lead. All read the shared HQ
 //! board, so they match `/hq/model.json`. A failed read shows its error
 //! above the last good rows.
@@ -23,6 +24,8 @@ const NODE_W: usize = 11;
 pub(crate) const QUESTIONS_W: f32 = 440.0;
 /// The next queue's column width.
 pub(crate) const NEXT_W: f32 = 300.0;
+/// The planning column's width.
+const PLANS_W: f32 = 340.0;
 
 /// A failed read in the error color. Before the first read the body says
 /// "reading…" instead, so this shows nothing.
@@ -355,6 +358,8 @@ fn quiet_board(board: &Board) -> bool {
         && board.questions_newest_first().is_empty()
         && board.next_error().is_none()
         && board.next().is_empty()
+        && board.plans_error().is_none()
+        && board.plans().is_empty()
         && !any_seat(board)
 }
 
@@ -433,6 +438,111 @@ fn next_column(root: &Root) -> Div {
             .child(col(id.to_string(), NODE_W, Role::Meta, root, adv))
             .child(col(priority.to_string(), 4, Role::Hint, root, adv))
             .child(col(ui::cut(title, title_w), 0, Role::Body, root, adv));
+        out = out.child(line);
+    }
+    out
+}
+
+/// A plan row's glyph: a set of its own, apart from Next's and the seats'.
+fn plan_glyph(status: &str) -> char {
+    match status {
+        "in_progress" => '▶',
+        "ready" => '□',
+        "blocked" => '■',
+        "in_review" => '◐',
+        _ => '◌',
+    }
+}
+
+/// The in-flight cell: running and who holds it, else the status word.
+fn plan_state(status: &str, holder: Option<&str>) -> String {
+    match (status, holder) {
+        ("in_progress", Some(h)) => format!("running {h}"),
+        ("in_progress", None) => "running".into(),
+        (word, _) => word.replace('_', " "),
+    }
+}
+
+/// The wave cell: how many waves the plan declares.
+fn wave_cell(waves: Option<u64>) -> String {
+    match waves {
+        None | Some(0) => "no waves".into(),
+        Some(1) => "1 wave".into(),
+        Some(n) => format!("{n} waves"),
+    }
+}
+
+/// The Planning column: live plans a node binds, in keeper order, two lines
+/// each: glyph, node, the in-flight cell, the wave cell and the open arrow,
+/// then the title. A failed read shows its error above the last good rows.
+fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
+    let p = root.palette;
+    let adv = root.adv;
+    let mut out = div().flex().flex_col().child(ui::section("Planning", &p));
+    if let Some(e) = root.board.plans_error() {
+        out = out.children(error_line(e, root));
+    }
+    if !root.board.read_yet() {
+        return out.child(ui::quiet("reading…", &p));
+    }
+    let rows = root.board.plans();
+    if rows.is_empty() && root.board.plans_error().is_none() {
+        return out
+            .child(ui::quiet("no active plans", &p))
+            .child(ui::text("plans appear here when a node binds one", Role::Hint, &p).px_3());
+    }
+    let title_w = ((px(PLANS_W - 48.0) / adv).floor() as usize).max(4);
+    for row in rows.iter() {
+        let id = row["id"].as_str().unwrap_or_default();
+        let status = row["status"].as_str().unwrap_or_default();
+        let title = row["title"].as_str().unwrap_or_default();
+        let color = match status {
+            "in_progress" => p.ok,
+            "blocked" => p.error,
+            "in_review" => p.warn,
+            _ => p.faint,
+        };
+        let link = row["plan_uri"]
+            .as_str()
+            .or_else(|| row["plan_file"].as_str())
+            .map(str::to_string);
+        let mut head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(20.0))
+            .child(
+                div()
+                    .w(adv * 2.0)
+                    .flex_none()
+                    .text_color(rgb(color))
+                    .child(plan_glyph(status).to_string()),
+            )
+            .child(col(id.to_string(), NODE_W, Role::Meta, root, adv))
+            .child(div().flex_1().min_w_0().child(col(
+                plan_state(status, row["holder"].as_str()),
+                0,
+                Role::Meta,
+                root,
+                adv,
+            )))
+            .child(ui::text(wave_cell(row["waves"].as_u64()), Role::Hint, &p));
+        if let Some(url) = link {
+            head = head.child(
+                div()
+                    .id(ElementId::Name(format!("plan-open-{id}").into()))
+                    .cursor_pointer()
+                    .text_color(rgb(p.faint))
+                    .child("↗")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+            );
+        }
+        let line = div().flex().flex_col().px_3().pb_1().child(head).child(
+            div()
+                .pl(adv * 2.0 + px(8.0))
+                .child(ui::text(ui::cut(title, title_w), Role::Body, &p)),
+        );
         out = out.child(line);
     }
     out
@@ -535,7 +645,7 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) {
     cx.notify();
 }
 
-/// Seats, Next and Questions side by side, each scrolling on its own, so a
+/// Seats, Next, Planning and Questions side by side, each scrolling on its own, so a
 /// long seat list never pushes the questions out of sight. The composer row
 /// sits under the columns; when a read lands with everything empty, the
 /// board area shows the designed empty state and the composer stays.
@@ -583,6 +693,12 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                 .w(px(root.board_next_w))
                 .flex_none()
                 .child(next_column(root)),
+        )
+        .child(
+            column("board-plans")
+                .w(px(PLANS_W))
+                .flex_none()
+                .child(plans_column(root, cx)),
         )
         .child(
             pane_seam::seam(pane_seam::SeamKind::BoardFeed, &p).on_mouse_down(
@@ -660,6 +776,44 @@ mod tests {
             &[],
         );
         assert!(!quiet_board(&b));
+        // A plan in flight is not in Next, and still blocks the empty state.
+        let rows = vec![json!({"id": "x-2", "status": "in_progress", "plan_path": "/v/p.md"})];
+        inputs.rows = fno::node_row::rows_from_values(rows);
+        b.record(
+            Ok(json!({ "machines": [] })),
+            Ok(fno::needs_overlay::QuestionsFold::default()),
+            None,
+            &inputs,
+            2,
+            &[],
+        );
+        assert!(b.next().is_empty() && !quiet_board(&b));
+    }
+
+    #[test]
+    fn plan_rows_read_their_own_glyphs_state_and_wave_count() {
+        let cases = [
+            (
+                "in_progress",
+                Some("tty-1"),
+                Some(3),
+                ('▶', "running tty-1", "3 waves"),
+            ),
+            ("ready", None, Some(0), ('□', "ready", "no waves")),
+            ("blocked", None, Some(1), ('■', "blocked", "1 wave")),
+            ("in_review", None, None, ('◐', "in review", "no waves")),
+        ];
+        for (status, holder, waves, (glyph, state, wave)) in cases {
+            assert_eq!(
+                (
+                    plan_glyph(status),
+                    plan_state(status, holder),
+                    wave_cell(waves)
+                ),
+                (glyph, state.to_string(), wave.to_string()),
+                "{status}"
+            );
+        }
     }
 
     #[test]
