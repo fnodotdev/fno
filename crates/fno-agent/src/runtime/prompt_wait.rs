@@ -107,6 +107,17 @@ impl Waiting {
         now.saturating_sub(self.since_ms) / 60_000
     }
 
+    /// `asks '<command>' with options 1. Yes | 2. No`, when the menu was read.
+    fn asks(&self) -> Option<String> {
+        self.menu.as_ref().map(|m| {
+            format!(
+                "asks {} with options {}",
+                crate::thread_dialog::asked_line(m).unwrap_or_else(|| "'(no command line)'".into()),
+                crate::thread_dialog::numbered(m)
+            )
+        })
+    }
+
     /// The check-in line: the finding and the remedy in one sentence.
     pub(crate) fn line(&self, now: i64) -> String {
         if !self.grants.is_empty() {
@@ -119,14 +130,7 @@ impl Waiting {
                 self.short_id
             );
         }
-        let shown = match &self.menu {
-            Some(m) => format!(
-                " asks {} with options {}",
-                crate::thread_dialog::asked_line(m).unwrap_or_else(|| "'(no command line)'".into()),
-                crate::thread_dialog::numbered(m)
-            ),
-            None => String::new(),
-        };
+        let shown = self.asks().map(|a| format!(" {a}")).unwrap_or_default();
         format!(
             "WAITING ON APPROVAL: {} (claude thread {}) {} for {}m{shown} - a person answers at: claude attach {}",
             self.name,
@@ -270,12 +274,14 @@ fn notice(w: &Waiting, now: i64) -> String {
             w.short_id
         );
     }
+    let shown = w.asks().map(|a| format!(" It {a}.")).unwrap_or_default();
     format!(
-        "Worker {} has waited {}m on a {} on {}. Nothing answers it on its own. Run `claude attach {}` on that host and pick an option.",
+        "Worker {} has waited {}m on a {} on {}.{shown} Left unanswered it is denied at {}m. Run `claude attach {}` on that host and pick an option.",
         w.name,
         w.minutes(now),
         w.waiting_for,
         crate::session_origin::this_machine(),
+        DENY_AFTER_MS / 60_000,
         w.short_id
     )
 }
