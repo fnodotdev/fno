@@ -1760,6 +1760,10 @@
      "default": {}
     },
     {
+     "name": "leads",
+     "default": {}
+    },
+    {
      "name": "fallback",
      "default": {}
     },
@@ -3114,6 +3118,19 @@
     }
    ]
   },
+  "SpawnLeadBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "model",
+     "default": ""
+    },
+    {
+     "name": "harness",
+     "default": ""
+    }
+   ]
+  },
   "SpawnProfileBlock": {
    "extra": "ignore",
    "fields": [
@@ -4245,6 +4262,7 @@
   "agents.defaults.account",
   "agents.defaults.harness",
   "agents.profiles",
+  "agents.leads",
   "agents.pane_group_max",
   "agents.fallback",
   "agents.silence_deadline_seconds",

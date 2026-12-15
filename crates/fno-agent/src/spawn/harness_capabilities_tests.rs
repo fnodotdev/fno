@@ -15,6 +15,33 @@ fn the_answer_maps_to_the_harness_response_key() {
     assert_eq!(key("deny"), "3");
 }
 
+/// The lead-spawn pin's final tier reads off the packaged rows: claude and
+/// codex name their frontier model, and a row without the key leaves lead
+/// spawns on that harness lane-default. Every named model must be a member
+/// of its own roster (the load validation refuses drift, this proves the
+/// shipped rows pass it).
+#[test]
+fn lead_model_reads_off_the_packaged_rows() {
+    let contract = HarnessContract::packaged().unwrap();
+    assert_eq!(
+        contract
+            .capabilities("claude")
+            .unwrap()
+            .lead_model
+            .as_deref(),
+        Some("opus")
+    );
+    assert_eq!(
+        contract
+            .capabilities("codex")
+            .unwrap()
+            .lead_model
+            .as_deref(),
+        Some("gpt-6-astra")
+    );
+    assert_eq!(contract.capabilities("footnote").unwrap().lead_model, None);
+}
+
 /// Roster and teaching metadata cannot drift apart: every native command
 /// carries a meta row (the render command promises one line per command) and
 /// every meta key names a roster command (a stale meta row would render a
