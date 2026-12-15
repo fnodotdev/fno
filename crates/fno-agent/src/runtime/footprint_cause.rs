@@ -1983,20 +1983,26 @@ pub(crate) struct FseventsdRow {
 /// young.
 pub(crate) const FSEVENTSD_RSS_ALARM_KB: u64 = 1_000_000;
 
+/// Split one `ps -axo <a>=,<b>=,comm=` row into its two numeric columns and
+/// the command path. `ps` right-aligns each column, so a narrow value sits
+/// after a run of spaces (`  121  23260 /System/...`), and a single-space
+/// split reads an empty field.
+pub(crate) fn ps_columns(line: &str) -> Option<(&str, &str, &str)> {
+    let (first, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let (second, comm) = rest.trim_start().split_once(char::is_whitespace)?;
+    let comm = comm.trim();
+    (!comm.is_empty()).then_some((first, second, comm))
+}
+
 /// Parse `ps -axo pid=,rss=,comm=` text into the fseventsd row, matched on
 /// the command path's basename so an unrelated row never takes it. `None`
 /// when no row names it (no daemon, or not macOS).
 pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        let mut parts = trimmed.splitn(3, char::is_whitespace);
-        let Some(pid) = parts.next().and_then(|t| t.parse::<u32>().ok()) else {
+        let Some((pid, rss_kb, comm)) = ps_columns(line) else {
             continue;
         };
-        let Some(rss_kb) = parts.next().and_then(|t| t.parse::<u64>().ok()) else {
-            continue;
-        };
-        let Some(comm) = parts.next() else {
+        let (Ok(pid), Ok(rss_kb)) = (pid.parse::<u32>(), rss_kb.parse::<u64>()) else {
             continue;
         };
         if basename(comm) == "fseventsd" {

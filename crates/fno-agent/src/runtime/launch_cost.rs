@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use super::footprint_cause::basename;
+use super::footprint_cause::{basename, ps_columns};
 use crate::bounded_cmd::OutputBounded;
 
 /// A launch over this reads slow. A healthy machine starts each probe in
@@ -85,17 +85,13 @@ fn time_launch(name: &str, path: Option<PathBuf>, arg: &str) -> Launch {
 pub(crate) fn assessors_from_ps(text: &str) -> Vec<Assessor> {
     let mut rows = Vec::new();
     for line in text.lines() {
-        let mut parts = line.trim_start().splitn(3, char::is_whitespace);
-        let Some(pid) = parts.next().and_then(|t| t.parse::<u32>().ok()) else {
+        let Some((pid, cpu_pct, comm)) = ps_columns(line) else {
             continue;
         };
-        let Some(cpu_pct) = parts.next().and_then(|t| t.trim().parse::<f64>().ok()) else {
+        let (Ok(pid), Ok(cpu_pct)) = (pid.parse::<u32>(), cpu_pct.parse::<f64>()) else {
             continue;
         };
-        let Some(comm) = parts.next() else {
-            continue;
-        };
-        let name = basename(comm.trim());
+        let name = basename(comm);
         if ASSESSORS.contains(&name) {
             rows.push(Assessor {
                 name: name.to_string(),
@@ -165,8 +161,8 @@ impl LaunchCost {
         };
         vec![
             restart,
-            "exempt the terminal: System Settings > Privacy & Security > Developer Tools, add your terminal app and restart it; what it launches skips the assessment (run spctl developer-mode enable-terminal if the pane is missing)".into(),
-            "stop local cargo builds: every fresh binary is assessed on its first launch; CI builds and tests".into(),
+            "exempt the terminal: System Settings > Privacy & Security > Developer Tools, add your terminal app and restart it, so what it launches skips the assessment (spctl developer-mode enable-terminal shows the pane when it is missing)".into(),
+            "stop local cargo builds: every fresh binary is assessed on its first launch, so leave building and testing to CI".into(),
         ]
     }
 
@@ -205,10 +201,19 @@ impl LaunchCost {
         if self.assessors.is_empty() {
             out.push("exec assessors: none running".into());
         } else {
-            let rows: Vec<String> = self
-                .assessors
+            let rows: Vec<String> = ASSESSORS
                 .iter()
-                .map(|a| format!("{} pid {} at {:.1}% CPU", a.name, a.pid, a.cpu_pct))
+                .filter_map(|name| {
+                    let mine: Vec<&Assessor> =
+                        self.assessors.iter().filter(|a| a.name == *name).collect();
+                    let busiest = mine.iter().max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))?;
+                    let total: f64 = mine.iter().map(|a| a.cpu_pct).sum();
+                    Some(format!(
+                        "{name} {total:.1}% CPU ({} process(es), busiest pid {})",
+                        mine.len(),
+                        busiest.pid
+                    ))
+                })
                 .collect();
             out.push(format!("exec assessors: {}", rows.join(", ")));
         }
@@ -238,7 +243,7 @@ mod tests {
     /// unrelated row or a malformed line never takes a slot.
     #[test]
     fn assessors_parse_ps_text_by_basename() {
-        let text = "  412 76.5 /usr/libexec/syspolicyd\n  98 2.0 /usr/libexec/trustd\n 5120 19.8 /usr/libexec/trustd\n 777 50.0 /tmp/not-syspolicyd-x\nbogus line\n";
+        let text = "  412  76.5 /usr/libexec/syspolicyd\n   98   2.0 /usr/libexec/trustd\n 5120  19.8 /usr/libexec/trustd\n  279   0.0 /usr/libexec/trustdFileHelper\n  777  50.0 /tmp/not-syspolicyd-x\nbogus line\n";
         let rows = assessors_from_ps(text);
         assert_eq!(
             rows.iter()
@@ -272,7 +277,10 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(text.contains("syspolicyd pid 412 at 76.5% CPU"), "{text}");
+        assert!(
+            text.contains("syspolicyd 76.5% CPU (1 process(es), busiest pid 412)"),
+            "{text}"
+        );
         if cfg!(target_os = "macos") {
             assert!(text.contains("sudo kill 412"), "{text}");
             assert!(text.contains("Developer Tools"), "{text}");
