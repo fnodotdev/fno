@@ -83,7 +83,7 @@ pub(crate) fn is_planned_row(row: &Value) -> bool {
     )
 }
 
-fn in_window(
+pub(crate) fn in_window(
     ts_raw: Option<&Value>,
     cutoff: chrono::DateTime<chrono::Local>,
     now: chrono::DateTime<chrono::Local>,

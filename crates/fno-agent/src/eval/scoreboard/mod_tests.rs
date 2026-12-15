@@ -128,3 +128,59 @@ fn plan_without_file_tables_keeps_drift_null() {
     assert_eq!(out["scope_drift"], Value::Null);
     assert_eq!(out["data_model_surprise"], Value::Null);
 }
+
+/// AC5's planned set: only in-window blueprint rows count. An execute row
+/// never joins, an unstamped row never joins, and an out-of-window
+/// blueprint row is excluded even when the node also has an in-window one.
+#[test]
+fn blueprint_rows_admit_only_in_window_blueprint_rows() {
+    let now = readers::parse_ts(Some(&json!("2026-12-14T12:00:00Z"))).unwrap();
+    let cutoff = now - chrono::Duration::days(7);
+    let sessions = vec![
+        json!({
+            "session_id": "s-old",
+            "phase": "blueprint",
+            "started_at": "2026-12-01T10:00:00Z",
+            "ended_at": "2026-12-01T11:00:00Z",
+        }),
+        json!({
+            "session_id": "s-in",
+            "phase": "blueprint",
+            "started_at": "2026-12-12T10:00:00Z",
+            "ended_at": "2026-12-12T11:00:00Z",
+        }),
+        json!({
+            "session_id": "s-exec",
+            "phase": "execute",
+            "started_at": "2026-12-12T12:00:00Z",
+            "ended_at": "2026-12-12T13:00:00Z",
+        }),
+        json!({"session_id": "s-nostamp", "phase": "blueprint"}),
+    ];
+    let bp = plan_report::blueprint_rows(&sessions, cutoff, now);
+    assert_eq!(bp.len(), 1);
+    assert_eq!(
+        bp[0].get("session_id").and_then(Value::as_str),
+        Some("s-in")
+    );
+}
+
+/// AC7's gap: only an execute starting LATER than the blueprint end counts.
+/// Earlier executes never yield a gap (the aggregate buckets such a node
+/// under never_executed), no executes never yield one, and the minimum
+/// later start wins.
+#[test]
+fn gap_hours_takes_the_first_later_execute_start() {
+    let bp_end = readers::parse_ts(Some(&json!("2026-12-10T12:00:00Z"))).unwrap();
+    let before = vec![json!({"session_id": "s-e0", "started_at": "2026-12-10T10:00:00Z"})];
+    let mixed = vec![
+        json!({"session_id": "s-e1", "started_at": "2026-12-10T10:00:00Z"}),
+        json!({"session_id": "s-e2", "started_at": "2026-12-10T12:30:00Z"}),
+    ];
+    assert_eq!(plan_report::gap_hours(bp_end, &[]), None);
+    assert_eq!(plan_report::gap_hours(bp_end, &[&before[0]]), None);
+    assert_eq!(
+        plan_report::gap_hours(bp_end, &mixed.iter().collect::<Vec<_>>()),
+        Some(0.5)
+    );
+}

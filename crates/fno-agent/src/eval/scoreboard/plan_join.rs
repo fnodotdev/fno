@@ -300,9 +300,10 @@ fn repo_slug_from_url(url: &str) -> Option<String> {
     (!slug.is_empty() && slug.matches('/').count() == 1).then(|| slug.to_string())
 }
 
-/// `_declared_probes`: `done_probes` in the plan doc's frontmatter. Malformed
-/// frontmatter declares nothing readable.
-pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
+/// `_declared_probes`: one frontmatter list (`done_probes` for the fidelity
+/// join, `close_probes` for the plan report). Malformed frontmatter declares
+/// nothing readable.
+pub(crate) fn declared_list(plan_doc: Option<&str>, key: &str) -> Vec<String> {
     let Some(doc) = plan_doc else {
         return Vec::new();
     };
@@ -317,9 +318,9 @@ pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
     let Ok(fm) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(body) else {
         return Vec::new();
     };
-    let Some(probes) = fm.get("done_probes") else {
+    let Some(probes) = fm.get(key) else {
         // The body form keeps the list in the `## Gate records` fence.
-        return crate::plan_doc::records::body_list(doc, "done_probes")
+        return crate::plan_doc::records::body_list(doc, key)
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -335,6 +336,11 @@ pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
                 .unwrap_or_default(),
         })
         .collect()
+}
+
+/// `_declared_probes`: `done_probes` in the plan doc's frontmatter.
+pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
+    declared_list(plan_doc, "done_probes")
 }
 
 /// `_probe_evidence`: the delivery session's LAST recorded probe results,
