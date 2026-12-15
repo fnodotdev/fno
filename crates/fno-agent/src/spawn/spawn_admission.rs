@@ -1173,7 +1173,9 @@ pub fn admit(
     // The lead pin's predecessor tier: the calling session's own registry
     // row, read the way the promote door reads it. Only a lead spawn pays
     // the read.
-    let calling = if argv_has_team(out) || argv_has_hand_off(out) {
+    let calling = if crate::spawn_compose::argv_has_team(out)
+        || crate::spawn_compose::argv_has_hand_off(out)
+    {
         match crate::spawn_promote::calling_row(home) {
             crate::spawn_promote::Calling::Agent(row, _) => Some(*row),
             _ => None,
@@ -1192,6 +1194,12 @@ pub fn admit(
         .as_ref()
         .and_then(|row| row.harness.as_deref().filter(|h| !h.is_empty()))
         .map(str::to_string);
+    // The hand-off spawn's team scope: the calling row's role_scope, so a
+    // `--hand-off` can hit a team key before the default rung.
+    let role_scope = calling
+        .as_ref()
+        .and_then(|row| row.role_scope.as_deref().filter(|s| !s.is_empty()))
+        .map(str::to_string);
     let payload = json!({
         "argv": out,
         "node_command": node_command,
@@ -1202,6 +1210,7 @@ pub fn admit(
         "verbose": verbose_requested(out),
         "predecessor_model": predecessor_model,
         "predecessor_harness": predecessor_harness,
+        "role_scope": role_scope,
     });
     let inputs = crate::spawn_compose::gather(&payload, cwd);
     let answer = crate::spawn_compose::compose(&inputs);

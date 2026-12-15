@@ -176,12 +176,16 @@ fn main() {
             fno_agent::usage_events::exit_cli(code);
         }
     }
-    let args = match fno_agent::spawn_seam::admit_spawn(args) {
-        Ok(args) => args,
+    let admitted = match fno_agent::spawn_seam::admit_spawn(args) {
+        Ok(admitted) => admitted,
         Err(code) => fno_agent::usage_events::exit_cli(code),
     };
+    let args = admitted.argv;
     if let Some(timing) = spawn_timing.as_mut() {
         timing.record_seam();
+        // The basis rides the timing to the claude receipt and the pane row;
+        // every launch lane reads it back through SpawnTiming::model_basis.
+        timing.record_model_basis(admitted.model_basis);
     }
     // Every other client command passes its own seam (agents_seam).
     let command = args.first().cloned().unwrap_or_default();

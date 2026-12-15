@@ -1290,6 +1290,7 @@ pub fn write_pane_row(
         .filter(|m| !m.is_empty())
         .map(str::to_string);
     let basis = requested
+        .as_ref()
         .map(|_| "requested".to_string())
         .or_else(|| pinned.clone().and(ctx.model_basis.clone()));
     let entry = RegistryEntry {
@@ -1302,7 +1303,7 @@ pub fn write_pane_row(
             .flatten(),
         // A compose pin's model rides the fence the route never names; the
         // row records it with the tier that chose it.
-        model: requested.clone().or(pinned),
+        model: requested.or(pinned),
         model_basis: basis,
         effort: None,
         requested_model: None,

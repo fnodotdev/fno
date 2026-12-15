@@ -8,6 +8,7 @@
 //! environment. Reached as payload kind `compose` on the spawn-overlay command.
 
 use crate::harness::{AsHarness, Harness};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -46,6 +47,10 @@ pub struct Inputs {
     /// spawn only: the predecessor tier of the pin.
     pub predecessor_model: Option<String>,
     pub predecessor_harness: Option<String>,
+    /// The calling row's `role_scope`, passed in the admission payload: a
+    /// `--hand-off` spawn inherits it as its team-key scope. A `--promote`
+    /// argv names its own scope on the argv and ignores this.
+    pub hand_off_scope: Option<String>,
     /// The resolved node id (flag/env/seed) and its graph row.
     pub node: Option<String>,
     pub node_row: Option<Value>,
@@ -57,12 +62,25 @@ pub struct Inputs {
 
 /// Production read side: config subtrees, the node and its row, the ambient
 /// harness. The parity tests never call this.
+/// The admission payload's lead-seed block, parsed once (R1: no
+/// string-literal `.get` reads): the predecessor tier and the hand-off
+/// scope the calling row supplies. Absent keys and nulls read as `None`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct LeadSeed<'a> {
+    predecessor_model: Option<&'a str>,
+    predecessor_harness: Option<&'a str>,
+    role_scope: Option<&'a str>,
+}
+
 pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
     let cfg = |keys: &[&str]| {
         crate::agents_config::config_value_deep(cwd, keys)
             .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()))
     };
     let scan = ask.get("scan").cloned().unwrap_or_else(|| json!({}));
+    // The lead seed, parsed once against the payload's borrowed value.
+    let seed = LeadSeed::deserialize(ask).unwrap_or_default();
     let env_node = ask
         .get("env_node")
         .and_then(Value::as_str)
@@ -107,14 +125,16 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
         env_node,
         facts: ask.get("facts").cloned().unwrap_or_else(|| json!({})),
         leads: cfg(&["agents", "leads"]),
-        predecessor_model: ask
-            .get("predecessor_model")
-            .and_then(Value::as_str)
+        predecessor_model: seed
+            .predecessor_model
             .filter(|v| !v.is_empty())
             .map(str::to_string),
-        predecessor_harness: ask
-            .get("predecessor_harness")
-            .and_then(Value::as_str)
+        predecessor_harness: seed
+            .predecessor_harness
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+        hand_off_scope: seed
+            .role_scope
             .filter(|v| !v.is_empty())
             .map(str::to_string),
         node,
@@ -393,8 +413,8 @@ pub struct Answer {
     /// The lead pin's model tier that applied, carried only when the spawn
     /// is a lead spawn (`--promote`/`--hand-off`) and the pin chose the
     /// model: the receipt names the tier (`agents.leads.<scope>`,
-    /// `agents.leads.default`, `predecessor row`, `lead_model`). Cleared
-    /// when the pin's `--model` never landed behind the fence.
+    /// `agents.leads.default`, `predecessor`, `capabilities <harness>`).
+    /// Cleared when the pin's `--model` never landed behind the fence.
     pub model_basis: Option<String>,
     /// The billing gate needs `facts.role_resolves` and the ask carried no
     /// answer: nothing applied, nothing journaled; the transport resolves
@@ -1098,13 +1118,24 @@ fn overlays_present(stage: &Stage) -> bool {
 
 /// The early return: no config field resolved, no grid candidate, no
 /// receipts, no overlays - any `--model` here was typed, so only the vendor
-/// check and the journal run.
+/// check and the journal run. A lead spawn with no typed flags never takes
+/// this door: the lead pin is its untyped answer, so the "any `--model`
+/// here was typed" premise does not hold and the walk keeps going.
 fn early_return(stage: &Stage, fields: &Fields, seam: &mut Seam) -> bool {
     let any_field = !fields.route.0.is_empty()
         || !fields.account.0.is_empty()
         || !fields.pane_group.0.is_empty();
     let grid_candidate = grid_candidate(stage).is_some();
-    if any_field || grid_candidate || !seam.applied.is_empty() || overlays_present(stage) {
+    let argv = &stage.inputs.argv;
+    let lead_pending = !stage.scan.has_model
+        && !stage.scan.has_harness
+        && (argv_has_team(argv) || argv_has_hand_off(argv));
+    if any_field
+        || grid_candidate
+        || lead_pending
+        || !seam.applied.is_empty()
+        || overlays_present(stage)
+    {
         return false;
     }
     // Nothing else resolved, so a typed pin is the whole spawn: the floor
@@ -1301,9 +1332,11 @@ fn lane_model_pin(stage: &Stage, seam: &mut Seam) {
 }
 
 /// The team scope a lead argv names: the first `--promote <value>` or
-/// `--promote=<value>` before the `--argv` boundary or a `--` fence. Empty
-/// for a `--hand-off` spawn, which has no scope - the pin then reads only
-/// the `default` key, the predecessor and the capability.
+/// `--promote=<value>` before the `--argv` boundary or a `--` fence. None
+/// for a `--hand-off` spawn, which names no scope on its argv - the pin
+/// then falls back to the calling row's `role_scope` (`Inputs::hand_off_scope`)
+/// before it reads only the `default` key, the predecessor and the
+/// capability.
 fn lead_scope(argv: &[String]) -> Option<String> {
     let head: Vec<&String> = argv
         .iter()
@@ -1344,7 +1377,11 @@ fn lead_pin_stage(stage: &Stage, seam: &mut Seam) {
     {
         return;
     }
-    let scope = lead_scope(argv).unwrap_or_default();
+    // A `--promote` argv names its scope; a `--hand-off` argv inherits the
+    // calling row's `role_scope` from the admission payload.
+    let scope = lead_scope(argv)
+        .or_else(|| stage.inputs.hand_off_scope.clone())
+        .unwrap_or_default();
     let row_at = |key: &str| stage.inputs.leads.get(key).and_then(toml::Value::as_table);
     let field = |table: &toml::Table, key: &str| {
         table
@@ -1364,7 +1401,7 @@ fn lead_pin_stage(stage: &Stage, seam: &mut Seam) {
             .inputs
             .predecessor_harness
             .clone()
-            .map(|h| (h, "predecessor row".to_string())),
+            .map(|h| (h, "predecessor".to_string())),
     ]
     .into_iter()
     .flatten()
@@ -1392,12 +1429,12 @@ fn lead_pin_stage(stage: &Stage, seam: &mut Seam) {
             .clone()
             .filter(|m| !m.is_empty())
             .filter(|_| stage.inputs.predecessor_harness.as_deref() == Some(launched.as_str()))
-            .map(|m| (m, "predecessor row".to_string())),
+            .map(|m| (m, "predecessor".to_string())),
         crate::harness_capabilities::HarnessContract::packaged()
             .ok()
             .and_then(|contract| contract.capabilities(&launched).ok().cloned())
             .and_then(|caps| caps.lead_model)
-            .map(|m| (m, "lead_model".to_string())),
+            .map(|m| (m, format!("capabilities {launched}"))),
     ]
     .into_iter()
     .flatten()
