@@ -312,16 +312,16 @@ fn serve_port_from_log(text: &str) -> Option<u16> {
 /// serve running orphaned; a displaced unhealthy serve (recorded pid that no
 /// longer answers health) is SIGTERMed before the replacement boots.
 pub fn ensure_serve(home: &AgentsHome) -> Result<ServeHandle, String> {
-    ensure_serve_in(home, None)
+    ensure_serve_in(home, None).map_err(String::from)
 }
 
 /// [`ensure_serve`] for a dispatch that knows its project: a fresh boot
 /// carries every server declared for `cwd` as a provider.
-pub fn ensure_serve_for(home: &AgentsHome, cwd: &Path) -> Result<ServeHandle, String> {
+pub fn ensure_serve_for(home: &AgentsHome, cwd: &Path) -> Result<ServeHandle, ServeError> {
     ensure_serve_in(home, Some(cwd))
 }
 
-fn ensure_serve_in(home: &AgentsHome, cwd: Option<&Path>) -> Result<ServeHandle, String> {
+fn ensure_serve_in(home: &AgentsHome, cwd: Option<&Path>) -> Result<ServeHandle, ServeError> {
     let mut adapter = OpenCodeDaemonAdapter::new(home);
     adapter.cwd = cwd.map(Path::to_path_buf);
     let result = crate::harness_daemon::ensure_harness_daemon(&adapter)
@@ -413,7 +413,7 @@ fn ensure_serve_with_provider(
     cwd: &Path,
     model: Option<&str>,
     registry: &crate::state::Registry,
-) -> Result<ServeHandle, String> {
+) -> Result<ServeHandle, ServeError> {
     let serve = ensure_serve_for(home, cwd)?;
     let Some(model) = model.filter(|m| !m.is_empty()) else {
         return Ok(serve);
@@ -433,31 +433,31 @@ fn ensure_serve_with_provider(
     }
     let live = live_session_dirs(&serve, registry, cwd);
     if live > 0 {
-        return Err(format!(
+        return Err(ServeError::Transport(format!(
             "the shared opencode serve was booted without the declared server {:?}, and \
              {live} director{} still hold live sessions on it; a restart would end them. \
              Wait for those workers to finish, then spawn again (the serve restarts when it \
              is idle), or run `fno agents restart`",
             local.provider,
             if live == 1 { "y" } else { "ies" },
-        ));
+        )));
     }
     stop_recorded_serve(home, &serve)?;
     let fresh = ensure_serve_for(home, cwd)?;
     if recorded_providers(home).contains(&local.provider) {
         Ok(fresh)
     } else {
-        Err(format!(
+        Err(ServeError::Transport(format!(
             "the opencode serve restarted but carries no provider {:?}; declare it with an \
              openai endpoint and at least one model under model_routing.providers",
             local.provider
-        ))
+        )))
     }
 }
 
 /// Stop the recorded serve (only when its pid and start time still match)
 /// and clear its state so the next ensure boots a fresh one.
-fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), String> {
+fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), ServeError> {
     if serve.pid > 0 && crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
         if let Some(pid) = Pid::new(serve.pid) {
             pid.signal_group(libc::SIGTERM);
@@ -469,16 +469,16 @@ fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), Str
             std::thread::sleep(Duration::from_millis(250));
         }
         if crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
-            return Err(format!(
+            return Err(ServeError::Transport(format!(
                 "the opencode serve (pid {}) did not stop within 10s; run `fno agents restart`",
                 serve.pid
-            ));
+            )));
         }
     }
     match std::fs::remove_file(serve_state_path(home)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("clear serve state: {e}")),
+        Err(e) => Err(ServeError::State(format!("clear serve state: {e}"))),
     }
 }
 
@@ -986,7 +986,8 @@ fn dispatch_opencode_serve_inner(
     }
     let serve = match ensure_serve_with_provider(home, cwd, model, &registry) {
         Ok(s) => s,
-        Err(msg) => {
+        Err(error) => {
+            let msg = error.to_string();
             emit_event(
                 &events,
                 "agent_ask_failed",
