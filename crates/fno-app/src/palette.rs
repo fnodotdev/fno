@@ -39,7 +39,8 @@ pub struct Palette {
     pub error_mark: u32,
     /// Secondary text: labels and facts. The values beside them keep `fg`.
     pub muted: u32,
-    /// Tertiary text: column heads and key hints, the quietest level.
+    /// Tertiary text: column heads and key hints. Its contrast never
+    /// exceeds `muted`'s; the smaller size carries the quiet level.
     pub faint: u32,
     /// The sidebar's surface: one luminance step off the ground.
     pub panel: u32,
@@ -188,6 +189,19 @@ impl Palette {
         // A fill only lowers a label's contrast, and `pressed` lowers it
         // most: lift each label to 4.5:1 there when the theme's own falls short.
         let on_fills = |c: u32| mix_to_contrast(c, fg, pressed, 4.5);
+        // Secondary walks up from the ground, not down from the theme's
+        // dim, so it sits well below `fg` and still reads 4.5:1.
+        let muted = on_fills(mix(bg, fg, 0.4));
+        // Quiet text reads WCAG AA's 4.5:1 for its 11px size, and the paint
+        // ruling keeps it from ever out-reading the secondary: when the
+        // floor lifts faint past muted, faint takes muted's color and the
+        // smaller size carries the hierarchy.
+        let floored = mix_to_contrast(mix(bg, fg, 0.3), fg, pressed, 4.5);
+        let faint = if contrast(floored, pressed) > contrast(muted, pressed) {
+            muted
+        } else {
+            floored
+        };
         Palette {
             fg,
             bg,
@@ -196,10 +210,8 @@ impl Palette {
             ok: on_fills(rgb_or(t.ok, 0x9cc49c)),
             error: on_fills(rgb_or(t.error, 0xe1a6a3)),
             error_mark: mix_to_contrast(rgb_or(t.error, 0xe1a6a3), fg, bg, 3.0),
-            // Secondary walks up from the ground, not down from the theme's
-            // dim, so it sits well below `fg` and still reads 4.5:1.
-            muted: on_fills(mix(bg, fg, 0.4)),
-            faint: mix_to_contrast(mix(bg, fg, 0.3), fg, pressed, 3.0),
+            muted,
+            faint,
             panel,
             raised,
             warn: on_fills(rgb_or(t.needs_you, 0xe5c07b)),
@@ -252,7 +264,7 @@ impl Palette {
 
     /// The palette for the text, links and facts inside the You bubble. A
     /// theme that inverts the bubble swaps the ground in for the ink and
-    /// walks the quiet levels off the fill until they read 4.5:1 and 3:1.
+    /// walks the quiet levels off the fill until both read 4.5:1.
     pub fn on_you(&self) -> Palette {
         if !self.you_inverse {
             return *self;
@@ -262,7 +274,7 @@ impl Palette {
             fg: self.bg,
             accent: self.bg,
             muted: mix_to_contrast(fill, self.bg, fill, 4.5),
-            faint: mix_to_contrast(fill, self.bg, fill, 3.0),
+            faint: mix_to_contrast(fill, self.bg, fill, 4.5),
             border: mix(fill, self.bg, 0.2),
             ..*self
         }
@@ -348,9 +360,10 @@ mod tests {
         assert_eq!(project_dir(&layout), Some(PathBuf::from("/b")));
     }
 
-    /// The footnote twins: three surfaces a step apart, a secondary level
-    /// that reads 4.5:1 on every one and sits well below `fg`, and an accent
-    /// at 3:1 on the ground. The twins are monochrome, so the accent is the ink.
+    /// The footnote twins: three surfaces a step apart, a secondary and a
+    /// quiet level that both read 4.5:1 on every one, the quiet never
+    /// out-reading the secondary, and an accent at 3:1 on the ground. The
+    /// twins are monochrome, so the accent is the ink.
     #[test]
     fn surfaces_step_secondary_reads_and_the_accent_is_the_ink() {
         for name in ["footnote-superscript", "footnote-paper"] {
@@ -369,10 +382,14 @@ mod tests {
                 "{name}: the needs fill steps only {c:.2}:1 off the ground"
             );
             for s in surfaces {
-                let c = contrast(p.muted, s);
-                assert!(c >= 4.5, "{name}: muted on {s:06x} is {c:.2}:1");
-                let c = contrast(p.faint, s);
-                assert!(c >= 3.0, "{name}: faint on {s:06x} is {c:.2}:1");
+                let muted_c = contrast(p.muted, s);
+                assert!(muted_c >= 4.5, "{name}: muted on {s:06x} is {muted_c:.2}:1");
+                let faint_c = contrast(p.faint, s);
+                assert!(faint_c >= 4.5, "{name}: faint on {s:06x} is {faint_c:.2}:1");
+                assert!(
+                    faint_c <= muted_c,
+                    "{name}: faint {faint_c:.2}:1 out-reads muted {muted_c:.2}:1 on {s:06x}"
+                );
             }
             for (a, b) in [(p.bg, p.panel), (p.panel, p.raised)] {
                 let c = contrast(a, b);
@@ -395,7 +412,7 @@ mod tests {
             assert_eq!(fill, p.fg, "{name}");
             assert!(contrast(on.fg, fill) >= 7.0, "{name}: fg");
             assert!(contrast(on.muted, fill) >= 4.5, "{name}: muted");
-            assert!(contrast(on.faint, fill) >= 3.0, "{name}: faint");
+            assert!(contrast(on.faint, fill) >= 4.5, "{name}: faint");
         }
         let p = Palette::from_theme(&Theme::from_name("catppuccin").0);
         assert_eq!(p.you_fill(), p.raised);
@@ -436,6 +453,7 @@ mod tests {
                 for (label, text) in [
                     (p.fg, "fg"),
                     (p.muted, "muted"),
+                    (p.faint, "faint"),
                     (p.warn, "warn"),
                     (p.error, "error"),
                     (p.ok, "ok"),
