@@ -803,6 +803,19 @@ static INDEX_KICKED_AT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// without waiting on the projection subprocess. Best-effort - any failure
 /// reads as None and the projection stays the only source.
 pub(super) async fn questions_index_now() -> Option<crate::needs_overlay::QuestionsFold> {
+    let dir = questions_dir().await?;
+    let text = std::fs::read_to_string(dir.join("questions.md")).ok()?;
+    parse_questions_index(&text)
+}
+
+/// The questions dir, asked of `fno-agent` once per process: the space does
+/// not move under a running client, and every launch waits on syspolicyd.
+/// A failed ask is not cached, so the next kick asks again.
+async fn questions_dir() -> Option<std::path::PathBuf> {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(dir) = DIR.get() {
+        return Some(dir.clone());
+    }
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin())
@@ -819,8 +832,7 @@ pub(super) async fn questions_index_now() -> Option<crate::needs_overlay::Questi
         return None;
     }
     let dir = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    let text = std::fs::read_to_string(dir.join("questions.md")).ok()?;
-    parse_questions_index(&text)
+    Some(DIR.get_or_init(|| dir).clone())
 }
 
 /// Parse the attention arm's generated index (`## Open (n)` then `## Done`,
