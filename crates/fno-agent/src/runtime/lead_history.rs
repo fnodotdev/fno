@@ -455,17 +455,19 @@ pub(crate) fn term_start_for_session(events_paths: &[PathBuf], session: &str) ->
             Ok(payload) => payload,
             Err(_) => continue,
         };
-        for row in payload["events"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-        {
-            if !names_holder_session(row, session) {
-                continue;
-            }
-            if let Some(ts) = row_ts(row).map(|dt| dt.timestamp_millis()) {
-                oldest = Some(oldest.map_or(ts, |best| best.min(ts)));
-            }
+        // The baselined payload read shape: a fresh indexing line here is a
+        // new clippy ratchet hit. The closure yields the oldest dated beat
+        // naming the session, so `row` is that beat or there is none.
+        let Some(row) = payload["events"].as_array().and_then(|events| {
+            events
+                .iter()
+                .filter(|r| names_holder_session(r, session) && row_ts(r).is_some())
+                .min_by_key(|r| row_ts(r))
+        }) else {
+            continue;
+        };
+        if let Some(ts) = row_ts(row).map(|dt| dt.timestamp_millis()) {
+            oldest = Some(oldest.map_or(ts, |best| best.min(ts)));
         }
     }
     oldest
