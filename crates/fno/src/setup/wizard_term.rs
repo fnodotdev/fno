@@ -1012,30 +1012,35 @@ fn refuse_word(message: &str) -> i32 {
     2
 }
 
-/// The skip door: the person pressed the skip key on some screen, or took
-/// the first screen's recommended setup (`wire`). Write the safe defaults
-/// the config does not already set, stamp the done marker, and name the
-/// command that reopens the wizard. `wire` first runs the auto-wire pass in
-/// cooked mode, so its per-harness lines print as they happen. Always exit
-/// 0, so the front door goes on to the mux.
-fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, wire: bool) -> i32 {
-    let raw = if wire && raw {
+/// Wire the fno plugin into every agent CLI on PATH. The installer leaves
+/// wiring to the wizard for a person on a terminal, so every way the wizard
+/// finishes runs this. Cooked mode, so the per-harness lines print as they
+/// happen; under `--json` the lines ride stderr and stdout stays one report.
+/// Returns the raw flag the caller's later output must honor.
+fn wire_found(exe: &std::path::Path, raw: bool, json: bool) -> bool {
+    if raw {
         if let Err(e) = disable_raw_mode() {
             eprintln!("fno do wizard: cannot leave raw mode: {e}");
         }
-        false
-    } else {
-        raw
-    };
-    if wire {
-        match std::process::Command::new(exe)
-            .args(["config", "setup", "auto-wire"])
-            .status()
-        {
-            Ok(_) => {}
-            Err(e) => println!("Wiring did not run: {e}. Run fno config setup auto-wire."),
-        }
     }
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["config", "setup", "auto-wire"]);
+    if json {
+        cmd.stdout(std::process::Stdio::from(io::stderr()));
+    }
+    if let Err(e) = cmd.status() {
+        eprintln!("Wiring did not run: {e}. Run fno config setup auto-wire.");
+    }
+    false
+}
+
+/// The skip door: the person pressed the skip key on some screen, or took
+/// the first screen's recommended setup (`recommended`). Wire the found
+/// CLIs, write the safe defaults the config does not already set, stamp the
+/// done marker, and name the command that reopens the wizard. Always exit
+/// 0, so the front door goes on to the mux.
+fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, recommended: bool) -> i32 {
+    let raw = wire_found(exe, raw, json);
     let rows = wizard::skip_defaults(&global_config_value);
     if !rows.is_empty() {
         let global = crate::config_defaults::global_config_path();
@@ -1054,15 +1059,20 @@ fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, wire: boo
     }
     write_done_marker();
     write_report(&json!({
-        "status": if wire { "recommended" } else { "skipped" },
+        "status": if recommended { "recommended" } else { "skipped" },
         "run_id": rid,
         "host": "wizard",
         "files_written": rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
     }));
-    if !json && wire {
-        println!("Setup done with the recommended settings. To change them, run: fno do wizard");
-    } else if !json {
-        println!("You skipped setup. To go through it later, run: fno do wizard");
+    if !json {
+        if recommended {
+            println!(
+                "Setup done with the recommended settings. To change them, run: fno do wizard"
+            );
+        } else {
+            println!("You skipped setup. To go through it later, run: fno do wizard");
+        }
+        println!("wizard-report: {}", report_path().display());
     }
     0
 }
@@ -1390,6 +1400,11 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
             apply_join = setup_run::apply_wizard_join(&exe, profile, diff_rows, &rid);
         }
         let rows = wizard::confirm_overwrites(&mut pr, rows, &global_config_value);
+        // A failed read at the overwrite prompt lands as a decline; report
+        // the error instead of a finished run that silently dropped rows.
+        if let Some(err) = READ_ERROR.get() {
+            return read_failed(err, &rid, &preset_text, join_file.is_some(), &state, json);
+        }
         if !rows.is_empty() {
             let global = crate::config_defaults::global_config_path();
             match setup_profile::backup(&global) {
@@ -1407,6 +1422,7 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
                 setup_run::apply_wizard_pending(&exe, &setup_run::repo_root(), &rid, &rows);
         }
     }
+    wire_found(&exe, raw, json);
 
     let next_action = apply_wizard
         .get("next_action")
