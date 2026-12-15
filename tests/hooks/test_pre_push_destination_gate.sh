@@ -260,6 +260,24 @@ else
     fail "case R2: expected exit 0 with no block, got rc=$rc out='$out'"
 fi
 
+# Case R3: a rebased branch is judged against main, not the old remote tip.
+# Main gained the undeclared path after the old tip forked; the rebased push
+# adds only a clean commit, so main's line is not this push's to answer for.
+git checkout -q -b rebased "$RS_BASE"
+printf 'x\n' > old.txt; git add -A; git commit -q -m old
+RS_OLD="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$RS_BAD"
+git checkout -q -B rebased "$RS_BAD"
+printf 'x\n' > old.txt; git add -A; git commit -q -m old-rebased
+RS_NEW="$(git rev-parse HEAD)"
+out="$(run_hook "refs/heads/rebased $RS_NEW refs/heads/rebased $RS_OLD
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case R3: rebased push over a stale tip -> judged against main, exit 0"
+else
+    fail "case R3: expected exit 0 with no block, got rc=$rc out='$out'"
+fi
+
 # ---- Installer cases ----
 # Case 9: --check with no hook -> exit 1, names absent.
 R1="$(new_repo i-fresh)"

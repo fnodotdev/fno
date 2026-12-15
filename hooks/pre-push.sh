@@ -47,16 +47,20 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # branch (all-zero remote sha) introduces the whole tree, so its base is
     # the empty tree. Multi-ref pushes judge the first range only.
     if [ -z "$drift_base" ] && [ "$local_sha" != "$ZEROS" ]; then
+        rs_base="$remote_sha"
         if [ "$remote_sha" = "$ZEROS" ]; then
             drift_base="$(git hash-object -t tree /dev/null)"
+            rs_base=""
+        elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
+            && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+            # A rebased branch: remote_sha..local_sha spans every main commit
+            # since the old base, so judge only what the branch adds over main.
+            drift_base="$(git merge-base origin/main "$local_sha" 2>/dev/null)" || drift_base="$remote_sha"
+            rs_base="$drift_base"
         else
             drift_base="$remote_sha"
         fi
         drift_head="$local_sha"
-        # The rustc read below wants the remote tip itself, or nothing for a
-        # new branch (its script then falls back to the origin/main merge base).
-        rs_base=""
-        [ "$remote_sha" = "$ZEROS" ] || rs_base="$remote_sha"
     fi
 done
 
