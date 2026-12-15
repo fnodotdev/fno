@@ -60,6 +60,9 @@ pub const EXIT_SPAWN_FAILED: i32 = 1;
 /// The per-agent lock timeout (`hold_agent_lock`'s default 30s) surfacing
 /// through `dispatch.py`'s handler: `DispatchAskError(..., exit_code=11)`.
 pub const EXIT_LOCK_TIMEOUT: i32 = 11;
+/// An automated (`--bounded-placement`) pane the mux refused at the tab cap.
+/// No pane exists, so the client may spawn the same worker as a thread.
+pub const EXIT_PANE_TAB_FULL: i32 = 96;
 /// `_run_mux`'s FileNotFoundError/OSError exits: the front door could not be
 /// The shell's command-not-found code, shared with heal's missing-`gh` exit: one allocation name for the one convention (`spawn_gate.rs:45`).
 pub const EXIT_CMD_NOT_FOUND: i32 = 127;
@@ -387,6 +390,10 @@ pub fn pane_refusal_for(provider: &str) -> Option<String> {
 /// fire on a DIRECT binary call; a routed explicit-pane spawn without -H
 /// resolves to claude. Pass -H when the invoking seat is not claude.
 pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[String]) -> i32 {
+    let node = crate::spawn::spawn_gate_command::opt_str_of(params, "node");
+    if let Err(code) = crate::spawn_gate::incident_launch_gate(name, "pane", node.as_deref()) {
+        return code;
+    }
     let mut params = params.clone();
     let provider = params
         .get("provider")
@@ -621,9 +628,19 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
                 }
             }
             Err(detail) => {
+                let fall_back = ctx.bounded_placement && is_tab_cap_refusal(&detail);
+                let line = if fall_back {
+                    format!("fno agent spawn: tab cap reached ({detail}); falling back to a thread")
+                } else {
+                    pane_run_failure_line(&session, &detail)
+                };
                 return refuse(&PaneRefusal {
-                    line: pane_run_failure_line(&session, &detail),
-                    exit_code: EXIT_SPAWN_FAILED,
+                    line,
+                    exit_code: if fall_back {
+                        EXIT_PANE_TAB_FULL
+                    } else {
+                        EXIT_SPAWN_FAILED
+                    },
                     after_pane: None,
                 });
             }
@@ -950,6 +967,12 @@ pub fn pane_run_env() -> Vec<(String, String)> {
         }
     }
     env
+}
+
+/// The mux server's tab-layout cap refusal (`admit_tab`), not a fleet or
+/// runaway refusal: only the tab cap has a lane left to try.
+pub fn is_tab_cap_refusal(detail: &str) -> bool {
+    detail.contains("process admission refused") && detail.contains("scope=tab")
 }
 
 /// The failed-`pane run` line: non-zero exit means no pane was created, so
@@ -1630,3 +1653,7 @@ impl PaneReceipt {
 #[cfg(test)]
 #[path = "requested_model_tests.rs"]
 mod requested_model_tests;
+
+#[cfg(test)]
+#[path = "tab_cap_tests.rs"]
+mod tab_cap_tests;

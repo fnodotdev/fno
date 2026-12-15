@@ -356,48 +356,28 @@ pub(crate) fn fmt_age(seconds: i64) -> String {
     format!("{}h", seconds / 3600)
 }
 
-/// The gh proxy shim report: does the shim exist and parse as an fno
-/// wrapper, and does the first `gh` on PATH resolve to it. Guard diet
-/// (law d-9d4e95e5) wants plain gh on every caller's PATH to run the
-/// transparent proxy; doctor sees this process's PATH and names the export
-/// that puts the shim dir ahead.
+/// The gh shim report. fno never replaces gh (D3925), so any fno shim left
+/// on this process's PATH or in the state root by an older install is
+/// named for removal; `clear` means plain gh is the real GitHub CLI.
 fn gh_proxy_report() -> Vec<(String, Value)> {
-    let shim_dir = crate::gh_proxy::proxy_dir();
-    let shim = shim_dir.as_ref().map(|d| d.join("gh"));
-    let shim_live = shim
-        .as_ref()
-        .is_some_and(|p| crate::gh_proxy::is_wrapper(p));
-    let first = which("gh");
-    let first_is_shim = first
-        .as_ref()
-        .is_some_and(|p| crate::gh_proxy::is_wrapper(Path::new(p)));
-    let first_dangling = first
-        .as_ref()
-        .is_some_and(|p| crate::gh_proxy::is_dangling(Path::new(p)));
-    let state = if first_is_shim && first_dangling {
-        "dangling"
-    } else if first_is_shim {
-        "active"
-    } else if shim_live {
-        "shadowed"
-    } else if shim.is_some() {
-        "stale-shim"
+    let path = std::env::var("PATH").unwrap_or_default();
+    let shims = crate::gh_proxy::shims_in(&path, crate::gh_proxy::proxy_dir().as_deref());
+    let state = if shims.is_empty() {
+        "clear"
     } else {
-        "not-installed"
+        "shim-present"
     };
     vec![
         (
             "gh_proxy_shim".into(),
-            s(shim
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .as_deref()
-                .map(Value::from)
+            s(shims
+                .first()
+                .map(|p| Value::from(p.to_string_lossy().into_owned()))
                 .as_ref()),
         ),
         (
             "path_gh".into(),
-            s(first.as_deref().map(Value::from).as_ref()),
+            s(which("gh").as_deref().map(Value::from).as_ref()),
         ),
         ("gh_proxy".into(), Value::String(state.into())),
     ]

@@ -637,3 +637,204 @@ fn a_stray_codex_companion_var_keeps_the_claude_session_an_agent() {
         "a stray codex companion var read {calling:?}, not Agent"
     );
 }
+
+/// The hand-off stage the derivation tests share: a temp agents home with
+/// `holder` live on `scope`, a config naming the workspace, and the state
+/// roots pinned under it. The caller's own identity env stays the test's
+/// to set, under the `PlanEnvGuard` it already took.
+fn hand_off_home_stage(scope: &str, holder: &str, holder_session: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    crate::registry_store::seed_raw(
+        &agents.join("registry.json"),
+        json!({"schema_version": 4, "agents": [
+            {"name": holder, "status": "live", "role_scope": scope, "role_level": 2,
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": holder_session,
+             "created_at": "2026-11-06T00:00:00Z"}
+        ]})
+        .to_string(),
+    );
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        format!(
+            "[[work.workspaces.main.projects]]\nname = \"{scope}\"\npath = \"/repo/{scope}\"\n"
+        ),
+    )
+    .unwrap();
+    std::env::set_var(crate::paths::HOME_ENV, &agents);
+    std::env::set_var("FNO_CONFIG", tmp.path().join("config.toml"));
+    std::env::set_var("FNO_HOME", tmp.path());
+    std::env::set_var("FNO_CLAIMS_ROOT", tmp.path().join("claims"));
+    std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
+    tmp
+}
+
+/// The caller env of a same-scope hand-off: this test process reads as the
+/// live holder row through the claude identity markers.
+fn holder_caller_env(session: &str) {
+    std::env::set_var("FNO_HARNESS_NAME", "claude");
+    std::env::set_var("FNO_HARNESS_SESSION_ID", session);
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", session);
+}
+
+#[test]
+fn a_hand_off_promote_derives_the_successor_portal_placement() {
+    // AC1-HP: the bare hand-off on the thread lane derives the successor's
+    // placement: split right of the vacating holder's cell, marked so a
+    // refused view demotes instead of failing the succession.
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let _tmp = hand_off_home_stage("alpha", "kara", "hand-off-uuid-1");
+    holder_caller_env("hand-off-uuid-1");
+
+    let mut params = json!({"promote": ["alpha"], "hand_off": true});
+    let mut name = String::new();
+    match plan(&mut params, &mut name, "bg") {
+        Ok(Some(_)) => {}
+        other => panic!("the hand-off did not plan: {other:?}"),
+    }
+    assert_eq!(
+        params.get("split"),
+        Some(&json!("right")),
+        "the successor splits right"
+    );
+    assert_eq!(
+        params.get("from"),
+        Some(&json!("kara")),
+        "the anchor names the vacating holder"
+    );
+    assert_eq!(
+        params.get("hand_off_placement"),
+        Some(&json!(true)),
+        "the derived placement is marked"
+    );
+    assert!(
+        params.get("portal").is_none(),
+        "the derive invents no typed portal index"
+    );
+    assert_eq!(
+        params.get("portal_new"),
+        Some(&json!(true)),
+        "the derive carries its own portal word: admit already ran"
+    );
+}
+
+#[test]
+fn a_typed_placement_or_pane_lane_hand_off_derives_nothing() {
+    // AC2-EDGE: the derive stays in its lane. A typed placement wins
+    // untouched, and a pane-lane hand-off derives nothing (the pane hosts
+    // its own geometry). A plain spawn never reaches the derive: its guard
+    // reads `hand_off` first.
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let _tmp = hand_off_home_stage("alpha", "kara", "hand-off-uuid-1");
+    holder_caller_env("hand-off-uuid-1");
+
+    let rows = [
+        (
+            json!({"promote": ["alpha"], "hand_off": true, "split": "down"}),
+            "bg",
+            String::new(),
+            "typed split",
+        ),
+        (
+            json!({"promote": ["alpha"], "hand_off": true, "from": "magnus"}),
+            "bg",
+            String::new(),
+            "typed from",
+        ),
+        (
+            json!({"promote": ["alpha"], "hand_off": true}),
+            "pane",
+            String::new(),
+            "pane lane",
+        ),
+    ];
+    for (mut params, substrate, mut name, why) in rows {
+        let planned = plan(&mut params, &mut name, substrate);
+        let case = format!("{why}: {params}");
+        match planned {
+            Ok(Some(_)) => {}
+            other => panic!("{case}: the promote did not plan: {other:?}"),
+        }
+        assert!(
+            params.get("hand_off_placement").is_none(),
+            "{case}: the derived marker landed"
+        );
+        assert!(
+            params.get("portal_new").is_none(),
+            "{case}: the derive asked for a portal"
+        );
+        if why == "typed split" {
+            assert_eq!(
+                params.get("split"),
+                Some(&json!("down")),
+                "{case}: the typed split was clobbered"
+            );
+            assert!(
+                params.get("from").is_none(),
+                "{case}: the typed split grew an anchor"
+            );
+        } else if why == "typed from" {
+            assert_eq!(
+                params.get("from"),
+                Some(&json!("magnus")),
+                "{case}: the typed from was clobbered"
+            );
+            assert!(
+                params.get("split").is_none(),
+                "{case}: the typed from grew a split"
+            );
+        } else {
+            assert!(
+                params.get("split").is_none() && params.get("from").is_none(),
+                "{case}: a placement was derived"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_operator_driven_hand_off_derives_from_the_vacating_holder() {
+    // The operator-driven succession: a human caller hands a scope to a
+    // fresh spawn, so the derive reads the settle's first holder (the row
+    // vacating the scope), never a caller name (which is none here).
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let _tmp = hand_off_home_stage("alpha", "kara", "holder-uuid-1");
+    // No identity markers, no harness ancestor, a tty: the caller reads
+    // as the proved human the succession door grants.
+    let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
+    let _harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
+    let ppid: u32 = unsafe { libc::getppid() } as u32;
+    let _table = crate::claims::proof_tests::CensusGuard::chain(&[
+        (
+            std::process::id(),
+            ppid,
+            "fno agent spawn --promote alpha --hand-off",
+        ),
+        (ppid, 1, "-zsh"),
+        (1, 0, "launchd"),
+    ]);
+    let _tty = {
+        crate::claims::set_test_stdin_tty(Some(true));
+        crate::claims::proof_tests::TtyGuard
+    };
+
+    let mut params = json!({"promote": ["alpha"], "hand_off": true});
+    let mut name = String::new();
+    match plan(&mut params, &mut name, "bg") {
+        Ok(Some(_)) => {}
+        other => panic!("the operator-driven hand-off did not plan: {other:?}"),
+    }
+    assert_eq!(params.get("split"), Some(&json!("right")));
+    assert_eq!(
+        params.get("from"),
+        Some(&json!("kara")),
+        "the anchor names the vacating holder row"
+    );
+    assert_eq!(params.get("portal_new"), Some(&json!(true)));
+    assert_eq!(params.get("hand_off_placement"), Some(&json!(true)));
+}

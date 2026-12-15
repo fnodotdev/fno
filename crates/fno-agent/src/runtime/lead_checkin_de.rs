@@ -173,7 +173,7 @@ pub(crate) struct EscRow {
     pub(crate) state: Option<Value>,
 }
 
-/// The `fno doctor footprint --json` payload.
+/// The `fno doctor footprint --json --cause-only` payload.
 #[derive(Deserialize, Default)]
 pub(crate) struct FootprintPayload {
     #[serde(default, deserialize_with = "opt_struct")]

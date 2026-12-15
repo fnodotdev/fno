@@ -13516,8 +13516,6 @@ crates/fno/src/serve/frame_html.rs	clippy::indexing_slicing	let lead = glyphs[..
 crates/fno/src/serve/frame_html.rs	clippy::indexing_slicing	let lead_cells: usize = glyphs[..lead].iter().map(|g| g.1).sum();
 crates/fno/src/serve/frame_html.rs	clippy::indexing_slicing	let n = &frame.cells[r * cols + c];
 crates/fno/src/serve/frame_html.rs	clippy::let_underscore_must_use	let _ = std::fs::write(
-crates/fno/src/setup/gh_proxy.rs	clippy::let_underscore_must_use	let _ = ensure_proxy(Some(&parent), &real, &outside);
-crates/fno/src/setup/gh_proxy.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(root.join("fno-gh-proxy"));
 crates/fno/src/glob.rs	clippy::indexing_slicing	(0..=n.len()).any(|i| match_class(&n[i..], rest))
 crates/fno/src/glob.rs	clippy::indexing_slicing	None => !n.is_empty() && n[0] == b'[' && match_class(&n[1..], &p[1..]),
 crates/fno/src/glob.rs	clippy::indexing_slicing	Some((b'?', rest)) => !n.is_empty() && match_class(&n[1..], rest),

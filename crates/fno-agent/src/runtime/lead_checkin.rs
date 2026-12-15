@@ -602,7 +602,10 @@ fn epic_line(org: &Value) -> String {
 }
 
 fn r_capacity() -> Result<Value, String> {
-    let (_, out, err) = fno_command(&["doctor", "footprint", "--json"])?;
+    // The cause-only door: the beat reads only the admission verdict, and
+    // the full readout also times three binary launches, which crawl for
+    // tens of seconds on a machine whose exec assessment is saturated.
+    let (_, out, err) = fno_command(&["doctor", "footprint", "--json", "--cause-only"])?;
     if out.trim().is_empty() {
         return Err(format!("footprint unavailable: {}", stderr_cause(&err)));
     }

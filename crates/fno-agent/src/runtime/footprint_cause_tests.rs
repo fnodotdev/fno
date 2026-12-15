@@ -41,9 +41,10 @@ fn ppid1_fleet_listing_names_fleet_binaries_at_parent_pid_1() {
     );
 }
 
-/// The fseventsd row parses out of ps text by command-path basename;
-/// other daemons, spaced paths and malformed rows never match, and the
-/// alarm floor sits between the healthy reading and the flood.
+/// The fseventsd row parses out of ps text by command-path basename, through
+/// the right-aligned padding ps prints; other daemons, spaced paths and
+/// malformed rows never match, and the alarm floor sits between the healthy
+/// reading and the flood.
 #[test]
 fn fseventsd_row_parses_ps_text_and_alarms_above_one_gb() {
     let text = concat!(
@@ -60,7 +61,7 @@ fn fseventsd_row_parses_ps_text_and_alarms_above_one_gb() {
         fs.rss_kb < FSEVENTSD_RSS_ALARM_KB,
         "the healthy reading sits under the alarm"
     );
-    let flood = fseventsd_row_from_ps("  77495 1300000 /System/Support/fseventsd")
+    let flood = fseventsd_row_from_ps("  121    1300000 /System/Support/fseventsd")
         .expect("the flood row is named");
     assert!(
         flood.rss_kb > FSEVENTSD_RSS_ALARM_KB,

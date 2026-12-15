@@ -4,7 +4,7 @@ use super::key;
 /// one it carries verbatim by name. A misspelled constant fails here.
 #[test]
 fn row_keys_stay_inside_the_model_vocabulary() {
-    let carried_verbatim = [key::CLAIMED_AT, key::PARENTED_AT];
+    let carried_verbatim = [key::CLAIMED_AT, key::PARENTED_AT, key::WAVES_DECLARED];
     for name in [
         key::ID,
         key::SLUG,

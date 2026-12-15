@@ -15,7 +15,7 @@ const TAIL_BYTES: u64 = 256 * 1024;
 /// What a worker parked by order runs to stop these wakes: a park ruling
 /// on its node holds the seat until the date lapses (`parked_by_newest_ruling`).
 fn park_hint(node: &str) -> String {
-    format!("If parked by order: fno inbox decide {node} \"Park: <reason>\" --expiry date:<YYYY-MM-DD> --audience internal --why <reason>.")
+    format!("If parked by order: fno inbox decide {node} \"Park: <reason>\" --expiry date:<YYYY-MM-DD>T00:00:00Z --audience internal --why <reason>.")
 }
 
 /// A parked session stays shielded for one quiet interval past its watch's
