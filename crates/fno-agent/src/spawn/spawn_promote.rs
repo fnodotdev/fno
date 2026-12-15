@@ -528,6 +528,9 @@ pub fn plan(
             Some(holder) => {
                 params["split"] = json!("right");
                 params["from"] = json!(holder);
+                // admit already ran, so the derive carries its own portal
+                // word: geometry with no index reads as `--portal new`.
+                params["portal_new"] = json!(true);
                 params["hand_off_placement"] = json!(true);
             }
             None => {

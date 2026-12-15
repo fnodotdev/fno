@@ -835,6 +835,19 @@ fn ask_target(home: &AgentsHome, agent_name: &str) -> Result<bool, i32> {
     ))
 }
 
+/// One demote policy for both spawn checks: a refused derived placement
+/// strips and launches plain; a typed placement still refuses the birth.
+/// `Some` is the exit code the caller returns.
+fn demote_derived_or_fail(params: &mut Value, refusal: &impl std::fmt::Display) -> Option<i32> {
+    if fno_agent::spawn_portal::strip_derived_placement(params) {
+        eprintln!("hand-off placement refused, spawning without one: {refusal}");
+        None
+    } else {
+        eprintln!("{refusal}");
+        Some(2)
+    }
+}
+
 /// The client-side `spawn`: `Some(exit)` when a client lane took the spawn,
 /// `None` when it falls through to the daemon RPC.
 fn run_client_spawn(
@@ -861,11 +874,8 @@ fn run_client_spawn(
             // A hand-off's derived placement demotes: strip it, name why,
             // and let the succession launch as a plain spawn. Typed
             // placements keep today's refusal.
-            if fno_agent::spawn_portal::strip_derived_placement(params) {
-                eprintln!("hand-off placement refused, spawning without one: {refusal}");
-            } else {
-                eprintln!("{refusal}");
-                return Some(2);
+            if let Some(code) = demote_derived_or_fail(params, &refusal) {
+                return Some(code);
             }
         }
     }
@@ -1059,11 +1069,8 @@ fn relay_client_spawn(
             // The remote's mux refused the placement. A derived hand-off
             // placement demotes here too; the leg relays a plain spawn,
             // whose own client-side derive re-checks on the far side.
-            if fno_agent::spawn_portal::strip_derived_placement(params) {
-                eprintln!("hand-off placement refused, spawning without one: {refusal}");
-            } else {
-                eprintln!("{refusal}");
-                return Some(2);
+            if let Some(code) = demote_derived_or_fail(params, &refusal) {
+                return Some(code);
             }
         }
     }

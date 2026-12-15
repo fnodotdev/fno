@@ -714,6 +714,11 @@ fn a_hand_off_promote_derives_the_successor_portal_placement() {
         params.get("portal").is_none(),
         "the derive invents no typed portal index"
     );
+    assert_eq!(
+        params["portal_new"],
+        json!(true),
+        "the derive carries its own portal word: admit already ran"
+    );
 }
 
 #[test]
@@ -835,5 +840,6 @@ fn an_operator_driven_hand_off_derives_from_the_vacating_holder() {
         json!("kara"),
         "the anchor names the vacating holder row"
     );
+    assert_eq!(params["portal_new"], json!(true));
     assert_eq!(params["hand_off_placement"], json!(true));
 }
