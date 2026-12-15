@@ -944,10 +944,14 @@ fn rows_body(root: &Root, cx: &mut Context<Root>) -> Div {
     let mut scroll_to: Vec<usize> = Vec::new();
     let mut last = None;
     for (i, (si, row)) in vis.iter().enumerate() {
+        // A group's head and its first row are one element, so scrolling
+        // the cursor there shows both: a separate head scrolled into view
+        // left the last group's row below the fold.
+        let mut head = None;
         if last != Some(*si) {
             last = Some(*si);
             let name = SECTIONS.get(*si).copied().unwrap_or("");
-            let mut head = div()
+            let mut h = div()
                 .flex_none()
                 .pt(px(8.0))
                 .child(ui::role(div(), Role::Heading, &p).child(name));
@@ -957,23 +961,28 @@ fn rows_body(root: &Root, cx: &mut Context<Root>) -> Div {
                 .and_then(|(_, rows)| section_reason(rows))
                 .map(str::to_string)
             {
-                head = head.child(ui::role(div(), Role::Hint, &p).child(reason));
+                h = h.child(ui::role(div(), Role::Hint, &p).child(reason));
             }
-            children.push(head.into_any_element());
+            head = Some(h);
         }
-        // The cursor row scrolls into view with its group head above it
-        // when it is the group's first row.
-        let first_of_group = i == 0 || vis.get(i - 1).map(|(s, _)| *s) != Some(*si);
-        scroll_to.push(if first_of_group {
-            children.len() - 1
-        } else {
-            children.len()
-        });
+        scroll_to.push(children.len());
         if row.id == "add_host" && state.add_host.is_some() {
+            if let Some(h) = head {
+                children.push(h.into_any_element());
+            }
             children.extend(add_field_elements(state, &p));
             continue;
         }
-        children.push(row_line(row, i == state.selected, &p, cx).into_any_element());
+        let line = row_line(row, i == state.selected, &p, cx);
+        children.push(match head {
+            Some(h) => div()
+                .flex_none()
+                .min_w_0()
+                .child(h)
+                .child(line)
+                .into_any_element(),
+            None => line.into_any_element(),
+        });
     }
     if state.follow.replace(false) {
         if let Some(ix) = scroll_to.get(state.selected) {
