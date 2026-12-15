@@ -198,13 +198,15 @@ pub(crate) fn is_ci_required_row(check: &Value) -> bool {
         || s_str(check, "workflow").ends_with("/ci-required.yml")
 }
 
-/// Whether the rollup carries the aggregate as a settled pass: GitHub's own
-/// AND of the required set. Its success anchors green while a sibling row
-/// still reads pending - the twin of wait.rs hold_only_red, which trusts the
-/// same row to excuse a hold-only red.
+/// Whether the rollup carries the aggregate as a settled SUCCESS: GitHub's
+/// own AND of the required set. Its success anchors green while a sibling
+/// row still reads pending - the twin of wait.rs hold_only_red, which trusts
+/// the same row to excuse a hold-only red. NEUTRAL and SKIPPED classify as
+/// pass in the shared classifier but anchor nothing: a skipped AND never
+/// evaluated the required set.
 fn ci_required_settled_success(deduped: &[Value]) -> bool {
     deduped.iter().any(|check| {
-        is_ci_required_row(check) && classify_check(check) == "pass" && has_settled_marker(check)
+        is_ci_required_row(check) && alt_conclusion(check) == "SUCCESS" && has_settled_marker(check)
     })
 }
 

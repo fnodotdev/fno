@@ -215,8 +215,9 @@ pub(crate) fn wait_status(
         };
         // One failed check already decides this head: cancel its runs still
         // in flight and wake now, so the fix starts and the CI slots free.
-        // `green` waits for every check instead. A degraded serve cannot
-        // prove the failure belongs to the current head, so it rides out.
+        // `green` waits on the ci-required aggregate instead. A degraded
+        // serve cannot prove the failure belongs to the current head, so it
+        // rides out.
         let red = until != "green"
             && payload.get("verdict").and_then(Value::as_str) == Some("red")
             && payload.get("stale_reason").is_none();

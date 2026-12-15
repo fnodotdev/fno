@@ -309,7 +309,7 @@ fn the_ci_required_aggregate_anchors_green_over_pending_siblings() {
         "startedAt": "2026-12-09T23:41:53Z",
     });
     let graphql_aggregate = json!({
-        "name": "ci",
+        "name": "ci-required",
         "status": "COMPLETED",
         "conclusion": "SUCCESS",
         "startedAt": "2026-12-09T23:41:53Z",
