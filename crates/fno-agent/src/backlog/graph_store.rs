@@ -1926,6 +1926,12 @@ pub fn recompute_statuses_with_plan_rungs(
 
     normalize_legacy_deferred(entries);
 
+    let completed_ids: std::collections::HashSet<String> = entries
+        .iter()
+        .filter(|e| RowFacts::of(e).is_some_and(|f| f.completed_at().is_set()))
+        .filter_map(|e| RowFacts::id_of(e).map(str::to_string))
+        .collect();
+
     for e in entries.iter_mut() {
         if RowFacts::id_of(e).is_none() {
             continue;
@@ -1957,11 +1963,14 @@ pub fn recompute_statuses_with_plan_rungs(
             .any(|row| is_open_phase_facts(&row, "execute"));
         let node_id = facts.id().value().cloned().unwrap_or(Value::Null);
         let holder = facts.locked_by().value().cloned().unwrap_or(Value::Null);
-        // A stored `blocked` that still names a blocker is a settled fact: the
-        // rung must not overwrite it, or the container rollup reads a
-        // different child set on each derivation form.
+        // A stored `blocked` that still names an unfinished blocker is a
+        // settled fact: the rung must not overwrite it, or the container
+        // rollup reads a different child set on each derivation form.
         let holds_blocked = facts.status().as_str() == Some("blocked")
-            && facts.blocked_by().str_items().next().is_some();
+            && facts
+                .blocked_by()
+                .str_items()
+                .any(|blocker| !completed_ids.contains(blocker));
         let rung = if !locked
             && !open_do
             && !completed

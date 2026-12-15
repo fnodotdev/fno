@@ -520,4 +520,10 @@ fn an_epic_with_unchanged_blocked_children_keeps_one_status_across_both_derivati
         "the status moved on a pass that changed nothing"
     );
     assert_eq!(without_rungs.1.as_deref(), Some("blocked"));
+
+    // Once the blocker is done, the rung derivation releases the leaf.
+    rows[1] = json!({"id": "blocker", "parent": null,
+                     "completed_at": "2026-01-01T00:00:00+00:00"});
+    recompute_statuses_with_plan_rungs(&mut rows, Some(&BTreeMap::new()));
+    assert_eq!(status_of(&rows, 2).as_deref(), Some("idea"));
 }
