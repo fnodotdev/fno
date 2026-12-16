@@ -68,7 +68,7 @@ Every session file carries the session id. Under `~/.fno/sessions/<project-slug>
 | `hook_decision` | `event`, `source` (SessionStart only: `startup`, `resume`, `compact`), `verdict`, `rule`, `reason`, `context` |
 | `hook_run` | ignorable. One failed or timed-out observer run: `event`, `command`, `source`, `exit`, `duration_ms`, `error` |
 | `compaction` | `summary`, `tokens_before`, `tokens_after`, `trigger`, `retained_tail`, `messages`, `plan_path`, `plan_anchor`, `plan_anchor_sha256`, `plan_anchor_missing`, `replaced_seq_range` |
-| `mcp_servers` | ignorable. One at session start and one per resume when servers are configured: `servers` (`[{name, scope, path, transport, host, status, error, server_name, server_version, protocol_version, tools, skipped}]`) and `tools` (`[{name, description, input_schema}]`, named `mcp__<server>__<tool>`). A row holds no args, env, header or full URL. |
+| `mcp_servers` | ignorable. One at session start and one per resume when servers are configured or a prior row exists, and one at each step boundary where the live host diverges from the newest record (a server that died or shrank mid-session, or an `/mcp enable` or `/mcp reconnect` that started one): `servers` (`[{name, scope, path, transport, host, status, error, server_name, server_version, protocol_version, tools, skipped}]`) and `tools` (`[{name, description, input_schema}]`, named `mcp__<server>__<tool>`). A row holds no args, env, header or full URL. |
 | `child_session` | ignorable. One per Task child, written before the child runs: `tool_call_uid`, `child_session_id`, `child_transcript` |
 | `heartbeat` | ignorable. See part 3. |
 | `terminal` | See part 3. |
