@@ -1530,20 +1530,74 @@ and it is not in {diff_base} either. Paths resolve against the current directory
     Ok(out)
 }
 
-/// Markdown by the same definition the docs gate uses: `.md` and `.mdx`
-/// (crates/fno-agent/src/gate/docs_gate.rs). The diff arm read bare `.md`
-/// only, which is how a committed `.mdx` change read as zero changed files
-/// and the gate passed with zero coverage.
+/// Markdown by the same definition the docs gate uses: `.md` and `.mdx`.
+/// The docs gate owns the predicate (`crate::gate::docs_gate::is_doc_file`);
+/// this wrapper delegates so the two definitions cannot drift. The diff arm
+/// read bare `.md` only, which is how a committed `.mdx` change read as zero
+/// changed files and the gate passed with zero coverage.
 fn is_markdown_rel(rel: &str) -> bool {
-    rel.ends_with(".md") || rel.ends_with(".mdx")
+    crate::gate::docs_gate::is_doc_file(rel)
+}
+
+/// Decode a git C-quoted path: `"quoted \"name\".md"`. git quotes a name
+/// holding a double quote, a backslash or a control byte even with
+/// `core.quotePath=false`. On a malformed escape the decode stops
+/// substituting, and the caller keeps the raw form as a fallback, so an odd
+/// escape can shorten a name but never drop the file from the guard.
+fn unquote_c_style(path: &str) -> String {
+    if !(path.len() >= 2 && path.starts_with('"') && path.ends_with('"')) {
+        return path.to_string();
+    }
+    let inner = &path[1..path.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('a') => out.push('\u{7}'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('v') => out.push('\u{b}'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(first @ '0'..='7') => {
+                let mut val = first.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    match chars.clone().next().and_then(|d| d.to_digit(8)) {
+                        Some(d) => {
+                            val = val * 8 + d;
+                            chars.next();
+                        }
+                        None => break,
+                    }
+                }
+                if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Uncommitted markdown paths, from `git status --porcelain` (v1) stdout.
 /// Line shape is `XY <path>`; a rename reads `XY <old> -> <new>` and the NEW
 /// path is what the worktree holds, so an embedded arrow splits at the last
-/// one. Untracked (`??`) entries count: a mid-draft file is exactly the
-/// input the zero receipt must refuse to skip. Pure over stdout so the
-/// contract unit-tests without a repo.
+/// one. A C-quoted path decodes before the predicate, and the raw quoted
+/// form stays a fallback. Untracked (`??`) entries count: a mid-draft file
+/// is exactly the input the zero receipt must refuse to skip. Pure over
+/// stdout so the contract unit-tests without a repo.
 fn dirty_markdown_from_porcelain(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -1555,8 +1609,12 @@ fn dirty_markdown_from_porcelain(raw: &str) -> Vec<String> {
             Some((_, new)) => new,
             None => path,
         };
-        if !path.is_empty() && is_markdown_rel(path) {
-            out.push(path.to_string());
+        if path.is_empty() {
+            continue;
+        }
+        let unquoted = unquote_c_style(path);
+        if is_markdown_rel(&unquoted) || is_markdown_rel(path.trim_matches('"')) {
+            out.push(unquoted);
         }
     }
     out

@@ -230,7 +230,7 @@ fn the_stop_gate_detector_reads_the_same_rule_through_the_mask() {
 #[test]
 fn markdown_scope_matches_the_docs_gate_definition() {
     // The diff arm read bare `.md` only, so a committed `.mdx` change read
-    // as zero changed files and the gate passed silently (node x-b87b).
+    // as zero changed files and the gate passed silently.
     // The predicate is the docs gate's definition, so `.mdx` counts and
     // everything else stays out.
     for rel in [
@@ -261,4 +261,12 @@ fn dirty_markdown_parser_keeps_modified_untracked_and_renamed_paths() {
     // survives.
     let arrowed = "R  weird ->old.md -> real.mdx\n";
     assert_eq!(dirty_markdown_from_porcelain(arrowed), vec!["real.mdx"]);
+    // git C-quotes a name holding a double quote or a control byte even with
+    // core.quotePath=false; the decode lands the path in the dirty list, so
+    // the guard cannot pass 0/0 on exactly the names it most needs to name.
+    let quoted = " M \"quoted \\\"name\\\".md\"\n?? \"odd\\177name.md\"\n";
+    assert_eq!(
+        dirty_markdown_from_porcelain(quoted),
+        vec!["quoted \"name\".md", "odd\u{7f}name.md"]
+    );
 }
