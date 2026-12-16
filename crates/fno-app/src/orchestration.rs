@@ -111,8 +111,15 @@ fn widths(root: &Root, machines: &[Machine]) -> Widths {
     let gaps = if hosts { 5.0 } else { 4.0 };
     let gap = px(8.0) * gaps;
     let min_w = px(24.0) + adv * (fixed + 5) as f32 + gap;
-    let rest =
-        root.width - px(root.left_w) - px(root.board_next_w) - px(root.board_feed_w) - px(48.0);
+    // The plans column takes its fixed slice before the table's remainder:
+    // the composition always places it, so a budget that forgets it cuts
+    // every title for a row the table never gets.
+    let rest = root.width
+        - px(root.left_w)
+        - px(root.board_next_w)
+        - px(PLANS_W)
+        - px(root.board_feed_w)
+        - px(48.0);
     let rest = rest - adv * fixed as f32 - gap;
     let title_w = (rest / adv).floor().max(4.0) as usize;
     Widths {
@@ -413,9 +420,13 @@ fn next_column(root: &Root) -> Div {
         out = out.child(ui::quiet("nothing queued", &p));
     }
     let fixed = 2 + NODE_W + 4;
-    let rest =
-        root.width - px(root.left_w) - px(root.board_next_w) - px(root.board_feed_w) - px(48.0);
-    let title_w = ((rest / adv) - fixed as f32 - 24.0).floor().max(4.0) as usize;
+    // The column paints inside its own fixed width, so the title cut comes
+    // from that width: the row's padding, the three cells and their gaps.
+    // The board-wide remainder here answered a different column and went
+    // negative on the stock window, cutting every Next title to four cells.
+    let title_w = ((px(root.board_next_w - 24.0) / adv).floor() as usize)
+        .saturating_sub(fixed + 3)
+        .max(4);
     for row in rows.iter() {
         let id = row["id"].as_str().unwrap_or_default();
         let title = row["title"].as_str().unwrap_or_default();
@@ -472,7 +483,7 @@ fn wave_cell(waves: Option<u64>) -> String {
 }
 
 /// The Planning column: live plans a node binds, in keeper order, two lines
-/// each: glyph, node, the in-flight cell, the wave cell and the open arrow,
+/// each: glyph, node, the wave cell, the in-flight cell and the open arrow,
 /// then the title. A failed read shows its error above the last good rows.
 fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
@@ -524,14 +535,17 @@ fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
                     .child(plan_glyph(status).to_string()),
             )
             .child(col(id.to_string(), NODE_W, Role::Meta, root, adv))
+            // The wave cell paints beside the id, before the stretch: after
+            // it the cell sat at the row's right edge and fell off a tight
+            // window, so the count no plan row shows was never painted.
+            .child(ui::text(wave_cell(row["waves"].as_u64()), Role::Hint, &p))
             .child(div().flex_1().min_w_0().child(col(
                 plan_state(status, row["holder"].as_str()),
                 0,
                 Role::Meta,
                 root,
                 adv,
-            )))
-            .child(ui::text(wave_cell(row["waves"].as_u64()), Role::Hint, &p));
+            )));
         if let Some(url) = link {
             head = head.child(
                 div()
