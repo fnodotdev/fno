@@ -76,7 +76,7 @@ Pick by the question being asked. A human coming back to a session wants `codex 
 
 Codex's features row claims `spawn = native`: fno's own launch arm for the thread lane is wired and journey-proven. The claim is evidence of a working driver, never an aspiration, and the seat derives from it rather than from a stored boolean.
 
-The claim was measured wrong in both directions before the shared-daemon move. The seat was granted to make a codex thread survive mux death, and a private app-server did survive that. It was a child of `fno-agent-daemon`, so it did not obviously survive THAT daemon's death, and the durability was narrower than advertised. Against the shared daemon the thread survives both, because neither process owns it.
+The claim was measured wrong in both directions before the shared-daemon move. The seat was granted to make a codex thread survive mux death, and a private app-server did survive that. It was a child of the daemon, so it did not obviously survive THAT daemon's death, and the durability was narrower than advertised. Against the shared daemon the thread survives both, because neither process owns it.
 
 That is now a promise the implementation keeps rather than one it overstates.
 
@@ -102,7 +102,7 @@ The transcript half and the resume half are both on disk. What is missing is an 
 
 A private `codex app-server` child speaks newline-delimited JSON on stdin and stdout. The shared `codex app-server daemon` listens at `$CODEX_HOME/app-server-control/app-server-control.sock` and carries the same frames as WebSocket text, using the standard HTTP Upgrade handshake at `ws://localhost/rpc`. A bare NDJSON write to that socket, with no upgrade, closes the connection: transport, not protocol, is the whole difference between the two lanes.
 
-**The driver takes the shared daemon, and the reason is not durability.** `crates/fno-agent/src/runtime/codex_thread.rs` calls `ensure_codex_daemon()`, connects through `codex_inject::connect_app_server`, and holds no child process. It used to fork a private app-server per worker as a child of `fno-agent-daemon`. On 2026-08-28 that left eight `codex app-server` processes parented to `fno-agent-daemon` beside one shared daemon holding the socket.
+**The driver takes the shared daemon, and the reason is not durability.** `crates/fno-agent/src/runtime/codex_thread.rs` calls `ensure_codex_daemon()`, connects through `codex_inject::connect_app_server`, and holds no child process. It used to fork a private app-server per worker as a child of the daemon. On 2026-08-28 that left eight `codex app-server` processes parented to the daemon beside the one shared daemon holding the socket.
 
 A private app-server owns no control socket. `codex agents`, `codex resume`, `codex fork`, `codex queue`, `codex archive` and Remote Control are all scoped to the shared one. `codex agents --help` says so in its own words: "Browse all agent sessions on the shared local app-server daemon." So a private child forfeits every vendor command at once, including every command the vendor ships next. The only symptom is that a thing the operator expects to work does not.
 
@@ -116,7 +116,7 @@ sh -c 'codex app-server daemon start; exec codex resume <session-id> --remote un
 
 The frames the driver reads drive turns. They never paint a screen. Read that as a hard boundary rather than a preference. A screenshot cannot tell an exec from a proxy, and the process tree can:
 
-- No `codex app-server` has `fno-agent-daemon` as its parent. Read every hit's parent positively. Never count app-servers: a count of one is also what a broken daemon plus one orphan looks like.
+- No `codex app-server` has the daemon lane (`fno agent internal runtime daemon`) as its parent. Read every hit's parent positively. Never count app-servers: a count of one is also what a broken daemon plus one orphan looks like.
 - No `fno` process READS OR WRITES the bytes between a viewer terminal and `codex`. In the mux viewport the pane's own process is `codex`, with no children. The composed `exec` is load-bearing. It replaces the shell, so the pane's child is `codex` itself with no fno process in between. Using a semicolon matters too. `&&` skips the attach after a failed pre-exec. On failure, the attach still runs and shows its error in the pane.
 
 A change that reads frames here to draw something has rebuilt the rendering layer this lane deleted, merely relocated into a pane. Both doors read ONE declaration now: the contract's `interactive_attach` row, overridable per harness. `fno` never links `fno-agent`. The test `attach_argv_matches_the_mux_renderer` links both crates and pins the two doors byte-identical for every harness the contract declares.
@@ -295,7 +295,7 @@ The journey shape `opencode_serve.rs` established, kept here as the standing bar
 
 1. Spawn a codex worker with `--as thread`. Assert the registry row carries `harness=codex`, a full `harness_session_id`, and `substrate=thread`. When either identity field is missing, refuse by name.
 2. Drive one real turn that writes a file in the worker's own worktree, not the canonical checkout. Assert the file lands on the correct branch.
-3. Kill the mux server. Assert the row survives and the thread is still resumable. Against the shared daemon this holds by construction, and so does killing `fno-agent-daemon`.
+3. Kill the mux server. Assert the row survives and the thread is still resumable. Against the shared daemon this holds by construction, and so does killing the daemon lane.
 4. Resume from a cold process. Assert a second turn quotes a fact introduced in the first. A recalled token is the positive marker. A non-empty reply is not.
 5. Assert `review/start` on that thread returns a `reviewThreadId`. The worker is then reviewable and cannot fall through to self-attestation.
 6. Assert that selection materialises a viewport inside a stated budget.

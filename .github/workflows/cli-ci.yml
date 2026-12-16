@@ -1212,16 +1212,16 @@ jobs:
           cargo clean -p fno --manifest-path crates/fno/Cargo.toml
           cargo clean -p fno-agent --manifest-path crates/fno-agent/Cargo.toml
 
-      - name: Build fno-agent binaries (mux tests spawn the worker)
-        working-directory: crates/fno-agent
-        # The mux lib tests spawn the paired fno-agent-worker keeper binary,
-        # resolved from the sibling crate's build dir. The single job this
-        # shard split from got that binary for free because its fno-agent
-        # legs ran first in the same workspace; the shard has no fno-agent
-        # test steps, so it builds the bins itself.
+      - name: Build the fno image (mux tests spawn the worker lane)
+        working-directory: crates/fno
+        # The mux lib tests spawn the fno image at the worker lane argv,
+        # resolved from the fno crate's build dir. The single job this
+        # shard split from built the image for free because its fno
+        # legs ran first in the same workspace; the shard has no fno
+        # build steps, so it builds the image itself.
         run: |
-          cargo build --bins
-          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno-agent-worker"
+          cargo build --bin fno
+          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno"
           test -x "$worker"
           echo "FNO_AGENT_WORKER=$worker" >> "$GITHUB_ENV"
 
@@ -1297,11 +1297,11 @@ jobs:
           cargo clean -p fno --manifest-path crates/fno/Cargo.toml
           cargo clean -p fno-agent --manifest-path crates/fno-agent/Cargo.toml
 
-      - name: Build fno-agent binaries (mux tests spawn the worker)
-        working-directory: crates/fno-agent
+      - name: Build the fno image (mux tests spawn the worker lane)
+        working-directory: crates/fno
         run: |
-          cargo build --bins
-          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno-agent-worker"
+          cargo build --bin fno
+          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno"
           test -x "$worker"
           echo "FNO_AGENT_WORKER=$worker" >> "$GITHUB_ENV"
 

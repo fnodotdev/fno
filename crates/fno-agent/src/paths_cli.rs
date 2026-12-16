@@ -1134,7 +1134,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("verify") => run_verify(&args[1..]),
         _ => {
             eprintln!(
-                "usage: fno-agent-worker --paths-exec <emit-shell|shell-stub|verify|handoff> [args...]"
+                "usage: fno agent internal runtime worker --paths-exec <emit-shell|shell-stub|verify|handoff> [args...]"
             );
             2
         }

@@ -21,9 +21,9 @@ pub enum Group {
     SparePool,
 }
 
-/// The group a process row belongs to, from argv[0]'s basename and argv[1].
-/// Never a substring scan: a session whose prompt names `--server` is a
-/// session.
+/// The group a process row belongs to, from argv[0]'s basename and the
+/// nested lane argv. Never a substring scan: a session whose prompt names
+/// `--server` is a session.
 pub fn classify(command: &str) -> Option<Group> {
     let argv: Vec<&str> = command.split_whitespace().collect();
     let bin = argv.first()?.rsplit('/').next().unwrap_or_default();
@@ -39,8 +39,17 @@ pub fn classify(command: &str) -> Option<Group> {
         {
             Some(Group::Client)
         }
-        "fno-agent-worker" if first == Some("--pane") => Some(Group::Keeper),
-        "fno-agent-daemon" => Some(Group::Daemon),
+        // The keeper and daemon lanes ride the fno image at the nested lane
+        // argv; `--pane` stays the pane keeper's marker.
+        "fno"
+            if argv.get(1..5) == Some(&["agent", "internal", "runtime", "worker"][..])
+                && argv.get(5) == Some(&"--pane") =>
+        {
+            Some(Group::Keeper)
+        }
+        "fno" if argv.get(1..5) == Some(&["agent", "internal", "runtime", "daemon"][..]) => {
+            Some(Group::Daemon)
+        }
         // The shapes `footprint.is_claude_spare_pool` counts, so the memory
         // line and the spare-pool process count name the same processes.
         "claude"

@@ -1,6 +1,7 @@
 //! A test-owned keeper (pane or graph store) must die with the test run that
 //! spawned it, never surviving on the production keeper's outlive-anything
-//! contract (x-79bc: `fno-agent-worker --pane` processes with dead pids
+//! contract (x-79bc: `fno agent internal runtime worker --pane` processes
+//! with dead pids
 //! embedded in their `--sock` path, orphaned because nothing ever bound their
 //! lifetime to the test that started them). Real processes throughout: the
 //! "owner" is an actual short-lived pid, killed for real, with the keeper's

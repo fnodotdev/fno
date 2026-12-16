@@ -842,8 +842,8 @@ async fn restart_force_refuses_to_signal_a_recycled_pid() {
 }
 
 /// The argv-gate half of the merge-gate hop repair: a hop that mis-resolved
-/// the daemon binary fires `fno-agent-daemon pr-worktree` with the payload
-/// on stdin. The gate must refuse fast, name the argv, and publish no serving
+/// the daemon launch fires the daemon lane with an unknown arm
+/// (`pr-worktree`) with the payload on stdin. The gate must refuse fast, name the argv, and publish no serving
 /// socket - the old silent ignore booted a full resident daemon that won a
 /// freed singleton and served as the control plane under misleading argv.
 #[tokio::test]

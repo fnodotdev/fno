@@ -109,7 +109,7 @@ Read the printed line too, not only the code. A deployed `fno` older than this c
 
 This inverts the intuitive ranking of the four prevention layers. Naming looks like the cosmetic one. It is the precondition for every automatic kill. A signal fired at a process we relabelled ourselves is safe. A signal fired from a guess is not.
 
-The rename requirement is not decoration either. `fno-agent-daemon` runs at PPID 1 in this repo right now. A bare `fno-` prefix test hands the daemon to the killer.
+The rename requirement is not decoration either. The daemon lane (`fno agent internal runtime daemon`) runs at PPID 1 in this repo right now. A bare `fno-` prefix test hands the daemon to the killer.
 
 **Expect the sweep to report far more than it kills.** Every orphan that predates the guard carries whatever name it was born with. A name-gated reap can never touch it. Those are exactly the processes nobody has license to kill unattended. Read the gap as the guard's install date, not as a broken reap.
 
@@ -119,7 +119,7 @@ The quiet gate keys on pid, name and start time, so it mutes a process, never a 
 
 A repeat can also be a different WORKTREE. The seen-file is per working tree, so one long-lived third-party daemon is reported once per worktree rather than once per machine. That is the deliberate side of the trade. Sharing one file across worktrees is quieter, and it silences a real finding in worktree B because worktree A happened to see it first. A session that has never been told about a process gets told once. On a machine carrying many worktrees this is the noisiest thing here, alongside the per-session key above.
 
-**Footnote's own daemons are counted, never listed.** `fno-agent-daemon` and `fno-agent-worker` run detached at PPID 1 by design. So PPID 1 says nothing about whether one leaked. Each restart also mints a fresh seen-key that speaks again. An hourly report nobody can act on is how a sweep gets ignored. The scan line names the count (`3 own-daemon`), because a silent exclusion is the same absence trap the rest of this module refuses. The match is on argv[0] exactly, so `fno-agent-daemon-load` is still a finding. A prefix test hands anyone an opt-out.
+**Footnote's own daemons are counted, never listed.** The image's daemon and worker lanes run detached at PPID 1 by design. So PPID 1 says nothing about whether one leaked. Each restart also mints a fresh seen-key that speaks again. An hourly report nobody can act on is how a sweep gets ignored. The scan line names the count (`3 own-daemon`), because a silent exclusion is the same absence trap the rest of this module refuses. The match is the lane argv (image basename plus the `agent internal runtime` prefix), so a decoy that only names the lane in its arguments is still a finding. A prefix test hands anyone an opt-out.
 
 **The seen-file belongs to the working tree the sweep ran in.** It is anchored with `git rev-parse --show-toplevel`, never with the first entry of the attribution roots. Those answer different questions, and one list was serving both. Attribution wants EVERY worktree, so its first entry comes from `--git-common-dir` and is the canonical checkout. Anchoring state there made every worktree write its quiet-gate into the canonical checkout. Worktrees then silenced each other's findings, and the plan's `done_probe` can never pass inside one. That is the normal case in a repo whose first working principle is worktree-first. The probe is what caught it, which is what a `done_probe` is for.
 

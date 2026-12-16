@@ -69,7 +69,7 @@ pub fn daemon_main(args: Vec<String>) {
     nano_zone_off();
     crate::chokepoint_events::install();
     // `version [--json]`: report the baked-in build rev so `fno doctor update` can
-    // verify this bin is the SAME build as its triad siblings, not just present.
+    // verify this bin is the SAME build as its pair sibling, not just present.
     // Execs cheaply and returns without touching a running daemon or the runtime.
     if matches!(
         args.first().map(String::as_str),
@@ -301,7 +301,7 @@ pub fn worker_main(args: Vec<String>) {
     }
 
     // `version [--json]`: report the baked-in build rev so `fno doctor update` can
-    // verify this bin is the SAME build as its triad siblings. Checked BEFORE
+    // verify this bin is the SAME build as its pair sibling. Checked BEFORE
     // the --stream gate so `version` is not rejected as "not --stream".
     if matches!(
         args.first().map(String::as_str),
@@ -469,7 +469,9 @@ fn nano_zone_off() {
         .env("MallocNanoZone", "0")
         .env(REEXEC, "1")
         .exec();
-    eprintln!("runtime daemon: re-exec with the nano zone off failed ({error}); running with it on");
+    eprintln!(
+        "runtime daemon: re-exec with the nano zone off failed ({error}); running with it on"
+    );
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -6,7 +6,7 @@
 # unique markers through each child, the same live child across viewer
 # detachment, doctor diagnostics naming missing components as advisory, and a
 # full-component control leg. Erroring sentinels for the optional backends
-# (python3, uv, fno-agent, fno-agent-worker) fail visibly if anything calls
+# (python3, uv, fno-agent) fail visibly if anything calls
 # them. Never claims reboot or server-kill survival.
 #
 # Emits WORKSPACE_STANDALONE_PASS only when every leg passes. Never touches a
@@ -73,7 +73,7 @@ trap cleanup EXIT
 # Erroring sentinels for every optional backend. One direct invocation is the
 # POSITIVE CONTROL for the log itself: if the log never records a real call,
 # a later "log is empty" would be vacuous.
-for name in python3 uv fno-agent fno-agent-worker fno-agent-daemon; do
+for name in python3 uv fno-agent; do
   cat > "$SENT/$name" <<'EOF'
 #!/bin/sh
 printf 'sentinel invoked: %s %s\n' "$(basename "$0")" "$*" >> "$FNO_SENTINEL_LOG"
@@ -161,7 +161,7 @@ VIEWER_PID=$!
 sleep 3
 # Match the viewer client's own argv ($FNO immediately followed by
 # --session), never the pane's own session flag: every pane keeper is
-# ALSO launched with "--session $S1" in its argv (fno-agent-worker --pane
+# ALSO launched with "--session $S1" in its argv (fno agent internal runtime worker --pane
 # --sock ... --session $S1 --pane-key ...), so a bare "session $S1" pattern
 # reaps the keepers this very check exists to prove survive.
 VIEWER_PATTERN="$FNO --session $S1"
@@ -215,9 +215,9 @@ step "leg 3: full-component control (components=full)"
 export PATH="/usr/bin:/bin"
 export FNO_AGENT_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
 # The worker pin stays for the control journey below: the S2 server inherits
-# it, so its keepers spawn the standalone worker whose argv the keeper-reap
-# awk still matches. The doctor carries no worker row to assert on anymore.
-export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker"
+# it, so its keepers spawn the image's worker lane, whose argv the keeper-reap
+# awk matches. The doctor carries no worker row to assert on anymore.
+export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno/target/debug/fno"
 (
   cd "$TMP_ROOT/work"
   OUT=$("$FNO" mux doctor --json 2>/dev/null)

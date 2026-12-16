@@ -172,8 +172,6 @@ jobs:
           sign="bash $RUNNER_TEMP/macos-sign.sh"
           bins=(
             "crates/fno-agent/target/$RUST_TARGET/release/fno-agent"
-            "crates/fno-agent/target/$RUST_TARGET/release/fno-agent-daemon"
-            "crates/fno-agent/target/$RUST_TARGET/release/fno-agent-worker"
             "crates/fno/target/$RUST_TARGET/release/fno"
           )
           $sign sign "${bins[@]}"
@@ -194,7 +192,7 @@ jobs:
           args=(
             tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz"
             -C "$PWD/crates/fno-agent/target/${{ matrix.target.rust-target }}/release"
-              "fno-agent" "fno-agent-daemon" "fno-agent-worker"
+              "fno-agent"
             -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release" "fno"
           )
           "${args[@]}"

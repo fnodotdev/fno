@@ -156,7 +156,7 @@ fn grade_exit(
     if let Some(dir) = std::env::var_os(HEAD_BIN_ENV) {
         let dir = std::path::Path::new(&dir);
         cmd.env("FNO_AGENT_BIN", dir.join("fno-agent"));
-        cmd.env("FNO_AGENT_WORKER", dir.join("fno-agent-worker"));
+        cmd.env("FNO_AGENT_WORKER", dir.join("fno"));
     }
     if let Some(dir) = bin_dir {
         let mut dirs = vec![dir.to_path_buf()];
