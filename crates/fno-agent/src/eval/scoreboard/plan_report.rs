@@ -345,10 +345,18 @@ fn section_after<'a>(doc: &'a str, name: &str) -> Option<&'a str> {
     Some(&rest[..rest.find("\n## ").unwrap_or(rest.len())])
 }
 
+/// Lines opening with `prefix`, bare or behind a `- `/`* ` list marker
+/// (`/target` appends `chosen:` either way).
 fn count_lines(section: &str, prefix: &str) -> i64 {
     section
         .lines()
-        .filter(|l| l.trim_start().starts_with(prefix))
+        .map(str::trim_start)
+        .filter(|l| {
+            l.starts_with(prefix)
+                || l.strip_prefix("- ")
+                    .or_else(|| l.strip_prefix("* "))
+                    .is_some_and(|rest| rest.starts_with(prefix))
+        })
         .count() as i64
 }
 
