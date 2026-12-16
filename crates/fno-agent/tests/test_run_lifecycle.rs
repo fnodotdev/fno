@@ -1314,6 +1314,9 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         "a cargo started inside the grant builds to its end: {:?}",
         String::from_utf8_lossy(&last_crate.stderr)
     );
+    // Linux reads a create time up to a second early: start the late cargo
+    // clear of the lapse.
+    std::thread::sleep(Duration::from_millis(1500));
     let mut late_build = Command::new(&shim_path).arg("build").spawn().unwrap();
     wait_visible(late_build.id(), "build");
     let late = build_admit(&root, late_build.id(), &tree)
