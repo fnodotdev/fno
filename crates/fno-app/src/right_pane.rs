@@ -244,6 +244,239 @@ fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     Ok(parse_numstat(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// One file's diff: its path, whether git marked it binary, and the hunks
+/// the unified read found. A rename-only or mode-only change carries no
+/// hunks, like a binary file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    pub binary: bool,
+    pub hunks: Vec<Hunk>,
+}
+
+/// One hunk: where it starts in each file and the numbered lines it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hunk {
+    pub old_start: u64,
+    pub new_start: u64,
+    pub lines: Vec<DiffLine>,
+}
+
+/// One line of a hunk. `no` is the line's number in the new file for an
+/// added or context line and in the old file for a deleted one, so a
+/// comment names a number the agent's own reader shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffLine {
+    Add { no: u64, text: String },
+    Del { no: u64, text: String },
+    Ctx { no: u64, text: String },
+}
+
+/// The full working diff of `cwd`, against the same base `read_changes`
+/// uses, parsed into files, hunks and numbered lines. The same failures
+/// apply: not a repo, or git's first stderr line.
+pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
+    let git = |args: &[&str]| {
+        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if git(&["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
+        return Err(DiffFailed::NotARepo);
+    }
+    let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .and_then(|up| git(&["merge-base", "HEAD", &up]))
+        .unwrap_or_else(|| "HEAD".to_string());
+    let out = std_output(
+        Proc::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(["diff", "-U3", &base]),
+    )
+    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err.lines().next().unwrap_or("git diff failed");
+        return Err(DiffFailed::Git(line.to_string()));
+    }
+    Ok(parse_diff(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Parse `git diff -U3` output into files, hunks and numbered lines. Pure,
+/// so the tests carry it. A hunk takes only the marker lines its header
+/// counts, so deleted content that begins `---` or `diff --git` cannot end
+/// the hunk early or shift the numbers after it.
+pub fn parse_diff(text: &str) -> Vec<FileDiff> {
+    let mut files: Vec<FileDiff> = Vec::new();
+    let mut cur: Option<FileDiff> = None;
+    let mut hunk: Option<Hunk> = None;
+    // Body lines the open hunk still expects; 0 means no hunk is open.
+    let mut owed: usize = 0;
+    let mut old_no: u64 = 0;
+    let mut new_no: u64 = 0;
+    let mut old_path: Option<String> = None;
+
+    for raw in text.lines() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            if let Some(h) = hunk.take() {
+                if let Some(f) = cur.as_mut() {
+                    f.hunks.push(h);
+                }
+            }
+            let (old_start, new_start, count) = hunk_head(rest);
+            old_no = old_start;
+            new_no = new_start;
+            owed = count;
+            hunk = Some(Hunk {
+                old_start,
+                new_start,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        let is_body = owed > 0
+            && matches!(
+                line.as_bytes().first(),
+                Some(b' ') | Some(b'+') | Some(b'-') | Some(b'\\')
+            );
+        if is_body {
+            let Some(h) = hunk.as_mut() else {
+                owed = 0;
+                continue;
+            };
+            // "\ No newline at end of file" names no line and owes no count.
+            if line.starts_with('\\') {
+                continue;
+            }
+            let body = &line[1..];
+            match line.as_bytes()[0] {
+                b'+' => {
+                    h.lines.push(DiffLine::Add {
+                        no: new_no,
+                        text: body.into(),
+                    });
+                    new_no += 1;
+                }
+                b'-' => {
+                    h.lines.push(DiffLine::Del {
+                        no: old_no,
+                        text: body.into(),
+                    });
+                    old_no += 1;
+                }
+                _ => {
+                    h.lines.push(DiffLine::Ctx {
+                        no: new_no,
+                        text: body.into(),
+                    });
+                    old_no += 1;
+                    new_no += 1;
+                }
+            }
+            owed -= 1;
+            continue;
+        }
+        // Outside a hunk body: close the last one, then read file headers.
+        if let Some(h) = hunk.take() {
+            if let Some(f) = cur.as_mut() {
+                f.hunks.push(h);
+            }
+        }
+        owed = 0;
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            if let Some(f) = cur.take() {
+                files.push(f);
+            }
+            cur = Some(FileDiff {
+                path: diff_line_path(rest),
+                binary: false,
+                hunks: Vec::new(),
+            });
+            old_path = None;
+            continue;
+        }
+        if let Some(f) = cur.as_mut() {
+            if let Some(p) = line.strip_prefix("--- a/") {
+                old_path = Some(tidy_path(p));
+            } else if let Some(p) = line.strip_prefix("+++ ") {
+                let p = tidy_path(p);
+                if p == "/dev/null" {
+                    if let Some(old) = old_path.take() {
+                        f.path = old;
+                    }
+                } else {
+                    f.path = p;
+                }
+            } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                f.binary = true;
+            }
+        }
+    }
+    if let Some(h) = hunk.take() {
+        if let Some(f) = cur.as_mut() {
+            f.hunks.push(h);
+        }
+    }
+    if let Some(f) = cur.take() {
+        files.push(f);
+    }
+    files
+}
+
+/// A hunk header's starts and its owed body lines, from the text after
+/// `@@ `, like `-10,2 +10,2 @@ fn run() {`. A side writes its count bare
+/// when it is 1 (`@@ -3 +3 @@`). An unreadable header starts nothing, so a
+/// stray `@@` line cannot shift the numbers after it.
+fn hunk_head(rest: &str) -> (u64, u64, usize) {
+    let mut toks = rest.split_whitespace();
+    let (Some(old), Some(new), Some(dash)) = (toks.next(), toks.next(), toks.next()) else {
+        return (0, 0, 0);
+    };
+    if !old.starts_with('-') || !new.starts_with('+') || !dash.starts_with("@@") {
+        return (0, 0, 0);
+    }
+    let (Some((old_start, old_n)), Some((new_start, new_n))) = (hunk_side(old), hunk_side(new))
+    else {
+        return (0, 0, 0);
+    };
+    (old_start, new_start, old_n.saturating_add(new_n))
+}
+
+/// One `@@` side: its start and its line count, 1 when the count is bare.
+/// The caller has checked the sign byte.
+fn hunk_side(tok: &str) -> Option<(u64, usize)> {
+    let digits = &tok[1..];
+    match digits.split_once(',') {
+        Some((no, n)) => Some((no.parse().ok()?, n.parse().ok()?)),
+        None => Some((digits.parse().ok()?, 1)),
+    }
+}
+
+/// The path a `diff --git` line names on its b/ side. The header's own
+/// guess keeps a binary entry, which prints no `+++` line, named.
+fn diff_line_path(rest: &str) -> String {
+    match rest.rsplit_once(" b/") {
+        Some((_, path)) => path.to_string(),
+        None => rest.to_string(),
+    }
+}
+
+/// A header path: a trailing tab timestamp off, quotes off, the a/ or b/
+/// prefix off.
+fn tidy_path(p: &str) -> String {
+    let p = p.split('\t').next().unwrap_or(p).trim();
+    let p = p
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(p);
+    p.strip_prefix("b/")
+        .or_else(|| p.strip_prefix("a/"))
+        .unwrap_or(p)
+        .to_string()
+}
+
 /// The panel's one task: every tick it asks whether the subject's directory
 /// moved or the last read aged out, and reads the diff off the UI thread.
 /// It also asks the plugins thread for any view mod card not read yet.
@@ -824,5 +1057,115 @@ mod tests {
             ["/Users/me/notes.md", "/tmp/report.md", "/repo-other/x.md"]
         );
         assert_eq!(outputs(&written, None).len(), 4);
+    }
+
+    #[test]
+    fn parse_diff_numbers_lines_from_each_hunk_header_across_files() {
+        // Two files, the first with two hunks: the numbers restart at each
+        // header, added and context lines carry the new-file number, deleted
+        // lines the old-file number. The `---` header lines must not read as
+        // deleted lines.
+        let text = "\
+diff --git a/src/app.rs b/src/app.rs
+index 1111111..2222222 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -10,2 +10,2 @@ fn run() {
+ unchanged
+-old name
++new name
+@@ -40,2 +42,3 @@ fn other() {
+ context three
++added three
+ context four
+diff --git a/src/lib.rs b/src/lib.rs
+index 3333333..4444444 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,1 +3,2 @@
+ ctx in lib
++new in lib
+";
+        let files = parse_diff(text);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "src/app.rs");
+        assert_eq!(files[1].path, "src/lib.rs");
+
+        let h1 = &files[0].hunks[0];
+        assert_eq!((h1.old_start, h1.new_start), (10, 10));
+        assert_eq!(
+            h1.lines,
+            vec![
+                DiffLine::Ctx {
+                    no: 10,
+                    text: "unchanged".into()
+                },
+                DiffLine::Del {
+                    no: 11,
+                    text: "old name".into()
+                },
+                DiffLine::Add {
+                    no: 11,
+                    text: "new name".into()
+                },
+            ]
+        );
+        let h2 = &files[0].hunks[1];
+        assert_eq!((h2.old_start, h2.new_start), (40, 42));
+        assert_eq!(
+            h2.lines,
+            vec![
+                DiffLine::Ctx {
+                    no: 42,
+                    text: "context three".into()
+                },
+                DiffLine::Add {
+                    no: 43,
+                    text: "added three".into()
+                },
+                DiffLine::Ctx {
+                    no: 44,
+                    text: "context four".into()
+                },
+            ]
+        );
+        let h3 = &files[1].hunks[0];
+        assert_eq!(
+            h3.lines,
+            vec![
+                DiffLine::Ctx {
+                    no: 3,
+                    text: "ctx in lib".into()
+                },
+                DiffLine::Add {
+                    no: 4,
+                    text: "new in lib".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_entry_lists_the_file_with_no_lines_and_the_next_file_still_parses() {
+        let text = "\
+diff --git a/assets/logo.png b/assets/logo.png
+index 1111111..2222222 100644
+Binary files a/assets/logo.png and b/assets/logo.png differ
+diff --git a/src/main.rs b/src/main.rs
+index 3333333..4444444 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,2 +1,2 @@
+ fn main() {
+-    one();
++    two();
+";
+        let files = parse_diff(text);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "assets/logo.png");
+        assert!(files[0].binary);
+        assert!(files[0].hunks.is_empty());
+        assert_eq!(files[1].path, "src/main.rs");
+        assert_eq!(files[1].hunks[0].lines.len(), 2);
     }
 }
