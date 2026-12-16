@@ -551,8 +551,8 @@ pub(crate) fn parked_by_newest_ruling_text_with<'a>(
     for row in rows.iter().filter(|r| {
         match r.get("subject").and_then(Value::as_str) {
             Some(subject) if subject == node => true,
-            // Older decide doors stored a typed display number ("x-7123")
-            // where the canonical id is "x-c6f3"; the CLI list reader
+            // Older decide doors stored a typed display number ("x-aaaa")
+            // where the canonical id is "x-bbbb"; the CLI list reader
             // already resolves both sides, so the daemon predicate
             // resolves the same way. Exact ids never touch the resolver,
             // and an unresolvable token parks nothing (fail-open).
