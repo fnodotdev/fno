@@ -342,6 +342,10 @@ pub enum Probe {
 /// script and the report can key on it.
 pub trait Prompter {
     fn confirm(&mut self, screen: &'static str, prompt: &str, default: bool) -> Conf;
+    /// A confirm with no Enter default, for doors that must never turn on
+    /// from a bare Enter: telemetry rides a literal y or n, and Enter
+    /// answers nothing until one arrives.
+    fn confirm_explicit(&mut self, screen: &'static str, prompt: &str) -> Conf;
     fn select(
         &mut self,
         screen: &'static str,
@@ -392,6 +396,29 @@ fn confirm_flow(
 ) -> Flow<bool> {
     loop {
         match pr.confirm(screen, prompt, default) {
+            Conf::Yes => return Flow::Answered(true),
+            Conf::No => return Flow::Answered(false),
+            Conf::Cancel => return Flow::Cancel,
+            Conf::Back => {
+                if state.back_allowed() {
+                    return Flow::Back;
+                }
+                pr.note(screen, "Setup already wrote changes. You cannot go back.");
+            }
+        }
+    }
+}
+
+/// The shared confirm loop for explicit doors: no Enter default exists, so
+/// the only way through is the answer itself.
+fn explicit_flow(
+    state: &State,
+    pr: &mut dyn Prompter,
+    screen: &'static str,
+    prompt: &str,
+) -> Flow<bool> {
+    loop {
+        match pr.confirm_explicit(screen, prompt) {
             Conf::Yes => return Flow::Answered(true),
             Conf::No => return Flow::Answered(false),
             Conf::Cancel => return Flow::Cancel,
@@ -727,11 +754,15 @@ fn screen_harnesses(
     pb: &mut dyn Probes,
     stops: bool,
 ) -> Outcome {
+    let mut rejected: Vec<&'static str> = Vec::new();
+    let mut force_ask = false;
     loop {
         let options = harness_options(&state.detect);
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-        let defaults = harness_defaults(state, &options);
-        let idxs = if !stops {
+        let mut defaults = harness_defaults(state, &options);
+        defaults.retain(|i| options.get(*i).is_some_and(|o| !rejected.contains(&o.name)));
+        let ask = stops || force_ask;
+        let idxs = if !ask {
             defaults
         } else {
             match ticks_flow(
@@ -774,6 +805,26 @@ fn screen_harnesses(
                     queue.pop_front();
                 }
                 Probe::Fail(reason) => {
+                    let installed = state.detect.harnesses.iter().any(|f| f.name == h);
+                    // An installed harness can fail its check
+                    // without being missing: a login prompt or a slow first
+                    // launch. Dropping it here would remove a working
+                    // harness. Keep it with a note when the failure class is
+                    // one the install status vouches for.
+                    if installed && (reason.starts_with("auth") || reason.starts_with("timeout")) {
+                        state
+                            .checks
+                            .push((h, format!("pass-with-note:{reason}"), 0));
+                        passing.push(h);
+                        queue.pop_front();
+                        pr.note(
+                            "harnesses",
+                            &format!(
+                                "{h} is installed; its check could not run ({reason}). Setup keeps it and goes on."
+                            ),
+                        );
+                        continue;
+                    }
                     state.checks.push((h, format!("fail:{reason}"), 0));
                     let mut opts: Vec<&str> = vec!["Retry", "Pick another", "Skip this one"];
                     if passing.is_empty() {
@@ -796,6 +847,7 @@ fn screen_harnesses(
                     match pick {
                         0 => {} // probe the same harness again
                         1 => {
+                            rejected.push(h);
                             picked_another = true;
                             break;
                         }
@@ -814,9 +866,13 @@ fn screen_harnesses(
             "harnesses",
             Answer::Picked(passing.iter().map(|h| h.to_string()).collect()),
         );
-        if !picked_another {
-            return Outcome::Forward;
+        if picked_another {
+            // Never commit the pre-rejection picks; re-ask without the rejected names.
+            state.answers.remove("harnesses");
+            force_ask = true;
+            continue;
         }
+        return Outcome::Forward;
     }
 }
 
@@ -1453,14 +1509,15 @@ fn screen_claude_auto_mode(state: &mut State, pr: &mut dyn Prompter) -> Outcome 
 
 /// The opt-in daily usage report. Every preset answers no; a yes here only
 /// names `fno doctor telemetry on` as the next step, which shows the report
-/// and asks at the terminal before anything is recorded.
+/// and asks at the terminal before anything is recorded. The ask rides the
+/// explicit door: a bare Enter answers nothing, so telemetry never turns on
+/// without a literal y.
 fn screen_usage_report(state: &mut State, pr: &mut dyn Prompter) -> Outcome {
-    match confirm_flow(
+    match explicit_flow(
         state,
         pr,
         "usage-report",
         "Send fno a daily usage report? Counts and identifiers only; you see the exact report before you say yes.",
-        false,
     ) {
         Flow::Answered(true) => {
             state.answers.insert("usage-report", Answer::Yes);
@@ -1902,7 +1959,7 @@ pub fn row_line(row: &Proposal) -> String {
         "groom-agent" => "Run the backlog groom in the background".to_string(),
         "messaging" => format!("Set up messaging: {}", row.value),
         "projects" => "Register this checkout as a project".to_string(),
-        "usage-report" => "Send the daily usage report".to_string(),
+        "usage-report" => "Ask about the daily usage report at the terminal".to_string(),
         other => format!("Run the {other} step"),
     }
 }
