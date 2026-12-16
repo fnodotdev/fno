@@ -1,6 +1,6 @@
 # `fno agent`: every command, per harness
 
-`fno agent` supports eight harness CLIs: `claude`, `codex`, `gemini`, `agy` (Antigravity), `opencode`, `pi`, `cursor-agent`, and `grok`. Each harness has different substrates, session IDs, and re-entry paths. This page explains the contract. The canonical table lives at `crates/fno-agent/src/harness_capabilities.toml`. Every build regenerates two byte copies from it: the Python tree's, which the package loads as a resource, and the mux crate's, which `include_str!`s it. The crates publish to crates.io independently, so neither copy is a dependency edge. When a generated copy diverges, `scripts/ci/check-harness-capabilities-fresh.sh` fails CI. The complete supported-harness roster is wider than this matrix. `KNOWN_HARNESSES` in `crates/fno-agent/src/spawn/provider.rs` is the one roster, and `cli/src/fno/harness_names.py` proxies it to Python. It also carries `hermes` and `openclaw`, identity-only hosts with no dispatch row (`docs/SETUP-HERMES.md`, `docs/SETUP-OPENCLAW.md`). The roster-parity CI gate (`scripts/ci/check-harness-roster-parity.py`) holds each evidence surface as a subset of that roster.
+`fno agent` supports eight harness CLIs: `claude`, `codex`, `gemini`, `agy` (Antigravity), `opencode`, `pi`, `cursor-agent`, and `grok`. Each harness has different substrates, session IDs, and re-entry paths. This page explains the contract. The canonical table lives at `crates/fno-agent/src/harness_capabilities.toml`. Every build regenerates the byte copies from it: the `fno` crate's, which `include_str!`s it. The crates publish to crates.io independently, so neither copy is a dependency edge. When a generated copy diverges, the pre-push drift gate and the `generated config copies match` CI job fail. The complete supported-harness roster is wider than this matrix. `KNOWN_HARNESSES` in `crates/fno-agent/src/spawn/provider.rs` is the one roster. It also carries `hermes` and `openclaw`, identity-only hosts with no dispatch row (`docs/SETUP-HERMES.md`, `docs/SETUP-OPENCLAW.md`). The roster-parity CI gate (`scripts/ci/check-harness-roster-parity.py`) holds each evidence surface as a subset of that roster.
 
 Before calling a newly declared lane supported, run `fno doctor harness <name> --live`. The probe reads eight behaviors on the real lane: SPAWN, IDENTITY, CLAIM, MAIL BOTH WAYS, VIEW, SURVIVE, ROW MATCHES, and MANIFEST PINNED. The capability table is input only to ROW MATCHES. It is evidence for no other line. Without `--live`, the probe prints all eight markers and its no-spawn argv.
 
@@ -68,7 +68,7 @@ Two traps carry the rest. `rpc` exits on stdin EOF mid-turn with status 0. `--pr
 
 ## Machine-readable interactive capabilities
 
-The support probe is the onboarding gate for this table. Run `fno doctor harness <name> --live` before treating a row as supported. It must produce a positive marker for every non-skipped line. A missing credential is a named `skip`, not a pass or fail. Run `scripts/ci/check-harness-capabilities-fresh.sh` alongside the honesty sweep to catch a hand edit of a generated copy. The canonical table lives in `crates/fno-agent`, and every build regenerates the Python-tree and mux-crate copies from it.
+The support probe is the onboarding gate for this table. Run `fno doctor harness <name> --live` before treating a row as supported. It must produce a positive marker for every non-skipped line. A missing credential is a named `skip`, not a pass or fail. Run `python3 scripts/regen-generated-copies.py --check` alongside the honesty sweep to catch a hand edit of a generated copy. The canonical table lives in `crates/fno-agent`, and every build regenerates the crate copies from it.
 
 Run `fno agent admit capabilities <h> --json` to read one harness's capability contract. The JSON includes versioned data for permissions, sessions, readiness, input, stop, and removal. Missing or malformed fields stop contract loading. A harness never inherits Claude defaults.
 
@@ -188,7 +188,7 @@ Most commands operate on the registry or daemon. When the capability contract de
 ## Commands: MCP channel sidecar (claude only)
 
 There are no CLI commands here any more.
-`register-channel`, `unregister-channel`, and `push-channel` were removed: nothing shelled them, and `fno agent <command>` now refuses each by name with a pointer (see `cli/src/fno/tombstones.py`).
+`register-channel`, `unregister-channel`, and `push-channel` were removed: nothing shelled them, and `fno agent <command>` now refuses each by name with a pointer (see `crates/fno-agent/src/tombstones.toml`).
 
 The `channel.*` daemon RPCs they fronted are live and untouched. The path in use is the native sidecar (`fno agent internal runtime worker --mcp-exec sidecar`), which speaks its own socket protocol (`register_channel` / `unregister_channel` ops) rather than going through the CLI.
 The channel reaches only sessions launched with the channel wired; it is a claude-only transport this release.

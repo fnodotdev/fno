@@ -80,7 +80,7 @@ It reads one level into `bash -c` and no further. A payload handed to `eval`, or
 
 Enumerates with `psutil`, never `ps ... | awk`. That pipeline returned `count=0` twice during the investigation. The harness truncated 1189 lines, and the pipeline counted the summary line. Redirect to a file and read the file, or use objects.
 
-**Attribution has exactly two arms.** NAME: argv[0] starts with `fno-` and differs from the executable. That means someone relabelled the process on purpose. CWD: the working directory is under a known worktree of this repo. Roots come from `git worktree list`, not only from the canonical checkout. An externally based worktree carries no literal `.claude/worktrees/` in its path, so a path test alone reported a clean machine on those projects. A process must also be at PPID 1, owned by this uid, and absent from the live worker census.
+**Attribution has exactly two arms.** NAME: argv[0] starts with `fno-` and differs from the executable. That means someone relabelled the process on purpose. CWD: the working directory is under a known worktree of this repo. Roots come from `git worktree list`, not only from the canonical checkout. An externally based worktree carries no literal .claude/worktrees/ segment in its path, so a path test alone reported a clean machine on those projects. A process must also be at PPID 1, owned by this uid, and absent from the live worker census.
 
 **There is no CPU floor.** CPU is printed on every finding and gates none of them. One specimen burned no CPU at all.
 

@@ -36,4 +36,4 @@ The loop closes through a JS extension fno installs, not a shell hook. A `/fno:t
 - `the opencode contract changed since install`: opencode crossed a major version after the install. Run the same install command.
 - `spells its model provider/model`: the launch passed a bare model name like `glm-5.3-flash`. Pass the provider-qualified id, e.g. `zai-coding-plan/glm-5.3-flash`.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).

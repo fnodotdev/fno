@@ -180,7 +180,7 @@ Every duty a thread driver owes has a named RPC:
 | file-change approval | `item/fileChange/requestApproval` | server-to-client request for a file change started by `turn/start` |
 | permission approval | `item/permissions/requestApproval` | response carries a granted `permissions` profile and `scope` |
 
-Also present: `thread/fork`, `thread/rollback`, `thread/compact/start`, `thread/archive`, `threadSection/*`, `hooks/list`, `model/list`.
+Also present: `thread/fork`, `thread/rollback`, `thread/compact/start`, `thread/archive`, `threadSection/*`, hooks/list, `model/list`.
 
 `turn/steer`'s `expectedTurnId` is worth dwelling on. A keystroke into a pane cannot assert which turn it steers. A driver can.
 
@@ -278,12 +278,12 @@ Stopping a worker interrupts its in-flight turn and closes its connection. It do
 
 ## The alternative lane, and why it is a fallback
 
-`codex exec resume <full-id> --json` chains one turn at a time from a given cwd. It works and it carries context. `cli/src/fno/agents/harnesses/codex.py` already spawns it. `harness_capabilities.toml` already declares the `headless_resume` form.
+`codex exec resume <full-id> --json` chains one turn at a time from a given cwd. It works and it carries context. `crates/fno-agent/src/spawn/codex_ask.rs` already spawns it. `harness_capabilities.toml` already declares the `headless_resume` form.
 
 Its ceiling is structural, not a matter of polish.
 
 - **No turn id.** Its `turn.started` event carries no identifier. So `turn/steer`'s precondition cannot be formed, and `turn/interrupt` has nothing to name. Steering and interruption are inexpressible, not merely unimplemented.
-- **No `--sandbox` and no `--add-dir` on the resume path.** `-c/--config` is the only carrier. `cli/src/fno/agents/writable_dirs.py` builds this argv in both runtimes.
+- **No `--sandbox` and no `--add-dir` on the resume path.** `-c/--config` is the only carrier. `crates/fno-agent/src/spawn/pane_spawn/codex.rs` builds this argv.
 - **One process per turn.** A held connection pays boot once. This pays it every turn. Measured on one thread with matched prompts, per-turn overhead was roughly 10 to 11 seconds against 0.20 seconds.
 - **No timestamps and no duration.** A driver cannot attribute latency. Items surface only on completion, so partial output is unobservable.
 

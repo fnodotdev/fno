@@ -77,8 +77,6 @@ Three validation scripts enforce structural and process rules:
 | Script | Purpose |
 |--------|---------|
 | `crates/fno-agent/src/backlog/wave_ready.rs` | Wave commands behind `fno agent internal target wave` |
-| `scripts/metrics/register-task.py` | Task registration for metrics tracking |
-| `scripts/metrics/session-cost.py` | Session cost calculation and reporting |
 
 ### Supporting Infrastructure
 
@@ -86,7 +84,6 @@ Three validation scripts enforce structural and process rules:
 |-----------|------|---------|
 | Events library | `scripts/lib/events.sh` | Event logging for test assertions |
 | Config library | `scripts/lib/config.sh` | Settings reader used in tests |
-| Config tests | `scripts/lib/test_config.sh` | Tests for the config library itself |
 | Flock library | `scripts/lib/flock.sh` | File locking for concurrent test safety |
 
 ---
