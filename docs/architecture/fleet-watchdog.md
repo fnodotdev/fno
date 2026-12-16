@@ -71,6 +71,8 @@ These were measured by hand on 2026-08-15. Both are pinned by `crates/fno-agent/
 
 A single capped row never reaches the provider-cap actor: its lane opens only at quorum, and an unknown reset asks rather than moves. `stranded` closes that gap for one row. The `--apply` wake lane resumes it with `--route anthropic/claude-sonnet-5-5`, the native target lane, and confirms the wake message in the transcript. It journals the route the row left in `recovery/stranded-reroutes.json`. Five hours after the 429 the tick resumes a still-live row on that route and drops the entry. A row that is no longer alive is forgotten, never relaunched. A 429 that names a reset stays `leave`, owned by provider-cap.
 
+The lead check-in `quiet_workers` reading lists every quiet worker for a rung-0 portfolio lead, on its compiled scope or not, past `lead.quiet_worker_minutes` (default 30). A stranded worker under the role therefore surfaces in the check-in within the hour even when no watchdog tick has moved it.
+
 ## Lanes
 
 `fno agent fleet watchdog` is a dry run by default and prints every row with its verdict and basis. `--apply` executes the wake lane only, because a wake is the one action that cannot destroy work. `--apply-all` adds the sandbox-blocked reap and no longer reroutes. Cap moves belong to the provider-cap actor, so a capped row always reads `cap: owned by provider-cap` and stays put. A ghost never auto-acts at any level: the remedy is a respawn under a new id, and that is the operator's call.
