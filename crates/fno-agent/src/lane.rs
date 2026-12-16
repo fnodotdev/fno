@@ -181,12 +181,31 @@ pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
     None
 }
 
-/// `which(1)`: the first `PATH` dir holding `program` as a file.
+/// `which(1)`: the first `PATH` dir holding `program` as a runnable file.
+/// Admission is the exec bit (the twin `find_on_path` walk in fno reads the
+/// same), so a non-executable lookalike falls to the rung below instead of
+/// dying EACCES at exec.
 pub fn which(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| runnable(candidate))
+}
+
+/// PATH admission: a regular file the OS would exec. Unix reads the exec
+/// bit; Windows' loader decides by extension, so a regular file admits.
+fn runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// Reader-side match: does this argv name the lane's live process? True for
@@ -342,5 +361,20 @@ mod tests {
         assert!(!is_lane_process(Lane::Worker, &lookalike));
         let short = ["fno", "agent"];
         assert!(!is_lane_process(Lane::Worker, &short));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_admission_reads_the_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fno-lane-which-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("fno");
+        std::fs::write(&plain, b"").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!runnable(&plain));
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runnable(&plain));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

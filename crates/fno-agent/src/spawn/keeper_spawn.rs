@@ -87,6 +87,12 @@ fn keeper_arm(harness: &str) -> Option<crate::harness_capabilities::KeeperArm> {
 }
 // == Section 2: production entry ==
 
+/// The lane-B refusal, one sentence in one place: `dispatch`'s no-lane arm
+/// and `dispatch_with`'s missing-image gate render the same classifier, so
+/// the prose cannot drift between the two sites.
+const LANE_B_RUNTIME_REFUSAL: &str = "lane-B thread spawn needs the fno-agent runtime; \
+     install it (cargo build --release -p fno-agent) or spawn on the pane lane (--split)";
+
 /// The arm the client routes keeper-row thread spawns to. `harness_args` is
 /// the fenced passthrough tail; `params` carries the parsed spawn request.
 pub fn dispatch(
@@ -106,10 +112,7 @@ pub fn dispatch(
         None => {
             return AskOutcome {
                 stdout: String::new(),
-                stderr:
-                    "lane-B thread spawn needs the fno-agent runtime; install it \
-                         (cargo build --release -p fno-agent) or spawn on the pane lane (--split)\n"
-                        .into(),
+                stderr: format!("{}\n", LANE_B_RUNTIME_REFUSAL),
                 exit_code: 13,
             };
         }
@@ -284,11 +287,7 @@ pub(crate) fn dispatch_with(
         return refused(SpawnRefusal::err(msg, 2));
     }
     if !seams.worker_launch.image.exists() {
-        return refused(SpawnRefusal::err(
-            "lane-B thread spawn needs the fno-agent runtime; install it \
-             (cargo build --release -p fno-agent) or spawn on the pane lane (--split)",
-            13,
-        ));
+        return refused(SpawnRefusal::err(LANE_B_RUNTIME_REFUSAL, 13));
     }
     let _lock = match AgentLock::acquire(home, name, LOCK_ACQUIRE_TIMEOUT) {
         Ok(lock) => lock,
