@@ -62,6 +62,14 @@ pub(crate) fn pair_names() -> Vec<String> {
         .collect()
 }
 
+/// The first pair member's installed file name.
+fn first_pair_name() -> String {
+    pair_names()
+        .into_iter()
+        .next()
+        .expect("pair roster carries the client")
+}
+
 fn install_dir() -> PathBuf {
     state_dir().join("install")
 }
@@ -471,7 +479,7 @@ fn install_newest_published_arm(
         failed.push("pair sync".into());
         return "failed".into();
     }
-    chained_restart_if_drifted(&bin_dir.join(pair_names()[0].clone()), false);
+    chained_restart_if_drifted(&bin_dir.join(first_pair_name()), false);
     println!(
         "fno doctor update: installed the newest published build (rev {got12}); the source rev {want12} is not published yet{}; the next update retries once CI publishes; NOT compiling",
         eta_suffix(&eta)
@@ -2098,7 +2106,7 @@ fn refresh_rust_bins(
     // Post-deploy verify: cargo can exit 0 yet deploy stale bytes, so the
     // pair is re-probed natively; the client must prove current first.
     let bin_dir = install_root.join("bin");
-    let verdict_bin = bin_dir.join(pair_names()[0].clone());
+    let verdict_bin = bin_dir.join(first_pair_name());
     let verdict_bin = if verdict_bin.is_file() {
         verdict_bin
     } else {
@@ -2402,8 +2410,7 @@ fn render_component_evidence(source: &Path, subtree: Option<&str>, install_root:
         return;
     };
     let bin_dir = install_root.join("bin");
-    let verdict_bin =
-        cargo_installed_bin().unwrap_or_else(|| bin_dir.join(pair_names()[0].clone()));
+    let verdict_bin = cargo_installed_bin().unwrap_or_else(|| bin_dir.join(first_pair_name()));
     let report = component_verdict(source, subtree, &bin_dir, &verdict_bin, false, None);
     if report.is_none() {
         eprintln!("{}", install_exec_dead(&verdict_bin, "fno doctor update"));
