@@ -236,21 +236,17 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         "--include-mux".into(),
         "--include-app".into(),
     ];
-    let run = |argv: &[String]| match bounded_output(Command::new(&verdict_bin).args(argv), 30) {
-        Ok(o) if o.status.code() == Some(0) => Some(o),
-        _ => None,
-    };
+    let run = |argv: &[String]| bounded_output(Command::new(&verdict_bin).args(argv), 30).ok();
+    let mut output = run(&argv);
     // A deployed fno-agent older than the fno-app row refuses
-    // `--include-app` with exit 2; its other rows still answer without it.
-    let output = match run(&argv) {
-        Some(o) => o,
-        None => {
-            argv.pop();
-            match run(&argv) {
-                Some(o) => o,
-                None => return unknown_components(),
-            }
-        }
+    // `--include-app` with exit 2. Its other rows still answer without it.
+    if output.as_ref().is_some_and(|o| o.status.code() == Some(2)) {
+        argv.pop();
+        output = run(&argv);
+    }
+    let output = match output {
+        Some(o) if o.status.code() == Some(0) => o,
+        _ => return unknown_components(),
     };
     let parsed: Value = match serde_json::from_str(&String::from_utf8_lossy(&output.stdout)) {
         Ok(v) => v,

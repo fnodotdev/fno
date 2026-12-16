@@ -49,13 +49,13 @@ pub fn resolve_app_bin(flag: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The named refusal when no binary answers the lookup. Points at the
-/// installer door and the one legal way to produce a local binary (a
+/// app's own release line and the one legal way to produce a local binary (a
 /// build needs a go; the door never builds).
 fn missing_binary() -> i32 {
     eprintln!(
         "fno mux app: the fno-app binary was not found (a runnable $FNO_APP_BIN, \
-         beside the front door, or PATH; `shot` also takes --bin). fno-app ships with fno from \
-         `fno doctor update`; a local build needs an explicit go."
+         beside the front door, or PATH; `shot` also takes --bin). fno-app ships on its own \
+         fno-app-v* release line, not with `fno doctor update`; a local build needs an explicit go."
     );
     127
 }
