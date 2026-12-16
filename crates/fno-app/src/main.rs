@@ -239,19 +239,20 @@ fn main() {
         if *json {
             println!("{v}");
         } else {
-            let rev = v
-                .get("crates_rev")
-                .and_then(|r| r.as_str())
-                .unwrap_or("unknown");
-            let dirty = match v.get("dirty").and_then(|d| d.as_bool()) {
-                Some(true) => "-dirty",
-                _ => "",
+            #[derive(serde::Deserialize)]
+            struct Stamp {
+                crates_rev: String,
+                dirty: bool,
+            }
+            let line = match serde_json::from_value::<Stamp>(v) {
+                Ok(s) => {
+                    let dirty = if s.dirty { "-dirty" } else { "" };
+                    let rev = s.crates_rev.get(..12).unwrap_or(&s.crates_rev);
+                    format!("{rev}{dirty}")
+                }
+                Err(_) => "unknown".to_string(),
             };
-            println!(
-                "fno-app {} ({}{dirty})",
-                env!("CARGO_PKG_VERSION"),
-                rev.get(..12).unwrap_or(rev)
-            );
+            println!("fno-app {} ({line})", env!("CARGO_PKG_VERSION"));
         }
         return;
     }
