@@ -1459,3 +1459,7 @@ mod hop_cut_tests;
 #[cfg(test)]
 #[path = "repo_operand_tests.rs"]
 mod repo_operand_tests;
+
+#[cfg(test)]
+#[path = "ceiling_tests.rs"]
+mod ceiling_tests;

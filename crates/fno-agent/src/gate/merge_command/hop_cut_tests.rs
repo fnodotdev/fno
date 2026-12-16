@@ -5,10 +5,10 @@ use super::*;
 /// while an in-process read answers normally. The prior value is restored
 /// on every exit path; nextest runs this test in its own process, and the
 /// restore also keeps a threaded `cargo test` from leaking the poison.
-struct MissingBin(Option<std::ffi::OsString>);
+pub(crate) struct MissingBin(Option<std::ffi::OsString>);
 
 impl MissingBin {
-    fn poison() -> Self {
+    pub(crate) fn poison() -> Self {
         let prior = std::env::var_os("FNO_AGENT_BIN");
         std::env::set_var("FNO_AGENT_BIN", "/nonexistent/fno-agent-poisoned");
         MissingBin(prior)
@@ -27,10 +27,10 @@ impl Drop for MissingBin {
 /// Points `FNO_CLAIMS_ROOT` at a scratch store for one test: the merge lock
 /// writes its claim row under the tempdir instead of the machine store. The
 /// prior value is restored on every exit path, mirroring [`MissingBin`].
-struct SandboxClaimRoot(Option<std::ffi::OsString>);
+pub(crate) struct SandboxClaimRoot(Option<std::ffi::OsString>);
 
 impl SandboxClaimRoot {
-    fn at(root: &std::path::Path) -> Self {
+    pub(crate) fn at(root: &std::path::Path) -> Self {
         let prior = std::env::var_os("FNO_CLAIMS_ROOT");
         std::env::set_var("FNO_CLAIMS_ROOT", root);
         SandboxClaimRoot(prior)
