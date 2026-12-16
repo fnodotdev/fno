@@ -1174,7 +1174,7 @@ fn compose_admission(
     cwd: &Path,
     home: &crate::paths::AgentsHome,
 ) -> Admission {
-    let scan = scan_projection(&out[1..]);
+    let scan = scan_projection(out.get(1..).unwrap_or(&[]));
     let facts = json!({
         "role_resolves": Value::Null,
         "role_protected": scan
