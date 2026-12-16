@@ -5,7 +5,7 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -201,6 +201,7 @@ fn rest_pr_rows(
     cwd: &Path,
     state: &str,
     max_pages: usize,
+    deadline: Option<Instant>,
     stop: &mut dyn FnMut(&[Value]) -> bool,
 ) -> Result<Vec<Value>, PrReadError> {
     let Some(gh) = gh_executable() else {
@@ -210,6 +211,16 @@ fn rest_pr_rows(
         .ok_or_else(|| PrReadError::new("could not resolve owner/repo from the checkout", ""))?;
     let mut rows: Vec<Value> = Vec::new();
     for page in 1..=max_pages {
+        // Page one is already owed: the caller admitted the group under its
+        // deadline. A deeper page past it keeps the rows read so far, like a
+        // failed page does.
+        if page > 1 && deadline.is_some_and(|d| Instant::now() >= d) {
+            eprintln!(
+                "reconcile: gh api pulls ({state}) listing stopped at page {page} after {} rows: the scan budget ran out; keeping the rows read so far (partial listing)",
+                rows.len(),
+            );
+            return Ok(rows);
+        }
         // The stop predicate leans on newest-created-first order, so the
         // closed listing pins the sort the API already defaults to.
         let order = if state == "closed" {
@@ -321,7 +332,7 @@ pub(crate) fn list_merged_pr_branches(
     limit: usize,
     max_pages: usize,
 ) -> Result<Vec<Value>, PrReadError> {
-    list_merged_pr_branches_until(cwd, limit, max_pages, None)
+    list_merged_pr_branches_until(cwd, limit, max_pages, None, None)
 }
 
 /// [`list_merged_pr_branches`] with a stop cutoff: `cutoff` is the oldest
@@ -334,17 +345,19 @@ pub(crate) fn list_merged_pr_branches_until(
     limit: usize,
     max_pages: usize,
     cutoff: Option<&str>,
+    deadline: Option<Instant>,
 ) -> Result<Vec<Value>, PrReadError> {
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Value> = rest_pr_rows(Path::new(cwd), "closed", max_pages, &mut |rows| {
-        merged_listing_stop(rows, cutoff)
-    })?
-    .into_iter()
-    .filter(|r| r.get("state").and_then(Value::as_str) == Some("MERGED"))
-    .take(limit)
-    .collect();
+    let rows: Vec<Value> =
+        rest_pr_rows(Path::new(cwd), "closed", max_pages, deadline, &mut |rows| {
+            merged_listing_stop(rows, cutoff)
+        })?
+        .into_iter()
+        .filter(|r| r.get("state").and_then(Value::as_str) == Some("MERGED"))
+        .take(limit)
+        .collect();
     Ok(rows)
 }
 
@@ -355,7 +368,7 @@ pub(crate) fn list_open_pr_branches(cwd: &str, limit: usize) -> Result<Vec<Value
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows = rest_pr_rows(Path::new(cwd), "open", 2, &mut |_| false)?;
+    let rows = rest_pr_rows(Path::new(cwd), "open", 2, None, &mut |_| false)?;
     if rows.len() > limit {
         return Err(PrReadError::new(
             format!("open PR listing hit its {limit}-row limit; refusing a unique binding"),
@@ -400,6 +413,9 @@ pub(crate) struct ListingCache {
     store: RefCell<HashMap<(String, String), Vec<Value>>>,
     errors: RefCell<HashMap<(String, String), String>>,
     merged_cutoffs: RefCell<HashMap<String, Option<String>>>,
+    /// The running scan's wall-clock deadline; a listing walk stops paging
+    /// past it. `None` outside a budgeted scan.
+    deadline: Cell<Option<Instant>>,
 }
 
 impl ListingCache {
@@ -465,6 +481,10 @@ impl ListingCache {
             .collect();
     }
 
+    pub(crate) fn set_deadline(&self, deadline: Option<Instant>) {
+        self.deadline.set(deadline);
+    }
+
     /// Cached rows for `kind` ("open" | "merged") of `cwd`'s repo.
     pub(crate) fn rows_for(&self, kind: &str, cwd: &str) -> Result<Vec<Value>, PrReadError> {
         let cutoff = if kind == "merged" {
@@ -474,6 +494,7 @@ impl ListingCache {
         } else {
             None
         };
+        let deadline = self.deadline.get();
         self.rows_for_with(kind, cwd, |cwd| match kind {
             "open" => list_open_pr_branches(cwd, 100),
             _ => list_merged_pr_branches_until(
@@ -481,6 +502,7 @@ impl ListingCache {
                 usize::MAX,
                 MERGED_LISTING_MAX_PAGES,
                 cutoff.as_deref(),
+                deadline,
             ),
         })
     }
@@ -711,6 +733,9 @@ pub(crate) fn reverse_map_unstamped(
 
     let mut records: Vec<MergeDriftRecord> = Vec::new();
     let deadline = Instant::now() + REVERSE_MAP_BUDGET;
+    if let Some(cache) = listings {
+        cache.set_deadline(Some(deadline));
+    }
     for (_key, nodes) in &groups {
         if Instant::now() >= deadline {
             let deferred: Vec<String> = groups
@@ -739,7 +764,13 @@ pub(crate) fn reverse_map_unstamped(
             .unwrap_or_default();
         let merged_rows = match listings {
             Some(cache) => cache.rows_for("merged", gh_cwd),
-            None => list_merged_pr_branches(gh_cwd, usize::MAX, MERGED_LISTING_MAX_PAGES),
+            None => list_merged_pr_branches_until(
+                gh_cwd,
+                usize::MAX,
+                MERGED_LISTING_MAX_PAGES,
+                None,
+                Some(deadline),
+            ),
         };
         let merged_rows = match merged_rows {
             Ok(rows) => rows,
@@ -840,6 +871,9 @@ pub(crate) fn reverse_map_unstamped(
                 remedy: None,
             });
         }
+    }
+    if let Some(cache) = listings {
+        cache.set_deadline(None);
     }
     records
 }
