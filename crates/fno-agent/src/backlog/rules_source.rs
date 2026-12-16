@@ -192,12 +192,19 @@ struct CachedLaws {
 static LAWS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedLaws>>> =
     std::sync::OnceLock::new();
 
+/// How long a law read serves even after the store moved. Every graph write
+/// moves the WAL stamp, and a busy fleet writes several times a second, so a
+/// stamp-only key rebuilt the laws on nearly every hook fire. A law ruled now
+/// binds within this window.
+const LAW_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
     let stamps = graph_stamps(graph);
     let cache = LAWS.get_or_init(Default::default);
     if let Ok(map) = cache.lock() {
         if let Some(hit) = map.get(graph) {
-            if hit.stamps == stamps && hit.built.elapsed() < CACHE_MAX_AGE {
+            let age = hit.built.elapsed();
+            if age < LAW_FLOOR || (hit.stamps == stamps && age < CACHE_MAX_AGE) {
                 let laws = decision_index::Index {
                     rows: hit.rows.clone(),
                     damaged: hit.damaged,

@@ -396,39 +396,81 @@ pub(crate) fn previous_beat_with_source(
         }
     }
     let mut winner: Option<(Value, PathBuf)> = None;
+    let from_loop = |r: &Value| !loop_only || s_str(r, "source") == Some("loop");
     if let Some(session) = holder_session.filter(|s| !s.trim().is_empty()) {
         for path in events_paths {
-            let payload = scan_scopes(std::slice::from_ref(path), None)?;
             // No row of this holder in this journal: the next one may
             // still hold it.
-            let Some(row) = payload["events"].as_array().and_then(|events| {
-                events.iter().find(|r| {
-                    names_holder_session(r, session)
-                        && (!loop_only || s_str(r, "source") == Some("loop"))
-                })
-            }) else {
-                continue;
-            };
+            let keep = |r: &Value| names_holder_session(r, session) && from_loop(r);
             let journal = crate::event_store::live_journal(path);
-            keep_newer(&mut winner, row.clone(), journal);
+            for row in newest_hits(path, None, &keep).map_err(|BeatReadError(e)| e)? {
+                keep_newer(&mut winner, row, journal.clone());
+            }
         }
     }
     for path in events_paths {
-        let payload = scan_scopes(std::slice::from_ref(path), Some(scope))?;
-        let Some(row) = payload["events"].as_array().and_then(|e| {
-            e.iter()
-                .find(|r| !loop_only || s_str(r, "source") == Some("loop"))
-        }) else {
-            continue;
-        };
         let journal = crate::event_store::live_journal(path);
-        keep_newer(&mut winner, row.clone(), journal);
+        for row in newest_hits(path, Some(scope), &from_loop).map_err(|BeatReadError(e)| e)? {
+            keep_newer(&mut winner, row, journal.clone());
+        }
     }
     let (row, journal) = match winner {
         Some((row, journal)) => (Some(row), Some(journal)),
         None => (None, None),
     };
     Ok(BeatSource { row, journal })
+}
+
+/// Why one journal's lead rows could not be read.
+struct BeatReadError(String);
+
+/// The newest hit `keep` accepts in one journal's lead rows: at most one per
+/// stored set (with a scope, the exact-scope rows and the NULL-scope rows),
+/// read newest first and stopped at the first. The beat lookup needs one row;
+/// [`scan_scopes`] parses, dedups and sorts the whole history, and the lead
+/// wake ran it per lead and per journal on every tick.
+fn newest_hits(
+    path: &Path,
+    scope: Option<&str>,
+    keep: &dyn Fn(&Value) -> bool,
+) -> Result<Vec<Value>, BeatReadError> {
+    let err = |e: &dyn std::fmt::Display| BeatReadError(e.to_string());
+    let live = crate::event_store::live_journal(path);
+    crate::event_store::import_all(&live).map_err(|e| err(&e))?;
+    let store_path = crate::event_store::store_path(&live);
+    let store = crate::event_store::open_read(&store_path).map_err(|e| err(&e))?;
+    let sets: Vec<(&str, Vec<&dyn rusqlite::ToSql>)> = match scope {
+        None => vec![(
+            "SELECT line FROM events WHERE type = ?1 ORDER BY ts_ms DESC",
+            vec![&LEAD_CHECKIN as &dyn rusqlite::ToSql],
+        )],
+        Some(ref wanted) => vec![
+            (
+                "SELECT line FROM events WHERE scope = ?1 AND type = ?2 ORDER BY ts_ms DESC",
+                vec![wanted as &dyn rusqlite::ToSql, &LEAD_CHECKIN],
+            ),
+            (
+                "SELECT line FROM events WHERE scope IS NULL AND type = ?1 ORDER BY ts_ms DESC",
+                vec![&LEAD_CHECKIN as &dyn rusqlite::ToSql],
+            ),
+        ],
+    };
+    let mut hits = Vec::new();
+    for (sql, args) in sets {
+        let mut stmt = store.prepare(sql).map_err(|e| err(&e))?;
+        let mut rows = stmt.query(args.as_slice()).map_err(|e| err(&e))?;
+        while let Some(row) = rows.next().map_err(|e| err(&e))? {
+            let line: String = row.get(0).map_err(|e| err(&e))?;
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if classify(&event, scope).0 && keep(&event) {
+                hits.push(event);
+                break;
+            }
+        }
+    }
+    Ok(hits)
 }
 
 /// True when the beat's `data.holder_session` names `session`: the one
