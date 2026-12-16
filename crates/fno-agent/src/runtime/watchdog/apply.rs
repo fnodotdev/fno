@@ -97,8 +97,26 @@ pub(crate) fn apply_verdict(
     if v.verdict == SANDBOX_BLOCKED {
         return apply_sandbox_blocked(v, cwd, node);
     }
-    let route = (v.verdict == STRANDED).then_some(STRANDED_ROUTE);
-    apply_wake(v, cwd, agent.unwrap_or(&v.agent), route)
+    let agent = agent.unwrap_or(&v.agent);
+    if v.verdict == STRANDED {
+        return apply_stranded(v, cwd, agent);
+    }
+    apply_wake(v, cwd, agent, None)
+}
+
+/// Move a stranded row to the native lane and journal the route it left, so
+/// the tick can send it home once the provider window has passed.
+fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
+    let origin = super::stranded::current_route(&v.row_id, cwd).filter(|r| r != STRANDED_ROUTE);
+    let capped_epoch =
+        tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]).and_then(|f| f.last_event_epoch);
+    let result = apply_wake(v, cwd, agent, Some(STRANDED_ROUTE));
+    if result.0 == "applied" {
+        if let (Some(origin), Some(epoch)) = (origin, capped_epoch) {
+            super::stranded::record(&v.row_id, origin, epoch);
+        }
+    }
+    result
 }
 
 fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String, String) {

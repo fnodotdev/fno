@@ -167,6 +167,15 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
             acted += 1;
         }
     }
+    if clock.left() >= WAKE_APPLY_FLOOR_S {
+        for row_id in super::stranded::return_due(&cwd().to_string_lossy(), now) {
+            emit_event(
+                "watchdog_applied",
+                json!({"row_id": row_id, "verdict": "stranded", "detail": "returned to its origin route", "outcome": "applied"}),
+            );
+            acted += 1;
+        }
+    }
     if clock.left() < WAKE_APPLY_FLOOR_S {
         eprintln!("pr-watch: watchdog silence budget spent");
     } else {

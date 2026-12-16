@@ -15,6 +15,7 @@ pub mod cli;
 pub mod keeper;
 pub mod outage;
 pub mod recoverable;
+pub mod stranded;
 pub mod sweep;
 pub mod tail;
 pub mod tick;

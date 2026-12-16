@@ -142,9 +142,13 @@ fn answered_from_pages(pages: &[(String, String)], scope_ids: &BTreeSet<String>)
 
 /// The quiet reading: why each quiet scope worker is quiet, one row per
 /// worker, at most `MAX_ORG_ROWS` peeks per beat.
+///
+/// `scope_ids` of `None` is a rung-0 portfolio lead: every quiet worker under
+/// the role is listed, not only those on its own compiled scope, because a
+/// worker outside the compile is still under that lead's role.
 pub(crate) fn quiet_reading(
     top: Option<&Value>,
-    scope_ids: &BTreeSet<String>,
+    scope_ids: Option<&BTreeSet<String>>,
     cwd: &Path,
 ) -> Result<Value, String> {
     let payload = top.ok_or("the workers reading failed; quiet workers are unreadable")?;
@@ -167,7 +171,7 @@ pub(crate) fn quiet_reading(
 /// name; a row that names no scope node - foreign workers - stays out.
 fn quiet_scope_workers<'a>(
     workers: &'a [Value],
-    scope_ids: &BTreeSet<String>,
+    scope_ids: Option<&BTreeSet<String>>,
     floor_secs: f64,
 ) -> Vec<(String, String, &'a Value)> {
     let mut rows = Vec::new();
@@ -184,12 +188,12 @@ fn quiet_scope_workers<'a>(
         let Some(name) = crate::lead_checkin::s_str(w, "name") else {
             continue;
         };
-        let Some(node) = row_scope_node(w) else {
-            continue;
+        let node = match (row_scope_node(w), scope_ids) {
+            (Some(node), Some(ids)) if !ids.contains(&node) => continue,
+            (Some(node), _) => node,
+            (None, Some(_)) => continue,
+            (None, None) => String::new(),
         };
-        if !scope_ids.contains(&node) {
-            continue;
-        }
         rows.push((name.to_string(), node, w));
     }
     rows
