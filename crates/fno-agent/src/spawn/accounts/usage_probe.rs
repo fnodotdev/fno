@@ -686,14 +686,20 @@ pub fn probe_detail(ctx: &Ctx<'_>, record: &Record, now: f64) -> Probed {
         if record.auth == "api_key" {
             return (None, Some("auth-unsupported"));
         }
-        // Only the claude probe reads a shared live credential dir, where the
-        // reading binds to the record only if the record provably occupies the
-        // slot. The codex probe reads session files and sends no credential,
-        // so it cannot misattribute and needs no stamp.
-        if key == "claude" && !attributed_dir(ctx, record).0 {
-            // A taint may be false; ask once, then re-read attribution.
+        if !attributed_dir(ctx, record).0 {
+            // A taint may be false; ask once, then re-read attribution. The
+            // heal stays for every harness: a cleared taint is what lets the
+            // walk seat the lane.
             reconcile_tainted(ctx, record, now);
-            if !attributed_dir(ctx, record).0 && stored_bearers(ctx, record).is_empty() {
+            // Only the claude probe reads a shared live credential dir, where
+            // the reading binds to the record only if the record provably
+            // occupies the slot. The codex probe reads session files and
+            // sends no credential, so it cannot misattribute and needs no
+            // stamp.
+            if key == "claude"
+                && !attributed_dir(ctx, record).0
+                && stored_bearers(ctx, record).is_empty()
+            {
                 return (None, Some("unattributed"));
             }
         }

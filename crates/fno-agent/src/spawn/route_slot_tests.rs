@@ -135,7 +135,7 @@ fn a_refusal_with_no_spent_quota_names_each_lane_and_its_reason() {
         text.contains("\n  sonnet-x: account_identity_unknown (on_unknown=skip)"),
         "{text}"
     );
-    assert!(!text.contains("hold"), "{text}");
+    assert!(!text.contains("exhausted"), "{text}");
     assert!(!text.contains("--refresh"), "{text}");
 }
 
