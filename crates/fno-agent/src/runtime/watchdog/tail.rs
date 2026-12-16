@@ -5,6 +5,7 @@ use crate::backlog::worked::{
     claude_projects_root, normalize_record, record_epoch, record_text, resolve_transcript,
 };
 use crate::claude_transcript_paths::{store_listing, Hit};
+use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read as _, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,20 @@ pub(crate) const TAIL_RECORDS: usize = 60;
 /// Confirmation scans deeper, so a landed wake message is never read as refused
 /// because the attach that followed it was chatty.
 pub(crate) const CONFIRM_RECORDS: usize = 120;
+
+/// The two fields the harness stamps on a synthetic provider-error record.
+#[derive(Deserialize, Default)]
+struct ErrorFlags {
+    #[serde(rename = "isApiErrorMessage")]
+    is_api_error_message: Option<bool>,
+    error: Option<String>,
+}
+
+impl ErrorFlags {
+    fn flagged(&self) -> bool {
+        self.is_api_error_message == Some(true) || self.error.as_deref() == Some("rate_limit")
+    }
+}
 
 /// One PR fact from a transcript record.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,8 +124,9 @@ pub(crate) fn facts_from_entries(
             record_text(&record),
             role,
             pr_poll_record(&record),
-            record.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
-                || record.get("error").and_then(Value::as_str) == Some("rate_limit"),
+            ErrorFlags::deserialize(&record)
+                .unwrap_or_default()
+                .flagged(),
         ));
     }
     let skip = windowed.len().saturating_sub(max_records);

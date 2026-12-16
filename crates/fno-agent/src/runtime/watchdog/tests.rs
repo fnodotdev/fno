@@ -30,11 +30,8 @@ fn fixture_facts(spec: &Value, now: f64) -> Option<TailFacts> {
         last_role: Some("assistant".to_string()),
         last_text: body,
         pr_polls: Vec::new(),
-        api_error_text: spec
-            .get("api_error")
-            .and_then(Value::as_bool)
-            .filter(|flagged| *flagged)
-            .map(|_| text(spec, "text").unwrap_or("").to_string()),
+        api_error_text: (spec["api_error"].as_bool() == Some(true))
+            .then(|| text(spec, "text").unwrap_or("").to_string()),
     })
 }
 
