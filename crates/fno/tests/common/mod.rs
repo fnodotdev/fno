@@ -399,15 +399,17 @@ impl ClientHarness {
 
     /// Like [`ClientHarness::spawn_sized_with`] but strips `CI` from the
     /// child env: the setup wizard's raw mode refuses under CI and its e2e
-    /// drives raw keys. Only the child env changes.
+    /// drives raw keys. `args` names the client command; the wizard lives
+    /// at `config setup run`, and a bare `fno` opens the home TUI.
     #[allow(dead_code)]
     pub fn spawn_sized_ci_free(
         scratch: &Scratch,
         rows: u16,
         cols: u16,
         envs: &[(&str, &str)],
+        args: &[&str],
     ) -> Self {
-        Self::spawn_sized_full(scratch, rows, cols, envs, &[], true)
+        Self::spawn_sized_full(scratch, rows, cols, envs, args, true)
     }
 
     fn spawn_sized_full(

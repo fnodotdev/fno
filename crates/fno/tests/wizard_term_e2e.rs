@@ -52,7 +52,8 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     let fakebin = fakebin(scratch.0.as_path());
     let path = format!("{}:/usr/bin:/bin", fakebin.display());
     let envs = [("PATH", path.as_str())];
-    let mut h = ClientHarness::spawn_sized_ci_free(&scratch, 24, 80, &envs);
+    let mut h =
+        ClientHarness::spawn_sized_ci_free(&scratch, 24, 80, &envs, &["config", "setup", "run"]);
 
     // The recommended screen: three arrow keys repaint the list in
     // place; every key once left a fresh stale copy of the prompt.
