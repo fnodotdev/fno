@@ -490,8 +490,8 @@ fn next_nodes(backlog: &Inputs) -> Vec<Value> {
     .collect()
 }
 
-/// The rows whose node binds a plan and is not done or superseded, in
-/// keeper order: the HQ planning column. The holder is the seat working the
+/// The rows whose node binds a plan and is not done, superseded or
+/// deferred, in keeper order: the HQ planning column. The holder is the seat working the
 /// node when the fleet shows one, else the claim holder's id; `waves` is the
 /// count fno-agent stamped from the plan's Execution Strategy.
 fn active_plans(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg) -> Vec<Value> {
@@ -499,7 +499,10 @@ fn active_plans(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg)
     let text = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
     keeper_ordered(backlog, |row| {
         text(&row.plan_path).is_some()
-            && !matches!(row.status, Some(Status::Done | Status::Superseded))
+            && !matches!(
+                row.status,
+                Some(Status::Done | Status::Superseded | Status::Deferred)
+            )
     })
     .iter()
     .map(|row| {
@@ -819,6 +822,7 @@ mod tests {
             json!({"id": "x-3", "status": "done", "plan_path": "/v/p3.md"}),
             json!({"id": "x-4", "status": "superseded", "plan_path": "/v/p4.md"}),
             json!({"id": "x-5", "status": "ready", "title": "no plan"}),
+            json!({"id": "x-6", "status": "deferred", "plan_path": "/v/p6.md"}),
         ];
         let backlog = Inputs {
             rows: crate::node_row::rows_from_values(rows),
