@@ -149,8 +149,10 @@ pub enum Action {
     DismissUpdate,
     /// Open the focused session's working diff in the main column.
     OpenDiff,
-    /// Open the one-line comment field on a diff line: (path, line no).
+    /// Open the one-line comment field on a diff line click.
     CommentLine(String, u64),
+    /// The diff view's footer button: deliver the queued batch.
+    SendFeedback,
 }
 
 /// The stable control id a click's [`Action`] ships to the usage events arm
@@ -196,6 +198,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::RestartForUpdate => "restart_for_update",
         Action::DismissUpdate => "dismiss_update",
         Action::OpenDiff => "open_diff",
+        Action::SendFeedback => "send_feedback",
         Action::CommentLine(_, _) => "diff_comment_line",
     }
 }
@@ -1360,6 +1363,7 @@ impl Root {
                 None => self.say("no board poll: cannot mail".into(), cx),
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
+            Action::SendFeedback => self.send_feedback(cx),
             Action::OpenDiff => match right_pane::diff_target(self) {
                 Some((key, cwd)) => self.open_diff(key, cwd, cx),
                 None => self.say("no pane hosts this session: nothing to read".into(), cx),
@@ -1764,9 +1768,14 @@ impl Root {
         cx.notify();
     }
 
+    /// The refusal both send paths say when no pane hosts the session,
+    /// named once so the chat draft and the comment batch cannot drift.
+    const PANE_SEND_REFUSAL: &str = "no pane on screen hosts this session: open its pane to send";
+
     /// Send the draft as the TUI reply path does: a paste addressed to the
     /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing.
+    /// taken it. Focus moving in between changes nothing. The draft leaves
+    /// the composer only after the pane resolved, so a refused send keeps it.
     fn submit_chat(&mut self, cx: &mut Context<Self>) {
         if self.chat.closed.is_some() {
             return;
@@ -1775,30 +1784,54 @@ impl Root {
         if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
             return;
         }
-        let target = self
-            .chat
-            .key
-            .as_ref()
-            .and_then(|key| chat::target_pane(self, key));
-        let (Some((pane, identity)), Some(link)) = (target, self.link.clone()) else {
-            self.say(
-                "no pane on screen hosts this session: open its pane to send".into(),
-                cx,
-            );
+        let Some(key) = self.chat.key.clone() else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
+        else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
             return;
         };
         let attachment = self.chat.draft.take_attachment();
-        let mut text = self.chat.draft.take();
+        let text = self.chat.draft.take();
+        let sent = text.clone();
+        self.deliver_feedback(
+            pane,
+            identity,
+            link,
+            text,
+            attachment,
+            key.harness.clone(),
+            cx,
+        );
+        if !sent.is_empty() {
+            self.chat.pending.push(sent);
+        }
+    }
+
+    /// The paste-then-Enter send the chat draft and the diff-comment batch
+    /// both run, so the two cannot drift: the text goes through the pane's
+    /// paste encoding (newlines flattened when the pane lacks bracketed
+    /// paste), an attachment rides the harness's image stroke after its
+    /// clipboard write, and Enter follows after the settle. Returns whether
+    /// a turn was armed; a caller clears its draft or queue only on true.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_feedback(
+        &mut self,
+        pane: u64,
+        identity: String,
+        link: Link,
+        text: String,
+        attachment: Option<Attachment>,
+        harness: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut text = text;
         // Unbracketed, each newline would type Enter and submit early.
         if !self.modes.bracketed_paste {
             text = text.replace('\n', " ");
         }
-        let harness = self
-            .chat
-            .key
-            .as_ref()
-            .map(|k| k.harness.clone())
-            .unwrap_or_default();
         let id = self.chat.next_request;
         let mut next = id + 1;
         self.chat.next_request += if attachment.is_some() { 3 } else { 2 };
@@ -1839,6 +1872,7 @@ impl Root {
         // verified stroke sends nothing, so a bare Enter never submits the
         // pane's stale input.
         let enter = (!text.is_empty() || stroke.is_some()).then(|| input(next, b"\r".to_vec()));
+        let armed = enter.is_some();
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
             if let Some(msg) = stroke {
@@ -1852,8 +1886,30 @@ impl Root {
             }
         })
         .detach();
-        if !text.is_empty() {
-            self.chat.pending.push(text);
+        armed
+    }
+
+    /// The diff view's Send feedback: the queue's batch as one
+    /// paste-then-Enter to the session's pane. An empty queue sends
+    /// nothing; with no pane hosting the session it refuses and keeps
+    /// every comment; an armed send clears the queue.
+    fn send_feedback(&mut self, cx: &mut Context<Self>) {
+        let (text, key) = match self.diff.as_ref() {
+            Some(v) => match v.queue.batch() {
+                Some(t) => (t, v.key.clone()),
+                None => return,
+            },
+            None => return,
+        };
+        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
+        else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        if self.deliver_feedback(pane, identity, link, text, None, key.harness.clone(), cx) {
+            if let Some(v) = self.diff.as_mut() {
+                v.queue.clear();
+            }
         }
     }
 

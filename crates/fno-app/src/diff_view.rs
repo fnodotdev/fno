@@ -113,6 +113,15 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
             Role::Meta,
             &p,
         ))
+        .child(
+            div()
+                .id(ElementId::Name("diff-send".into()))
+                .px_2()
+                .cursor_pointer()
+                .hover(move |s| s.text_color(rgb(p.fg)))
+                .child(ui::text("Send feedback", Role::Fact, &p))
+                .on_click(cx.listener(move |root, _, _, cx| root.act(Action::SendFeedback, cx))),
+        )
 }
 
 /// One file's block: its path over each hunk's lines. An entry with no
