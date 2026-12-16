@@ -673,16 +673,11 @@ fn do_merge(
     }
 
     // Server-visible receipt of the verdict the gate acted on, posted to the
-    // head GitHub names for the PR. The head resolution stays the staged command
-    // hop the captured goldens record - the fold parity reads it - and the
-    // POST rides the in-process publisher. Best-effort: the durable verdict
-    // is the event row, and a failed POST leaves the status absent, which the
-    // ruleset reads as not-passing.
-    let publish_head = match command_call(
-        "authorized-merge",
-        &json!({"op": "pr-head", "pr": pr, "cwd": repo.to_string_lossy()}),
-        command_timeout(&repo),
-    ) {
+    // head GitHub names for the PR. The head resolution answers in process
+    // through the head_probe read; the POST rides the same in-process path.
+    // Best-effort: the durable verdict is the event row, and a failed POST
+    // leaves the status absent, which the ruleset reads as not-passing.
+    let publish_head = match pr_head_receipt(&repo, pr) {
         Ok(v) => v
             .get("head")
             .and_then(Value::as_str)
@@ -1028,16 +1023,13 @@ fn flake_probe(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
 
 /// The pr-head receipt for the status POST: the head_probe read answers in
 /// process, so no authorized-merge child hop sits between the merge flow and
-/// the head. RED stub: the body still forwards the staged command hop the
-/// goldens record, and the poison row fails it at the spawn seam until this
-/// cut lands.
-#[allow(dead_code)]
+/// the head. The read never fails at a spawn seam; an unread PR answers a
+/// receipt whose head is null, which the call site reads as "no head".
 fn pr_head_receipt(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
-    command_call(
-        "authorized-merge",
-        &json!({"op": "pr-head", "pr": pr, "cwd": repo.to_string_lossy()}),
-        command_timeout(repo),
-    )
+    Ok(crate::gate::authorized_merge::head_probe::receipt(&json!({
+        "pr": pr,
+        "cwd": repo.to_string_lossy(),
+    })))
 }
 
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {

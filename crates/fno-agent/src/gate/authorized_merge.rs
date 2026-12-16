@@ -3860,13 +3860,6 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
         Ok(value) => value,
         Err(message) => return (2, String::new(), message),
     };
-    if payload.get("op").and_then(Value::as_str) == Some("pr-head") {
-        return (
-            0,
-            format!("{}\n", head_probe::receipt(&payload)),
-            String::new(),
-        );
-    }
     // The check-stage door: `{"op": "hold-check", "pr": ..., "cwd": ...}`
     // answers the plan-hold read in process, the transport the status
     // cache-key op and the seams probe ride instead of spawning the Python
@@ -4023,7 +4016,7 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
     (0, format!("{receipt}\n"), notes)
 }
 
-mod head_probe;
+pub(crate) mod head_probe;
 mod preview_receipt;
 pub mod step_timer;
 
