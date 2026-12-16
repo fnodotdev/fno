@@ -1632,5 +1632,9 @@ mod manifest_posture_tests;
 mod fold_base_tests;
 
 #[cfg(test)]
+#[path = "hop_cut_tests.rs"]
+mod hop_cut_tests;
+
+#[cfg(test)]
 #[path = "repo_operand_tests.rs"]
 mod repo_operand_tests;

@@ -1,0 +1,39 @@
+use super::*;
+
+/// Poisons the child lane for the duration of one test: `FNO_AGENT_BIN`
+/// points at a path that cannot spawn, so any child hop fails to launch
+/// while an in-process read answers normally. The prior value is restored
+/// on every exit path; nextest runs this test in its own process, and the
+/// restore also keeps a threaded `cargo test` from leaking the poison.
+struct MissingBin(Option<std::ffi::OsString>);
+
+impl MissingBin {
+    fn poison() -> Self {
+        let prior = std::env::var_os("FNO_AGENT_BIN");
+        std::env::set_var("FNO_AGENT_BIN", "/nonexistent/fno-agent-poisoned");
+        MissingBin(prior)
+    }
+}
+
+impl Drop for MissingBin {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(v) => std::env::set_var("FNO_AGENT_BIN", v),
+            None => std::env::remove_var("FNO_AGENT_BIN"),
+        }
+    }
+}
+
+/// The durable-grant resolve rides an in-process reader, so it answers the
+/// store's absent verdict even when no child binary can spawn. The leg once
+/// launched an `authorized-merge` child per read; under load each launch
+/// cost 10-20s wall and a failed launch read as `unknown`, which the merge
+/// receipt then reported as an unread grant.
+#[test]
+fn grant_verdict_answers_in_process_without_a_child_hop() {
+    let _poison = MissingBin::poison();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, reason) = resolve_durable_grant(1320, dir.path());
+    assert_eq!(state, "absent");
+    assert_eq!(reason, "no do row on the node records a merge grant");
+}
