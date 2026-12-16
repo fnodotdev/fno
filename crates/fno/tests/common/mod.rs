@@ -117,9 +117,9 @@ impl Scratch {
             // here carries no `fno` - the passthrough is the only channel.
             .env("FNO_BIN", env!("CARGO_BIN_EXE_fno"));
         // A server this command autospawns inherits the env and passes
-        // it to every `fno-agent-worker` keeper it launches, so the keeper's
-        // watchdog reaps it when this test binary exits. Applied after the
-        // FNO_* strip above; a later explicit .env still overrides.
+        // it to every keeper it launches, so the keeper's watchdog reaps
+        // it when this test binary exits. Applied after the FNO_* strip
+        // above; a later explicit .env still overrides.
         cmd.envs(test_owner::self_owner_env());
         // A command that delegates to the Python CLI (claims, events) resolves
         // its native event-store writer through FNO_BIN first. Without this
@@ -308,34 +308,13 @@ pub fn seed_graph(graph: &Path, rows: &[serde_json::Value]) -> Result<(), String
 }
 
 fn store_worker() -> Option<PathBuf> {
-    let worker = std::env::var_os("FNO_AGENT_WORKER")
+    // A caller that pre-pins the lane image wins. Otherwise the harness's
+    // own fno image carries the worker lane: the resolver's rung-1 read of
+    // this pin gives the nested argv shape, and the body runs from there.
+    std::env::var_os("FNO_AGENT_WORKER")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
-        .or_else(|| {
-            std::env::var_os("FNO_AGENT_FRONT").and_then(|front| {
-                let path = PathBuf::from(front).parent()?.join("fno-agent-worker");
-                path.is_file().then_some(path)
-            })
-        })
-        // Test executables live under target/debug/deps; the worker is their
-        // sibling, or under the separately rooted fno-agent crate target.
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| {
-                    exe.parent()?
-                        .parent()
-                        .map(|dir| dir.join("fno-agent-worker"))
-                })
-                .filter(|path| path.is_file())
-        })
-        .or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .map(|root| root.join("fno-agent/target/debug/fno-agent-worker"))
-                .filter(|path| path.is_file())
-        });
-    worker
+        .or_else(|| Some(PathBuf::from(env!("CARGO_BIN_EXE_fno"))))
 }
 
 /// The `fno` client running on a real PTY, plus a human-eye view of it.
@@ -784,54 +763,12 @@ impl Drop for ServerProc {
     }
 }
 
-/// The done-read rides the store keeper, so the spawned servers need a
-/// resolvable worker binary: pin THIS checkout's build (the fno-agent
-/// workspace builds it first in CI), never the installed one.
-fn pin_checkout_worker(cmd: &mut std::process::Command) {
-    for profile in ["debug", "release"] {
-        let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../fno-agent/target/{profile}/fno-agent-worker"));
-        if worker.is_file() {
-            cmd.env("FNO_AGENT_WORKER", worker);
-            return;
-        }
-    }
-}
-
-/// The sibling keeper binary, built on demand. The keeper-path tests
-/// (`FNO_AGENT_WORKER_BIN`) and the owner-reap control both need a real
-/// `fno-agent-worker`; CARGO_TARGET_DIR wins so an out-of-tree target dir
-/// that already has the binary is found without a second build.
+/// The lane image the keeper-path tests pin (`FNO_AGENT_WORKER_BIN`):
+/// this checkout's own fno image, which the test harness builds for
+/// every run. The image carries the worker lane at the resolver's
+/// nested argv shape, wherever the target dir sits.
 pub fn worker_bin() -> PathBuf {
-    static WORKER_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    WORKER_BIN
-        .get_or_init(|| {
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fno-agent/target")
-                });
-            let path = target_dir.join("debug/fno-agent-worker");
-            if !path.is_file() {
-                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-                let manifest =
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fno-agent/Cargo.toml");
-                let status = std::process::Command::new(cargo)
-                    .args(["build", "--manifest-path"])
-                    .arg(manifest)
-                    .args(["--bin", "fno-agent-worker"])
-                    .status()
-                    .expect("cargo builds the keeper worker");
-                assert!(status.success(), "keeper worker build failed: {status}");
-            }
-            assert!(
-                path.is_file(),
-                "keeper worker binary missing: {}",
-                path.display()
-            );
-            path
-        })
-        .clone()
+    PathBuf::from(env!("CARGO_BIN_EXE_fno"))
 }
 
 /// Spawn the real server binary headless on `sock`, with `envs` overriding
@@ -899,7 +836,6 @@ pub fn spawn_server(sock: &Path, envs: &[(&str, &str)]) -> ServerProc {
     // why it reads as a flake, and a clean CI home hides it entirely. The path
     // deliberately does not exist: no graph means an empty lane and no missions.
     cmd.env("FNO_GRAPH_JSON", iso.join("iso-graph.json"));
-    pin_checkout_worker(&mut cmd);
     // Isolated-account rosters are discovered via the provider config
     // (isolated_account_dirs -> $PWD/.fno/config.toml, else this override's
     // sibling config.toml, else ~/.fno/config.toml). Point the override at an
@@ -909,8 +845,8 @@ pub fn spawn_server(sock: &Path, envs: &[(&str, &str)]) -> ServerProc {
         "FNO_GLOBAL_SETTINGS_PATH",
         iso.join("iso-cfg").join("settings.json"),
     );
-    // The server launches `fno-agent-worker` keepers by inheriting
-    // its env (launch_keeper does not filter), so the owner reaches the keeper
+    // The server launches keeper processes by inheriting its env
+    // (launch_keeper does not filter), so the owner reaches the keeper
     // and its watchdog reaps the keeper when this test binary exits. The
     // `envs` slice below still overrides - the owner-death control test pins
     // the owner to a surrogate process it can kill.
