@@ -61,7 +61,7 @@ pub(super) fn refusal(ask: &Ask) -> Option<String> {
         },
     };
     Some(format!(
-        "claim acquire {key}: refused. Only the user or a lead over the checkout's node grants \
+        "claim {key}: refused. Only the user or a lead over the checkout's node grants \
          this lift, and {why}. Nothing was written. {to_ask}. Until then, commit, push with \
          `fno do pr push`, and CI runs the tests.",
         key = ask.key
@@ -142,33 +142,33 @@ mod tests {
             key,
             agent_origin: true,
             role,
-            node: Some("x-3ee3"),
+            node: Some("task-b"),
             covers,
-            node_lead: Some("lead-cf20"),
+            node_lead: Some("lead-a"),
         }
     }
 
     #[test]
     fn only_the_user_or_a_lead_over_the_node_takes_a_lead_grant() {
-        let worker = role(RoleKind::Worker, Some("x-cf20"));
+        let worker = role(RoleKind::Worker, Some("epic-a"));
         let refused = refusal(&ask("test:priority", Some(&worker), None)).expect("worker");
         assert!(refused.contains("is a worker"), "{refused}");
         assert!(
-            refused.contains("Ask lead-cf20, the lead over x-3ee3"),
+            refused.contains("Ask lead-a, the lead over task-b"),
             "{refused}"
         );
         let orphan = refusal(&ask("build:repro", None, None)).expect("no registry row");
         assert!(orphan.contains("no registry row"), "{orphan}");
 
-        let lead = role(RoleKind::Lead, Some("x-cf20"));
+        let lead = role(RoleKind::Lead, Some("epic-a"));
         assert_eq!(
             refusal(&ask("test:priority", Some(&lead), Some(true))),
             None
         );
         assert_eq!(refusal(&ask("test:priority", Some(&lead), None)), None);
-        let other = role(RoleKind::Lead, Some("x-d31f"));
+        let other = role(RoleKind::Lead, Some("epic-c"));
         let off = refusal(&ask("test:priority", Some(&other), Some(false))).expect("off-team");
-        assert!(off.contains("(x-d31f) does not cover x-3ee3"), "{off}");
+        assert!(off.contains("(epic-c) does not cover task-b"), "{off}");
 
         let user = Ask {
             agent_origin: false,
