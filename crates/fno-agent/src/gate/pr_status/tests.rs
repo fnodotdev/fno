@@ -647,3 +647,59 @@ fn a_rate_limited_read_answers_through_the_graphql_route() {
         "the graphql route ran: {calls:?}"
     );
 }
+
+/// Counts gh calls without serving a corpus: the deadline contract under
+/// test is "no call starts", so any read that arrives is the failure.
+struct CountingOnly {
+    calls: AtomicUsize,
+}
+
+impl GhProbe for CountingOnly {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> Result<(bool, String, String), String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok((true, r#"{"workflow_runs":[]}"#.to_string(), String::new()))
+    }
+}
+
+#[test]
+fn an_expired_deadline_reads_null_before_the_listing_call() {
+    let probe = CountingOnly {
+        calls: AtomicUsize::new(0),
+    };
+    let fact = super::seams::rerun_recovery(
+        &probe,
+        Path::new("/repo"),
+        "org/repo",
+        "abc123",
+        None,
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+    );
+    assert!(fact.is_null(), "a spent deadline reads Null, got {fact}");
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "no gh call starts on a spent deadline"
+    );
+}
+
+#[test]
+fn an_expired_deadline_reads_null_before_the_fan_out_calls() {
+    let probe = CountingOnly {
+        calls: AtomicUsize::new(0),
+    };
+    let failed_run = json!({"id": 7, "conclusion": "failure"});
+    let fact = super::seams::rerun_recovery(
+        &probe,
+        Path::new("/repo"),
+        "org/repo",
+        "abc123",
+        Some(&[failed_run]),
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+    );
+    assert!(fact.is_null(), "a spent deadline reads Null, got {fact}");
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "no attempts or jobs read starts on a spent deadline"
+    );
+}

@@ -79,13 +79,18 @@ fn gh_get_json<P: GhProbe>(probe: &P, cwd: &Path, path: &str) -> Option<Value> {
 /// recovered failure reads green to the verdict; this names it. ANY read
 /// error fails open: a fact beside the verdict, never a second red. `runs`
 /// is the head's actions/runs listing when the caller (the reader) already
-/// read it; None keeps a live read.
+/// read it; None keeps a live read. `deadline` bounds the whole probe's gh
+/// fan-out between calls: each call carries its own transport bound, the
+/// fan-out (a listing plus up to 20 runs x two reads) does not, and a probe
+/// that outlives its budget reads Null - an unavailable probe for the
+/// caller - never a no-recovery fact.
 pub(crate) fn rerun_recovery<P: GhProbe>(
     probe: &P,
     cwd: &Path,
     slug: &str,
     sha: &str,
     runs: Option<&[Value]>,
+    deadline: Option<std::time::Instant>,
 ) -> Value {
     if sha.is_empty() || slug.is_empty() {
         return no_recovery();

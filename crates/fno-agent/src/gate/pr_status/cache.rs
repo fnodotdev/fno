@@ -771,7 +771,7 @@ fn status_rerun(payload: &Value) -> (i32, String, String) {
     let Some(sha) = sha else {
         return (0, format!("{}\n", no_recovery()), String::new());
     };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None);
+    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, None);
     (0, format!("{fact}\n"), String::new())
 }
 
