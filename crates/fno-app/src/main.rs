@@ -131,7 +131,9 @@ enum Command {
 /// needs no build script of its own.
 fn version_json() -> serde_json::Value {
     let mut v = fno::version::version_json();
-    v["package"] = env!("CARGO_PKG_VERSION").into();
+    if let Some(map) = v.as_object_mut() {
+        map.insert("package".into(), env!("CARGO_PKG_VERSION").into());
+    }
     v
 }
 
@@ -237,12 +239,18 @@ fn main() {
         if *json {
             println!("{v}");
         } else {
-            let rev = v["crates_rev"].as_str().unwrap_or("unknown");
-            let dirty = if v["dirty"] == true { "-dirty" } else { "" };
+            let rev = v
+                .get("crates_rev")
+                .and_then(|r| r.as_str())
+                .unwrap_or("unknown");
+            let dirty = match v.get("dirty").and_then(|d| d.as_bool()) {
+                Some(true) => "-dirty",
+                _ => "",
+            };
             println!(
                 "fno-app {} ({}{dirty})",
                 env!("CARGO_PKG_VERSION"),
-                &rev[..rev.len().min(12)]
+                rev.get(..12).unwrap_or(rev)
             );
         }
         return;
