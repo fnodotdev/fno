@@ -160,7 +160,30 @@ fn an_unstamped_single_account_codex_lane_seats_on_a_fresh_reading() {
         "vendor_counts": {}, "vendor_caps": {},
     })));
     assert!(out.get("refusal_terminal").is_none(), "{out}");
-    assert_eq!(chain_of(&out), vec!["codex-x".to_string()]);
+    assert_eq!(out.pointer("/status").and_then(Value::as_str), Some("pick"));
+    assert_eq!(
+        out.pointer("/candidate/lane").and_then(Value::as_str),
+        Some("codex-x")
+    );
+    assert_eq!(
+        out.pointer("/candidate/harness").and_then(Value::as_str),
+        Some("codex")
+    );
+    assert_eq!(
+        out.pointer("/candidate/model").and_then(Value::as_str),
+        Some("gpt-6-luna")
+    );
+    assert_eq!(
+        out.pointer("/candidate/lane_fields/account")
+            .and_then(Value::as_str),
+        Some("codex-main")
+    );
+    assert!(
+        chain_of(&out).iter().any(|l| {
+            l.contains("agents.profiles.target.lanes[0] codex-x capacity=ok window=session-events")
+        }),
+        "{out}"
+    );
 }
 
 #[test]
