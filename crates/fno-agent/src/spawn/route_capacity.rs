@@ -98,8 +98,10 @@ fn identity_evidence(harness: &str, accounts: &[String], root: &Path) -> Map<Str
         return out;
     }
     let Some(active) = active else {
-        if accounts.len() == 1 && harness != "claude" {
-            out.insert(accounts[0].clone(), json!("proven"));
+        if harness != "claude" {
+            if let [only] = accounts {
+                out.insert(only.clone(), json!("proven"));
+            }
         }
         return out;
     };

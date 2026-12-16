@@ -134,8 +134,9 @@ fn a_managed_codex_record_probes_its_sessions_without_a_stamp() {
     assert_eq!(snap.source, "session-events");
     assert_eq!(snap.confidence, "exact");
     assert_eq!(snap.windows.len(), 1);
-    assert!((snap.windows[0].used_pct - 12.5).abs() < f64::EPSILON);
-    assert!(snap.windows[0].resets_at.is_some());
+    let window = snap.windows.first().expect("a usage window");
+    assert!((window.used_pct - 12.5).abs() < f64::EPSILON);
+    assert!(window.resets_at.is_some());
     // The snapshot is dated by the winning session's mtime, the age of the
     // data: an old session must read stale at the walk, never fresh.
     assert!(

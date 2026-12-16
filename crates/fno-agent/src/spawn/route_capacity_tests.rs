@@ -168,7 +168,7 @@ fn an_unstamped_single_account_slot_is_proven_by_uniqueness() {
     );
     std::fs::create_dir_all(env.providers()).unwrap();
     let ev = identity_evidence("codex", &["codex-main".to_string()], &env.providers());
-    assert_eq!(ev["codex-main"], "proven");
+    assert_eq!(ev.get("codex-main"), Some(&json!("proven")));
     drop(env);
 
     let env = Env::new(
@@ -221,7 +221,11 @@ fn an_unstamped_single_codex_record_with_a_fresh_reading_reads_ok() {
     );
     std::fs::create_dir_all(env.providers()).unwrap();
     let cap = capacity(&inv(json!([])), env.dir.path(), now(), None);
-    assert_eq!(cap["codex"]["evidence"]["codex-main"], "proven");
+    let codex = cap.get("codex").expect("the codex window");
+    assert_eq!(
+        codex.get("evidence").and_then(|e| e.get("codex-main")),
+        Some(&json!("proven"))
+    );
     assert_eq!(account_of(&cap, "codex"), "ok");
-    assert_eq!(cap["codex"]["window"], "identity:codex-main");
+    assert_eq!(codex.get("window"), Some(&json!("identity:codex-main")));
 }
