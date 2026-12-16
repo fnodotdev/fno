@@ -1,7 +1,7 @@
 //! The per-account usage probe: read remaining quota and reset times before a
 //! dispatch decision instead of burning a failed call to learn them. Ported
-//! from `fno.adapters.providers.usage`; the parity cases live in
-//! `tests/accounts_usage_probe_parity.rs`.
+//! from `fno.adapters.providers.usage`; the codex reading comes from the
+//! newest parseable `rate_limits` event in the harness's own session files.
 //!
 //! A probe never raises and never writes the runtime-state file. Every
 //! failure comes back as `(None, reason)`, a stable non-secret slug, so the
@@ -11,7 +11,7 @@
 use crate::accounts::binding::{self, BindingRequest, SlotProbe, MATCHED, MISMATCH};
 use crate::accounts::reconcile;
 use crate::accounts::records::Record;
-use crate::accounts::state::{py_float, Snapshot, Window};
+use crate::accounts::state::{py_float, Snapshot, Window, DEFAULT_USAGE_TTL_SECONDS};
 use crate::accounts::store::{self, Host};
 use crate::harness::{AsHarness, Harness};
 use serde_json::Value;
@@ -540,8 +540,12 @@ fn probe_claude(ctx: &Ctx<'_>, record: &Record, now: f64) -> Probed {
     )
 }
 
-/// `_latest_codex_session`: the newest session JSONL under the record's home.
-fn latest_codex_session(ctx: &Ctx<'_>, record: &Record) -> Option<PathBuf> {
+/// `_recent_codex_sessions`: session JSONLs under the record's home, newest
+/// first, only those written inside the usage TTL. An older session reads
+/// stale at the walk (300s), so scanning it can never seat the lane. An
+/// unreadable entry is skipped, not fatal: one bad file must not erase the
+/// reading.
+fn recent_codex_sessions(ctx: &Ctx<'_>, record: &Record, now: f64) -> Vec<(f64, PathBuf)> {
     let base = record
         .credentials_source
         .clone()
@@ -549,48 +553,63 @@ fn latest_codex_session(ctx: &Ctx<'_>, record: &Record) -> Option<PathBuf> {
     let sessions = base.join("sessions");
     let search = if sessions.is_dir() { sessions } else { base };
     if !search.is_dir() {
-        return None;
+        return Vec::new();
     }
+    let cutoff = now - DEFAULT_USAGE_TTL_SECONDS;
     let mut stack = vec![search];
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut found: Vec<(f64, PathBuf)> = Vec::new();
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
             let path = entry.path();
             // Like `rglob`, never descend a symlinked dir: a link cycle would never end.
-            if entry.file_type().ok()?.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "jsonl") && path.is_file() {
-                let mtime = entry.metadata().ok()?.modified().ok()?;
-                if best.as_ref().map_or(true, |(t, _)| mtime > *t) {
-                    best = Some((mtime, path));
+            match entry.file_type() {
+                Ok(ft) if ft.is_dir() => stack.push(path),
+                Ok(_) if path.extension().is_some_and(|e| e == "jsonl") && path.is_file() => {
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs_f64());
+                    if let Some(mtime) = mtime.filter(|t| *t >= cutoff) {
+                        found.push((mtime, path));
+                    }
                 }
+                _ => {}
             }
         }
     }
-    best.map(|(_, p)| p)
+    found.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    found
 }
 
-/// `_probe_codex`: the newest event in the newest session that carries
-/// `rate_limits`.
+/// `_probe_codex`: the newest parseable `rate_limits` reading across the
+/// record's recent sessions, newest first, so a stub session never blanks an
+/// older real one. The snapshot is dated by the winning session's mtime, the
+/// age of the data: an old reading must read stale at the walk, never fresh.
 fn probe_codex(ctx: &Ctx<'_>, record: &Record, now: f64) -> Probed {
-    let Some(text) =
-        latest_codex_session(ctx, record).and_then(|p| std::fs::read_to_string(p).ok())
-    else {
-        return (None, Some("probe-failed"));
-    };
-    for line in text.lines().rev().map(str::trim) {
-        if line.is_empty() || !line.contains("rate_limits") {
-            continue;
-        }
-        let Ok(payload) = serde_json::from_str::<Value>(line) else {
+    for (mtime, path) in recent_codex_sessions(ctx, record, now) {
+        let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let windows = parse_codex_windows(&payload);
-        if !windows.is_empty() {
-            return (
-                Some(snapshot(windows, now, "session-events", "exact")),
-                None,
-            );
+        let probed_at = mtime.min(now);
+        for line in text.lines().rev().map(str::trim) {
+            if line.is_empty() || !line.contains("rate_limits") {
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let windows = parse_codex_windows(&payload);
+            if !windows.is_empty() {
+                return (
+                    Some(snapshot(windows, probed_at, "session-events", "exact")),
+                    None,
+                );
+            }
         }
     }
     (None, Some("probe-failed"))
@@ -667,7 +686,11 @@ pub fn probe_detail(ctx: &Ctx<'_>, record: &Record, now: f64) -> Probed {
         if record.auth == "api_key" {
             return (None, Some("auth-unsupported"));
         }
-        if !attributed_dir(ctx, record).0 {
+        // Only the claude probe reads a shared live credential dir, where the
+        // reading binds to the record only if the record provably occupies the
+        // slot. The codex probe reads session files and sends no credential,
+        // so it cannot misattribute and needs no stamp.
+        if key == "claude" && !attributed_dir(ctx, record).0 {
             // A taint may be false; ask once, then re-read attribution.
             reconcile_tainted(ctx, record, now);
             if !attributed_dir(ctx, record).0 && stored_bearers(ctx, record).is_empty() {
@@ -680,3 +703,7 @@ pub fn probe_detail(ctx: &Ctx<'_>, record: &Record, now: f64) -> Probed {
         (None, reason) => (None, Some(reason.unwrap_or("probe-failed"))),
     }
 }
+
+#[cfg(test)]
+#[path = "usage_probe_tests.rs"]
+mod tests;

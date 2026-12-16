@@ -135,8 +135,32 @@ fn a_refusal_with_no_spent_quota_names_each_lane_and_its_reason() {
         text.contains("\n  sonnet-x: account_identity_unknown (on_unknown=skip)"),
         "{text}"
     );
-    assert!(!text.contains("exhausted"), "{text}");
+    assert!(!text.contains("hold"), "{text}");
     assert!(!text.contains("--refresh"), "{text}");
+}
+
+/// The node's acceptance, pinned at the walk: under the unknown-identity
+/// input (no slot stamp behind it) the codex lane seats on a fresh reading
+/// instead of skipping with account_identity_unknown.
+#[test]
+fn an_unstamped_single_account_codex_lane_seats_on_a_fresh_reading() {
+    let out = resolve_slot_payload(&payload(json!({
+        "rung_base": "agents.profiles.target",
+        "lanes_raw": ["codex-x"],
+        "declared_rows": {
+            "codex-x": {"name": "codex-x", "harness": "codex", "model": "gpt-6-luna",
+                        "band": "low", "account": "codex-main"},
+        },
+        "profile": {"on_exhausted": "refuse", "on_unknown": "skip"},
+        "capacity": {"codex": {"state": "ok", "window": "identity:codex-main",
+                               "accounts": {"codex-main": "ok"},
+                               "sources": {"codex-main": "session-events"},
+                               "observed_at": {}, "evidence": {"codex-main": "proven"},
+                               "resets": {}}},
+        "vendor_counts": {}, "vendor_caps": {},
+    })));
+    assert!(out.get("refusal_terminal").is_none(), "{out}");
+    assert_eq!(chain_of(&out), vec!["codex-x".to_string()]);
 }
 
 #[test]

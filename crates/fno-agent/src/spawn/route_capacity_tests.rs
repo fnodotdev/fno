@@ -154,3 +154,74 @@ fn harness_accounts_expands_rows_then_records() {
     let accounts = harness_accounts("codex", &inventory, &records);
     assert_eq!(accounts, vec!["rec-b".to_string()]);
 }
+
+/// An unstamped, untainted slot with exactly one record is proven by
+/// uniqueness for a non-claude harness: nothing else the slot could serve.
+/// The withhold arms: claude stays stamp-required (its shared dir can hold
+/// an unregistered login), a second record re-opens the question, and a
+/// tainted slot answers nothing.
+#[test]
+fn an_unstamped_single_account_slot_is_proven_by_uniqueness() {
+    let env = Env::new(
+        "{}",
+        &["[[accounts.records]]\nid = \"codex-main\"\nharness = \"codex\"\n"],
+    );
+    std::fs::create_dir_all(env.providers()).unwrap();
+    let ev = identity_evidence("codex", &["codex-main".to_string()], env.providers());
+    assert_eq!(ev["codex-main"], "proven");
+    drop(env);
+
+    let env = Env::new(
+        "{}",
+        &["[[accounts.records]]\nid = \"solo\"\nharness = \"claude\"\n"],
+    );
+    std::fs::create_dir_all(env.providers()).unwrap();
+    let ev = identity_evidence("claude", &["solo".to_string()], env.providers());
+    assert!(ev.is_empty(), "claude without a stamp stays unattributed");
+    drop(env);
+
+    let env = Env::new(
+        "{}",
+        &[
+            "[[accounts.records]]\nid = \"codex-main\"\nharness = \"codex\"\n",
+            "[[accounts.records]]\nid = \"codex-alt\"\nharness = \"codex\"\n",
+        ],
+    );
+    std::fs::create_dir_all(env.providers()).unwrap();
+    let ev = identity_evidence(
+        "codex",
+        &["codex-main".to_string(), "codex-alt".to_string()],
+        env.providers(),
+    );
+    assert!(ev.is_empty(), "two candidates re-open the question");
+    drop(env);
+
+    let env = Env::new(
+        "{}",
+        &["[[accounts.records]]\nid = \"codex-main\"\nharness = \"codex\"\n"],
+    );
+    std::fs::create_dir_all(env.providers()).unwrap();
+    std::fs::write(env.providers().join(".active-codex.tainted"), "x").unwrap();
+    let ev = identity_evidence("codex", &["codex-main".to_string()], env.providers());
+    assert!(ev.is_empty(), "a tainted slot answers nothing");
+}
+
+/// The seat path at capacity level: an unstamped single codex record with a
+/// fresh reading reads ok, with the uniqueness evidence driving the
+/// aggregate and the identity window.
+#[test]
+fn an_unstamped_single_codex_record_with_a_fresh_reading_reads_ok() {
+    let state = format!(
+        r#"{{"usage": {{"codex-main": {{"probed_at": {:.0}, "partial": false, "windows": [{{"label": "daily", "used_pct": 5.0, "resets_at": null}}]}}}}}}"#,
+        now()
+    );
+    let env = Env::new(
+        &state,
+        &["[[accounts.records]]\nid = \"codex-main\"\nharness = \"codex\"\n"],
+    );
+    std::fs::create_dir_all(env.providers()).unwrap();
+    let cap = capacity(&inv(json!([])), env.dir.path(), now(), None);
+    assert_eq!(cap["codex"]["evidence"]["codex-main"], "proven");
+    assert_eq!(account_of(&cap, "codex"), "ok");
+    assert_eq!(cap["codex"]["window"], "identity:codex-main");
+}
