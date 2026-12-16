@@ -58,6 +58,8 @@ struct RosterRow {
     harness_session_id: Option<String>,
     provider: Option<String>,
     observed_model: Option<ObservedModel>,
+    requested_model: Option<String>,
+    model: Option<String>,
     liveness: Option<String>,
     status: Option<String>,
     spawned_by_session: Option<String>,
@@ -83,9 +85,14 @@ struct View {
     lead: Option<String>,
 }
 
-/// The vendor a model family runs under. The roster's own provider field is not
-/// trusted alone: a glm row has read `anthropic` there.
-fn route_of(provider: Option<&str>, model: &str) -> String {
+/// The route a row was spawned on. The recorded request wins, because the
+/// observed model drops the context suffix (`glm-5.3-flash` for a
+/// `glm-5.3-flash[1m]` spawn). The observed model is the fallback, and a glm
+/// model with no suffix takes the fleet's `[1m]` spawn form. The vendor comes
+/// from the model family: the roster's provider field alone has read
+/// `anthropic` for a glm row.
+fn route_of(provider: Option<&str>, recorded: Option<&str>, observed: &str) -> String {
+    let model = recorded.filter(|m| !m.is_empty()).unwrap_or(observed);
     let vendor = if model.starts_with("glm") {
         "zai"
     } else if model.starts_with("claude") {
@@ -93,7 +100,11 @@ fn route_of(provider: Option<&str>, model: &str) -> String {
     } else {
         provider.unwrap_or("anthropic")
     };
-    format!("{vendor}/{model}")
+    if vendor == "zai" && !model.contains('[') {
+        format!("{vendor}/{model}[1m]")
+    } else {
+        format!("{vendor}/{model}")
+    }
 }
 
 fn roster(cwd: &str) -> BTreeMap<String, View> {
@@ -105,10 +116,11 @@ fn roster(cwd: &str) -> BTreeMap<String, View> {
         return out;
     };
     for row in roster.agents {
+        let recorded = row.requested_model.or(row.model);
         let route = row
             .observed_model
             .and_then(|m| m.model)
-            .map(|model| route_of(row.provider.as_deref(), &model));
+            .map(|model| route_of(row.provider.as_deref(), recorded.as_deref(), &model));
         let alive = row.liveness.as_deref() == Some("alive");
         let idle = row.status.as_deref() == Some("quiet");
         for id in [row.session_id, row.harness_session_id]
