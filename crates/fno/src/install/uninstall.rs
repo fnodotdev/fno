@@ -1181,6 +1181,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn toml_and_rc_strips_keep_the_first_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("config.toml");
+        let rc = dir.path().join(".zshrc");
+        let toml_text = "model = \"x\"\n[hooks.state.\"fno@fno:hooks/codex-hooks.json:pre_tool_use:0:0\"]\ntrusted_hash = \"def\"\n";
+        let rc_text =
+            "alias ll=ls\n# fno: cargo build-dir\nexport CARGO_BUILD_BUILD_DIR=\"/u/.fno/b\"\n";
+        std::fs::write(&toml, toml_text).unwrap();
+        std::fs::write(&rc, rc_text).unwrap();
+        execute(&Action::StripCodexToml(toml.clone())).unwrap();
+        execute(&Action::StripRc(rc.clone())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.fno-bak")).unwrap(),
+            toml_text
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".zshrc.fno-bak")).unwrap(),
+            rc_text
+        );
+        assert_ne!(std::fs::read_to_string(&toml).unwrap(), toml_text);
+        assert_ne!(std::fs::read_to_string(&rc).unwrap(), rc_text);
+        assert!(backup_once(&toml).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.fno-bak")).unwrap(),
+            toml_text
+        );
+    }
+
+    #[test]
     fn strip_json_text_keeps_every_untouched_byte() {
         let text = "{\n    \"zeta\": [1,2],\n    \"env\": {\"KEEP\": \"1\", \"SCCACHE_DIR\": \"/u/.fno/s\"},\n    \"hooks\": {\"WorktreeRemove\": [{\"hooks\": [{\"command\": \"bash /p/hooks/worktree-remove.sh\"}]}]},\n    \"alpha\": true\n}\n";
         let out = strip_json_text(text).unwrap().unwrap();

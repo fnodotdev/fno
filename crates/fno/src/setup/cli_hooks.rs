@@ -217,6 +217,10 @@ fn backup(path: &Path) -> std::io::Result<Option<PathBuf>> {
 /// Temp file plus rename, keeping the old file's mode: a fresh temp file is
 /// 0600, which would tighten a 0644 user config.
 pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    // A symlinked config is written through to its target: renaming over the
+    // link would replace the link with a regular file.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
@@ -308,16 +312,24 @@ fn sync_json_text(existing: &str, data: &Value) -> Option<String> {
     (serde_json::from_str::<Value>(&out).ok().as_ref() == Some(data)).then_some(out)
 }
 
-/// The text to write for `data` over whatever `path` holds now.
+/// The text to write for `data` over whatever `path` holds now. A missing or
+/// blank file gets a fresh pretty-printed document. A file with content the
+/// CST edit cannot reproduce is refused, never reformatted.
 fn render_json(path: &Path, data: &Value) -> std::io::Result<String> {
-    if let Some(text) = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| sync_json_text(&t, data))
-    {
-        return Ok(text);
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    if existing.trim().is_empty() {
+        let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
+        return Ok(text + "\n");
     }
-    let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
-    Ok(text + "\n")
+    sync_json_text(&existing, data).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} cannot be edited without reformatting it",
+                path.display()
+            ),
+        )
+    })
 }
 
 /// Back up once, then write `data` into the file, keeping its layout. A file

@@ -350,3 +350,30 @@ fn write_json_edits_in_place_and_backs_up_once() {
     assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
     assert!(write_json(&path, &data).unwrap().is_none());
 }
+
+#[test]
+fn write_json_refuses_what_it_cannot_edit_in_place_and_follows_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    // Duplicate keys: serde reads the last, the CST edit reaches the first.
+    let dup = dir.path().join("dup.json");
+    std::fs::write(&dup, "{\"a\": 1, \"a\": 2}\n").unwrap();
+    assert!(write_json(&dup, &json!({"a": 3})).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&dup).unwrap(),
+        "{\"a\": 1, \"a\": 2}\n"
+    );
+
+    let real = dir.path().join("real.json");
+    std::fs::write(&real, "{\n    \"a\": 1\n}\n").unwrap();
+    let link = dir.path().join("link.json");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    write_json(&link, &json!({"a": 2})).unwrap();
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "{\n    \"a\": 2\n}\n"
+    );
+}
