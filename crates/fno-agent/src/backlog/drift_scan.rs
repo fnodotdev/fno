@@ -130,10 +130,23 @@ fn rest_pr_rows(
         };
         if !ok {
             let message = if err.trim().is_empty() { out } else { err };
-            return Err(PrReadError::new(
-                format!("gh api pulls ({state}) failed: {message}"),
-                "",
-            ));
+            // Past page one, a failure keeps the rows already read instead
+            // of discarding them: the pages fetched before the failure can
+            // still match nodes, and an empty-handed Err strands exactly
+            // those. Page one has nothing to keep, so the typed refusal
+            // stands.
+            if rows.is_empty() {
+                return Err(PrReadError::new(
+                    format!("gh api pulls ({state}) failed: {message}"),
+                    "",
+                ));
+            }
+            eprintln!(
+                "reconcile: gh api pulls ({state}) failed at page {page} after {} rows; \
+                 keeping the rows read so far (partial listing)",
+                rows.len(),
+            );
+            return Ok(rows);
         }
         let payload: Value = serde_json::from_str(out.trim()).map_err(|e| {
             PrReadError::new(
