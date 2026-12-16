@@ -1166,11 +1166,20 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 /// One declared block, drawn with the recipe prose's own font and sizes.
+/// Prose (Text, List, KeyValue) wraps: a failed live read pushes its
+/// failure message as a Text block (plugins_feed.rs:212), and truncating
+/// would drop its content. Table rows stay single-line and truncate, the
+/// way a grid row should.
 pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
-    // A prose line truncates instead of wrapping: the row wrapper keeps
-    // truncate's own bounds inside the block column, and the styling lives
-    // on the inner div so the recipe font and size survive.
     let prose = |line: String| {
+        ui::text(line, Role::Body, p)
+            .font_family(ui::PROSE)
+            .text_size(px(13.0))
+    };
+    // The row wrapper keeps truncate's own bounds inside the block column,
+    // and the styling lives on the inner div so the recipe font and size
+    // survive.
+    let row = |line: String| {
         div().flex().flex_row().w_full().min_w_0().child(
             ui::role(div(), Role::Body, p)
                 .w_full()
@@ -1207,7 +1216,7 @@ pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
                             .unwrap_or_default()
                     })
                     .collect();
-                out = out.child(prose(cells.join("   ")));
+                out = out.child(row(cells.join("   ")));
             }
             out
         }
