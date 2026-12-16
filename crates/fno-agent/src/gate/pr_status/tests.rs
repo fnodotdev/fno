@@ -662,17 +662,18 @@ impl GhProbe for CountingOnly {
 }
 
 #[test]
-fn an_expired_deadline_reads_null_before_the_listing_call() {
+fn a_spent_deadline_reads_null_and_starts_no_gh_call() {
     let probe = CountingOnly {
         calls: AtomicUsize::new(0),
     };
+    let spent = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
     let fact = super::seams::rerun_recovery(
         &probe,
         Path::new("/repo"),
         "org/repo",
         "abc123",
         None,
-        Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+        spent,
     );
     assert!(fact.is_null(), "a spent deadline reads Null, got {fact}");
     assert_eq!(
@@ -680,13 +681,6 @@ fn an_expired_deadline_reads_null_before_the_listing_call() {
         0,
         "no gh call starts on a spent deadline"
     );
-}
-
-#[test]
-fn an_expired_deadline_reads_null_before_the_fan_out_calls() {
-    let probe = CountingOnly {
-        calls: AtomicUsize::new(0),
-    };
     let failed_run = json!({"id": 7, "conclusion": "failure"});
     let fact = super::seams::rerun_recovery(
         &probe,
@@ -694,12 +688,15 @@ fn an_expired_deadline_reads_null_before_the_fan_out_calls() {
         "org/repo",
         "abc123",
         Some(&[failed_run]),
-        Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+        spent,
     );
-    assert!(fact.is_null(), "a spent deadline reads Null, got {fact}");
+    assert!(
+        fact.is_null(),
+        "a spent deadline reads Null with a fan-out pending, got {fact}"
+    );
     assert_eq!(
         probe.calls.load(Ordering::SeqCst),
         0,
-        "no attempts or jobs read starts on a spent deadline"
+        "no attempts or jobs read starts either"
     );
 }
