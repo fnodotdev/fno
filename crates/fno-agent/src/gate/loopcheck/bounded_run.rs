@@ -652,17 +652,18 @@ fn in_process_helper_read(
     let handle = std::thread::Builder::new()
         .name("stopgate-inproc-read".to_string())
         .spawn(move || {
-            let _ = tx.send(crate::pr_status::adapter::execute(
+            tx.send(crate::pr_status::adapter::execute(
                 purpose,
                 &args,
                 Some(&cwd),
                 None,
-            ));
+            ))
+            .ok();
         })
         .ok()?;
     match rx.recv_timeout(timeout) {
         Ok(result) => {
-            let _ = handle.join();
+            handle.join().ok();
             let status = std::os::unix::process::ExitStatusExt::from_raw(result.returncode << 8);
             Some(Ok(BoundedOutput {
                 status,
@@ -676,7 +677,7 @@ fn in_process_helper_read(
             String::new(),
         ))),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            let _ = handle.join();
+            handle.join().ok();
             Some(Err(GhReadError::unrunnable(
                 read_name,
                 "the in-process adapter thread died before answering",
