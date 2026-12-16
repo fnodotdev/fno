@@ -143,6 +143,11 @@ pub struct FlowResult {
     pub lines: Vec<(bool, String)>,
     pub receipt: Option<Value>,
     pub observed_head: Option<Value>,
+    /// A live line sink the caller owns: `push` mirrors every emitted line to
+    /// it as the flow produces it, so a run killed mid-flow leaves the lines
+    /// it already produced on the caller's writer.
+    #[allow(dead_code)] // RED scaffold: push does not read the sink yet
+    sink: Option<Box<dyn FnMut(bool, &str)>>,
 }
 
 impl FlowResult {
@@ -152,6 +157,7 @@ impl FlowResult {
             lines: Vec::new(),
             receipt: None,
             observed_head: None,
+            sink: None,
         }
     }
 }
@@ -186,7 +192,7 @@ pub(crate) fn run_operand(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("merge") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let mut flow = run_flow(&args[1..], &cwd, &authority, 300);
+            let mut flow = run_flow(&args[1..], &cwd, &authority, 300, None);
             for (err, line) in std::mem::take(&mut flow.lines) {
                 if err {
                     eprint!("{}", line);
@@ -231,7 +237,7 @@ pub(crate) fn run_op(op: &str, payload: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let mut flow = run_flow(&argv, &cwd, authority, 300);
+            let mut flow = run_flow(&argv, &cwd, authority, 300, None);
             // A flow that returns before any emit leaves the caller's last
             // receipt untouched on the Python side; carry only `exit` here.
             let mut answer = match flow.receipt.take() {
@@ -462,8 +468,15 @@ fn receipt_row(
     Value::Object(row)
 }
 
-pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) -> FlowResult {
+pub fn run_flow(
+    argv: &[String],
+    cwd: &Path,
+    authority: &str,
+    timeout_s: u64,
+    sink: Option<Box<dyn FnMut(bool, &str)>>,
+) -> FlowResult {
     let mut flow = FlowResult::new();
+    flow.sink = sink;
     // First line, every outcome: what bytes ran this merge. A post-merge
     // anomaly once had no way to answer that about itself.
     flow.lines.push((false, merge_door_build_line()));
@@ -742,6 +755,7 @@ fn do_merge(
     timeout_s: u64,
     ceiling: &FlowCeiling,
     flake: Option<&Value>,
+    posture_approved: Option<bool>,
     posture_source: &str,
     require_checks: bool,
 ) -> i32 {

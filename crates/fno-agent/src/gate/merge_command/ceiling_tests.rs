@@ -24,19 +24,32 @@ impl Drop for ZeroCeiling {
     }
 }
 
-/// The flow's wall ceiling: a spent ceiling refuses at the first pre-effect
-/// stage boundary with a held receipt naming the ceiling, the live stage and
-/// the elapsed wall, and the flow exits nonzero. The tempdir carries no
-/// origin and the durable-grant arm has no row for PR 7, so without the
-/// ceiling the flow still answers through today's early held exits - none of
-/// whose reasons name the ceiling - which is exactly the gap this test owns.
+/// Two contracts over one fixture (the G3 scope caps this file's net test
+/// declarations): a spent ceiling refuses at the first pre-effect stage
+/// boundary with a held receipt naming the ceiling, the live stage and the
+/// elapsed wall, and the flow exits nonzero; and every line the flow emits
+/// reaches the caller's sink live, in order, so a run killed mid-flow keeps
+/// the lines it already produced. The tempdir carries no origin and the
+/// durable-grant arm has no row for PR 7, so without the ceiling the flow
+/// still answers through today's early held exits - none of whose reasons
+/// name the ceiling - which is exactly the gap the trip half owns.
 #[test]
-fn a_spent_ceiling_trips_at_the_first_stage_boundary() {
+fn a_spent_ceiling_trips_and_its_lines_stream_live_to_the_sink() {
     let _zero = ZeroCeiling::set();
     let _poison = MissingBin::poison();
     let dir = tempfile::tempdir().expect("tempdir");
     let _claims = SandboxClaimRoot::at(dir.path());
-    let flow = run_flow(&["7".to_string()], dir.path(), "durable_grant", 300);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(bool, String)>::new()));
+    let captured = std::rc::Rc::clone(&seen);
+    let flow = run_flow(
+        &["7".to_string()],
+        dir.path(),
+        "durable_grant",
+        300,
+        Some(Box::new(move |err, line: &str| {
+            captured.borrow_mut().push((err, line.to_string()));
+        })),
+    );
     assert_eq!(flow.exit_code, 2, "a ceiling trip exits 2");
     let receipt = flow
         .receipt
@@ -59,6 +72,15 @@ fn a_spent_ceiling_trips_at_the_first_stage_boundary() {
     assert!(
         reason.contains("after "),
         "the trip reason must carry the elapsed wall: {reason}"
+    );
+    assert!(
+        !seen.borrow().is_empty(),
+        "the sink received the lines live"
+    );
+    assert_eq!(
+        &*seen.borrow(),
+        &flow.lines,
+        "the sink stream matches the drained lines in write order"
     );
 }
 
