@@ -237,8 +237,7 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
             stage["acquired_at"]
                 .as_i64()
                 .expect("stage_claim acquired_at"),
-        )
-        .expect("stage_claim applies to the case store");
+        );
     }
     // `authorized-merge` is the registered top-level command; the entry word
     // below is its operand door, never a command of its own.

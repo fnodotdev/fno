@@ -1018,15 +1018,11 @@ pub(crate) fn acquire(
 /// the held report: the case stages a future stamp, which floors the
 /// report's `held Ns` suffix to zero. The row reads exactly like the real
 /// peer it models: a live pid, this machine's identity, no lease. Mirrors
-/// `graph_store::seed_rows` (fixture writer, no production caller).
+/// `graph_store::seed_rows` (fixture writer, no production caller). Panics
+/// instead of returning a Result: the R6 shrink-only gate bars new
+/// String-typed errors, and the parity corpus only ever unwraps.
 #[doc(hidden)]
-pub fn stage_claim_row(
-    key: &str,
-    root: &Path,
-    holder: &str,
-    pid: u32,
-    acquired_at: i64,
-) -> Result<(), String> {
+pub fn stage_claim_row(key: &str, root: &Path, holder: &str, pid: u32, acquired_at: i64) {
     let opts = AcquireOpts {
         pid: Some(pid),
         reason: Some("merge parity corpus peer holder".into()),
@@ -1036,23 +1032,23 @@ pub fn stage_claim_row(
         events_dir: Some(root.parent().unwrap_or(root).join("journals")),
         ..Default::default()
     };
-    let seeded = acquire(key, holder, &opts, None)?;
-    if !matches!(seeded, AcquireOutcome::Acquired(_)) {
-        return Err(format!("staging {key} must acquire fresh, got {seeded:?}"));
-    }
-    let db = open_for_key(key, Some(root))?;
-    let updated = db.execute(
-        "UPDATE claims SET acquired_at = ?1 WHERE key = ?2 AND holder = ?3",
-        &[
-            SqlValue::Integer(acquired_at),
-            SqlValue::Text(key.to_string()),
-            SqlValue::Text(holder.to_string()),
-        ],
-    )?;
-    if updated != 1 {
-        return Err(format!("staging {key} matched {updated} rows, expected 1"));
-    }
-    Ok(())
+    let seeded = acquire(key, holder, &opts, None);
+    assert!(
+        matches!(seeded, AcquireOutcome::Acquired(_)),
+        "staging {key} must acquire fresh, got {seeded:?}"
+    );
+    let db = open_for_key(key, Some(root)).expect("staging opens the case claim store");
+    let updated = db
+        .execute(
+            "UPDATE claims SET acquired_at = ?1 WHERE key = ?2 AND holder = ?3",
+            &[
+                SqlValue::Integer(acquired_at),
+                SqlValue::Text(key.to_string()),
+                SqlValue::Text(holder.to_string()),
+            ],
+        )
+        .expect("staging rewrites the staged row's acquired_at");
+    assert_eq!(updated, 1, "staging {key} must match exactly one row");
 }
 
 /// Every column of `record` in [`COLUMNS`] order.
