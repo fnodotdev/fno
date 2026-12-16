@@ -220,13 +220,18 @@ fn update_refuses_a_placeholder_why_and_still_clears_with_null() {
         let out = apply_mutators(&mut rows, 0, &args, None, false, None, None, &pr);
         (out.err().map(|e| e.message), rows)
     };
+    let why_of = |rows: &[serde_json::Value]| rows.first().and_then(|r| r.get("why")).cloned();
     let (err, rows) = apply("s");
     assert!(err.expect("`s` must refuse").contains("too short"));
-    assert_eq!(rows[0]["why"], "the old goal", "a refusal writes nothing");
+    assert_eq!(
+        why_of(&rows),
+        Some(serde_json::json!("the old goal")),
+        "a refusal writes nothing"
+    );
     let (err, rows) = apply("the new goal");
     assert_eq!(err, None);
-    assert_eq!(rows[0]["why"], "the new goal");
+    assert_eq!(why_of(&rows), Some(serde_json::json!("the new goal")));
     let (err, rows) = apply("null");
     assert_eq!(err, None);
-    assert!(rows[0]["why"].is_null());
+    assert_eq!(why_of(&rows), Some(serde_json::Value::Null));
 }
