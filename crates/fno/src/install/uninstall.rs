@@ -1218,8 +1218,8 @@ mod tests {
         assert!(out.starts_with("{\n    \"zeta\": [1,2],\n"), "{out}");
         assert!(out.ends_with("    \"alpha\": true\n}\n"), "{out}");
         let doc: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(doc.get("env"), Some(&json!({"KEEP": "1"})));
-        assert_eq!(doc.get("hooks"), Some(&json!({})));
+        assert_eq!(doc.pointer("/env"), Some(&json!({"KEEP": "1"})));
+        assert_eq!(doc.pointer("/hooks"), Some(&json!({})));
         assert_eq!(strip_json_text(&out).unwrap(), None);
         assert!(strip_json_text("{\"a\": 1,}").is_err());
     }
