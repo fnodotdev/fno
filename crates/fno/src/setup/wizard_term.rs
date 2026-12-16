@@ -295,8 +295,8 @@ fn draw_list(
 /// Physical terminal rows one logical line occupies at `width`: its
 /// character count rounded up, never zero (an empty line still takes a
 /// row). Escape sequences are never passed here. Wide (double-column)
-/// characters are counted as one column, which overcounts rows only for
-/// lines shorter than their display width; the wizard prints no wide text.
+/// characters are counted as one column, which undercounts rows for
+/// lines with wide characters; the wizard prints no wide text.
 fn physical_rows(text: &str, width: usize) -> usize {
     let width = width.max(1);
     text.chars().count().div_ceil(width).max(1)
