@@ -8,6 +8,30 @@ fn held_waiters_poll_slower_the_deeper_they_queue() {
     assert_eq!(held_poll_sleep(Some(95)), Duration::from_secs(5));
 }
 
+/// Cargo 1.100's build-dir layout runs a harness from `build/<pkg>/<hash>/out`;
+/// a door that matched only `deps/` admitted it unrefused and unpinned.
+#[test]
+fn the_run_door_classes_both_cargo_harness_layouts_as_tests() {
+    for test in [
+        "/c/2e/30/debug/deps/fno_agent-63f3bb926cc1b509",
+        "/c/2e/30/release/build/fno-agent/63f3bb926cc1b509/out/fno_agent-63f3bb926cc1b509",
+        "/c/2e/30/debug/build/fno-agent/0794abf9622e14a4/out/merge_command_parity-0794abf9622e14a4",
+        "/var/folders/x/rustdoctestABC/rust_out",
+    ] {
+        assert!(is_test_program(test), "{test} is a test harness");
+    }
+    for not_test in [
+        "",
+        "/w/target/debug/fno",
+        "/w/target/debug/examples/demo",
+        "/c/2e/30/debug/build/fno-agent/f0f2e9fe961f3af2/out/fno_agent_daemon",
+        "/c/2e/30/debug/build/fno-agent/f0f2e9fe961f3af2/out/fno_agent-0000000000000000",
+        "/c/2e/30/debug/build/thiserror-f6179fc9c610716c/build-script-build",
+    ] {
+        assert!(!is_test_program(not_test), "{not_test} is no test harness");
+    }
+}
+
 /// Law D3323's compile-refusal parser: the first bare token after the
 /// cargo basename decides, advertised aliases folded. Every shape a
 /// worker types, plus the commands that must stay admitted.

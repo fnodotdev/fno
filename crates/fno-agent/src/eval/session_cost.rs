@@ -69,7 +69,7 @@ fn basename(command: &str) -> &str {
 fn bucket(row: &ProcRow) -> Option<&'static str> {
     if crate::test_run::is_cargo_row(row)
         || crate::test_run::is_compile(row)
-        || crate::orphan_reap::is_deps_test_binary(&row.command)
+        || crate::orphan_reap::is_cargo_test_binary(&row.command)
     {
         return Some("cargo");
     }
