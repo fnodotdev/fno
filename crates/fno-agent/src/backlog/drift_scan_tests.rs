@@ -344,3 +344,25 @@ fn owed_pr_reads_run_in_parallel_and_once_per_pr() {
     assert_eq!(calls.load(Ordering::SeqCst), 6, "one read per distinct PR");
     assert!(peak.load(Ordering::SeqCst) > 1, "reads must overlap");
 }
+
+#[test]
+fn merged_listing_stop_stops_only_below_the_oldest_candidate() {
+    // Rows arrive newest-created first (the pinned sort), so the predicate
+    // reads only the oldest row fetched against the cutoff.
+    let row = |created: &str| json!({"createdAt": created, "mergedAt": created});
+    let rows = vec![
+        row("2026-06-01T00:00:00Z"),
+        row("2026-05-01T00:00:00Z"),
+        row("2026-01-01T00:00:00Z"),
+    ];
+    let cutoff = Some("2026-03-01T00:00:00Z");
+    // Newest page still holds rows the candidates could own: keep walking.
+    assert!(!merged_listing_stop(&rows[..2], cutoff));
+    // The oldest row predates every candidate node: deeper pages are dead.
+    assert!(merged_listing_stop(&rows, cutoff));
+    // No cutoff snapshot: the full page budget stays loud.
+    assert!(!merged_listing_stop(&rows, None));
+    // A row with no usable stamp never earns an early stop.
+    assert!(!merged_listing_stop(&[json!({"createdAt": null})], cutoff));
+    assert!(!merged_listing_stop(&[], cutoff));
+}

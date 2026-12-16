@@ -80,7 +80,12 @@ fn map_pr_state(row: &Value) -> Result<String, String> {
 /// `{number, state, title, headRefName, isCrossRepository, url, mergedAt,
 /// body}`. A malformed
 /// head/title/url fails the whole page loudly, never an absent answer.
-fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>, PrReadError> {
+fn rest_pr_rows(
+    cwd: &Path,
+    state: &str,
+    max_pages: usize,
+    stop: &mut dyn FnMut(&[Value]) -> bool,
+) -> Result<Vec<Value>, PrReadError> {
     let Some(gh) = gh_executable() else {
         return Ok(Vec::new());
     };
@@ -88,7 +93,14 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
         .ok_or_else(|| PrReadError::new("could not resolve owner/repo from the checkout", ""))?;
     let mut rows: Vec<Value> = Vec::new();
     for page in 1..=max_pages {
-        let path = format!("repos/{slug}/pulls?state={state}&per_page=100&page={page}");
+        // The stop predicate leans on newest-created-first order, so the
+        // closed listing pins the sort the API already defaults to.
+        let order = if state == "closed" {
+            "&sort=created&direction=desc"
+        } else {
+            ""
+        };
+        let path = format!("repos/{slug}/pulls?state={state}&per_page=100&page={page}{order}");
         // Page 1 repeats every reconcile pass, so it rides the ETag door
         // (`eligible` bars page 2+: each page carries its own generation,
         // so a 304 on one page proves nothing about the next). A write
@@ -174,10 +186,16 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
                 "isCrossRepository": cross,
                 "url": row.get("html_url"),
                 "mergedAt": row.get("merged_at"),
+                "createdAt": row.get("created_at"),
                 "body": row.get("body").and_then(Value::as_str).unwrap_or(""),
             }));
         }
         if rows_page.len() < 100 {
+            return Ok(rows);
+        }
+        // A satisfied stop predicate is a complete answer, not a truncation:
+        // return without the ceiling warning.
+        if stop(&rows) {
             return Ok(rows);
         }
     }
@@ -192,8 +210,34 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
 
 /// Deep-pagination budget for the drift-scan merged listing: 30 pages of 100
 /// rows reaches 3000 closed PRs, past the first page that stranded older
-/// merges. Exhaustion stays loud via the ceiling warning in rest_pr_rows.
+/// merges. Exhaustion stays loud via the ceiling warning in rest_pr_rows;
+/// a satisfied stop predicate returns early instead.
 pub(crate) const MERGED_LISTING_MAX_PAGES: usize = 30;
+
+/// The merged-listing stop predicate: rows arrive newest-created first
+/// (rest_pr_rows pins the sort for the closed listing), so once the oldest
+/// row fetched was created before the oldest candidate node existed, no
+/// deeper page can carry a closing line written at its creation. One
+/// accepted exception: a PR created below the cutoff can still name a
+/// younger node through a body edit after the fact, and strands there
+/// until a later full read; the ceiling walk this predicate exists to cut
+/// is the trade. Strict and conservative: a missing or malformed
+/// `createdAt`, or no cutoff at all, keeps the walk alive. `+00:00` and
+/// `Z` suffixes compare safely: an equal-second edge reads not-less and
+/// walks.
+fn merged_listing_stop(rows: &[Value], cutoff: Option<&str>) -> bool {
+    let Some(cutoff) = cutoff else {
+        return false;
+    };
+    match rows
+        .last()
+        .and_then(|r| r.get("createdAt"))
+        .and_then(Value::as_str)
+    {
+        Some(created_at) => created_at < cutoff,
+        None => false,
+    }
+}
 
 /// Merged PRs (number/url/headRefName/mergedAt) for reverse-mapping, run in
 /// `cwd` so gh resolves the repo from that dir's origin remote. Empty when
@@ -206,14 +250,30 @@ pub(crate) fn list_merged_pr_branches(
     limit: usize,
     max_pages: usize,
 ) -> Result<Vec<Value>, PrReadError> {
+    list_merged_pr_branches_until(cwd, limit, max_pages, None)
+}
+
+/// [`list_merged_pr_branches`] with a stop cutoff: `cutoff` is the oldest
+/// candidate node's `created_at` for the repo (see
+/// [`ListingCache::note_merged_candidates`]), and the walk stops once
+/// nothing deeper can carry a candidate's closing PR. `None` walks the full
+/// page budget.
+pub(crate) fn list_merged_pr_branches_until(
+    cwd: &str,
+    limit: usize,
+    max_pages: usize,
+    cutoff: Option<&str>,
+) -> Result<Vec<Value>, PrReadError> {
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Value> = rest_pr_rows(Path::new(cwd), "closed", max_pages)?
-        .into_iter()
-        .filter(|r| r.get("state").and_then(Value::as_str) == Some("MERGED"))
-        .take(limit)
-        .collect();
+    let rows: Vec<Value> = rest_pr_rows(Path::new(cwd), "closed", max_pages, &mut |rows| {
+        merged_listing_stop(rows, cutoff)
+    })?
+    .into_iter()
+    .filter(|r| r.get("state").and_then(Value::as_str) == Some("MERGED"))
+    .take(limit)
+    .collect();
     Ok(rows)
 }
 
@@ -224,7 +284,7 @@ pub(crate) fn list_open_pr_branches(cwd: &str, limit: usize) -> Result<Vec<Value
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows = rest_pr_rows(Path::new(cwd), "open", 2)?;
+    let rows = rest_pr_rows(Path::new(cwd), "open", 2, &mut |_| false)?;
     if rows.len() > limit {
         return Err(PrReadError::new(
             format!("open PR listing hit its {limit}-row limit; refusing a unique binding"),
@@ -259,12 +319,16 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
 }
 
 /// One gh listing per repo per run, shared by the scans. A failed fetch
-/// caches the error so later asks re-raise, not re-hit gh.
+/// caches the error so later asks re-raise, not re-hit gh. The merged
+/// listing walks deep pages under one stop cutoff per repo: the oldest
+/// `created_at` over every open candidate the run scoped, noted before the
+/// first fetch. `None` for a repo means walk the full page budget.
 #[derive(Default)]
 pub(crate) struct ListingCache {
     repo_keys: RefCell<HashMap<String, String>>,
     store: RefCell<HashMap<(String, String), Vec<Value>>>,
     errors: RefCell<HashMap<(String, String), String>>,
+    merged_cutoffs: RefCell<HashMap<String, Option<String>>>,
 }
 
 impl ListingCache {
@@ -272,11 +336,81 @@ impl ListingCache {
         Self::default()
     }
 
+    /// Record the merged-listing stop cutoff per repo from the open
+    /// candidate nodes this run scoped: the minimum `created_at`, keyed by
+    /// repo group. The set is a superset of what both consumers
+    /// (scan_merge_drift and reverse_map_unstamped) fetch against, so an
+    /// early stop can never strand a node the other consumer would have
+    /// matched; a node with no usable `created_at` disables the cutoff for
+    /// its repo entirely. Idempotent: scan_merge_drift runs twice
+    /// (before and after binds) over the same entries, and the second note
+    /// recomputes the same map.
+    pub(crate) fn note_merged_candidates(
+        &self,
+        entries: &[Value],
+        scope: Option<&BTreeSet<String>>,
+    ) {
+        let mut memo = self.repo_keys.borrow_mut();
+        let mut fold: HashMap<String, (Option<String>, bool)> = HashMap::new();
+        for node in entries {
+            let Some(nid) = node.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(scope) = scope {
+                if !scope.contains(nid) {
+                    continue;
+                }
+            }
+            if !node_is_open(node) {
+                continue;
+            }
+            let raw_cwd = node.get("cwd").and_then(Value::as_str).unwrap_or("");
+            if raw_cwd.is_empty() {
+                continue;
+            }
+            let resolved =
+                effective_reconcile_cwd(raw_cwd, node.get("project").and_then(Value::as_str));
+            if !Path::new(&resolved).is_dir() {
+                continue;
+            }
+            let key = repo_group_key(&resolved, &mut memo);
+            let entry = fold.entry(key).or_insert((None, false));
+            match node
+                .get("created_at")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(created) => match &mut entry.0 {
+                    Some(held) if created < held.as_str() => *held = created.to_string(),
+                    Some(_) => {}
+                    None => entry.0 = Some(created.to_string()),
+                },
+                None => entry.1 = true,
+            }
+        }
+        *self.merged_cutoffs.borrow_mut() = fold
+            .into_iter()
+            .map(|(k, (min, poisoned))| (k, if poisoned { None } else { min }))
+            .collect();
+    }
+
     /// Cached rows for `kind` ("open" | "merged") of `cwd`'s repo.
     pub(crate) fn rows_for(&self, kind: &str, cwd: &str) -> Result<Vec<Value>, PrReadError> {
+        let cutoff = if kind == "merged" {
+            let mut keys = self.repo_keys.borrow_mut();
+            let key = repo_group_key(cwd, &mut keys);
+            self.merged_cutoffs.borrow().get(&key).cloned().flatten()
+        } else {
+            None
+        };
         self.rows_for_with(kind, cwd, |cwd| match kind {
             "open" => list_open_pr_branches(cwd, 100),
-            _ => list_merged_pr_branches(cwd, usize::MAX, MERGED_LISTING_MAX_PAGES),
+            _ => list_merged_pr_branches_until(
+                cwd,
+                usize::MAX,
+                MERGED_LISTING_MAX_PAGES,
+                cutoff.as_deref(),
+            ),
         })
     }
 
@@ -810,6 +944,13 @@ pub(crate) fn scan_merge_drift(
         })
         .filter_map(|e| e.get("superseded_by").and_then(Value::as_str))
         .collect();
+
+    // Note the merged-listing stop cutoffs before the first rows_for ask:
+    // the walk then stops once nothing deeper can carry a candidate's
+    // closing PR. Idempotent across the pre/post-bind double run.
+    if let Some(cache) = listings {
+        cache.note_merged_candidates(entries, scope);
+    }
 
     let mut records: Vec<MergeDriftRecord> = Vec::new();
 
