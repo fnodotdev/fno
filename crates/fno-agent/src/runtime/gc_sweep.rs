@@ -1197,8 +1197,29 @@ fn tx_backoff_ms(attempt: usize) -> u64 {
 /// another writer first - nothing this pass can fill, and not a refusal.
 fn settle_attempt(path: &std::path::Path) -> Result<Vec<StaleDoRow>, SettleRefusal> {
     let store = crate::backlog::api::Store::new(path);
-    let entries = crate::backlog::api::rows(&store)
-        .map_err(|err| SettleRefusal::Fatal(format!("graph unreadable: {}", err.0)))?;
+    // Only the fields `stale_open_do_rows` reads: the whole-row read and
+    // model round trip ran every sweep pass and was most of its cost.
+    let entries = crate::graph_store::read_rows_where(
+        path,
+        &crate::backlog::RowQuery {
+            fields: Some(
+                [
+                    "id",
+                    "status",
+                    "merge_status",
+                    "pr_number",
+                    "pr_url",
+                    "additional_prs",
+                    "sessions",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            ),
+            with_blockers: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|err| SettleRefusal::Fatal(format!("graph unreadable: {err}")))?;
     let stale = stale_open_do_rows(&entries);
     if stale.is_empty() {
         return Ok(Vec::new()); // nothing stale: never touch the store
