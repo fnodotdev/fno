@@ -1428,8 +1428,12 @@ jobs:
   # fleet's machines: Apple Silicon native, and Intel x64. The paint worker
   # fetches a leg with `gh run download <run> -n fno-macos-arm64` (or
   # fno-macos-x64). Public repo, so the macOS minutes and the artifact storage
-  # cost nothing. Uncached on purpose: one build per paint PR, and a cache no
-  # other job shares is dead weight.
+  # cost nothing. Cached per target below: release-binaries fits fno-agent plus
+  # fno uncached in 75m and release-app fits fno-app alone in 60m, but this job
+  # builds fno and fno-app in one uncached pass, and a cold run outgrew the 60m
+  # cap on every paint selection it got (2026-12-16: both legs killed at the
+  # cap with rustc mid-compile, 0 of 5 runs green; ci-required then blew its
+  # 90m aggregate waiting on them).
   paint-binary:
     needs: [paint-paths]
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.paint_binary) || needs.paint-paths.outputs.paint == 'true') }}
@@ -1443,8 +1447,13 @@ jobs:
           # x86_64 binary.
           - { name: fno-macos-arm64, rust-target: aarch64-apple-darwin }
           - { name: fno-macos-x64, rust-target: x86_64-apple-darwin }
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: macos-15
+    # 120 sits over the measured release-workflow budgets (75m for fno-agent
+    # plus fno, 60m for fno-app alone, both uncached): a cold run must finish
+    # inside the cap or the cache save below never lands and the next run is
+    # cold too. macos-15 matches the release workflows; macos-latest drifts,
+    # the way ubuntu-latest drifted to 26.04 under this suite.
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -1461,10 +1470,39 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
+      - name: Restore cargo cache
+        id: paint-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/fno/target
+            crates/fno-app/target
+          key: ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-${{ hashFiles('crates/fno/Cargo.lock', 'crates/fno-app/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-
+
       - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
         run: |
           cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
           cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
+
+      - name: Save cargo cache
+        # Right after the build, before staging: a later cap kill or a red
+        # upload cannot cost the next paint run its warm tree. The split
+        # restore/save follows the hook-latency job's pattern for the same
+        # reason: a single actions/cache step saves in a post phase a cap kill
+        # never reaches.
+        if: steps.paint-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/fno/target
+            crates/fno-app/target
+          key: ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-${{ hashFiles('crates/fno/Cargo.lock', 'crates/fno-app/Cargo.lock') }}
 
       - name: Stage the paint binaries (${{ matrix.target.name }})
         run: |
