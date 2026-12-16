@@ -4,11 +4,12 @@
 //! <dir> once and accept the trust prompt, then retry.` - but only AFTER the
 //! spawn has paid the `max_live` queue and the routing, and the bg wrapper
 //! then reports exit 0 over the harness's EXIT=1, so the refusal is easy to
-//! miss twice. This preflight reads
-//! `projects[<dir>].hasTrustDialogAccepted` for the cwd and every `--add-dir`
-//! grant the spawn seam publishes (claude 2.1.340+ trust-checks added
-//! folders, not just the cwd) from the claude config the spawn resolves and
-//! refuses BEFORE the gate queue, naming every untrusted directory.
+//! miss twice. This preflight reads `projects[...]` trust flags from the
+//! claude config the spawn resolves - the cwd, its canonical form, a linked
+//! worktree's main checkout, and the nearest accepted ancestor, cwd and
+//! every `--add-dir` grant alike (claude 2.1.340+ trust-checks added
+//! folders, not just the cwd) - and refuses BEFORE the gate queue, naming
+//! every untrusted directory.
 //!
 //! Read-only by contract: fno never flips the flag. Trust is the user's to
 //! accept.
@@ -121,6 +122,26 @@ pub enum Verdict {
     },
 }
 
+/// The main checkout of a git linked worktree: `<cwd>/.git` is a regular
+/// file whose line reads `gitdir: <main>/.git/worktrees/<name>`, so the
+/// main repo is string surgery on that line, no git subprocess. A plain
+/// checkout (`.git` is a directory) or a missing file yields None.
+fn worktree_main_repo(cwd: &Path) -> Option<PathBuf> {
+    let gitfile = cwd.join(".git");
+    if !gitfile.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&gitfile).ok()?;
+    let line = content.lines().next()?.trim();
+    let target = line.strip_prefix("gitdir:")?.trim();
+    let idx = target.find("/.git/worktrees/")?;
+    let main = &target[..idx];
+    if main.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(main))
+}
+
 /// Read the trust flags for `cwd` plus every granted dir out of
 /// `root/.claude.json`. Each directory is accepted under both the path as
 /// given and its canonicalized form: claude stores the resolved absolute
@@ -154,11 +175,34 @@ pub fn check_dirs(root: &Path, cwd: &Path, grants: &[String]) -> Verdict {
             }
             canon_seen.push(canon.clone());
         }
-        let mut keys = vec![dir.clone()];
-        if let Some(canon) = canon {
-            keys.push(canon);
+        // Per-directory candidate walk, mirroring claude's own coverage
+        // resolution: the dir as given, its canonical form, a linked
+        // worktree's main checkout (worktrees whose main repo was accepted
+        // open with no prompt of their own), then the nearest-first
+        // ancestors. The first explicit flag decides: true admits, an
+        // explicit false refuses (a nearer deny must beat a farther grant,
+        // or the walk would admit a worktree the store itself records as
+        // unaccepted), absence defers outward.
+        let mut keys: Vec<String> = vec![dir.clone()];
+        if let Some(canon) = &canon {
+            keys.push(canon.clone());
         }
-        if !keys.iter().any(|key| trusted(key) == Some(true)) {
+        if let Some(main) = worktree_main_repo(Path::new(&dir)) {
+            keys.push(main.to_string_lossy().to_string());
+            if let Ok(main_canon) = std::fs::canonicalize(&main) {
+                keys.push(main_canon.to_string_lossy().to_string());
+            }
+        }
+        let base = match &canon {
+            Some(canon) => PathBuf::from(canon),
+            None => PathBuf::from(dir.as_str()),
+        };
+        let mut ancestor = base.as_path();
+        while let Some(parent) = ancestor.parent() {
+            keys.push(parent.to_string_lossy().to_string());
+            ancestor = parent;
+        }
+        if keys.iter().find_map(|key| trusted(key)) != Some(true) {
             misses.push(dir.clone());
         }
     }

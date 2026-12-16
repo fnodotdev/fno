@@ -231,3 +231,78 @@ fn sealed_preflight_judges_only_the_cwd() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn worktree_resolves_to_its_main_checkout_trust() {
+    // Layout mirrors a linked worktree: the worktree's `.git` is a file
+    // naming `<main>/.git/worktrees/<name>`, and the store holds the MAIN
+    // repo's key only, the shape behind worktree spawns claude opened with
+    // no trust prompt of their own.
+    let root = std::env::temp_dir().join("claude-trust-worktree-main");
+    let _ = fs::remove_dir_all(&root);
+    let main = root.join("main-repo");
+    let wt = root.join("wt");
+    fs::create_dir_all(main.join(".git/worktrees/wt-name")).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}/.git/worktrees/wt-name\n", main.display()),
+    )
+    .unwrap();
+    fs::write(
+        root.join(".claude.json"),
+        format!(
+            r#"{{"projects":{{"{}":{{"hasTrustDialogAccepted":true}}}}}}"#,
+            main.display()
+        ),
+    )
+    .unwrap();
+    let verdict = check(&root, &wt);
+    assert!(matches!(verdict, Verdict::Trusted), "verdict {verdict:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nearest_explicit_flag_wins_over_a_farther_grant() {
+    // Deny arm: the worktree key reads false while its main repo reads true;
+    // the nearer false must refuse, since walking past it would admit a
+    // worktree claude itself records as unaccepted. Ancestor arm: a plain
+    // subdirectory inherits the nearest accepted ancestor.
+    let root = std::env::temp_dir().join("claude-trust-nearest-flag");
+    let _ = fs::remove_dir_all(&root);
+    let main = root.join("main-repo");
+    let wt = root.join("wt");
+    fs::create_dir_all(main.join(".git/worktrees/wt-name")).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}/.git/worktrees/wt-name\n", main.display()),
+    )
+    .unwrap();
+    let store = |body: String| fs::write(root.join(".claude.json"), body).unwrap();
+    store(format!(
+        r#"{{"projects":{{"{}":{{"hasTrustDialogAccepted":true}},"{}":{{"hasTrustDialogAccepted":false}}}}}}"#,
+        main.display(),
+        wt.display()
+    ));
+    let denied = check(&root, &wt);
+    assert!(!matches!(denied, Verdict::Trusted), "deny arm: {denied:?}");
+    let sub = main.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    // The walk's ancestors hang off the canonicalized cwd, so the store key
+    // is canonical too: on macOS /tmp is a symlink, and a /var-spelled key
+    // never matches the /private/var ancestor the walk derives.
+    let main_key = fs::canonicalize(&main)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    store(format!(
+        r#"{{"projects":{{"{main_key}":{{"hasTrustDialogAccepted":true}}}}}}"#
+    ));
+    let granted = check(&root, &sub);
+    assert!(
+        matches!(granted, Verdict::Trusted),
+        "ancestor arm: {granted:?}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
