@@ -12,7 +12,7 @@ use super::chat::SessionKey;
 use super::feedback::{Comment, Queue};
 use super::keys::Key;
 use super::palette::{Color, Palette};
-use super::right_pane::{parse_diff, DiffFailed, DiffLine, FileDiff};
+use super::right_pane::{parse_diff, read_diff, DiffFailed, DiffLine, FileDiff};
 use super::ui::{self, Role};
 use super::window::{Action, MainView, Root};
 
@@ -297,6 +297,51 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
 /// line with a draft typed. The demo world has no git tree, so the read
 /// is bypassed and the diff is fixed. Paint only; the live app never
 /// calls this.
+/// Seat the diff view and read the session's working diff off the UI
+/// thread. An open on the view's own session keeps its queue and field:
+/// only a different session or directory seats fresh and drops them.
+pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Context<Root>) {
+    let back = match root.diff.as_ref() {
+        Some(v) if root.main == MainView::Diff => v.back,
+        _ => root.main,
+    };
+    let seated = root
+        .diff
+        .as_ref()
+        .is_some_and(|v| v.key == key && v.cwd == cwd);
+    if !seated {
+        root.diff = Some(DiffView {
+            key,
+            cwd: cwd.clone(),
+            back,
+            diff: None,
+            reading: true,
+            queue: Queue::default(),
+            open_line: None,
+            draft: Draft::default(),
+        });
+        let read_cwd = cwd;
+        root._diff = Some(cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn(async move { read_diff(&read_cwd) })
+                .await;
+            let _ = this.update(cx, |root, _| {
+                // A seat for another directory replaced this one: the
+                // stale read drops instead of clobbering it.
+                if let Some(v) = root.diff.as_mut() {
+                    if v.reading && v.cwd == read_cwd {
+                        v.diff = Some(out);
+                        v.reading = false;
+                    }
+                }
+            });
+        }));
+    }
+    if root.main != MainView::Diff {
+        root.show(MainView::Diff, cx);
+    }
+}
 pub(super) fn demo(root: &mut Root, session: &str) {
     let mut queue = Queue::default();
     queue.push(Comment {

@@ -1,5 +1,12 @@
 //! The diff comments a reviewer queues in the diff view, and the one
 //! message they leave as.
+use super::chat;
+use super::chat::composer::Attachment;
+use super::keys;
+use super::link::Link;
+use super::window::Root;
+use fno::proto::{self, ClientMsg};
+use gpui::{ClipboardItem, Context, Image};
 
 /// One queued comment: the file, the line it names, the words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +59,129 @@ impl Queue {
     /// Empty the queue. The send runs it, never the queue itself.
     pub fn clear(&mut self) {
         self.rows.clear();
+    }
+}
+
+/// The send path both the chat draft and the diff-comment batch run,
+/// extracted from the window so the two cannot drift.
+impl Root {
+    /// The refusal both send paths say when no pane hosts the session,
+    /// named once so the chat draft and the comment batch cannot drift.
+    pub(super) const PANE_SEND_REFUSAL: &str =
+        "no pane on screen hosts this session: open its pane to send";
+
+    /// The paste-then-Enter send the chat draft and the diff-comment batch
+    /// both run, so the two cannot drift: the text goes through the pane's
+    /// paste encoding (newlines flattened when the pane lacks bracketed
+    /// paste), an attachment rides the harness's image stroke after its
+    /// clipboard write, and Enter follows after the settle. Returns whether
+    /// a turn was armed; a caller clears its draft or queue only on true.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_feedback(
+        &mut self,
+        pane: u64,
+        identity: String,
+        link: Link,
+        text: String,
+        attachment: Option<Attachment>,
+        harness: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut text = text;
+        // Unbracketed, each newline would type Enter and submit early.
+        if !self.modes.bracketed_paste {
+            text = text.replace('\n', " ");
+        }
+        let id = self.chat.next_request;
+        let mut next = id + 1;
+        self.chat.next_request += if attachment.is_some() { 3 } else { 2 };
+        let input = |request_id, bytes| {
+            ClientMsg::PaneInput(proto::pane_input::PaneInputRequest {
+                request_id,
+                pane,
+                expected_identity: identity.clone(),
+                bytes,
+            })
+        };
+        if !text.is_empty() {
+            self.send(input(id, keys::paste(&text, self.modes)));
+        }
+        // The image rides as a keystroke, never as pane bytes: the clipboard
+        // is restored on the main thread first, so the user's next copy never
+        // clobbers it mid-send. The stroke precedes Enter with its own settle,
+        // so the harness reads the clipboard before the submit lands.
+        let stroke = match (attachment.as_ref(), Self::image_paste_key(&harness)) {
+            (Some(att), Some(bytes)) => {
+                let image = gpui::Image::from_bytes(att.format, (*att.bytes).clone());
+                cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                let msg = input(next, bytes.to_vec());
+                next += 1;
+                Some(msg)
+            }
+            (Some(_), None) => {
+                self.say(
+                    format!("no verified image paste for {harness}; the text went alone"),
+                    cx,
+                );
+                None
+            }
+            (None, _) => None,
+        };
+        // Enter only when a turn exists to submit: text typed, or an image
+        // pasted onto the harness. An image-only draft on a harness with no
+        // verified stroke sends nothing, so a bare Enter never submits the
+        // pane's stale input.
+        let enter = (!text.is_empty() || stroke.is_some()).then(|| input(next, b"\r".to_vec()));
+        let armed = enter.is_some();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
+            if let Some(msg) = stroke {
+                if link.send(&msg).is_err() {
+                    return; // the link died: an Enter would type into a dead pane
+                }
+                cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
+            }
+            if let Some(enter) = enter {
+                link.send(&enter).ok();
+            }
+        })
+        .detach();
+        armed
+    }
+
+    /// The diff view's Send feedback: the queue's batch as one
+    /// paste-then-Enter to the session's pane. An empty queue sends
+    /// nothing; with no pane hosting the session it refuses and keeps
+    /// every comment; an armed send clears the queue.
+    pub(super) fn send_feedback(&mut self, cx: &mut Context<Self>) {
+        let (text, key) = match self.diff.as_ref() {
+            Some(v) => match v.queue.batch() {
+                Some(t) => (t, v.key.clone()),
+                None => return,
+            },
+            None => return,
+        };
+        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
+        else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        if self.deliver_feedback(pane, identity, link, text, None, key.harness.clone(), cx) {
+            if let Some(v) = self.diff.as_mut() {
+                v.queue.clear();
+            }
+        }
+    }
+
+    /// The keystroke each harness TUI reads the clipboard image with, where
+    /// verified. All three read Ctrl+V: claude's `chat:imagePaste`, and
+    /// codex (0.166.0) plus opencode measured live on 2026-11-18 in a tmux
+    /// probe: the byte inserts the clipboard image into their composers.
+    fn image_paste_key(harness: &str) -> Option<&'static [u8]> {
+        match harness {
+            "claude" | "codex" | "opencode" => Some(b"\x16"),
+            _ => None,
+        }
     }
 }
 
