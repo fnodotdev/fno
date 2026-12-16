@@ -215,8 +215,9 @@ pub(crate) fn wait_status(
         };
         // One failed check already decides this head: cancel its runs still
         // in flight and wake now, so the fix starts and the CI slots free.
-        // `green` waits for every check instead. A degraded serve cannot
-        // prove the failure belongs to the current head, so it rides out.
+        // `green` waits on the ci-required aggregate instead. A degraded
+        // serve cannot prove the failure belongs to the current head, so it
+        // rides out.
         let red = until != "green"
             && payload.get("verdict").and_then(Value::as_str) == Some("red")
             && payload.get("stale_reason").is_none();
@@ -728,9 +729,6 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
-/// The aggregate's job name, which is also its check-run name.
-const AGGREGATE_JOB: &str = "ci-required";
-
 /// Whether every failed row is the ci-required aggregate itself. The row
 /// matches by its workflow file or by its job name. The aggregate fails
 /// seconds after a hold label lands, and the runs listing can lag the
@@ -744,7 +742,7 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .collect();
     !failed.is_empty()
         && failed.iter().all(|row| {
-            row.name.as_deref() == Some(AGGREGATE_JOB)
+            row.name.as_deref() == Some(super::AGGREGATE_JOB)
                 || row
                     .workflow
                     .as_deref()
