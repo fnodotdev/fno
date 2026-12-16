@@ -393,7 +393,11 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
         for (index, suffix) in ["out", "err"].iter().enumerate() {
             let path = dir.join(format!("{key}.{suffix}"));
             if let Some(stream) = rust.streams.get(index) {
-                fs::write(path, stream).unwrap();
+                // Goldens predate the build stamp, so the writer peels the
+                // merge-door line exactly as the reader peels it off the rust
+                // side before comparing.
+                let body = common::strip_merge_door_build_line(stream).unwrap_or(stream);
+                fs::write(path, body).unwrap();
             } else if path.exists() {
                 fs::remove_file(path).unwrap();
             }

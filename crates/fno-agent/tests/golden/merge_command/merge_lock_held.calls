@@ -1,1 +1,1 @@
-{"agents":["pr-worktree","status-rerun","claim-acquire*","claim-read-path"],"worker":[],"gh":[],"front":[],"asked_keys":[],"events":[]}
+{"agents":["pr-worktree","claim-acquire*","claim-read-path"],"worker":[],"gh":[],"front":[],"asked_keys":[],"events":[]}

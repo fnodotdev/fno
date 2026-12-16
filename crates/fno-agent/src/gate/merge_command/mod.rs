@@ -25,7 +25,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CLOSE_LEG_TIMEOUT: Duration = Duration::from_secs(120);
 const MERGE_LOCK_WAIT_S: u64 = 120;
 const MERGE_LOCK_POLL_S: u64 = 5;
-const FLAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 const BIN_MISSING: &str =
     "the fno-agent binary was not found; reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN";
 
@@ -564,11 +563,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     // The owner captures and pins fresh PR facts. This preliminary rerun
     // evidence does not provide or withhold the effect's head pin.
     let flake: Option<Value> = if require_checks {
-        match command_call(
-            "authorized-merge",
-            &json!({"op": "status-rerun", "cwd": repo.to_string_lossy(), "pr": pr, "sha": ""}),
-            FLAKE_PROBE_TIMEOUT,
-        ) {
+        match flake_probe(&repo, pr) {
             Ok(v) => Some(v),
             Err(e) => {
                 flow.lines.push((
@@ -1008,16 +1003,27 @@ fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
     (state, reason)
 }
 
-/// The rerun-recovery probe's receipt for one PR. Extracted from the flow's
-/// preliminary probe so the hop-cut test can pin the leg: the GREEN half
-/// reads the status door in process and drops the child launch.
-#[allow(dead_code)] // RED half: the GREEN commit wires the call site and drops this
+/// The rerun-recovery probe's receipt for one PR. The status door answers in
+/// process, so no child hop sits between the merge flow and the receipt. A
+/// door failure or an unparseable receipt reads as "probe unavailable" at the
+/// call site, which merges without the flake hold.
 fn flake_probe(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
-    command_call(
-        "authorized-merge",
-        &json!({"op": "status-rerun", "cwd": repo.to_string_lossy(), "pr": pr, "sha": ""}),
-        FLAKE_PROBE_TIMEOUT,
-    )
+    let payload = json!({"cwd": repo.to_string_lossy(), "pr": pr, "sha": ""});
+    let (exit, stdout, stderr) = crate::pr_status::cache::run_door("status-rerun", &payload);
+    if exit != 0 {
+        let message = match stderr.trim().is_empty() {
+            true => format!("status door exited {exit}"),
+            false => stderr.trim().to_string(),
+        };
+        return Err(CommandErr {
+            message,
+            returncode: Some(exit),
+        });
+    }
+    serde_json::from_str(stdout.trim()).map_err(|e| CommandErr {
+        message: e.to_string(),
+        returncode: None,
+    })
 }
 
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
