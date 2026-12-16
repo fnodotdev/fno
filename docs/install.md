@@ -194,6 +194,25 @@ On macOS, `fno update` signs each binary it places, and the signature sets what 
 
 The same secrets sign and notarize `fno-app.app` in the desktop app release job. The two certificate secrets alone give a Developer ID signature with the hardened runtime. macOS keys privacy grants to the team, so they stay put across releases even before notarization. Notarization and stapling need the three App Store Connect secrets as well. If those are missing, CI signs, skips notarization, and prints one notice that names what it skipped. A bare binary cannot carry a stapled notarization ticket, so Gatekeeper checks the notarization online.
 
+### Creating the notary key and setting the three secrets
+
+Only the Account Holder or an Admin can create a Team API key. The key is a `.p8` file that Apple lets you download once.
+
+1. Sign in to [App Store Connect](https://appstoreconnect.apple.com) with the team that owns the Developer ID certificate (GQHC8CPYGZ).
+2. Open Users and Access, then the Integrations tab, then App Store Connect API, then Team Keys.
+3. Click the plus button. Name the key (for example `fno-notary`) and give it the Developer role. Developer is enough for `notarytool`.
+4. Click Generate, then Download API Key. Save the `AuthKey_<KEYID>.p8` file now, since Apple offers it once.
+5. Note the Key ID in the key's row. Note the Issuer ID at the top of the Team Keys page.
+6. Set the three secrets from the repository (run `gh auth status` first to confirm the account can write secrets):
+
+```bash
+gh secret set APPLE_NOTARY_KEY_P8 --repo fnodotdev/fno < AuthKey_<KEYID>.p8
+gh secret set APPLE_NOTARY_KEY_ID --repo fnodotdev/fno --body "<KEYID>"
+gh secret set APPLE_NOTARY_ISSUER_ID --repo fnodotdev/fno --body "<issuer-uuid>"
+```
+
+7. Delete the local `.p8` or move it to a password manager. The next release run notarizes with no further change. Check `gh run view <run> --log` for the notarization step instead of the skip notice.
+
 ## Keeping fno up to date
 
 On a release install, run `fno update`. On a legacy wheel install (`uv tool install fno`, frozen at 0.4.8), `fno update` runs twice. The first run upgrades the wheel. The next run performs the move to the binary install in `~/.fno/install/bin`. On 0.4.4 and older, the first update stops with "Could not locate the fno CLI source", so run `uv tool upgrade fno` yourself first. After the move, `fno update` installs the newest GitHub release. A failed move names `fno update` and waits an hour before trying again. The plugin's session start runs the same move for a wheel whose plugin tree is newer. `fno update --adopt <dir>` is the staged-release door postinstall uses. Each release also ships a `min_supported` floor in `fno-release.json`. Below it, `fno` refuses every command except `fno update` and `fno doctor` with one line naming the fix. Plugin updates are separate: in Claude Code, run `/plugin update`.
