@@ -226,3 +226,39 @@ fn the_stop_gate_detector_reads_the_same_rule_through_the_mask() {
         "Worker t-spawn-promote-cannot is idle. Cannot reach it.\n"
     ));
 }
+
+#[test]
+fn markdown_scope_matches_the_docs_gate_definition() {
+    // The diff arm read bare `.md` only, so a committed `.mdx` change read
+    // as zero changed files and the gate passed silently (node x-b87b).
+    // The predicate is the docs gate's definition, so `.mdx` counts and
+    // everything else stays out.
+    for rel in [
+        "README.md",
+        "docs/guide.mdx",
+        "fno-sh-docs/reference/cost.mdx",
+    ] {
+        assert!(is_markdown_rel(rel), "{rel} is markdown");
+    }
+    for rel in ["src/main.rs", "notes.mdx.bak", "image.md.png", "md", "a.MD"] {
+        assert!(!is_markdown_rel(rel), "{rel} is not markdown");
+    }
+}
+
+#[test]
+fn dirty_markdown_parser_keeps_modified_untracked_and_renamed_paths() {
+    // Porcelain v1 is `XY <path>`; a rename carries `old -> new` and the
+    // NEW path is what the worktree holds. Untracked (`??`) counts: a
+    // mid-draft file is exactly the input the zero receipt must refuse to
+    // skip. Non-markdown paths drop.
+    let raw = " M docs/guide.md\n?? notes.mdx\nR  old-name.mdx -> new-name.mdx\nA  added.md\n M src/lib.rs\n?? assets/shot.png\n";
+    assert_eq!(
+        dirty_markdown_from_porcelain(raw),
+        vec!["docs/guide.md", "notes.mdx", "new-name.mdx", "added.md"]
+    );
+    assert!(dirty_markdown_from_porcelain("").is_empty());
+    // A path with an embedded arrow splits at the last one, so the new path
+    // survives.
+    let arrowed = "R  weird ->old.md -> real.mdx\n";
+    assert_eq!(dirty_markdown_from_porcelain(arrowed), vec!["real.mdx"]);
+}

@@ -1530,6 +1530,38 @@ and it is not in {diff_base} either. Paths resolve against the current directory
     Ok(out)
 }
 
+/// Markdown by the same definition the docs gate uses: `.md` and `.mdx`
+/// (crates/fno-agent/src/gate/docs_gate.rs). The diff arm read bare `.md`
+/// only, which is how a committed `.mdx` change read as zero changed files
+/// and the gate passed with zero coverage.
+fn is_markdown_rel(rel: &str) -> bool {
+    rel.ends_with(".md") || rel.ends_with(".mdx")
+}
+
+/// Uncommitted markdown paths, from `git status --porcelain` (v1) stdout.
+/// Line shape is `XY <path>`; a rename reads `XY <old> -> <new>` and the NEW
+/// path is what the worktree holds, so an embedded arrow splits at the last
+/// one. Untracked (`??`) entries count: a mid-draft file is exactly the
+/// input the zero receipt must refuse to skip. Pure over stdout so the
+/// contract unit-tests without a repo.
+fn dirty_markdown_from_porcelain(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let path = &line[3..];
+        let path = match path.rsplit_once(" -> ") {
+            Some((_, new)) => new,
+            None => path,
+        };
+        if !path.is_empty() && is_markdown_rel(path) {
+            out.push(path.to_string());
+        }
+    }
+    out
+}
+
 fn style_skip_receipt(names: &[String], err: bool) {
     if names.is_empty() {
         return;
@@ -1589,6 +1621,42 @@ fn style_added_lines(
         &repo,
         &format!("listing changed files ({diff_base}...HEAD)"),
     )?;
+    // Markdown only: the gate is "changed markdown". `.mdx` counts, by the
+    // same definition the docs gate uses.
+    let changed: Vec<&str> = diff_files
+        .lines()
+        .filter(|l| !l.trim().is_empty() && is_markdown_rel(l))
+        .collect();
+    if changed.is_empty() && files.is_empty() {
+        // The committed set resolved to nothing. Before the zero receipt
+        // passes, ask the worktree whether uncommitted markdown was the real
+        // input: a silent 0/0 on a dirty docs tree reads as a green gate
+        // with zero coverage. A scoped run (--files) keeps the caller's
+        // answer authoritative.
+        let (status_out, _) = run_git(
+            &[
+                "git".to_string(),
+                "-c".to_string(),
+                "core.quotePath=false".to_string(),
+                "status".to_string(),
+                "--porcelain".to_string(),
+            ],
+            &repo,
+            "listing uncommitted changes",
+        )?;
+        let dirty = dirty_markdown_from_porcelain(&status_out);
+        if !dirty.is_empty() {
+            eprintln!(
+                "style: --diff-base reads committed changes only, and no committed \
+markdown changed since {diff_base}. These markdown files carry uncommitted \
+changes the gate did not read, so a pass here would be silent:\n  {}\n\
+commit them first, or pass --files to read them as they are.",
+                dirty.join("\n  ")
+            );
+            return Err(2);
+        }
+        return Ok((Vec::new(), 0, 0, Vec::new()));
+    }
     // Pre-rename paths, keyed by new path, from an UNSCOPED name-status pass:
     // rename detection needs both sides visible, which a per-file pathspec denies.
     let (name_status_stdout, name_status_stderr) = run_git(
@@ -1620,11 +1688,6 @@ refusing to bill moved files as authored prose",
         &format!("counting changed lines ({diff_base}...HEAD)"),
     )?;
     let added_by_path = numstat_added(&numstat);
-    // Markdown only: the gate is "changed markdown".
-    let changed: Vec<&str> = diff_files
-        .lines()
-        .filter(|l| !l.trim().is_empty() && l.ends_with(".md"))
-        .collect();
     let mut violations = Vec::new();
     let mut inspected = 0;
     let mut unexplained = Vec::new();
