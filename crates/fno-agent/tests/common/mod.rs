@@ -187,10 +187,8 @@ pub fn lane_child_stdout(raw: &[u8]) -> Vec<u8> {
     // tail exactly.
     let body = std::str::from_utf8(rest)
         .ok()
-        .and_then(|s| {
-            s.find("\ntest lane_child_entry ... ")
-                .map(|cut| &rest[..cut])
-        })
+        .and_then(|s| s.find("\ntest lane_child_entry ... "))
+        .and_then(|cut| rest.get(..cut))
         .unwrap_or(rest);
     body.to_vec()
 }
