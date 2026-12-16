@@ -22,9 +22,9 @@ use fno::app_api::web_hq::Board;
 const NODE_W: usize = 11;
 const NODE_MIN_W: usize = 6;
 /// The questions column's width.
-pub(crate) const QUESTIONS_W: f32 = 320.0;
+pub(crate) const QUESTIONS_W: f32 = 280.0;
 /// The next queue's column width.
-pub(crate) const NEXT_W: f32 = 300.0;
+pub(crate) const NEXT_W: f32 = 340.0;
 /// The planning column's width.
 const PLANS_W: f32 = 320.0;
 /// The floors Next, Planning and Questions shrink to in a short window.
@@ -83,9 +83,9 @@ struct Widths {
     seat_w: usize,
     node_w: usize,
     title_w: usize,
-    /// The narrowest the table column may get: its side padding, the fixed
-    /// cells with their gaps, and room for the Title heading. Under it the
-    /// column's own clip would cut a heading short.
+    /// The narrowest the table column may get: its side padding, the glyph,
+    /// Machine, Seat and Status. Next, Planning and Questions outrank the
+    /// table, so in a short row its own clip cuts Node and Title first.
     min_w: Pixels,
 }
 
@@ -122,7 +122,9 @@ fn widths(root: &Root, machines: &[Machine], node_w: usize) -> Widths {
         seat_w,
         node_w,
         title_w: 0,
-        min_w: seat_fixed(hosts, host_w, seat_w, node_w, adv) + adv * 5.0,
+        min_w: px(24.0)
+            + adv * (2 + seat_w + 9 + if hosts { host_w } else { 0 }) as f32
+            + px(8.0) * if hosts { 3.0 } else { 2.0 },
     }
 }
 
