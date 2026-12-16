@@ -1167,10 +1167,18 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
 
 /// One declared block, drawn with the recipe prose's own font and sizes.
 pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
+    // A prose line truncates instead of wrapping: the row wrapper keeps
+    // truncate's own bounds inside the block column, and the styling lives
+    // on the inner div so the recipe font and size survive.
     let prose = |line: String| {
-        ui::text(line, Role::Body, p)
-            .font_family(ui::PROSE)
-            .text_size(px(13.0))
+        div().flex().flex_row().w_full().min_w_0().child(
+            ui::role(div(), Role::Body, p)
+                .w_full()
+                .truncate()
+                .font_family(ui::PROSE)
+                .text_size(px(13.0))
+                .child(line),
+        )
     };
     match block {
         DeclaredBlock::Heading { text } => ui::text(text.clone(), Role::Heading, p),
@@ -1185,7 +1193,11 @@ pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
         DeclaredBlock::Table { columns, rows, .. } => {
             let mut out = div().flex().flex_col();
             let header: Vec<String> = columns.iter().map(|c| c.title.clone()).collect();
-            out = out.child(ui::text(header.join("   "), Role::Meta, p));
+            out = out.child(div().flex().flex_row().w_full().min_w_0().child(ui::clamp(
+                header.join("   "),
+                Role::Meta,
+                p,
+            )));
             for row in rows {
                 let cells: Vec<String> = columns
                     .iter()

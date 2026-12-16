@@ -414,6 +414,16 @@ fn environment(a: &AgentRow, pane_host: Option<&str>, p: &Palette) -> Div {
         .map(|r| r.host.as_str())
         .or(pane_host)
         .unwrap_or("this machine");
+    // A card line truncates instead of wrapping: the row wrapper keeps
+    // clamp's flex_1 horizontal inside this column.
+    let line = |t: String, r: Role| {
+        div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .child(ui::clamp(t, r, p))
+    };
     div()
         .flex()
         .flex_col()
@@ -421,10 +431,10 @@ fn environment(a: &AgentRow, pane_host: Option<&str>, p: &Palette) -> Div {
         .child(ui::text(a.name.clone(), Role::Heading, p))
         // A repo named like its agent would print the same text twice.
         .when(repo != a.name, |d| {
-            d.child(ui::text(repo.to_string(), Role::Meta, p))
+            d.child(line(repo.to_string(), Role::Meta))
         })
-        .child(ui::text(branch.to_string(), Role::Meta, p))
-        .child(ui::text(host.to_string(), Role::Fact, p))
+        .child(line(branch.to_string(), Role::Meta))
+        .child(line(host.to_string(), Role::Fact))
 }
 
 /// One card: a header row (title, count, id, fold chevron, close) over its
@@ -551,9 +561,13 @@ fn changes_card(
     let body = match read {
         None => div().child(ui::quiet("reading…", p)),
         Some(Err(DiffFailed::NotARepo)) => div().child(ui::quiet("not a git repository", p)),
-        Some(Err(DiffFailed::Git(e))) => {
-            div().child(ui::text(e.clone(), Role::Fact, p).text_color(rgb(p.error)))
-        }
+        Some(Err(DiffFailed::Git(e))) => div().flex().flex_row().w_full().min_w_0().child(
+            ui::role(div(), Role::Fact, p)
+                .w_full()
+                .truncate()
+                .text_color(rgb(p.error))
+                .child(e.clone()),
+        ),
         Some(Ok(d)) if d.files.is_empty() => div().child(ui::quiet("no changes", p)),
         Some(Ok(d)) => {
             let n = d.files.len();
