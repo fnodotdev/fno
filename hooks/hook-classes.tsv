@@ -20,9 +20,6 @@ claude	PostToolUse	hook-front.sh	wait	-
 claude	PostToolUse	code-review-attest.sh	block	closed
 claude	PostToolUse	capture-plan-mode.sh	wait	-
 claude	PostToolUse	session-join-prompt.sh	wait	-
-claude	PostToolUse	merge-capture.sh	wait	-
-claude	PostToolUse	diff-budget-commit.sh	wait	-
-claude	PostToolUse	refusal-streak-record.sh	wait	-
 claude	SubagentStart	target-subagent-guard.sh	wait	-
 claude	SubagentStop	target-subagent-guard.sh	wait	-
 claude	SubagentStop	code-review-attest.sh	block	closed
