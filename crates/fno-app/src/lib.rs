@@ -8,6 +8,7 @@ mod app_state;
 mod boxdraw;
 mod chat;
 mod control;
+mod feedback;
 mod find;
 mod first_run;
 mod goto;
