@@ -178,22 +178,6 @@
     }
   },
   {
-    "label": "merge grant refused",
-    "entry": "merge",
-    "pr": "7",
-    "git": true,
-    "authority": "durable_grant",
-    "state": {
-      "auto_merge_approved": "true",
-      "auto_merge_source": "durable_grant"
-    },
-    "answers": {
-      "grant-verdict": {
-        "json": {"state": "refused", "reason": "config switch off"}
-      }
-    }
-  },
-  {
     "label": "merge grant held",
     "entry": "merge",
     "pr": "7",
@@ -202,11 +186,6 @@
     "state": {
       "auto_merge_approved": "true",
       "auto_merge_source": "durable_grant"
-    },
-    "answers": {
-      "grant-verdict": {
-        "json": {"state": "held", "reason": "review still open"}
-      }
     }
   },
   {

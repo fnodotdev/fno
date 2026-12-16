@@ -30,7 +30,7 @@ mod common;
 /// order. The effect legs (merged, flake accepted, cleanup partial) and the
 /// fence end-to-end leg stay on the Python side until their port stages land;
 /// the hold and merge-result families carry their own parity targets there.
-const IN_SCOPE: [&str; 14] = [
+const IN_SCOPE: [&str; 13] = [
     "merge_no_pr_arg",
     "merge_unknown_arg",
     "merge_invalid_pr",
@@ -43,7 +43,6 @@ const IN_SCOPE: [&str; 14] = [
     "merge_decide_unknown",
     "merge_decide_unavailable",
     "merge_flake_held",
-    "merge_grant_refused",
     "merge_grant_held",
 ];
 

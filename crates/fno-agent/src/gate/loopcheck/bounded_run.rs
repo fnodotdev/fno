@@ -122,7 +122,7 @@ pub(crate) fn bounded_read_forced(
         (BoundedRun::SpawnFailed(kind), _) => Err(GhReadError::unrunnable_spawn(
             read_name,
             kind,
-            &format!("spawn failed ({kind:?})"),
+            &format!("spawn failed for '{}' ({kind:?})", bin.to_string_lossy()),
         )),
         (BoundedRun::WaitFailed, _) => Err(GhReadError::unrunnable(read_name, "wait failed")),
     }
@@ -159,7 +159,7 @@ pub(crate) fn bounded_read_without(
         (BoundedRun::SpawnFailed(kind), _) => Err(GhReadError::unrunnable_spawn(
             read_name,
             kind,
-            &format!("spawn failed ({kind:?})"),
+            &format!("spawn failed for '{}' ({kind:?})", bin.to_string_lossy()),
         )),
         (BoundedRun::WaitFailed, _) => Err(GhReadError::unrunnable(read_name, "wait failed")),
     }
@@ -620,7 +620,7 @@ pub(crate) fn bounded_read_env_unadmitted(
         BoundedRun::SpawnFailed(kind) => Err(GhReadError::unrunnable_spawn(
             read_name,
             kind,
-            &format!("spawn failed ({kind:?})"),
+            &format!("spawn failed for '{}' ({kind:?})", bin.to_string_lossy()),
         )),
         BoundedRun::WaitFailed => Err(GhReadError::unrunnable(read_name, "wait failed")),
     }
@@ -758,7 +758,7 @@ pub(crate) fn git_bounded(git_bin: &str, args: &[&str], cwd: &Path) -> Option<Bo
             let error = GhReadError::unrunnable_spawn(
                 &read_name,
                 kind,
-                &format!("spawn failed ({kind:?})"),
+                &format!("spawn failed for '{}' ({kind:?})", git_bin),
             );
             log_bounded_read_error("git", &error);
             None
