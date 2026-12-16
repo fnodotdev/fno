@@ -87,6 +87,18 @@ pub struct PrefixError(pub String);
 /// the loud prefix resolver needs that split and the best-effort readers
 /// cannot carry it.
 fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
+    // Only a parsed file is cached; a failure reads again to name its reason.
+    if let Some(parsed) = FLAT_CONFIGS.get_or_read(path, |p| parse_flat(p).ok()) {
+        return Ok(parsed);
+    }
+    parse_flat(path)
+}
+
+/// Every id check reads the board config (`node_id_sequential`), many per
+/// door; the parse is reused while the file is unchanged.
+static FLAT_CONFIGS: crate::stamp_cache::StampCache<Value> = crate::stamp_cache::StampCache::new();
+
+fn parse_flat(path: &std::path::Path) -> Result<Value, PrefixError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| PrefixError(format!("{}: {e}", path.display())))?;
     if path.extension().is_some_and(|e| e == "toml") {
