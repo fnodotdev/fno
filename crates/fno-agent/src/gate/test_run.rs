@@ -115,7 +115,7 @@ fn is_test_program(program: &str) -> bool {
 /// `test:priority` grant does too. An eval grader does as well: its refusal
 /// would record a grade for a suite that never ran. A fleet test-hold
 /// all-clear lifts only the incident hold, never this refusal.
-fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
+fn refuses_agent_tests(program: &str, worktree: &Path, cargo_pid: u32) -> bool {
     if program.is_empty()
         || !is_test_program(program)
         || install_build()
@@ -124,20 +124,26 @@ fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
     {
         return false;
     }
-    !holds_test_priority(worktree)
+    !holds_test_priority(worktree, cargo_pid)
 }
 
 /// Whether `worktree` holds the `build:repro` grant a lead gives one
-/// checkout for a repro build, for this cargo. The door asks once per crate,
-/// and a release build under load outlives a 30m grant: the lapsed grant
-/// then refused the build's last crates. So a cargo that started inside the
-/// grant window keeps it to the end. A released grant has no row and refuses.
+/// checkout for a repro build, for this cargo.
 fn holds_repro_grant(worktree: &Path, cargo_pid: u32) -> bool {
-    let rec = match crate::claim_store::read(REPRO_KEY, None) {
+    holds_grant_window(REPRO_KEY, worktree, cargo_pid)
+}
+
+/// Whether `worktree` holds the grant on `key` for this cargo. The doors ask
+/// once per crate or test binary, and a release build or a long suite under
+/// load outlives a 30m grant: the lapsed grant then refused the cargo's last
+/// crates or binaries. So a cargo that started inside the grant window keeps
+/// it to the end. A released grant has no row and refuses.
+fn holds_grant_window(key: &str, worktree: &Path, cargo_pid: u32) -> bool {
+    let rec = match crate::claim_store::read(key, None) {
         Ok(Some(rec)) => rec,
         Ok(None) => return false,
         Err(e) => {
-            eprintln!("cargo admission: the {REPRO_KEY} grant is unreadable ({e})");
+            eprintln!("cargo admission: the {key} grant is unreadable ({e})");
             return false;
         }
     };
@@ -163,11 +169,12 @@ fn repro_window_admits(now: i64, cargo_started: Option<i64>, expires_at: i64) ->
     now < expires_at || cargo_started.is_some_and(|s| s < expires_at)
 }
 
-/// Whether `worktree` holds the live `test:priority` grant a lead gives one
-/// checkout for local tests.
-fn holds_test_priority(worktree: &Path) -> bool {
-    let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    priority_lane(None).is_some_and(|p| p.worktree == worktree)
+/// Whether `worktree` holds the `test:priority` grant a lead gives one
+/// checkout for local tests: live, or lapsed after this cargo started.
+fn holds_test_priority(worktree: &Path, cargo_pid: u32) -> bool {
+    let canonical = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    priority_lane(None).is_some_and(|p| p.worktree == canonical)
+        || holds_grant_window(PRIORITY_KEY, worktree, cargo_pid)
 }
 
 const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; only a lead or the user can grant one checkout local tests for a while, and a worker's own acquire is refused, so ask your lead. The lead runs: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
@@ -391,7 +398,7 @@ fn compile_verdict(cargo_pid: u32, worktree: &Path) -> CompileVerdict {
     // A test compile is part of a test run: a checkout holding the lead's
     // test:priority grant compiles its tests, every other agent refuses
     // before rustc starts.
-    if matches!(sub, "test" | "t") && holds_test_priority(worktree) {
+    if matches!(sub, "test" | "t") && holds_test_priority(worktree, cargo_pid) {
         return CompileVerdict::Admit;
     }
     // A lead's repro grant admits the build alone, journalled like a
@@ -2215,7 +2222,7 @@ fn run_run_admit(args: &[String]) -> i32 {
         eprintln!("{AGENT_FREEZE_LINE}");
         return SLOT_BUSY;
     }
-    if refuses_agent_tests(&program, &worktree) {
+    if refuses_agent_tests(&program, &worktree, cargo_pid) {
         eprintln!("{TESTS_REFUSED_LINE}");
         return SLOT_BUSY;
     }
