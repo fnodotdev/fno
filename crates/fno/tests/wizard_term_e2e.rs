@@ -13,6 +13,7 @@ const UP: &[u8] = b"\x1b[A";
 const DOWN: &[u8] = b"\x1b[B";
 const ENTER: &[u8] = b"\r";
 const ESC: &[u8] = b"\x1b";
+const SPACE: &[u8] = b" ";
 
 /// Installs fake harness shims so the walkthrough runs hermetically:
 /// each shim answers `--version` like a real install, so detection
@@ -99,13 +100,31 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
         s.contains("claude check failed (not_installed:") && !s.contains("(unknown)")
     });
 
-    // "Pick another" re-asks the checklist with claude unticked and the
-    // other found harnesses ticked.
+    // "Pick another" re-asks the checklist. It lists every harness in
+    // HARNESS_LIST order and every found one ticks except the rejected
+    // claude (CI's dump: 8 rows, gemini and the pi family found-not-on-
+    // PATH and ticked). Keep only codex and opencode: walk down
+    // unticking the five others with space, then confirm.
     h.type_bytes(DOWN);
     h.type_bytes(ENTER);
     h.wait_screen(15, |s| s.contains("Which harnesses should footnote use?"));
     h.wait_screen(10, |s| {
         s.contains("[ ] Claude Code") && s.contains("[x] Codex CLI") && s.contains("[x] OpenCode")
+    });
+    h.type_bytes(DOWN); // Gemini CLI
+    h.type_bytes(SPACE); // untick
+    h.type_bytes(DOWN); // Codex CLI, stays ticked
+    h.type_bytes(DOWN); // OpenCode, stays ticked
+    h.type_bytes(DOWN); // pi
+    h.type_bytes(SPACE); // untick
+    h.type_bytes(DOWN); // oh-my-pi
+    h.type_bytes(SPACE); // untick
+    h.type_bytes(DOWN); // Antigravity CLI
+    h.type_bytes(SPACE); // untick
+    h.type_bytes(DOWN); // footnote
+    h.type_bytes(SPACE); // untick
+    h.wait_screen(10, |s| {
+        s.contains("[ ] Gemini CLI") && s.contains("[x] Codex CLI") && s.contains("[x] OpenCode")
     });
     h.type_bytes(ENTER);
 
