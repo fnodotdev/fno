@@ -44,8 +44,10 @@ fn dir(home: &AgentsHome) -> PathBuf {
     home.root().join("headless-exit")
 }
 
-fn path(home: &AgentsHome, name: &str) -> PathBuf {
-    dir(home).join(format!("{name}.json"))
+/// Keyed by child too, so a respawn under one name never overwrites a
+/// record whose notice is still owed.
+fn path(home: &AgentsHome, name: &str, child_pid: u32) -> PathBuf {
+    dir(home).join(format!("{name}-{child_pid}.json"))
 }
 
 /// The pid runs under the start token we recorded. A pid whose start reads
@@ -78,22 +80,14 @@ pub(crate) fn arm(home: &AgentsHome, name: &str, spawner: &str, child_pid: u32) 
         lane_start: crate::process_probe::process_start_time(lane_pid),
         created_ms: crate::claims::now_ms(),
     };
-    if let Err(error) = crate::state::write_json_atomic(&path(home, name), &record) {
+    if let Err(error) = crate::state::write_json_atomic(&path(home, name, child_pid), &record) {
         eprintln!("fno: headless exit watch not armed for {name}: {error}");
     }
 }
 
-/// The lane saw its child end: its own notice covers the run. Only this
-/// child's record goes, so a later spawn under the same name keeps its own.
+/// The lane saw its child end: its own notice covers the run.
 pub(crate) fn disarm(home: &AgentsHome, name: &str, child_pid: u32) {
-    let file = path(home, name);
-    let mine = std::fs::read(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-        .is_some_and(|r| r.child_pid == child_pid);
-    if mine {
-        let _ = std::fs::remove_file(&file);
-    }
+    let _ = std::fs::remove_file(path(home, name, child_pid));
 }
 
 pub(crate) fn verdict(

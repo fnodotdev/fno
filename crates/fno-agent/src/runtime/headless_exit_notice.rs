@@ -17,7 +17,7 @@ pub enum HeadlessExit {
     Signal(i32),
     /// The lane's own `--timeout` bound killed the child.
     TimedOut,
-    /// The lane died before the child did, so nobody saw how it ended.
+    /// No live lane saw the child end: it died first, or its wait failed.
     Unobserved,
 }
 
@@ -38,7 +38,7 @@ impl HeadlessExit {
             Self::Signal(15) => "killed by signal 15 (SIGTERM)".to_string(),
             Self::Signal(signal) => format!("killed by signal {signal}"),
             Self::TimedOut => "killed at the spawn --timeout bound".to_string(),
-            Self::Unobserved => "its spawner died first, so nobody saw the exit".to_string(),
+            Self::Unobserved => "no live spawner saw the exit".to_string(),
         }
     }
 }
@@ -72,14 +72,20 @@ pub fn notice(
         return None;
     }
     let bound = node.map(|n| format!(" on {n}")).unwrap_or_default();
+    // Unwatched, a RESULT can have been written to a pipe nobody read.
+    let ended = if exit == HeadlessExit::Unobserved {
+        "ended unwatched"
+    } else {
+        "ended with no RESULT"
+    };
     let mut text = format!(
-        "headless worker {name}{bound} ended with no RESULT: {}.",
+        "headless worker {name}{bound} {ended}: {}.",
         exit.describe()
     );
     if exit == HeadlessExit::TimedOut {
         text.push_str(" Its output was abandoned at the kill.");
     } else if exit == HeadlessExit::Unobserved {
-        text.push_str(" Its output went with the spawner.");
+        text.push_str(" Any RESULT it printed was lost with the spawner.");
     } else {
         match stderr_tail(stderr) {
             Some(tail) => {

@@ -29,11 +29,12 @@ fn a_run_whose_lane_and_child_are_both_gone_owes_one_notice() {
     let Verdict::Owe(text) = verdict(&rec, now, &gone) else {
         panic!("both pids gone owes a notice");
     };
+    // Unwatched, never "no RESULT": one can have been printed and lost.
     assert!(
-        text.contains("t-cold on x-1 ended with no RESULT"),
+        text.contains("t-cold on x-1 ended unwatched: no live spawner saw the exit."),
         "{text}"
     );
-    assert!(text.contains("spawner died first"), "{text}");
+    assert!(!text.contains("no RESULT"), "{text}");
     assert!(text.contains("fno agent claim status node:x-1"), "{text}");
     assert!(!text.contains("stderr"), "no stderr was ever read: {text}");
 
@@ -45,16 +46,21 @@ fn a_run_whose_lane_and_child_are_both_gone_owes_one_notice() {
 }
 
 #[test]
-fn disarm_removes_only_the_record_of_the_child_the_lane_saw_end() {
+fn a_respawn_under_one_name_keeps_the_earlier_record_until_its_own_disarm() {
     let temp = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(temp.path().join("agents"));
-    let rec = record();
-    crate::state::write_json_atomic(&path(&home, &rec.name), &rec).unwrap();
+    let first = record();
+    let second = Record {
+        child_pid: 999,
+        ..record()
+    };
+    for rec in [&first, &second] {
+        let file = path(&home, &rec.name, rec.child_pid);
+        crate::state::write_json_atomic(&file, rec).unwrap();
+    }
 
-    // A later spawn under the same name has another child: its record stays.
-    disarm(&home, &rec.name, 999);
-    assert!(path(&home, &rec.name).exists());
-
-    disarm(&home, &rec.name, rec.child_pid);
-    assert!(!path(&home, &rec.name).exists());
+    // The second lane saw its child end: the first run's notice is still owed.
+    disarm(&home, &second.name, second.child_pid);
+    assert!(!path(&home, &second.name, second.child_pid).exists());
+    assert!(path(&home, &first.name, first.child_pid).exists());
 }
