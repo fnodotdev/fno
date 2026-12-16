@@ -551,11 +551,12 @@ fn degraded_question(
     }
 }
 
-/// The pick the overlay sends through the door: an option number (1-based),
-/// free-text words, a pin's done, or a hand-off to the team over the node.
+/// The pick the overlay sends through the door: an option number (1-based)
+/// with optional notes, free-text words, a pin's done, or a hand-off to the
+/// team over the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnswerPick {
-    Option(u32),
+    Option(u32, Option<String>),
     Words(String),
     Done,
     Delegate,
@@ -595,9 +596,13 @@ pub(crate) async fn answer_as(
 ) -> Result<String, DoorFailure> {
     let mut args: Vec<String> = vec!["needs".into(), "--answer".into(), item_id.to_string()];
     match pick {
-        AnswerPick::Option(n) => {
+        AnswerPick::Option(n, notes) => {
             args.push("--option".into());
             args.push(n.to_string());
+            if let Some(notes) = notes {
+                args.push("--words".into());
+                args.push(notes);
+            }
         }
         AnswerPick::Words(text) => {
             args.push("--words".into());

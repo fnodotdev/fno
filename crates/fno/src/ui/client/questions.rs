@@ -1389,7 +1389,7 @@ fn submit(d: &mut Detail) -> Submit {
             format!("none of these - {notes}")
         })
     } else if notes.is_empty() {
-        crate::needs_overlay::AnswerPick::Option(n)
+        crate::needs_overlay::AnswerPick::Option(n, None)
     } else {
         let text = item
             .options
@@ -2031,7 +2031,10 @@ mod tests {
         detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
         assert_eq!(
             v.question_action,
-            Some(("q-1".into(), crate::needs_overlay::AnswerPick::Option(2)))
+            Some((
+                "q-1".into(),
+                crate::needs_overlay::AnswerPick::Option(2, None)
+            ))
         );
         // None of these composes the words answer.
         v.question_action = None;
