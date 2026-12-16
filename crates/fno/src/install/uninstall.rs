@@ -1189,7 +1189,7 @@ mod tests {
         assert!(out.ends_with("    \"alpha\": true\n}\n"), "{out}");
         let doc: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(doc["env"], json!({"KEEP": "1"}));
-        assert!(doc.get("hooks").is_none());
+        assert_eq!(doc["hooks"], json!({}));
         assert_eq!(strip_json_text(&out).unwrap(), None);
         assert!(strip_json_text("{\"a\": 1,}").is_err());
     }
