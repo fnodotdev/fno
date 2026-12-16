@@ -620,7 +620,15 @@ pub fn dispatch_thread(
         Ok(f) => f,
         Err(e) => return outcome(12, String::new(), format!("{}: {e}\n", log.display())),
     };
-    let mut cmd = Command::new(crate::daemon::resolve_worker_bin());
+    let worker_launch = crate::lane::runtime_lane(crate::lane::Lane::Worker).ok_or_else(|| {
+        outcome(
+            13,
+            String::new(),
+            "no fno image or legacy worker binary found; install the runtime first\n".into(),
+        )
+    })?;
+    let mut cmd = Command::new(&worker_launch.image);
+    cmd.args(worker_launch.lane_argv);
     cmd.arg("--footnote-host")
         .args([&spec_path, &socket])
         .arg(name)

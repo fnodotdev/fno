@@ -5,11 +5,13 @@
 
 use super::*;
 
-/// Resolve the `fno-agent-worker` binary the keeper lane execs. Shared
-/// shape with `fno_agent_bin` via `paired_bin`: env override, installed
-/// sibling, dev-tree target dir, PATH.
-pub(super) fn keeper_worker_bin() -> std::path::PathBuf {
-    crate::digest_overlay::paired_bin("FNO_AGENT_WORKER_BIN", "fno-agent-worker")
+/// Resolve the worker lane the keeper lane execs: the fno image with the
+/// nested argv (a legacy `fno-agent-worker` keeps the bare spelling). None
+/// when nothing resolves. Shared shape with `fno_agent_bin` through the one
+/// lane resolver: env override, fno beside the running binary, PATH, then
+/// the legacy-binary grace.
+pub(super) fn keeper_worker_launch() -> Option<fno_agent::lane::LaneLaunch> {
+    fno_agent::lane::runtime_lane(fno_agent::lane::Lane::Worker)
 }
 
 /// A pane this server re-adopted from a surviving keeper at startup, before

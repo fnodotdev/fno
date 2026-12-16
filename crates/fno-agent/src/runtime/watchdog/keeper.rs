@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 
 /// A keeper younger than this is left alone: a fresh keeper is a keeper.
 pub const REAP_MIN_AGE_S: f64 = 600.0;
-/// argv[0] basename, matched exactly, so a renamed lookalike never matches.
+/// The legacy keeper binary's basename. The keeper lane matches processes
+/// through `lane::is_lane_process` (nested `fno` argv or this basename);
+/// the const stays for one release as the legacy shape's name and the test
+/// fixture's exe field.
 pub const KEEPER_BIN_NAME: &str = "fno-agent-worker";
 const LANE_FLAGS: [(&str, &str); 3] = [
     ("--pane", "pane"),
@@ -479,8 +482,7 @@ fn parse_argv(argv: &[String]) -> (Option<String>, Option<PathBuf>, Option<PathB
 }
 
 fn keeper_lane_of(row: &Row) -> Option<&'static str> {
-    let first = row.argv.first()?;
-    if first.rsplit('/').next() != Some(KEEPER_BIN_NAME) {
+    if !crate::lane::is_lane_process(crate::lane::Lane::Worker, &row.argv) {
         return None;
     }
     LANE_FLAGS

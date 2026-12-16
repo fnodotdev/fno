@@ -990,6 +990,10 @@ async fn deliver_via_hosted_codex_thread(
     delivery: ReviewDelivery,
 ) -> Option<Result<(String, String), ReviewStartError>> {
     let home = crate::paths::AgentsHome::from_env();
+    let daemon_lane = match crate::client::daemon_lane() {
+        Some(lane) => lane,
+        None => return None,
+    };
     let registry = match crate::state::load_registry(&home.registry_json()) {
         Ok(registry) => registry,
         Err(_) => return None,
@@ -1012,7 +1016,7 @@ async fn deliver_via_hosted_codex_thread(
             },
         }),
     );
-    let response = crate::client::call(&home, &crate::client::resolve_daemon_bin(), &request).await;
+    let response = crate::client::call(&home, &daemon_lane, &request).await;
     Some(match response {
         Ok(response) => match response.payload {
             ResponsePayload::Ok(result) => {

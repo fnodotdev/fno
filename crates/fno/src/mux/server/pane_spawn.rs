@@ -84,8 +84,16 @@ pub(crate) fn walk_shell_candidates(
                 return Err(e.to_string());
             }
         };
+        let Some(keeper_launch) = keeper_worker_launch() else {
+            let _ = std::fs::remove_dir_all(&rc_dir);
+            return Err(
+                "no fno image or legacy fno-agent-worker binary found; the pane lane \
+                 needs the fno-agent runtime"
+                    .into(),
+            );
+        };
         match PtyShell::spawn_cmd_keeper_with_permit(
-            &keeper_worker_bin(),
+            &keeper_launch,
             &argv,
             rows,
             cols,
@@ -281,8 +289,37 @@ impl SpawnJob {
             })
             .map_err(|e| e.to_string());
         }
+        let Some(keeper_launch) = keeper_worker_launch() else {
+            // No lane, no keeper: the same inline fallback a failed keeper
+            // launch takes, with the reason carried in the entry's fallback.
+            let fallback_permit =
+                crate::process_admission::admit_fleet().map_err(|e| e.to_string())?;
+            let shell = PtyShell::spawn_cmd_with_permit(
+                &argv,
+                rows,
+                cols,
+                dir,
+                &session,
+                id,
+                out_tx,
+                exit_tx,
+                fallback_permit,
+                &env,
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(SpawnedPane {
+                shell,
+                ring: Vec::new(),
+                fell_back: Some(
+                    "no fno image or legacy fno-agent-worker binary found; \
+                     the pane lane needs the fno-agent runtime"
+                        .into(),
+                ),
+                rc_dir: None,
+            });
+        };
         match PtyShell::spawn_cmd_keeper_with_permit(
-            &keeper_worker_bin(),
+            &keeper_launch,
             &argv,
             rows,
             cols,

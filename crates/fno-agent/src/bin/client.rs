@@ -4,9 +4,8 @@
 //! call it directly.
 
 use fno_agent::cli_args::SpawnAxes;
-use fno_agent::client::resolve_daemon_bin;
 use fno_agent::client::{
-    call, call_if_running, check_daemon_drift, drift_from_status, ClientError,
+    call, call_if_running, check_daemon_drift, daemon_lane, drift_from_status, ClientError,
 };
 use fno_agent::drift::{drift_warning, DriftState};
 use fno_agent::harness::{AsHarness, Harness};
@@ -597,7 +596,6 @@ async fn run_daemon_command(
         // No client-side handler matched: fall through to the daemon RPC below.
     }
 
-    let daemon_bin = resolve_daemon_bin();
     if let Err(code) = stamp_request_cwd(&method, &mut params) {
         return code;
     }
@@ -617,11 +615,18 @@ async fn run_daemon_command(
         Err(code) => return code,
     };
 
+    let daemon_lane = match daemon_lane() {
+        Some(lane) => lane,
+        None => {
+            eprintln!("fno-agent: no fno image or legacy daemon binary found");
+            return 1;
+        }
+    };
     let call_result = if command == "rm" {
         let Ok(result) = fno_agent::restart_run::rm_after_drift_repair(
             &check_daemon_drift(&home).await,
             fno_agent::restart_run::restart_daemon_for_rm(),
-            call(&home, &daemon_bin, &req),
+            call(&home, &daemon_lane, &req),
         )
         .await
         else {
@@ -629,7 +634,7 @@ async fn run_daemon_command(
         };
         result
     } else {
-        call(&home, &daemon_bin, &req).await
+        call(&home, &daemon_lane, &req).await
     };
     drop(daemon_spawn_gate);
     if matches!(&call_result, Ok(resp) if matches!(resp.payload, ResponsePayload::Ok(_))) {
