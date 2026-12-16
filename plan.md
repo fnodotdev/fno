@@ -1,51 +1,54 @@
+<!-- style-exception: plan record. Premises carry measured file:line verdicts and Tasks carry the execution checklist; the 80-word mail cap and the sentence caps do not fit a plan document. -->
 ---
 status: ready
-node: x-eaa8
+node: x-b77e
 size: S
-title: serve the internal gh adapter in-process for the stop-gate gh reads
+title: one shared state-reap families roster feeds predicate, totals, event payload and both renderers
 ---
 
-# x-eaa8: cut the adapter child launch out of the stop-gate gh reads
+# x-b77e: extract the hand-synced state-reap family enumerations into one accessor
 
-The node: fno-agent internal GitHub reads time out at 30s (`pr_info_rest` in review-coverage). Review-coverage's gh reads route through the internal adapter, and the adapter is a spawned child of the same binary. One read pays two process launches on a host whose launch toll is seconds. The read bound is 30s. The fix runs the adapter's own routing in-process so a read pays exactly one launch, the real gh exec.
+The node: the 8-family enumeration of `StateFilesReapSummary` is copied at five sites; a ninth family added to the struct compiles everywhere while silently missing any site not updated, which is exactly how x-cd1e's predicate read 7 of 8 families for weeks. One shared accessor becomes the single roster, and an exhaustive struct destructuring inside it turns "added a field, forgot the roster" into a compile error at one site instead of silent drift at five. The event test asserts all 8 families instead of 4.
 
 ## Premises
 
-- P1: Standalone review-coverage gh reads are bounded at a flat 30s with no caller-settable override. CONFIRMED. `STOPGATE_READ_TIMEOUT` is 30s, and `stopgate_read_timeout()` returns it absent a fire deadline (crates/fno-agent/src/gate/loopcheck/read_bounds.rs:12, :98-116). The review-coverage arg loop accepts no timeout flag (crates/fno-agent/src/gate/loopcheck/review_coverage_command.rs:158-193). It passes `stopgate_pr_meta_timeout()` and `stopgate_read_timeout()` to its two reads.
-- P2: review-coverage's default gh bin is the bare internal adapter name. CONFIRMED. Default is `FNO_LOOPCHECK_GH_BIN` else `"fno-gh-coverage"` (review_coverage_command.rs:152-153). `internal_gh_adapter` matches the bare names `fno-gh-loopcheck`/`fno-gh-coverage` (gh_read.rs:579-584). It names the read `pr_info_rest` (gh_read.rs:331-341). Its reads route through the adapter.
-- P3: The production path execs the PATH-resolved orphan binaries (`~/.cargo/bin/fno-gh-coverage`). REFUTED. Every bounded spawn routes through `quota::helper_command` (crates/fno-agent/src/spawn/bounded_spawn.rs:96). A bare helper name maps to `client_exe()` plus the `gh-adapter` subcommand (quota.rs:130-141). A path form is spawned as given (quota.rs:162-171). The Oct-23 orphans are dead weight. The 2026-12-15 orphan shell timings measured the same two-launch shape, not the production chain.
-- P4: One `pr_info_rest` read costs two child-process launches: the `gh-adapter coverage` helper child, then real gh inside it. CONFIRMED. A metadata-set `pr view` routes to `metadata()`, then `fetch_info()`, then `pr_info::run_op`, then `fetch_rest` (adapter.rs:218, :201-214, :483-502). `fetch_rest` execs gh via `RealGhProbe` (pr_info.rs:185-192, :155). Auth injects per-Command there (pr_status_facts.rs:142-160). Timings on this host 2026-12-15: 16.92s, 21.02s, 24.78s wall for that argv (fnodotdev/fno, pr view 1284, metadata fields). user+sys was about 0.1s, pure launch toll.
-- P5: A read served without the adapter child lands at one gh launch. CONFIRMED. Measured on the identical shape 2026-12-15: real gh on the same argv = 5.593s. `gh --version`, launch only and no network, = 7.0-7.4s. One launch answers well under the 30s bound. The adapter's inner gh execs go through `gh_run::run` and `RealGhProbe::bounded_gh` (gh_run.rs:49-91, pr_status_facts.rs:142-160). Both place auth per-Command via `github_app::inject` with their own retry chains. Auth posture, budget admission, read naming and the earned GraphQL fallback are all unchanged.
-- P6: The 30s ceiling exists for the stop hook's 60s kill. Raising it is not the fix. CONFIRMED. The bound's own doc names the 60s harness kill and the 50s fire budget (read_bounds.rs:12-22). done-means demands the read answer well under 30s. A bigger bound moves the cliff and leaves fires paying the same launch toll against 50s.
+- P1: The 8-family enumeration is copied at five sites, each listing all 8 families in struct field order. CONFIRMED. Sites: `state_reap_totals` (crates/fno-agent/src/runtime/gc_sweep.rs:4025-4034), the `state_reap_has_failures` predicate (crates/fno-agent/src/runtime/gc_sweep.rs:4283-4292), `state_reap_event_payload` (crates/fno-agent/src/runtime/gc.rs:886-895), the render JSON literal (crates/fno-agent/src/runtime/reap_render.rs:21-30) and the render table loop (crates/fno-agent/src/runtime/reap_render.rs:60-69). All five list expired_claims, plan_locks, agent_locks, announce_cursor_locks, rules_seen_locks, eval_projects, pr_status_cache, claim_tmp, matching struct field order (gc_sweep.rs:343-356). Denominator: `rg -l announce_cursor_locks --type rust` over the repo matched exactly 4 files (gc_sweep.rs, gc.rs, reap_render.rs, gc_sweep_tests.rs); the gc_sweep_tests.rs hits are field accesses inside one functional test, not enumerations. The search matched its own target, hitting all five sites.
+- P2: The gc.rs event test spot-checks only 4 of the 8 families. CONFIRMED. The family list at crates/fno-agent/src/runtime/gc.rs:1939-1944 is expired_claims, plan_locks, agent_locks, pr_status_cache; announce_cursor_locks, rules_seen_locks, eval_projects and claim_tmp are absent.
+- P3: A ninth family field can be added to `StateFilesReapSummary` without touching any of the five sites, and every site still compiles. CONFIRMED. Each site is an array literal or object literal over named fields; no exhaustiveness check exists. The struct's own `Default` impl (gc_sweep.rs:358-366) is also hand-written but compile-checked (unknown field names are hard errors), so it cannot silently miss.
+- P4: Building the event/render families JSON by inserting into a `serde_json::Map` in roster order reproduces today's byte output. CONFIRMED. `serde_json` is built with `preserve_order` (crates/fno-agent/Cargo.toml:50), so Map keys keep insertion order, and the current `json!` literals insert in the same struct order the accessor emits.
+- P5: Every site consumes only the family name and the `StateReapFamilySummary`, so one `(name, &family)` accessor can feed all five. CONFIRMED. Totals and the predicate read family fields only (gc_sweep.rs:4036-4044, 4294-4299); the event payload maps name to `state_reap_family_tuple(family)` (gc.rs:887-894); the render JSON serializes the family struct under the name (reap_render.rs:22-29); the table render calls `family_line(name, family)` (reap_render.rs:60-71).
+
+## Unknowns
+
+none: all five sites, the struct, the event test and the serde_json key-order behavior were read this session; the node's cited line numbers were re-verified after the `premise: changed` warning on gc_sweep.rs and all six still point at the described code.
 
 ## Routes
 
-Chosen: an in-process arm in the bounded transport for bare internal-adapter names. On a bare helper name, `bounded_read_env` (crates/fno-agent/src/gate/loopcheck/bounded_run.rs:555) keeps its budget admission and diverts to `quota::helper_subcommand(bin)`. The thread runs `adapter::execute` (or the proxy door for `fno-gh-proxy`) with the same argv under `recv_timeout(timeout)`. It maps `RunResult` back to `BoundedOutput`, so every consumer's status/parse/error vocabulary is byte-identical. This fixes every loopcheck gh read at one seam, not just review-coverage. pr_read, awaiting_merge, coverage_status, bot_nudge and self_review_floor all call `bounded_read` with the same bin.
+Chosen: one accessor `state_reap_families(&StateFilesReapSummary) -> [(&'static str, &StateReapFamilySummary); 8]` in gc_sweep.rs next to the struct, built from an exhaustive destructuring of the struct (no `..`, the four non-family fields bound to `_`). A ninth family field then fails to compile at the accessor, forcing the author through the one roster. The five sites and the event test all read from it. Fixed-size array, no allocation.
 
-Rejected: raising the standalone bound (fails P6). Defaulting `gh_bin` to real gh loses the REST routing, purpose labeling and quota-broker fallback the adapter exists for, and it breaks the `pr_info_rest` ledger classification. Translating to `gh api` in the parent by hand is a second implementation of routing the adapter already owns, against the one-leg rule. Diverting `bounded_read_forced`/`bounded_read_without` loses their user-bucket stamping contracts (bounded_run.rs:131-136). Those contracts are posture-specific, and the probe path keeps its spawn.
-
-Trades accepted: the timeout arm cannot kill a thread, so a timed-out read finishes in the background under its own per-leg bounds. Each inner gh exec is a bounded, killed spawn. The timeout error row carries an empty stderr tail where the child path carried the pre-kill tail. The in-process arm carries no environment override. A `bounded_read_env` caller that needs extra env keeps the spawn path, and no caller passes one today. All are noted in code comments.
+Rejected: a `FAMILIES: [&str; 8]` name const beside per-site value lists, two lists that drift again, and the const has no exhaustiveness guard. A trait-object slice of family refs: indirection and a Vec allocation for nothing. Keeping the literals and only extending the test: leaves four of five sites hand-synced; the trap is the copy, not the missing assertion.
 
 ## Tasks
 
-### Task 1: the in-process arm
+### Task 1: the accessor and the two gc_sweep sites
 
-- Expose `helper_subcommand` as `pub(crate)` (quota.rs:134).
-- New fn in bounded_run.rs: a bare-helper-name check by exact string, mirroring `helper_subcommand`. A path form still spawns as given, so a staged fake wins.
-- The worker thread runs the `gh_transport_door` arms in-process: `adapter::execute(purpose, args, Some(cwd), None)` and `proxy::run_proxy_main` for the `fno-gh-proxy` mapping.
-- `recv_timeout(timeout)` bounds it. `RunResult` maps to `BoundedOutput` via `ExitStatusExt::from_raw(rc << 8)` (precedent gh_budget.rs:1069).
-- Call it from `bounded_read_env` right after the existing admission (bounded_run.rs:568). `bounded_read_forced`/`bounded_read_without` untouched.
+- Add `state_reap_families` in gc_sweep.rs: exhaustive `let StateFilesReapSummary { ..all 8 families.., totals: _, applied: _, dry_run: _, skip_reason: _ } = summary;` returning the 8 `(name, family)` pairs in struct order. Doc comment names it the one roster.
+- Rewire `state_reap_totals` to iterate the accessor (gc_sweep.rs:4024-4046).
+- Rewire `state_reap_has_failures` to flat_map the accessor (gc_sweep.rs:4281-4300).
 
-### Task 2: tests
+### Task 2: the event payload and the renderers
 
-- Route proof: gh_bin `"fno-gh-coverage"` bare against a fake gh staged on PATH. The inner REST probe spawns the bare `gh` over PATH, and `FNO_REAL_GH` never reaches that spawn. It serves `api repos/<slug>/pulls/<n>`. The read answers with the REST payload mapped onto the gh metadata keys. The fake's PPID row proves the exec's parent is the test process, not a spawned `fno-agent` child.
-- Timeout arm: a fake gh sleeping past the bound yields `GhReadError` timed_out with an empty tail.
-- Staged-fake-wins: covered by existing path-form fallback tests staging a path-form `fno-gh-loopcheck` the exact-string match leaves on the spawn path.
-- Existing tests that pin child-spawn behavior for adapter-named bins get a sweep before editing. Prove test counts with `rg -c '#\[test\]'` before and after.
+- gc.rs `state_reap_event_payload` (gc.rs:883-905): build a `serde_json::Map` from the accessor, insert in roster order, embed under `"families"`. Output bytes unchanged (P4).
+- reap_render.rs `render_state_files_reap`: the JSON arm builds the same map; the table arm iterates the accessor calling `family_line` (reap_render.rs:16-90).
 
-### Task 3: validate, docs, review, ship
+### Task 3: the event test asserts all 8
 
-- `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, `fno doctor lint style` on changed markdown. No local build or test (D3323). CI builds and tests.
-- `fno do docs surface --diff-base origin/main`. When the list is non-empty, run the docs step.
-- `/fno:review --comment` on local HEAD in this session. Fix any findings.
-- `/fno:ship pr create` opens the PR ready, not draft. The body carries the measured before/after figures and names the slow hop: the adapter child launch. When the PR is green and reviewed, promise. Watch CI with `fno do pr wait --until settled --expect-head HEAD --timeout 15m`.
+- gc.rs test at gc.rs:1939: assert the payload's `families` key set equals the roster exactly (ordered comparison; preserve_order makes insertion order the roster order), then assert the 5-tuple shape for all 8 names, replacing the 4-name literal.
+- Prove test counts with `rg -c '#\[test\]'` before and after per edited file (gc.rs was 17, gc_sweep_tests.rs 8; the suite is shrink-only at a net cap of 22, so assertions extend existing tests, no new test fns).
+
+### Task 4: validate, docs, review, ship
+
+- `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, `fno doctor lint style` on changed markdown. No local build or test (D3323); CI builds and tests.
+- `fno do docs surface --diff-base origin/main`; run the docs step when the list is non-empty.
+- `/fno:review --comment` on local HEAD in this session; fix findings. Then `/fno:ship pr create` (ready, not draft).
+- At green, mail Rose the PR number for the opus frontier review (D3906); run `fno agent loop review-coverage --pr <n> --gh-bin /usr/local/bin/gh`.
