@@ -14,9 +14,9 @@ const DOWN: &[u8] = b"\x1b[B";
 const ENTER: &[u8] = b"\r";
 const ESC: &[u8] = b"\x1b";
 
-/// Installs fake harness shims so the walkthrough runs hermetically.
-/// The spawn probe shells out to fno-agent, which no scratch PATH
-/// carries, so every harness check fails and names that reason.
+/// Installs fake harness shims so the walkthrough runs hermetically:
+/// each shim answers `--version` like a real install, so detection
+/// finds all three harnesses and the wizard reaches its probe screens.
 fn fakebin(root: &std::path::Path) -> std::path::PathBuf {
     let dir = root.join("fakebin");
     std::fs::create_dir_all(&dir).unwrap();
@@ -51,7 +51,17 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     let scratch = Scratch::new("wizard-term-e2e");
     let fakebin = fakebin(scratch.0.as_path());
     let path = format!("{}:/usr/bin:/bin", fakebin.display());
-    let envs = [("PATH", path.as_str())];
+    // The probe execs `agents spawn` through $FNO_AGENT_BIN, and
+    // paired_bin honors a set value with no existence check. Pinning a
+    // missing path makes every check refuse the same way on every
+    // machine, including a CI runner whose target dir carries a freshly
+    // built fno-agent. The harness applies these envs after its FNO_*
+    // strip, so the pin survives isolation.
+    let agent_bin = scratch.0.join("missing-fno-agent");
+    let envs = [
+        ("PATH", path.as_str()),
+        ("FNO_AGENT_BIN", agent_bin.to_str().unwrap()),
+    ];
     // The wizard screens live at `do wizard` (main.rs dispatches it to
     // wizard_term::run). `config setup run` is the step-table runner, whose
     // Act consents ask before any wizard screen shows.
@@ -68,22 +78,25 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     h.type_bytes(ENTER);
 
     // The preset screen wraps its first option past 80 columns, so this
-    // is also the wrap case for the redraw. Pick aggressive (option 0).
+    // is also the wrap case for the redraw. The wrap splits option 0's
+    // label mid-phrase ("Setup picks safe / answers"), so the option is
+    // asserted on its first physical row only. Pick aggressive (option 0).
     h.wait_screen(15, |s| s.contains("Should agents merge"));
     h.type_bytes(UP);
     h.type_bytes(DOWN);
     h.type_bytes(UP);
     h.wait_screen(10, |s| {
-        s.matches("Should agents merge").count() == 1
-            && s.matches("Setup picks safe answers").count() == 1
+        s.matches("Should agents merge").count() == 1 && s.contains("Yes. Agents merge")
     });
     h.type_bytes(ENTER);
 
-    // The harness gate: the fake claude probe fails and the reason is
-    // named, not "(unknown)".
+    // The harness gate: the probe's front door execs the pinned, missing
+    // $FNO_AGENT_BIN and refuses, so the menu renders the classified
+    // reason, never a bare "(unknown)". The class token sits inside the
+    // first 80 columns of the menu line, so the wrap cannot split it.
     h.wait_screen(120, |s| s.contains("check failed"));
     h.wait_screen(10, |s| {
-        s.contains("could not run fno-agent") && !s.contains("(unknown)")
+        s.contains("claude check failed (not_installed:") && !s.contains("(unknown)")
     });
 
     // "Pick another" re-asks the checklist with claude unticked and the
@@ -96,20 +109,22 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     });
     h.type_bytes(ENTER);
 
-    // Every confirmed pick's check fails in this scratch: the spawn
-    // probe needs fno-agent on PATH, which no scratch carries. Skip
-    // each failure until the consents appear.
-    for _ in 0..16 {
-        let s = h.wait_screen(20, |s| {
-            s.contains("Auto Mode rules") || s.contains("check failed (")
-        });
-        if s.contains("Auto Mode rules") {
-            break;
-        }
-        h.type_bytes(DOWN);
-        h.type_bytes(DOWN);
-        h.type_bytes(ENTER);
-    }
+    // Every confirmed pick's check fails the same pinned way: the front
+    // door execs the missing $FNO_AGENT_BIN and refuses before any
+    // server starts. The pane keeps every earlier screen, so a generic
+    // wait on "check failed (" would answer from the stale claude menu;
+    // each wait names THIS harness's menu instead. "Skip this one" sits
+    // at menu index 2.
+    h.wait_screen(20, |s| s.contains("codex check failed ("));
+    h.type_bytes(DOWN);
+    h.type_bytes(DOWN);
+    h.type_bytes(ENTER);
+    h.wait_screen(20, |s| s.contains("opencode check failed ("));
+    h.type_bytes(DOWN);
+    h.type_bytes(DOWN);
+    h.type_bytes(ENTER);
+    // With no harness passing, the flow advances to the always-ask doors.
+    h.wait_screen(20, |s| s.contains("Auto Mode rules"));
     h.type_bytes(b"n");
     h.wait_screen(15, |s| s.contains("Send fno a daily usage report"));
     // The explicit door: Enter is not an answer.
