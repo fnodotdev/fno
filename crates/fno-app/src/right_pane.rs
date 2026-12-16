@@ -1194,6 +1194,22 @@ index 3333333..4444444 100644
         assert!(files[0].binary);
         assert!(files[0].hunks.is_empty());
         assert_eq!(files[1].path, "src/main.rs");
-        assert_eq!(files[1].hunks[0].lines.len(), 2);
+        assert_eq!(
+            files[1].hunks[0].lines,
+            vec![
+                DiffLine::Ctx {
+                    no: 1,
+                    text: "fn main() {".into()
+                },
+                DiffLine::Del {
+                    no: 2,
+                    text: "    one();".into()
+                },
+                DiffLine::Add {
+                    no: 2,
+                    text: "    two();".into()
+                },
+            ]
+        );
     }
 }
