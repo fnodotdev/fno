@@ -407,22 +407,26 @@ pub(crate) fn strip_json(doc: &mut Value) -> usize {
     removed
 }
 
+fn invalid(msg: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, msg)
+}
+
 /// `strip_json` as a text edit: the same entries come out, and every other
 /// byte of the file (indentation, key order, untouched entries) stays. The
 /// result must re-parse to exactly what `strip_json` leaves, or the edit is
 /// refused. `Ok(None)` when nothing matched.
-pub(crate) fn strip_json_text(text: &str) -> Result<Option<String>, String> {
+pub(crate) fn strip_json_text(text: &str) -> std::io::Result<Option<String>> {
     let mut expected: Value =
-        serde_json::from_str(text).map_err(|e| format!("is not valid JSON ({e})"))?;
+        serde_json::from_str(text).map_err(|e| invalid(format!("is not valid JSON ({e})")))?;
     if strip_json(&mut expected) == 0 {
         return Ok(None);
     }
     let root = CstRootNode::parse(text, &crate::cli_hooks::strict_json())
-        .map_err(|e| format!("is not valid JSON ({e})"))?;
+        .map_err(|e| invalid(format!("is not valid JSON ({e})")))?;
     let object = root
         .value()
         .and_then(|v| v.as_object())
-        .ok_or("root is not a JSON object")?;
+        .ok_or_else(|| invalid("root is not a JSON object".into()))?;
     if let Some(hooks) = object.get("hooks").and_then(|p| p.object_value()) {
         for event in hooks.properties() {
             let Some(groups) = event.array_value() else {
@@ -473,22 +477,20 @@ pub(crate) fn strip_json_text(text: &str) -> Result<Option<String>, String> {
     let updated = root.to_string();
     match serde_json::from_str::<Value>(&updated) {
         Ok(actual) if actual == expected => Ok(Some(updated)),
-        _ => Err("could not be edited safely".into()),
+        _ => Err(invalid("could not be edited safely".into())),
     }
 }
 
 /// One `<name>.fno-bak` copy, made before the first edit and never replaced:
 /// a later run must not overwrite the user's original with an edited file.
-fn backup_once(path: &Path) -> Result<(), String> {
+fn backup_once(path: &Path) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".fno-bak");
     let bak = path.with_file_name(name);
     if bak.exists() {
         return Ok(());
     }
-    std::fs::copy(path, &bak)
-        .map(|_| ())
-        .map_err(|e| format!("{}: {e}", bak.display()))
+    std::fs::copy(path, &bak).map(|_| ())
 }
 
 fn join_lines(lines: &[&str]) -> String {
@@ -887,7 +889,7 @@ fn execute(action: &Action) -> Result<String, String> {
                 .map_err(|e| format!("{} {e}; left unchanged", path.display()))?;
             match edited {
                 Some(text) => {
-                    backup_once(path)?;
+                    backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
                     rewrite(path, text)
                 }
                 None => Ok("already clean".into()),
@@ -895,14 +897,14 @@ fn execute(action: &Action) -> Result<String, String> {
         }
         Action::StripCodexToml(path) => match strip_codex_toml(&read(path)) {
             Some(text) => {
-                backup_once(path)?;
+                backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 rewrite(path, text)
             }
             None => Ok("already clean".into()),
         },
         Action::StripRc(path) => match strip_rc(&read(path)) {
             Some(text) => {
-                backup_once(path)?;
+                backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 rewrite(path, text)
             }
             None => Ok("already clean".into()),
