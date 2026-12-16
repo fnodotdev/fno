@@ -112,7 +112,14 @@ fn read_row(home: &crate::paths::AgentsHome) -> RegistryEntry {
 #[test]
 fn revival_launches_the_keeper_on_the_rows_own_form_and_flips_the_row() {
     // AC1-HP
-    let (_dir, home) = home();
+    let (dir, home) = home();
+    // Pin the resolver's first rung at a legacy-named worker: the ladder's
+    // lower rungs answer whatever binary the machine has (the nested fno
+    // image on a build machine), and this test pins the bare spelling.
+    let worker_bin = dir.path().join("fno-agent-worker");
+    std::fs::write(&worker_bin, b"").unwrap();
+    let saved = std::env::var_os("FNO_AGENT_WORKER_BIN");
+    std::env::set_var("FNO_AGENT_WORKER_BIN", &worker_bin);
     let row = agy_row();
     let calls = Harness::new();
     let probe = probe_steps(vec![
@@ -133,6 +140,10 @@ fn revival_launches_the_keeper_on_the_rows_own_form_and_flips_the_row() {
         |spec| calls.launch(spec),
         |pid| calls.kill(pid),
     );
+    match saved {
+        Some(v) => std::env::set_var("FNO_AGENT_WORKER_BIN", v),
+        None => std::env::remove_var("FNO_AGENT_WORKER_BIN"),
+    }
     assert_eq!(code, 0);
     let argv = calls.argv();
     assert!(argv[0].ends_with("fno-agent-worker"), "{:?}", argv[0]);

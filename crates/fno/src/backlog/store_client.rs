@@ -297,8 +297,12 @@ fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duratio
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| {
+            // The terminal-on-set pin defers a stale path's miss to this
+            // exec (the pre-fold resolver refused earlier, naming the
+            // repair), so the receipt carries the override seam itself.
             Unreachable(format!(
-                "cannot spawn the worker lane image ({}): {e}",
+                "cannot spawn the worker lane image ({}): {e} (set \
+                 FNO_AGENT_WORKER_BIN or FNO_AGENT_WORKER, or install fno)",
                 launch.image.display()
             ))
         })?;

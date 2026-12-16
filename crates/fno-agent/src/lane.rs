@@ -307,10 +307,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_spelled_legacy_names_launch_bare_too() {
-        let launch =
-            LaneLaunch::for_image(PathBuf::from("C:\\bin\\fno-agent-worker.exe"), Lane::Worker);
+    fn legacy_names_launch_bare_by_the_platform_basename() {
+        let launch = LaneLaunch::for_image(PathBuf::from("fno-agent-worker"), Lane::Worker);
         assert!(launch.is_legacy());
+        // Basename splitting is the platform's: Windows reads the .exe arm,
+        // while on unix the whole backslash-spelled string is one legal
+        // basename and reads as a foreign image.
+        let win =
+            LaneLaunch::for_image(PathBuf::from("C:\\bin\\fno-agent-worker.exe"), Lane::Worker);
+        assert_eq!(win.is_legacy(), cfg!(windows));
     }
 
     #[test]
