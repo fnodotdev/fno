@@ -844,6 +844,12 @@ pub struct HarnessFlags<'a> {
     /// resolves its rules at the seam with the role; this is the plain
     /// unrouted path's carrier.
     pub role: Option<&'a str>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn, a typed-model
+    /// spawn, or a routed one. The receipt and the row print it only when
+    /// the pinned model actually landed.
+    pub model_basis: Option<&'a str>,
 }
 
 /// The value a fenced passthrough gives one flag (`--flag V`, `--flag=V`, or
@@ -3175,10 +3181,19 @@ pub fn dispatch_claude_spawn(
             json_string_ascii(r.provider),
             json_string_ascii(r.model)
         ),
-        (None, Some(m)) => format!(
-            ", \"model\": {}, \"model_basis\": \"requested\"",
-            json_string_ascii(m)
-        ),
+        (None, Some(m)) => match flags.model_basis {
+            // The compose pinned this model; the receipt names the tier
+            // that chose it, never `requested` - the caller typed nothing.
+            Some(basis) => format!(
+                ", \"model\": {}, \"model_basis\": {}",
+                json_string_ascii(m),
+                json_string_ascii(basis)
+            ),
+            None => format!(
+                ", \"model\": {}, \"model_basis\": \"requested\"",
+                json_string_ascii(m)
+            ),
+        },
         (None, None) => ", \"model_basis\": \"lane-default\"".to_string(),
     };
     // append the effective launch dir on the default canonical move
@@ -4076,9 +4091,11 @@ fn create(
         // dropped (receipt named it, row read None), the exact
         // presence-discarded half of the predicate.
         model: model.filter(|m| !m.is_empty()).map(str::to_string),
+        // A compose pin names its tier; every other stamped model stays the
+        // caller's own request.
         model_basis: model
             .filter(|m| !m.is_empty())
-            .map(|_| "requested".to_string()),
+            .map(|_| flags.model_basis.unwrap_or("requested").to_string()),
         effort: None,
         // v23: the request beside the effect. Only a route names a vendor,
         // so the provider request is the route's or None; model and effort

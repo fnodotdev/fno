@@ -545,6 +545,7 @@ fn run_pane_spawn_refuses_a_held_stop() {
             &serde_json::json!({"provider": "not-a-real-provider", "node": "x-fix-node"}),
             "t-pane-gate",
             &[],
+            None,
         )
     };
 

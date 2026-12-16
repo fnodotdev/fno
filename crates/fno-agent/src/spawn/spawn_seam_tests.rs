@@ -125,6 +125,7 @@ fn a_refused_admission_reserves_no_name_and_keeps_its_reason() {
         exit: Some(2),
         stdout: None,
         take_over: None,
+        model_basis: None,
         events: Vec::new(),
     };
     assert_eq!(reservable_name(&refused, false), None);

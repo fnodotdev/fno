@@ -322,6 +322,99 @@ fn spawn_claude_receipt_byte_shape() {
     );
 }
 
+// A compose pin's receipt names the tier that chose the model, never
+// requested - the caller typed nothing. A typed model rides the same fence
+// with basis None, so it stamps the caller's own word.
+#[test]
+fn spawn_claude_receipt_names_the_pin_tier() {
+    use fno_agent::claude_ask::{dispatch_claude_spawn, ClaudeHome};
+
+    let home = AgentsHome::at(tmpdir("spawn-tier-home"));
+    let ch = ClaudeHome::at(tmpdir("spawn-tier-claude"));
+    let cwd = tmpdir("spawn-tier-cwd");
+    let bin = tmpdir("spawn-tier-bin");
+    install_fake_claude(&bin);
+    let path = path_with(&bin);
+    let sessions = ch.sessions_dir();
+
+    let passthrough = vec!["--model".to_string(), "opus".to_string()];
+    let out = dispatch_claude_spawn(
+        &home,
+        &ch,
+        "leaded",
+        "hello",
+        "fno",
+        &cwd,
+        false,
+        None,
+        &[
+            ("PATH", path.as_str()),
+            ("FAKE_CLAUDE_SESSIONS", sessions.to_str().unwrap()),
+        ],
+        None,
+        None,
+        None,
+        fno_agent::claude_ask::HarnessFlags {
+            passthrough: &passthrough,
+            model_basis: Some("agents.leads.tower"),
+            ..Default::default()
+        },
+        false,
+    );
+    assert_eq!(out.exit_code, 0, "spawn must launch: {}", out.stderr);
+    let receipt = out.stdout.trim_end_matches('\n');
+    assert!(
+        receipt.contains(r#""model_basis": "agents.leads.tower""#),
+        "receipt must name the pin tier: {}",
+        out.stdout
+    );
+    assert!(
+        receipt.contains(r#""model": "opus""#),
+        "receipt must carry the pinned model: {}",
+        out.stdout
+    );
+
+    // A typed model rides the same fence with basis None: the receipt keeps
+    // the caller's own word. A fresh home for this case: the fake issues one
+    // jobId and one session id, and the registry refuses a second row that
+    // claims the same session identity.
+    let typed = vec!["--model".to_string(), "sonnet".to_string()];
+    let typed_home = AgentsHome::at(tmpdir("spawn-tier-home-typed"));
+    let out = dispatch_claude_spawn(
+        &typed_home,
+        &ch,
+        "typedpin",
+        "hello",
+        "fno",
+        &cwd,
+        false,
+        None,
+        &[
+            ("PATH", path.as_str()),
+            ("FAKE_CLAUDE_SESSIONS", sessions.to_str().unwrap()),
+        ],
+        None,
+        None,
+        None,
+        fno_agent::claude_ask::HarnessFlags {
+            passthrough: &typed,
+            ..Default::default()
+        },
+        false,
+    );
+    let receipt = out.stdout.trim_end_matches('\n');
+    assert!(
+        receipt.contains(r#""model_basis": "requested""#),
+        "a typed model keeps requested: {}",
+        out.stdout
+    );
+    assert!(
+        !receipt.contains(r#""model_basis": "lane-default""#),
+        "a typed model is never lane-default: {}",
+        out.stdout
+    );
+}
+
 // A config-dir account worker writes its session record under the account
 // root's sessions dir. The spawn resolves the full session id only when the
 // ClaudeHome carries that root; on the one-root read the receipt leaves the

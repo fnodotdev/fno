@@ -175,12 +175,16 @@ fn main() {
             fno_agent::usage_events::exit_cli(code);
         }
     }
-    let args = match fno_agent::spawn_seam::admit_spawn(args) {
-        Ok(args) => args,
+    let admitted = match fno_agent::spawn_seam::admit_spawn(args) {
+        Ok(admitted) => admitted,
         Err(code) => fno_agent::usage_events::exit_cli(code),
     };
+    let args = admitted.argv;
     if let Some(timing) = spawn_timing.as_mut() {
         timing.record_seam();
+        // The basis rides the timing to the claude receipt and the pane row;
+        // every launch lane reads it back through SpawnTiming::model_basis.
+        timing.record_model_basis(admitted.model_basis);
     }
     // Every other client command passes its own seam (agents_seam).
     let command = args.first().cloned().unwrap_or_default();
@@ -918,7 +922,17 @@ fn run_client_spawn(
             agent_name,
             caller_session.as_deref(),
             || {
-                let code = fno_agent::pane_spawn::run_pane_spawn(home, params, agent_name, args);
+                let model_basis = spawn_timing
+                    .as_deref()
+                    .and_then(|t| t.model_basis())
+                    .map(str::to_string);
+                let code = fno_agent::pane_spawn::run_pane_spawn(
+                    home,
+                    params,
+                    agent_name,
+                    args,
+                    model_basis,
+                );
                 fno_agent::spawn_promote::settle(promotion, code, agent_name)
             },
         );
@@ -1538,6 +1552,12 @@ fn client_spawn(
         .flat_map(|r| r.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .collect();
 
+    // The compose's model-pin basis, read before the gate guard consumes the
+    // timing: it rides into the claude lane's receipt and row write.
+    let model_basis = spawn_timing
+        .as_deref()
+        .and_then(|t| t.model_basis())
+        .map(str::to_string);
     let mut gate_guard = admit_spawn(
         home,
         params,
@@ -1576,6 +1596,7 @@ fn client_spawn(
             route.as_ref(),
             sandbox_settings.as_deref(),
             params.pointer("/role").and_then(Value::as_str),
+            model_basis.as_deref(),
         ),
         output_format: output_format.as_deref(),
     };
@@ -1999,6 +2020,7 @@ fn spawn_claude_flags<'a>(
     route: Option<&'a fno_agent::spawn_route::Route>,
     settings: Option<&'a str>,
     role: Option<&'a str>,
+    model_basis: Option<&'a str>,
 ) -> fno_agent::claude_ask::HarnessFlags<'a> {
     fno_agent::claude_ask::HarnessFlags {
         add_dir: None,
@@ -2014,6 +2036,7 @@ fn spawn_claude_flags<'a>(
         }),
         settings,
         role,
+        model_basis,
     }
 }
 
