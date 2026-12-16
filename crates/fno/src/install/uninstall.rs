@@ -903,11 +903,17 @@ fn execute(action: &Action) -> Result<String, String> {
             }
         }
         Action::StripCodexToml(path) => match strip_codex_toml(&read(path)) {
-            Some(text) => rewrite(path, text),
+            Some(text) => {
+                backup_once(path)?;
+                rewrite(path, text)
+            }
             None => Ok("already clean".into()),
         },
         Action::StripRc(path) => match strip_rc(&read(path)) {
-            Some(text) => rewrite(path, text),
+            Some(text) => {
+                backup_once(path)?;
+                rewrite(path, text)
+            }
             None => Ok("already clean".into()),
         },
         Action::StripCrontab => {
