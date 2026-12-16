@@ -980,15 +980,16 @@ impl PipeIfEmpty for String {
 
 fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
     const UNKNOWN: &str = "unknown";
-    let payload = json!({"op": "grant-verdict", "pr": pr, "cwd": repo.to_string_lossy()});
-    let out = match command_call("authorized-merge", &payload, command_timeout(repo)) {
+    let payload = json!({"pr": pr, "cwd": repo.to_string_lossy()});
+    let raw = crate::merge_grant::run_op("grant-verdict", &payload);
+    let out = match serde_json::from_str::<Value>(&raw) {
         Ok(v) => v,
         Err(e) => {
             return (
                 UNKNOWN.to_string(),
                 format!(
                     "the durable-grant resolver could not be reached ({}); an unread grant never grants",
-                    e.message
+                    e
                 ),
             )
         }
