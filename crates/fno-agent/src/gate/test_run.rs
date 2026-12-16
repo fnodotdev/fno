@@ -125,11 +125,49 @@ fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
     !holds_test_priority(worktree)
 }
 
-/// Whether `worktree` holds the live `build:repro` grant a lead gives one
-/// checkout for a repro build.
-fn holds_repro_grant(worktree: &Path) -> bool {
-    let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    granted_lane(REPRO_KEY, None).is_some_and(|p| p.worktree == worktree)
+/// Whether `worktree` holds the `build:repro` grant a lead gives one
+/// checkout for a repro build, for this cargo. The door asks once per crate,
+/// and a release build under load outlives a 30m grant: the lapsed grant
+/// then refused the build's last crates. So a cargo that started inside the
+/// grant window keeps it to the end. A released grant has no row and refuses.
+fn holds_repro_grant(worktree: &Path, cargo_pid: u32) -> bool {
+    let rec = match crate::claim_store::read(REPRO_KEY, None) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return false,
+        Err(e) => {
+            eprintln!("cargo admission: the {REPRO_KEY} grant is unreadable ({e})");
+            return false;
+        }
+    };
+    let (Some(raw), Some(expires_at)) = (rec.holder.strip_prefix("worktree:"), rec.expires_at)
+    else {
+        return false;
+    };
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canonical(Path::new(raw)) != canonical(worktree) {
+        return false;
+    }
+    let started = i32::try_from(cargo_pid)
+        .ok()
+        .and_then(crate::claims::process_create_time_ms);
+    repro_window_admits(
+        crate::claims::now_ms(),
+        started,
+        rec.acquired_at,
+        expires_at,
+    )
+}
+
+/// The grant window rule: a live grant admits, and so does a lapsed one for
+/// a cargo that started inside its window. A cargo started before the grant
+/// was never admitted by it, and one started after it lapsed never will be.
+fn repro_window_admits(
+    now: i64,
+    cargo_started: Option<i64>,
+    acquired_at: i64,
+    expires_at: i64,
+) -> bool {
+    now < expires_at || cargo_started.is_some_and(|s| s >= acquired_at && s < expires_at)
 }
 
 /// Whether `worktree` holds the live `test:priority` grant a lead gives one
@@ -365,7 +403,7 @@ fn compile_verdict(cargo_pid: u32, worktree: &Path) -> CompileVerdict {
     }
     // A lead's repro grant admits the build alone, journalled like a
     // declared one: test, check and clippy keep refusing.
-    if matches!(sub, "build" | "b") && holds_repro_grant(worktree) {
+    if matches!(sub, "build" | "b") && holds_repro_grant(worktree, cargo_pid) {
         return CompileVerdict::Declared {
             subcommand: sub,
             why: "lead-granted repro build (build:repro)".to_string(),

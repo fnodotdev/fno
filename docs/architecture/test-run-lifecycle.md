@@ -114,6 +114,8 @@ Every admission door orders its waiters in lanes, best first. `priority` leads. 
 
 The priority lane names one checkout. The user sets it, or a lead sets it on the user's word. An agent session can set it only as a lead whose team covers the checkout's node. Any other agent session is refused at `fno agent claim acquire` and at `fno agent claim refresh`. The refusal names the lead to ask, and nothing is written. `build:repro` follows the same rule.
 
+A `build:repro` grant admits `cargo build` only, and it holds for the whole cargo it admitted. The compile door asks once per crate, and a release build under load can run past a 30m grant. So a cargo that started inside the grant window builds every crate, even after the TTL lapses. A cargo started after the lapse refuses, and a released grant refuses every crate.
+
 ```
 fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R "<why>"
 fno agent claim status test:priority
