@@ -188,7 +188,6 @@ pub fn run(opts: ShotOptions) -> i32 {
                 std::thread::sleep(std::time::Duration::from_secs(8));
                 0
             } else {
-                // The capture phase: the run's one full-alpha present.
                 // This instant is the shot's only visible window, a few
                 // frames longer than the capture tool's runtime.
                 capture_raised(cx, &handle, w, &out).await
@@ -718,6 +717,12 @@ async fn capture_raised(
     handle.update(cx, |_, window, _| window.refresh()).ok();
     cx.background_executor().timer(RAISE_SETTLE).await;
     let code = capture_to_png(out);
+    if code != 0 {
+        // A failed capture leaves no artifact at `out`: the caller reads
+        // the path only on success, and a partial or unreadable png on
+        // disk would stand in for the shot.
+        remove_artifact(out);
+    }
     // SAFETY: symmetric restore of the raise above.
     let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
     code
@@ -793,6 +798,19 @@ fn capture_to_png(out: &std::path::Path) -> i32 {
     0
 }
 
+/// The artifact contract's removal arm: a failed capture leaves no png
+/// at `out`, and a removal that fails is named on stderr, since a
+/// surviving artifact would stand in for the shot. A refusal that
+/// fired before the capture tool ran leaves no file, so a missing
+/// file removes quietly.
+fn remove_artifact(out: &std::path::Path) {
+    match std::fs::remove_file(out) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("fno-app --shot: could not remove {}: {err}", out.display()),
+    }
+}
+
 /// Why a flatten fails: the file layer, the png codec, or a capture
 /// shape the flattener does not parse. Typed, per R6.
 #[derive(Debug)]
@@ -817,7 +835,8 @@ impl std::error::Error for FrameError {}
 /// Composite the captured frame onto the theme fill. The window server
 /// bakes the window's one-percent alpha into the capture's own alpha
 /// channel, so a viewer composites the frame on white and reads it
-/// nearly blank. Every pixel blends over `bg` and lands fully opaque.
+/// nearly blank. Every pixel's alpha lands fully opaque and the RGB
+/// keeps the pixels as painted.
 fn flatten_png(path: &std::path::Path) -> Result<(), FrameError> {
     let file = std::fs::File::open(path).map_err(FrameError::Io)?;
     let decoder = png::Decoder::new(std::io::BufReader::new(file));

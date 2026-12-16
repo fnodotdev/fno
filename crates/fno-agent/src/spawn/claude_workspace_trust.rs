@@ -9,7 +9,9 @@
 //! worktree's main checkout, and the nearest accepted ancestor, cwd and
 //! every `--add-dir` grant alike (claude 2.1.340+ trust-checks added
 //! folders, not just the cwd) - and refuses BEFORE the gate queue, naming
-//! every untrusted directory.
+//! every untrusted directory. Print mode is the measured exception: claude
+//! -p enforces no workspace trust check on 2.1.341, cwd or grants, which is
+//! why the headless lane stays in the skip set below.
 //!
 //! Read-only by contract: fno never flips the flag. Trust is the user's to
 //! accept.
@@ -77,9 +79,12 @@ fn expand_home(raw: &str) -> PathBuf {
 
 /// Why the preflight stays silent: a non-claude harness has no trust dialog,
 /// a pane can answer it interactively (that IS the remedy), headless runs
-/// `claude -p`, which never asks for trust (probed on 2.1.296: tool calls run
-/// in a dir with no trust entry), and a cwd that never resolves names a dir
-/// the spawn would refuse on its own.
+/// `claude -p`, which never asks for trust (probed on 2.1.296 with tool calls
+/// in a dir with no trust entry; re-probed on 2.1.341 against the added
+/// 2.1.340 grant check: with neither the cwd nor the `--add-dir` grant
+/// carrying a trust flag, the run starts, reads the granted dir, and writes
+/// no trust flag), and a cwd that never resolves names a dir the spawn would
+/// refuse on its own.
 #[derive(Debug)]
 pub enum Skip {
     NotClaude,

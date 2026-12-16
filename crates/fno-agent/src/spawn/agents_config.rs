@@ -161,15 +161,29 @@ pub(crate) fn parse_config(content: &str) -> Option<toml::Table> {
 /// First candidate config.toml that yields `Some(T)` via `extract`.
 pub(crate) fn resolve<T>(cwd: &Path, extract: impl Fn(&toml::Table) -> Option<T>) -> Option<T> {
     for path in config_candidates(cwd) {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Some(table) = parse_config(&content) {
-                if let Some(v) = extract(&table) {
-                    return Some(v);
-                }
+        if let Some(table) = parsed_config(&path) {
+            if let Some(v) = extract(&table) {
+                return Some(v);
             }
         }
     }
     None
+}
+
+static PARSED_CONFIGS: crate::stamp_cache::StampCache<Option<std::sync::Arc<toml::Table>>> =
+    crate::stamp_cache::StampCache::new();
+
+/// One candidate's parsed table, reused while the file is unchanged. Path
+/// resolution reads config on every call, and one PR door resolves paths
+/// hundreds of times: re-parsing the same TOML was a measured share of
+/// `pr status`. An unreadable file answers `None`, as a failed read did.
+fn parsed_config(path: &Path) -> Option<std::sync::Arc<toml::Table>> {
+    PARSED_CONFIGS
+        .get_or_read(path, |p| {
+            let content = std::fs::read_to_string(p).ok()?;
+            Some(parse_config(&content).map(std::sync::Arc::new))
+        })
+        .flatten()
 }
 
 /// Walk a dotted key path (`["paths", "graph_json"]`) through the candidate
