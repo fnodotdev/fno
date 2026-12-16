@@ -889,6 +889,8 @@ fn decide_canonicalizes_a_display_number_subject_to_its_node_id() {
         "Park x-c6f3 under the merge hold.",
         "--authority",
         "agent",
+        "--why",
+        "the merge hold parks the worker until the hold expires",
     ];
     let code = decide_door_write(
         decide_argv(&argv),
@@ -910,7 +912,14 @@ fn decide_stores_an_unresolvable_display_shaped_subject_verbatim() {
     crate::paths::pin_test_claims_root(env.0.path());
     // The token reads as a display number but nothing holds it, so the
     // door has no canonical id to substitute: verbatim, not a refusal.
-    let argv = ["x-9999999", "Note for the topic", "--authority", "agent"];
+    let argv = [
+        "x-9999999",
+        "Note for the topic",
+        "--authority",
+        "agent",
+        "--why",
+        "the note records the topic in the decision log",
+    ];
     let code = decide_door_write(
         decide_argv(&argv),
         DecideIdentity::Forced(Some("cl-verbatim")),
