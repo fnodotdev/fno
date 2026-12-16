@@ -139,13 +139,13 @@ fn stranded_verdict(agent: &str, age: f64, text: &str, in_quorum: bool) -> Strin
     row.node = Some("x-1".to_string());
     let facts = fixture_facts(&json!({"age": age, "text": text}), now);
     let transcript_for = |_: &str| facts.clone();
-    let claim_for = |_: &str| -> Result<ClaimView, String> {
+    let claim_for = |_: &str| {
         Ok(ClaimView {
             state: "live".to_string(),
             holder: Some("h".to_string()),
         })
     };
-    let node_state_for = |_: &str| -> Result<Option<Value>, String> { Ok(None) };
+    let node_state_for = |_: &str| Ok(None);
     let worktree_check = |_: &str| false;
     let pr_state_for = |_: &str, _: i64| -> Option<String> { None };
     let commit_count = |_: &str| None;
