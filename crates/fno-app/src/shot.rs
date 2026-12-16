@@ -192,7 +192,9 @@ pub fn run(opts: ShotOptions) -> i32 {
                 // visible window, about the capture tool's runtime.
                 // SAFETY: setter on the window this process owns.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
-                let mut re_present = || handle.update(cx, |_, window, _| window.refresh()).ok();
+                let mut re_present = || {
+                    let _ = handle.update(cx, |_, window, _| window.refresh());
+                };
                 let code = capture_until_full(&out, &mut re_present);
                 // SAFETY: symmetric restore of the raise above.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
@@ -738,7 +740,7 @@ fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i3
                 }
                 // SAFETY: NSApp enumeration over this process's own
                 // windows only.
-                if let Some((window_id, ..)) = (unsafe { shot_window_id() }) {
+                if let Some((window_id, ..)) = unsafe { shot_window_id() } {
                     log_window_live(window_id, "attempt");
                 }
                 let _ = re_present();
