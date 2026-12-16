@@ -1202,7 +1202,7 @@ fn compose_admission(
     stderr.extend(answer.stderr.clone());
     if answer.exit != 0 {
         return Admission {
-            argv: out.clone(),
+            argv: out.to_vec(),
             stderr,
             exit: Some(answer.exit),
             stdout: answer.stdout.clone(),
@@ -1212,7 +1212,7 @@ fn compose_admission(
         };
     }
     let mut argv: Vec<String> = if answer.argv.is_empty() {
-        out.clone()
+        out.to_vec()
     } else {
         answer.argv.clone()
     };
