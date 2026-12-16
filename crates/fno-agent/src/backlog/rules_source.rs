@@ -170,6 +170,13 @@ fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
     Some((m.len(), m.modified().ok()?))
 }
 
+/// The live laws, their imported triggers, and the sources that answered
+/// nothing.
+type Laws = (decision_index::Index, BTreeMap<String, Value>, Vec<String>);
+
+/// Why the decision store could not be read: the reason an `unread` line names.
+struct LawsUnread(String);
+
 /// The graph half of a set: the live laws and their triggers. Reading them
 /// costs a whole decision-store read, and it is the same for every cwd, so
 /// one build per store change serves them all, not one build per cwd.
@@ -185,9 +192,7 @@ struct CachedLaws {
 static LAWS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedLaws>>> =
     std::sync::OnceLock::new();
 
-fn cached_laws(
-    graph: &Path,
-) -> Result<(decision_index::Index, BTreeMap<String, Value>, Vec<String>), String> {
+fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
     let stamps = graph_stamps(graph);
     let cache = LAWS.get_or_init(Default::default);
     if let Ok(map) = cache.lock() {
@@ -233,6 +238,7 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
         }
     }
     let built = cached_laws(graph)
+        .map_err(|LawsUnread(reason)| reason)
         .and_then(|(laws, triggers, unread)| assemble(cwd, laws, &triggers, unread));
     let failed = built.is_err();
     let rules = ServedRules::of(built);
@@ -266,16 +272,14 @@ pub fn rule_set(cwd: &Path) -> Result<RuleSet, String> {
 /// derives from the graph path: the home journal would name another store's
 /// laws, and a bad graph path would answer ok with them missing.
 pub fn rule_set_in(graph: &Path, cwd: &Path) -> Result<RuleSet, String> {
-    let (laws, triggers, unread) = read_laws(graph)?;
+    let (laws, triggers, unread) = read_laws(graph).map_err(|LawsUnread(reason)| reason)?;
     assemble(cwd, laws, &triggers, unread)
 }
 
 /// The live laws and their imported triggers, read from one graph's store.
-fn read_laws(
-    graph: &Path,
-) -> Result<(decision_index::Index, BTreeMap<String, Value>, Vec<String>), String> {
+fn read_laws(graph: &Path) -> Result<Laws, LawsUnread> {
     let jsonl = decision_index::graph_journal(graph);
-    let (rows, damaged) = decision_index::read_store_rows(graph, &jsonl)?;
+    let (rows, damaged) = decision_index::read_store_rows(graph, &jsonl).map_err(LawsUnread)?;
     let mut live = decision_index::derive_rows(rows, damaged);
     decision_index::drop_expired(&mut live, graph);
     let laws = decision_index::laws_of(live);
