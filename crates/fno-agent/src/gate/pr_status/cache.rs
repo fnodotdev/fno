@@ -771,7 +771,21 @@ fn status_rerun(payload: &Value) -> (i32, String, String) {
     let Some(sha) = sha else {
         return (0, format!("{}\n", no_recovery()), String::new());
     };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, None);
+    // Same convention as status_read: absent or zero reads unbounded. The
+    // merge gate always sends its gh-read budget; the reader caller omits
+    // it, so the reader keeps today's unbounded fan-out.
+    let deadline = match payload.get("deadline_s").and_then(Value::as_u64) {
+        Some(0) | None => None,
+        Some(secs) => Some(std::time::Instant::now() + std::time::Duration::from_secs(secs)),
+    };
+    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, deadline);
+    if fact.is_null() {
+        return (
+            1,
+            String::new(),
+            "rerun probe exceeded its gh read bound\n".to_string(),
+        );
+    }
     (0, format!("{fact}\n"), String::new())
 }
 

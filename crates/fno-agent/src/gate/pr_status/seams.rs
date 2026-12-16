@@ -95,6 +95,10 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
     if sha.is_empty() || slug.is_empty() {
         return no_recovery();
     }
+    let spent = |d: Option<std::time::Instant>| d.is_some_and(|d| std::time::Instant::now() >= d);
+    if spent(deadline) {
+        return Value::Null;
+    }
     let owned_rows: Vec<Value>;
     let rows: &[Value] = match runs {
         Some(rows) => rows,
@@ -113,7 +117,12 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
     if rows.is_empty() {
         return no_recovery();
     }
+    let bailed = std::cell::Cell::new(false);
     let attempts_of = |run_id: &str| -> Vec<Value> {
+        if spent(deadline) {
+            bailed.set(true);
+            return Vec::new();
+        }
         gh_get_json(
             probe,
             cwd,
@@ -123,6 +132,10 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
         .unwrap_or_default()
     };
     let failed_jobs_of = |run_id: &str, attempt: i64| -> Vec<String> {
+        if spent(deadline) {
+            bailed.set(true);
+            return Vec::new();
+        }
         gh_get_json(
             probe,
             cwd,
@@ -148,7 +161,11 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
         .unwrap_or_default()
     };
     let capped = &rows[..rows.len().min(RERUN_MAX_RUNS)];
-    recovery_from_run_rows(capped, &attempts_of, &failed_jobs_of)
+    let fact = recovery_from_run_rows(capped, &attempts_of, &failed_jobs_of);
+    if bailed.get() {
+        return Value::Null;
+    }
+    fact
 }
 
 /// The GitHub platform-incident fact for a cancelled-only take-away: the

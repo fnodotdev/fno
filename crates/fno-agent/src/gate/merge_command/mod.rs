@@ -963,7 +963,12 @@ fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
 /// door failure or an unparseable receipt reads as "probe unavailable" at the
 /// call site, which merges without the flake hold.
 fn flake_probe(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
-    let payload = json!({"cwd": repo.to_string_lossy(), "pr": pr, "sha": ""});
+    let payload = json!({
+        "cwd": repo.to_string_lossy(),
+        "pr": pr,
+        "sha": "",
+        "deadline_s": crate::agents_config::merge_gh_read_secs(repo),
+    });
     let (exit, stdout, stderr) = crate::pr_status::cache::run_door("status-rerun", &payload);
     if exit != 0 {
         let message = match stderr.trim().is_empty() {
