@@ -2800,10 +2800,7 @@ refusing to assume no review is running"
         // One owner: the CI verdict answers in process through the status
         // door. A preview ask never re-enters here (supplied facts win), so
         // the decision reads the same payload it would have spawned for.
-        let payload = serde_json::json!({
-            "cwd": cwd.display().to_string(),
-            "pr": pr,
-        });
+        let payload = status_read_payload(cwd, pr);
         let (_code, stdout, _stderr) = crate::pr_status::cache::run_door("status-read", &payload);
         let checks = parse_checks_read(stdout.as_bytes());
         // The green carry: a pending read at a head that only merged main in
@@ -3002,11 +2999,11 @@ fn verdict_word(v: &Value) -> String {
 /// The status-read request `checks_read` issues through the status door.
 /// `deadline_s` bounds the door's live read; absent or zero reads unbounded
 /// there, which is why the bound must ride every request the gate sends.
-#[allow(dead_code)] // no production caller until the GREEN half wires checks_read onto this builder
 fn status_read_payload(cwd: &Path, pr: u64) -> Value {
     serde_json::json!({
         "cwd": cwd.display().to_string(),
         "pr": pr,
+        "deadline_s": crate::agents_config::merge_gh_read_secs(cwd),
     })
 }
 

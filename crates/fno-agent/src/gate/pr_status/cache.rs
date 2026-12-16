@@ -339,9 +339,9 @@ fn status_read(payload: &Value) -> (i32, String, String) {
 
 /// The status command's bounded read. A cold read is ~30 sequential gh
 /// subprocesses and runs past a minute under fleet load, so past `deadline`
-/// (zero means unbounded: the in-process merge gate and the warmer) the caller
-/// gets the newest row degraded to `status_slow`, and a detached copy of this
-/// command finishes the read into the cache for the next ask.
+/// (zero means unbounded: a warmer run and any request that omits deadline_s)
+/// the caller gets the newest row degraded to `status_slow`, and a detached
+/// copy of this command finishes the read into the cache for the next ask.
 fn bounded_status(
     cwd_str: &str,
     pr: u64,
