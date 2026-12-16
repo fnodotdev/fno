@@ -360,6 +360,10 @@ pub struct Root {
     /// so only the newest toast's expiry clears it.
     question_toast: Option<(String, u64)>,
     question_toast_gen: u64,
+    /// Whether a shot holds the arrival toast for the capture. A diff
+    /// shot's frame is the diff itself, so it does not hold one: the held
+    /// toast would cover the demo content the shot exists to show.
+    shot_holds_question_toast: bool,
     /// The update card: a staged build waiting for Restart, or the notes of
     /// the build this launch just installed (shown once).
     update_card: Option<UpdateCard>,
@@ -613,6 +617,7 @@ impl Root {
             answer: None,
             question_toast: None,
             question_toast_gen: 0,
+            shot_holds_question_toast: true,
             update_card: None,
             held_update: None,
             seen_questions: HashSet::new(),
@@ -1175,6 +1180,11 @@ impl Root {
     /// even before the timer does. The shot holds it: the capture wants
     /// the surface in frame, not a timed one.
     fn say_question(&mut self, id: String, cx: &mut Context<Self>) {
+        // A diff shot raises no toast at all: its frame is the diff, and
+        // even a held one would sit over the lines the shot shows.
+        if self.shot && !self.shot_holds_question_toast {
+            return;
+        }
         self.question_toast_gen += 1;
         let gen = self.question_toast_gen;
         self.question_toast = Some((id, gen));
@@ -4910,6 +4920,7 @@ pub(super) fn root_for_shot(
                 root.chat.draft.replace_selection(&text);
             }
         }
+        root.shot_holds_question_toast = !diff;
         if diff {
             crate::diff_view::demo(root, &session);
         }

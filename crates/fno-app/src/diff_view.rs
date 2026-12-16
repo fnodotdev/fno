@@ -105,23 +105,33 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         .overflow_hidden()
         .child(header)
         .child(body)
-        .child(ui::text(
-            match n {
-                0 => "click a line to comment on it".to_string(),
-                1 => "1 comment queued".to_string(),
-                n => format!("{n} comments queued"),
-            },
-            Role::Meta,
-            &p,
-        ))
         .child(
             div()
-                .id(ElementId::Name("diff-send".into()))
-                .px_2()
-                .cursor_pointer()
-                .hover(move |s| s.text_color(rgb(p.fg)))
-                .child(ui::text("Send feedback", Role::Fact, &p))
-                .on_click(cx.listener(move |root, _, _, cx| root.act(Action::SendFeedback, cx))),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .pt_1()
+                .child(ui::text(
+                    match n {
+                        0 => "click a line to comment on it".to_string(),
+                        1 => "1 comment queued".to_string(),
+                        n => format!("{n} comments queued"),
+                    },
+                    Role::Meta,
+                    &p,
+                ))
+                .child(
+                    ui::button(
+                        ElementId::Name("diff-send".into()),
+                        "Send feedback",
+                        ui::Button::Primary,
+                        &p,
+                    )
+                    .on_click(
+                        cx.listener(move |root, _, _, cx| root.act(Action::SendFeedback, cx)),
+                    ),
+                ),
         )
 }
 
@@ -165,38 +175,51 @@ fn line_row(
     // side, so it cannot land on the new-file line sharing the number.
     let deleted = matches!(line, DiffLine::Del { .. });
     let fill = *p;
-    let mut row = div()
-        .id(ElementId::Name(format!("diff-line-{n}").into()))
-        .flex()
-        .flex_row()
-        .w_full()
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgb(fill.row_fill)))
-        .child(
-            div()
-                .w(px(36.0))
-                .flex_none()
-                .child(ui::text(no.to_string(), Role::Meta, p)),
-        )
-        .child(
-            div()
-                .w(px(14.0))
-                .flex_none()
-                .child(ui::text(sign.to_string(), Role::Body, p).text_color(rgb(color))),
-        )
-        .child(ui::text(text.clone(), Role::Body, p).text_color(rgb(color)));
+    let mut row =
+        div()
+            .id(ElementId::Name(format!("diff-line-{n}").into()))
+            .flex()
+            .flex_col()
+            .w_full()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(fill.row_fill)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .child(div().w(px(36.0)).flex_none().child(ui::text(
+                        no.to_string(),
+                        Role::Meta,
+                        p,
+                    )))
+                    .child(
+                        div().w(px(14.0)).flex_none().child(
+                            ui::text(sign.to_string(), Role::Body, p).text_color(rgb(color)),
+                        ),
+                    )
+                    // min_w_0 lets the text shrink inside the row, so a long
+                    // line ellipsizes at the pane's padding instead of running
+                    // under its edge (D3011).
+                    .child(
+                        ui::text(text.clone(), Role::Body, p)
+                            .text_color(rgb(color))
+                            .min_w_0(),
+                    ),
+            );
     for c in v
         .queue
         .rows()
         .iter()
         .filter(|c| c.path == path && c.line == no && c.deleted == deleted)
     {
-        row =
-            row.child(
-                div().flex().flex_row().w_full().pl(px(50.0)).child(
-                    ui::text(format!("· {}", c.text), Role::Meta, p).text_color(rgb(p.accent)),
-                ),
-            );
+        row = row.child(
+            div().flex().flex_row().w_full().pl(px(50.0)).child(
+                ui::text(format!("· {}", c.text), Role::Meta, p)
+                    .text_color(rgb(p.accent))
+                    .min_w_0(),
+            ),
+        );
     }
     if v.open_line
         .as_ref()
@@ -231,8 +254,8 @@ fn field_row(v: &DiffView, path: &str, no: u64, deleted: bool, p: &Palette) -> D
         .gap(px(6.0))
         .border_1()
         .border_color(rgb(p.accent))
-        .child(ui::text(format!("{path}:{no}{mark}"), Role::Fact, p))
-        .child(ui::text(line, Role::Body, p))
+        .child(ui::text(format!("{path}:{no}{mark}"), Role::Fact, p).flex_none())
+        .child(ui::text(line, Role::Body, p).min_w_0())
 }
 
 /// The diff view's keys. True when the view took the key. The open field
