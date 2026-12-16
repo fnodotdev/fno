@@ -1297,13 +1297,20 @@ jobs:
           cargo clean -p fno --manifest-path crates/fno/Cargo.toml
           cargo clean -p fno-agent --manifest-path crates/fno-agent/Cargo.toml
 
-      - name: Build the fno image (mux tests spawn the worker lane)
+      - name: Build the fno image and the agent client (mux tests spawn the worker lane)
         working-directory: crates/fno
+        # The mux integration tests spawn the fno image at the worker lane
+        # argv, resolved from the fno crate's build dir. The crates keep
+        # separate target dirs, so the image build alone leaves no fno-agent
+        # for config_route_parity, whose first resolution arm is FNO_AGENT_BIN.
         run: |
           cargo build --bin fno
+          cargo build --manifest-path "${{ github.workspace }}/crates/fno-agent/Cargo.toml" --bin fno-agent
+          test -x "${{ github.workspace }}/crates/fno-agent/target/debug/fno-agent"
           worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno"
           test -x "$worker"
           echo "FNO_AGENT_WORKER=$worker" >> "$GITHUB_ENV"
+          echo "FNO_AGENT_BIN=${{ github.workspace }}/crates/fno-agent/target/debug/fno-agent" >> "$GITHUB_ENV"
 
       - name: cargo test integration binaries (fno mux shard 2 of 2)
         # The retry-once wrapper records one-off timing flakes as FLAKE-RETRY

@@ -48,6 +48,8 @@ export HOME="$PRIVATE_HOME"
 export FNO_MUX_DIR="$MUX_DIR"
 export FNO_AGENT_HOME="$AGENTS_HOME"
 export FNO_AGENT_WORKER_BIN="$WORKER_BIN"
+# The client's daemon lane would otherwise fall to PATH, where the stub fno answers.
+export FNO_AGENT_DAEMON_BIN="$DAEMON_BIN"
 SESSION="fmx-$$"
 export SESSION
 export FNO_SERVER="$SESSION"
