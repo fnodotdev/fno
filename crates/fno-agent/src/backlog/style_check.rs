@@ -1648,6 +1648,71 @@ so nothing was checked."
 /// Per changed markdown file anywhere in the repo, only the ADDED lines since
 /// diff_base are checked. A style-exception marker does not skip a file here:
 /// a marker at the top of a file cannot scope a line written later.
+/// The committed set resolved to nothing on an unscoped --diff-base run:
+/// ask the worktree whether uncommitted markdown was the real input before
+/// the zero receipt passes. A silent 0/0 on a dirty docs tree reads as a
+/// green gate with zero coverage. A dirty tree refuses with exit 2 naming
+/// the files; a clean tree is the legal true negative.
+fn refuse_unread_dirty_markdown(
+    diff_base: &str,
+    repo: &std::path::Path,
+) -> Result<(Vec<Violation>, usize, usize, Vec<String>), i32> {
+    let (status_out, _) = run_git(
+        &[
+            "git".to_string(),
+            "-c".to_string(),
+            "core.quotePath=false".to_string(),
+            "status".to_string(),
+            "--porcelain".to_string(),
+        ],
+        repo,
+        "listing uncommitted changes",
+    )?;
+    let dirty = dirty_markdown_from_porcelain(&status_out);
+    if !dirty.is_empty() {
+        eprintln!(
+            "style: --diff-base reads committed changes only, and no committed \
+markdown changed since {diff_base}. These markdown files carry uncommitted \
+changes the gate did not read, so a pass here would be silent:\n  {}\n\
+commit them first, or pass --files to read them as they are.",
+            dirty.join("\n  ")
+        );
+        return Err(2);
+    }
+    Ok((Vec::new(), 0, 0, Vec::new()))
+}
+
+/// Pre-rename paths keyed by new path, from an UNSCOPED name-status pass:
+/// rename detection needs both sides visible, which a per-file pathspec
+/// denies. A skipped detection refuses (exit 2): moved files would bill
+/// as authored prose.
+fn rename_map(
+    diff_base: &str,
+    repo: &std::path::Path,
+) -> Result<std::collections::BTreeMap<String, String>, i32> {
+    let (name_status_stdout, name_status_stderr) = run_git(
+        &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
+        repo,
+        &format!("rename detection ({diff_base}...HEAD)"),
+    )?;
+    if name_status_stderr.contains("rename detection was skipped") {
+        eprintln!(
+            "style: git skipped rename detection despite the pinned limit ({}); \
+refusing to bill moved files as authored prose",
+            name_status_stderr.trim()
+        );
+        return Err(2);
+    }
+    let mut renames: std::collections::BTreeMap<String, String> = Default::default();
+    for line in name_status_stdout.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() == 3 && parts[0].starts_with('R') {
+            renames.insert(parts[2].to_string(), parts[1].to_string());
+        }
+    }
+    Ok(renames)
+}
+
 fn style_added_lines(
     diff_base: &str,
     files: &[String],
@@ -1686,57 +1751,14 @@ fn style_added_lines(
         .filter(|l| !l.trim().is_empty() && is_markdown_rel(l))
         .collect();
     if changed.is_empty() && files.is_empty() {
-        // The committed set resolved to nothing. Before the zero receipt
-        // passes, ask the worktree whether uncommitted markdown was the real
-        // input: a silent 0/0 on a dirty docs tree reads as a green gate
-        // with zero coverage. A scoped run (--files) keeps the caller's
-        // answer authoritative.
-        let (status_out, _) = run_git(
-            &[
-                "git".to_string(),
-                "-c".to_string(),
-                "core.quotePath=false".to_string(),
-                "status".to_string(),
-                "--porcelain".to_string(),
-            ],
-            &repo,
-            "listing uncommitted changes",
-        )?;
-        let dirty = dirty_markdown_from_porcelain(&status_out);
-        if !dirty.is_empty() {
-            eprintln!(
-                "style: --diff-base reads committed changes only, and no committed \
-markdown changed since {diff_base}. These markdown files carry uncommitted \
-changes the gate did not read, so a pass here would be silent:\n  {}\n\
-commit them first, or pass --files to read them as they are.",
-                dirty.join("\n  ")
-            );
-            return Err(2);
-        }
-        return Ok((Vec::new(), 0, 0, Vec::new()));
+        // The committed set resolved to nothing on an unscoped run: the
+        // helper asks the worktree before the zero receipt passes. A
+        // scoped run (--files) keeps the caller's answer authoritative.
+        return refuse_unread_dirty_markdown(diff_base, &repo);
     }
-    // Pre-rename paths, keyed by new path, from an UNSCOPED name-status pass:
-    // rename detection needs both sides visible, which a per-file pathspec denies.
-    let (name_status_stdout, name_status_stderr) = run_git(
-        &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
-        &repo,
-        &format!("rename detection ({diff_base}...HEAD)"),
-    )?;
-    if name_status_stderr.contains("rename detection was skipped") {
-        eprintln!(
-            "style: git skipped rename detection despite the pinned limit ({}); \
-refusing to bill moved files as authored prose",
-            name_status_stderr.trim()
-        );
-        return Err(2);
-    }
-    let mut renames: std::collections::BTreeMap<String, String> = Default::default();
-    for line in name_status_stdout.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() == 3 && parts[0].starts_with('R') {
-            renames.insert(parts[2].to_string(), parts[1].to_string());
-        }
-    }
+    // Pre-rename paths, keyed by new path; the helper owns the unscoped
+    // name-status pass and the refusal on skipped detection.
+    let renames = rename_map(diff_base, &repo)?;
     // -U0 here is load-bearing: git computes a DIFFERENT edit script at zero
     // context than at the default three, and both sides of the count guard
     // below must read the same diff.
