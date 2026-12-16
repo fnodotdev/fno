@@ -597,7 +597,7 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
         );
         return None;
     }
-    for (i, (_, title)) in SHOT_SEEDS.iter().enumerate() {
+    for (i, (id, (_, title))) in ids.iter().zip(SHOT_SEEDS.iter()).enumerate() {
         let plan = plans.join(format!("demo-plan-{}.md", i + 1));
         let body = DEMO_PLAN_BODY.replace("{TITLE}", title);
         if std::fs::write(&plan, body).is_err() {
@@ -612,7 +612,7 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
             root,
             front,
             "plan bind",
-            &["backlog", "update", &ids[i], &bind],
+            &["backlog", "update", id, &bind],
             &[],
         ) {
             return None;
