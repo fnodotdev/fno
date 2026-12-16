@@ -543,21 +543,6 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         posture_source = source;
     }
 
-    // (2) gh must be installed.
-    if !gh_on_path() {
-        emit(
-            &mut flow,
-            pr,
-            "failed",
-            "gh CLI not installed",
-            "none",
-            true,
-            None,
-        );
-        flow.exit_code = 127;
-        return flow;
-    }
-
     let require_checks = crate::agents_config::auto_merge_require_checks_pass(&repo);
 
     // The owner captures and pins fresh PR facts. This preliminary rerun
@@ -1351,34 +1336,6 @@ fn trace_free(stderr: &str) -> String {
         .filter(|line| !line.starts_with("authorized-merge: step "))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// `shutil.which("gh")`: a PATH scan for an executable file named `gh`.
-fn gh_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        let candidate = dir.join("gh");
-        if let Ok(meta) = fs::metadata(&candidate) {
-            if meta.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o111 != 0 {
-                        return true;
-                    }
-                    continue;
-                }
-                #[cfg(not(unix))]
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn py_str(v: &Value) -> String {
