@@ -474,9 +474,9 @@ const DEMO_PI_SESSION: &str = "00000000-0000-4000-8000-000000000002";
 
 /// Seed the world's graph through the front door's own backlog, one
 /// deterministic mint per card. Any refusal tears the world down, so a
-/// half-seeded board never shoots.
-fn seed_world(root: &Path, front: &Path) -> Option<String> {
-    let mut first_id = None;
+/// half-seeded board never shoots. Returns every minted id in seed order.
+fn seed_world(root: &Path, front: &Path) -> Option<Vec<String>> {
+    let mut ids = Vec::new();
     for (i, (prio, title)) in SHOT_SEEDS.iter().enumerate() {
         let mut cmd = world_cmd(root, front);
         cmd.args([
@@ -499,11 +499,10 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
         .stderr(std::process::Stdio::piped());
         match cmd.spawn().and_then(|child| child.wait_with_output()) {
             Ok(out) if out.status.success() => {
-                if i == 0 {
-                    first_id = serde_json::from_slice::<IdeaSeedOut>(&out.stdout)
-                        .ok()
-                        .and_then(|seed| seed.id);
-                }
+                let id = serde_json::from_slice::<IdeaSeedOut>(&out.stdout)
+                    .ok()
+                    .and_then(|seed| seed.id)?;
+                ids.push(id);
             }
             Ok(out) => {
                 eprintln!(
@@ -518,7 +517,87 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
             }
         }
     }
-    first_id
+    Some(ids)
+}
+
+/// The demo plans: a seed index, the plan file's name, and the waves its
+/// Execution Strategy declares. Binding a plan moves its node to ready, so
+/// Next and Planning both paint rows.
+const PLAN_SEEDS: &[(usize, &str, usize)] = &[
+    (0, "rate-limit", 3),
+    (1, "webhook-retry", 2),
+    (2, "refund-audit", 0),
+    (3, "payments-split", 3),
+    (7, "refund-docs", 1),
+];
+
+/// A demo plan file declaring `waves` waves, the shape the wave parser
+/// counts.
+fn demo_plan(waves: usize) -> String {
+    if waves == 0 {
+        return "# Demo plan\n".into();
+    }
+    let mut text = String::from("# Demo plan\n\n## Execution Strategy\n\n```yaml\nwaves:\n");
+    for n in 1..=waves {
+        text.push_str(&format!("  - wave: {n}\n    tasks: [{n:02}]\n"));
+    }
+    text.push_str("```\n");
+    text
+}
+
+/// Bind the demo plans, block one on another and defer one, so Planning
+/// paints ready, blocked and wave cells and hides the deferred plan.
+fn seed_plans(root: &Path, front: &Path, nodes: &[String]) -> bool {
+    let update = |args: &[&str]| {
+        let mut cmd = world_cmd(root, front);
+        cmd.args(["backlog", "update"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        match cmd.spawn().and_then(|child| child.wait_with_output()) {
+            Ok(out) if out.status.success() => true,
+            Ok(out) => {
+                eprintln!(
+                    "fno mux app shot: the plan seed refused: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!("fno mux app shot: the plan seed failed to run: {e}");
+                false
+            }
+        }
+    };
+    let dir = root.join("plans");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("fno mux app shot: the plan dir failed: {e}");
+        return false;
+    }
+    for &(i, name, waves) in PLAN_SEEDS {
+        let Some(id) = nodes.get(i) else {
+            return false;
+        };
+        let path = dir.join(format!("{name}.md"));
+        if let Err(e) = std::fs::write(&path, demo_plan(waves)) {
+            eprintln!("fno mux app shot: the plan file failed: {e}");
+            return false;
+        }
+        if !update(&[id, &format!("plan_path={}", path.display())]) {
+            return false;
+        }
+    }
+    let (Some(audit), Some(split), Some(docs)) = (nodes.get(2), nodes.get(3), nodes.get(7)) else {
+        return false;
+    };
+    update(&[split, &format!("blocked_by+={audit}")])
+        && update(&[
+            docs,
+            "--status",
+            "deferred",
+            "--set",
+            "deferred_reason=waits on the audit log",
+        ])
 }
 
 /// Claim the first seeded node as a demo seat, so the board's seats
@@ -846,9 +925,15 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
         eprintln!("fno mux app shot: the world server never opened its socket");
         return 1;
     }
-    let Some(first_node) = seed_world(&world.root, &front) else {
+    let Some(nodes) = seed_world(&world.root, &front) else {
         return 1;
     };
+    let Some(first_node) = nodes.first().cloned() else {
+        return 1;
+    };
+    if !seed_plans(&world.root, &front, &nodes) {
+        return 1;
+    }
     // The transcript lands first: the adopt seed reads it as evidence.
     let transcript = seed_transcript(&world.root, ask, args.notice, args.chat_harness.as_deref());
     let fleet = seed_fleet(&world.root, &front, &first_node);
