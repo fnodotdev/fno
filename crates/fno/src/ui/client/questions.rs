@@ -810,7 +810,7 @@ pub(super) async fn questions_index_now() -> Option<crate::needs_overlay::Questi
 
 /// The questions dir, asked of `fno-agent` once per process: the space does
 /// not move under a running client, and every launch waits on syspolicyd.
-/// A failed ask is not cached, so the next kick asks again.
+/// A failed or empty ask is not cached, so the next kick asks again.
 async fn questions_dir() -> Option<std::path::PathBuf> {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     if let Some(dir) = DIR.get() {
@@ -831,8 +831,11 @@ async fn questions_dir() -> Option<std::path::PathBuf> {
     if !output.status.success() {
         return None;
     }
-    let dir = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    Some(DIR.get_or_init(|| dir).clone())
+    let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if answer.is_empty() {
+        return None;
+    }
+    Some(DIR.get_or_init(|| answer.into()).clone())
 }
 
 /// Parse the attention arm's generated index (`## Open (n)` then `## Done`,
