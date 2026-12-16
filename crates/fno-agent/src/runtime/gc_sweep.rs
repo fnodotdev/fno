@@ -4021,27 +4021,53 @@ fn reap_lock_family(
     }
 }
 
+/// The one roster of state-reap families: name plus summary, in struct
+/// field order. Totals, the failure predicate, the `state_reap` event
+/// payload and both reap renderers read this, so a new family folds into
+/// all of them through one place. The exhaustive destructuring is the
+/// guard: a ninth family field fails to compile here instead of silently
+/// missing every consumer.
+pub fn state_reap_families(
+    summary: &StateFilesReapSummary,
+) -> [(&'static str, &StateReapFamilySummary); 8] {
+    let StateFilesReapSummary {
+        expired_claims,
+        plan_locks,
+        agent_locks,
+        announce_cursor_locks,
+        rules_seen_locks,
+        eval_projects,
+        pr_status_cache,
+        claim_tmp,
+        totals: _,
+        applied: _,
+        dry_run: _,
+        skip_reason: _,
+    } = summary;
+    [
+        ("expired_claims", expired_claims),
+        ("plan_locks", plan_locks),
+        ("agent_locks", agent_locks),
+        ("announce_cursor_locks", announce_cursor_locks),
+        ("rules_seen_locks", rules_seen_locks),
+        ("eval_projects", eval_projects),
+        ("pr_status_cache", pr_status_cache),
+        ("claim_tmp", claim_tmp),
+    ]
+}
+
 fn state_reap_totals(summary: &StateFilesReapSummary) -> StateReapTotals {
-    let families = [
-        &summary.expired_claims,
-        &summary.plan_locks,
-        &summary.agent_locks,
-        &summary.announce_cursor_locks,
-        &summary.rules_seen_locks,
-        &summary.eval_projects,
-        &summary.pr_status_cache,
-        &summary.claim_tmp,
-    ];
+    let families = state_reap_families(summary);
     StateReapTotals {
-        scanned: families.iter().map(|family| family.scanned).sum(),
-        deleted: families.iter().map(|family| family.deleted).sum(),
-        would_delete: families.iter().map(|family| family.would_delete).sum(),
-        bytes: families.iter().map(|family| family.bytes).sum(),
+        scanned: families.iter().map(|(_, family)| family.scanned).sum(),
+        deleted: families.iter().map(|(_, family)| family.deleted).sum(),
+        would_delete: families.iter().map(|(_, family)| family.would_delete).sum(),
+        bytes: families.iter().map(|(_, family)| family.bytes).sum(),
         oldest_age_s: families
             .iter()
-            .filter_map(|family| family.oldest_age_s)
+            .filter_map(|(_, family)| family.oldest_age_s)
             .max(),
-        kept: families.iter().map(|family| family.kept.len()).sum(),
+        kept: families.iter().map(|(_, family)| family.kept.len()).sum(),
     }
 }
 
@@ -4280,23 +4306,14 @@ fn unavailable_state_reap(reason: &str) -> StateFilesReapSummary {
 
 pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
     summary.skip_reason.is_some()
-        || [
-            &summary.expired_claims,
-            &summary.plan_locks,
-            &summary.agent_locks,
-            &summary.announce_cursor_locks,
-            &summary.rules_seen_locks,
-            &summary.eval_projects,
-            &summary.pr_status_cache,
-            &summary.claim_tmp,
-        ]
-        .iter()
-        .flat_map(|family| family.kept.iter())
-        .any(|kept| {
-            kept.reason.contains("failed")
-                || kept.reason.contains("unavailable")
-                || kept.reason.contains("revalidation")
-        })
+        || state_reap_families(summary)
+            .iter()
+            .flat_map(|(_, family)| family.kept.iter())
+            .any(|kept| {
+                kept.reason.contains("failed")
+                    || kept.reason.contains("unavailable")
+                    || kept.reason.contains("revalidation")
+            })
 }
 
 fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {

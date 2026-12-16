@@ -881,18 +881,13 @@ fn state_reap_family_tuple(family: &gc_sweep::StateReapFamilySummary) -> serde_j
 }
 
 fn state_reap_event_payload(summary: &gc_sweep::StateFilesReapSummary) -> serde_json::Value {
+    let mut families = serde_json::Map::new();
+    for (name, family) in gc_sweep::state_reap_families(summary) {
+        families.insert(name.to_string(), state_reap_family_tuple(family));
+    }
     serde_json::json!({
         "fields": STATE_REAP_FIELDS,
-        "families": {
-            "expired_claims": state_reap_family_tuple(&summary.expired_claims),
-            "plan_locks": state_reap_family_tuple(&summary.plan_locks),
-            "agent_locks": state_reap_family_tuple(&summary.agent_locks),
-            "announce_cursor_locks": state_reap_family_tuple(&summary.announce_cursor_locks),
-            "rules_seen_locks": state_reap_family_tuple(&summary.rules_seen_locks),
-            "eval_projects": state_reap_family_tuple(&summary.eval_projects),
-            "pr_status_cache": state_reap_family_tuple(&summary.pr_status_cache),
-            "claim_tmp": state_reap_family_tuple(&summary.claim_tmp),
-        },
+        "families": families,
         "totals": [
             summary.totals.deleted,
             summary.totals.would_delete,
@@ -1936,12 +1931,19 @@ mod tests {
             data["fields"],
             serde_json::json!(["deleted", "would_delete", "kept", "bytes", "oldest_age_s"])
         );
-        for family in [
-            "expired_claims",
-            "plan_locks",
-            "agent_locks",
-            "pr_status_cache",
-        ] {
+        let roster: Vec<&str> =
+            gc_sweep::state_reap_families(&gc_sweep::StateFilesReapSummary::default())
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+        assert_eq!(
+            data["families"]
+                .as_object()
+                .map(|object| object.keys().map(String::as_str).collect::<Vec<_>>()),
+            Some(roster.clone()),
+            "state_reap event families must equal the shared roster: {data}"
+        );
+        for family in roster {
             assert_eq!(
                 data["families"][family].as_array().map(Vec::len),
                 Some(5),
