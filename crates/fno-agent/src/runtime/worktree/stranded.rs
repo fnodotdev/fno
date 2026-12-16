@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
-const PUSH_TIMEOUT_SECS: u64 = 30;
+/// Matches `pr_push::PUSH_TIMEOUT`: the push runs the repo pre-push hook.
+const PUSH_TIMEOUT_SECS: u64 = 300;
 const QUIET_TERMINAL_STATUSES: [&str; 2] = ["superseded", "deferred"];
 
 /// The class vocabulary. CLEAN and the quiet classes are informational;

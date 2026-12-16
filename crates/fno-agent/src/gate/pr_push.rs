@@ -58,8 +58,8 @@ use crate::gate::preflight_line::{timeout_line, PREFLIGHT_READ};
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// One `git push`. It runs the repo's pre-push hook, whose drift and rustc-read
 /// gates measured 26s to 41s wall on a machine at load 9, so the gh-read bound
-/// above cut a healthy first push off. A bound hit here still settles by
-/// reading the remote tip, so a hook that outruns this bound loses nothing.
+/// above cut a healthy first push off. A bound hit kills the push, and the
+/// remote tip then decides whether it had already landed.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
 /// A full preflight rehearsal. Opt-in policy makes this the push's gate, and
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
