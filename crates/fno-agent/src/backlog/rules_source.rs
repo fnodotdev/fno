@@ -195,8 +195,9 @@ static LAWS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedLaws>>
 /// How long a law read serves even after the store moved. Every graph write
 /// moves the WAL stamp, and a busy fleet writes several times a second, so a
 /// stamp-only key rebuilt the laws on nearly every hook fire. A law ruled now
-/// binds within this window.
-const LAW_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
+/// binds within this window. At 2s the daemon still rebuilt about 30 times a
+/// minute under a full fleet, about 12% of its CPU.
+const LAW_FLOOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
     let stamps = graph_stamps(graph);
