@@ -3,9 +3,9 @@
 //! The Python `fno inbox` group keeps every other name; `law set`, `law
 //! stage`, and `law match` run natively. The door's machinery stays in the
 //! runtime crate, reached through the worker's one-shot `--law-exec` lane:
-//! the mux never links the runtime (crates/fno/tests/product_boundary.rs),
-//! so these commands spawn the worker exactly the way the store's `--store-exec`
-//! clients do. No top-level command exists (law d-fe66560a); the group stays
+//! the front links the runtime on the twin-pinned edge but has not folded
+//! these lanes yet (crates/fno/tests/product_boundary.rs), so the commands
+//! spawn the worker exactly the way the store's `--store-exec` clients do. No top-level command exists (law d-fe66560a); the group stays
 //! nested under `inbox`.
 
 use std::ffi::OsString;

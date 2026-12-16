@@ -11,7 +11,7 @@
 # outside a repo and always exits 0, so a `set -e` caller's plain assignment
 # never aborts: absence is the empty read, the same convention the sed-
 # pipeline sites this file replaced already had. Twin: crates/fno/src/
-# git_paths.rs; pinned by crates/fno-agent/tests/git_paths_twin.rs.
+# git_paths.rs; pinned by crates/fno/tests/git_paths_twin.rs.
 fno_git_common_dir() {
     local dir="${1:-$PWD}" out
     out="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0

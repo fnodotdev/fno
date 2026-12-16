@@ -119,8 +119,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Restore cargo registry cache
         # The dry run downloads every dependency .crate from crates.io,
-        # including the registry copies of fno-mail/fno-proto when the API
-        # check finds their versions published. Those downloads inflate the
+        # including the registry copies of fno-mail, fno-proto or fno-agent
+        # when the API check finds their versions published. Those downloads inflate the
         # crates' public download counters on crates.io. Key the cache on
         # the four crate lockfiles: a re-run on an unchanged lockfile
         # downloads nothing, and a version bump misses the key exactly once
@@ -159,12 +159,14 @@ jobs:
         run: |
           set -euo pipefail
           extra=()
-          # fno-mail and fno-proto version on their own. A version not on
-          # crates.io yet resolves through the tree, as release publishes it
-          # first. A version already there is what release will skip, so the
-          # dry run verifies against the registry copy: an API change merged
-          # without a version bump fails here, not at release.
-          for sib in fno-mail fno-proto; do
+          # The fno-mail, fno-proto and fno-agent versions bump on their
+          # own. A
+          # version not on crates.io yet resolves through the tree, as
+          # release publishes it first. A version already there is what
+          # release will skip, so the dry run verifies against the registry
+          # copy: an API change merged without a version bump fails here,
+          # not at release.
+          for sib in fno-mail fno-proto fno-agent; do
             # Patch only what this crate depends on: an unused patch makes
             # cargo rewrite the lockfile, and the dry run refuses a dirty tree.
             grep -qE "^${sib} *=" "${{ matrix.dir }}/Cargo.toml" || continue

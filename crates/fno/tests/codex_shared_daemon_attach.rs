@@ -29,10 +29,9 @@ fn codex_home_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// AC2-HP (x-296f): ONE declaration, TWO doors, byte-identical.
+/// AC2-HP: ONE declaration, TWO doors, byte-identical.
 ///
-/// `fno` never links `fno-agent` (it shells the binary at runtime), so the
-/// mux viewport's renderer (`fno::agents_view::attach_form(...).render(...)`)
+/// The mux viewport's renderer (`fno::agents_view::attach_form(...).render(...)`)
 /// and the CLI command's renderer (`render_session_argv_with_ids`) are two
 /// functions over the same declaration. For every harness the CONTRACT says
 /// declares a form, both doors must render byte-identically; for every
@@ -190,7 +189,11 @@ async fn a_driver_thread_is_registered_on_the_shared_daemon() {
             continue;
         };
         if value.get("id") == Some(&serde_json::json!("list")) {
-            listed = value["result"]["data"].as_array().cloned();
+            listed = value
+                .get("result")
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_array())
+                .cloned();
             break;
         }
     }

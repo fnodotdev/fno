@@ -42,7 +42,7 @@ pub(crate) fn pane_verdict(entry: &RegistryEntry) -> (PaneProbe, Option<PanePrec
 /// `pane` is the probe verdict over the row's mux ref; `precheck` is the
 /// shared pane-stop precheck answer, carried only when the probe answered
 /// `Absent` (a present pane never pays for the holder read).
-pub(crate) fn pane_row_refusal(
+pub fn pane_row_refusal(
     name: &str,
     session: &str,
     pane_id: u64,

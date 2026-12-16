@@ -18,7 +18,7 @@ The mux is the plain workspace. A plain shell, splits, detach and reattach, and 
 
 | Edge | Kind | Owner | Detail |
 |---|---|---|---|
-| fno to fno-agent | compile | crates/fno-agent/Cargo.toml | dev-dependencies only (production shells the binary) |
+| fno to fno-agent | compile | crates/fno/Cargo.toml | one twin-pinned real dependency (the caret rides the runtime's own 0.0.x release); fno-agent carries no fno edge at all |
 | fno to fno-agent | process | crates/fno/src/ui/digest_overlay.rs | attach overlays shell out to `fno agent fleet digest` (fail-open on absence) |
 | fno to fno-agent-worker | process | crates/fno/src/backlog/store_client.rs | the mux spawns the keeper on demand (missing worker is a typed refusal) |
 | fno-agent to fno | process | crates/fno-agent/src/runtime/attach.rs | attach invokes the mux as a process, not a library |
@@ -29,7 +29,7 @@ The mux is the plain workspace. A plain shell, splits, detach and reattach, and 
 | claims, detach records, squads | state writer | crates/fno-agent and crates/fno | each state file names its owner in its module docs |
 | generated capability copies | artifact | build.rs | generated, freshness-gated in CI, not dual logic |
 
-The dev-only compile edge is checked by name in the boundary gate. A PR that moves `fno` from fno-agent' dev-dependencies into dependencies fails the gate. It cannot silently become a real library edge.
+The compile edge is checked by name in the boundary gate. The mux links the runtime on one twin-pinned real edge, and the runtime carries no fno edge of any kind. A PR that adds an fno edge to fno-agent, or makes the mux's edge non-real, unpinned, or doubled, fails the gate. The runtime still reaches the mux only as a process (attach shells out), so neither direction can silently become a library link it is not.
 
 ## Recorded duplicate-decision debt
 

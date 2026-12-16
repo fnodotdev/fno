@@ -243,37 +243,6 @@ fn output_with_timeout_bounds_a_stalled_subprocess() {
 }
 
 #[test]
-fn stop_refusal_names_a_pane_kill_the_mux_parser_accepts() {
-    // The refusal string and the parser drift independently: the refusal
-    // once printed `main:76` while the parser demanded a bare number, so
-    // the instrument named a way out that errored with EXIT_USAGE. Hold
-    // both sides in one test: build the refusal through the same renderer
-    // handle_stop prints (its probe-unanswered branch) and feed the
-    // command to the real parse_pane_args, no hardcoded expected string
-    // anywhere. Kept off handle_stop itself: the mux pane probe shells
-    // bare `fno` from PATH, so on a machine whose live mux runs a session
-    // named `main` the probe answers Absent and the pid branch, which
-    // names no kill command, replaces this one.
-    let printed =
-        stop_refusal_detail::pane_row_refusal("pane-worker", "main", 76, PaneProbe::Unknown, None);
-    let selector = printed
-        .split("Kill the pane: `")
-        .nth(1)
-        .expect("refusal names the kill command")
-        .split('`')
-        .next()
-        .expect("the printed command is backtick-closed")
-        .strip_prefix("fno mux pane kill ")
-        .expect("the printed command is the pane kill command");
-    let op = fno::cli_args::PaneOp::Kill(fno::cli_args::MuxTail { tail: Vec::new() });
-    let parsed = fno::mux_cli::parse_pane_args(&op, &[selector.into()])
-        .expect("the refusal's own command must parse");
-    let cmd = parsed.cmd;
-    assert_eq!(parsed.session.as_deref(), Some("main"));
-    assert!(matches!(cmd, fno::mux_cli::PaneCmd::Kill { pane: 76, .. }));
-}
-
-#[test]
 fn linked_worktree_detection_separates_owners_from_passers_through() {
     // The whole ownership test is `.git` being a FILE (a `gitdir:` pointer)
     // rather than a directory. Getting it backwards would either pin every
