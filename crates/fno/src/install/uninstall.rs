@@ -13,7 +13,6 @@ use std::process::Stdio;
 
 use clap::Args;
 use jsonc_parser::cst::CstRootNode;
-use jsonc_parser::ParseOptions;
 use serde_json::Value;
 
 use crate::process_admission::{std_command, std_spawn};
@@ -418,16 +417,8 @@ pub(crate) fn strip_json_text(text: &str) -> Result<Option<String>, String> {
     if strip_json(&mut expected) == 0 {
         return Ok(None);
     }
-    let strict = ParseOptions {
-        allow_comments: false,
-        allow_loose_object_property_names: false,
-        allow_trailing_commas: false,
-        allow_missing_commas: false,
-        allow_single_quoted_strings: false,
-        allow_hexadecimal_numbers: false,
-        allow_unary_plus_numbers: false,
-    };
-    let root = CstRootNode::parse(text, &strict).map_err(|e| format!("is not valid JSON ({e})"))?;
+    let root = CstRootNode::parse(text, &crate::cli_hooks::strict_json())
+        .map_err(|e| format!("is not valid JSON ({e})"))?;
     let object = root
         .value()
         .and_then(|v| v.as_object())

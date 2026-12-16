@@ -329,3 +329,24 @@ fn claude_settings_path_respects_config_dir_override() {
         account.join("settings.json")
     );
 }
+
+#[test]
+fn write_json_edits_in_place_and_backs_up_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let original = "{\n    \"zeta\": [1,2],\n    \"hooks\": {\"Stop\": [{\"x\": 1}]},\n    \"alpha\": true\n}\n";
+    std::fs::write(&path, original).unwrap();
+    let mut data: Value = serde_json::from_str(original).unwrap();
+    data["hooks"]["SessionStart"] = json!([{"hooks": []}]);
+    let bak = write_json(&path, &data).unwrap().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("{\n    \"zeta\": [1,2],\n"), "{text}");
+    assert!(text.ends_with("    \"alpha\": true\n}\n"), "{text}");
+    assert_eq!(read_json(&path), data);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+
+    data["alpha"] = json!(false);
+    write_json(&path, &data).unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+    assert!(write_json(&path, &data).unwrap().is_none());
+}
