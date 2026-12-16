@@ -9,6 +9,7 @@
 
 pub mod acquire;
 pub mod adopt_flags;
+mod grant_role;
 pub mod help;
 pub mod list;
 pub mod main_red;
