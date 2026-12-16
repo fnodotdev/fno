@@ -178,8 +178,12 @@ fn a_bare_coverage_helper_name_reads_in_process() {
     );
     let rows = std::fs::read_to_string(&calls).unwrap_or_default();
     let own_pid = std::process::id().to_string();
+    // The row pins the arm's own contract: this process as parent, the REST
+    // pulls fetch as route. The ETag door's transport flags
+    // (`--allow-escape-sequences -i`) ride between `api` and the path;
+    // review_findings_parity.rs pins that shape, so this assert does not.
     assert!(
-        rows.contains(&format!("{own_pid}|api repos/owner/name/pulls/42")),
+        rows.contains(&format!("{own_pid}|api api")) && rows.contains("repos/owner/name/pulls/42"),
         "one in-process exec must carry the REST pulls argv and this process as parent: {rows}"
     );
 }
