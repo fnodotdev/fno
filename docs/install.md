@@ -202,7 +202,7 @@ Only the Account Holder or an Admin can create a Team API key. The key is a `.p8
 2. Open Users and Access, then the Integrations tab, then App Store Connect API, then Team Keys.
 3. Click the plus button. Name the key (for example `fno-notary`) and give it the Developer role. Developer is enough for `notarytool`.
 4. Click Generate, then Download API Key. Save the `AuthKey_<KEYID>.p8` file now, since Apple offers it once.
-5. Note the Key ID in the key's row, and the Issuer ID shown at the top of the Team Keys page.
+5. Note the Key ID in the key's row. Note the Issuer ID at the top of the Team Keys page.
 6. Set the three secrets from the repository (run `gh auth status` first to confirm the account can write secrets):
 
 ```bash
