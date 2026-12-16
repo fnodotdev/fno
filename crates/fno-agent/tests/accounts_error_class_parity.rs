@@ -71,12 +71,13 @@ fn accounts_error_class_matches_the_frozen_corpus() {
         .filter_map(|path| {
             let case: Value =
                 serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let expected = case.get("expect").unwrap_or(&Value::Null);
             let got = run_op(&case);
-            (got != case["expect"]).then(|| {
+            (got != *expected).then(|| {
                 format!(
                     "{}\n  expect: {}\n  rust:   {}",
                     path.file_name().unwrap().to_string_lossy(),
-                    case["expect"],
+                    expected,
                     got
                 )
             })
