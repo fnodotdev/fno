@@ -37,6 +37,8 @@ pub struct Opts {
 }
 
 /// The dev build-dir export `fno-agent plugin-install` writes.
+const HOOKS_KEY: &str = "hooks";
+const ENV_KEY: &str = "env";
 const BUILD_DIR_KEY: &str = "CARGO_BUILD_BUILD_DIR";
 const SCCACHE_DIR_KEY: &str = "SCCACHE_DIR";
 const RC_MARK: &str = "# fno: cargo build-dir";
@@ -427,7 +429,7 @@ pub(crate) fn strip_json_text(text: &str) -> std::io::Result<Option<String>> {
         .value()
         .and_then(|v| v.as_object())
         .ok_or_else(|| invalid("root is not a JSON object".into()))?;
-    if let Some(hooks) = object.get("hooks").and_then(|p| p.object_value()) {
+    if let Some(hooks) = object.get(HOOKS_KEY).and_then(|p| p.object_value()) {
         for event in hooks.properties() {
             let Some(groups) = event.array_value() else {
                 continue;
@@ -436,7 +438,7 @@ pub(crate) fn strip_json_text(text: &str) -> std::io::Result<Option<String>> {
             for group in groups.elements() {
                 let Some(entries) = group
                     .as_object()
-                    .and_then(|g| g.get("hooks"))
+                    .and_then(|g| g.get(HOOKS_KEY))
                     .and_then(|p| p.array_value())
                 else {
                     continue;
@@ -460,7 +462,7 @@ pub(crate) fn strip_json_text(text: &str) -> std::io::Result<Option<String>> {
             }
         }
     }
-    if let Some(env) = object.get("env").and_then(|p| p.object_value()) {
+    if let Some(env) = object.get(ENV_KEY).and_then(|p| p.object_value()) {
         for key in [BUILD_DIR_KEY, SCCACHE_DIR_KEY] {
             let Some(prop) = env.get(key) else {
                 continue;
