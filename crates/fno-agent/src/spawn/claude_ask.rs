@@ -3458,6 +3458,9 @@ pub fn dispatch_claude_headless(
             child.id(),
         );
     }
+    // If this lane dies before the wait returns, the daemon speaks for it.
+    let child_pid = child.id();
+    crate::runtime::headless_exit_watch::arm(home, name, from_name, child_pid);
 
     // Drain stdout/stderr on their own threads so a filling pipe can never
     // deadlock the bounded wait below (we can't use wait_with_output: it blocks
@@ -3498,29 +3501,26 @@ pub fn dispatch_claude_headless(
     // the --bg launch timeout); with no --timeout the wait is unbounded, as the
     // user asked for no bound. The reader threads above keep the pipes drained.
     // `wait_result` is Some(exit_code) on a real exit, None on a timeout kill.
-    let wait_result: Result<Option<std::process::ExitStatus>, String> = if let Some(limit) = timeout
-    {
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(Some(st)),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Ok(None);
+    let wait_result: std::io::Result<Option<std::process::ExitStatus>> =
+        if let Some(limit) = timeout {
+            let deadline = Instant::now() + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(Some(st)),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    Err(e) => break Err(e),
                 }
-                Err(e) => break Err(format!("claude -p wait failed: {}", e)),
             }
-        }
-    } else {
-        child
-            .wait()
-            .map(Some)
-            .map_err(|e| format!("claude -p wait failed: {}", e))
-    };
+        } else {
+            child.wait().map(Some)
+        };
     use crate::runtime::headless_exit_notice::{self as exit_notice, HeadlessExit};
     let exit = match &wait_result {
         Ok(Some(status)) => Some(HeadlessExit::from_status(*status)),
@@ -3546,7 +3546,7 @@ pub fn dispatch_claude_headless(
         Err(_) => None,        // child state unknown; the sweep settles it
     };
     let outcome = match wait_result {
-        Err(msg) => AskOutcome::err(msg, 1),
+        Err(e) => AskOutcome::err(format!("claude -p wait failed: {e}"), 1),
         Ok(None) => AskOutcome::err(
             format!(
                 "claude -p timed out after {:.1}s",
@@ -3582,6 +3582,7 @@ pub fn dispatch_claude_headless(
     }
     if let Some(exit) = exit {
         exit_notice::notify(from_name, name, exit, &outcome.stdout, &outcome.stderr);
+        crate::runtime::headless_exit_watch::disarm(home, name, child_pid);
     }
     outcome
 }

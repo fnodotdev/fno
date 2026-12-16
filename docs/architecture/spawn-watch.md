@@ -59,3 +59,9 @@ The same action denied twice for one node gets no more follow-up turns. The arm 
 ### Reaching the user from the phone
 
 The parked-prompt line already rides the attention path, so a configured ntfy sink delivers it to the phone. Answering from the phone is not verified. Remote Control carries `--permission-mode` into the sessions it spawns, and it has a permission nudge event. No source in the vault says a phone can approve or deny a prompt on a `claude --bg` daemon thread. Proving it needs a phone and a Remote Control session, so it stays open until someone runs that check.
+
+## A headless worker whose spawner died with it
+
+A `--as headless` claude worker has no watch above. Its caller waits on it, and the caller mails the spawner when the reply has no return. That mail needs the caller alive. A 137 on a lead's Bash kills the caller, and the worker may die beside it. Then nobody mails the lead.
+
+So the caller leaves a record before it waits. The record is `<agents home>/headless-exit/<name>.json`, and it names the worker, the spawner, the node, and the pids of both processes with their start times. The caller writes it only when a `spawn-handover:<name>` claim binds the worker to a node. When the caller sees the exit, it sends its own notice and deletes the record. The daemon arm `crates/fno-agent/src/runtime/headless_exit_watch.rs` ticks every 60 seconds. It waits while either pid still runs. When both are gone and the record still stands, it mails `fno/headless-exit` to the node's live lead, then to the spawner if that is another row. A node with no live team still reaches the spawner. The exit code is lost with the caller, so the mail says nobody saw the exit and names the node claim to check. A record that cannot be delivered for 24 hours is dropped.
