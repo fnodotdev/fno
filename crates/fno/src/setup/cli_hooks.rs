@@ -316,7 +316,11 @@ fn sync_json_text(existing: &str, data: &Value) -> Option<String> {
 /// blank file gets a fresh pretty-printed document. A file with content the
 /// CST edit cannot reproduce is refused, never reformatted.
 fn render_json(path: &Path, data: &Value) -> std::io::Result<String> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
     if existing.trim().is_empty() {
         let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
         return Ok(text + "\n");
