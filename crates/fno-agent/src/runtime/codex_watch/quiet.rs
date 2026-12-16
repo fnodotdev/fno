@@ -537,11 +537,29 @@ pub(crate) fn parked_by_newest_ruling_text<'a>(
     rows: &'a [Value],
     node: &str,
 ) -> Option<(String, &'a str)> {
+    parked_by_newest_ruling_text_with(rows, node, &|token| crate::numbers::resolve_node(token))
+}
+
+/// `parked_by_newest_ruling_text` over an injected resolver, so tests pin
+/// resolution without a store. Production binds `numbers::resolve_node`.
+pub(crate) fn parked_by_newest_ruling_text_with<'a>(
+    rows: &'a [Value],
+    node: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, &'a str)> {
     let mut best: Option<(&Value, (String, String))> = None;
-    for row in rows
-        .iter()
-        .filter(|r| r.get("subject").and_then(Value::as_str) == Some(node))
-    {
+    for row in rows.iter().filter(|r| {
+        match r.get("subject").and_then(Value::as_str) {
+            Some(subject) if subject == node => true,
+            // Older decide doors stored a typed display number ("x-aaaa")
+            // where the canonical id is "x-bbbb"; the CLI list reader
+            // already resolves both sides, so the daemon predicate
+            // resolves the same way. Exact ids never touch the resolver,
+            // and an unresolvable token parks nothing (fail-open).
+            Some(subject) => resolve(subject).as_deref() == Some(node),
+            None => false,
+        }
+    }) {
         let key = (
             row.get("ts")
                 .and_then(Value::as_str)
@@ -572,10 +590,11 @@ pub(crate) fn parked_by_newest_ruling_text<'a>(
 /// unreadable store parks nothing: a damaged decision index must never
 /// strand quiet workers. The parked resume route's revive arm reads the same
 /// predicate, so the watchdog and the resume door cannot disagree on what
-/// "parked" means.
+/// "parked" means. Unit tests bind no resolver, so they stay store-free and
+/// pin the exact-id tier alone.
 #[cfg(test)]
 pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
-    parked_by_newest_ruling_text(rows, node).is_some()
+    parked_by_newest_ruling_text_with(rows, node, &|_: &str| None::<String>).is_some()
 }
 
 /// The route kinds whose wake owner is not the quiet ladder: a `timer`
