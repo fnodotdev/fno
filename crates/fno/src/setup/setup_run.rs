@@ -160,6 +160,10 @@ const CODES: &[(&str, &str)] = &[
         "read the messaging line above, then rerun `fno config setup run --only messaging`",
     ),
     (
+        "attention_remote_unfinished",
+        "read the attention line above, then rerun `fno config setup run --only attention-remote`",
+    ),
+    (
         "daemon_start_failed",
         "run `fno-agent restart --if-down`, read its cause, then rerun `fno config setup run`",
     ),

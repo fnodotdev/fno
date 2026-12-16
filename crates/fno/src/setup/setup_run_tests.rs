@@ -629,9 +629,9 @@ fn every_emitted_row_code_is_in_codes() {
         let mut cursor = at + found + 4;
         at = cursor;
         // Skip whitespace (multi-line calls), then require a quote: the
-        // `fn row(` definition and the variable-code call sites open with
-        // something else and are skipped; the variable sites are pinned
-        // below.
+        // `fn row(` definition and the variable-text call sites open with
+        // something else and are skipped; the variable-code sites (a
+        // literal text, then an identifier) stop at the guard below.
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
         }
@@ -640,6 +640,13 @@ fn every_emitted_row_code_is_in_codes() {
         }
         let mut parts: Vec<&str> = Vec::new();
         while parts.len() < 2 {
+            // A variable-code site (`row("needs_human", code, ...)`) breaks
+            // here: the next byte is an identifier, and searching on would
+            // steal a quote from a later line and pin a code the call
+            // never emits. Those codes are pinned explicitly below.
+            if cursor >= bytes.len() || bytes[cursor] != b'"' {
+                break;
+            }
             let Some(open) = src[cursor..].find('"') else {
                 break;
             };
