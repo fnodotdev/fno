@@ -186,6 +186,30 @@ pub(crate) fn cancelled_only(rollup: &[Value]) -> bool {
     cancelled > 0
 }
 
+/// The ci-required aggregate's job name, which is also its check-run name.
+pub(crate) const AGGREGATE_JOB: &str = "ci-required";
+
+/// Whether a rollup row is the ci-required aggregate. The name matches in
+/// both read paths; the workflow file matches only REST rows whose runs
+/// listing resolved (parse_graphql_pr carries no workflow field), so the
+/// name arm is the one a rate-limit hold can rely on.
+pub(crate) fn is_ci_required_row(check: &Value) -> bool {
+    s_str(check, "name").eq_ignore_ascii_case(AGGREGATE_JOB)
+        || s_str(check, "workflow").ends_with("/ci-required.yml")
+}
+
+/// Whether the rollup carries the aggregate as a settled SUCCESS: GitHub's
+/// own AND of the required set. Its success anchors green while a sibling
+/// row still reads pending - the twin of wait.rs hold_only_red, which trusts
+/// the same row to excuse a hold-only red. NEUTRAL and SKIPPED classify as
+/// pass in the shared classifier but anchor nothing: a skipped AND never
+/// evaluated the required set.
+fn ci_required_settled_success(deduped: &[Value]) -> bool {
+    deduped.iter().any(|check| {
+        is_ci_required_row(check) && alt_conclusion(check) == "SUCCESS" && has_settled_marker(check)
+    })
+}
+
 /// The pure verdict: (word, exit code, counts). Empty rollup reads unknown
 /// and so does an all-StatusContext one - zero real check-runs never reads
 /// green (docs/architecture/pr-status-verdict.md).
@@ -203,10 +227,17 @@ pub(crate) fn verdict_for(rollup: &[Value]) -> (String, i32, Value) {
         "pending": 0,
         "unsettled": 0,
         "unsettled_fail": 0,
+        "aggregate_anchored": false,
     });
+    // pending tracks the same bucket counts[kind] bumps, so the anchor below
+    // never re-reads the map.
+    let mut pending = 0_i64;
     for c in &deduped {
         let kind = classify_check(c);
         counts[kind] = json!(counts[kind].as_i64().unwrap_or(0) + 1);
+        if kind == "pending" {
+            pending += 1;
+        }
         if !has_settled_marker(c) {
             counts["unsettled"] = json!(counts["unsettled"].as_i64().unwrap_or(0) + 1);
             if kind == "fail" {
@@ -233,7 +264,11 @@ pub(crate) fn verdict_for(rollup: &[Value]) -> (String, i32, Value) {
     if counts["fail"].as_i64().unwrap_or(0) > 0 {
         return ("red".into(), 1, counts);
     }
-    if counts["pending"].as_i64().unwrap_or(0) > 0 {
+    let anchored = pending > 0 && ci_required_settled_success(&deduped);
+    if let Some(obj) = counts.as_object_mut() {
+        obj.insert("aggregate_anchored".to_string(), Value::Bool(anchored));
+    }
+    if pending > 0 && !anchored {
         return ("pending".into(), 2, counts);
     }
     if counts["check_runs"].as_i64().unwrap_or(0) == 0 {

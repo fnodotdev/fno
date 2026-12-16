@@ -31,9 +31,17 @@ const SETTLE_POLL: Duration = Duration::from_millis(150);
 /// it gives up.
 const PREWARM: Duration = Duration::from_secs(5);
 
-// One OS-window choreography sequence: raise, present, capture, restore.
-// Splitting the gpui closure out of its context obscures that order.
-#[allow(clippy::too_many_lines)]
+/// How long the capture phase waits for the window server to list the
+/// shot window at full alpha.
+const RAISE_BUDGET: Duration = Duration::from_millis(400);
+
+/// The poll cadence while the raise lands.
+const RAISE_POLL: Duration = Duration::from_millis(16);
+
+/// How long frames present at full alpha before the capture. The tile's
+/// color precision re-arms on a present.
+const RAISE_SETTLE: Duration = Duration::from_millis(50);
+
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
     // The PR-row demo stamp: the shot frames paint one agent row's PR
@@ -99,6 +107,7 @@ pub fn run(opts: ShotOptions) -> i32 {
                 font_size,
                 find,
                 opts.settings,
+                opts.hosts,
                 opts.update,
                 empty_chat,
                 cmd,
@@ -179,65 +188,9 @@ pub fn run(opts: ShotOptions) -> i32 {
                 std::thread::sleep(std::time::Duration::from_secs(8));
                 0
             } else {
-                // The capture phase: the run's one full-alpha present.
-                // The server's composited tile re-composites only when a
-                // frame presents, and its color precision keys to the
-                // alpha at composite time (measured: 40-43 distinct
-                // colors captured at one-percent alpha, 244k at full
-                // alpha), so raise alpha, present one fresh frame,
-                // capture, restore. The recomposite is verified, not
-                // assumed: it lands asynchronously, and the capture tool
-                // fired immediately reads the stale birth-alpha tile (8
-                // distinct colors, measured 2026-12-15), so the
-                // flattened frame's distinct-color count gates
-                // acceptance and a stale tile re-presents and recaptures
-                // (capture_until_full). This instant is the shot's only
-                // visible window, about the capture tool's runtime.
-                let mut raise_and_present = |cx: &mut gpui::AsyncApp| {
-                    // The raise runs inside the update, on the main
-                    // thread, but it takes effect only when the run loop
-                    // next turns: AppKit commits the alpha to the window
-                    // server at the turn boundary, and the display link
-                    // registered on that same run loop (gpui's
-                    // CAMetalDisplayLink source) delivers the frame the
-                    // refresh schedules. The first probe run blocked
-                    // that turn with a thread::sleep inside the capture
-                    // loop, so the commit and the update never landed
-                    // and every attempt read the birth-alpha tile
-                    // (measured 2026-12-15); every wait in the capture
-                    // phase yields to the run loop instead. The property
-                    // read-back names a raise that did not take; the
-                    // server-side list cannot say it, because
-                    // kCGWindowAlpha lags until the recomposite.
-                    let raised = handle.update(cx, |_, window, _| {
-                        // SAFETY: setter on the window this process owns.
-                        let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
-                        // SAFETY: plain read on the window this process owns.
-                        let occl: usize = unsafe { msg_send![w, occlusionState] };
-                        // SAFETY: plain read on the window this process owns.
-                        let now: f64 = unsafe { msg_send![w, alphaValue] };
-                        if now < 1.0 || occl & 2 == 0 {
-                            eprintln!(
-                                "fno-app --shot: the raise read back alpha={now} occlusion={occl}"
-                            );
-                        }
-                        window.refresh();
-                    });
-                    if raised.is_err() {
-                        eprintln!("fno-app --shot: the shot window is gone; no frame to re-present");
-                    }
-                };
-                raise_and_present(&mut *cx);
-                // The alpha commit and the fresh frame both land on a
-                // run loop turn; yield once so the first capture does
-                // not burn an attempt on the birth-alpha tile.
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(250))
-                    .await;
-                let code = capture_until_full(&out, &mut raise_and_present, &mut *cx).await;
-                // SAFETY: symmetric restore of the raise above.
-                let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
-                code
+                // This instant is the shot's only visible window, a few
+                // frames longer than the capture tool's runtime.
+                capture_raised(cx, &handle, w, &out).await
             };
             if code != 0 {
                 eprintln!("fno-app --shot: the capture failed");
@@ -310,7 +263,44 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
         THEME_DARK
     };
     let pin = format!("[mux]\ntheme = \"{name}\"\n");
-    std::fs::write(dir.join(".fno/config.toml"), pin)
+    std::fs::write(dir.join(".fno/config.toml"), pin)?;
+    seed_repo(dir);
+    Ok(())
+}
+
+/// The demo pane runs in the pin dir, and the session panel's header names
+/// the demo branch, so the dir is a repo on that branch with uncommitted
+/// edits for the Changes card to count. The host's git config and hooks
+/// stay out, so every shot paints the same counts. A failure leaves the
+/// card reading "not a git repository" and the shot goes on.
+fn seed_repo(dir: &std::path::Path) {
+    let git = |args: &[&str]| {
+        fno::process_admission::std_output(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
+                .args(["-c", "user.email=demo@example.invalid"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+        )
+        .is_ok_and(|o| o.status.success())
+    };
+    let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).is_ok();
+    let seeded = git(&["init", "-q", "-b", "feat/session-panel"])
+        && write("panel.rs", "fn panel() {}\n")
+        && write("README.md", "# demo\n")
+        && git(&["add", "panel.rs", "README.md"])
+        && git(&["commit", "-q", "-m", "demo"])
+        && write(
+            "panel.rs",
+            "fn panel() {\n    cards();\n}\n\nfn cards() {}\n",
+        )
+        && write("README.md", "# demo\n\nThe session panel.\n");
+    if !seeded {
+        eprintln!("fno-app --shot: the demo repo seed failed; Changes reads no repo");
+    }
 }
 
 /// Write the pin in a temp dir the process then chdirs into. A pin beats
@@ -661,6 +651,83 @@ fn log_window_live(window_id: u32, when: &str) -> bool {
     found
 }
 
+/// The alpha the window server lists for `window_id`. `None` when the
+/// list is unreadable or the window is absent.
+fn server_alpha(window_id: u32) -> Option<f64> {
+    // SAFETY: the list is a Copy-rule result released below; the value
+    // read out of it is consumed before the release.
+    let list = unsafe { CGWindowListCopyWindowInfo(0, 0) };
+    if list.is_null() {
+        return None;
+    }
+    // SAFETY: indices stay inside 0..count of the live list, and the
+    // value read out of it is consumed before the release below.
+    let alpha = unsafe {
+        let mut alpha = None;
+        for i in 0..CFArrayGetCount(list) {
+            let dict = CFArrayGetValueAtIndex(list, i);
+            if cf_i64(dict, kCGWindowNumber) == Some(window_id as i64) {
+                alpha = cf_f64(dict, kCGWindowAlpha);
+                break;
+            }
+        }
+        alpha
+    };
+    // SAFETY: releases the Copy-rule list read above; nothing borrows it.
+    unsafe { CFRelease(list) };
+    alpha
+}
+
+/// The capture phase: the run's one full-alpha present. Raise, wait for
+/// the window server to list the raise, present one fresh frame, capture,
+/// restore. The code is the capture's, or 1 when the raise never reaches
+/// the server: that capture reads one-percent precision, which crushes
+/// color, so the shot refuses instead of handing the frame off as a look.
+async fn capture_raised(
+    cx: &mut gpui::AsyncApp,
+    handle: &gpui::WindowHandle<crate::window::Root>,
+    w: *mut AnyObject,
+    out: &std::path::Path,
+) -> i32 {
+    // SAFETY: setter on the window this process owns.
+    let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
+    handle.update(cx, |_, window, _| window.refresh()).ok();
+    // The server's composited tile re-composites only when a frame
+    // presents, and its color precision keys to the alpha at composite
+    // time. The raise reaches the server when the run loop turns, and the
+    // capture blocks this thread from its first read to its last. So the
+    // turn comes first: with no yield the server read alpha 0.01 before
+    // and after 4 of 4 captures, and each frame held 10 distinct colors.
+    // SAFETY: plain read of the window's own number.
+    let window_id: i64 = unsafe { msg_send![w, windowNumber] };
+    let deadline = std::time::Instant::now() + RAISE_BUDGET;
+    while server_alpha(window_id as u32).is_some_and(|a| a < 0.999) {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: plain read of the window's own alpha claim.
+            let claimed: f64 = unsafe { msg_send![w, alphaValue] };
+            eprintln!(
+                "fno-app --shot: the window server still lists the shot window below full alpha after {RAISE_BUDGET:?}, while the window claims {claimed}; that capture crushes color, so the shot refuses"
+            );
+            // SAFETY: symmetric restore of the raise above.
+            let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
+            return 1;
+        }
+        cx.background_executor().timer(RAISE_POLL).await;
+    }
+    handle.update(cx, |_, window, _| window.refresh()).ok();
+    cx.background_executor().timer(RAISE_SETTLE).await;
+    let code = capture_to_png(out);
+    if code != 0 {
+        // A failed capture leaves no artifact at `out`: the caller reads
+        // the path only on success, and a partial or unreadable png on
+        // disk would stand in for the shot.
+        remove_artifact(out);
+    }
+    // SAFETY: symmetric restore of the raise above.
+    let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
+    code
+}
+
 /// Capture the app's window buffer at one-percent alpha. The window
 /// server composites the ordered window at the normal level, so the
 /// buffer holds the painted frame and gpui's display link keeps
@@ -671,14 +738,12 @@ fn log_window_live(window_id: u32, when: &str) -> bool {
 /// binary in every process shape it tried, while the same window
 /// captures cleanly from any foreign process. The proof lines land on
 /// stderr: the TCC preflight read, the window-server liveness
-/// before and after the capture, and the helper's own lines. Returns
-/// the flattened frame's distinct RGB count for the caller's
-/// verification, or the exit code for a failure no retry heals.
-fn capture_to_png(out: &std::path::Path) -> Result<usize, i32> {
+/// before and after the capture, and the helper's own lines.
+fn capture_to_png(out: &std::path::Path) -> i32 {
     // SAFETY: NSApp enumeration over this process's own windows only.
     let Some((window_id, _scale, occlusion, _w)) = (unsafe { shot_window_id() }) else {
         eprintln!("fno-app --shot: no capturable fno window in this process");
-        return Err(1);
+        return 1;
     };
     // The occlusion visible bit is the settled frame's precondition: a
     // window covering the shot rect stops gpui's display link, and the
@@ -688,7 +753,7 @@ fn capture_to_png(out: &std::path::Path) -> Result<usize, i32> {
         eprintln!(
             "fno-app --shot: the shot window reads fully occluded (occlusion={occlusion}); a window covers the shot rect, so the frame would hold first paint"
         );
-        return Err(1);
+        return 1;
     }
     // SAFETY: a plain read; it returns a bool and touches no pointer.
     let preflight = unsafe { CGPreflightScreenCaptureAccess() };
@@ -714,115 +779,45 @@ fn capture_to_png(out: &std::path::Path) -> Result<usize, i32> {
                 "fno-app --shot: the capture tool exited {:?} (window lived before: {before})",
                 s.code()
             );
-            return Err(1);
+            return 1;
         }
         Err(e) => {
             eprintln!("fno-app --shot: the capture tool failed to run: {e}");
-            return Err(1);
+            return 1;
         }
     }
     let after = log_window_live(window_id, "after-capture");
     if !after {
         eprintln!("fno-app --shot: the window left the window-server list during the capture");
     }
-    let colors = match flatten_png(out) {
-        Ok(colors) => colors,
-        Err(e) => {
-            eprintln!("fno-app --shot: the frame failed to flatten: {e}");
-            return Err(1);
-        }
-    };
-    Ok(colors)
+    if let Err(e) = flatten_png(out) {
+        eprintln!("fno-app --shot: the frame failed to flatten: {e}");
+        return 1;
+    }
+    println!("shot wrote {}", out.display());
+    0
 }
 
-/// A frame under this many distinct RGB triples is a stale composite of
-/// the shot window's birth alpha, not the render the capture meant to
-/// take. The threshold only has to separate the two regimes: the
-/// measured stale tile quantizes to 8 distinct colors and a real
-/// full-alpha frame renders hundreds of thousands.
-const MIN_FRAME_COLORS: usize = 256;
-
-/// How many verified capture attempts the shot spends before it fails
-/// loudly instead of writing a stale artifact.
-const MAX_CAPTURE_ATTEMPTS: usize = 4;
-
-/// The frame verification guard: a count under the minimum reads stale.
-fn stale_frame(count: usize) -> bool {
-    count < MIN_FRAME_COLORS
-}
-
-/// The artifact contract's removal arm: a failed capture or a stale
-/// frame leaves no png at `out`, and a removal that fails is named on
-/// stderr, since a surviving artifact would stand in for the shot.
+/// The artifact contract's removal arm: a failed capture leaves no png
+/// at `out`, and a removal that fails is named on stderr, since a
+/// surviving artifact would stand in for the shot. A refusal that
+/// fired before the capture tool ran leaves no file, so a missing
+/// file removes quietly.
 fn remove_artifact(out: &std::path::Path) {
-    if let Err(err) = std::fs::remove_file(out) {
-        eprintln!("fno-app --shot: could not remove {}: {err}", out.display());
+    match std::fs::remove_file(out) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("fno-app --shot: could not remove {}: {err}", out.display()),
     }
 }
 
-/// Capture the shot window and verify the frame before accepting it.
-/// Each attempt runs capture_to_png and reads the flattened frame's
-/// distinct RGB triple count; a count under MIN_FRAME_COLORS means the
-/// window server's recomposite has not landed and the capture read the
-/// birth-alpha tile, so the attempt logs the window's server-side
-/// state, re-presents a fresh full-alpha frame, and recaptures after a
-/// short yield to the main run loop. MAX_CAPTURE_ATTEMPTS exhausted
-/// below the minimum fails with StaleFrame naming the count, and every
-/// failing path removes the artifact at `out`, so a quantized or
-/// unreadable tile never stands in for the shot.
-async fn capture_until_full(
-    out: &std::path::Path,
-    re_present: &mut dyn FnMut(&mut gpui::AsyncApp),
-    cx: &mut gpui::AsyncApp,
-) -> i32 {
-    for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
-        match capture_to_png(out) {
-            Ok(colors) if !stale_frame(colors) => {
-                println!("shot wrote {}", out.display());
-                return 0;
-            }
-            Ok(colors) => {
-                eprintln!(
-                    "fno-app --shot: attempt {attempt}: {colors} distinct colors, below the {MIN_FRAME_COLORS} minimum"
-                );
-                if attempt == MAX_CAPTURE_ATTEMPTS {
-                    eprintln!("fno-app --shot: {}", FrameError::StaleFrame { colors });
-                    remove_artifact(out);
-                    return 1;
-                }
-                // SAFETY: NSApp enumeration over this process's own
-                // windows only.
-                if let Some((window_id, ..)) = unsafe { shot_window_id() } {
-                    log_window_live(window_id, "attempt");
-                }
-                let _ = re_present(&mut *cx);
-                // The recomposite needs a run loop turn: the alpha
-                // commit lands there, and the display link delivers on
-                // that same loop. A thread::sleep would block the turn
-                // the recomposite waits on (measured 2026-12-15: four
-                // attempts, all stale).
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(250))
-                    .await;
-            }
-            Err(code) => {
-                remove_artifact(out);
-                return code;
-            }
-        }
-    }
-    1
-}
-
-/// Why a flatten fails: the file layer, the png codec, a capture shape
-/// the flattener does not parse, or a frame the verification rejects.
-/// Typed, per R6.
+/// Why a flatten fails: the file layer, the png codec, or a capture
+/// shape the flattener does not parse. Typed, per R6.
 #[derive(Debug)]
 enum FrameError {
     Io(std::io::Error),
     Png(String),
     Shape,
-    StaleFrame { colors: usize },
 }
 
 impl std::fmt::Display for FrameError {
@@ -831,10 +826,6 @@ impl std::fmt::Display for FrameError {
             FrameError::Io(e) => write!(f, "{e}"),
             FrameError::Png(e) => write!(f, "png: {e}"),
             FrameError::Shape => write!(f, "the capture is not RGBA8"),
-            FrameError::StaleFrame { colors } => write!(
-                f,
-                "stale frame: {colors} distinct colors, below the {MIN_FRAME_COLORS} minimum"
-            ),
         }
     }
 }
@@ -845,10 +836,8 @@ impl std::error::Error for FrameError {}
 /// bakes the window's one-percent alpha into the capture's own alpha
 /// channel, so a viewer composites the frame on white and reads it
 /// nearly blank. Every pixel's alpha lands fully opaque and the RGB
-/// keeps the pixels as painted. Returns the frame's distinct RGB
-/// triple count, read during this same decode so verification adds no
-/// second pass.
-fn flatten_png(path: &std::path::Path) -> Result<usize, FrameError> {
+/// keeps the pixels as painted.
+fn flatten_png(path: &std::path::Path) -> Result<(), FrameError> {
     let file = std::fs::File::open(path).map_err(FrameError::Io)?;
     let decoder = png::Decoder::new(std::io::BufReader::new(file));
     let mut reader = decoder
@@ -870,12 +859,10 @@ fn flatten_png(path: &std::path::Path) -> Result<usize, FrameError> {
     // alpha in the tool's output opaque. Blend or rescale the RGB and
     // the content crushes toward the background, so the flatten only
     // ever pins alpha and keeps the pixels.
-    let mut seen = std::collections::HashSet::new();
     for px in buf.chunks_exact_mut(4) {
-        let [r, g, b, a] = px else {
+        let [_, _, _, a] = px else {
             continue;
         };
-        seen.insert([*r, *g, *b]);
         *a = 255;
     }
     let file = std::fs::File::create(path).map_err(FrameError::Io)?;
@@ -891,7 +878,7 @@ fn flatten_png(path: &std::path::Path) -> Result<usize, FrameError> {
     writer
         .finish()
         .map_err(|e| FrameError::Png(e.to_string()))?;
-    Ok(seen.len())
+    Ok(())
 }
 
 /// One real left click at the window-relative logical point. The down
@@ -1072,16 +1059,5 @@ mod tests {
         assert_eq!(key_bytes("ls\\n"), b"ls\r");
         assert_eq!(key_bytes("a\nb\\tc\\\\"), b"a\rb\tc\\");
         assert_eq!(key_bytes("echo \\x"), b"echo \\x");
-    }
-
-    #[test]
-    fn stale_frame_below_minimum_reads_stale() {
-        assert!(stale_frame(64));
-    }
-
-    #[test]
-    fn stale_frame_at_or_above_minimum_reads_full() {
-        assert!(!stale_frame(256));
-        assert!(!stale_frame(1000));
     }
 }

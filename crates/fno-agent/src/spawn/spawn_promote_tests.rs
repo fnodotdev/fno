@@ -133,6 +133,20 @@ fn a_bare_hand_off_draws_the_successor_name_at_plan() {
     std::env::set_var("FNO_HARNESS_SESSION_ID", "hand-off-uuid-1");
     std::env::set_var("CLAUDE_CODE_SESSION_ID", "hand-off-uuid-1");
 
+    // The freshness gate reads the canon doc at the resolved handoffs dir.
+    // No journal beats exist in the temp env, so the term start falls back
+    // to today 00:00Z, and a today-dated entry passes.
+    let doc_dir = crate::paths_cli::handoffs_dir(&std::env::current_dir().unwrap());
+    std::fs::create_dir_all(&doc_dir).unwrap();
+    let today = chrono::Utc::now().date_naive();
+    std::fs::write(
+        doc_dir.join("canon-role-alpha.md"),
+        format!(
+            "## Merge order and why\n<!-- fno:session -->\n- {today} 12:00Z: handed the fleet to kara; parked the open threads.\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
+
     // The exact params the client parse yields for the bare argv.
     let mut params = json!({"promote": ["alpha"], "hand_off": true});
     let mut name = String::new();
@@ -638,6 +652,43 @@ fn a_stray_codex_companion_var_keeps_the_claude_session_an_agent() {
     );
 }
 
+#[test]
+fn a_hand_off_refuses_stale_entry() {
+    // A dated entry predating this session's term start refuses and names
+    // the doc, the section to write and the stale entry it found.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let text = "## Session\n<!-- fno:session -->\n- 2026-12-13 12:4xZ: move the fleet to m5max\n<!-- /fno:session -->\n";
+    let term = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(0, 0, 1)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let err = hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).unwrap();
+    assert!(err.contains("canon-role-alpha.md"), "{err}");
+    assert!(err.contains("Session"), "{err}");
+    assert!(err.contains("2026-12-13"), "{err}");
+}
+
+#[test]
+fn a_hand_off_allows_fresh_entry() {
+    // A same-day entry with the writer's masked minutes reads at day
+    // granularity and passes; a precise same-day entry passes on its
+    // instant; an undated prose bullet is never refused on.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let term = chrono::NaiveDate::from_ymd_opt(2026, 12, 14)
+        .unwrap()
+        .and_hms_opt(8, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let text = "## Session\n<!-- fno:session -->\n- 2026-12-14 09:30:00Z: decided the wave split and lifted D3863\n- 2026-12-14 12:4xZ: masked minutes read at day granularity\n- Installed fno-agent and pinned the release tags\n<!-- /fno:session -->\n";
+    assert!(
+        hand_off_gate_checked(doc, Some(text), term, term + 3_600_000).is_none(),
+        "a same-day entry written now must pass"
+    );
+}
+
 /// The hand-off stage the derivation tests share: a temp agents home with
 /// `holder` live on `scope`, a config naming the workspace, and the state
 /// roots pinned under it. The caller's own identity env stays the test's
@@ -656,10 +707,24 @@ fn hand_off_home_stage(scope: &str, holder: &str, holder_session: &str) -> tempf
         ]})
         .to_string(),
     );
+    // The freshness gate runs inside plan() before the derive: seed a canon
+    // doc with a today-dated entry (the gate's last term-start rung is today
+    // 00:00Z) and pin `paths.handoffs_dir` so the read never hits a real vault.
+    let handoffs = tmp.path().join("handoffs");
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    std::fs::create_dir_all(&handoffs).unwrap();
+    std::fs::write(
+        handoffs.join(format!("seeded-role-{scope}.md")),
+        format!(
+            "## Session\n<!-- fno:session -->\n- {today} 09:00Z: seeded canon entry for the shared hand-off stage\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),
         format!(
-            "[[work.workspaces.main.projects]]\nname = \"{scope}\"\npath = \"/repo/{scope}\"\n"
+            "[[work.workspaces.main.projects]]\nname = \"{scope}\"\npath = \"/repo/{scope}\"\n\n[paths]\nhandoffs_dir = \"{}\"\n",
+            handoffs.display()
         ),
     )
     .unwrap();
@@ -719,6 +784,16 @@ fn a_hand_off_promote_derives_the_successor_portal_placement() {
         Some(&json!(true)),
         "the derive carries its own portal word: admit already ran"
     );
+}
+
+#[test]
+fn a_hand_off_refuses_missing_doc() {
+    // A missing or blank canon doc refuses on every blank-text arm.
+    let doc = std::path::Path::new("/tmp/canon-role-gone.md");
+    for text in [None, Some(""), Some("   \n")] {
+        let err = hand_off_gate_checked(doc, text, 0, 0).unwrap();
+        assert!(err.contains("canon-role-gone.md"), "{err}");
+    }
 }
 
 #[test]
@@ -794,6 +869,20 @@ fn a_typed_placement_or_pane_lane_hand_off_derives_nothing() {
             );
         }
     }
+}
+
+#[test]
+fn a_hand_off_refuses_placeholder_only_block() {
+    // Every session block still the writer's placeholder: the gate refuses
+    // and names the doc and the placeholder section to fill.
+    let doc = std::path::Path::new("/tmp/canon-role-alpha.md");
+    let placeholder = "_Merge order and the reason for it. Nothing external knows this. The session fills it at full context._";
+    let text = format!(
+        "## Merge order and why\n<!-- fno:session -->\n{placeholder}\n<!-- /fno:session -->\n"
+    );
+    let err = hand_off_gate_checked(doc, Some(&text), 0, 0).unwrap();
+    assert!(err.contains("canon-role-alpha.md"), "{err}");
+    assert!(err.contains("Merge order"), "{err}");
 }
 
 #[test]

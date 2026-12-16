@@ -403,10 +403,7 @@ pub(crate) fn previous_beat_with_source(
             // still hold it.
             let Some(row) = payload["events"].as_array().and_then(|events| {
                 events.iter().find(|r| {
-                    r.get("data")
-                        .and_then(|d| d.get("holder_session"))
-                        .and_then(Value::as_str)
-                        == Some(session)
+                    names_holder_session(r, session)
                         && (!loop_only || s_str(r, "source") == Some("loop"))
                 })
             }) else {
@@ -432,6 +429,48 @@ pub(crate) fn previous_beat_with_source(
         None => (None, None),
     };
     Ok(BeatSource { row, journal })
+}
+
+/// True when the beat's `data.holder_session` names `session`: the one
+/// read shape the holder lookup and the term-start scan share.
+fn names_holder_session(row: &Value, session: &str) -> bool {
+    row.get("data")
+        .and_then(|d| d.get("holder_session"))
+        .and_then(Value::as_str)
+        == Some(session)
+}
+
+/// The oldest `lead_checkin` beat whose `data.holder_session` names this
+/// session, as epoch millis: the outgoing session's term start. The
+/// hand-off freshness gate refuses until the canon doc carries a dated
+/// entry written at or after it, and "written this term" dates from when
+/// the outgoing session's term began, not from its last check-in. Journal
+/// scan errors read as no rows from that journal (best effort): the gate's
+/// ladder (doc header, today 00:00Z) covers a dead store, and a spawn must
+/// not hard-fail on a journal it reads for context.
+pub(crate) fn term_start_for_session(events_paths: &[PathBuf], session: &str) -> Option<i64> {
+    let mut oldest: Option<i64> = None;
+    for path in events_paths {
+        let payload = match scan_scopes(std::slice::from_ref(path), None) {
+            Ok(payload) => payload,
+            Err(_) => continue,
+        };
+        // The baselined payload read shape: a fresh indexing line here is a
+        // new clippy ratchet hit. The closure yields the oldest dated beat
+        // naming the session, so `row` is that beat or there is none.
+        let Some(row) = payload["events"].as_array().and_then(|events| {
+            events
+                .iter()
+                .filter(|r| names_holder_session(r, session) && row_ts(r).is_some())
+                .min_by_key(|r| row_ts(r))
+        }) else {
+            continue;
+        };
+        if let Some(ts) = row_ts(row).map(|dt| dt.timestamp_millis()) {
+            oldest = Some(oldest.map_or(ts, |best| best.min(ts)));
+        }
+    }
+    oldest
 }
 
 /// The pick counts over the rows a read returned. A row with no

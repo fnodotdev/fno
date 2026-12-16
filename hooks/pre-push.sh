@@ -44,12 +44,17 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     done
     # The first branch-write line carries the commit range this push
     # introduces. A deletion (all-zero local sha) introduces nothing; a new
-    # branch (all-zero remote sha) introduces the whole tree, so its base is
-    # the empty tree. Multi-ref pushes judge the first range only.
+    # branch (all-zero remote sha) introduces what it adds over origin/main,
+    # so its base is the merge base. The empty tree stands in only when
+    # origin/main is unreadable: it matches every manifest row, so a push
+    # that touches no generated copy still paid the full drift check, and
+    # that cost outran the push door's bound on a loaded machine. Multi-ref
+    # pushes judge the first range only.
     if [ -z "$drift_base" ] && [ "$local_sha" != "$ZEROS" ]; then
         rs_base="$remote_sha"
         if [ "$remote_sha" = "$ZEROS" ]; then
-            drift_base="$(git hash-object -t tree /dev/null)"
+            drift_base="$(git merge-base origin/main "$local_sha" 2>/dev/null)" \
+                || drift_base="$(git hash-object -t tree /dev/null)"
             rs_base=""
         elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
             && main_base="$(git merge-base origin/main "$local_sha" 2>/dev/null)" \

@@ -139,7 +139,7 @@ fn holds_test_priority(worktree: &Path) -> bool {
     priority_lane(None).is_some_and(|p| p.worktree == worktree)
 }
 
-const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; a lead can grant one checkout local tests for a while: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
+const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; only a lead or the user can grant one checkout local tests for a while, and a worker's own acquire is refused, so ask your lead. The lead runs: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
 /// How often a held build or a queued suite run repeats its waiting line on
 /// stderr.
 const BUILD_HOLD_NOTICE: Duration = Duration::from_secs(30);
@@ -2406,7 +2406,8 @@ impl CargoWait {
                 // builds view shows every cargo job in its place.
                 if first {
                     eprintln!(
-                        "cargo admission: to give {wt} the next slot (user or lead): \
+                        "cargo admission: to give {wt} the next slot, the user or a lead runs \
+                         (a worker's own acquire is refused): \
                          fno agent claim acquire test:priority --holder worktree:{wt} \
                          --ttl 30m --pid-unavailable -R \"<why>\". Every cargo job and its \
                          place in line: fno doctor builds",

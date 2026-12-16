@@ -66,7 +66,7 @@ fn is_user_placeholder(text: &str) -> bool {
 /// close is missing ends at the next `<!-- fno:... -->` fence or `##`
 /// heading, mirroring extract_user_marker. The heading travels with the
 /// block: "ship A then B" means nothing without "Merge order and why".
-fn extract_session_blocks(text: &str) -> Vec<String> {
+pub(crate) fn extract_session_blocks(text: &str) -> Vec<String> {
     let mut blocks: Vec<String> = Vec::new();
     let mut heading = String::new();
     let mut capturing = false;
@@ -113,7 +113,7 @@ fn extract_session_blocks(text: &str) -> Vec<String> {
 /// printing them every handoff would train the reader to skip the section.
 /// A captured block carries its `##` heading first, so that line is dropped
 /// before the comparison.
-fn is_session_placeholder(text: &str) -> bool {
+pub(crate) fn is_session_placeholder(text: &str) -> bool {
     const PLACEHOLDERS: [&str; 4] = [
         "_Merge order and the reason for it. Nothing external knows this. The session fills it at full context._",
         "_Open decisions awaiting the operator. Nothing external knows this. The session fills it at full context._",

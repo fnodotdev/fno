@@ -4288,6 +4288,7 @@ pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
             &summary.rules_seen_locks,
             &summary.eval_projects,
             &summary.pr_status_cache,
+            &summary.claim_tmp,
         ]
         .iter()
         .flat_map(|family| family.kept.iter())

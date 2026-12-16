@@ -1,11 +1,12 @@
-//! pi's session identity across the two crates that build its attach argv
-//! (x-c198).
+//! pi's session identity across the two crates that build its attach argv.
 //!
-//! `fno` never links `fno-agent` (it shells the binary at runtime), so the
-//! argv that opens pi's own TUI exists twice. This test links both and pins
-//! them byte-for-byte, the way `codex_shared_daemon_attach.rs` already does for
-//! codex, so a change to either fails here rather than drifting into a viewport
-//! that opens a different session from the one `fno agent attach` opens.
+//! The argv that opens pi's own TUI exists twice: `fno` links the
+//! `fno-agent` library, but its viewport and the agent's own attach
+//! command still each build the argv until the attach callers share one
+//! implementation. This test pins the two copies byte-for-byte, the way
+//! `codex_shared_daemon_attach.rs` already does for codex, so a change to
+//! either fails here rather than drifting into a viewport that opens a
+//! different session from the one `fno agent attach` opens.
 
 use fno_agent::pi::{duplicate_resume_refusal, encode_cwd, pi_attach_argv, SessionLookup};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,10 @@ fn the_pi_attach_argv_is_identical_in_both_crates() {
 #[test]
 fn the_attach_argv_is_the_tui_with_provider_and_model_pinned() {
     let argv = pi_attach_argv("fno-tui-0001");
-    assert_eq!(argv[..3], ["pi", "--session-id", "fno-tui-0001"]);
+    assert_eq!(
+        argv.iter().take(3).map(String::as_str).collect::<Vec<_>>(),
+        ["pi", "--session-id", "fno-tui-0001"]
+    );
     assert!(!argv.contains(&"--mode".to_string()), "{argv:?}");
     assert!(!argv.contains(&"rpc".to_string()), "{argv:?}");
     // Trap 2: `--provider openai-codex` without `--model` falls through to a

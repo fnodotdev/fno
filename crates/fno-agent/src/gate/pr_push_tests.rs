@@ -455,3 +455,52 @@ fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
     let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_secs(20)).unwrap();
     assert!(!ok && report.contains("docs/a.md:1"), "{report}");
 }
+
+/// A push that gave no exit status is settled by the remote tip: landed when
+/// origin holds the sent sha, failed (naming both shas) when it holds another,
+/// unknown when the tip cannot be read.
+#[test]
+fn a_lost_push_is_settled_by_the_remote_tip() {
+    let sent = "759025d1b1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let cases: [(&str, &str); 4] = [
+        (
+            "echo \"759025d1b1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/heads/feat\"",
+            "",
+        ),
+        (
+            "echo \"7c3e72e354bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/heads/feat\"",
+            "7c3e72e354b",
+        ),
+        ("true", "origin has no refs/heads/feat"),
+        ("echo boom >&2; exit 1", "unknown"),
+    ];
+    for (ls_remote, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo {sent}; exit 0 ;;\n  ls-remote) {ls_remote}; exit 0 ;;\nesac\nexit 0\n"
+        );
+        let git = write_exec(dir.path(), "git", &body);
+        let ctx = PushCtx {
+            git_bin: git.to_string_lossy().into_owned(),
+            gh_bin: "gh".to_string(),
+            fno_bin: "fno".to_string(),
+            cwd: dir.path().to_path_buf(),
+            stamps_dir: dir.path().to_path_buf(),
+            force: true,
+            lease: None,
+            remote_branch: None,
+            source: None,
+        };
+        let got = landed_after_lost_push(&ctx, "feat", "external read pr-push outcome=timeout");
+        match (want.is_empty(), got) {
+            (true, Ok(())) => {}
+            (false, Err(PushOutcome::PushFailed(msg))) => {
+                assert!(msg.contains(want), "want {want:?} in {msg:?}");
+                assert!(msg.contains("outcome=timeout"), "{msg}");
+            }
+            (true, Err(_)) => panic!("ls-remote {ls_remote:?}: a landed push read as failed"),
+            (false, Ok(())) => panic!("ls-remote {ls_remote:?}: an unlanded push read as landed"),
+            (false, Err(_)) => panic!("ls-remote {ls_remote:?}: wrong outcome variant"),
+        }
+    }
+}

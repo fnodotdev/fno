@@ -20,9 +20,9 @@
 //!   Callers build this argv; humans never type it.
 //! - `--law-exec`: the one-shot law-door lane (law_match.rs). Serves ONE
 //!   law request on stdin, prints the door's own answer, and exits with the
-//!   door's code. The front's `fno inbox decisions` commands spawn it, because the
-//!   mux never links the runtime (product boundary). Callers build this
-//!   argv; humans never type it.
+//!   door's code. The front's `fno inbox decisions` commands spawn it: the
+//!   law lane has not folded onto the twin-pinned edge yet. Callers build
+//!   this argv; humans never type it.
 //! - `--mcp-exec`: the MCP channel family's process door (mcp/mod.rs).
 //!   `send` routes one stdin envelope to a registered channel (the exit
 //!   codes the deleted Python leg answered), `status` prints the sidecar

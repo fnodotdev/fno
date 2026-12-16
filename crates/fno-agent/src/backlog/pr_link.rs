@@ -471,6 +471,7 @@ pub fn stamp_ship_on_link(graph: &Path, node_id: &str) {
             None,
             None,
             None,
+            None,
         )
         .map_err(|e| e.to_string())?;
         // Version anchors before the row read, the conservative order: a

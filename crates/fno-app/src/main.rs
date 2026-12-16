@@ -1,4 +1,4 @@
-//! The macOS desktop app. Needs a running mux server (`fno mux` starts one).
+//! The macOS desktop app. With no mux server running, it offers to start one.
 
 use clap::Parser;
 
@@ -59,8 +59,9 @@ struct Args {
     /// Settings-panel state --shot paints: `panel` opens the panel,
     /// `filter` types `alert` through the real field, `page` opens the
     /// Theme choice page through real Enter, `machines` rests on the
-    /// Machines section, `add` opens its empty Add field, and
-    /// `add-refused` submits a host the section already lists.
+    /// Machines section, `add` opens its empty Add field,
+    /// `add-refused` submits a host the section already lists, and
+    /// `updates` rests on the Updates section.
     #[arg(long = "shot-settings", value_enum)]
     shot_settings: Option<ShotSettings>,
     /// Update card state --shot paints: `ready` is the Restart card,
@@ -74,6 +75,13 @@ struct Args {
     /// Open the answer sheet on the newest question: the sheet proof.
     #[arg(long = "shot-sheet", hide = true)]
     shot_sheet: bool,
+    /// Open the connect-a-host step: the hosts proof.
+    #[arg(long = "shot-hosts", hide = true)]
+    shot_hosts: bool,
+    /// Draw the footer's computer mark instead of the globe: the icon
+    /// variant shot. Shot-only.
+    #[arg(long = "shot-host-icon-computer", hide = true)]
+    shot_host_icon_computer: bool,
     /// The chat pane keeps its empty start view for the frame, whatever
     /// the world's focus carries. Shot-only.
     #[arg(long = "shot-empty-chat", hide = true)]
@@ -195,10 +203,16 @@ enum ShotSettings {
     Add,
     /// The Add field refusing a host already listed.
     AddRefused,
+    /// The Updates section: the version row and what this build's
+    /// updater does.
+    Updates,
 }
 
 fn main() {
     let args = Args::parse();
+    if args.shot_host_icon_computer {
+        fno_app::set_computer_icon();
+    }
     let shot = if args.shot {
         let Some(out) = args.shot_out else {
             eprintln!("fno-app: --shot needs --shot-out <png path>");
@@ -234,6 +248,7 @@ fn main() {
                 ShotSettings::Machines => fno_app::SettingsShot::Machines,
                 ShotSettings::Add => fno_app::SettingsShot::Add,
                 ShotSettings::AddRefused => fno_app::SettingsShot::AddRefused,
+                ShotSettings::Updates => fno_app::SettingsShot::Updates,
             }),
             update: args.shot_update.map(|u| match u {
                 ShotUpdate::Ready => fno_app::UpdateShot::Ready,
@@ -241,6 +256,7 @@ fn main() {
             }),
             hold: args.shot_hold,
             sheet: args.shot_sheet,
+            hosts: args.shot_hosts,
             empty_chat: args.shot_empty_chat,
             cmd: args.shot_cmd,
             draft: args.shot_draft,

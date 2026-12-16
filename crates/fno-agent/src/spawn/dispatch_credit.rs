@@ -85,6 +85,26 @@ fn registry_rows() -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Whether `scope`'s territory covers `node`, by the cover test
+/// [`covering_role_in`] applies. `None` when the graph holds no row for it.
+pub(crate) fn scope_covers_node(scope: &str, node: &str) -> Option<bool> {
+    let row = graph_row(node)?;
+    let projects = project_map(&std::env::current_dir().unwrap_or_default()).unwrap_or_default();
+    Some(scope_covers_row(scope, &row, &projects))
+}
+
+fn scope_covers_row(scope: &str, row: &Value, projects: &HashMap<String, String>) -> bool {
+    let member = territory_member(row);
+    if member.is_empty() {
+        return false;
+    }
+    let members: HashSet<String> = territory_members(scope, projects).into_iter().collect();
+    members.contains(&member)
+        || projects
+            .get(node_project(row).as_str())
+            .is_some_and(|p| members.contains(p))
+}
+
 /// The covering-role ask: one answer naming the owner and (when the role
 /// row carries a live session) the lead to mail.
 pub fn covering_role(payload: &Value) -> Value {

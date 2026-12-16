@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Bounds,
     ClipboardEntry, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Global, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, Size, Subscription, Task, TitlebarOptions, UTF16Selection, Window,
-    WindowBounds, WindowOptions,
+    FocusHandle, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Size,
+    Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowOptions,
 };
 
 use serde::{Deserialize, Serialize};
@@ -39,13 +38,17 @@ use super::link::{Event, Layout, Link};
 use super::mouse::{self, Hit};
 use super::mux_modes::{self, MenuAct, MenuKey, Step};
 use super::palette::Palette;
-use super::{find, left_pane, mods, orchestration, pane_seam, pr_sheet, settings, sheet, tabs, ui};
+use super::window_state::{initial_window_bounds, persist_window_state, record_ui_state, UiState};
+use super::{
+    find, hosts, left_pane, mods, orchestration, pane_seam, pr_sheet, right_pane, settings, sheet,
+    tabs, ui,
+};
 use fno::app_api::web_hq::Board;
 use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
-actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings]);
+actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
 
 /// What fills the main area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
@@ -377,8 +380,12 @@ pub struct Root {
     /// The launch composer: retained state, open flag, id mint, and the
     /// row the last launch named. Esc closes and keeps the draft.
     pub(super) launch: launch::Panel,
+    /// The session panel at the right edge (⌥⌘B).
+    pub(super) right: right_pane::Panel,
+    _right: Option<Task<()>>,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
+    pub(super) hosts: Option<hosts::HostsState>,
     /// The remote-hosts probe states the door filled: the configured name
     /// to its newest HostState. Lives on the Root so it survives the panel.
     pub(super) host_states: HashMap<String, fno::app_api::client::remote_hosts::HostState>,
@@ -436,9 +443,9 @@ fn wire_window(root: &mut Root, window: &mut Window, cx: &mut Context<Root>) {
     }));
 }
 
-fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, left_w: f32) -> (u16, u16) {
+fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, left_w: f32, right: Pixels) -> (u16, u16) {
     let height = viewport.height - px(ui::TITLE_H) - px(super::statusbar::BAR_H);
-    let width = viewport.width - px(left_w);
+    let width = viewport.width - px(left_w) - right;
     let rows = ((height / cell.height).floor() - 1.0).max(1.0);
     let cols = ((width / cell.width).floor() - 1.0).max(1.0);
     (
@@ -462,7 +469,8 @@ struct WindowPrelude {
 }
 
 fn window_prelude(left_w: f32, metrics: &Metrics, window: &Window) -> WindowPrelude {
-    let sent_size = grid_size(window.viewport_size(), metrics.cell, left_w);
+    // The panel's column joins at the first paint, which resends the size.
+    let sent_size = grid_size(window.viewport_size(), metrics.cell, left_w, px(0.0));
     let light = super::palette::appearance_is_light(window.appearance());
     let font_want = (
         metrics.font.family.to_string(),
@@ -575,6 +583,7 @@ impl Root {
             squad_field: None,
             workspace_menu: None,
             workspace_confirm: None,
+            hosts: None,
             light: prelude.light,
             theme_cwd: prelude.theme_cwd,
             session: session.clone(),
@@ -602,6 +611,8 @@ impl Root {
             row_menu: None,
             peek: None,
             launch: launch::Panel::default(),
+            right: right_pane::Panel::default(),
+            _right: None,
             settings: None,
             host_states: HashMap::new(),
             font_want: prelude.font_want,
@@ -663,6 +674,8 @@ impl Root {
         root.wire_alerts(cx);
         root.start_board_poll(cx);
         root.start_plugins(cx);
+        root._right = Some(right_pane::start(cx));
+        super::left_footer::prime();
         // The control channel: the drain loop applies rows through the
         // same paths clicks ride (focus, view switch, quit).
         crate::control::spawn_poll(session.to_string(), cx);
@@ -1335,6 +1348,15 @@ impl Root {
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
         }
+        cx.notify();
+    }
+
+    /// A session panel click, or ⌥⌘B. Kept out of `act` so every panel
+    /// action persists the window state in one place.
+    pub(super) fn act_panel(&mut self, act: right_pane::PanelAct, cx: &mut Context<Self>) {
+        fno::ui_usage::click("app", act.click_id());
+        right_pane::act(self, act);
+        record_ui_state(self, cx);
         cx.notify();
     }
 
@@ -2094,6 +2116,12 @@ impl Root {
                     newest.insert(id, frame);
                 }
                 Event::Layout(mut l) => {
+                    if self.shot {
+                        let pin = self.pinned.as_ref().or(self.chat.key.as_ref());
+                        if let Some(key) = pin {
+                            right_pane::demo_seat(&mut l.agents, &key.session_id);
+                        }
+                    }
                     pr_sheet::demo_stamp(&mut l.agents);
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
@@ -3347,6 +3375,10 @@ impl Root {
             cx.notify();
             return;
         }
+        // The connect-a-host step closes on Esc the same way.
+        if self.hosts_key(&key, cx) {
+            return;
+        }
         // The answer sheet is modal the same way: esc closes, enter
         // submits, the editing keys and text land in its draft. A cmd or
         // ctrl key falls through, so the shortcuts keep running under it.
@@ -3367,16 +3399,7 @@ impl Root {
         if self.find_takes(&key, cx) {
             return;
         }
-        if self.main == MainView::Chat {
-            self.chat_key(&key, window, cx);
-            return;
-        }
-        if self.main == MainView::Orchestration {
-            orchestration::key(self, &key, cx);
-            return;
-        }
-        if self.main == MainView::Mods && mods::key(self, &key, cx) {
-            cx.stop_propagation();
+        if self.view_key(&key, window, cx) {
             return;
         }
         if self.main == MainView::Terminal {
@@ -3402,8 +3425,9 @@ impl Root {
         }
     }
 
-    /// The Settings panel takes every key while it shows; a cmd key closes it
-    /// and runs as today (the key sheet's grammar). True when it took the key.
+    /// The Settings panel's keys while it shows: escape and the panel's
+    /// rows take theirs, a cmd key closes the panel and falls through.
+    /// True when the key was taken.
     fn settings_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
         if self.settings.is_none() {
             return false;
@@ -3411,6 +3435,8 @@ impl Root {
         if key.cmd {
             self.settings = None;
             cx.notify();
+            // The cmd key falls through to the shortcut, as the inline
+            // form did: closing the panel does not take the key.
             return false;
         }
         let ev = self.settings.as_mut().and_then(|st| settings::key(st, key));
@@ -3433,6 +3459,24 @@ impl Root {
             None => {}
         }
         true
+    }
+
+    /// The focused view's typing: chat, the board room, mods. True when
+    /// the view took the key.
+    fn view_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.main == MainView::Chat {
+            self.chat_key(key, window, cx);
+            return true;
+        }
+        if self.main == MainView::Orchestration {
+            orchestration::key(self, key, cx);
+            return true;
+        }
+        if self.main == MainView::Mods && mods::key(self, key, cx) {
+            cx.stop_propagation();
+            return true;
+        }
+        false
     }
 
     /// One encoded keystroke through the mux scanner: the prefix claims its
@@ -3666,6 +3710,7 @@ impl Root {
             }
             Shortcut::Find => self.find_open(cx),
             Shortcut::FindStep { older } => self.find_step(older, cx),
+            Shortcut::TogglePanel => self.act_panel(right_pane::PanelAct::Toggle, cx),
         }
     }
 
@@ -4431,7 +4476,18 @@ fn mono_view(view: impl IntoElement + Styled) -> gpui::AnyElement {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size_now = grid_size(window.viewport_size(), self.metrics.cell, self.left_w);
+        // The panel narrows the grid only where it shares the row with it.
+        let right = if right_pane::mounted(self) && self.main == MainView::Terminal {
+            px(right_pane::WIDTH)
+        } else {
+            px(0.0)
+        };
+        let size_now = grid_size(
+            window.viewport_size(),
+            self.metrics.cell,
+            self.left_w,
+            right,
+        );
         if size_now != self.sent_size && self.link.is_some() {
             self.sent_size = size_now;
             self.send(ClientMsg::Resize {
@@ -4479,6 +4535,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::toggle_sheet))
             .on_action(cx.listener(Self::toggle_goto))
             .on_action(cx.listener(Self::toggle_settings))
+            .on_action(cx.listener(Self::show_hosts))
             // A click on a row, a tab or a view name lands on no focusable
             // element and would leave the window with no key focus.
             .on_any_mouse_down(cx.listener(|root, _, window, cx| window.focus(&root.focus, cx)))
@@ -4511,7 +4568,10 @@ impl Render for Root {
                             .children(toast)
                             .children(qtoast)
                             .children(utoast),
-                    ),
+                    )
+                    .when(right_pane::mounted(self), |d| {
+                        d.child(right_pane::render(self, cx))
+                    }),
             )
             .child(super::statusbar::render(self));
         self.overlays(page, window, cx)
@@ -4596,120 +4656,37 @@ impl Root {
         .when(self.settings.is_some(), |d| {
             d.child(settings::render(self, cx))
         })
+        .when(self.hosts.is_some(), |d| d.child(hosts::render(self, cx)))
         .when(self.workspace_confirm.is_some(), |d| {
             d.child(left_pane::confirm_sheet(self, cx))
         })
     }
 }
 
-/// The UI state the exit paths persist. The mutation sites below keep it
-/// current, and both quit paths, the quit shortcut and the red close
-/// button, write it beside the window's live frame to the state file.
-struct UiState {
-    view: MainView,
-    folds: HashSet<String>,
-    group_by: GroupBy,
-    left_w: f32,
-    board_next_w: f32,
-    board_feed_w: f32,
-    chat_key: Option<SessionKey>,
-    path: Option<PathBuf>,
-}
-
-impl Global for UiState {}
-
-/// Copy the live UI state into the global the exit paths read.
-fn record_ui_state(root: &Root, cx: &mut App) {
-    // The global is set when the window opens in the attach path, and
-    // every mutation site runs after that. The shot window sets none,
-    // so its chat mutations skip the snapshot: nothing persists a
-    // shot's state.
-    if cx.try_global::<UiState>().is_none() {
-        return;
-    }
-    let ui = cx.global_mut::<UiState>();
-    ui.view = root.main;
-    ui.folds = root.folds.clone();
-    ui.group_by = root.group_by;
-    ui.left_w = root.left_w;
-    ui.board_next_w = root.board_next_w;
-    ui.board_feed_w = root.board_feed_w;
-    ui.chat_key = root.chat.key.clone();
-}
-
-/// Write the state file from the global plus the window's live frame.
-/// Best-effort: a failed write never blocks quitting.
-fn persist_window_state(window: &Window, cx: &mut App) {
-    let Some(ui) = cx.try_global::<UiState>() else {
-        return;
-    };
-    let Some(path) = ui.path.as_ref() else {
-        return;
-    };
-    let (mode, bounds) = match window.window_bounds() {
-        WindowBounds::Windowed(b) => (super::app_state::SavedMode::Windowed, b),
-        WindowBounds::Maximized(b) => (super::app_state::SavedMode::Maximized, b),
-        WindowBounds::Fullscreen(b) => (super::app_state::SavedMode::Fullscreen, b),
-    };
-    let state = super::app_state::AppState {
-        version: super::app_state::STATE_VERSION,
-        view: ui.view,
-        bounds: super::app_state::SavedBounds {
-            mode,
-            x: f32::from(bounds.origin.x),
-            y: f32::from(bounds.origin.y),
-            w: f32::from(bounds.size.width),
-            h: f32::from(bounds.size.height),
-        },
-        pinned: ui.chat_key.clone(),
-        folds: ui.folds.clone(),
-        group_by: ui.group_by,
-        left_w: Some(ui.left_w),
-        board_next_w: Some(ui.board_next_w),
-        board_feed_w: Some(ui.board_feed_w),
-    };
-    if let Err(e) = super::app_state::save(path, &state) {
-        eprintln!("fno-app: window state save failed: {e}");
-    }
-}
-
-/// The frame the window opens at: the saved frame when it still intersects
-/// a display, else the centered default. A monitor unplugged since the last
-/// quit cannot park the window off-screen.
-fn initial_window_bounds(
-    restored: Option<&super::app_state::AppState>,
-    cx: &mut App,
-) -> WindowBounds {
-    let displays: Vec<(f32, f32, f32, f32)> = cx
-        .displays()
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            )
-        })
-        .collect();
-    let restored_frame =
-        restored.and_then(|s| super::app_state::clamp_to_displays(&s.bounds, &displays));
-    let bounds = match restored_frame {
-        Some(b) => Bounds {
-            origin: point(px(b.x), px(b.y)),
-            size: size(px(b.w), px(b.h)),
-        },
-        None => Bounds::centered(None, size(px(1360.0), px(840.0)), cx),
-    };
-    match restored_frame.map(|b| b.mode) {
-        Some(super::app_state::SavedMode::Maximized) => WindowBounds::Maximized(bounds),
-        Some(super::app_state::SavedMode::Fullscreen) => WindowBounds::Fullscreen(bounds),
-        _ => WindowBounds::Windowed(bounds),
-    }
-}
-
 /// Open the window and run the app until it quits.
+/// The app's key bindings and menus: the first menu is the app menu; Help
+/// lists the keys.
+fn install_menus(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
+    cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
+    cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
+    cx.set_menus(vec![
+        Menu {
+            name: "fno".into(),
+            items: vec![MenuItem::action("Settings…", OpenSettings)],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Go to…", GoTo),
+                MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
+            ],
+            disabled: false,
+        },
+    ]);
+}
+
 pub fn run(
     session: String,
     main: MainView,
@@ -4719,25 +4696,7 @@ pub fn run(
     restored: Option<super::app_state::AppState>,
 ) {
     gpui_platform::application().run(move |cx: &mut App| {
-        cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
-        cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
-        cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
-        // The first menu is the app menu; Help lists the keys.
-        cx.set_menus(vec![
-            Menu {
-                name: "fno".into(),
-                items: vec![MenuItem::action("Settings…", OpenSettings)],
-                disabled: false,
-            },
-            Menu {
-                name: "Help".into(),
-                items: vec![
-                    MenuItem::action("Go to…", GoTo),
-                    MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
-                ],
-                disabled: false,
-            },
-        ]);
+        install_menus(cx);
         let window_bounds = initial_window_bounds(restored.as_ref(), cx);
         // The fold a quit left behind seeds the left pane; the exit paths
         // read the rest from the UiState global.
@@ -4746,6 +4705,10 @@ pub fn run(
             .map(|s| s.folds.clone())
             .unwrap_or_default();
         let group_by = restored.as_ref().map(|s| s.group_by).unwrap_or_default();
+        let right = restored
+            .as_ref()
+            .map(|s| s.right.clone())
+            .unwrap_or_default();
         // The widths a previous run dragged; the constants stand in when the
         // state file carries none.
         let left_w = restored.as_ref().and_then(|s| s.left_w);
@@ -4798,6 +4761,7 @@ pub fn run(
                         window,
                         cx,
                     );
+                    root.right.saved = right.clone();
                     // The exit paths read this snapshot; the mutation sites
                     // keep it current while the window lives.
                     cx.set_global(UiState {
@@ -4808,6 +4772,7 @@ pub fn run(
                         board_next_w: root.board_next_w,
                         board_feed_w: root.board_feed_w,
                         chat_key: pinned,
+                        right,
                         path: state_path,
                     });
                     window.on_window_should_close(cx, |window, cx| {
@@ -4882,6 +4847,7 @@ pub(super) fn root_for_shot(
     font_size: f32,
     find: Option<crate::FindShot>,
     settings: Option<crate::SettingsShot>,
+    hosts: bool,
     update: Option<crate::UpdateShot>,
     empty_chat: bool,
     cmd: bool,
@@ -4974,6 +4940,9 @@ pub(super) fn root_for_shot(
     }
     if let Some(shot) = settings {
         apply_settings_shot(&root, shot, window, cx);
+    }
+    if hosts {
+        root.update(cx, |root, cx| root.open_hosts(cx));
     }
     // The shot window never activates, and the board poll pauses while
     // the window is inactive; the shot needs every feed settled before

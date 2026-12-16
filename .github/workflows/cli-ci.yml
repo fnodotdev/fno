@@ -131,8 +131,11 @@ jobs:
     runs-on: ubuntu-24.04
     # The sizer builds fno-agent from a cold cache when the fleet loads the
     # runners; 5 minutes cut that build off mid-compile and read as a
-    # selector regression.
-    timeout-minutes: 10
+    # selector regression. On 2026-12-15 the 10-minute cap killed one run
+    # outright and a sibling run passed with 21s to spare; the day's 21 PR
+    # runs median 8m10s and reach 12m under fleet load, so the cold build
+    # gets 15.
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -914,6 +917,9 @@ jobs:
           --test config_set_parity --test doctor_cost
           --test doctor_help_fast --test fleet_door_binary
           --test review_receipt_emit
+          --test fno_agent_edge_twin --test git_paths_twin
+          --test node_vocabulary_twin --test door_argv_twin --test pi_session_identity
+          --test codex_shared_daemon_attach --test live_thread_retention
 
       - name: fno test binaries are run or excluded
         run: bash scripts/ci/check-fno-test-binaries.sh
@@ -949,10 +955,10 @@ jobs:
           bash scripts/ci/check-provider-vocabulary-parity.sh
 
       - name: Product boundary gate
-        # The boundary inventory's claims against the real manifests: the
-        # dev-only compile edge, one availability classifier, one PATH walk,
-        # and the recorded duplicate-decision debt. Doc + gate + module move
-        # together; the paths filter above carries all three.
+        # The boundary inventory's claims against the real manifests: one
+        # twin-pinned real compile edge, one availability classifier, one
+        # PATH walk, and the recorded duplicate-decision debt. Doc + gate +
+        # module move together; the paths filter above carries all three.
         run: bash scripts/ci/check-product-boundaries.sh
 
       - name: Static source guards (fno-agent)
