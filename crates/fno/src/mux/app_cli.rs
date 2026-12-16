@@ -440,9 +440,11 @@ fn world_cmd(root: &Path, exe: &Path) -> Command {
     cmd
 }
 
-/// Wait for the world server's socket, 10 s budget, 100 ms poll.
+/// Wait for the world server's socket, 30 s budget, 100 ms poll. The
+/// budget holds 30 s because a cold bind under load measured past the
+/// old 10 s (4 of 7 door runs failed it, every one in first position).
 fn wait_for_socket(sock: &Path) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if sock.exists() {
             return true;
@@ -887,6 +889,7 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
         ("--shot-find", find),
         ("--shot-tap", args.tap.as_deref()),
         ("--shot-ui", args.ui.as_deref()),
+        ("--shot-settings", args.settings.as_deref()),
         ("--shot-keys", args.keys.as_deref()),
     ] {
         if let Some(value) = value {
