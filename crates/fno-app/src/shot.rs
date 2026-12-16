@@ -210,10 +210,11 @@ pub fn run(opts: ShotOptions) -> i32 {
                     // server-side list cannot say it, because
                     // kCGWindowAlpha lags until the recomposite.
                     let raised = handle.update(cx, |_, window, _| {
-                        // SAFETY: setter and plain reads on the window
-                        // this process owns.
+                        // SAFETY: setter on the window this process owns.
                         let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
+                        // SAFETY: plain read on the window this process owns.
                         let occl: usize = unsafe { msg_send![w, occlusionState] };
+                        // SAFETY: plain read on the window this process owns.
                         let now: f64 = unsafe { msg_send![w, alphaValue] };
                         if now < 1.0 || occl & 2 == 0 {
                             eprintln!(
