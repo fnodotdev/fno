@@ -175,4 +175,12 @@ fn a_resetless_terminal_429_strands_only_a_quiet_unowned_claude_row() {
     assert_eq!(stranded_verdict("claude", 600.0, err, false), LEAVE);
     assert_eq!(stranded_verdict("claude", 4.0 * 3600.0, err, true), LEAVE);
     assert_eq!(stranded_verdict("codex", 4.0 * 3600.0, err, false), LEAVE);
+    let prose = format!(
+        "{} I was reading about how a rate limit reached error is handled",
+        "x".repeat(400)
+    );
+    assert_eq!(
+        stranded_verdict("claude", 4.0 * 3600.0, &prose, false),
+        LEAVE
+    );
 }

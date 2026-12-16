@@ -212,9 +212,10 @@ pub(crate) fn rate_limit_window(
 /// The newest transcript record is itself a swap-class refusal, so the session
 /// died on it. An older 429 followed by working turns is not terminal.
 fn tail_ends_in_quota_refusal(facts: &TailFacts) -> bool {
+    // Leading clause only: an assistant turn that merely discusses rate limits
+    // must not read as the provider refusing the session.
     facts.records.last().is_some_and(|(_, text)| {
-        crate::recovery_sweep::classify_session_error(text)
-            .is_some_and(|err| err.error_class.triggers_swap())
+        crate::recovery_sweep::classify_worker_refusal(None, Some(text), None).is_some()
     })
 }
 
